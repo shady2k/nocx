@@ -529,8 +529,8 @@ func TestAnOldIncarnationsTeardownCannotTakeTheNewReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retire the old incarnation: %v", err)
 	}
-	if err := finish(); err != nil {
-		t.Fatalf("end the old incarnation: %v", err)
+	if finishErr := finish(); finishErr != nil {
+		t.Fatalf("end the old incarnation: %v", finishErr)
 	}
 	// The re-attachment's first step: the same id adopted under a new epoch,
 	// and the receiver taken for it.

@@ -52,6 +52,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -108,7 +109,10 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		// is a shell channel the daemon on THIS machine holds (nocx-50w7p.5),
 		// and the route back to it is the binding its open recorded. Asking
 		// that daemon is a different carrier, not a different decision.
-		if r.pass != nil && r.pass.local != nil && ref.Generation != "" {
+		// HelperCommand is the carrier discriminator (isLocalBinding): a
+		// non-empty command names a far helper binary, so a missing far carrier
+		// must wait rather than ask this machine's socket for a far generation.
+		if r.pass != nil && r.pass.local != nil && ref.Generation != "" && ref.HelperCommand == "" {
 			return r.reattachLocal(ctx, spec, ref)
 		}
 		// THE PROCESS IS HOLDING NOTHING FOR THIS SHELL, so nobody can be
@@ -197,6 +201,13 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	}
 	taken, err := r.pass.readopt(ctx, p, cfg, carrier, c, *mine)
 	if err != nil {
+		if isNoSuchSession(err) {
+			// The session ended and was removed between the inventory ask and
+			// Attach: the helper just answered no_such_session on its own id
+			// space, which is confirmed absence.
+			r.registry.SessionEnded(sid)
+			return transport.PaneShellReattach{}, false, nil
+		}
 		// THE SHELL IS LIVE and this coordinator could not take it. Refused
 		// rather than replaced: the shell exists, so a new one beside it is
 		// the second shell C16 forbids, and the pane keeps waiting with the
@@ -255,11 +266,18 @@ func entryFor(entries []client.SessionEntry, carrier *hostedShellCarrier) *clien
 	want := carrier.f.sid
 	generation := carrier.f.install.generation
 	for i := range entries {
-		if entries[i].HostSessionID.Generation == generation && entries[i].HostSessionID.Session == string(want) {
+		if entries[i].HostSessionID.Generation == generation &&
+			entries[i].HostSessionID.Session == string(want) &&
+			entries[i].Exit == nil {
 			return &entries[i]
 		}
 	}
 	return nil
+}
+
+func isNoSuchSession(err error) bool {
+	var refusal *client.RefusalError
+	return errors.As(err, &refusal) && refusal.Code == proto.ErrCodeNoSuchSession
 }
 
 // appliedCursor is where the dead attachment stopped applying lifecycle
@@ -347,7 +365,7 @@ func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.
 	if applied, ok := r.appliedCursor(ctx, ref.Session); ok {
 		p.LifecycleApplied = &applied
 	}
-	inv, took, err := r.pass.readoptLocal(ctx, p)
+	inv, took, err := r.pass.readoptLocalLive(ctx, p)
 	if err != nil {
 		// THE SHELL IS LIVE AND THIS COORDINATOR COULD NOT TAKE IT. Refused,
 		// never replaced: a new shell beside a live one is the second shell

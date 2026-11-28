@@ -1667,7 +1667,12 @@ func (k *Kernel) AdoptDomainWithEpisode(lane LaneID, id DomainID, epoch uint64, 
 	if lane == "" || id == "" || epoch == 0 || capability == (Capability{}) {
 		return DomainHandle{}, ErrInvalidArgument
 	}
-	if _, exists := k.registry.Lookup(id); exists {
+	existing, exists := k.registry.Lookup(id)
+	if exists && (existing.State != DomainLost ||
+		existing.Lane != lane ||
+		existing.Epoch != epoch ||
+		existing.capability != capability ||
+		existing.recovery != recovery) {
 		return DomainHandle{}, ErrDomainExists
 	}
 	ls := k.getLane(lane)
@@ -1683,18 +1688,33 @@ func (k *Kernel) AdoptDomainWithEpisode(lane LaneID, id DomainID, epoch uint64, 
 	} else if !recoveryEpisodeIDValid(episodeID) {
 		return DomainHandle{}, ErrInvalidArgument
 	}
-	d := &Domain{
-		ID:                id,
-		Epoch:             epoch,
-		Lane:              lane,
-		Transport:         t,
-		State:             DomainEstablished,
-		capability:        capability,
-		recovery:          recovery,
-		recoveryEpisodeID: episodeID,
-		adopted:           true,
+	var d *Domain
+	if exists {
+		// Same-process re-attachment of a domain whose transport was lost
+		// (nocx-oalo1.7.2): rebind the lost record onto the new transport so
+		// the re-attached shell keeps producing blocks instead of degrading.
+		d = existing
+		k.registry.RebindTransport(d, t)
+		d.State = DomainEstablished
+		d.recoveryEpisodeID = episodeID
+		d.adopted = true
+		d.desyncBytes = 0
+		d.desyncFrames = 0
+		d.refreshRequest = nil
+	} else {
+		d = &Domain{
+			ID:                id,
+			Epoch:             epoch,
+			Lane:              lane,
+			Transport:         t,
+			State:             DomainEstablished,
+			capability:        capability,
+			recovery:          recovery,
+			recoveryEpisodeID: episodeID,
+			adopted:           true,
+		}
+		k.registry.Register(d)
 	}
-	k.registry.Register(d)
 	// The adopted epoch came from another process's counter. Lifting ours
 	// past it keeps `nextEpoch` the monotonic, never-reused value decision 8
 	// asks for across the two processes, not merely within this one.

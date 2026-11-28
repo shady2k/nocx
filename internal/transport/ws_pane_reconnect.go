@@ -60,10 +60,11 @@ func WithPaneConnectionPolicy(p PaneConnectionPolicy) WSServerOption {
 // keeps so the question can be asked at all: a transport loss removes the
 // session object, and with it everything that named the shell.
 type PaneShellRef struct {
-	Session    session.ID
-	Host       string
-	Account    string
-	Generation string
+	Session       session.ID
+	Host          string
+	Account       string
+	Generation    string
+	HelperCommand string
 }
 
 // PaneShellReattach is one shell taken back: the session the helper still

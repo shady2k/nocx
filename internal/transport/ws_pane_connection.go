@@ -206,10 +206,11 @@ type paneRecord struct {
 // facts — those belong to the coordinator that opened it, and the helper
 // connection it kept is where they live.
 type hostedPaneShell struct {
-	Session    session.ID
-	Host       string
-	Account    string
-	Generation string
+	Session       session.ID
+	Host          string
+	Account       string
+	Generation    string
+	HelperCommand string
 }
 
 // hostedShellOf derives what a pane should remember from one open's answer.
@@ -221,15 +222,20 @@ type hostedPaneShell struct {
 // That field names the helper BINARY on a far host, and this machine's own
 // helper has none to name: it is the process asking, not a binary the open
 // execs (helper_local.go's local route leaves the command empty and its
-// generation set). Reading the command as the discriminator made every pane
-// hosted by this machine's helper report "nothing to ask about" and take the
-// replace-anyway path — the second shell C16 forbids, on the route a person
-// reaches by opening an ssh alias whose far host declined.
+// generation set). Carrying HelperCommand alongside Generation lets the
+// reattacher tell the two carriers apart (empty = local daemon, non-empty =
+// far helper) without ever asking this machine's socket for a far generation.
 func hostedShellOf(sid session.ID, hosted *HostedSessionOpen) *hostedPaneShell {
 	if hosted == nil || hosted.Generation == "" {
 		return nil
 	}
-	return &hostedPaneShell{Session: sid, Host: hosted.Host, Account: hosted.Account, Generation: hosted.Generation}
+	return &hostedPaneShell{
+		Session:       sid,
+		Host:          hosted.Host,
+		Account:       hosted.Account,
+		Generation:    hosted.Generation,
+		HelperCommand: hosted.HelperCommand,
+	}
 }
 
 // reconnectShell is the shell this open should try to take back, read under
@@ -239,8 +245,11 @@ func (r *paneRecord) reconnectShell() *PaneShellRef {
 		return nil
 	}
 	return &PaneShellRef{
-		Session: r.hostedShell.Session, Host: r.hostedShell.Host,
-		Account: r.hostedShell.Account, Generation: r.hostedShell.Generation,
+		Session:       r.hostedShell.Session,
+		Host:          r.hostedShell.Host,
+		Account:       r.hostedShell.Account,
+		Generation:    r.hostedShell.Generation,
+		HelperCommand: r.hostedShell.HelperCommand,
 	}
 }
 
@@ -321,14 +330,26 @@ func (s *WSServer) unbindPane(paneID string) {
 	if paneID == "" {
 		return
 	}
+	var forgottenHosted session.ID
 	s.paneMu.Lock()
 	if rec := s.paneRecords[paneID]; rec != nil {
+		if rec.hostedShell != nil {
+			forgottenHosted = rec.hostedShell.Session
+		}
 		rec.cancel()
 	}
 	delete(s.paneRecords, paneID)
 	delete(s.paneEpochs, paneID)
 	policy := s.paneConnectionPolicy
 	s.paneMu.Unlock()
+	// A dropped transport keeps its far carrier registered so the pane can
+	// re-attach on reconnect. If the user closes the pane instead, retire that
+	// retained carrier once the session is no longer live in the registry.
+	if forgottenHosted != "" && s.paneAdmissions != nil {
+		if _, err := s.registry.Get(forgottenHosted); err != nil {
+			s.paneAdmissions.SessionEnded(string(forgottenHosted))
+		}
+	}
 	if policy != nil {
 		policy.PaneClosed(paneID)
 	}

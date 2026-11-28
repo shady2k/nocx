@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/log"
@@ -255,5 +256,159 @@ func TestAReconnectReportsAbsenceOnlyFromAnAnsweringHelper(t *testing.T) {
 	}
 	if after := len(helperSessionsOnHost(t, f.svc)); after != before {
 		t.Fatalf("a confirmed absence spawned a shell here: %d, want %d — the CALLER opens the replacement", after, before)
+	}
+}
+
+type stubLocalReattachRoute struct {
+	entries    []client.SessionEntry
+	attachErr  error
+	calls      int
+	forgotten  []session.ID
+	released   []string
+	heldCalled []session.ID
+}
+
+func (s *stubLocalReattachRoute) LocalSessions(_ context.Context, _ string) ([]client.SessionEntry, error) {
+	s.calls++
+	return s.entries, nil
+}
+
+func (s *stubLocalReattachRoute) Attach(_ context.Context, _ proto.AttachParams, _ ...client.AttachOption) (*client.AttachedSession, error) {
+	return nil, s.attachErr
+}
+
+func (s *stubLocalReattachRoute) AdoptLifecycle(_ context.Context, _ client.HostSessionID) (*proto.LifecycleLaunch, error) {
+	return nil, nil
+}
+
+func (s *stubLocalReattachRoute) LifecycleComplete(_ context.Context, _ proto.LifecycleCompleteParams) error {
+	return nil
+}
+
+func (s *stubLocalReattachRoute) LifecycleEntered(_ context.Context, _ proto.LifecycleEnteredParams) error {
+	return nil
+}
+
+func (s *stubLocalReattachRoute) Release(sid string) {
+	s.released = append(s.released, sid)
+}
+
+func (s *stubLocalReattachRoute) noteHeld(sid session.ID) {
+	s.heldCalled = append(s.heldCalled, sid)
+}
+
+func (s *stubLocalReattachRoute) forgetHeld(sid session.ID) {
+	s.forgotten = append(s.forgotten, sid)
+}
+
+func TestAReconnectSurvivesTransportLossThroughAgentApprovalWiring(t *testing.T) {
+	f := newReattachFixture(t)
+	before, ok := shellOnHost(t, f.svc, f.binding)
+	if !ok {
+		t.Fatalf("the fixture's shell %q is not on the host", f.binding)
+	}
+	approval := &agentApprovalService{farToolSockets: f.coordinator.reg}
+	// Transport loss ends the local session, retires admissions and closes the
+	// dead client, while keeping the hosted carrier registered so reconnect can
+	// redial and reattach.
+	f.lose(t)
+	approval.SessionTransportLost(f.binding)
+
+	taken, took, err := f.reattacher.ReattachPaneShell(context.Background(), f.spec(f.binding), f.route())
+	if err != nil {
+		t.Fatalf("re-attach after SessionTransportLost: %v", err)
+	}
+	if !took || taken.Session == nil || string(taken.Session.ID()) != f.binding {
+		t.Fatalf("got took=%t session=%v, want same shell %q", took, taken.Session, f.binding)
+	}
+	after, stillThere := shellOnHost(t, f.svc, f.binding)
+	if !stillThere || after.startedAt != before.startedAt {
+		t.Fatalf("shell changed across transport loss: before=%+v after=%+v", before, after)
+	}
+
+	// An authoritative SessionEnded still retires the carrier.
+	approval.SessionEnded(f.binding)
+	if got := f.reattacher.carrierFor(session.ID(f.binding)); got != nil {
+		t.Fatalf("carrier survived SessionEnded: %+v", got)
+	}
+}
+
+func TestAFarShellWithMissingCarrierWaitsInsteadOfAskingLocalDaemon(t *testing.T) {
+	f := newReattachFixture(t)
+	localStub := &stubLocalReattachRoute{}
+	reattacher := &paneShellReattacher{
+		registry: f.coordinator.reg,
+		pass:     &readoptPass{registry: f.coordinator.reg, adopter: f.tp, local: localStub},
+		timeout:  time.Second,
+	}
+	spec := f.spec("fffffffffffffffffffffffffffffff2")
+	spec.Reattach.HelperCommand = "/home/alice/.nocx/helper/bin/nocx-helper"
+
+	var waiting *transport.PaneShellWait
+	_, took, err := reattacher.ReattachPaneShell(context.Background(), spec, f.route())
+	if took || !errors.As(err, &waiting) {
+		t.Fatalf("far shell with missing carrier returned took=%t err=%v, want *transport.PaneShellWait", took, err)
+	}
+	if localStub.calls != 0 {
+		t.Fatalf("local daemon was asked %d times for a far-helper shell, want 0", localStub.calls)
+	}
+}
+
+func TestALocalExitedShellIsConfirmedAbsentOnLiveReconnect(t *testing.T) {
+	f := newReattachFixture(t)
+	const sid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	localStub := &stubLocalReattachRoute{
+		entries: []client.SessionEntry{{
+			HostSessionID: client.HostSessionID{Generation: "local-gen", Session: sid},
+			Exit:          &client.ExitStatus{Cause: string(proto.ExitCauseLinkLost)},
+		}},
+	}
+	reattacher := &paneShellReattacher{
+		registry: f.coordinator.reg,
+		pass:     &readoptPass{registry: f.coordinator.reg, adopter: f.tp, local: localStub},
+		timeout:  time.Second,
+	}
+	spec := transport.OpenSpec{
+		PaneID: f.paneID, Kind: "ssh", ProfileID: "profile-1",
+		Reattach: &transport.PaneShellRef{Session: session.ID(sid), Host: "127.0.0.1", Account: "e2e", Generation: "local-gen"},
+	}
+
+	_, took, err := reattacher.ReattachPaneShell(context.Background(), spec, f.route())
+	if err != nil || took {
+		t.Fatalf("exited local session on live reconnect returned took=%t err=%v, want (false, nil)", took, err)
+	}
+	if len(localStub.forgotten) != 1 || localStub.forgotten[0] != session.ID(sid) {
+		t.Fatalf("forgetHeld calls = %v, want [%s]", localStub.forgotten, sid)
+	}
+}
+
+func TestALocalNoSuchSessionRaceIsConfirmedAbsentOnLiveReconnect(t *testing.T) {
+	f := newReattachFixture(t)
+	const sid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	localStub := &stubLocalReattachRoute{
+		entries: []client.SessionEntry{{
+			HostSessionID: client.HostSessionID{Generation: "local-gen", Session: sid},
+		}},
+		attachErr: &client.RefusalError{Code: proto.ErrCodeNoSuchSession, Message: "no such session"},
+	}
+	reattacher := &paneShellReattacher{
+		registry: f.coordinator.reg,
+		pass:     &readoptPass{registry: f.coordinator.reg, adopter: f.tp, local: localStub},
+		timeout:  time.Second,
+	}
+	spec := transport.OpenSpec{
+		PaneID: f.paneID, Kind: "ssh",
+		Reattach: &transport.PaneShellRef{Session: session.ID(sid), Generation: "local-gen"},
+	}
+
+	_, took, err := reattacher.ReattachPaneShell(context.Background(), spec, session.Config{Kind: session.KindLocal, PaneID: f.paneID})
+	if err != nil || took {
+		t.Fatalf("no_such_session race on live reconnect returned took=%t err=%v, want (false, nil)", took, err)
+	}
+	if len(localStub.released) != 1 || localStub.released[0] != sid {
+		t.Fatalf("Release calls = %v, want [%s]", localStub.released, sid)
+	}
+	if len(localStub.forgotten) != 1 || localStub.forgotten[0] != session.ID(sid) {
+		t.Fatalf("forgetHeld calls = %v, want [%s]", localStub.forgotten, sid)
 	}
 }

@@ -602,6 +602,14 @@ type readoptTook struct {
 // it with a session nobody can attach. The cold path ignores the second value;
 // both are consequences of the ONE answer this function captured.
 func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSession) (sessionInventory, *readoptTook, error) {
+	return rp.readoptLocalWithMode(ctx, p, false)
+}
+
+func (rp *readoptPass) readoptLocalLive(ctx context.Context, p content.PendingSession) (sessionInventory, *readoptTook, error) {
+	return rp.readoptLocalWithMode(ctx, p, true)
+}
+
+func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.PendingSession, liveOnly bool) (sessionInventory, *readoptTook, error) {
 	if rp.local == nil {
 		// No local route is wired. The caller's own `noInventory` stands, and
 		// the session is not deleted on the strength of a missing collaborator.
@@ -648,6 +656,11 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 		if asked[i].HostSessionID.Session == p.SessionID {
 			mine = &asked[i]
 		}
+	}
+	if liveOnly && mine != nil && mine.Exit != nil {
+		// On a live pane reconnect, a session the daemon already marked exited
+		// is confirmed gone rather than a live shell to take back.
+		mine = nil
 	}
 	if mine == nil {
 		// THE DAEMON ANSWERED AND DOES NOT HOLD IT — the one path to `absent`.
@@ -699,6 +712,13 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 	}
 	taken, err := rp.readopt(ctx, p, cfg, nil, rp.local, *mine)
 	if err != nil {
+		if liveOnly && isNoSuchSession(err) {
+			// The session finished closing between LocalSessions and Attach:
+			// confirmed absent, so the pane may open a replacement shell.
+			rp.local.Release(p.SessionID)
+			rp.local.forgetHeld(session.ID(p.SessionID))
+			return inv, nil, nil
+		}
 		// The session is LIVE and this coordinator could not take it. Said out
 		// loud, because the pane will otherwise open a second shell beside the
 		// one still running, and the only trace of it would be the absence of
@@ -1060,7 +1080,7 @@ func (rp *readoptPass) readopt(
 		taken = open
 		return open, nil
 	})
-	if err == nil && adopted && cfg.Kind == session.KindRemote {
+	if err == nil && adopted && cfg.Kind == session.KindRemote && cfg.Remote != nil {
 		if binder, ok := rp.local.(interface {
 			readoptSSHConnection(context.Context, session.Config, session.Session) error
 		}); ok {

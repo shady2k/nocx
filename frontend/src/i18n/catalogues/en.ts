@@ -476,6 +476,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.retryShell': 'Retry shell',
   'connection.retryShellTitle': 'Open a new shell on this connection',
   'connection.shellFailed': 'Shell failed',
+  'connection.shellWaiting': 'Waiting for the host to answer',
   'connection.lost': 'Connection lost',
   'connection.sessionInterrupted': 'The session connection was interrupted.',
   'connection.backendRestarted': 'The backend restarted and this shell is gone',

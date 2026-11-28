@@ -4830,13 +4830,26 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		return
 	}
 
+	// Classify the end BEFORE closing pane admissions: a dropped transport
+	// (ExitInterrupted, neither user-requested nor coordinator shutdown) ends
+	// the local attachment and admissions while keeping a far-helper carrier
+	// registered so a reconnect can ask the helper whether the shell survived
+	// (design §5.4, C16).
+	cause, status := sess.ExitOutcome()
+	requested := rx.closeRequested.Swap(false)
+	shutdown := s.stopping()
+
 	// The pane's observation closes here, because everything below this line
 	// tears down the things a frame could still be about. A session that is
 	// done can produce no further frame, which is what the AD-6 amendment
 	// means by the interval's second end — and this is the end that covers
 	// an enrolment whose own withdrawal never came, because the shell
 	// holding it was killed rather than returning (nocx-szb40.5).
-	s.unwatchPane(sess.ID())
+	if cause == session.ExitInterrupted && !requested && !shutdown {
+		s.unwatchPaneTransportLost(sess.ID())
+	} else {
+		s.unwatchPane(sess.ID())
+	}
 
 	// The session died on its own: the close gate is terminal here too, so
 	// a resize in flight on a dead channel is cancelled and nothing new is
@@ -4904,18 +4917,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// scoped to.
 	s.sessionPolicy.Drop(sess.ID())
 
-	// The cause discriminates an authoritative shell exit (with its status)
-	// from a loss, so a tab whose ssh connection dropped is marked instead
-	// of destroyed (nocx-ictcq). The classification is the session layer's
-	// single owner; here the outcome is only mapped onto the wire fields —
-	// and onto the notification centre's record below.
-	//
-	// It is read BEFORE the subscriber check because the raise that follows
-	// does not need a renderer and the exit notification does. That order is
-	// the whole point of the raise: a session that ended while nothing was
-	// attached is exactly the one the bell exists to remember.
-	cause, status := sess.ExitOutcome()
-
 	// A SHELL THE HELPER SAID HAD ENDED IS NOT ONE A RECONNECT MAY ASK ABOUT
 	// (design §5.4, C16). The helper has answered the only question a
 	// re-attachment could put to it, so the pane forgets the shell here and
@@ -4925,23 +4926,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	if cause == session.ExitExited {
 		s.forgetHostedShell(sess)
 	}
-
-	// Was this end the user's own doing? Read-and-cleared here, and read
-	// unconditionally so the marker never outlives the session it names
-	// (see closeRequested). It cannot be inferred from the cause: a forced
-	// teardown leaves no shell report, so the session layer classifies a
-	// closed tab exactly as it classifies a dropped connection, and it is
-	// right to — the difference is intent, which only the handler saw.
-	requested := rx.closeRequested.Swap(false)
-
-	// Is this end the coordinator's OWN shutdown? ONE read and ONE verdict,
-	// because two things below speak for the same end — the notification
-	// centre's record and the renderer's exit notification — and they must not
-	// be able to disagree about whether this is an end at all
-	// (nocx-xn63t.6.33). The fence is the one getOrCreateRx and recorder
-	// admission already read under ringsMu, so a shutdown that has begun is
-	// visible here however far Stop has got through its own teardown.
-	shutdown := s.stopping()
 
 	// The feed's first attested source (spec §9). This is a registry fact,
 	// not a parsed byte: AD-6 is untouched because nothing here reads the

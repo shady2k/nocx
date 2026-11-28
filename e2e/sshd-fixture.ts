@@ -27,7 +27,7 @@
 // inheritance means uploading into the checkout. The caller states it.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
@@ -71,6 +71,18 @@ export interface SshdFixture {
    * path the far side announced.
    */
   helperKillFile: string
+  /**
+   * The gate this fixture watches for a host-key rotation, when it was started
+   * with `-host-key-cue <dir>`: writing a new nonce to this path makes the NEXT
+   * connection present a different host key, while `knownHosts` keeps naming the
+   * original one. Empty when the switch is off.
+   *
+   * It exists for Q8/C3: the criterion is a count at the SERVER (zero
+   * signatures after the change), so the server is the one who must change.
+   * `rotateHostKey` is the protocol; this field is only the path the far side
+   * announced.
+   */
+  hostKeyCue: string
   /**
    * The directory of port-probe fixtures this run put in FRONT of the
    * session's PATH, or '' when it did not.
@@ -161,6 +173,9 @@ export async function stopSshd(fixture: SshdFixture): Promise<void> {
   if (fixture.portsTools !== '') {
     rmSync(fixture.portsTools, { recursive: true, force: true })
   }
+  if (fixture.hostKeyCue !== '') {
+    rmSync(path.dirname(fixture.hostKeyCue), { recursive: true, force: true })
+  }
 }
 
 /**
@@ -227,6 +242,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
   let knownHosts = ''
   let helperKillFile = ''
   let portsTools = ''
+  let hostKeyCue = ''
   const lines: string[] = []
   // A line can split across pipe chunks; hold the partial tail so READY is
   // never missed (the same hazard nocxify-journey.spec.ts records).
@@ -249,6 +265,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       if (trimmed.startsWith('KNOWNHOSTS=')) knownHosts = trimmed.slice(11)
       if (trimmed.startsWith('HELPERKILL=')) helperKillFile = trimmed.slice(11)
       if (trimmed.startsWith('PORTSTOOLS=')) portsTools = trimmed.slice(11)
+      if (trimmed.startsWith('HOSTKEYCUE=')) hostKeyCue = trimmed.slice(11)
       if (trimmed === 'READY' && addr && userKey && knownHosts) {
         clearTimeout(timer)
         const [host, port] = addr.split(':')
@@ -264,6 +281,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
           knownHosts,
           helperKillFile,
           portsTools,
+          hostKeyCue,
           lines: () => lines,
         })
       }
@@ -274,6 +292,67 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
     reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`))
   })
   return promise
+}
+
+/**
+ * The number of connections that have COMPLETED authentication, from the
+ * fixture's own running count (`AUTH=`). It is a state, not a log: the last
+ * value is the number, and a delta across an action is how a spec says "one
+ * sign-in" the way the criterion is written (Q6/C4, design §9).
+ */
+export function authenticatedConnections(fixture: SshdFixture): number {
+  const printed = fixture.lines().filter((line) => line.startsWith('AUTH='))
+  const last = printed.at(-1)
+  return last === undefined ? 0 : Number(last.slice('AUTH='.length))
+}
+
+/**
+ * The number of connections that reached USER AUTHENTICATION at all — one
+ * `CONN=` line each, printed when the client's first attempt of a real method
+ * arrives after key exchange.
+ *
+ * This is the server's count of sign-in attempts, and it is what C3 is stated
+ * in: a client that refuses a changed host key never finishes the handshake, so
+ * it never sends a signature and this number does not move. A connection that
+ * authenticated is counted here too, so a spec compares a delta and never an
+ * absolute.
+ */
+export function authAttempts(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('CONN=')).length
+}
+
+/**
+ * Replace the host key the fixture presents to the NEXT connection, and answer
+ * once the far side has done it.
+ *
+ * The caller supplies a fresh nonce per rotation (the gate is content-driven, so
+ * the same content twice is the same request). Waiting on the fixture's own
+ * answer is what keeps the spec deterministic: a cut that landed before the
+ * rotation would stage a reconnect onto the OLD key and assert nothing about the
+ * changed one.
+ */
+export async function rotateHostKey(fixture: SshdFixture, nonce: string): Promise<void> {
+  if (fixture.hostKeyCue === '') {
+    throw new Error('this fixture was started without -host-key-cue')
+  }
+  const answered = (): number =>
+    fixture.lines().filter((line) => line.startsWith('HOSTKEYROTATED=')).length
+  const before = answered()
+  writeFileSync(fixture.hostKeyCue, nonce + '\n')
+  const deadline = Date.now() + 10_000
+  for (;;) {
+    if (answered() > before) return
+    const failed = fixture.lines().find((line) => line.startsWith('HOSTKEYROTATEFAILED='))
+    if (failed !== undefined) {
+      throw new Error(`the fixture could not rotate its host key: ${failed}`)
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`the fixture did not answer the rotation cue ${nonce}`)
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 25)
+    await promise
+  }
 }
 
 /**

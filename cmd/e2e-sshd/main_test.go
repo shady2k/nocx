@@ -548,15 +548,14 @@ func serveFixture(t *testing.T, hostSigner, userSigner gossh.Signer, f serverFau
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go acceptor(ln, f, func(net.Conn) *gossh.ServerConfig {
-		return buildConfig(connConfig{
+	go acceptor(ln, f, perConnection(newHostKeyRing(hostSigner), func(net.Conn) connConfig {
+		return connConfig{
 			userSigner:    userSigner,
-			hostSigner:    hostSigner,
 			algorithms:    modernPubkeyAlgorithms,
 			faults:        f,
 			onAuthAttempt: func() {},
-		})
-	})
+		}
+	}))
 	return ln.Addr().String()
 }
 

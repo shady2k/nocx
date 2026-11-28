@@ -2656,6 +2656,11 @@ describe('the far helper axis gates the Files panel', () => {
 
     it.each([
       {
+        label: 'keeps the folders when the same shell re-attaches after an interrupt',
+        origins: [original, original],
+        expanded: true,
+      },
+      {
         label: 'keeps the folders after a duplicate observation',
         origins: [replacement, replacement],
         expanded: true,

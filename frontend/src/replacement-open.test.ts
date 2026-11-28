@@ -155,3 +155,144 @@ it('binds replacement open facts and the immediately following frame through the
     [],
   )
 })
+
+it('preserves verified cwd on same-shell reattach (newShell: false) and clears it on a new shell', async () => {
+  vi.stubGlobal('WebSocket', MockWebSocket)
+  const dispatcher = new Dispatcher(fixedEndpoint(9876))
+  client = new WSClient(dispatcher)
+  client.start()
+  await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull())
+  const ws = MockWebSocket.last!
+  ws.serverAccepts()
+  content = new TerminalContent(
+    client,
+    anchoredPane('pane-reattach-cwd'),
+    makeClipboard(),
+    new ClipboardGate(),
+    makeBanner(),
+    null,
+    () => {},
+    { profileId: 'p1', host: 'h' },
+  )
+  const tab = new Pane(
+    content,
+    {
+      surfaceType: SURFACE_TERMINAL,
+      singletonKey: null,
+      restoreDescriptor: { type: 'local' },
+      supportsAttention: true,
+      defaultTitle: 'Terminal',
+    },
+    1,
+    'tab-reattach-cwd',
+  )
+  document.body.append(tab.pane)
+  const starting = tab.start()
+  await vi.waitFor(() => expect(ws.requests().some((r) => r.method === 'open')).toBe(true))
+  const sid = '0123456789abcdef0011223344556688'
+  const replacementSid = '11223344556677889900aabbccddeeff'
+  const open = (sessionId: string, epoch: number, cwd: string): Open => ({
+    sessionId,
+    instanceId: 'fedcba9876543210fedcba9876543210',
+    sessionEpoch: epoch,
+    cwd,
+    integrationMode: 'helper',
+    workspaceId: 'workspace-real',
+    awaitsIntegration: true,
+    accessEpoch: 17,
+    effectiveSize: { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+    parent: null,
+  })
+  ws.deliverText({
+    jsonrpc: '2.0',
+    id: ws.requests().find((r) => r.method === 'open')!.id,
+    result: open(sid, 1, ''),
+  })
+  await starting
+
+  // Shell reports its verified working directory via OSC 7 (session.frame).
+  const frameWithCwd: SessionFrame = {
+    revision: 1,
+    geometry: { cols: 80, rows: 24, cellWidthPx: 9, cellHeightPx: 18, revision: 1 },
+    cursor: { x: 0, y: 0, visible: true },
+    state: {
+      bufferKind: 'normal',
+      bufferInstance: '1',
+      baseRow: 0,
+      bracketedPaste: false,
+      mouseTracking: false,
+      pointerShape: null,
+      title: 'repo',
+      cwd: { host: 'h', path: '/srv/project' },
+    },
+    rows: Array.from({ length: 24 }, () => ({ text: '' })),
+  }
+  ws.deliverBinary(
+    encodeFrame(sid, new TextEncoder().encode(JSON.stringify(frameWithCwd)), MSG_TYPE_METADATA),
+  )
+  await vi.waitFor(() =>
+    expect(content?.activeOrigin()).toMatchObject({ cwd: '/srv/project', cwdVerified: true }),
+  )
+
+  // Transport drops: session exits as interrupted.
+  ws.deliverText({
+    jsonrpc: '2.0',
+    method: 'exit',
+    params: { sessionId: sid, cause: 'interrupted' },
+  })
+  expect(content.activeOrigin()).toBeNull()
+
+  // Same shell comes back via pane.opened with newShell: false.
+  ws.deliverText({
+    jsonrpc: '2.0',
+    method: 'pane.opened',
+    params: {
+      paneId: 'pane-reattach-cwd',
+      generation: 2,
+      newShell: false,
+      replayFrom: 120,
+      open: open(sid, 2, '/srv/project'),
+    },
+  })
+  expect(content.activeOrigin()).toMatchObject({
+    sessionId: sid,
+    cwd: '/srv/project',
+    cwdVerified: true,
+  })
+
+  // A resent screen frame after reattach must also apply its cwd even when the
+  // session id is unchanged (and update if the shell cd'd while disconnected).
+  const frameAfterReattach: SessionFrame = {
+    ...frameWithCwd,
+    revision: 2,
+    state: { ...frameWithCwd.state, cwd: { host: 'h', path: '/srv/moved' } },
+  }
+  ws.deliverBinary(
+    encodeFrame(
+      sid,
+      new TextEncoder().encode(JSON.stringify(frameAfterReattach)),
+      MSG_TYPE_METADATA,
+    ),
+  )
+  await vi.waitFor(() =>
+    expect(content?.activeOrigin()).toMatchObject({ cwd: '/srv/moved', cwdVerified: true }),
+  )
+
+  // A replacement shell (newShell: true) must still start unverified (AD-5).
+  ws.deliverText({
+    jsonrpc: '2.0',
+    method: 'pane.opened',
+    params: {
+      paneId: 'pane-reattach-cwd',
+      generation: 3,
+      newShell: true,
+      replayFrom: 0,
+      open: open(replacementSid, 3, '/srv/project'),
+    },
+  })
+  expect(content.activeOrigin()).toMatchObject({
+    sessionId: replacementSid,
+    cwd: '/srv/project',
+    cwdVerified: false,
+  })
+})

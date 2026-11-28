@@ -16403,6 +16403,45 @@ describe('a Reconnect press that ends plain shells', () => {
     }
   })
 
+  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const firstEpoch = connectionEpochs.get(paneIdOf(content))
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // A newer observation arrives with the same shell count but a newer
+      // connectionEpoch: sending the old epoch would be rejected as stale.
+      publishUncounted(client, content, 2)
+      const secondEpoch = connectionEpochs.get(paneIdOf(content))
+      expect(secondEpoch).not.toBe(firstEpoch)
+
+      answer('Reconnect')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Pressing again confirms the newer offer and sends its fresh epoch.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Reconnect')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
   it('presses at once when the line has already named what a press ends', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(

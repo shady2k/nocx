@@ -254,6 +254,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.duration.minutes': '{minutes} мин {seconds} с',
   'scrollback.duration.hours': '{hours} ч {minutes} мин',
   'scrollback.duration.days': '{days} д {hours} ч',
+  'scrollback.newShell': 'Новая оболочка — процессы из прежней могут ещё работать',
 
   // ── Connections surface, portion 1 (frontend/src/connections.tsx) ──────
   'connection.retryShell': 'Повторить оболочку',

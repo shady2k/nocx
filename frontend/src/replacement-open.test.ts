@@ -310,7 +310,7 @@ it('preserves verified cwd on same-shell reattach (newShell: false) and clears i
 // (`pane.opened.newShell`) and not a renderer guess, so these drive
 // `pane.opened` the way the backend sends it.
 const BOUNDARY = '[data-reconnect-boundary="true"]'
-const NEW_SHELL_SENTENCE = 'New shell — the one above is gone'
+const NEW_SHELL_SENTENCE = 'New shell — what the old shell started may still be running'
 
 interface WirePane {
   readonly ws: InstanceType<typeof MockWebSocket>
@@ -423,10 +423,23 @@ it('draws the divider only for a shell that really was replaced', async () => {
     expect(wire.tab.pane.querySelector(BOUNDARY)).toBeNull()
 
     // The far helper still held the shell, so the pane took the SAME one back.
-    // Its process never ended: the divider is not drawn, and the absence in
-    // the transcript stays the `hostWindow` gap's to name.
+    // Deliver a real hostWindow output gap alongside the reattach: the divider
+    // is not drawn, and the silent hostWindow gap behavior stays intact.
     wire.opened(wire.sid, 2, false)
+    wire.ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'session.outputGap',
+      params: { sessionId: wire.sid, start: 0, end: 120, reason: 'hostWindow' },
+    })
     expect(wire.tab.pane.querySelector(BOUNDARY)).toBeNull()
+    expect(
+      wire.tab.pane.querySelectorAll(
+        '.nocx-recovery-notice, [data-notice-kind="live-output-gap"], .ui-status-card',
+      ),
+    ).toHaveLength(0)
+    expect((wire.content as unknown as { session: { sessionId: string } }).session.sessionId).toBe(
+      wire.sid,
+    )
 
     // The shell was confirmed absent and a replacement was opened. This is the
     // one case where the old shell's work may still be running on its host.
@@ -439,25 +452,68 @@ it('draws the divider only for a shell that really was replaced', async () => {
   }
 })
 
-it('keeps the drafted command across a replacement and sends nothing', async () => {
+it('keeps the drafted command across a replacement and sends nothing even after the new shell is ready', async () => {
   const wire = await mountWirePane('pane-draft')
   try {
     wire.typeDraft('make deploy')
     expect(wire.editorDoc()).toBe('make deploy')
 
     // The transport drops and the shell is gone: the pane comes back as a new
-    // shell on the same host.
+    // shell on the same host and reaches prompt_ready.
     wire.ws.deliverText({
       jsonrpc: '2.0',
       method: 'exit',
       params: { sessionId: wire.sid, cause: 'interrupted' },
     })
-    wire.opened('aabbccddeeff00112233445566778899', 2, true)
+    const replacementSid = 'aabbccddeeff00112233445566778899'
+    wire.opened(replacementSid, 2, true)
+    wire.ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'lifecycle.changed',
+      params: {
+        sessionId: replacementSid,
+        lane: 'lane-replacement',
+        lifecycle: 'prompt_ready',
+        domain: 'd-replacement',
+        epoch: 1,
+      },
+    })
+    const readyFrame: SessionFrame = {
+      revision: 1,
+      geometry: { cols: 80, rows: 24, cellWidthPx: 9, cellHeightPx: 18, revision: 1 },
+      cursor: { x: 0, y: 0, visible: true },
+      state: {
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        baseRow: 0,
+        bracketedPaste: false,
+        mouseTracking: false,
+        pointerShape: null,
+        title: null,
+        cwd: null,
+      },
+      rows: Array.from({ length: 24 }, (_, i) => ({ text: i === 0 ? 'prompt$' : '' })),
+    }
+    wire.ws.deliverBinary(
+      encodeFrame(
+        replacementSid,
+        new TextEncoder().encode(JSON.stringify(readyFrame)),
+        MSG_TYPE_METADATA,
+      ),
+    )
+    await vi.waitFor(() =>
+      expect(
+        (wire.content as unknown as { lifecycle: { state: { kind: string } } }).lifecycle.state
+          .kind,
+      ).toBe('prompt_ready'),
+    )
+    await Promise.resolve()
 
-    // C7: the line the person had not sent is still theirs, and it was not
-    // sent or re-run for them — re-running a command nobody pressed Enter on
-    // is how a deploy happens twice.
+    // C7: even after the replacement shell is ready at its prompt, the draft
+    // stays intact, remains editable, and zero session.intent requests are sent.
     expect(wire.editorDoc()).toBe('make deploy')
+    wire.typeDraft(' --dry-run')
+    expect(wire.editorDoc()).toBe('make deploy --dry-run')
     expect(wire.ws.requests().filter((r) => r.method === 'session.intent')).toEqual([])
   } finally {
     wire.teardown()

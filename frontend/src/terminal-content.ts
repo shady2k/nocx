@@ -98,7 +98,7 @@ import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
 import { ConnectionClient } from './connection/connection-client'
 import type { PaneConnection } from './generated/pane.connection'
-import { ConnectionStore } from './connection/connection-store'
+import { ConnectionStore, type ConnectionOffer } from './connection/connection-store'
 import { mountConnectionHead, type ConnectionHeadHandle } from './connection/connection-head'
 import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
@@ -5498,11 +5498,12 @@ export class TerminalContent extends BasePaneContent {
     }
     const offer = this._connectionStore.offer()
     if (offer === null) return false
-    if (!(await this._askBeforeThePressEndsShells(offer.endsShells))) {
+    if (!(await this._askBeforeThePressEndsShells(offer))) {
       // THE PRESS ENDED NOTHING because the person declined the question it
-      // asked. No observation follows a cancelled press, so the button's own
-      // pressed state is the pane's to release — otherwise the one action a
-      // lost pane offers would stay disabled for good.
+      // asked or the offer moved on while the dialog was open. No observation
+      // follows a cancelled press, so the button's own pressed state is the
+      // pane's to release — otherwise the one action a lost pane offers would
+      // stay disabled for good.
       this._connectionHead?.releasePress()
       return false
     }
@@ -5534,18 +5535,22 @@ export class TerminalContent extends BasePaneContent {
    * for a count the person never agreed to is not the answer they gave. That is
    * the same rule the reopen ask follows (`_maybeAskForTheReopensMethod`).
    */
-  private async _askBeforeThePressEndsShells(endsShells: number): Promise<boolean> {
+  private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
     if (!this._connectionStore.offerAsksFirst()) return true
     const proceed = await showConfirm(
       t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
-        n: endsShells,
+        n: offer.endsShells,
       }),
       t('connection.reconnect', 'Reconnect'),
       t('connection.cancel', 'Cancel'),
     )
     if (!proceed) return false
     const standing = this._connectionStore.offer()
-    return standing !== null && standing.endsShells === endsShells
+    return (
+      standing !== null &&
+      standing.connectionEpoch === offer.connectionEpoch &&
+      standing.endsShells === offer.endsShells
+    )
   }
 
   /**

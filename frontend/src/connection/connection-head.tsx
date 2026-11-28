@@ -46,6 +46,11 @@ export interface ConnectionHeadHandle {
    *  about the HOST outlives the attempt that produced it, so this is not a
    *  toast: it stays for as long as the pane does. */
   note(sentence: string | null): void
+  /** The press did not happen after all — a question the press had to ask was
+   *  answered "no" (design §5.4). A press that ends nothing has to give the
+   *  button back, and no observation follows a cancelled press, so nothing
+   *  else can release it. */
+  releasePress(): void
   dispose(): void
 }
 
@@ -417,6 +422,13 @@ export function mountConnectionHead(
     deps.onReconnect()
   }
 
+  // THE HEAD OWNS THE BUTTON'S PRESSED STATE, so it owns the one way a press
+  // can end without an observation: the person declined the question the press
+  // asked. Everything else waits for a new observation, which is a new answer.
+  const releasePress = (): void => {
+    setPressed(false)
+  }
+
   /** The axis action's press. A refresh carries the epoch of the observation
    *  that offered it — read now, from the same observation the button was
    *  drawn from — and a settings press opens the saved connection's editor. */
@@ -505,6 +517,7 @@ export function mountConnectionHead(
     note(sentence: string | null): void {
       setNote(sentence)
     },
+    releasePress,
     dispose(): void {
       window.clearInterval(tick)
       unsubscribe()

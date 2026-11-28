@@ -495,6 +495,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnect': 'Reconnect',
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
+  'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',
+  'connection.cancel': 'Cancel',
   'connection.typedNotSent':
     'The connection ended before your keys could be sent. Nothing was delivered.',
   'helper.starting': 'Preparing the nocx helper',

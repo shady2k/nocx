@@ -276,6 +276,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnect': 'Переподключить',
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
+  'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',
+  'connection.cancel': 'Отмена',
   'connection.typedNotSent':
     'Соединение завершилось раньше, чем удалось отправить нажатия. Ничего не доставлено.',
   'helper.starting': 'Готовим helper nocx',

@@ -265,6 +265,45 @@ function parseTransport(value: unknown): boolean {
 }
 
 /**
+ * The transport states whose head line ALREADY names what a press would end.
+ *
+ * The head appends "ends N shell(s)" to the states that have stopped working:
+ * `stalled`, `reconnecting`, `failed` and `ended` (connection-head.tsx). The
+ * person has read the number before reaching for the button, so the press is
+ * the answer (design §5.4: "When `stalled` has already said so on the head,
+ * the press is the answer").
+ */
+const STATES_THAT_SAY_WHAT_A_PRESS_ENDS: ReadonlySet<string> = new Set([
+  'stalled',
+  'reconnecting',
+  'failed',
+  'ended',
+])
+
+/**
+ * Whether pressing the backend's offer has to ask first, naming the plain
+ * shells it ends.
+ *
+ * THE QUESTION BELONGS TO THE CONNECTION, NOT TO THE PANE PRESSED (design
+ * §5.4). An offer that ends plain shells — the connection's own and those of
+ * everything dialled through it — takes those shells' work with it, so the
+ * number is said BEFORE the press rather than after it. A state whose line has
+ * already named the number is the exception, and it is the whole exception:
+ * there the press is the answer, and a dialog would be the product asking
+ * twice. `endsShells: 0` is not a question at all — nothing ends.
+ *
+ * The renderer decides nothing about WHEN the offer exists; that is the
+ * backend's (ADR-ba6xet1b). This function only says what a press of an offer
+ * that exists has to say first.
+ */
+export function reconnectAsksFirst(observation: PaneConnection | null): boolean {
+  if (observation === null) return false
+  const offer = observation.reconnect
+  if (offer === undefined || offer.endsShells === 0) return false
+  return !STATES_THAT_SAY_WHAT_A_PRESS_ENDS.has(observation.transport.state)
+}
+
+/**
  * One pane's connection, as the backend last answered it.
  *
  * Two refusals, and both are the same rule at two boundaries: an observation
@@ -345,6 +384,14 @@ export class ConnectionStore {
       connectionEpoch: observation.connectionEpoch,
       endsShells: observation.reconnect.endsShells,
     }
+  }
+
+  /** Whether this store's current offer ends plain shells the head has not yet
+   *  named — the one case a press has to ask about (design §5.4). Read from
+   *  the same observation as `offer()`, so the question and the press cannot
+   *  disagree about which moment they are about. */
+  offerAsksFirst(): boolean {
+    return reconnectAsksFirst(this.state?.observation ?? null)
   }
 
   onChange(listener: () => void): () => void {

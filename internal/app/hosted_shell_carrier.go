@@ -767,6 +767,14 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	// delivery mode (ADR-727g63tr decision 1 supersedes that place).
 	mode := hostModeFor(r.modes, fingerprint)
 	if err != nil {
+		// THIS MACHINE'S TRUST STORE CANNOT BE READ OR PARSED (nocx-oalo1.7.1).
+		// Falling through to the local opener would issue further handshakes
+		// (keep-alive hold, publish, spawn) only to read the exact same file.
+		// Fail closed on this first handshake with the typed error.
+		var khErr *ssh.ErrKnownHostsParse
+		if errors.As(err, &khErr) {
+			return transport.HostedSessionOpen{}, hold, true, err
+		}
 		// The connect-time helper ask (ADR-0068, owner's decision
 		// 2026-09-16). An unknown or changed host key is the ONE probe
 		// failure that also carries a fingerprint (deterministic from the

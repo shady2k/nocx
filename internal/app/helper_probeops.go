@@ -347,6 +347,8 @@ func translateProbeRefusal(host string, err error) error {
 	switch refusal.Code {
 	case proto.ErrCodeHostKeyPinMismatch:
 		return fmt.Errorf("ssh: probe lease for %s: %w", host, err)
+	case proto.ErrCodeKnownHostsInvalid:
+		return knownHostsErrorFromHelperRefusal(err)
 	case string(proto.ProbeHostKeyUnknown):
 		if ev, ok := decodeHostKeyEvidence(refusal.Details); ok {
 			return &ssh.ErrUnknownHostKey{

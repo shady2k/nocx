@@ -292,7 +292,11 @@ func dialFailure(err error) hostconn.Event {
 		// LOSS. A person cannot answer it from a host-key sheet — accepting
 		// would write into the file that cannot be read — and re-dialing
 		// reads the same bytes, so it is a refusal with no retry.
-		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseKnownHostsInvalid}
+		return hostconn.Event{
+			Kind:       hostconn.Refused,
+			Cause:      hostconn.CauseKnownHostsInvalid,
+			KnownHosts: hostconn.KnownHostsIssue{Path: knownHosts.Path, Line: knownHosts.Line},
+		}
 	}
 	var noMethod *ssh.ErrNoAuthMethod
 	if errors.As(err, &noMethod) {

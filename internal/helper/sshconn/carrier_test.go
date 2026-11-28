@@ -57,9 +57,22 @@ func TestDialFailureMapsTheLibrarysErrors(t *testing.T) {
 			// refusal: re-dialing would read the same file again. It must
 			// never be NeedsPerson — first contact is a question a person
 			// can answer, and a file nobody can read is not.
-			name:  "a known_hosts store that does not parse is a refusal no retry may touch",
-			err:   fmt.Errorf("ssh: handshake failed: %w", &ssh.ErrKnownHostsParse{Path: "/home/dev/.ssh/known_hosts", Line: 2}),
-			event: hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseKnownHostsInvalid},
+			name: "a known_hosts store that does not parse is a refusal carrying path and line",
+			err:  fmt.Errorf("ssh: handshake failed: %w", &ssh.ErrKnownHostsParse{Path: "/home/dev/.ssh/known_hosts", Line: 2}),
+			event: hostconn.Event{
+				Kind:       hostconn.Refused,
+				Cause:      hostconn.CauseKnownHostsInvalid,
+				KnownHosts: hostconn.KnownHostsIssue{Path: "/home/dev/.ssh/known_hosts", Line: 2},
+			},
+		},
+		{
+			name: "an unreadable known_hosts store carries path with zero line",
+			err:  &ssh.ErrKnownHostsParse{Path: "/home/dev/.ssh/known_hosts"},
+			event: hostconn.Event{
+				Kind:       hostconn.Refused,
+				Cause:      hostconn.CauseKnownHostsInvalid,
+				KnownHosts: hostconn.KnownHostsIssue{Path: "/home/dev/.ssh/known_hosts", Line: 0},
+			},
 		},
 		{
 			name:  "a transport that did not come up may be retried",

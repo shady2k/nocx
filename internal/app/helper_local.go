@@ -1156,6 +1156,10 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 			remote.IntegrationMode = string(mode)
 		}
 		if herr != nil {
+			var khErr *ssh.ErrKnownHostsParse
+			if errors.As(herr, &khErr) {
+				return hostedSpawnResult{}, herr
+			}
 			// A DEFINITIVE REJECTION IS THE ANSWER, NOT A SETBACK
 			// (nocx-1ebrs.18). The hold is an optimisation, so every failure
 			// that might still be recovered below is only a warning — but a
@@ -1204,6 +1208,10 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	perr := o.publishForPane(ctx, cfg)
 	endPublish(perr)
 	if perr != nil {
+		var khErr *ssh.ErrKnownHostsParse
+		if errors.As(perr, &khErr) {
+			return hostedSpawnResult{}, perr
+		}
 		if hostKeyPinMismatch(perr) {
 			authenticatedFingerprint = ""
 			cfg.Remote.HostKeyFingerprint = ""
@@ -1349,6 +1357,9 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// appeared at open time.
 		if hk := hostKeyErrorFromHelperRefusal(err); hk != err {
 			return res, hk
+		}
+		if kh := knownHostsErrorFromHelperRefusal(err); kh != err {
+			return res, kh
 		}
 		// And the server's "no" to every credential becomes a sentence a
 		// person acts on (nocx-1ebrs.44), not the handshake's own accounting.

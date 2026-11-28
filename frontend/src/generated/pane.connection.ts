@@ -136,15 +136,25 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, known-hosts-invalid, plain-only, profile-gone. Each needs a person, and nothing retries from here.
+         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Each needs a person, and nothing retries from here.
          */
         cause:
-          | 'host-key-changed'
-          | 'auth-rejected'
-          | 'no-auth-method'
-          | 'known-hosts-invalid'
-          | 'plain-only'
-          | 'profile-gone'
+          'host-key-changed' | 'auth-rejected' | 'no-auth-method' | 'plain-only' | 'profile-gone'
+        stateMs: number
+      }
+    | {
+        state: 'failed'
+        /**
+         * This machine's trust store could not be read or parsed.
+         */
+        cause: 'known-hosts-invalid'
+        /**
+         * Path to this machine's known_hosts file and (when a specific line failed to parse) the 1-based line number; omitted when the whole file could not be read.
+         */
+        knownHosts?: {
+          path: string
+          line?: number
+        }
         stateMs: number
       }
     | {

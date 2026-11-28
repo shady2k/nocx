@@ -913,3 +913,64 @@ func TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne(t *testing
 		t.Fatalf("second refusal = %+v, want sequence 2", got)
 	}
 }
+
+func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          1,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 7},
+		StateMs:      10,
+	})
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != "known-hosts-invalid" {
+		t.Fatalf("transport = %+v, want failed(known-hosts-invalid)", snap.Transport)
+	}
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 7 {
+		t.Fatalf("knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:7", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Unreadable file (line 0) also passes through with path and zero line.
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          2,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts"},
+		StateMs:      12,
+	})
+	snap = out.last()
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 0 {
+		t.Fatalf("unreadable knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:0", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Impossible shapes (knownHosts on another cause, or empty path) must be refused.
+	before := len(out.all())
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          3,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "auth-rejected",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 2},
+		StateMs:      15,
+	})
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          4,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "", Line: 2},
+		StateMs:      16,
+	})
+	if len(out.all()) != before {
+		t.Fatalf("refused malformed knownHosts events still emitted snapshots: before=%d after=%d", before, len(out.all()))
+	}
+}

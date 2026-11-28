@@ -120,6 +120,15 @@ const (
 	CauseTainted Cause = "tainted"
 )
 
+// KnownHostsIssue locates this machine's trust-store defect when a connection
+// fails with CauseKnownHostsInvalid: Path is the file that failed, and Line is
+// the 1-based offending line when known (0 when the whole file could not be
+// read). Kept as a value struct so State remains comparable.
+type KnownHostsIssue struct {
+	Path string
+	Line int
+}
+
 // State is one point of the machine. Only the fields its Kind names are set;
 // the rest are zero, so a state compares as a value and a test can state what
 // it expects in one literal.
@@ -131,6 +140,9 @@ type State struct {
 	// resumes where it stopped rather than at the beginning.
 	Attempt int   // Reconnecting: how many attempts have been made since it last worked.
 	Cause   Cause // Failed, Ended: why.
+	// KnownHosts is set on Failed(CauseKnownHostsInvalid) when the carrier
+	// reported the file path (and optional 1-based line) that failed.
+	KnownHosts KnownHostsIssue
 	// Silent is how long a Stalled connection has gone without an answer. It is
 	// a MEASUREMENT carried by the state, not a state of its own: a stalled
 	// connection that stays stalled has not changed what it is, only how long it
@@ -142,7 +154,8 @@ type State struct {
 // ignoring a measurement that only grew. The history and the log are a path,
 // and a connection that is still stalled has not moved along it.
 func samePoint(a, b State) bool {
-	return a.Kind == b.Kind && a.Stage == b.Stage && a.Wait == b.Wait && a.Attempt == b.Attempt && a.Cause == b.Cause
+	return a.Kind == b.Kind && a.Stage == b.Stage && a.Wait == b.Wait &&
+		a.Attempt == b.Attempt && a.Cause == b.Cause && a.KnownHosts == b.KnownHosts
 }
 
 func (s State) String() string {
@@ -197,11 +210,12 @@ const (
 
 // Event is one fact the supervisor feeds the machine.
 type Event struct {
-	Kind   EventKind
-	Stage  Stage
-	Wait   WaitKind
-	Cause  Cause
-	Silent time.Duration
+	Kind       EventKind
+	Stage      Stage
+	Wait       WaitKind
+	Cause      Cause
+	KnownHosts KnownHostsIssue
+	Silent     time.Duration
 }
 
 // Next is the whole machine: one state and one event in, one state out.
@@ -240,7 +254,11 @@ func Next(state State, event Event) State {
 		case Lost:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Refused:
-			return State{Kind: Failed, Cause: event.Cause}
+			var kh KnownHostsIssue
+			if event.Cause == CauseKnownHostsInvalid {
+				kh = event.KnownHosts
+			}
+			return State{Kind: Failed, Cause: event.Cause, KnownHosts: kh}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}
 		}

@@ -183,8 +183,13 @@ type ConnectionStateEvent struct {
 	// key-signature.
 	Person string `json:"person,omitempty"`
 	// Cause is why a failed or ended connection stopped: host-key-changed,
-	// auth-rejected, no-auth-method, lost-link, released, silence, tainted.
+	// auth-rejected, no-auth-method, known-hosts-invalid, lost-link, released,
+	// silence, tainted.
 	Cause string `json:"cause,omitempty"`
+	// KnownHosts names this machine's trust-store file and (when a specific
+	// line failed to parse) 1-based line number when State is failed and Cause
+	// is known-hosts-invalid. Absent for every other state and cause.
+	KnownHosts *KnownHostsFailure `json:"knownHosts,omitempty"`
 	// Attempt is how many attempts a reconnecting connection has made since it
 	// last worked.
 	Attempt int `json:"attempt,omitempty"`

@@ -788,6 +788,20 @@ func classifyDialRefusal(err error) (*proto.Refusal, bool) {
 	if errors.As(err, &refusal) {
 		return refusal, true
 	}
+	var knownHosts *ssh.ErrKnownHostsParse
+	if errors.As(err, &knownHosts) {
+		var details json.RawMessage
+		if knownHosts.Path != "" {
+			if raw, merr := json.Marshal(proto.KnownHostsFailure{Path: knownHosts.Path, Line: knownHosts.Line}); merr == nil {
+				details = raw
+			}
+		}
+		return &proto.Refusal{
+			Code:    proto.ErrCodeKnownHostsInvalid,
+			Message: knownHosts.Error(),
+			Details: details,
+		}, true
+	}
 	outcome, detail, unclassified := ssh.ClassifyProbeError(err)
 	if unclassified != nil {
 		return nil, false

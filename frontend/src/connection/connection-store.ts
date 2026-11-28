@@ -236,6 +236,13 @@ function shellFailureRelations(value: Record<string, unknown>): boolean {
   return true
 }
 
+function parseKnownHostsFailure(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!isRecord(value) || !onlyKeys(value, ['path', 'line'])) return false
+  if (!isString(value.path)) return false
+  return value.line === undefined || isPositiveInteger(value.line)
+}
+
 /** The transport branch, by its state's own required and forbidden fields. */
 function parseTransport(value: unknown): boolean {
   if (!isRecord(value) || !isString(value.state)) return false
@@ -260,6 +267,9 @@ function parseTransport(value: unknown): boolean {
     case 'reconnecting':
       return allowedFor(['attempt']) && isPositiveInteger(value.attempt)
     case 'failed':
+      if (value.cause === 'known-hosts-invalid') {
+        return allowedFor(['cause', 'knownHosts']) && parseKnownHostsFailure(value.knownHosts)
+      }
       return allowedFor(['cause']) && isEnum(value.cause, FAILED_CAUSES)
     case 'ended':
       return allowedFor(['cause']) && isEnum(value.cause, ENDED_CAUSES)

@@ -299,7 +299,74 @@
         "cause": {
           "description": "Why a connection stopped or lost its transport. REQUIRED for failed, ended and reconnecting; forbidden otherwise. On reconnecting it is what tells a network-class loss (retryable) from a silence close or a taint (not), so the number is not decoration.",
           "type": "string",
-          "enum": ["host-key-changed", "auth-rejected", "no-auth-method", "known-hosts-invalid"]
+          "enum": ["host-key-changed", "auth-rejected", "no-auth-method"]
+        },
+        "plainShells": {
+          "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "roundTripMs": {
+          "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "slow": {
+          "description": "Whether the backend GRADES that measurement slow. Sent rather than left to a reader to threshold, because the grade has hysteresis.",
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "description": "This machine's known_hosts store could not be read or failed to parse; nothing retries from here.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId", "seq", "state", "stateMs", "generation", "cause"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "const": "failed"
+        },
+        "connectionId": {
+          "description": "The supervisor's connection, the same value the `connection` op answered for the destination. A destination digest: it survives a helper replacement, which is why the sequence below is fenced by the source instance the coordinator stamps on delivery.",
+          "type": "string",
+          "minLength": 1
+        },
+        "seq": {
+          "description": "Monotonic per connection for the life of ONE helper instance's supervisor. A receiver drops anything not greater than the last sequence it applied, and resets that sequence when the helper instance changes; that pair is how a late observation of an older moment is refused without refusing a replacement's first one.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "stateMs": {
+          "description": "How long the connection has been in this state, at the observation, in milliseconds. The renderer ticks it locally from here, so a quiet connection costs no frames. Always present, including on a still-silent stalled connection whose measurement grew.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "description": "Which LINK of the supervisor this observation is about: a monotonic identifier of the transport, not a count of links. It moves when a link is admitted and again when that link is retired or detached, so consecutive links do not have consecutive numbers — the first link is 1, its retirement 2, the second link 3 — and an observation taken while there is no link carries the number the retirement produced. Zero means no link has ever existed for this connection. Readers compare numbers (`!=`, `<`) and never read a value as an index. It is on the wire because it cannot be derived here: a `reconnecting` overtaken by `connected` arrives as one `connected`, so a coordinator that must drop what belongs to a link it has lost would otherwise be guessing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "cause": {
+          "description": "This machine's trust store could not be read or parsed.",
+          "type": "string",
+          "const": "known-hosts-invalid"
+        },
+        "knownHosts": {
+          "description": "Path to this machine's known_hosts file and (when a specific line failed to parse) the 1-based line number; omitted when the whole file could not be read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         },
         "plainShells": {
           "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",

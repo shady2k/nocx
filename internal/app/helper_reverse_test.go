@@ -579,13 +579,13 @@ func TestTheHostKeyHandlerRefusesAStoreThatDoesNotParse(t *testing.T) {
 		t.Fatalf("home: %v", err)
 	}
 	store := filepath.Join(home, ".ssh", "known_hosts")
-	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
-		t.Fatalf("prepare store dir: %v", err)
+	if mkdirErr := os.MkdirAll(filepath.Dir(store), 0o700); mkdirErr != nil {
+		t.Fatalf("prepare store dir: %v", mkdirErr)
 	}
-	if err := os.WriteFile(store, []byte(
+	if writeErr := os.WriteFile(store, []byte(
 		knownhosts.Line([]string{f.host}, key)+"\n"+
-			"db.example.com ssh-ed25519 not-base64!!\n"), 0o600); err != nil {
-		t.Fatalf("write %s: %v", store, err)
+			"db.example.com ssh-ed25519 not-base64!!\n"), 0o600); writeErr != nil {
+		t.Fatalf("write %s: %v", store, writeErr)
 	}
 
 	_, err = f.handlers.verifyHostKey(context.Background(), params(t, proto.VerifyHostKeyParams{

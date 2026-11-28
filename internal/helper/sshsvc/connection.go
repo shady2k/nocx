@@ -413,6 +413,12 @@ func connectionEvent(f hostconn.Facts) proto.ConnectionStateEvent {
 		ev.Person = string(f.State.Wait)
 	case hostconn.Failed, hostconn.Ended:
 		ev.Cause = string(f.State.Cause)
+		if f.State.Kind == hostconn.Failed && f.State.Cause == hostconn.CauseKnownHostsInvalid && f.State.KnownHosts.Path != "" {
+			ev.KnownHosts = &proto.KnownHostsFailure{
+				Path: f.State.KnownHosts.Path,
+				Line: f.State.KnownHosts.Line,
+			}
+		}
 	case hostconn.Reconnecting:
 		// THE CAUSE RIDES A RECONNECTING STATE TOO, and it is load-bearing:
 		// only a network-class loss is retried automatically (design §5.3), so a

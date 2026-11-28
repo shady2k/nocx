@@ -490,6 +490,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.waitingServer': 'Waiting for the server',
   'connection.attempt': 'attempt {n}',
   'connection.failed': 'Failed',
+  'connection.knownHostsParseFailed':
+    'this machine\u2019s known_hosts file does not parse ({path}, line {line})',
+  'connection.knownHostsReadFailed': 'this machine\u2019s known_hosts file cannot be read ({path})',
+  'connection.knownHostsInvalid': 'this machine\u2019s known_hosts file cannot be read',
   'connection.ended': 'Connection ended',
   'connection.busy': 'Connecting',
   'connection.reconnect': 'Reconnect',

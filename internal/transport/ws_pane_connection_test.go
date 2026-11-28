@@ -90,18 +90,38 @@ func TestPaneConnectionDTOConformsToContract(t *testing.T) {
 		})
 	}
 
-	t.Run("a failed connection names an unusable trust store", func(t *testing.T) {
-		// THIS MACHINE'S STORE, NOT THE HOST'S ANSWER (nocx-oalo1.7.1): the
-		// renderer draws it as a failure no retry changes, so the schema has
-		// to admit the cause the helper now publishes — a rejected frame is a
-		// pane stuck on "Connecting" for ever.
+	t.Run("a failed connection names an unusable trust store with path and line", func(t *testing.T) {
 		p := paneConnectionStates()["failed"]
 		p.Transport.Cause = "known-hosts-invalid"
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts", Line: 2}
 		raw, err := json.Marshal(p)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid")
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid parse")
+
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts"}
+		raw, err = json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid unreadable")
+
+		p.Transport.KnownHosts = nil
+		raw, err = json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid fallback")
+	})
+	t.Run("knownHosts is rejected on non-known-hosts-invalid failed causes", func(t *testing.T) {
+		p := paneConnectionStates()["failed"]
+		p.Transport.Cause = "auth-rejected"
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts", Line: 2}
+		raw, _ := json.Marshal(p)
+		if err := validateJSONErr(schema, raw); err == nil {
+			t.Fatal("the schema admitted knownHosts on auth-rejected")
+		}
 	})
 	t.Run("an opening may not carry a cause", func(t *testing.T) {
 		p := paneConnectionStates()["opening"]

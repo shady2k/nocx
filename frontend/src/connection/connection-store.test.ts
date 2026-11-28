@@ -116,6 +116,10 @@ describe('parsePaneConnection', () => {
       { state: 'stalled', stateMs: 1, plainShells: 1, lookAnsweredAt: '2026-11-14T00:00:00Z' },
       { state: 'reconnecting', attempt: 3, stateMs: 1 },
       { state: 'failed', cause: 'no-auth-method', stateMs: 1 },
+      // This machine's own trust store, not the host's answer: the renderer
+      // must keep an observation that says so instead of dropping the whole
+      // frame and leaving the head on "Connecting".
+      { state: 'failed', cause: 'known-hosts-invalid', stateMs: 1 },
       { state: 'ended', cause: 'silence', stateMs: 1 },
       { state: 'plain', stateMs: 1 },
     ]

@@ -90,6 +90,19 @@ func TestPaneConnectionDTOConformsToContract(t *testing.T) {
 		})
 	}
 
+	t.Run("a failed connection names an unusable trust store", func(t *testing.T) {
+		// THIS MACHINE'S STORE, NOT THE HOST'S ANSWER (nocx-oalo1.7.1): the
+		// renderer draws it as a failure no retry changes, so the schema has
+		// to admit the cause the helper now publishes — a rejected frame is a
+		// pane stuck on "Connecting" for ever.
+		p := paneConnectionStates()["failed"]
+		p.Transport.Cause = "known-hosts-invalid"
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid")
+	})
 	t.Run("an opening may not carry a cause", func(t *testing.T) {
 		p := paneConnectionStates()["opening"]
 		p.Transport.Cause = "auth-rejected"

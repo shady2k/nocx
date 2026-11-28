@@ -59,6 +59,12 @@ const FAILED_CAUSES = [
   'host-key-changed',
   'auth-rejected',
   'no-auth-method',
+  // THIS machine's trust store, not the host's answer: a file that cannot be
+  // read, or a line in it that does not parse. It is in the failed set and not
+  // among the waits because nobody can answer it from a host-key sheet —
+  // accepting would write into the file that cannot be read — and nothing
+  // retries from it.
+  'known-hosts-invalid',
   'plain-only',
   'profile-gone',
 ] as const

@@ -1089,6 +1089,37 @@ func (s *reverseSigner) sign(data []byte, algorithm string) (*gossh.Signature, e
 	return &sig, nil
 }
 
+// knownHostsErrorFromRefusal re-types the coordinator's "the store does not
+// parse" refusal into the typed error this package's carrier already refuses
+// on.
+//
+// IT IS THE MIRROR OF hostKeyErrorFromHelperRefusal (internal/app), and it
+// exists for the same reason: Go values do not cross the helper's wire, so a
+// fact the coordinator decided arrives as a code and is REBUILT here rather
+// than forwarded. Without it the helper's handshake would fail with an opaque
+// refusal, the carrier would read that as a lost link, and a file nobody can
+// read would be retried until somebody stopped it — the one outcome a trust
+// store that does not parse must never produce.
+//
+// Every other error, including a refusal with a different code, is returned
+// unchanged.
+func knownHostsErrorFromRefusal(err error) error {
+	var refusal *proto.Refusal
+	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeKnownHostsInvalid {
+		return err
+	}
+	var details proto.KnownHostsFailure
+	if len(refusal.Details) > 0 {
+		// A refusal whose details do not decode still means the store is
+		// unusable; the sentence that carries the path is the report then.
+		_ = json.Unmarshal(refusal.Details, &details)
+	}
+	if details.Path == "" {
+		return &ssh.ErrKnownHostsParse{Err: refusal}
+	}
+	return &ssh.ErrKnownHostsParse{Path: details.Path, Line: details.Line, Err: refusal}
+}
+
 // hostKeyCallback answers x/crypto/ssh's host-key question with the
 // coordinator's verdict.
 //
@@ -1128,7 +1159,7 @@ func (s *Service) verifyHostKey(ctx context.Context, conn *host.Host, acceptOnTr
 		Key:            blob,
 	}, &out)
 	if err != nil {
-		return err
+		return knownHostsErrorFromRefusal(err)
 	}
 
 	switch out.Verdict {

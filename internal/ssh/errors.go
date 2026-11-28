@@ -150,6 +150,40 @@ func (e *ErrUnknownHostKey) Error() string {
 		e.Addr, e.KeyAlgo, e.Fingerprint)
 }
 
+// ErrKnownHostsParse is returned when this machine's known_hosts store cannot
+// be read or does not parse, and it is deliberately NOT ErrUnknownHostKey.
+//
+// The two used to be one answer, and that was the defect: a store knownhosts
+// refuses was reported as first contact, so every host on the machine read as a
+// host nobody had ever trusted and nocx offered the mild accept for a file
+// whose meaning it had never established. Accepting a key then writes into the
+// same file that cannot be read, so the "trust" lands where nothing will ever
+// verify it.
+//
+// A store we cannot read is a refusal a retry cannot change: the fix is a
+// person editing the file, never another handshake. That is why it is a typed
+// error of its own — the connection surface tells it apart from first contact
+// and from a changed key, and nothing retries from it.
+//
+// Line is 1-based and names the offending line when the failure is tied to one.
+// It is zero when the whole file could not be read (a permission, a directory
+// in its place): there is no line to blame, and inventing one would send a
+// person to edit content that is not the problem.
+type ErrKnownHostsParse struct {
+	Path string
+	Line int
+	Err  error
+}
+
+func (e *ErrKnownHostsParse) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("known_hosts %s:%d does not parse: %v", e.Path, e.Line, e.Err)
+	}
+	return fmt.Sprintf("known_hosts %s cannot be read: %v", e.Path, e.Err)
+}
+
+func (e *ErrKnownHostsParse) Unwrap() error { return e.Err }
+
 // ErrEncryptedKey is returned when a private key requires a passphrase.
 type ErrEncryptedKey struct {
 	Path string

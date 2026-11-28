@@ -143,6 +143,25 @@ describe('the connection head', () => {
     ).toBe('failed')
   })
 
+  it('blames this machine\u2019s trust store, not the host, when known_hosts does not parse', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'failed', cause: 'known-hosts-invalid', stateMs: 10 },
+      }),
+    )
+    // The failure is the local file, and the sentence has to say so: a person
+    // shown "the host key changed" here would go looking at a machine that
+    // did nothing wrong.
+    expect(line()).toContain('known_hosts')
+    expect(line()).toContain('does not parse')
+    expect(line()).not.toContain('host key changed')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+    ).toBe('failed')
+  })
+
   it('shows Reconnect exactly when the observation carries the offer, and says what it ends', () => {
     mount()
     wire.deliver(

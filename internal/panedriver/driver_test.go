@@ -424,6 +424,24 @@ func TestTheStateCarriesTheMeasurements(t *testing.T) {
 	}
 }
 
+// TestAnUnusableKnownHostsStoreIsDrawnAsAFailure: the cause a person must see
+// is the one this side of the connection owns, and a driver that refused it
+// would drop every frame and leave the head claiming it was still opening.
+func TestAnUnusableKnownHostsStoreIsDrawnAsAFailure(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+	apply(d, proto.ConnectionStateEvent{
+		ConnectionID: "conn-a", Seq: 1, State: proto.ConnectionFailed,
+		Cause: "known-hosts-invalid", StateMs: 5,
+	})
+	waittest.WaitFor(t, "the failure observation", func() bool {
+		return out.last().Transport.State == proto.ConnectionFailed
+	})
+	if got := out.last().Transport.Cause; got != "known-hosts-invalid" {
+		t.Fatalf("cause = %q, want known-hosts-invalid", got)
+	}
+}
+
 // TestAStateWithoutItsCompanionIsRefused: the helper's event is fenced on what
 // a state makes true, and a malformed one is dropped rather than drawn.
 func TestAStateWithoutItsCompanionIsRefused(t *testing.T) {

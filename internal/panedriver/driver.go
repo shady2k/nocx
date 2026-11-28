@@ -1059,7 +1059,12 @@ func fromEvent(ev proto.ConnectionStateEvent) (Transport, *Quality, error) {
 	case proto.ConnectionFailed, proto.ConnectionEnded:
 		valid := false
 		if ev.State == proto.ConnectionFailed {
-			valid = ev.Cause == "host-key-changed" || ev.Cause == "auth-rejected" || ev.Cause == "no-auth-method"
+			// known-hosts-invalid is THIS side's trust store being unusable.
+			// It is a failed state and not a wait: there is no question a
+			// person can answer from a host-key sheet, and no retry reads a
+			// different file.
+			valid = ev.Cause == "host-key-changed" || ev.Cause == "auth-rejected" ||
+				ev.Cause == "no-auth-method" || ev.Cause == "known-hosts-invalid"
 		} else {
 			valid = ev.Cause == "lost-link" || ev.Cause == "released" || ev.Cause == "silence" || ev.Cause == "tainted"
 		}

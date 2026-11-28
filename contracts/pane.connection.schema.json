@@ -346,19 +346,20 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["state", "cause", "stateMs"],
-          "description": "The far side refused in a way no retry changes. Reconnect is the way out.",
+          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, known-hosts-invalid, plain-only, profile-gone. Nothing retries from here; known-hosts-invalid is this machine's own trust store and is fixed by editing it, never by accepting a key.",
           "properties": {
             "state": {
               "type": "string",
               "const": "failed"
             },
             "cause": {
-              "description": "host-key-changed, auth-rejected, no-auth-method, profile-gone. Each needs a person, and nothing retries from here.",
+              "description": "host-key-changed, auth-rejected, no-auth-method, known-hosts-invalid, plain-only, profile-gone. Each needs a person, and nothing retries from here.",
               "type": "string",
               "enum": [
                 "host-key-changed",
                 "auth-rejected",
                 "no-auth-method",
+                "known-hosts-invalid",
                 "plain-only",
                 "profile-gone"
               ]

@@ -98,6 +98,12 @@ const (
 	// CauseNoAuthMethod is this side having nothing to offer: a configuration
 	// answer, not a server one.
 	CauseNoAuthMethod Cause = "no-auth-method"
+	// CauseKnownHostsInvalid is THIS side's trust store being unusable: the
+	// file exists and cannot be read, or a line in it does not parse. It is
+	// not the far side refusing anything, and it is not first contact either
+	// — nobody can say what the file records — so it is a refusal no retry
+	// changes: every attempt would read the same bytes.
+	CauseKnownHostsInvalid Cause = "known-hosts-invalid"
 	// CauseLostLink is the transport ending under a connection somebody still
 	// holds: a cut wire, a rebooted host, a NAT that dropped the flow.
 	CauseLostLink Cause = "lost-link"

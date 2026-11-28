@@ -1102,6 +1102,15 @@ const (
 	// ErrCodeHostKeyPinMismatch means the acquired connection does not match
 	// the host key the caller previously accepted. It is not a trust prompt.
 	ErrCodeHostKeyPinMismatch = "host-key-pin-mismatch"
+	// ErrCodeKnownHostsInvalid means THIS side's known_hosts file cannot be
+	// read or does not parse, and it is the one host-key class that is not a
+	// verdict about the peer at all. It crosses as its own code because an
+	// unknown key must raise the accept sheet and a changed key the mismatch
+	// warning — while this one must raise neither: accepting a key would write
+	// into a file nobody can read. Its Details carries KnownHostsFailure, so
+	// the helper rebuilds ssh.ErrKnownHostsParse with the file and line the
+	// coordinator saw instead of a message somebody has to parse.
+	ErrCodeKnownHostsInvalid = "known-hosts-invalid"
 )
 
 // # The codes an OPEN ends in, and why they are the probe's own spellings
@@ -1146,4 +1155,20 @@ type HostKeyEvidence struct {
 	// changed key can never be rendered without the value it changed from.
 	Fingerprint string `json:"fingerprint"`
 	Expected    string `json:"expected,omitempty"`
+}
+
+// KnownHostsFailure is what a store that does not parse knows about itself: the
+// file, and the line in it when the failure is tied to one.
+//
+// It crosses because the helper is the party that must fail CLOSED, and it can
+// only do that on a fact rather than on a sentence. The coordinator's message
+// already names both (ssh.ErrKnownHostsParse formats them), but rebuilding a
+// typed error by re-reading prose is how two answers to "which line is wrong"
+// start disagreeing the first time the wording changes.
+//
+// Line is zero when the whole file could not be read: there is no line to
+// blame, and the failure is still not first contact.
+type KnownHostsFailure struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
 }

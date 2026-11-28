@@ -136,10 +136,15 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, profile-gone. Each needs a person, and nothing retries from here.
+         * host-key-changed, auth-rejected, no-auth-method, known-hosts-invalid, plain-only, profile-gone. Each needs a person, and nothing retries from here.
          */
         cause:
-          'host-key-changed' | 'auth-rejected' | 'no-auth-method' | 'plain-only' | 'profile-gone'
+          | 'host-key-changed'
+          | 'auth-rejected'
+          | 'no-auth-method'
+          | 'known-hosts-invalid'
+          | 'plain-only'
+          | 'profile-gone'
         stateMs: number
       }
     | {

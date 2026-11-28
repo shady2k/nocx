@@ -107,6 +107,11 @@ const FAILED_WORDS: Record<string, string> = {
   'host-key-changed': 'the host key changed, and nothing signs in over a new one',
   'auth-rejected': 'the server rejected the sign-in',
   'no-auth-method': 'nothing to sign in with \u2014 this connection has no key, agent or password',
+  // The one sentence here about THIS machine rather than about the host, and
+  // it says what a person can do: the file is theirs, and the backend's own
+  // message names the line. Nothing about the destination is wrong.
+  'known-hosts-invalid':
+    'this machine\u2019s known_hosts file cannot be read \u2014 a line in it does not parse',
   'plain-only': 'this connection needs plain ssh',
   'profile-gone': 'the saved connection is gone',
 }

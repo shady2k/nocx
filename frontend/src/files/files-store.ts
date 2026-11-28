@@ -1540,8 +1540,11 @@ export function createFilesTreeStore(services: FilesPanelServices): FilesTreeSto
     // observation. Its serving observation supplies the identity to compare.
     if (sameSshPane(held.origin, next) && helperGate(next) !== null) return null
     interruptedScope = null
+    // The returning SSH pane may carry either a replacement sessionId or the
+    // SAME sessionId when the far helper kept the shell alive across the cut
+    // (nocx-oalo1.7.2, design §5.4). Either way, the tree belongs to this pane
+    // on this connection and its expanded folders stay open.
     return sameSshPane(held.origin, next) &&
-      held.origin.sessionId !== next.sessionId &&
       held.origin.connection?.connectionId === next.connection?.connectionId
       ? held.root
       : null

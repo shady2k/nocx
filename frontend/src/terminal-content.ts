@@ -2255,11 +2255,23 @@ export class TerminalContent extends BasePaneContent {
 
   /** A replacement is an open answered by notification. Register and wire it
    * synchronously, before the socket can deliver its first frame. */
-  private _adoptReplacement(result: OpenResult): void {
+  private _adoptReplacement(result: OpenResult, newShell: boolean, replayFrom: number): void {
     if (this._disposed) return
-    const session = this.client.adoptOpen(result, this._reportedSize())
-    if (this.session !== null) this.scrollback?.blockManager.markReconnected()
-    void this._bindSession(new AbortController().signal, 'rebind', session).catch(
+    // The stream's own resume point rides the answer (AD-9): a taken-back
+    // shell continues where this machine's recording ends, and the client's
+    // cursor has to be that number or its acks name bytes nobody sent.
+    const session = this.client.adoptOpen(result, this._reportedSize(), {
+      takenBack: !newShell,
+      replayFrom,
+    })
+    // THE DIVIDER IS THE BACKEND'S ANSWER, NOT A GUESS (design §5.4). A pane
+    // that took its running shell back re-adopts the SAME host session and its
+    // process never ended, so a boundary line above it would be a claim the
+    // product cannot support. newShell is true only when a replacement shell
+    // was really opened, which is the one case where the previous shell may
+    // still be running on its host.
+    if (newShell) this.scrollback?.blockManager.markReconnected()
+    void this._bindSession(new AbortController().signal, 'rebind', session, !newShell).catch(
       (err: unknown) => {
         log.warn('nocx: the replacement session could not be adopted', {
           pane: this.pane.paneId,
@@ -2540,7 +2552,9 @@ export class TerminalContent extends BasePaneContent {
     )
     this._connectionClient = new ConnectionClient(this.client)
     this._connectionUnsub = this._connectionStore.onChange(() => this._publishConnectionState())
-    this._openedUnsub = this._connectionStore.onOpened(({ open }) => this._adoptReplacement(open))
+    this._openedUnsub = this._connectionStore.onOpened(({ open, newShell, replayFrom }) =>
+      this._adoptReplacement(open, newShell, replayFrom),
+    )
   }
 
   /**
@@ -5579,7 +5593,22 @@ export class TerminalContent extends BasePaneContent {
     mode: 'first' | 'rebind' | 'recover',
     /** The open result already registered by the client. */
     preset?: SessionHandle,
+    /** True when pane.opened re-attached the same running shell (newShell: false). */
+    takenBack = false,
   ): Promise<'bound' | 'uncertain' | 'aborted'> {
+    // A RE-ATTACHED SHELL NEVER EXITED (nocx-oalo1.7.2, design §5.4): it is
+    // still standing in the verified directory it last reported via OSC 7, and
+    // because it is already at its prompt no fresh OSC 7 arrives on reattach.
+    // Carry that verified cwd and title across the rebind; a replacement shell
+    // (takenBack === false) still starts unverified per AD-5.
+    const carriedEnv =
+      takenBack &&
+      preset !== undefined &&
+      this.session?.sessionId === preset.sessionId &&
+      this._cwdVerified &&
+      this._cwd !== ''
+        ? { cwd: this._cwd, cwdVerified: true, programTitle: this.programTitle }
+        : null
     // Bumped for every bind, including this one: the recovery-ack claim
     // further below (_recoveryAckClaim) reads this._bindGeneration directly
     // to tell its own bind apart from a later one. Advancing it here has no
@@ -5925,7 +5954,7 @@ export class TerminalContent extends BasePaneContent {
     // raw shell and release held type-ahead before the session had a verdict.
     this._awaitsIntegration = session.awaitsIntegration
     this._bind.sessionId = session.sessionId
-    this._resetFrameMetadataSession(session.sessionId)
+    this._resetFrameMetadataSession(session.sessionId, true)
     // THE LIVE TIER'S PAGE SEAM (nocx-zg3k3.10.4): the session's
     // historyPage call and its rows carrier, handed to the surface in one
     // bind. A rebind replaces both with the new session's — a new session
@@ -6043,8 +6072,8 @@ export class TerminalContent extends BasePaneContent {
     // populated by its own reports, exactly as the parent was.
     this.env = new DomainEnvironmentProjection(this.lifecycle, () => this._applyEnvironmentView())
     this.env.seedLane({
-      cwd: session.cwd || '',
-      cwdVerified: false,
+      cwd: carriedEnv?.cwd ?? (session.cwd || ''),
+      cwdVerified: carriedEnv?.cwdVerified ?? false,
       host: this.sshOpts?.host || '',
       user: this.sshOpts?.user ?? '',
       isLocal: !this.sshOpts,
@@ -6053,7 +6082,7 @@ export class TerminalContent extends BasePaneContent {
       // name"; the tab now names itself (`connectionTitle` below), so the
       // stand-in only made a stale address outrank the connection's name
       // (nocx-ouru5.1.2).
-      programTitle: '',
+      programTitle: carriedEnv?.programTitle ?? '',
     })
     this.env.attach()
 
@@ -8464,8 +8493,8 @@ export class TerminalContent extends BasePaneContent {
     })
   }
 
-  private _resetFrameMetadataSession(sessionId: string): void {
-    if (this._metadataSessionId === sessionId) return
+  private _resetFrameMetadataSession(sessionId: string, force = false): void {
+    if (!force && this._metadataSessionId === sessionId) return
     this._metadataSessionId = sessionId
     this._frameTitle = undefined
     this._frameCwdPath = undefined

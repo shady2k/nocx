@@ -259,6 +259,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.retryShell': 'Повторить оболочку',
   'connection.retryShellTitle': 'Открыть новую оболочку на этом соединении',
   'connection.shellFailed': 'Оболочка не запустилась',
+  'connection.shellWaiting': 'Ждём ответа хоста',
   'connection.lost': 'Соединение потеряно',
   'connection.notAnswering': 'Хост не отвечает',
   'connection.endsShells': 'завершит оболочек: {n}',

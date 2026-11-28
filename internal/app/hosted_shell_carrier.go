@@ -640,6 +640,24 @@ func (r *helperRegistry) SessionEnded(sid session.ID) {
 	r.tearDownFarToolSocket(sid)
 }
 
+// SessionTransportLost closes the dead helper client and tears down the far
+// tool socket after a transport drop, while keeping the hostedShellCarrier
+// registered so a reconnect can dial a fresh lane and ask the far helper
+// whether the shell is still running (design §5.4, D1, C16).
+func (r *helperRegistry) SessionTransportLost(sid session.ID) {
+	r.mu.Lock()
+	_, ok := r.farTools[sid]
+	h, hostedOK := r.hosts[sid]
+	r.mu.Unlock()
+	if hostedOK {
+		h.transportLost()
+	}
+	if !ok {
+		return
+	}
+	r.tearDownFarToolSocket(sid)
+}
+
 // tearDownFarToolSocket takes the registration out of the map and ends what it
 // names — the directory FIRST and the listener second — and it is one function
 // because two callers own it: a session's end (SessionEnded), and the opener
@@ -1896,6 +1914,16 @@ func (h *hostedShellCarrier) sessionEnded() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closeLocked()
+}
+
+func (h *hostedShellCarrier) transportLost() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.client != nil {
+		_ = h.client.Close()
+	}
+	h.client = nil
+	h.dead = true
 }
 
 func (h *hostedShellCarrier) closeLocked() {

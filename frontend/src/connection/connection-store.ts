@@ -59,6 +59,12 @@ const FAILED_CAUSES = [
   'host-key-changed',
   'auth-rejected',
   'no-auth-method',
+  // THIS machine's trust store, not the host's answer: a file that cannot be
+  // read, or a line in it that does not parse. It is in the failed set and not
+  // among the waits because nobody can answer it from a host-key sheet —
+  // accepting would write into the file that cannot be read — and nothing
+  // retries from it.
+  'known-hosts-invalid',
   'plain-only',
   'profile-gone',
 ] as const
@@ -230,6 +236,13 @@ function shellFailureRelations(value: Record<string, unknown>): boolean {
   return true
 }
 
+function parseKnownHostsFailure(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!isRecord(value) || !onlyKeys(value, ['path', 'line'])) return false
+  if (!isString(value.path)) return false
+  return value.line === undefined || isPositiveInteger(value.line)
+}
+
 /** The transport branch, by its state's own required and forbidden fields. */
 function parseTransport(value: unknown): boolean {
   if (!isRecord(value) || !isString(value.state)) return false
@@ -254,6 +267,9 @@ function parseTransport(value: unknown): boolean {
     case 'reconnecting':
       return allowedFor(['attempt']) && isPositiveInteger(value.attempt)
     case 'failed':
+      if (value.cause === 'known-hosts-invalid') {
+        return allowedFor(['cause', 'knownHosts']) && parseKnownHostsFailure(value.knownHosts)
+      }
       return allowedFor(['cause']) && isEnum(value.cause, FAILED_CAUSES)
     case 'ended':
       return allowedFor(['cause']) && isEnum(value.cause, ENDED_CAUSES)

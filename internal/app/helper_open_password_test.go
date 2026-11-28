@@ -126,6 +126,7 @@ type pwSSHServer struct {
 	directTargets []string
 
 	mu        sync.Mutex
+	accepts   int
 	passwords []string
 	execs     int
 	// acceptedKey, when set, is a public key this host authenticates: the
@@ -209,8 +210,17 @@ func (s *pwSSHServer) acceptLoop(config *gossh.ServerConfig) {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		s.accepts++
+		s.mu.Unlock()
 		go s.serveConn(conn, config)
 	}
+}
+
+func (s *pwSSHServer) acceptCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepts
 }
 
 func (s *pwSSHServer) serveConn(conn net.Conn, config *gossh.ServerConfig) {

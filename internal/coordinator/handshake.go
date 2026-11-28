@@ -226,7 +226,18 @@ package coordinator
 // over a nonzero stream, and reports a helper nobody could ask as a hard
 // failure; all three are wrong statements about one reconnect, so the number
 // moves with the contracts.
-const ProtocolVersion = 48
+//
+// 49 (nocx-oalo1.7.1): pane.connection's failed branch gains the cause
+// `known-hosts-invalid`, this machine's own trust store being unreadable or
+// unparseable rather than a verdict about the host. A window built against 48
+// has that enum in its validator, so it drops the one observation that would
+// tell a person which file to edit and leaves the pane saying it is still
+// connecting — a soft degrade the product may not show (AGENTS.md), and a
+// contract's text is part of this surface (ADR-0104), so the number moves.
+// The helper's own connection-state contract carries the same value and is
+// outside this fingerprint deliberately: it is the helper<->coordinator wire,
+// versioned by the helper generation the coordinator installs.
+const ProtocolVersion = 49
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

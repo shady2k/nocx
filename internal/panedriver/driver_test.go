@@ -424,6 +424,24 @@ func TestTheStateCarriesTheMeasurements(t *testing.T) {
 	}
 }
 
+// TestAnUnusableKnownHostsStoreIsDrawnAsAFailure: the cause a person must see
+// is the one this side of the connection owns, and a driver that refused it
+// would drop every frame and leave the head claiming it was still opening.
+func TestAnUnusableKnownHostsStoreIsDrawnAsAFailure(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+	apply(d, proto.ConnectionStateEvent{
+		ConnectionID: "conn-a", Seq: 1, State: proto.ConnectionFailed,
+		Cause: "known-hosts-invalid", StateMs: 5,
+	})
+	waittest.WaitFor(t, "the failure observation", func() bool {
+		return out.last().Transport.State == proto.ConnectionFailed
+	})
+	if got := out.last().Transport.Cause; got != "known-hosts-invalid" {
+		t.Fatalf("cause = %q, want known-hosts-invalid", got)
+	}
+}
+
 // TestAStateWithoutItsCompanionIsRefused: the helper's event is fenced on what
 // a state makes true, and a malformed one is dropped rather than drawn.
 func TestAStateWithoutItsCompanionIsRefused(t *testing.T) {
@@ -893,5 +911,66 @@ func TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne(t *testing
 	d.ShellFailed(context.Background(), "pane-1", second, -32001, "the method is not decided", map[string]any{"helperAsk": true}, false)
 	if got := out.last().ShellFailure; got == nil || got.Sequence != 2 {
 		t.Fatalf("second refusal = %+v, want sequence 2", got)
+	}
+}
+
+func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          1,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 7},
+		StateMs:      10,
+	})
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != "known-hosts-invalid" {
+		t.Fatalf("transport = %+v, want failed(known-hosts-invalid)", snap.Transport)
+	}
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 7 {
+		t.Fatalf("knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:7", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Unreadable file (line 0) also passes through with path and zero line.
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          2,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts"},
+		StateMs:      12,
+	})
+	snap = out.last()
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 0 {
+		t.Fatalf("unreadable knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:0", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Impossible shapes (knownHosts on another cause, or empty path) must be refused.
+	before := len(out.all())
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          3,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "auth-rejected",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 2},
+		StateMs:      15,
+	})
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          4,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "", Line: 2},
+		StateMs:      16,
+	})
+	if len(out.all()) != before {
+		t.Fatalf("refused malformed knownHosts events still emitted snapshots: before=%d after=%d", before, len(out.all()))
 	}
 }

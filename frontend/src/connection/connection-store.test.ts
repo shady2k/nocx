@@ -116,6 +116,22 @@ describe('parsePaneConnection', () => {
       { state: 'stalled', stateMs: 1, plainShells: 1, lookAnsweredAt: '2026-11-14T00:00:00Z' },
       { state: 'reconnecting', attempt: 3, stateMs: 1 },
       { state: 'failed', cause: 'no-auth-method', stateMs: 1 },
+      // This machine's own trust store, not the host's answer: the renderer
+      // must keep an observation that says so instead of dropping the whole
+      // frame and leaving the head on "Connecting".
+      { state: 'failed', cause: 'known-hosts-invalid', stateMs: 1 },
+      {
+        state: 'failed',
+        cause: 'known-hosts-invalid',
+        knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 7 },
+        stateMs: 1,
+      },
+      {
+        state: 'failed',
+        cause: 'known-hosts-invalid',
+        knownHosts: { path: '/home/dev/.ssh/known_hosts' },
+        stateMs: 1,
+      },
       { state: 'ended', cause: 'silence', stateMs: 1 },
       { state: 'plain', stateMs: 1 },
     ]
@@ -177,6 +193,31 @@ describe('parsePaneConnection', () => {
       }),
       observation({
         transport: { state: 'opening', stage: 'tcp', stateMs: 1, cause: 'released' } as never,
+      }),
+      // knownHosts is only admitted on known-hosts-invalid with a non-empty path and 1-based line.
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'auth-rejected',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 2 },
+          stateMs: 1,
+        } as never,
+      }),
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 0 },
+          stateMs: 1,
+        } as never,
+      }),
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '' },
+          stateMs: 1,
+        } as never,
       }),
       // A state nobody wrote a branch for.
       observation({ transport: { state: 'half-open', stateMs: 1 } as never }),

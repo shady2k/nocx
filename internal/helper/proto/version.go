@@ -485,4 +485,14 @@ package proto
 // It also cannot send fs.changed. The hello handshake fences that generation
 // before a coordinator can subscribe and treat the missing change events as
 // a quiet directory.
-const Version = "37"
+//
+// Version 38 carries the known_hosts refusal across this wire (nocx-oalo1.7.1).
+// A store that does not parse is answered by the coordinator with the code
+// `known-hosts-invalid` and the file and line in its details, and this
+// generation is the one that rebuilds it into ssh.ErrKnownHostsParse and so
+// fails the dial closed with no retry. A version 37 helper does not know that
+// code: it would forward the refusal as an ordinary failure, the carrier would
+// read it as a lost link, and a file nobody can read would be re-dialled until
+// somebody stopped it. The reverse direction alone is enough to move the
+// number by the rule the other comments state.
+const Version = "38"

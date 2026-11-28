@@ -143,6 +143,65 @@ describe('the connection head', () => {
     ).toBe('failed')
   })
 
+  it('names the file and line when known_hosts does not parse', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 7 },
+          stateMs: 10,
+        },
+      }),
+    )
+    expect(line()).toContain('known_hosts')
+    expect(line()).toContain('/home/dev/.ssh/known_hosts')
+    expect(line()).toContain('line 7')
+    expect(line()).toContain('does not parse')
+    expect(line()).not.toContain('host key changed')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+    ).toBe('failed')
+  })
+
+  it('distinguishes an unreadable known_hosts file (no line) from a parse error', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts' },
+          stateMs: 10,
+        },
+      }),
+    )
+    expect(line()).toContain('known_hosts')
+    expect(line()).toContain('/home/dev/.ssh/known_hosts')
+    expect(line()).toContain('cannot be read')
+    expect(line()).not.toContain('does not parse')
+    expect(line()).not.toContain('line ')
+  })
+
+  it('blames this machine\u2019s trust store even when knownHosts details are absent', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'failed', cause: 'known-hosts-invalid', stateMs: 10 },
+      }),
+    )
+    expect(line()).toContain('known_hosts')
+    expect(line()).toContain('cannot be read')
+    expect(line()).not.toContain('host key changed')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+    ).toBe('failed')
+  })
+
   it('shows Reconnect exactly when the observation carries the offer, and says what it ends', () => {
     mount()
     wire.deliver(

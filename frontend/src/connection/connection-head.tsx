@@ -111,6 +111,30 @@ const FAILED_WORDS: Record<string, string> = {
   'profile-gone': 'the saved connection is gone',
 }
 
+function failedReason(
+  transport: Extract<PaneConnection['transport'], { state: 'failed' }>,
+): string {
+  if (transport.cause === 'known-hosts-invalid') {
+    const kh = transport.knownHosts
+    if (kh !== undefined && kh.line !== undefined) {
+      return t(
+        'connection.knownHostsParseFailed',
+        'this machine\u2019s known_hosts file does not parse ({path}, line {line})',
+        { path: kh.path, line: kh.line },
+      )
+    }
+    if (kh !== undefined) {
+      return t(
+        'connection.knownHostsReadFailed',
+        'this machine\u2019s known_hosts file cannot be read ({path})',
+        { path: kh.path },
+      )
+    }
+    return t('connection.knownHostsInvalid', 'this machine\u2019s known_hosts file cannot be read')
+  }
+  return FAILED_WORDS[transport.cause] ?? transport.cause
+}
+
 const ENDED_WORDS: Record<string, string> = {
   released: 'the connection closed',
   silence: 'the connection was closed after going silent',
@@ -244,9 +268,7 @@ function factsFor(
     case 'failed':
       return {
         state: 'failed',
-        text: `${t('connection.failed', 'Failed')} \u00b7 ${
-          FAILED_WORDS[transport.cause] ?? transport.cause
-        }${ends}`,
+        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(transport)}${ends}`,
         tone: 'bad',
         busy: false,
         offer,

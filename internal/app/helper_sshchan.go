@@ -204,6 +204,8 @@ func (h *sshOverHelper) translateProbe(target ssh.DialTarget, err error) error {
 				Fingerprint: ev.Fingerprint, Expected: ev.Expected, Key: ev.Key,
 			}
 		}
+	case proto.ErrCodeKnownHostsInvalid:
+		return knownHostsErrorFromHelperRefusal(err)
 	case proto.ErrCodeVaultSealed:
 		// The material could not be read because the vault is sealed. The
 		// helper's code is its own spelling; what every surface above this one
@@ -406,6 +408,26 @@ func hostKeyErrorFromHelperRefusal(err error) error {
 	return err
 }
 
+// knownHostsErrorFromHelperRefusal re-types the helper's known-hosts-invalid
+// refusal into *ssh.ErrKnownHostsParse so every coordinator open/probe/lease
+// seam can fail closed without falling back to another dial or raising a
+// host-key trust prompt. Returns err unchanged for every other error.
+func knownHostsErrorFromHelperRefusal(err error) error {
+	var refusal *helperclient.RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeKnownHostsInvalid {
+		return err
+	}
+	var details proto.KnownHostsFailure
+	if len(refusal.Details) > 0 {
+		_ = json.Unmarshal(refusal.Details, &details)
+	}
+	return &ssh.ErrKnownHostsParse{
+		Path: details.Path,
+		Line: details.Line,
+		Err:  refusal,
+	}
+}
+
 // hostKeyPinMismatch distinguishes a stale integration decision from a trust
 // failure. Genuine known_hosts failures must still reach the trust flow.
 func hostKeyPinMismatch(err error) bool {
@@ -467,6 +489,9 @@ func definitiveAuthRejection(err error) bool {
 func (h *sshOverHelper) translate(host string, err error) error {
 	if hk := hostKeyErrorFromHelperRefusal(err); hk != err {
 		return hk
+	}
+	if kh := knownHostsErrorFromHelperRefusal(err); kh != err {
+		return kh
 	}
 	var refusal *helperclient.RefusalError
 	if !errors.As(err, &refusal) {

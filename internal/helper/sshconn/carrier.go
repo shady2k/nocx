@@ -286,6 +286,18 @@ func dialFailure(err error) hostconn.Event {
 		// for the person who decides it (ADR-0034), and the state says so.
 		return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitHostKey}
 	}
+	var knownHosts *ssh.ErrKnownHostsParse
+	if errors.As(err, &knownHosts) {
+		// THIS SIDE'S STORE IS UNREADABLE, WHICH IS NOT A QUESTION AND NOT A
+		// LOSS. A person cannot answer it from a host-key sheet — accepting
+		// would write into the file that cannot be read — and re-dialing
+		// reads the same bytes, so it is a refusal with no retry.
+		return hostconn.Event{
+			Kind:       hostconn.Refused,
+			Cause:      hostconn.CauseKnownHostsInvalid,
+			KnownHosts: hostconn.KnownHostsIssue{Path: knownHosts.Path, Line: knownHosts.Line},
+		}
+	}
 	var noMethod *ssh.ErrNoAuthMethod
 	if errors.As(err, &noMethod) {
 		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseNoAuthMethod}

@@ -159,12 +159,14 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number. The last change grew the `fs` service with the watch:
-// `watch`/`unwatch` and the `changed` notification it announces through
-// (nocx-oalo1.12.10).
+// number. The last change added the `known-hosts-invalid` refusal to the
+// ssh service's reverse half and the same value to its connection-state cause
+// enum (nocx-oalo1.7.1): a helper generation that does not know that code
+// cannot fail a dial closed on an unreadable trust store, so it must not pair
+// with a coordinator that sends one.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "37" {
-		t.Fatalf("helper protocol version = %q, want 37", Version)
+	if Version != "38" {
+		t.Fatalf("helper protocol version = %q, want 38", Version)
 	}
 }
 

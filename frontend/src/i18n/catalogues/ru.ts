@@ -271,6 +271,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.waitingServer': 'Ждём сервер',
   'connection.attempt': 'попытка {n}',
   'connection.failed': 'Не удалось',
+  'connection.knownHostsParseFailed':
+    'файл known_hosts на этой машине не разбирается ({path}, строка {line})',
+  'connection.knownHostsReadFailed':
+    'не удаётся прочитать файл known_hosts на этой машине ({path})',
+  'connection.knownHostsInvalid': 'не удаётся прочитать файл known_hosts на этой машине',
   'connection.ended': 'Соединение завершено',
   'connection.busy': 'Подключение',
   'connection.reconnect': 'Переподключить',

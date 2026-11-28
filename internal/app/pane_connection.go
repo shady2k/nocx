@@ -61,6 +61,12 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 	if s.Transport.HasLook {
 		p.Transport.LookAnsweredAt = s.Transport.LookAnsweredAt.UTC().Format(time.RFC3339)
 	}
+	if s.Transport.State == "failed" && s.Transport.Cause == "known-hosts-invalid" && s.Transport.KnownHostsPath != "" {
+		p.Transport.KnownHosts = &transport.PaneConnectionKnownHosts{
+			Path: s.Transport.KnownHostsPath,
+			Line: s.Transport.KnownHostsLine,
+		}
+	}
 	if s.Quality != nil {
 		p.Quality = &transport.PaneConnectionQuality{
 			Slow:        s.Quality.Slow,

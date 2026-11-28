@@ -93,18 +93,27 @@ type PaneConnectionHelper struct {
 	Action string `json:"action"`
 }
 
+// PaneConnectionKnownHosts names this machine's trust-store file and (when a
+// specific line failed to parse) 1-based line number for a known-hosts-invalid
+// connection failure.
+type PaneConnectionKnownHosts struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+}
+
 // PaneConnectionTransport is the state, with exactly the fields that state
 // makes true. The schema's oneOf is the authority on which may appear together;
 // this struct is the carrier.
 type PaneConnectionTransport struct {
-	State          string `json:"state"`
-	Stage          string `json:"stage,omitempty"`
-	Person         string `json:"person,omitempty"`
-	Cause          string `json:"cause,omitempty"`
-	Attempt        int    `json:"attempt,omitempty"`
-	StateMs        int64  `json:"stateMs"`
-	LookAnsweredAt string `json:"lookAnsweredAt,omitempty"`
-	PlainShells    *int   `json:"plainShells,omitempty"`
+	State          string                    `json:"state"`
+	Stage          string                    `json:"stage,omitempty"`
+	Person         string                    `json:"person,omitempty"`
+	Cause          string                    `json:"cause,omitempty"`
+	KnownHosts     *PaneConnectionKnownHosts `json:"knownHosts,omitempty"`
+	Attempt        int                       `json:"attempt,omitempty"`
+	StateMs        int64                     `json:"stateMs"`
+	LookAnsweredAt string                    `json:"lookAnsweredAt,omitempty"`
+	PlainShells    *int                      `json:"plainShells,omitempty"`
 }
 
 // PaneConnectionQuality is the measurement and its grade, as session.liveness

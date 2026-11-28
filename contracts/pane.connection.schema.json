@@ -346,14 +346,14 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["state", "cause", "stateMs"],
-          "description": "The far side refused in a way no retry changes. Reconnect is the way out.",
+          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Nothing retries from here.",
           "properties": {
             "state": {
               "type": "string",
               "const": "failed"
             },
             "cause": {
-              "description": "host-key-changed, auth-rejected, no-auth-method, profile-gone. Each needs a person, and nothing retries from here.",
+              "description": "host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Each needs a person, and nothing retries from here.",
               "type": "string",
               "enum": [
                 "host-key-changed",
@@ -362,6 +362,43 @@
                 "plain-only",
                 "profile-gone"
               ]
+            },
+            "stateMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "cause", "stateMs"],
+          "description": "This machine's known_hosts trust store could not be read or failed to parse. Nothing retries from here; fixed by repairing the local file, never by accepting a key.",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "failed"
+            },
+            "cause": {
+              "description": "This machine's trust store could not be read or parsed.",
+              "type": "string",
+              "const": "known-hosts-invalid"
+            },
+            "knownHosts": {
+              "description": "Path to this machine's known_hosts file and (when a specific line failed to parse) the 1-based line number; omitted when the whole file could not be read.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
             },
             "stateMs": {
               "type": "integer",

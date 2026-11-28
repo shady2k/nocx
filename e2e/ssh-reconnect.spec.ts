@@ -453,7 +453,7 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     // still readable, with a divider saying where it ended.
     const boundary = page.locator(BOUNDARY)
     await expect(boundary).toHaveCount(1)
-    await expect(boundary).toHaveText('New shell — the one above is gone')
+    await expect(boundary).toHaveText('New shell — what the old shell started may still be running')
     await expect(
       page.locator('.pane.active .cmd-block', { hasText: 'before-the-loss' }).first(),
     ).toBeVisible()

@@ -98,7 +98,7 @@ import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
 import { ConnectionClient } from './connection/connection-client'
 import type { PaneConnection } from './generated/pane.connection'
-import { ConnectionStore } from './connection/connection-store'
+import { ConnectionStore, type ConnectionOffer } from './connection/connection-store'
 import { mountConnectionHead, type ConnectionHeadHandle } from './connection/connection-head'
 import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
@@ -5498,6 +5498,15 @@ export class TerminalContent extends BasePaneContent {
     }
     const offer = this._connectionStore.offer()
     if (offer === null) return false
+    if (!(await this._askBeforeThePressEndsShells(offer))) {
+      // THE PRESS ENDED NOTHING because the person declined the question it
+      // asked or the offer moved on while the dialog was open. No observation
+      // follows a cancelled press, so the button's own pressed state is the
+      // pane's to release — otherwise the one action a lost pane offers would
+      // stay disabled for good.
+      this._connectionHead?.releasePress()
+      return false
+    }
     try {
       await this._connectionClient.reconnectPane(this.pane.paneId, offer.connectionEpoch)
       return true
@@ -5511,6 +5520,37 @@ export class TerminalContent extends BasePaneContent {
       })
       return false
     }
+  }
+
+  /**
+   * The one question a Reconnect press may have to ask (design §5.4).
+   *
+   * A press that would end plain shells takes their work with it, so the number
+   * is said BEFORE the press — unless the head's own line has already named it,
+   * which is what a stopped or stalled connection does (connection-store's
+   * `offerAsksFirst`). `endsShells: 0` ends nothing and is never a question.
+   *
+   * The answer is to the question that was ASKED: an observation that arrives
+   * while the dialog is open can name a different number of shells, and a press
+   * for a count the person never agreed to is not the answer they gave. That is
+   * the same rule the reopen ask follows (`_maybeAskForTheReopensMethod`).
+   */
+  private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
+    if (!this._connectionStore.offerAsksFirst()) return true
+    const proceed = await showConfirm(
+      t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
+        n: offer.endsShells,
+      }),
+      t('connection.reconnect', 'Reconnect'),
+      t('connection.cancel', 'Cancel'),
+    )
+    if (!proceed) return false
+    const standing = this._connectionStore.offer()
+    return (
+      standing !== null &&
+      standing.connectionEpoch === offer.connectionEpoch &&
+      standing.endsShells === offer.endsShells
+    )
   }
 
   /**

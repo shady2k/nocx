@@ -254,6 +254,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.duration.minutes': '{minutes} мин {seconds} с',
   'scrollback.duration.hours': '{hours} ч {minutes} мин',
   'scrollback.duration.days': '{days} д {hours} ч',
+  'scrollback.newShell': 'Новая оболочка — процессы из прежней могут ещё работать',
 
   // ── Connections surface, portion 1 (frontend/src/connections.tsx) ──────
   'connection.retryShell': 'Повторить оболочку',
@@ -281,6 +282,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnect': 'Переподключить',
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
+  'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',
+  'connection.cancel': 'Отмена',
   'connection.typedNotSent':
     'Соединение завершилось раньше, чем удалось отправить нажатия. Ничего не доставлено.',
   'helper.starting': 'Готовим helper nocx',

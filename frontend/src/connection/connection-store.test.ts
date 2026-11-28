@@ -8,7 +8,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { PaneConnection } from '../generated/pane.connection'
-import { ConnectionStore, parsePaneConnection, type ConnectionSource } from './connection-store'
+import {
+  ConnectionStore,
+  parsePaneConnection,
+  reconnectAsksFirst,
+  type ConnectionSource,
+} from './connection-store'
 
 type Handler = (params: unknown) => void
 
@@ -377,5 +382,73 @@ describe('ConnectionStore', () => {
     store.dispose()
     wire.deliver('pane.connection', observation())
     expect(store.current()).toBeNull()
+  })
+})
+
+// Whether a press has to ask (nocx-oalo1.7.3, design §5.4). The rule is about
+// the CONNECTION's own state and its plain-shell count, never about which pane
+// pressed, so it is decided once here from every branch the contract admits.
+describe('reconnectAsksFirst', () => {
+  /** Each transport branch, spelled the way the contract spells it: the wire
+   *  refuses a state carrying another state's fields, and this table is the
+   *  whole set of branches. */
+  const BRANCHES: Array<[string, PaneConnection['transport']]> = [
+    ['opening', { state: 'opening', stage: 'tcp', stateMs: 10 }],
+    ['waiting_person', { state: 'waiting_person', person: 'password', stateMs: 10 }],
+    ['connected', { state: 'connected', stateMs: 10, plainShells: 1 }],
+    ['stalled', { state: 'stalled', stateMs: 45_000, plainShells: 2 }],
+    ['reconnecting', { state: 'reconnecting', attempt: 1, stateMs: 10 }],
+    ['failed', { state: 'failed', cause: 'auth-rejected', stateMs: 10 }],
+    ['ended', { state: 'ended', cause: 'lost-link', stateMs: 10 }],
+    ['plain', { state: 'plain', stateMs: 10 }],
+  ]
+
+  /** The states whose head line already names what a press ends: the press is
+   *  the answer there, and a dialog would ask a question already on screen. */
+  const ALREADY_SAID = ['stalled', 'reconnecting', 'failed', 'ended']
+
+  it('asks on every state whose line names no count, and never when nothing ends', () => {
+    for (const [state, transport] of BRANCHES) {
+      const asks = (endsShells: number): boolean =>
+        reconnectAsksFirst({ ...observation(), transport, reconnect: { endsShells } })
+      if (ALREADY_SAID.includes(state)) {
+        expect(asks(2), `${state} with 2`).toBe(false)
+      } else {
+        expect(asks(2), `${state} with 2`).toBe(true)
+      }
+      // ZERO IS NOT A QUESTION: a connection carrying only helper-owned work
+      // loses nothing, which is exactly what endsShells 0 says.
+      expect(asks(0), `${state} with 0`).toBe(false)
+    }
+  })
+
+  it('asks about nothing when the backend offers nothing', () => {
+    expect(reconnectAsksFirst(null)).toBe(false)
+    expect(reconnectAsksFirst(observation())).toBe(false)
+  })
+
+  it('reads the same observation the offer comes from', () => {
+    const wire = source()
+    const store = new ConnectionStore(wire, 'pane-1')
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'plain', stateMs: 10 },
+        reconnect: { endsShells: 2 },
+      }),
+    )
+    expect(store.offer()).toEqual({ connectionEpoch: 1, endsShells: 2 })
+    expect(store.offerAsksFirst()).toBe(true)
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        transport: { state: 'stalled', stateMs: 45_000, plainShells: 2 },
+        reconnect: { endsShells: 2 },
+      }),
+    )
+    expect(store.offerAsksFirst()).toBe(false)
+    store.dispose()
   })
 })

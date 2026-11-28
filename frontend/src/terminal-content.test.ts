@@ -16268,6 +16268,249 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
   })
 })
 
+// ── The question a Reconnect press may have to ask (nocx-oalo1.7.3) ───────
+//
+// Design §5.4: "The question depends on the connection, not on the pane
+// pressed." A press that would end plain shells says how many first — from any
+// pane riding that connection, a helper-owned one included — unless the head's
+// own line has already named the number, which is what a stalled or stopped
+// connection does. There the press is the answer, and a dialog would be the
+// product asking twice.
+describe('a Reconnect press that ends plain shells', () => {
+  /** A connection whose head line names NO count. `plain` is the system's own
+   *  ssh process — nothing on it is helper-owned, so a reconnect ends its
+   *  shells — and it is the live state the contract admits an offer with a
+   *  count on (pane.connection: `connected` with an offer must carry a
+   *  shell-failure retry, whose count is 0). */
+  function publishUncounted(
+    client: ClientFake,
+    content: TerminalContent,
+    endsShells: number,
+  ): void {
+    publishConnection(client, content, {
+      transport: { state: 'plain', stateMs: 1000 },
+      reconnect: { endsShells },
+    })
+  }
+
+  const dialog = (): HTMLDialogElement | null =>
+    document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')
+  const answer = (label: string): void => {
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.nocx-dialog__actions .ui-button'),
+    )
+    const button = buttons.find((b) => (b.textContent ?? '') === label)
+    expect(button, `no dialog button "${label}"`).toBeDefined()
+    button!.click()
+  }
+  const headButton = (tab: Pane): HTMLButtonElement =>
+    tab.pane.querySelector<HTMLButtonElement>('[data-testid="connection-head"] .ui-button')!
+
+  it('asks once, naming the count, and presses only on the answer', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Reconnect')
+      // Nothing on the line says what this press ends: the tooltip is not the
+      // question, so the person has not been told yet.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).not.toContain(
+        'ends 2 shell(s)',
+      )
+
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      button.click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(dialog()?.textContent).toContain('Reconnect and end 2 shell(s) on this connection?')
+      expect(presses()).toHaveLength(0)
+
+      answer('Reconnect')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('sends nothing when the question is declined, and gives the button back', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      expect(presses()).toHaveLength(0)
+
+      // NO OBSERVATION FOLLOWS A DECLINED QUESTION, so the head's pressed guard
+      // is the pane's to release: otherwise the one action a lost pane offers
+      // would stay disabled for good.
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Once per PRESS, not once per connection: the question is asked again
+      // when the person presses again.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(presses()).toHaveLength(0)
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not press for a count the person never agreed to', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // The connection moved on while the dialog was open: pressing now would
+      // end three shells, and nobody agreed to three.
+      publishUncounted(client, content, 3)
+      answer('Reconnect')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const firstEpoch = connectionEpochs.get(paneIdOf(content))
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // A newer observation arrives with the same shell count but a newer
+      // connectionEpoch: sending the old epoch would be rejected as stale.
+      publishUncounted(client, content, 2)
+      const secondEpoch = connectionEpochs.get(paneIdOf(content))
+      expect(secondEpoch).not.toBe(firstEpoch)
+
+      answer('Reconnect')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Pressing again confirms the newer offer and sends its fresh epoch.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Reconnect')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when the line has already named what a press ends', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishStalled(client, content, 2)
+      // The warning the head already carries IS the question: "No answer for
+      // 0:45 · ends 2 shell(s)" has said what the press does.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).toContain(
+        'ends 2 shell(s)',
+      )
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once on a connection that has already stopped', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'lost-link', stateMs: 400 },
+        reconnect: { endsShells: 2 },
+      })
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when nothing would end', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 0)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
 // ── An adoption that could not be decided (nocx-3an1s.1.5) ─────────────────
 //
 // A FAILED inventory or reclaim is uncertainty, never proof the shell ended.

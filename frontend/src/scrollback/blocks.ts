@@ -2569,7 +2569,10 @@ export class BlockManager {
     const boundary = document.createElement('div')
     boundary.className = 'scrollback-restore-boundary'
     boundary.dataset.reconnectBoundary = 'true'
-    boundary.textContent = t('scrollback.newShell', 'New shell — the one above is gone')
+    boundary.textContent = t(
+      'scrollback.newShell',
+      'New shell — what the old shell started may still be running',
+    )
     this._own(boundary, null)
   }
 

@@ -499,6 +499,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnect': 'Reconnect',
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
+  'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',
+  'connection.cancel': 'Cancel',
   'connection.typedNotSent':
     'The connection ended before your keys could be sent. Nothing was delivered.',
   'helper.starting': 'Preparing the nocx helper',
@@ -2133,7 +2135,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.doNotWrap': 'Do not wrap',
   'scrollback.emptyCommand': '(empty)',
   'scrollback.evicted': 'Output is no longer kept',
-  'scrollback.newShell': 'New shell — the one above is gone',
+  'scrollback.newShell': 'New shell — what the old shell started may still be running',
   'scrollback.notRecorded': 'not recorded',
   'scrollback.previousSession': 'Previous session',
   'scrollback.succeeded': 'Succeeded',

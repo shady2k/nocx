@@ -321,7 +321,7 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string }
+  ssh?: { profileId: string; host: string; user?: string; port?: number }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -1359,6 +1359,62 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       expect(JSON.stringify(openSSHSessionByHost.mock.calls[1][0])).not.toContain('desiredMode')
     } finally {
       teardown()
+    }
+  })
+
+  // THE PORT THE PERSON CHOSE REACHES THE WIRE (nocx-u0yy1). The pane stores
+  // the endpoint it applies at — the port included — and the open used to
+  // carry only the host and the account, so a Quick Connect line typed as
+  // `host:2222` opened the pane's shell on 22 while the pane's own endpoint
+  // still named 2222 (ALX-999/ALX-1005).
+  it('sends the port the pane applies at (nocx-u0yy1)', async () => {
+    const client = makeClient()
+
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01', user: 'pi', port: 2222 } },
+      client,
+    )
+    try {
+      await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+      const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+      expect(params).toMatchObject({ kind: 'ssh', host: 'srv-01', user: 'pi', port: 2222 })
+    } finally {
+      teardown()
+    }
+  })
+
+  // 22 IS A CHOICE WHEN SOMEBODY TYPED IT (nocx-u0yy1). The parser keeps an
+  // omitted port absent and `:22` present, and the pane must not flatten the
+  // two back together: an omitted port lets the destination's Port directive
+  // answer, while an explicit 22 outranks it, exactly as ssh's -p does.
+  it('sends an explicit 22 and leaves the key off when nobody named one', async () => {
+    for (const [port, expected] of [
+      [22, 22],
+      [undefined, undefined],
+    ] as const) {
+      const client = makeClient()
+      const { teardown } = await mountTerminal(
+        makeClipboard(),
+        {
+          ssh: {
+            profileId: '',
+            host: 'srv-01',
+            user: 'pi',
+            ...(port !== undefined ? { port } : {}),
+          },
+        },
+        client,
+      )
+      try {
+        await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+        const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+        const record = params as Record<string, unknown>
+        if (expected === undefined) expect('port' in record).toBe(false)
+        else expect(record.port).toBe(expected)
+      } finally {
+        teardown()
+      }
     }
   })
 })

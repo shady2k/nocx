@@ -87,6 +87,44 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
     expect(manager.paneCount).toBe(2)
   })
 
+  // A DIRECT-HOST COPY IS THE SAME DESTINATION (nocx-u0yy1). The copy's
+  // endpoint is rebuilt from the pane's own record, so an explicit 22 stays an
+  // explicit 22 — the destination the pane applies at, not the default a
+  // restore would otherwise invent for it.
+  it('copies a direct-host connection as the destination it is, port and all', async () => {
+    const layout = makeLayoutStore()
+    const ask = vi.spyOn(layout.backend, 'createTab')
+    const { manager, bar, client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      layout,
+    )
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(1))
+
+    manager.newSSHPane('', 'workbox', 'deploy', 22)
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(2))
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+
+    const sshRow = [...bar.querySelectorAll(TAB)][1]
+    expect(menuLabels(sshRow)).toContain('Duplicate')
+    pick('Duplicate')
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3))
+    const asked = ask.mock.calls[2][0]
+    expect(asked.firstPane).toMatchObject({
+      kind: 'ssh',
+      endpoint: 'ssh://deploy@workbox:22',
+      cwd: '',
+    })
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(2))
+    const [params, host, user] = client.openSSHSessionByHost.mock.calls[1] as unknown[]
+    expect(host).toBe('workbox')
+    expect(user).toBe('deploy')
+    expect(params).toMatchObject({ kind: 'ssh', port: 22 })
+  })
+
   it('offers no Duplicate on a surface the chain does not hold', async () => {
     const { manager, bar } = await mountPaneManager()
     await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(1))

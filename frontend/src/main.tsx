@@ -1803,8 +1803,11 @@ function main(): void {
     // Enter — which types a saved phrase into the pane in front — can never
     // sit in the server list or the command palette.
     snippetsProvider,
-    new SSHAliasQuickConnectProvider(profileClient, (host, user, port) =>
-      tm.newSSHPane('', host, user, port),
+    // The alias row opens the ALIAS and carries the config's user/port only
+    // as a snapshot for "Save as connection": sending them as overrides is
+    // what put a stale value ahead of the alias's own config (nocx-u0yy1).
+    new SSHAliasQuickConnectProvider(profileClient, (alias, snapshot) =>
+      tm.newSSHPane('', alias, undefined, undefined, undefined, snapshot),
     ),
     // Free-form fallback: "Connect to <host>" when the typed query matches
     // neither a saved profile nor an alias. Same host path as aliases — the

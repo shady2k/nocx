@@ -105,7 +105,11 @@ type paneStand struct {
 }
 
 // startPaneStand stands up this machine's daemon and an opener pointed at it.
-func startPaneStand(t *testing.T) *paneStand {
+//
+// The RealClientOptions are for a caller that needs the destination resolver to
+// answer something specific — a stub ConfigResolver, a known_hosts file of its
+// own — without building the whole stand again (nocx-u0yy1).
+func startPaneStand(t *testing.T, opts ...ssh.RealClientOption) *paneStand {
 	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	gen := fakeArtifacts{payload: syntheticPayload}.hash()
@@ -113,7 +117,7 @@ func startPaneStand(t *testing.T) *paneStand {
 
 	slogger := log.NewSlogAdapter(discardLogger(t))
 	reg := session.New(slogger, &reachPTYFactory{stub: pty.NewStub(slogger)})
-	rc, err := ssh.NewReal(slogger)
+	rc, err := ssh.NewReal(slogger, opts...)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
 	}

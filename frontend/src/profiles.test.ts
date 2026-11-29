@@ -150,16 +150,27 @@ describe('parseQuickConnect', () => {
     expect(p.options.port).toBe(2222)
   })
 
-  it('parses user@host with default port 22', () => {
+  // A PORT IS ONLY WHAT THE PERSON WROTE (nocx-u0yy1). "Nobody named one" and
+  // "22" are different claims: absent leaves the destination's own config to
+  // answer, 22 is a choice that outranks it, exactly as ssh's -p does. The key
+  // must be ABSENT, not present as undefined — an object key is what the open's
+  // params carry or do not.
+  it('leaves the port out when nobody named one', () => {
     const p = parseQuickConnect('alice@example.com')
     expect(p.options.user).toBe('alice')
     expect(p.options.host).toBe('example.com')
-    expect(p.options.port).toBe(22)
+    expect('port' in p.options).toBe(false)
   })
 
-  it('parses bare host with default user', () => {
+  it('parses bare host without a port', () => {
     const p = parseQuickConnect('example.com')
     expect(p.options.host).toBe('example.com')
+    expect('port' in p.options).toBe(false)
+  })
+
+  it('keeps an explicit :22', () => {
+    const p = parseQuickConnect('workbox:22')
+    expect(p.options.host).toBe('workbox')
     expect(p.options.port).toBe(22)
   })
 
@@ -169,6 +180,13 @@ describe('parseQuickConnect', () => {
     expect(p.options.port).toBe(2222)
   })
 
+  it('parses user@[host]:port for IPv6', () => {
+    const p = parseQuickConnect('user@[::1]:22')
+    expect(p.options.user).toBe('user')
+    expect(p.options.host).toBe('::1')
+    expect(p.options.port).toBe(22)
+  })
+
   it('parses ssh://user@host:port', () => {
     const p = parseQuickConnect('ssh://deploy@10.0.0.1:2222')
     expect(p.options.user).toBe('deploy')
@@ -176,11 +194,27 @@ describe('parseQuickConnect', () => {
     expect(p.options.port).toBe(2222)
   })
 
-  it('parses ssh://host with default port', () => {
+  it('parses ssh://host without a port', () => {
     const p = parseQuickConnect('ssh://example.com')
     expect(p.options.host).toBe('example.com')
-    expect(p.options.port).toBe(22)
+    expect('port' in p.options).toBe(false)
     expect(p.options.user).toBeUndefined()
+  })
+
+  // A SUFFIX THAT IS NOT A PORT IS MALFORMED, not "no port" and not 22 —
+  // reading it as either connects somewhere the person did not name. The
+  // existing parse-failure branch is an empty host, and every caller already
+  // answers it with the refusal that says why.
+  it.each([
+    'example.com:abc',
+    'example.com:0',
+    'example.com:65536',
+    'example.com:22x',
+    'example.com:',
+  ])('refuses the malformed port in %s', (query) => {
+    const p = parseQuickConnect(query)
+    expect(p.options.host).toBe('')
+    expect('port' in p.options).toBe(false)
   })
 })
 

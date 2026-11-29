@@ -106,6 +106,12 @@ type pwSSHServer struct {
 	acceptLaunchExec bool
 	// launchExecs is every launch command this host was asked to run, in order.
 	launchExecs []string
+	// onUname, when set, runs once when the platform probe asks its one
+	// question — after authentication and BEFORE the answer. It is the moment
+	// a test can change what the next resolution would say, so that "one open,
+	// one destination" is measurable: a step that resolved again would land
+	// on the new answer, and the fixture would show it.
+	onUname func()
 	// events is what this host was asked to do, in the order it was asked:
 	// `exec:<command>` for a probe, `subsystem:<name>` for a subsystem, and
 	// `launch:<command>` for a launch. One list rather than three, because the
@@ -387,6 +393,13 @@ func (s *pwSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request
 			// a directory nobody named.
 			switch m.Command {
 			case remoteprobe.UnameCommand:
+				s.mu.Lock()
+				hook := s.onUname
+				s.onUname = nil
+				s.mu.Unlock()
+				if hook != nil {
+					hook()
+				}
 				_ = req.Reply(true, nil)
 				_, _ = ch.Write([]byte("Linux x86_64\n"))
 			case remoteprobe.HomeCommand, remoteprobe.HomeFallbackCommand:

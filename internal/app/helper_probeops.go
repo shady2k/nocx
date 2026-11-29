@@ -113,6 +113,24 @@ func (a helperLeaseAcquirer) AcquireProbeLease(ctx context.Context, params proto
 // credential reference: the helper reads no config, holds no secret at rest and
 // decides nothing about what an address means.
 func (p *helperProbes) acquire(ctx context.Context, host string, opts ...ssh.ConnectOption) (*helperProbeLease, error) {
+	return p.acquireFor(ctx, false, host, opts...)
+}
+
+// acquirePlatformProbe is acquire for the INSTALL PATH's platform probe, and
+// the difference is the person.
+//
+// That probe runs INSIDE an open (probeHelperPlatformHeld), after the open's
+// own target was resolved once and carried on the context (nocx-u0yy1). The
+// target the probe inherits can therefore still carry the interactive rung or
+// the prompt after the keys — legitimate for the pane, never for a probe that
+// answers a question the product asked itself. WithoutInteractiveDialTarget
+// takes that rung off the COPY the lease is asked for, and refuses a target
+// whose only method is the person before any lease is taken.
+func (p *helperProbes) acquirePlatformProbe(ctx context.Context, host string, opts ...ssh.ConnectOption) (*helperProbeLease, error) {
+	return p.acquireFor(ctx, true, host, opts...)
+}
+
+func (p *helperProbes) acquireFor(ctx context.Context, platformProbe bool, host string, opts ...ssh.ConnectOption) (*helperProbeLease, error) {
 	if p == nil {
 		// A composition that did not wire the helper's probes cannot serve
 		// them. It is refused by NAME rather than left to a nil dereference,
@@ -121,9 +139,15 @@ func (p *helperProbes) acquire(ctx context.Context, host string, opts ...ssh.Con
 		// hold.
 		return nil, errors.New("ssh: the helper's probes are not wired at this composition root")
 	}
-	target, err := p.resolve.ResolveTarget(ctx, host, opts...)
+	target, err := sshTargetFor(ctx, p.resolve.ResolveTarget, host, opts...)
 	if err != nil {
 		return nil, err
+	}
+	if platformProbe {
+		target, err = ssh.WithoutInteractiveDialTarget(target)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Resolution FIRST, then the daemon: the destination the helper is handed
 	// must be resolved before anything is dialed, and an unresolvable one is
@@ -191,7 +215,7 @@ func (p *helperProbes) HelperCommandNamesProvider(host string, opts ...ssh.Conne
 // HelperPlatformProbe answers the install path's lane: a lease on the helper,
 // as the ssh.DiscoveryConn the deploy package's probe is handed through.
 func (p *helperProbes) HelperPlatformProbe(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.DiscoveryConn, error) {
-	l, err := p.acquire(ctx, host, opts...)
+	l, err := p.acquirePlatformProbe(ctx, host, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("probe lease for %s: %w", host, err)
 	}

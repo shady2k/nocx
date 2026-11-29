@@ -631,6 +631,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// below: only a shell this open MADE is its to end.
 	takenBack := false
 	endUnanswered := func(sess session.Session) {
+		// THE OPEN NOBODY ACCEPTED ENDS THE ORDER IT STARTED. The order
+		// outlives a successful open (a quiet swap may still arrive) and
+		// never outlives a refused one: its hidden candidate must not adopt a
+		// shell onto a pane the person was told a sentence about instead.
+		h.opener.endOpenOrder(params.PaneID)
 		if !h.sess.claimClose(sess) {
 			h.sess.discardLateOpenRegistrations(sess.ID(), sess)
 			return

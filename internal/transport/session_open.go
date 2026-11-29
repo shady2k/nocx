@@ -453,6 +453,10 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// process.
 	if !reattached {
 		if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim); err != nil {
+			// The shell this open showed exists, and the open is refused. The
+			// hidden candidate that may still be racing is the order's, and
+			// nothing else would end it (see endOpenOrder).
+			o.endOpenOrder(spec.PaneID)
 			endFailedOpen(sess)
 			return OpenedSession{}, err
 		}
@@ -647,6 +651,23 @@ func publishNote(hosted *HostedSessionOpen) string {
 		return ""
 	}
 	return "failed:" + string(hosted.PublishFailure)
+}
+
+// endOpenOrder ends the open order the helper was racing for a pane.
+//
+// THE OPEN'S FAILURE IS THE ORDER'S END, and only this half knows both. The
+// order outlives the open by design — a swap may arrive after the first shell
+// was answered — so an open refused after its shell existed (a binding write
+// the store would not take) must say so here, or a watcher would later adopt a
+// shell onto a pane nobody accepted. The helper seam is optional because a
+// build that wires no local helper (and every test opener) has no order to end.
+func (o *sessionOpener) endOpenOrder(paneID string) {
+	if o == nil || paneID == "" || o.helper == nil {
+		return
+	}
+	if ender, ok := o.helper.(interface{ EndOpenOrder(string) }); ok {
+		ender.EndOpenOrder(paneID)
+	}
 }
 
 // recordHostedBinding persists the helper's authoritative id and binding facts

@@ -882,6 +882,9 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
   // above used short-lived control sockets.
   await c4UnsealIfSealed(endpoint)
   await assertSshdReady(fixture)
+  // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
+  // anything, so the pane has to come back by itself.
+  await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
   return { endpoint, backend, fixture, proxy, page, remoteHome }
 }
 

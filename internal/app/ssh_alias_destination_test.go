@@ -365,13 +365,19 @@ func TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt(t *testing.T) {
 
 	// The PRODUCT's publish carrier, on this stand's helper: a recorder would
 	// make the publish's own destination unobservable, and the publish is one
-	// of the legs that must dial A.
+	// of the legs that must dial A. The carrier rides the stand's own lease
+	// route, so a route of any other type would make the publish's destination
+	// something this test is not measuring.
+	channels, ok := stand.routes.viaLocal.(*sshOverHelper)
+	if !ok {
+		t.Fatalf("the stand's lease route is %T, want *sshOverHelper", stand.routes.viaLocal)
+	}
 	impl := shellintegration.New(log.NewSlogAdapter(discardLogger(t)))
 	carrier := &remoteInstallerAdapter{
 		inner: impl,
 		bundle: &helperBundlePublisher{
 			probes:   stand.routes.probes,
-			channels: stand.routes.viaLocal.(*sshOverHelper),
+			channels: channels,
 			publish:  impl,
 			log:      discardLogger(t),
 		},

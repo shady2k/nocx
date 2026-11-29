@@ -379,7 +379,7 @@ func dialFixture(t *testing.T) *gossh.Client {
 			if acceptErr != nil {
 				return
 			}
-			go serveConn(conn, config)
+			go serveConn(conn, config, serverFaults{})
 		}
 	}()
 

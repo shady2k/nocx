@@ -103,6 +103,18 @@
 //	                        (portstools.go). `fake` prints one fixed listener;
 //	                        `absent` makes ss, netstat, lsof and sockstat exit
 //	                        127 with "not found" — design §5.10 scenario 8.
+//	-max-sessions <n>       refuse the session channel beyond <n> open at once
+//	                        on ONE connection, the way sshd's MaxSessions does,
+//	                        and free the slot again when a channel closes. The
+//	                        client sees `administratively prohibited`, which is
+//	                        what a channel that cannot become a login shell is
+//	                        (§5.2). 0 is no limit (sessionfaults.go).
+//	-bashrc <hang|noisy>    plant <home>/.bashrc for an account whose login shell
+//	                        is broken: `hang` never finishes starting, `noisy`
+//	                        chatters and then works. Announced as BASHRC=<path>,
+//	                        and both write <home>/.e2e-sshd-bashrc-started as
+//	                        the positive signal that bash sourced it
+//	                        (sessionfaults.go).
 //
 // The far helper's death, on cue, is what -helper-kill-dir turns on. Each
 // distinct content written to the announced gate is one cue that SIGKILLs the
@@ -236,6 +248,8 @@ func run() error {
 	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
 	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
 	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
+	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
+	bashrc := flag.String("bashrc", "", "plant <home>/.bashrc for an account whose login shell is broken: `hang` never finishes starting, `noisy` chatters and then works. Announced as BASHRC=<path>, and both write <home>/.e2e-sshd-bashrc-started as the positive signal that bash sourced it (sessionfaults.go)")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)
@@ -249,6 +263,19 @@ func run() error {
 		if err := plantLegacyIntegration(accountHome()); err != nil {
 			return err
 		}
+	}
+
+	// THE ACCOUNT'S OWN .bashrc, when a spec asked for a broken login shell. It
+	// is planted before READY and announced, so a spec never waits for a file it
+	// has to guess the name of — and it is removed on the orderly exit, which no
+	// spec performs, so the caller's teardown owns it too (sessionfaults.go).
+	if *bashrc != "" {
+		path, err := plantBashrc(accountHome(), *bashrc)
+		if err != nil {
+			return err
+		}
+		printLine("BASHRC=" + path)
+		defer func() { _ = os.Remove(path) }()
 	}
 
 	if *repo != "" {
@@ -266,6 +293,7 @@ func run() error {
 		dropAfterAccept: *dropAfterAccept,
 		changedHostKey:  *changedHostKey,
 		signInDelay:     *signInDelay,
+		maxSessions:     *maxSessions,
 	}
 
 	advertisedHostSigner, _, _, err := signer()
@@ -463,6 +491,11 @@ type serverFaults struct {
 	// signInDelay holds every real userauth answer by this much: the host is
 	// slow to let a person in, and still lets them in.
 	signInDelay time.Duration
+	// maxSessions is how many session channels one connection may hold open at
+	// once, as sshd's MaxSessions counts them: the channel beyond it is refused
+	// with `administratively prohibited`, and the slot a channel held is free
+	// again once that channel closes (sessionfaults.go). Zero is no limit.
+	maxSessions int
 }
 
 // acceptor runs the fixture's accept loop: it drops what the faults say to
@@ -481,7 +514,7 @@ func acceptor(ln net.Listener, f serverFaults, newConfig func(conn net.Conn) *go
 			continue
 		}
 		printLine("ACCEPT=" + conn.RemoteAddr().String())
-		go serveConn(conn, newConfig(conn))
+		go serveConn(conn, newConfig(conn), f)
 	}
 }
 
@@ -674,7 +707,10 @@ func writePrivateKey(priv crypto.PrivateKey) (string, error) {
 	return path, nil
 }
 
-func serveConn(conn net.Conn, config *gossh.ServerConfig) {
+// serveConn serves one authenticated connection. faults is what the session
+// channels of this connection are held to — MaxSessions is counted per
+// connection, which is the unit sshd counts it in.
+func serveConn(conn net.Conn, config *gossh.ServerConfig, faults serverFaults) {
 	defer func() { _ = conn.Close() }()
 	sshConn, chans, reqs, err := gossh.NewServerConn(conn, config)
 	if err != nil {
@@ -693,14 +729,26 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig) {
 	defer fwd.closeAll()
 	go fwd.serveGlobalRequests(reqs)
 
+	sessions := newSessionBudget(faults.maxSessions)
 	for newChan := range chans {
 		switch newChan.ChannelType() {
 		case "session":
+			release, ok := sessions.admit()
+			if !ok {
+				// A real sshd's words for MaxSessions, and the same reason code:
+				// the channel is refused by policy, not by a broken connection.
+				_ = newChan.Reject(gossh.Prohibited, "open failed")
+				continue
+			}
 			ch, reqs, err := newChan.Accept()
 			if err != nil {
+				release()
 				return
 			}
-			go handleSession(ch, reqs)
+			go func() {
+				defer release()
+				handleSession(ch, reqs)
+			}()
 		case "direct-tcpip":
 			go serveDirectTCPIP(newChan)
 		default:

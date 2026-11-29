@@ -479,6 +479,7 @@ func acceptor(ln net.Listener, f serverFaults, newConfig func(conn net.Conn) *go
 			dropNewConnection(conn)
 			continue
 		}
+		printLine("ACCEPT=" + conn.RemoteAddr().String())
 		go serveConn(conn, newConfig(conn))
 	}
 }
@@ -676,19 +677,16 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig) {
 	defer func() { _ = conn.Close() }()
 	sshConn, chans, reqs, err := gossh.NewServerConn(conn, config)
 	if err != nil {
+		printLine("HANDSHAKE_FAILED=" + conn.RemoteAddr().String())
 		return
 	}
 	// AUTHENTICATED, and that is exactly where the count moves.
 	//
-	// NewServerConn returns only after the handshake AND the userauth exchange
-	// have both succeeded, so this line is one per connection a client
-	// actually got in on — not one per dial, and not one per connection that
-	// attempted. A refused client never reaches it, which is what makes the
-	// number usable as an assertion: e2e/ssh-helper-happy-path.spec.ts reads
-	// the count after a pane and Files have both been served and requires
-	// exactly 1, because one connection is what a shared pool means
-	// (nocx-50w7p.6).
-	printLine("AUTH=" + strconv.Itoa(noteAuthenticated()))
+	// Incrementing and printing under stdoutMu guarantees monotonic AUTH=<n>
+	// order even when two connections finish concurrently, and emits
+	// AUTH_USER=<user> in the same atomic section so callers can verify per-user
+	// sign-in deltas without racing.
+	printAuthenticated(sshConn.User())
 	defer func() { _ = sshConn.Close() }()
 	fwd := &forwards{conn: sshConn, listeners: map[string]net.Listener{}}
 	defer fwd.closeAll()
@@ -839,6 +837,18 @@ func noteAuthenticated() int {
 	defer authenticated.mu.Unlock()
 	authenticated.n++
 	return authenticated.n
+}
+
+// printAuthenticated increments the authenticated counter and writes both
+// AUTH=<n> and AUTH_USER=<user> under stdoutMu so concurrent logins cannot
+// reorder AUTH=<n> lines on stdout.
+func printAuthenticated(user string) {
+	stdoutMu.Lock()
+	defer stdoutMu.Unlock()
+	n := noteAuthenticated()
+	fmt.Println("AUTH=" + strconv.Itoa(n))
+	fmt.Println("AUTH_USER=" + oneLine(user))
+	_ = os.Stdout.Sync()
 }
 
 // pipe splices an SSH channel and a TCP connection, returning when either

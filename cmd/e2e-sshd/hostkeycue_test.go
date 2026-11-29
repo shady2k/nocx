@@ -197,10 +197,12 @@ func TestARotatedHostKeyIsPresentedToTheNextHandshakeOnly(t *testing.T) {
 
 	ring.rotate(rotated)
 
-	// The flow that was already established is untouched: rotating a key is a
-	// decision about handshakes, and a client inside one may keep working.
-	if _, pipeErr := beforeSession.StdoutPipe(); pipeErr != nil {
-		t.Fatalf("session established before the rotation stopped being usable: %v", pipeErr)
+	// The flow that was already established is untouched: actually execute a
+	// command over the existing connection so the far server must answer after
+	// the rotation (StdoutPipe alone only allocates locally).
+	out, cmdErr := beforeSession.CombinedOutput("echo still-alive")
+	if cmdErr != nil || !strings.Contains(string(out), "still-alive") {
+		t.Fatalf("session established before the rotation stopped answering: out=%q err=%v", out, cmdErr)
 	}
 
 	// The next handshake presents the new key, so a client that trusts the old

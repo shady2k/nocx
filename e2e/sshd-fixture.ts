@@ -27,7 +27,7 @@
 // inheritance means uploading into the checkout. The caller states it.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
@@ -174,7 +174,8 @@ export async function stopSshd(fixture: SshdFixture): Promise<void> {
     rmSync(fixture.portsTools, { recursive: true, force: true })
   }
   if (fixture.hostKeyCue !== '') {
-    rmSync(path.dirname(fixture.hostKeyCue), { recursive: true, force: true })
+    // Only delete the fixture's own cue file; the caller owns the parent directory.
+    rmSync(fixture.hostKeyCue, { force: true })
   }
 }
 
@@ -295,27 +296,43 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
 }
 
 /**
- * The number of connections that have COMPLETED authentication, from the
- * fixture's own running count (`AUTH=`). It is a state, not a log: the last
- * value is the number, and a delta across an action is how a spec says "one
- * sign-in" the way the criterion is written (Q6/C4, design §9).
+ * The number of connections that have COMPLETED authentication, counted one
+ * event per `AUTH=` line emitted by the fixture under stdoutMu.
  */
 export function authenticatedConnections(fixture: SshdFixture): number {
-  const printed = fixture.lines().filter((line) => line.startsWith('AUTH='))
-  const last = printed.at(-1)
-  return last === undefined ? 0 : Number(last.slice('AUTH='.length))
+  return fixture.lines().filter((line) => line.startsWith('AUTH=')).length
+}
+
+/**
+ * The number of connections that COMPLETED authentication as `user`, from the
+ * fixture's per-login `AUTH_USER=<user>` event stream (Q6/C4).
+ */
+export function authenticatedConnectionsForUser(fixture: SshdFixture, user: string): number {
+  const target = `AUTH_USER=${user}`
+  return fixture.lines().filter((line) => line === target).length
+}
+
+/**
+ * The number of TCP connections accepted by the fixture's SSH accept loop
+ * (`ACCEPT=`), including handshakes that fail during key exchange before
+ * userauth (Q8/C3 zero-retry proof).
+ */
+export function acceptedConnections(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('ACCEPT=')).length
+}
+
+/**
+ * The number of accepted connections whose SSH handshake failed before
+ * completing authentication (`HANDSHAKE_FAILED=`).
+ */
+export function failedHandshakes(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('HANDSHAKE_FAILED=')).length
 }
 
 /**
  * The number of connections that reached USER AUTHENTICATION at all — one
  * `CONN=` line each, printed when the client's first attempt of a real method
  * arrives after key exchange.
- *
- * This is the server's count of sign-in attempts, and it is what C3 is stated
- * in: a client that refuses a changed host key never finishes the handshake, so
- * it never sends a signature and this number does not move. A connection that
- * authenticated is counted here too, so a spec compares a delta and never an
- * absolute.
  */
 export function authAttempts(fixture: SshdFixture): number {
   return fixture.lines().filter((line) => line.startsWith('CONN=')).length
@@ -323,28 +340,27 @@ export function authAttempts(fixture: SshdFixture): number {
 
 /**
  * Replace the host key the fixture presents to the NEXT connection, and answer
- * once the far side has done it.
+ * once the far side has answered THIS exact cue.
  *
- * The caller supplies a fresh nonce per rotation (the gate is content-driven, so
- * the same content twice is the same request). Waiting on the fixture's own
- * answer is what keeps the spec deterministic: a cut that landed before the
- * rotation would stage a reconnect onto the OLD key and assert nothing about the
- * changed one.
+ * Publishes the cue atomically (write temp + rename, matching far-helper-faults.ts)
+ * and matches only the trailing ` cue=<nonce>` field so an earlier rotation or
+ * failure can never be mistaken for this request's answer.
  */
 export async function rotateHostKey(fixture: SshdFixture, nonce: string): Promise<void> {
   if (fixture.hostKeyCue === '') {
     throw new Error('this fixture was started without -host-key-cue')
   }
-  const answered = (): number =>
-    fixture.lines().filter((line) => line.startsWith('HOSTKEYROTATED=')).length
-  const before = answered()
-  writeFileSync(fixture.hostKeyCue, nonce + '\n')
+  const field = ` cue=${nonce}`
+  const beside = `${fixture.hostKeyCue}.${nonce}.tmp`
+  writeFileSync(beside, nonce + '\n', { mode: 0o600 })
+  renameSync(beside, fixture.hostKeyCue)
   const deadline = Date.now() + 10_000
   for (;;) {
-    if (answered() > before) return
-    const failed = fixture.lines().find((line) => line.startsWith('HOSTKEYROTATEFAILED='))
-    if (failed !== undefined) {
-      throw new Error(`the fixture could not rotate its host key: ${failed}`)
+    for (const line of fixture.lines()) {
+      if (line.startsWith('HOSTKEYROTATED=') && line.endsWith(field)) return
+      if (line.startsWith('HOSTKEYROTATEFAILED=') && line.endsWith(field)) {
+        throw new Error(`the fixture could not rotate its host key: ${line}`)
+      }
     }
     if (Date.now() > deadline) {
       throw new Error(`the fixture did not answer the rotation cue ${nonce}`)

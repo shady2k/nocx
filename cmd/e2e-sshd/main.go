@@ -115,6 +115,14 @@
 //	                        and both write <home>/.e2e-sshd-bashrc-started as
 //	                        the positive signal that bash sourced it
 //	                        (sessionfaults.go).
+//	-install-fault <mode>   make the account's own install impossible while its
+//	                        shell still works, the way an unwell host does
+//	                        (installfaults.go). `disk-full` answers every SFTP
+//	                        write as ENOSPC, so the background helper install
+//	                        fails; `noexec` refuses to execute a program under
+//	                        <home>/.nocx, answering bash's "Permission denied"
+//	                        and exit 126, and announces each refusal as
+//	                        INSTALLFAULTEXEC=<path>. Announced as INSTALLFAULT=<mode>.
 //
 // The far helper's death, on cue, is what -helper-kill-dir turns on. Each
 // distinct content written to the announced gate is one cue that SIGKILLs the
@@ -250,6 +258,7 @@ func run() error {
 	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
 	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
 	bashrc := flag.String("bashrc", "", "plant <home>/.bashrc for an account whose login shell is broken: `hang` never finishes starting, `noisy` chatters and then works. Announced as BASHRC=<path>, and both write <home>/.e2e-sshd-bashrc-started as the positive signal that bash sourced it (sessionfaults.go)")
+	installFaultFlag := flag.String("install-fault", "", "make the account's own install impossible while its shell still works: `disk-full` answers every SFTP write as ENOSPC, `noexec` refuses to execute a program under <home>/.nocx (installfaults.go). Announced as INSTALLFAULT=<mode>")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)
@@ -289,11 +298,20 @@ func run() error {
 		*repo = abs
 	}
 
+	installFaultValue, err := parseInstallFault(*installFaultFlag)
+	if err != nil {
+		return err
+	}
+	if installFaultValue != installFaultNone {
+		printLine("INSTALLFAULT=" + string(installFaultValue))
+	}
+
 	f := serverFaults{
 		dropAfterAccept: *dropAfterAccept,
 		changedHostKey:  *changedHostKey,
 		signInDelay:     *signInDelay,
 		maxSessions:     *maxSessions,
+		installFault:    installFaultValue,
 	}
 
 	advertisedHostSigner, _, _, err := signer()
@@ -496,6 +514,10 @@ type serverFaults struct {
 	// with `administratively prohibited`, and the slot a channel held is free
 	// again once that channel closes (sessionfaults.go). Zero is no limit.
 	maxSessions int
+	// installFault makes the account's own install impossible while the
+	// sessions it grants keep working: a full disk, or a home that cannot be
+	// executed from (installfaults.go). Empty stages nothing.
+	installFault installFault
 }
 
 // acceptor runs the fixture's accept loop: it drops what the faults say to
@@ -747,7 +769,7 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig, faults serverFaults) {
 			}
 			go func() {
 				defer release()
-				handleSession(ch, reqs)
+				handleSession(ch, reqs, faults)
 			}()
 		case "direct-tcpip":
 			go serveDirectTCPIP(newChan)
@@ -1079,6 +1101,10 @@ type sessionState struct {
 	// pty-less exec, and a pty would translate \n to \r\n and echo input
 	// back, corrupting binary frames (plan D19).
 	ptyReq bool
+	// faults are the connection's server-side faults, so the session's own
+	// decisions (which command it refuses to execute, what its SFTP writes
+	// answer) are made where the request arrives.
+	faults serverFaults
 }
 
 // sawPtyReq reports whether this session's client requested a pty before the
@@ -1098,8 +1124,8 @@ func clampU16(v uint32) uint16 {
 	return uint16(v)
 }
 
-func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
-	st := &sessionState{cols: 80, rows: 24}
+func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request, faults serverFaults) {
+	st := &sessionState{cols: 80, rows: 24, faults: faults}
 	done := make(chan struct{})
 
 	go func() {
@@ -1290,7 +1316,13 @@ func startSFTP(ch gossh.Channel, st *sessionState) {
 	if !st.claim() {
 		return
 	}
-	srv, err := sftp.NewServer(&pacedSFTP{Channel: ch}, sftp.WithServerWorkingDirectory(accountHome()))
+	var link io.ReadWriteCloser = &pacedSFTP{Channel: ch}
+	if st.faults.installFault == installFaultDiskFull {
+		// The fault sits above the pacing and below the server: the bytes still
+		// arrive at the paced rate, and the server never sees a write.
+		link = newDiskFullSFTP(link)
+	}
+	srv, err := sftp.NewServer(link, sftp.WithServerWorkingDirectory(accountHome()))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e-sshd: sftp server:", err)
 		_ = ch.Close()
@@ -1379,6 +1411,10 @@ func sftpUploadRate() int {
 
 func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
+		return
+	}
+	if program, refused := st.faults.installFault.refusedProgram(command); refused {
+		refuseExec(ch, st, program)
 		return
 	}
 
@@ -1524,6 +1560,10 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
+	if program, refused := st.faults.installFault.refusedProgram(command); refused {
+		refuseExec(ch, st, program)
+		return
+	}
 
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -1597,28 +1637,34 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}()
 }
 
-// The sftp server's root: the fixture account's home, resolved once before
-// the -repo seeding chdirs. A real sshd's sftp-server starts in the user's
-// home, and the helper install lease (internal/ssh.HelperInstallConn.Home)
-// discovers that home via SFTP RealPath(".") — so the server must root
-// RELATIVE paths at the account home, never at the fixture's process cwd,
-// which the -repo seeding chdirs into the repository. A server rooted
-// there would answer the repository path as the home and install the
-// helper INTO the repository — the acceptance test caught exactly that.
+// The sftp server's root: the fixture account's home, resolved before the
+// -repo seeding chdirs. A real sshd's sftp-server starts in the user's home,
+// and the helper install lease (internal/ssh.HelperInstallConn.Home) discovers
+// that home via SFTP RealPath(".") — so the server must root RELATIVE paths at
+// the account home, never at the fixture's process cwd, which the -repo seeding
+// chdirs into the repository. A server rooted there would answer the repository
+// path as the home and install the helper INTO the repository — the acceptance
+// test caught exactly that.
+//
+// HOME IS READ EVERY TIME, and only the HOME-less fallback is resolved once.
+// The account is a property of the environment, which does not change while the
+// fixture runs; the cwd does, which is why the fallback cannot be recomputed
+// (run() takes it before the seeding chdir). Caching the HOME branch as well
+// made the answer a process-lifetime fact, so a test that set its own HOME for
+// one account served every later test out of the first one's home.
 var (
 	sftpRootOnce sync.Once
 	sftpRoot     string
 )
 
 func accountHome() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return h
+	}
+	// HOME-less environment: fall back to the cwd at first use. run() calls
+	// this BEFORE the seeding chdir, so the fallback is the pre-repository cwd
+	// even then.
 	sftpRootOnce.Do(func() {
-		if h := os.Getenv("HOME"); h != "" {
-			sftpRoot = h
-			return
-		}
-		// HOME-less environment: fall back to the cwd at first use. run()
-		// calls this BEFORE the seeding chdir, so the fallback is the
-		// pre-repository cwd even then.
 		if wd, err := os.Getwd(); err == nil {
 			sftpRoot = wd
 		}

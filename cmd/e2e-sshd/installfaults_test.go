@@ -1,0 +1,212 @@
+package main
+
+// The install faults of design §10's "Shell:" row, asserted where the fixture
+// decides them: a host whose disk is full, and a host that will not execute what
+// it accepted.
+//
+// WHAT THESE TESTS ARE FOR. Q7, C2 and C9 are statements about the product —
+// the shell a person gets still takes input, and the background install is the
+// only thing that broke. What has to hold HERE is the premise: that the fixture
+// really is a host of that shape. A switch that names a full disk and then
+// serves every write, or a noexec host whose binary runs anyway, would let a
+// spec assert about a host nobody has, which is the failure the fixture's own
+// tests exist to catch.
+//
+// Every assertion below is an observable the fault produces: the client's own
+// error for the write, the far side's recorded refusal, the exit status and the
+// command that still runs. Nothing sleeps and then reads a value.
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pkg/sftp"
+	gossh "golang.org/x/crypto/ssh"
+)
+
+// homeWithAccount points HOME at a fresh directory for one test, which is where
+// the fixture resolves the account home (and therefore `.nocx`) from.
+func homeWithAccount(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	return home
+}
+
+// installedHelperBinary plants a file where the helper install puts it: an
+// absolute path under the account's `.nocx`, which is what a noexec mount stops
+// from being executed.
+func installedHelperBinary(t *testing.T, home string) string {
+	t.Helper()
+	dir := filepath.Join(home, ".nocx", "helper", "1-linux-amd64-deadbeef")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create the helper directory: %v", err)
+	}
+	path := filepath.Join(dir, "nocx-helper")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho the installed helper ran\n"), 0o700); err != nil {
+		t.Fatalf("write the helper binary: %v", err)
+	}
+	return path
+}
+
+// TestInstallFault_DiskFullRefusesEverySftpWriteAndKeepsTheShell is the premise
+// of C9's background install on a host with no space: the upload fails, and the
+// session the same connection serves is untouched.
+//
+// The READ half is asserted too, and deliberately: "the disk is full" means
+// writes are refused, not that the host stopped serving SFTP. A fixture that
+// closed the subsystem would stage a different fault, and the pass a spec
+// asserts over it would prove the wrong thing.
+func TestInstallFault_DiskFullRefusesEverySftpWriteAndKeepsTheShell(t *testing.T) {
+	home := homeWithAccount(t)
+	addr, hostKey, userSigner := startFixtureWithFaults(t, serverFaults{installFault: installFaultDiskFull})
+	client := dial(t, addr, hostKey, userSigner)
+
+	fs, err := sftp.NewClient(client)
+	if err != nil {
+		t.Fatalf("open the sftp subsystem: %v", err)
+	}
+	t.Cleanup(func() { _ = fs.Close() })
+
+	file, err := fs.Create(filepath.Join(home, "bundle"))
+	if err != nil {
+		t.Fatalf("a full disk still lets a file be created; the write is what fails: %v", err)
+	}
+	_, writeErr := file.Write([]byte("the helper bundle the install would have written"))
+	_ = file.Close()
+	if writeErr == nil {
+		t.Fatal("the sftp write was accepted on a host staged as a full disk")
+	}
+	var status *sftp.StatusError
+	if !errors.As(writeErr, &status) {
+		t.Fatalf("the write was refused as %v; want an SFTP status, which is how a server reports a full disk", writeErr)
+	}
+	if status.FxCode() != sftp.ErrSSHFxFailure {
+		t.Fatalf("the write was refused as %v (code %d); a real sftp-server answers ENOSPC as SSH_FX_FAILURE", writeErr, status.Code)
+	}
+	if !strings.Contains(writeErr.Error(), "no space left on device") {
+		t.Fatalf("the refusal says %q; the kernel's own sentence for ENOSPC is what a server carries back", writeErr)
+	}
+
+	// The read side is the host, not the fault: a file already there is served.
+	seeded := filepath.Join(home, "already-here")
+	if err := os.WriteFile(seeded, []byte("readable"), 0o600); err != nil {
+		t.Fatalf("seed a file to read: %v", err)
+	}
+	body, readErr := fs.Open(seeded)
+	if readErr != nil {
+		t.Fatalf("a full disk must not take the read side away: %v", readErr)
+	}
+	got, err := io.ReadAll(body)
+	_ = body.Close()
+	if err != nil || string(got) != "readable" {
+		t.Fatalf("read back %q (err %v), want %q", got, err, "readable")
+	}
+
+	// And the session the same host grants still runs what the person types.
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session on a full disk: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	out, err := sess.Output("printf 'RAN%s' \"$((6*7))\"")
+	if err != nil {
+		t.Fatalf("the shell on a full disk failed: %v", err)
+	}
+	if string(out) != "RAN42" {
+		t.Fatalf("the shell on a full disk printed %q, want %q", out, "RAN42")
+	}
+}
+
+// TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse is the
+// premise of Q7 on a home mounted noexec: the helper is on disk and complete,
+// and starting it is the thing the kernel refuses — while a plain command on the
+// same host runs.
+func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *testing.T) {
+	home := homeWithAccount(t)
+	program := installedHelperBinary(t, home)
+	addr, hostKey, userSigner := startFixtureWithFaults(t, serverFaults{installFault: installFaultNoExec})
+	client := dial(t, addr, hostKey, userSigner)
+
+	// The helper's own lane: a session with no pty, whose stderr is where bash
+	// writes its complaint.
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	var stderr strings.Builder
+	sess.Stderr = &stderr
+	runErr := sess.Run(program + " bridge")
+	var exit *gossh.ExitError
+	if !errors.As(runErr, &exit) {
+		t.Fatalf("starting the installed helper on a noexec host answered %v, want an exit status", runErr)
+	}
+	if exit.ExitStatus() != 126 {
+		t.Fatalf("the refusal exited %d, want 126 — the status a shell gives a command it cannot execute", exit.ExitStatus())
+	}
+	if !strings.Contains(stderr.String(), "Permission denied") {
+		t.Fatalf("the refusal said %q; a shell names the kernel's answer, Permission denied", stderr.String())
+	}
+
+	// The pty lane: the same program asked for on a terminal, which is the shape
+	// an interactive session has.
+	ptySess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new pty session: %v", err)
+	}
+	t.Cleanup(func() { _ = ptySess.Close() })
+	if err := ptySess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+		t.Fatalf("request pty: %v", err)
+	}
+	var screen strings.Builder
+	ptySess.Stdout = &screen
+	ptySess.Stderr = &screen
+	ptyErr := ptySess.Run(program + " bridge")
+	if !errors.As(ptyErr, &exit) || exit.ExitStatus() != 126 {
+		t.Fatalf("the pty refusal answered %v, want exit status 126", ptyErr)
+	}
+	if !strings.Contains(screen.String(), "Permission denied") {
+		t.Fatalf("the terminal showed %q, want the shell's Permission denied", screen.String())
+	}
+
+	// Everything that is NOT a program inside `.nocx` still runs: the fault is
+	// the mount's, and a host whose every command failed would stage "no shell".
+	plain, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session for the plain command: %v", err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	out, err := plain.Output("printf 'RAN%s' \"$((6*7))\"")
+	if err != nil {
+		t.Fatalf("an ordinary command on a noexec host failed: %v", err)
+	}
+	if string(out) != "RAN42" {
+		t.Fatalf("an ordinary command printed %q, want %q", out, "RAN42")
+	}
+}
+
+// TestParseInstallFault_RefusesAModeItDoesNotKnow keeps the switch honest: a
+// typo must fail the run rather than stage no fault and leave a spec asserting
+// about a host nobody has.
+func TestParseInstallFault_RefusesAModeItDoesNotKnow(t *testing.T) {
+	if _, err := parseInstallFault("diskfull"); err == nil {
+		t.Fatal(`parseInstallFault accepted "diskfull"`)
+	}
+	got, err := parseInstallFault("")
+	if err != nil {
+		t.Fatalf("the empty mode must stage nothing, not fail: %v", err)
+	}
+	if got != installFaultNone {
+		t.Fatalf("the empty mode parsed as %q, want none", got)
+	}
+	for _, mode := range []string{"disk-full", "noexec"} {
+		if _, err := parseInstallFault(mode); err != nil {
+			t.Fatalf("parseInstallFault(%q): %v", mode, err)
+		}
+	}
+}

@@ -959,6 +959,29 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect(client.openSession).not.toHaveBeenCalled()
   })
 
+  // THE PORT THE PANE APPLIES AT SURVIVES THE REOPEN (nocx-u0yy1). The chain
+  // stores the endpoint — `ops@srv-02:2222` — and the reopen reads the port
+  // out of it, but the open used to carry the host and the account only, so
+  // the pane came back on 22 (ALX-999/ALX-1005).
+  it('reopens on the port the stored endpoint names', async () => {
+    const backend = await backendWithAnSSHRow('ops@srv-02:2222')
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile()],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    const [params, host, user] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+    expect(host).toBe('srv-02')
+    expect(user).toBe('ops')
+    expect(params).toMatchObject({ port: 2222 })
+  })
+
   it('does not take a profile that merely shares the host', async () => {
     // `srv-01:22` and `deploy@srv-01:22` are two destinations. A profile is
     // the one this pane was opened from only when its canonical identity IS

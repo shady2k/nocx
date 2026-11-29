@@ -59,11 +59,21 @@ export class ConnectionClient {
    *
    *  No integration method travels with it: the mode is the HOST's, recorded by
    *  the connect-time ask under the fingerprint it named (ADR-727g63tr
-   *  decision 1), so the open reads the record when the dial sees the key. */
+   *  decision 1), so the open reads the record when the dial sees the key.
+   *
+   *  `port` is the port the person CHOSE for this destination — what Quick
+   *  Connect's `host:port` means. It is part of the destination and not an
+   *  option, so it sits beside `user`: a line typed as `db:2222` opened the
+   *  pane's shell on 22, because the open carried no port at all
+   *  (nocx-u0yy1, ALX-999/ALX-1005). Absent leaves the port to the
+   *  destination's own configuration — an alias's Port directive, or ssh's 22
+   *  — and the key comes off the params entirely, because `port: 0` is not the
+   *  same claim as "nobody named one". */
   openByHost(
     size: SessionSize,
     host: string,
     user?: string,
+    port?: number,
     anchor: OpenAnchor = {},
     watch?: OpenWatch,
   ): Promise<SessionHandle> {
@@ -75,6 +85,7 @@ export class ConnectionClient {
           kind: 'ssh',
           host,
           user,
+          ...(port !== undefined ? { port } : {}),
           ...paneParam(anchor),
         },
         undefined,

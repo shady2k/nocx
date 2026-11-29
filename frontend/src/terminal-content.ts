@@ -3342,6 +3342,17 @@ export class TerminalContent extends BasePaneContent {
         this._reportedSize(),
         this.sshOpts.host,
         this.sshOpts.user,
+        // THE PORT THE PERSON CHOSE, and only that (nocx-u0yy1). The pane's
+        // endpoint names a port even when nobody chose one — `host:22` is
+        // what the endpoint writes — and 22 is ssh's own default, which this
+        // product already reads as "nobody named one" (the ad-hoc row leaves
+        // it out of its label). So a port of 22 carries no choice and travels
+        // as nothing: the destination's own configuration then answers, an
+        // alias's Port directive or ssh's 22. Any other port IS the person's
+        // choice and outranks that configuration, exactly as ssh's -p does —
+        // and it is what the pane would otherwise dial 22 instead of
+        // (ALX-999/ALX-1005).
+        this.sshOpts.port === 22 ? undefined : this.sshOpts.port,
         anchor,
         this._watchOpeningCall,
       )

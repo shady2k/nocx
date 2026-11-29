@@ -3353,8 +3353,7 @@ export class TerminalContent extends BasePaneContent {
   // ── The pane's own account of a slow open (nocx-q9od5) ──────────────────
   /** The card, once the open has outlived the grace below. */
   private _openingCard: OpeningCardHandle | null = null
-  /** The call the card is about: its id names the work the backend reports
-   *  inside it, and its cancel is what the card's button presses. */
+  /** The pending open that the card's Cancel button withdraws. */
   private _openingCall: PendingCallView | null = null
   /** The grace before the card is drawn. An open that finishes sooner than
    *  this — every local pane, every repeat ssh open — shows no card rather
@@ -3376,9 +3375,9 @@ export class TerminalContent extends BasePaneContent {
     }, TerminalContent.OPENING_CARD_GRACE_MS)
   }
 
-  private _openingState(title?: string): OpeningCardState {
+  private _openingState(): OpeningCardState {
     return {
-      title: title ?? t('operations.waiting.open', 'Opening your terminal'),
+      title: t('operations.waiting.open', 'Opening your terminal'),
       host: this._openingDestination(),
       onCancel: () => this._openingCall?.cancel(),
     }

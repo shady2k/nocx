@@ -3360,12 +3360,28 @@ type openParams struct {
 	// inside the SSH auth chain from the credential store.
 	Kind      string `json:"kind,omitempty"`
 	ProfileID string `json:"profileId,omitempty"`
-	// Host opens a direct SSH connection without a saved profile. When set
-	// (and ProfileID is empty), the backend resolves the host through
-	// ~/.ssh/config (ssh -G) and opens a direct session. User optionally
-	// overrides the resolved user.
+	// Host opens a direct SSH connection without a saved profile, and is the
+	// name the person CHOSE — a host name, an IP, or an ~/.ssh/config alias.
+	// The one resolution of what that name means (its HostName, Port,
+	// IdentityFile, IdentitiesOnly, RemoteCommand…) happens where the dial
+	// target is built, so an alias must arrive as an alias and never as the
+	// address an earlier question resolved it to (nocx-u0yy1). User
+	// optionally overrides the resolved user.
 	Host string `json:"host,omitempty"`
 	User string `json:"user,omitempty"`
+	// Port is the port the person chose for this destination — what Quick
+	// Connect's `host:port` means. Absent leaves the port entirely to the
+	// destination's own configuration (an alias's Port directive, or ssh's
+	// 22), which is why it is a POINTER: "no port was named" and "port 0"
+	// are different claims and only the first is legitimate (nocx-u0yy1).
+	//
+	// It is a float64 ON THE WIRE and not an int, because the contract's
+	// `type: integer` names the mathematical value: `22.0` and `2.2e1` are
+	// the port 22, exactly as the JSON Schema validator reads them. Decoding
+	// into an int would refuse a payload the contract accepts, and the two
+	// answers must agree. validateOpenRaw refuses a fraction before
+	// portOrZero narrows the accepted value to the opener's own int.
+	Port *float64 `json:"port,omitempty"`
 	// Shell pins the far shell the launcher must target (nocx-pu4.1): a
 	// user who knows their host runs zsh can say so, and where detection
 	// is wrong they have an override. Empty means detect — the launcher

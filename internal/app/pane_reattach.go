@@ -312,7 +312,7 @@ func (r *paneShellReattacher) bindPaneConnection(ctx context.Context, cfg sessio
 	if sess == nil {
 		return errors.New("re-attached session has no shell to bind")
 	}
-	target, err := r.opener.resolveTarget(ctx, carrier.f.host, carrier.f.opts)
+	target, err := r.opener.resolveTarget(ctx, carrier.f.host, carrier.f.opts...)
 	if err != nil {
 		return err
 	}

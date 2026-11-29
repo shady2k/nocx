@@ -599,7 +599,7 @@ func (o *localHelperOpener) paneConnections() *panedriver.Driver {
 
 // resolveTarget is the read side of the setter above, under the same lock, so a
 // caller never holds a nil interface it just checked.
-func (o *localHelperOpener) resolveTarget(ctx context.Context, host string, opts []ssh.ConnectOption) (ssh.DialTarget, error) {
+func (o *localHelperOpener) resolveTarget(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.DialTarget, error) {
 	o.mu.Lock()
 	resolver := o.sshTargets
 	o.mu.Unlock()
@@ -608,6 +608,59 @@ func (o *localHelperOpener) resolveTarget(ctx context.Context, host string, opts
 			"open an ssh pane on this machine's helper: no destination resolver is wired")
 	}
 	return resolver.ResolveTarget(ctx, host, opts...)
+}
+
+// openSSHTargetKey carries the destination ONE open attempt resolved, so the
+// steps of that attempt do not ask ~/.ssh/config the same question again
+// (nocx-u0yy1).
+//
+// The interval is the open itself, both ends in code: it is set by
+// hostedOpeners.OpenHosted (or by localHelperOpener.OpenHosted when this
+// machine's opener is asked on its own) before anything dials, and it dies with
+// the request context when OpenHosted returns. It is never stored on
+// ConnectConfig, on a carrier or on the session's own context: a new open is a
+// new question, and the configuration may have changed in between.
+type openSSHTargetKey struct{}
+
+// openSSHTarget is the snapshot plus the name it was resolved ABOUT. The name
+// is the guard: a step that asks about a different host — a jump hop resolved
+// by its own name, a pane elsewhere — must not receive this address.
+type openSSHTarget struct {
+	host   string
+	target ssh.DialTarget
+}
+
+// withOpenSSHTarget records the destination this open resolved.
+func withOpenSSHTarget(ctx context.Context, host string, target ssh.DialTarget) context.Context {
+	return context.WithValue(ctx, openSSHTargetKey{}, openSSHTarget{host: host, target: target})
+}
+
+// withoutOpenSSHTarget shadows a snapshot for a context that outlives the open
+// (the far helper's session context): the value is still present, but of the
+// wrong type, so sshTargetFor asks the resolver rather than reusing a
+// destination from an attempt that has ended.
+func withoutOpenSSHTarget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, openSSHTargetKey{}, (*openSSHTarget)(nil))
+}
+
+// sshTargetFor answers the destination for host from this open's snapshot,
+// when the snapshot was taken about that same host, and otherwise asks the
+// resolver the caller would have asked.
+//
+// It is the ONE lookup every step of one open uses — the pane's spawn, the
+// platform probe, the bundle publish, a lane, a proxied channel — because two
+// lookups are two answers: the defect this closes is a probe that authenticated
+// on the alias's Port and a shell that then dialed 22 (ALX-999/ALX-1005).
+func sshTargetFor(
+	ctx context.Context,
+	resolve func(context.Context, string, ...ssh.ConnectOption) (ssh.DialTarget, error),
+	host string,
+	opts ...ssh.ConnectOption,
+) (ssh.DialTarget, error) {
+	if snapshot, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); ok && snapshot.host == host {
+		return snapshot.target, nil
+	}
+	return resolve(ctx, host, opts...)
 }
 
 // routeDir records the endpoint directory this machine's daemon is reached
@@ -759,6 +812,20 @@ func (o *localHelperOpener) toolEndpoint() string {
 func (o *localHelperOpener) OpenHosted(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, error) {
 	if o == nil || (cfg.Kind != session.KindLocal && cfg.Kind != session.KindRemote) {
 		return transport.HostedSessionOpen{}, false, nil
+	}
+	// ONE RESOLUTION FOR THIS WHOLE ATTEMPT (nocx-u0yy1). hostedOpeners has
+	// already taken it when this opener was reached through the dispatch; a
+	// caller that asked this opener directly has not, and the retry below must
+	// not recompute a destination it already knows — a helper instance that
+	// retired mid-open is the same machine as the one that answers next.
+	if cfg.Kind == session.KindRemote && cfg.Remote != nil {
+		if _, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); !ok {
+			target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
+			if err != nil {
+				return transport.HostedSessionOpen{}, true, err
+			}
+			ctx = withOpenSSHTarget(ctx, cfg.Host, target)
+		}
 	}
 	return o.openHostedReusing(ctx, cfg, claim)
 }
@@ -1057,7 +1124,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// facts are written by different statements in different files.
 		return hostedSpawnResult{}, errors.New("open an ssh pane on this machine's helper: the config carries no destination")
 	}
-	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+	target, err := sshTargetFor(ctx, o.resolveTarget, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
 	if err != nil {
 		return hostedSpawnResult{}, fmt.Errorf("resolve the ssh pane's destination: %w", err)
 	}
@@ -2247,12 +2314,26 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 	if cfg.Kind == session.KindLocal {
 		return h.local.OpenHosted(ctx, cfg, claim)
 	}
-	var binding sshPaneBinding
-	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
-		target, err := h.local.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+	// THE ATTEMPT RESOLVES ITS DESTINATION ONCE (nocx-u0yy1).
+	//
+	// Everything that follows — the early bind, the far host's platform probe,
+	// the script publish, the far helper's lane and socket, and this machine's
+	// spawn — is one open and must answer one destination. Asking the resolver
+	// per step is what let a probe authenticate on the alias's Port and the
+	// shell go to 22 when ~/.ssh/config changed in between (ALX-999/ALX-1005).
+	// A host the resolver cannot answer is refused here, before any step has
+	// dialed.
+	var target ssh.DialTarget
+	if cfg.Remote != nil {
+		resolved, err := h.local.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
+		target = resolved
+		ctx = withOpenSSHTarget(ctx, cfg.Host, target)
+	}
+	var binding sshPaneBinding
+	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
 		client, _, err := h.local.connect(ctx)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err

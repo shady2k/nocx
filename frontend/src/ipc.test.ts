@@ -843,6 +843,7 @@ describe('openSession', () => {
         { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
         '192.0.2.93',
         'pi',
+        undefined,
         { paneId: PANE },
       )
       expect(socket().requests()[0].params).toEqual({
@@ -873,6 +874,68 @@ describe('openSession', () => {
       for (const req of requests) {
         expect(req.params).not.toHaveProperty('paneId')
       }
+    })
+  })
+
+  // ── the open carries the port the person chose (nocx-u0yy1) ─────────────
+  //
+  // Quick Connect's `host:port` names a destination, and the destination's
+  // port is where the pane DIALS. It used to stop at the pane: the open
+  // carried host and user and no port, so the pane's shell went to 22 while
+  // the authentication the person watched succeed went to the port they typed
+  // (ALX-999/ALX-1005).
+  describe('the open carries the port the person chose (nocx-u0yy1)', () => {
+    async function connected(): Promise<WSClient> {
+      const client = new WSClient(mockDispatcher())
+      client.start()
+      await Promise.resolve()
+      socket().serverAccepts()
+
+      return client
+    }
+
+    it('sends the port on a direct-host ssh open', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openByHost(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'srv-01',
+        'pi',
+        2222,
+      )
+      expect(socket().requests()[0].params).toEqual({
+        cols: 80,
+        rows: 24,
+        xpixel: 0,
+        ypixel: 0,
+        kind: 'ssh',
+        host: 'srv-01',
+        user: 'pi',
+        port: 2222,
+      })
+    })
+
+    // "Nobody named one" and "port 0" are DIFFERENT claims, and only the first
+    // is legitimate: a zero would outrank an ~/.ssh/config Port directive and
+    // silently mean something the person never said.
+    it('leaves the key off entirely when nobody named a port', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openByHost(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'srv-01',
+        'pi',
+      )
+      expect(socket().requests()[0].params).not.toHaveProperty('port')
+    })
+
+    // A SAVED CONNECTION's port belongs to the connection, not to one open of
+    // it, so a profile open carries no port at all.
+    it('never sends a port on a profile open', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openProfile(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'ssh:test:1',
+      )
+      expect(socket().requests()[0].params).not.toHaveProperty('port')
     })
   })
 

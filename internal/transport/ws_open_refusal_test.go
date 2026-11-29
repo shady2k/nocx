@@ -42,10 +42,15 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 			message: "SSH sessions not available (no profile resolver wired)",
 		},
 		{
-			name:    "an ssh alias with no ssh-config resolver",
+			// The transport no longer resolves a direct-host destination itself
+			// (nocx-u0yy1) — the one resolution is the helper's, where the dial
+			// target is built — so "this build has no config resolver" is not a
+			// fact this layer can refuse on. What a server with no helper says
+			// is the route's own refusal, and that is what a person meets.
+			name:    "an ssh alias in a build with no helper to dial it",
 			params:  map[string]any{"kind": "ssh", "host": "myhost", "cols": 80, "rows": 24, "paneId": pane},
 			code:    -32603,
-			message: "SSH config resolver not available",
+			message: "SSH sessions are opened by this machine's helper (no helper opener is wired)",
 		},
 		{
 			// A FAR LOGIN SHELL CANNOT BE MOVED (nocx-ouru5.1.4): the renderer
@@ -71,6 +76,32 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 			params:  map[string]any{"kind": "ssh", "cols": 80, "rows": 24, "paneId": pane},
 			code:    -32602,
 			message: "Invalid params: profileId or host is required for an ssh session",
+		},
+		{
+			// The port matrix's refusal reaches the wire before the opener is
+			// asked (nocx-u0yy1): a saved connection's port is the
+			// connection's, and the KEY is what says which branch the caller
+			// took.
+			name:    "a port beside a saved connection",
+			params:  map[string]any{"kind": "ssh", "profileId": "p", "host": "myhost", "port": 22, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
+		},
+		{
+			name:    "a port on a local session",
+			params:  map[string]any{"kind": "local", "port": 22, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
+		},
+		{
+			// "22.0" is not a string and not a fraction: it is the port 22, on
+			// the wire and in the contract, and this case proves the wire
+			// reads the whole JSON number rather than refusing it as a Go int
+			// would.
+			name:    "a port written as a whole JSON number",
+			params:  map[string]any{"kind": "local", "port": 22.0, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,9 +226,14 @@ func TestTheBackendCallerMeetsTheSameRefusals(t *testing.T) {
 			want: "SSH sessions not available (no profile resolver wired)",
 		},
 		{
-			name: "an ssh alias with no ssh-config resolver",
+			// The transport no longer resolves a direct-host destination itself
+			// (nocx-u0yy1): the one resolution is the helper's, and a build with
+			// no config resolver is a build whose helper has none — not a
+			// special case this layer can speak about. What a server without a
+			// helper answers is the route's own refusal.
+			name: "an ssh alias in a build with no helper to dial it",
 			spec: OpenSpec{Kind: "ssh", Host: "myhost", Cols: 80, Rows: 24},
-			want: "SSH config resolver not available",
+			want: "SSH sessions are opened by this machine's helper (no helper opener is wired)",
 		},
 		{
 			// Unreachable from the wire, because validateOpenRaw refuses it

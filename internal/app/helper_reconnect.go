@@ -16,7 +16,7 @@ func (o *localHelperOpener) RegisterReconnect(ctx context.Context, cfg session.C
 	if cfg.Remote == nil {
 		return errors.New("reconnect has no SSH destination")
 	}
-	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
 	if err != nil {
 		return err
 	}

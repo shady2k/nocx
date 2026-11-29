@@ -39,6 +39,20 @@ export interface HostProfileRow {
   readonly port?: number
 }
 
+/** What an SSH-config alias row knows about its destination from the list it
+ *  was read from: a SNAPSHOT, never an override for the open.
+ *
+ *  The alias is what is opened, and the backend resolves it itself — a second
+ *  value sent as an override would put the config as it stood at list time
+ *  ahead of the config as it stands now, which is the stale-override defect
+ *  nocx-u0yy1 exists to end. These two values survive only for the existing
+ *  "Save as connection" action, which must write a saved profile that keeps
+ *  dialling where the alias did. */
+export interface AliasSnapshot {
+  readonly user?: string
+  readonly port?: number
+}
+
 /** A live ~/.ssh/config alias after the saved-profile dedup, as both
  *  surfaces list it. Named by nothing outside this module: the rows reach the
  *  picker and completion through `aliasRows`'s own return type. */

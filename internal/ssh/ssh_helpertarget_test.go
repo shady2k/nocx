@@ -347,6 +347,64 @@ func TestResolveTargetAsksForAPersonOnlyWhenSomebodyCanAnswer(t *testing.T) {
 	}
 }
 
+// TestWithoutInteractiveDialTargetStripsOnlyThePrompt is the probe's boundary
+// applied to an ALREADY resolved target (nocx-u0yy1): one open resolves
+// ~/.ssh/config once, so the probe inside it inherits the person's target. What
+// it may not inherit is the right to stop and ask somebody, and what it must
+// keep is everything that decides where and as whom the connection is.
+func TestWithoutInteractiveDialTargetStripsOnlyThePrompt(t *testing.T) {
+	key := DialKey{Credential: FileRef("/tmp/id_ed25519"), PublicKey: []byte("public-half")}
+	original := DialTarget{
+		DialEndpoint: DialEndpoint{
+			Host:            "prod.example.com",
+			Port:            2222,
+			User:            "deploy",
+			Auth:            DialAuthKey,
+			Keys:            []DialKey{key},
+			PromptAfterKeys: true,
+			KnownHostsAddr:  "prod.example.com:2222",
+		},
+		Route: []DialEndpoint{{
+			Host: "bastion.example.com", Port: 22, User: "jump", Auth: DialAuthKey,
+			Keys: []DialKey{key}, PromptAfterKeys: true,
+		}},
+	}
+
+	stripped, err := WithoutInteractiveDialTarget(original)
+	if err != nil {
+		t.Fatalf("WithoutInteractiveDialTarget = %v, want a stripped target", err)
+	}
+	if stripped.PromptAfterKeys || stripped.Route[0].PromptAfterKeys {
+		t.Fatalf("the prompt after the keys survived the strip: destination %t, hop %t",
+			stripped.PromptAfterKeys, stripped.Route[0].PromptAfterKeys)
+	}
+	if stripped.Host != original.Host || stripped.Port != original.Port || stripped.User != original.User {
+		t.Fatalf("the destination changed: %+v, want %+v", stripped.DialEndpoint, original.DialEndpoint)
+	}
+	if len(stripped.Keys) != 1 || stripped.Keys[0].Credential != key.Credential {
+		t.Fatalf("the key queue changed: %+v", stripped.Keys)
+	}
+	if len(stripped.Route) != 1 || stripped.Route[0].Host != "bastion.example.com" {
+		t.Fatalf("the route changed: %+v", stripped.Route)
+	}
+	// The original is the pane's own destination and keeps the rung its open
+	// resolved; stripping is a copy, never an edit.
+	if !original.PromptAfterKeys || !original.Route[0].PromptAfterKeys {
+		t.Fatal("WithoutInteractiveDialTarget edited the caller's target")
+	}
+
+	// The interactive rung IS the person, so there is nothing left to strip
+	// down to: the probe declines by name, exactly as resolution does with the
+	// requester un-wired, and before any lease is taken.
+	_, err = WithoutInteractiveDialTarget(DialTarget{DialEndpoint: DialEndpoint{
+		Host: "prod.example.com", Port: 22, User: "deploy", Auth: DialAuthInteractive,
+	}})
+	var noMethod *ErrNoAuthMethod
+	if !errors.As(err, &noMethod) {
+		t.Fatalf("WithoutInteractiveDialTarget(interactive-only) = %v, want *ErrNoAuthMethod", err)
+	}
+}
+
 // TestResolveTargetRefusesAModeWithNothingBehindIt: a profile that filters to
 // one method and holds no material for it is a configuration answer, not a
 // server one — and it must not silently fall through to another rung.

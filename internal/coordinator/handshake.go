@@ -236,8 +236,17 @@ package coordinator
 // The helper's own connection-state contract carries the same value and is
 // outside this fingerprint deliberately: it is the helper<->coordinator wire,
 // versioned by the helper generation the coordinator installs.
-// 50 removes request-bound operation rows from the control surface.
-const ProtocolVersion = 50
+//
+// 50 (nocx-u0yy1): open's params state the port rule as a condition over the
+// raw keys — a port requires kind ssh, a non-empty host, and the absence of
+// profileId (an empty id included) — and the schema and the validator now
+// agree that only a mathematical integer reaches the opener, so `port: null`
+// and `22.0` are refused by both rather than by one side each. The set of
+// accepted requests therefore moved, and a contract's text is part of this
+// surface (ADR-0104), so the number moves with it.
+//
+// 51 (nocx-oalo1.8.2): removes request-bound operation rows from the control surface.
+const ProtocolVersion = 51
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

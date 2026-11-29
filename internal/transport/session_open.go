@@ -355,6 +355,10 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	})
 	endAuth(prepareErr)
 	if prepareErr != nil {
+		// THE CLAIM GOES WITH THE OPEN THAT NEVER SPAWNED. A remote open
+		// resolves far enough to write its claim, and a refusal here is the
+		// same interval-end the failed dial names below.
+		o.releaseClaim(ctx, claim)
 		return OpenedSession{}, prepareErr
 	}
 
@@ -461,6 +465,12 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// the row still names is right — the session, its generation, its route —
 	// because nothing about any of them changed: the same helper holds the same
 	// process.
+	if reattached {
+		// A TAKEN-BACK SHELL NEEDS NO BINDING AND OWES NO CLAIM. The row was
+		// written by the open that spawned it; the claim this open minted
+		// before asking names a spawn that never happened.
+		o.releaseClaim(ctx, claim)
+	}
 	if !reattached {
 		if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim); err != nil {
 			// The shell this open showed exists, and the open is refused. The
@@ -678,7 +688,7 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 		o.releaseClaim(ctx, claim)
 		return nil
 	}
-	err := o.ledger.CreateSession(ctx, content.Session{
+	err := o.ledger.BindSpawnedSession(ctx, content.Session{
 		ID:          string(sess.ID()),
 		WorkspaceID: workspaceID,
 		Host:        hosted.Host,
@@ -701,14 +711,14 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 		// opened on; a typed host has none, and that is the route a cold
 		// start could not take back at all until the route itself was
 		// recorded.
-		Route: sessionRouteOf(cfg),
+		Route: SessionRouteOf(cfg),
 		// THE LIFECYCLE CURSOR IS BORN WITH THE BINDING (ADR-0077), at 0:
 		// the leg attaches at the stream's start and its bridge starts only
 		// after this write, so no frame is applied yet. From here the
 		// adapter's pump moves it forward, and a coordinator that takes the
 		// session back resumes the helper's lifecycle stream exactly there.
 		LifecycleApplied: new(uint64),
-	})
+	}, claim)
 	if err == nil {
 		// THE CLOSING END OF L7'S INTERVAL, and it is this line rather than
 		// the spawn: the claim stands from before the spawn until the row
@@ -727,7 +737,7 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 	return fmt.Errorf("recording the helper binding: %w", err)
 }
 
-// sessionRouteOf records the route an open actually dialled, as the resolver
+// SessionRouteOf records the route an open actually dialled, as the resolver
 // answered it (design §5.4). Nil for anything that is not a remote open, and
 // nil for a remote open whose destination was never resolved — an empty route
 // is never guessed at.
@@ -736,7 +746,7 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 // own addressing; the material that authenticates it stays where it was — in
 // the saved profile the route names, or in the ssh configuration and agent the
 // typed host is resolved through again.
-func sessionRouteOf(cfg session.Config) *content.SessionRoute {
+func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 	if cfg.Kind != session.KindRemote || cfg.Host == "" {
 		return nil
 	}
@@ -774,7 +784,16 @@ func sessionRouteOf(cfg session.Config) *content.SessionRoute {
 // which nocx-ie23r.3 is explicitly not allowed to do. The seam is the same one
 // and the key travels the same way when that bead is taken.
 func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, workspaceID string) (string, error) {
-	if o.helper == nil || o.ledger == nil || cfg.Kind != session.KindLocal {
+	if o.helper == nil || o.ledger == nil {
+		return "", nil
+	}
+	// A LOCAL OPEN ALWAYS CLAIMS, AND SO DOES A REMOTE ONE WITH A PANE. The
+	// remote half is the open order's (design §5.2, nocx-oalo1.8.3): its two
+	// spawns are two irreversible effects on somebody else's machine, and the
+	// key is what makes a repeat of either answer with the shell it already
+	// made rather than fork a second one. A remote open with no pane runs no
+	// order, and keeps the single-spawn path's behaviour exactly.
+	if cfg.Kind != session.KindLocal && !(cfg.Kind == session.KindRemote && cfg.PaneID != "") {
 		return "", nil
 	}
 	var raw [16]byte
@@ -787,6 +806,11 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 	// names a request. Filling them in with this machine's own generation
 	// would make a claim look like a binding to every reader of the table,
 	// which is the one thing reconciliation must be able to tell apart.
+	//
+	// THE WORKSPACE IS CARRIED ON THE CLAIM so the row a spawn produces can
+	// take it from here (content.BindSpawnedSession): the claim is written by
+	// the open that resolved the pane's workspace, and re-deriving it later
+	// would be a second answer to which workspace a session belongs to.
 	if err := o.ledger.CreateSession(ctx, content.Session{
 		ID:          key,
 		WorkspaceID: workspaceID,
@@ -796,6 +820,21 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 		// it the spawn below would be the live PTY nothing claims, which is
 		// exactly the state L7 exists to make unreachable.
 		return "", fmt.Errorf("recording the pane's claim on this session: %w", err)
+	}
+	if cfg.Kind == session.KindRemote {
+		// TWO CHANNELS ARE TWO REQUESTS, and each has its own durable key
+		// before its own spawn: the integrated attempt carries key, the plain
+		// fallback carries key + "-plain". A key that named the wrong attempt
+		// would make the helper answer the fallback with the shell the
+		// integrated attempt already made.
+		if err := o.ledger.CreateSession(ctx, content.Session{
+			ID:          key + "-plain",
+			WorkspaceID: workspaceID,
+			PaneID:      cfg.PaneID,
+		}); err != nil {
+			o.releaseClaim(ctx, key)
+			return "", fmt.Errorf("recording the pane's claim on the plain shell: %w", err)
+		}
 	}
 	return key, nil
 }
@@ -825,8 +864,12 @@ func (o *sessionOpener) releaseClaim(ctx context.Context, claim string) {
 	if claim == "" || o.ledger == nil {
 		return
 	}
-	if err := o.ledger.DeleteSession(ctx, claim); err != nil {
-		log.From(ctx).Warn("the pane's spawn claim outlived its spawn", "claim", claim, "error", err)
+	// BOTH KEYS AN OPEN MINTED, because claimSpawn writes the fallback's too:
+	// a plain key left standing names a spawn nobody will ever ask for.
+	for _, key := range []string{claim, claim + "-plain"} {
+		if err := o.ledger.DeleteSession(ctx, key); err != nil {
+			log.From(ctx).Warn("the pane's spawn claim outlived its spawn", "claim", key, "error", err)
+		}
 	}
 }
 

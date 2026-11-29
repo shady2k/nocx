@@ -1991,6 +1991,20 @@ type LedgerRepository interface {
 	// CreateSession records a restore key under a workspace. The workspace
 	// itself belongs to LayoutRepository (layout.go).
 	CreateSession(ctx context.Context, sess Session) error
+	// BindSpawnedSession records the session a spawn just produced and ends
+	// the claim it was asked under, in ONE transaction (design §5.2,
+	// nocx-oalo1.8.3). The row it writes is the one an open order's hidden
+	// candidate applies its lifecycle frames against, so it exists before the
+	// lifecycle leg starts; PaneID is written only when the caller has one and
+	// the row records none. A repeat is idempotent by session id: an existing
+	// row is left alone (its cursor never reset, its pane never overwritten)
+	// and the claim is still released.
+	BindSpawnedSession(ctx context.Context, sess Session, claim string) error
+	// SwapSessionPane moves a pane from one recorded session to another in
+	// one transaction: the old row loses the pane and stays for teardown, the
+	// new one gains it. Both rows must be exactly as expected, or nothing is
+	// written and the caller keeps the shell it has.
+	SwapSessionPane(ctx context.Context, paneID, fromID, toID string) error
 	// ApplyLifecycleFrame applies one lifecycle frame as ONE transaction
 	// (ADR-0077): every store write apply makes under the context it is
 	// handed, and the session's lifecycle cursor moved forward to offset —

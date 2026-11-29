@@ -687,6 +687,26 @@ func (d *Driver) FailOpening(paneID string, generation uint64) {
 	d.emit(snap)
 }
 
+// CurrentSession answers which session this pane is showing, and whether the
+// binding the caller holds is still the current one. It is the read side of
+// AdoptSession's fence, for a caller that must decide BEFORE it writes to the
+// store: an open order's quiet swap may only take the pane from the session
+// that is on it, and only while the open that started it still owns the
+// binding. An empty session with true is a pane bound and not shown yet — the
+// first shell's case.
+func (d *Driver) CurrentSession(paneID, connectionID string, generation uint64) (string, bool) {
+	if d == nil || paneID == "" {
+		return "", false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.panes[paneID]
+	if b == nil || b.connectionID != connectionID || b.generation != generation {
+		return "", false
+	}
+	return b.sessionID, true
+}
+
 // AdoptSession records a shell only if its open still owns the binding.
 // Connection identity alone is insufficient: overlapping opens and reconnects
 // can use the same connection id and complete in reverse order.

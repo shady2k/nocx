@@ -32,6 +32,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/shady2k/nocx/internal/content"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostmode"
@@ -42,10 +43,30 @@ import (
 )
 
 // paneOrderCarrier is one pane's open order over this machine's helper.
+// sessionBinder is the store's narrow view of ONE binding (design §5.2,
+// nocx-oalo1.8.3): record the session a spawn produced while ending the claim
+// it was asked under, move the pane to the shell the order chose, and remove a
+// row the teardown has closed. content stays the single writer of the rows and
+// panedriver the single owner of the race; this interface is only how the
+// composition root's carrier reaches those two decisions without re-deriving
+// either.
+type sessionBinder interface {
+	BindSpawnedSession(ctx context.Context, sess content.Session, claim string) error
+	SwapSessionPane(ctx context.Context, paneID, fromID, toID string) error
+	DeleteSession(ctx context.Context, id string) error
+}
+
 type paneOrderCarrier struct {
 	opener *localHelperOpener
 	driver *panedriver.Driver
 	cfg    session.Config
+	// ctx is the open's exchange without its cancellation: a quiet swap runs
+	// after the request that ordered it has gone (AD-9), and the store write
+	// must still land.
+	ctx context.Context
+	// binder is the store seam above. Nil is an order with no store, which
+	// records nothing and shows what it can.
+	binder sessionBinder
 	// integrated and plain are the same seam with one difference that matters:
 	// the plain one carries no lifecycle kernel, because a raw login shell has
 	// no accepted domain to prove.
@@ -152,12 +173,41 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 	if c.driver == nil {
 		return errors.New("open order: this open has no pane binding to show a shell on")
 	}
-	// THE SWAP IS THE ADOPTION. The renderer's half is its own rebind: a pane
-	// whose session id changed takes the new shell, and the attempt frame that
-	// accompanies this call says which way it went.
+	sid := string(shell.res.Session.ID())
+	// THE SWAP IS ONE STEP WITH ONE OWNER. The driver answers whether the
+	// open that started this order still owns the pane, and which session it
+	// is showing now: a pane that has moved on (a reopen, a close) is not the
+	// pane this shell belongs to, and the order closes the candidate instead
+	// of publishing a shell onto somebody else's pane. The same answer says
+	// whether this is the first shell (nothing shown yet) or a quiet swap
+	// (another session is shown and this one takes its place).
+	shown, current := c.driver.CurrentSession(c.cfg.PaneID, c.connectionID, c.generation)
+	if !current {
+		return fmt.Errorf("open order: the pane %s is no longer bound to this open", c.cfg.PaneID)
+	}
+	if shown != "" && shown != sid && c.binder != nil {
+		// THE QUIET SWAP'S STORE HALF, in one transaction: the shell on screen
+		// loses the pane and stays as the row its teardown removes, and this
+		// one gains it. A failed write leaves the pane on the shell it has.
+		if err := c.binder.SwapSessionPane(c.context(), c.cfg.PaneID, shown, sid); err != nil {
+			return fmt.Errorf("open order: publish the proved shell on pane %s: %w", c.cfg.PaneID, err)
+		}
+	}
+	// THE RENDERER'S HALF IS ITS OWN REBIND: a pane whose session id changed
+	// takes the new shell, and the attempt frame that accompanies this call
+	// says which way it went.
 	c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
-		string(shell.res.Session.ID()), string(shell.res.Session.Identity().InstanceID), c.generation)
+		sid, string(shell.res.Session.Identity().InstanceID), c.generation)
 	return nil
+}
+
+// context is the open's exchange without its cancellation, or a background
+// one when the carrier was built without it (a test).
+func (c *paneOrderCarrier) context() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx
 }
 
 func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candidate) error {
@@ -176,8 +226,23 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 	// later open on the same connection pays the pool's release barrier as
 	// always (internal/ssh's newSession), so a release that raced this close is
 	// answered by the far side rather than assumed.
-	if err := c.opener.registry.EndSession(shell.res.Session.ID()); err != nil {
-		return fmt.Errorf("end the %s candidate: %w", shell.res.Session.ID(), err)
+	sid := shell.res.Session.ID()
+	if err := c.opener.registry.EndSession(sid); err != nil {
+		return fmt.Errorf("end the %s candidate: %w", sid, err)
+	}
+	// THE ROW GOES WITH THE CONFIRMED END. A hidden candidate or a replaced
+	// plain shell has no pane and nobody who will ever show it, so its restore
+	// key is removed once the far side has confirmed the channel is gone —
+	// never before, or a close that failed would leave a live shell with no
+	// row reconciling can find. Entries keep their rows (ON DELETE SET NULL),
+	// so the closed history survives this.
+	if c.binder != nil {
+		if derr := c.binder.DeleteSession(c.context(), string(sid)); derr != nil {
+			// The end is confirmed and the row is now only stale: the age
+			// sweep and reconciliation both judge a row with no live shell,
+			// so a failed delete is reported and not retried here.
+			return fmt.Errorf("remove the %s candidate's restore key: %w", sid, derr)
+		}
 	}
 	return nil
 }

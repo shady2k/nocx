@@ -155,15 +155,24 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 		}
 		noted = true
 		diagnostics.NoteFirstPrompt(c.ctx)
-		// THE OPEN ORDER'S ONLY PROOF (design §5.2, AD-6): prompt_ready from
-		// the accepted domain, past HELLO and ACCEPT. It is reported for the
-		// leg this cursor belongs to, which is what makes a hidden attempt's
-		// readiness distinguishable from the shown shell's.
-		if c.onPromptReady != nil {
+	}
+	// THE ORDER'S READINESS IS THE COMMIT, NOT THE FRAME (design §5.2,
+	// nocx-oalo1.8.3). A prompt_ready from the accepted domain, past HELLO
+	// and ACCEPT, is the only proof an integrated candidate has — but it
+	// proves the shell only once the frame's effect is STORED: a candidate
+	// whose frame the store refused is a candidate whose cursor did not move,
+	// and telling the order it is ready would publish a shell the next
+	// coordinator would re-apply the same frame to. So the signal is emitted
+	// at the one place a frame is committed, and nowhere else.
+	signalReady := func() {
+		if kind == lifecycle.KindPromptReady && c.onPromptReady != nil {
 			c.onPromptReady()
 		}
 	}
 	if !ok {
+		// A FRAME OUTSIDE EVERY RELAYED STRETCH IS APPLIED BUT NOT STORED:
+		// there is no stream offset to record, so there is nothing to resume
+		// from and nothing to call proved.
 		log.From(c.ctx).Warn("lifecycle cursor: a frame ends outside every relayed stretch; it is applied and the cursor stays where it was",
 			"session", sid, "consumed", consumed)
 		apply(c.ctx)
@@ -198,7 +207,12 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 			return err
 		}
 		notePrompt()
+		signalReady()
 	} else {
+		// NO STORE, NO CURSOR, NO PROOF: the kernel applied the frame, and
+		// this leg has no record any later coordinator resumes — a candidate
+		// shown on a readiness nobody stored would be one the next coordinator
+		// cannot reproduce.
 		apply(c.ctx)
 		notePrompt()
 	}

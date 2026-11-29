@@ -43,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
@@ -368,6 +369,14 @@ type localHelperOpener struct {
 	// lifecycleCursors keeps each pane's lifecycle cursor with its binding
 	// (lifecycle_cursor.go, ADR-0077). Nil keeps nothing.
 	lifecycleCursors lifecycleCursorStore
+	// binder is the store's half of the open order (design §5.2,
+	// nocx-oalo1.8.3): the narrow four acts one binding needs — reserve,
+	// write, show, clean up — and nothing else. It is deliberately not
+	// lifecycleCursors' interface: a cursor is a leg's own business, while a
+	// binding is what the order publishes and retires. Nil binds nothing,
+	// which is the single-spawn product and every test opener that predates
+	// the order.
+	binder sessionBinder
 	// lifecycleStopping is the coordinator's stopping signal, the same one
 	// helperRegistry carries. Nil never stops.
 	lifecycleStopping *atomic.Bool
@@ -1444,12 +1453,21 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// helper answers a claim it already resolved with the session it made
 		// — which is what makes a retried open idempotent and what would make
 		// the fallback "open" the integrated shell a second time. The plain
-		// attempt is a different shell, so it carries a different key.
-		if plainParams.IdempotencyKey != "" {
-			plainParams.IdempotencyKey += "-plain"
-		}
+		// attempt is a different shell, so it carries a different key, and
+		// claimSpawn wrote that key durably before either spawn (L7).
+		plainParams.IdempotencyKey = claimPlainKey(claim)
+		// THE HIDDEN CANDIDATE'S ROW IS THE SPAWN'S FIRST CONSEQUENCE (design
+		// §5.2, nocx-oalo1.8.3). Each attempt carries its own key, its own
+		// generation and the route this open actually resolved, and the row
+		// records no pane: the pane is the winner's, published by Show.
+		spawn.bindSpawned = o.bindSpawnedSession(cfg, claim)
+		spawn.unbindSpawned = o.unbindSpawnedSession()
+		plainSpawn.bindSpawned = o.bindSpawnedSession(cfg, plainParams.IdempotencyKey)
+		plainSpawn.unbindSpawned = spawn.unbindSpawned
 		carrier := &paneOrderCarrier{
 			opener: o, driver: orderDriver, cfg: cfg,
+			ctx:        context.WithoutCancel(ctx),
+			binder:     o.binder,
 			integrated: spawn, plain: plainSpawn,
 			integratedParams: params, plainParams: plainParams,
 			connectionID: connectionID, generation: bindingGeneration,
@@ -1568,6 +1586,64 @@ func (o *localHelperOpener) orderParts() (*panedriver.Driver, panedriver.Clock, 
 		pause = panedriver.DefaultOpenPause
 	}
 	return o.paneConnections(), clock, pause
+}
+
+// claimPlainKey is the durable key the plain attempt carries, derived from the
+// open's own claim the way claimSpawn wrote it. One function so the key the
+// claim row was written under and the key the spawn carries cannot drift.
+func claimPlainKey(claim string) string {
+	if claim == "" {
+		return ""
+	}
+	return claim + "-plain"
+}
+
+// bindSpawnedSession is the store's half of one order attempt: the row naming
+// the helper's session, written before the lifecycle leg starts and before
+// anything attaches (design §5.2, nocx-oalo1.8.3). Nil binder records nothing.
+func (o *localHelperOpener) bindSpawnedSession(cfg session.Config, claim string) func(context.Context, helperclient.SessionEntry) error {
+	if o.binder == nil {
+		return nil
+	}
+	return func(ctx context.Context, entry helperclient.SessionEntry) error {
+		zero := uint64(0)
+		bind := content.Session{
+			ID:         string(entry.HostSessionID.Session),
+			Generation: string(entry.HostSessionID.Generation),
+			Host:       cfg.Host,
+			ProfileID:  cfg.ProfileID,
+			// THE ROUTE IS THE OPEN'S OWN, resolved once by the caller that
+			// dialed — the same value recordHostedBinding writes when this
+			// row is completed, so the two cannot disagree about where the
+			// session lives.
+			Route:            transport.SessionRouteOf(cfg),
+			LifecycleApplied: &zero,
+		}
+		if cfg.Remote != nil {
+			bind.Account = cfg.Remote.User
+			bind.Fingerprint = cfg.Remote.HostKeyFingerprint
+		}
+		// THE HELPER'S OWN LAUNCH RECORD WINS over the config: it is what the
+		// daemon actually dialed, and recordHostedBinding takes the completed
+		// row's Host and Account from the same place.
+		if entry.RemoteLaunch != nil {
+			bind.Host = entry.RemoteLaunch.Host
+			bind.Account = entry.RemoteLaunch.User
+		}
+		return o.binder.BindSpawnedSession(ctx, bind, claim)
+	}
+}
+
+// unbindSpawnedSession removes the row a failed adoption leaves. It is called
+// only after the far side confirmed the end, so a live shell is never left
+// with no row reconciling can find.
+func (o *localHelperOpener) unbindSpawnedSession() func(context.Context, session.ID) error {
+	if o.binder == nil {
+		return nil
+	}
+	return func(ctx context.Context, sid session.ID) error {
+		return o.binder.DeleteSession(ctx, string(sid))
+	}
 }
 
 // orderApplies answers whether this open has an order to race: a pane with a

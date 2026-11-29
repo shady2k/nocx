@@ -287,6 +287,17 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	if rp == nil {
 		return nil, nil
 	}
+	// A SESSION NOBODY SHOWED IS NOT TAKEN BACK (design §5.2,
+	// nocx-oalo1.8.3). A row with no pane is a hidden candidate or a shell a
+	// quiet swap replaced: either way it was never a pane's shell, and
+	// re-adopting it would recreate a race nobody is running — two sessions
+	// for one pane, one of them with no surface. Answering no inventory leaves
+	// the verdict `unknown`, which is honest: nobody has decided this row's
+	// fate, and the age bound is what eventually removes it. The pane's own
+	// winner is the row that carries it, and that one IS restored.
+	if p.PaneID == "" {
+		return nil, nil
+	}
 	// THIS MACHINE'S OWN SESSIONS ARE ASKED OVER A SOCKET (nocx-ie23r.2), and
 	// the branch comes FIRST because everything below it would refuse this
 	// binding for the wrong reason. The route requirements further down —

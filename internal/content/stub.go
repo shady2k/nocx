@@ -251,6 +251,16 @@ func (s *ledgerStub) CreateSession(_ context.Context, sess Session) error {
 	return ErrNotImplemented
 }
 
+func (s *ledgerStub) BindSpawnedSession(_ context.Context, sess Session, claim string) error {
+	s.log.Info("content stub: LedgerRepository.BindSpawnedSession", "id", sess.ID, "claim", claim)
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) SwapSessionPane(_ context.Context, paneID, fromID, toID string) error {
+	s.log.Info("content stub: LedgerRepository.SwapSessionPane", "pane", paneID, "from", fromID, "to", toID)
+	return ErrNotImplemented
+}
+
 func (s *ledgerStub) ApplyLifecycleFrame(ctx context.Context, sessionID string, offset uint64, apply func(ctx context.Context) error) error {
 	s.log.Info("content stub: LedgerRepository.ApplyLifecycleFrame", "id", sessionID, "offset", offset)
 	// The frame is the kernel's as well as the store's: it is applied, and

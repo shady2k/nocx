@@ -1792,6 +1792,12 @@ func New(opts ...Option) (*App, error) {
 	if _, stubbed := contentDB.(*content.Stub); !stubbed {
 		helperReg.lifecycleCursors = contentDB.Ledger()
 		localOpener.lifecycleCursors = contentDB.Ledger()
+		// THE OPEN ORDER'S BINDING WRITES, on the same store and only here
+		// (design §5.2, nocx-oalo1.8.3): the hidden candidate's row must exist
+		// before its lifecycle leg starts, and a quiet swap moves the pane
+		// between rows in one transaction. The stub records nothing, so it is
+		// not handed out as a place to bind either.
+		localOpener.binder = contentDB.Ledger()
 	}
 	// Raised the moment the coordinator begins stopping (Shutdown): a
 	// lifecycle frame arriving after it is left for the next coordinator,

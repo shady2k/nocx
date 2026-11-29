@@ -31,6 +31,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -118,6 +119,20 @@ type hostedSpawn struct {
 	// attempt that failed, and the order falls back rather than waiting out a
 	// shell that is healthy but will never integrate.
 	lifecycleLoss func(lifecyclechannel.Loss)
+	// bindSpawned records the session the spawn just minted, BEFORE anything
+	// attaches to it or starts its lifecycle leg (design §5.2,
+	// nocx-oalo1.8.3). The order's hidden candidate's frames are applied
+	// against this row from the first one, and without it the leg halts on
+	// ErrLifecycleCursorMissing. It is the caller's because only the caller
+	// knows the route (host, account, generation, claim) the row records.
+	// Nil leaves the binding to the open's own recordHostedBinding, which is
+	// every single-spawn route.
+	bindSpawned func(ctx context.Context, entry helperclient.SessionEntry) error
+	// unbindSpawned removes the row bindSpawned wrote when the shell it names
+	// could not be adopted. Called only after the far side CONFIRMED the end:
+	// an unconfirmed end leaves the row for reconciliation, never a live
+	// shell with nothing naming it.
+	unbindSpawned func(ctx context.Context, sid session.ID) error
 
 	log *slog.Logger
 }
@@ -357,6 +372,34 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		abortLifecycleNow("open-rollback:spawn")
 		return hostedSpawnResult{}, err
 	}
+	// THE HIDDEN CANDIDATE'S BINDING IS THE SPAWN'S FIRST CONSEQUENCE, and it
+	// is written before anything acts on the shell: before the completion
+	// downlink is bound, before the attach, before the adoption, and therefore
+	// before the lifecycle leg can deliver a frame. A leg whose first frame
+	// has no row to apply against halts (content.ErrLifecycleCursorMissing),
+	// and that halt is the defect this ordering exists to make unreachable.
+	if h.bindSpawned != nil {
+		if berr := h.bindSpawned(ctx, entry); berr != nil {
+			endSpawn(berr)
+			abortLifecycleNow("open-rollback:binding")
+			// THE SHELL THIS SPAWN MADE HAS NO OTHER NAME. A refused binding
+			// is not a reason to leave a shell nobody will ever show: it is
+			// closed here, under the existing answer budget and detached from
+			// the request's cancellation. An unconfirmed close keeps the
+			// claim the spawn was asked under, which is the only record left
+			// of a session that may still exist.
+			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+			cancelRollback()
+			if cerr != nil {
+				log.From(ctx).Warn("local pane: the session whose binding was refused could not be closed; the claim and the helper's sweep are the remaining bound",
+					"session", entry.HostSessionID.Session, "error", cerr)
+			} else if h.unbindSpawned != nil {
+				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			}
+			return hostedSpawnResult{}, fmt.Errorf("record the spawned session's binding: %w", berr)
+		}
+	}
 	if downlink != nil {
 		downlink.Bind(entry.HostSessionID)
 	}
@@ -393,6 +436,11 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		if cerr != nil {
 			log.From(ctx).Warn("local pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
 				"session", entry.HostSessionID.Session, "error", cerr)
+		} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+			// THE ROW THIS SPAWN WROTE GOES WITH THE SHELL it named, once the
+			// far side confirmed the end. A row left behind would be pending
+			// reconciliation for a session nobody will ever show.
+			_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
 		}
 		return hostedSpawnResult{}, err
 	}
@@ -445,6 +493,8 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		if cerr != nil {
 			log.From(ctx).Warn("local pane: the unaccepted session could not be closed after a failed adoption",
 				"session", entry.HostSessionID.Session, "error", cerr)
+		} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+			_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
 		}
 		return hostedSpawnResult{}, err
 	}

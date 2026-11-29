@@ -880,7 +880,7 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
   await promptReady(page)
   // The vault seals ten seconds after the last client leaves, and the seeding
   // above used short-lived control sockets.
-  await c4UnsealIfSealed(endpoint)
+  await c4UnsealIfSealed(endpoint, Q5_PASSPHRASE)
   await assertSshdReady(fixture)
   // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
   // anything, so the pane has to come back by itself.
@@ -1112,10 +1112,10 @@ function countUnlockPrompts(page: Page): () => number {
 /** A vault that sealed while nobody was attached is opened again, the way
  *  the other specs do it: the seal is the PRODUCT's, and a surface that meets
  *  a locked vault raises an unlock sheet over whatever the spec is driving. */
-async function c4UnsealIfSealed(ep: BackendEndpoint): Promise<void> {
+async function c4UnsealIfSealed(ep: BackendEndpoint, passphrase: string): Promise<void> {
   const status = await ask<{ state: string }>(ep, 'vault.status', {})
   if (status.state === 'sealed') {
-    await ask(ep, 'vault.unseal', { means: 'passphrase', secret: C4_PASSPHRASE })
+    await ask(ep, 'vault.unseal', { means: 'passphrase', secret: passphrase })
   }
 }
 
@@ -1178,7 +1178,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     // prerequisite the other specs restore, before the first open reads the
     // key: a vault sealed at that moment would raise an unlock prompt of its
     // own, and this spec counts prompts.
-    await c4UnsealIfSealed(endpoint)
+    await c4UnsealIfSealed(endpoint, C4_PASSPHRASE)
 
     // SIX TABS ON THAT ONE PROFILE. The first open asks how to connect; the
     // answer is remembered for this machine, so the other five are silent.

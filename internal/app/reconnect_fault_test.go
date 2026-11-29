@@ -256,6 +256,11 @@ func TestABlackholedHelperLinkWaitsAndSpawnsNothingThenTakesTheSameShellBack(t *
 // The helper is still running and still holds the shell, so the reconnect
 // dials again and takes THE SAME shell back — which is the case Q5 names: the
 // host returns, the tab comes back into the shell it was in.
+//
+// THE FIRST ATTEMPT CANNOT ASK, and that is not a verdict: the link that died
+// is still the one the coordinator holds, so the attempt fails on it and the
+// pane waits (C16). The attempt after it dials again and finds the shell the
+// helper never lost.
 func TestADeadLinkIsReachedAgainAndTheSameShellComesBack(t *testing.T) {
 	f := newFaultReattachFixture(t)
 	before, ok := shellOnHost(t, f.svc, f.binding)
@@ -270,6 +275,17 @@ func TestADeadLinkIsReachedAgainAndTheSameShellComesBack(t *testing.T) {
 	f.proxy.SilenceEstablished()
 	f.proxy.Reboot()
 
+	_, took, err := f.reattacher.ReattachPaneShell(context.Background(), f.spec(f.binding), f.route())
+	var waiting *transport.PaneShellWait
+	if took || !errors.As(err, &waiting) {
+		t.Fatalf("a dead link answered took=%t err=%v, want a WAIT the automatic loop retries (C16)", took, err)
+	}
+	// AND NOTHING WAS SPAWNED while the answer was not yet available.
+	if got := f.spawned(t); got != spawnedBefore {
+		t.Fatalf("a refused re-attachment spawned %d process(es), want %d", got, spawnedBefore)
+	}
+
+	// THE NEXT ATTEMPT DIALS AGAIN, and the helper is still there.
 	taken, took, err := f.reattacher.ReattachPaneShell(context.Background(), f.spec(f.binding), f.route())
 	if err != nil {
 		t.Fatalf("re-attach after the link died: %v", err)

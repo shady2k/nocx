@@ -933,6 +933,44 @@ async function stopHelperStand(stand: HelperStand | null): Promise<void> {
  * the grant, and it is remembered for this machine's host key — so the panes
  * after this one are silent.
  */
+/**
+ * Wait until the active Helper pane is ready to take shell input.
+ *
+ * `data-state="connected"` and `data-helper="serving"` are connection-level and
+ * can arrive tens of milliseconds BEFORE the pane's re-adopted session finishes
+ * `session opened` / `pane.opened` (while the pane still holds
+ * `data-condition="lost"` and the renderer's input gate drops submits,
+ * nocx-oalo1.5.1). Waiting for `data-condition !== 'lost'` AND the pane's
+ * `data-session-id` to appear in `sessions.live` closes that race.
+ */
+async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
+  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+    timeout: 180_000,
+  })
+  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+    timeout: 120_000,
+  })
+  await expect(stand.page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
+    timeout: 60_000,
+  })
+  await expect(stand.page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+    timeout: 60_000,
+  })
+  await expect
+    .poll(
+      async () => {
+        const sid = await stand.page.locator(PANE).getAttribute('data-session-id')
+        if (sid === null) return false
+        const live = (
+          await ask<{ sessions: { sessionId: string }[] }>(stand.endpoint, 'sessions.live', {})
+        ).sessions
+        return live.some((s) => s.sessionId === sid)
+      },
+      { timeout: 60_000, message: 'the helper pane session never became live on the backend' },
+    )
+    .toBe(true)
+}
+
 async function openHelperPane(stand: HelperStand): Promise<void> {
   await startConnection(stand.page, Q5_PROFILE)
   const helperAsk = stand.page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
@@ -940,12 +978,7 @@ async function openHelperPane(stand: HelperStand): Promise<void> {
   await helperAsk.getByRole('radio', { name: 'Helper' }).click()
   await helperAsk.getByRole('button', { name: 'Continue' }).click()
   await expect(helperAsk).not.toBeVisible()
-  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
-    timeout: 180_000,
-  })
-  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
-    timeout: 120_000,
-  })
+  await waitForHelperSessionLive(stand)
 }
 
 /**
@@ -999,12 +1032,7 @@ standalone(
 
       // THE HOST COMES BACK. Nothing was pressed and nothing was asked for.
       stand.proxy.pass()
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
-        timeout: 60_000,
-      })
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
-        timeout: 60_000,
-      })
+      await waitForHelperSessionLive(stand)
 
       // THE SAME SHELL: the pid it reports now is the pid it reported before.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-after')
@@ -1075,12 +1103,7 @@ standalone(
           message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
         })
         .toBe(1)
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
-        timeout: 60_000,
-      })
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
-        timeout: 60_000,
-      })
+      await waitForHelperSessionLive(stand)
 
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-after')
       await runAtPrompt(stand.page, 'AFTER-DEAD-FLOW-REBOOT')
@@ -1175,17 +1198,12 @@ standalone(
           message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
         })
         .toBe(1)
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
-        timeout: 180_000,
-      })
-      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
-        timeout: 60_000,
-      })
       await expect(stand.page.locator(PANE)).not.toHaveAttribute(
         'data-session-id',
         sessionBefore ?? '',
         { timeout: 60_000 },
       )
+      await waitForHelperSessionLive(stand)
       // AND THE PRODUCT SAID SO: the divider is what tells the person that
       // this is a new shell and that what the old one started may still be
       // running.
@@ -1375,6 +1393,9 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
         timeout: 120_000,
       })
+      await expect(page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
+        timeout: 120_000,
+      })
       await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
         timeout: 120_000,
       })
@@ -1426,6 +1447,9 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
         timeout: 300_000,
       })
       await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 120_000,
+      })
+      await expect(page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
         timeout: 120_000,
       })
       await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {

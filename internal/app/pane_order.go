@@ -77,13 +77,10 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 	// the one being raced.
 	spawn.promptReady = shell.proved
 	spawn.lifecycleLoss = func(loss lifecyclechannel.Loss) {
-		select {
-		case <-shell.ready:
-			// It proved itself; a later loss is the shown shell's integration
-			// and belongs to the integration axis, not to this race.
-		default:
-			shell.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
-		}
+		// failedWith drops it by itself when the domain has already proved
+		// itself; a later loss is the shown shell's integration and belongs to
+		// the integration axis, not to this race.
+		shell.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
 	}
 	res, err := spawn.run(ctx, c.cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
 		p := params
@@ -259,6 +256,12 @@ type orderedShell struct {
 	proveOnce sync.Once
 	endOnce   sync.Once
 	ended     chan struct{}
+
+	// stateMu orders "proved" against a failure that arrives at the same
+	// moment: a leg that proved itself and then lost its domain is the
+	// shown shell's integration, never a candidate that failed.
+	stateMu sync.Mutex
+	provedF bool
 }
 
 func newOrderedShell() *orderedShell {
@@ -273,11 +276,26 @@ func (s *orderedShell) Ready() <-chan struct{} { return s.ready }
 func (s *orderedShell) Failed() <-chan error   { return s.failed }
 func (s *orderedShell) Typed() bool            { return s.typed.Load() }
 
-func (s *orderedShell) proved() { s.proveOnce.Do(func() { close(s.ready) }) }
+func (s *orderedShell) proved() {
+	s.proveOnce.Do(func() {
+		s.stateMu.Lock()
+		s.provedF = true
+		s.stateMu.Unlock()
+		close(s.ready)
+	})
+}
 
 // failedWith records this candidate's first failure. The second is dropped: a
-// candidate has one end, and the order reads it once.
+// candidate has one end, and the order reads it once. A failure that arrives
+// after the proof is not the candidate's at all — the shell is already the
+// one the pane would show — so it is dropped there.
 func (s *orderedShell) failedWith(err error) {
+	s.stateMu.Lock()
+	if s.provedF {
+		s.stateMu.Unlock()
+		return
+	}
+	s.stateMu.Unlock()
 	select {
 	case s.failed <- err:
 	default:

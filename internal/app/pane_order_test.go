@@ -238,3 +238,29 @@ func TestABrokenRemoteIntegrationStillShowsAPlainShellThatTakesInput(t *testing.
 		return err != nil
 	})
 }
+
+// TestAProofSilencesAFailureThatArrivesWithIt is the ordered shell's own rule:
+// a leg that proved itself and then lost its domain is the shown shell's
+// integration, never a candidate that failed, and the order reads both
+// channels in one select.
+func TestAProofSilencesAFailureThatArrivesWithIt(t *testing.T) {
+	proved := newOrderedShell()
+	proved.proved()
+	proved.failedWith(errors.New("the domain was lost after the proof"))
+	select {
+	case err := <-proved.Failed():
+		t.Fatalf("a candidate kept a failure recorded after its proof: %v", err)
+	default:
+	}
+
+	unproven := newOrderedShell()
+	unproven.failedWith(errors.New("the domain was lost before the proof"))
+	select {
+	case err := <-unproven.Failed():
+		if err == nil {
+			t.Fatal("the candidate's failure was recorded as nil")
+		}
+	default:
+		t.Fatal("a candidate that never proved itself dropped its failure")
+	}
+}

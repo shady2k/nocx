@@ -353,7 +353,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   // Wording no round has approved yet carries the English value, which is the
   // catalogue's stated visible fallback.
   'connections.helperAsk.trustFailed':
-    'Could not trust the host key for {host}. Nothing was saved.',
+    'Подтверждение доверия ключу хоста {host} не получено. Метод интеграции не сохранён.',
   // The one-gesture answer and the action beside it (ADR-bkck70qh,
   // `nocx-oalo1.8.1`). English until a round approves Russian wording.
   'connections.hostKey.connecting': 'Connecting…',

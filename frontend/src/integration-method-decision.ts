@@ -94,7 +94,7 @@ interface TrustAndDecideDependencies extends IntegrationMethodDecisionDependenci
  *
  * The caller only reaches this with an unknown key: a CHANGED key keeps its
  * own danger confirmation and never rides a method answer (ADR-bkck70qh
- * decision 2). The method-only shape has no key to trust, so it takes the
+ * decision 3). The method-only shape has no key to trust, so it takes the
  * method path unchanged — a second reader of the same answer would disagree
  * with the first somewhere nobody was looking.
  */
@@ -117,11 +117,15 @@ export async function trustAndDecideIntegrationMethod(
       level: 'danger',
       message: t(
         'connections.helperAsk.trustFailed',
-        'Could not trust the host key for {host}. Nothing was saved.',
+        'Confirmation of trust for the host key for {host} was not received. The integration method was not saved.',
         { host: request.evidence.host },
       ),
       duration: 0,
     })
+    return
+  }
+  if (request.settled) {
+    deps.setHelperConsentAskBusy(false)
     return
   }
   // Busy stays true across both writes: this is one decision, not two the

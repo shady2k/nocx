@@ -100,7 +100,7 @@ interface HostKeyDialogProps {
    *  records the chosen method before the open is retried, so a first connect
    *  to a new machine costs one confirmation and one post-confirm auth round.
    *  A changed key never takes this path — its danger confirmation stands
-   *  alone (ADR-bkck70qh decision 2). */
+   *  alone (ADR-bkck70qh decision 3). */
   onTrustAndConnect: (method: IntegrationMethod) => void
   onClose: () => void
 }
@@ -138,6 +138,7 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
   return (
     <Dialog
       open
+      dismissible={!props.busy}
       onClose={props.onClose}
       title={title()}
       footer={
@@ -245,7 +246,7 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
         <Show when={props.evidence?.changed && props.helperAsk}>
           {/* Why the method question below is absent on a changed key: its
               danger confirmation is answered alone, and a method choice can
-              never accept a mismatch (ADR-bkck70qh decision 2). */}
+              never accept a mismatch (ADR-bkck70qh decision 3). */}
           <p>
             {t(
               'connections.hostKey.changedAsksMethodNext',

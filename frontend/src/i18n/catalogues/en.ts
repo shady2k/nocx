@@ -2032,7 +2032,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   // The combined answer's key half could not be written, so nothing was
   // recorded and the ask stays up on the same evidence.
   'connections.helperAsk.trustFailed':
-    'Could not trust the host key for {host}. Nothing was saved.',
+    'Confirmation of trust for the host key for {host} was not received. The integration method was not saved.',
   'connections.import.sshConfigPath': 'SSH config ({path})',
   'connections.probe.accepted': 'Accepted',
   'connections.probe.hostKeyChanged': 'Host key changed',

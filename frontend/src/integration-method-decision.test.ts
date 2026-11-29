@@ -214,9 +214,31 @@ describe('trustAndDecideIntegrationMethod', () => {
     expect(state.setHelperConsentAskBusy.mock.calls).toEqual([[true], [false]])
     expect(state.showToast).toHaveBeenCalledExactlyOnceWith({
       level: 'danger',
-      message: `Could not trust the host key for ${combinedEvidence.host}. Nothing was saved.`,
+      message: `Confirmation of trust for the host key for ${combinedEvidence.host} was not received. The integration method was not saved.`,
       duration: 0,
     })
+  })
+
+  it('does not record a method after the ask is cancelled while trust is pending', async () => {
+    const state = combinedSetup()
+    let finishTrust!: (value: { fingerprint: string }) => void
+    const trustHostKey = vi.fn(
+      () =>
+        new Promise<{ fingerprint: string }>((resolve) => {
+          finishTrust = resolve
+        }),
+    )
+    const setIntegrationMethod = vi.fn()
+    const operation = trustAndDecideIntegrationMethod(state.request, 'helper', {
+      ...state,
+      profileClient: { trustHostKey, setIntegrationMethod },
+    })
+    state.helperConsentAsks.settle(state.request, null)
+    expect(await state.answer).toBeNull()
+    finishTrust({ fingerprint: 'SHA256:abc' })
+    await operation
+    expect(setIntegrationMethod).not.toHaveBeenCalled()
+    expect(state.setHelperConsentAskBusy.mock.calls).toEqual([[true], [false]])
   })
 
   it('answers a method-only ask through the method path, because there is no key to trust', async () => {

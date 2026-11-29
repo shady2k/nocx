@@ -240,6 +240,17 @@ describe('HostKeyDialog — host-key-only ask (unchanged by ADR-0069)', () => {
     expect(view.container.textContent).toContain('SHA256:new')
   })
 
+  it('cannot be dismissed while a decision is busy', () => {
+    const { view, onClose } = openHostKeyDialog({ evidence: HOST_KEY_UNKNOWN, busy: true })
+    expect(view.queryByLabelText('Close dialog')).toBeNull()
+    const dialog = view.container.querySelector('dialog')!
+    fireEvent(dialog, new Event('cancel', { cancelable: true }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.mouseDown(dialog)
+    fireEvent.click(view.getByText('Cancel'))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('cancelling reaches onClose without recording anything', () => {
     const { view, onAcceptHostKey, onClose } = openHostKeyDialog({ evidence: HOST_KEY_UNKNOWN })
     fireEvent.click(view.getByText('Cancel'))

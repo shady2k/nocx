@@ -2220,40 +2220,6 @@ export class WSClient {
     if (state) state.observationCallback = cb
   }
 
-  /** Observe the work the backend reports INSIDE a person's call
-   *  (operation.row), with the call's own identity resolved — the id the
-   *  dispatcher announced, which is what a surface waiting on that call knows
-   *  it by (nocx-q9od5). A frame whose request id names no live call of this
-   *  renderer's is dropped: there is no call here for it to be about.
-   *  Returns an unsubscribe. */
-  onOperationRow(
-    cb: (row: {
-      callID: number
-      title: string
-      done: number
-      total: number
-      machine: string
-    }) => void,
-  ): () => void {
-    return this.dispatcher.subscribe('operation.row', (params: unknown) => {
-      if (!params || typeof params !== 'object') return
-      const raw = params as Record<string, unknown>
-      const requestId = raw.requestId
-      if (typeof requestId !== 'number' && typeof requestId !== 'string') return
-      if (typeof raw.title !== 'string' || raw.title === '') return
-      if (typeof raw.done !== 'number' || typeof raw.total !== 'number') return
-      const callID = this.dispatcher.callIDForRequest(requestId)
-      if (callID === null) return
-      cb({
-        callID,
-        title: raw.title,
-        done: raw.done,
-        total: raw.total,
-        machine: typeof raw.machine === 'string' ? raw.machine : '',
-      })
-    })
-  }
-
   /** Report how many sessions resumed and how many are authoritatively absent.
    *  Unavailable sessions remain registered and count as neither. Fires after
    *  a socket's attach pass or an explicit same-session retry settles.

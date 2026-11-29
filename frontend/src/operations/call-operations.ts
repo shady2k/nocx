@@ -110,9 +110,7 @@ export function callOperations(
     remove(id)
   }
 
-  // A subscription, not an assignment: the call's own settlement is read by
-  // every source that draws the call (install-operations.ts draws the work
-  // the backend does inside it), and one of them must not displace the other.
+  // Subscriptions keep this source independent of other call observers.
   const unsubscribe = [dispatcher.onCallPending(onPending), dispatcher.onCallSettled(onSettled)]
   return {
     source: rows,
@@ -127,12 +125,7 @@ export function callOperations(
   }
 }
 
-/** The row identity of an INVOCATION, as this source and
- *  `install-operations.ts` both spell it. One call can have two rows worth of
- *  news — it is waiting, and something the backend is doing inside it is worth
- *  watching — and the model shows one row per id, so both report under the
- *  call's own key and the more specific one wins. Exported rather than copied:
- *  a second spelling of the key is how one operation becomes two rows. */
+/** The row identity of a waiting invocation. */
 export function callRowID(id: number | string): string {
   return `call:${id}`
 }

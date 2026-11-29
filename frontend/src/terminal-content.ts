@@ -3361,11 +3361,6 @@ export class TerminalContent extends BasePaneContent {
    *  than one that flickers; an open that lasts is what the card is for. */
   private static readonly OPENING_CARD_GRACE_MS = 300
   private _openingTimer: ReturnType<typeof setTimeout> | null = null
-  private _openingUnsubs: (() => void)[] = []
-  /** The install progress the backend last reported for THIS call, so a frame
-   *  that arrives before the card is mounted still reaches it. */
-  private _openingProgress: { done: number; total: number } | undefined
-
   /** The dispatcher's announce, handed to the client so the card can name its
    *  own call and cancel it. Bound once, in the constructor, so the identity
    *  the client keeps is stable. */
@@ -3375,14 +3370,6 @@ export class TerminalContent extends BasePaneContent {
 
   private _beginOpeningStatement(): void {
     this._endOpeningStatement()
-    this._openingProgress = undefined
-    this._openingUnsubs.push(
-      this.client.onOperationRow((row) => {
-        if (this._openingCall === null || row.callID !== this._openingCall.id) return
-        this._openingProgress = row.total > 0 ? { done: row.done, total: row.total } : undefined
-        this._openingCard?.set(this._openingState(row.title))
-      }),
-    )
     this._openingTimer = setTimeout(() => {
       this._openingTimer = null
       this._showOpeningCard()
@@ -3393,7 +3380,6 @@ export class TerminalContent extends BasePaneContent {
     return {
       title: title ?? t('operations.waiting.open', 'Opening your terminal'),
       host: this._openingDestination(),
-      progress: this._openingProgress,
       onCancel: () => this._openingCall?.cancel(),
     }
   }
@@ -3423,8 +3409,6 @@ export class TerminalContent extends BasePaneContent {
       clearTimeout(this._openingTimer)
       this._openingTimer = null
     }
-    for (const stop of this._openingUnsubs) stop()
-    this._openingUnsubs = []
     this._openingCard?.dispose()
     this._openingCard = null
     this._openingCall = null

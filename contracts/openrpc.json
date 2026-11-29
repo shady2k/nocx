@@ -26377,12 +26377,6 @@
       "$ref": "https://nocx.local/contracts/operation.outcome.schema.json"
     },
     {
-      "$ref": "https://nocx.local/contracts/operation.row.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/operation.rowDone.schema.json"
-    },
-    {
       "$ref": "https://nocx.local/contracts/pane.connection.schema.json"
     },
     {

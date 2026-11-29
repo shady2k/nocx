@@ -259,13 +259,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -625,13 +625,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -885,13 +885,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -1415,7 +1415,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    # Changed-spec repeats are spread over both chromium legs. Each uses the
+    # Changed-spec repeats are spread over all four chromium legs. Each uses the
     # ordinary run's measured JSON durations to budget up to ten repeats in
     # 40 minutes, with visible reductions/skips; the suite shares this limit.
     timeout-minutes: 90
@@ -1464,9 +1464,10 @@ jobs:
     # The timing data averages Playwright-reported case durations from the two
     # successful CI runs named in the data file. The planner runs Playwright's
     # --list first, proves every collected spec and case appears exactly once
-    # across the two file lists, then runs only the selected list. New or
+    # across the four file lists, then runs only the selected list. New or
     # removed spec files make the plan fail until its measurements are updated.
-    # This keeps the same four browser/shard jobs, so it adds no image-build job.
+    # The legs are one more axis of the job that already exists, so the split
+    # adds no image-build job of its own.
     # THE LOCAL RUNNER IS UNCHANGED — without the CI-only env flag,
     # e2e/run-in-container.sh still runs both browsers and the whole suite.
     #
@@ -1478,11 +1479,11 @@ jobs:
       fail-fast: false
       matrix:
         project: [chromium, webkit]
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
 
-      # The pinned archives come as one cache entry rather than nine fetches:
+      # The pinned archives come as one cache entry rather than thirteen fetches:
       # the stand's `make helpers-this-machine` writes them into this checkout
       # (build/libghostty-vt), which the container reads through the bind mount,
       # so a restore here is what the container's fetch finds already verified.
@@ -1559,7 +1560,7 @@ jobs:
       # is ~1.1 GB — `docker image inspect nocx-e2e:local` reports that as the
       # content size.
       #
-      # BOTH MATRIX LEGS USE ONE SCOPE, deliberately. They build the same
+      # EVERY MATRIX LEG USES ONE SCOPE, deliberately. They build the same
       # Dockerfile from the same context, so the layers they write are identical
       # bytes under the same content-addressed keys, and an export that finds an
       # entry already there is a hit rather than an error. A scope per project
@@ -1650,7 +1651,7 @@ jobs:
           # falls below 6 GiB, and writes the minimum to the state file the
           # job's last step reads. It returns this command's status unchanged,
           # and its own failures are lines in the log, never a red step.
-          NOCX_QUARANTINE_REPORT="test-results/playwright-${{ matrix.project }}-${{ matrix.shard }}.json" NOCX_E2E_SHARD_FILES=1 NOCX_E2E_SHARD="${{ matrix.shard }}" \
+          NOCX_QUARANTINE_REPORT="test-results/playwright-${{ matrix.project }}-${{ matrix.shard }}.json" NOCX_E2E_SHARD_FILES=1 NOCX_E2E_SHARD="${{ matrix.shard }}" NOCX_E2E_SHARD_TOTAL="$SHARD_TOTAL" \
             node scripts/e2e-disk-watch.mjs --state "$RUNNER_TEMP/nocx-disk-watch-e2e.json" -- \
               scripts/ci-run-logged.sh "e2e-${{ matrix.project }}-${{ matrix.shard }}" e2e/run-in-container.sh
         env:
@@ -1664,19 +1665,20 @@ jobs:
           # shard's tests are simply never run, and the suite goes green having
           # skipped them.
           PROJECT_TOTAL: 2
-          SHARD_TOTAL: 2
+          SHARD_TOTAL: 4
           PW_PROJECTS: ${{ matrix.project }}
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
 
-      # REPEAT THE CHANGED SPECS on both chromium legs (nocx-1ebrs.66.1.37).
-      # Each leg intersects the changed specs with its own ordinary run's
-      # actual Playwright JSON report and sums all result durations, including
-      # retries. Repeat count is min(10, floor(2400 / measured seconds)); zero
-      # duration is capped at ten. Reduced counts warn on the PR and appear in
-      # the step summary with the detection probability. If no repeat fits,
-      # record the skipped specs and reason, and keep the step green. The job
-      # timeout stays at 90 minutes; the ordinary planner owns the file layout.
+      # REPEAT THE CHANGED SPECS across all four chromium legs
+      # (nocx-1ebrs.66.1.37). Each leg intersects the changed specs with its own
+      # ordinary run's actual Playwright JSON report and sums all result
+      # durations, including retries. Repeat count is min(10, floor(2400 /
+      # measured seconds)); zero duration is capped at ten. Reduced counts warn
+      # on the PR and appear in the step summary with the detection probability.
+      # If no repeat fits, record the skipped specs and reason, and keep the
+      # step green. The job timeout stays at 90 minutes; the ordinary planner
+      # owns the file layout.
       #
       # NOT QUARANTINE-GATED, deliberately. Repeated results do not fit the
       # quarantine gate's one-result-per-test contract. A caught flake fails
@@ -1691,6 +1693,9 @@ jobs:
         env:
           REPEAT_SPECS: ${{ needs.changes.outputs.e2e_specs }}
           SHARD_NUMBER: ${{ matrix.shard }}
+          # The shard list's length again, for the same reason the run step
+          # writes it: this leg must refuse a shard the matrix no longer has.
+          SHARD_TOTAL: 4
           PW_PROJECTS: chromium
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
@@ -1699,8 +1704,8 @@ jobs:
       # Named per project AND per shard: two jobs uploading one name is a
       # collision, and the trace you want is the one from the browser and the
       # shard that failed. The shard belongs in the name for the same reason
-      # the project did — without it the four legs are two pairs fighting over
-      # two names.
+      # the project did — without it the eight legs are four pairs fighting over
+      # four names.
       - name: Upload traces and duration report
         if: always()
         uses: actions/upload-artifact@v7

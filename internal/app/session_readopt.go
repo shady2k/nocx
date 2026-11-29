@@ -253,6 +253,23 @@ func readoptMachineConsent(reg *helperRegistry, p content.PendingSession) string
 	return ""
 }
 
+// resumable answers whether a carried-over row is a shell this coordinator may
+// take back: one that records the pane it was the pipe of.
+//
+// A SESSION NOBODY SHOWED IS NOT RESUMED (design §5.2, nocx-oalo1.8.3). A row
+// with no pane is either a hidden candidate of an open order that died, or a
+// shell a quiet swap replaced; neither was ever a pane's shell, and taking one
+// back would recreate a race nobody is running — two sessions for one pane,
+// one of them with no surface. The pane's own winner is the row that carries
+// it, and that one IS restored with its cursor. Answering no inventory for the
+// rest leaves their verdict `unknown`, which is honest: nobody has decided
+// their fate, and the age bound is what eventually removes them.
+//
+// A CLAIM IS NOT A SESSION. A durable spawn claim records the pane it is about
+// but no generation, because it names a request rather than an id space; nobody
+// can be asked whether it exists, so it is never resumed.
+func resumable(p content.PendingSession) bool { return p.PaneID != "" && p.Generation != "" }
+
 // Readopt is one attempt for one carried-over session.
 // stageReadopt prepares the registry-owned remote helper channel for one pending
 // session after the vault readiness poll can reach its credentials. Readopt
@@ -287,15 +304,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	if rp == nil {
 		return nil, nil
 	}
-	// A SESSION NOBODY SHOWED IS NOT TAKEN BACK (design §5.2,
-	// nocx-oalo1.8.3). A row with no pane is a hidden candidate or a shell a
-	// quiet swap replaced: either way it was never a pane's shell, and
-	// re-adopting it would recreate a race nobody is running — two sessions
-	// for one pane, one of them with no surface. Answering no inventory leaves
-	// the verdict `unknown`, which is honest: nobody has decided this row's
-	// fate, and the age bound is what eventually removes it. The pane's own
-	// winner is the row that carries it, and that one IS restored.
-	if p.PaneID == "" {
+	if !resumable(p) {
 		return nil, nil
 	}
 	// THIS MACHINE'S OWN SESSIONS ARE ASKED OVER A SOCKET (nocx-ie23r.2), and

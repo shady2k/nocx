@@ -53,12 +53,22 @@ type orderLifecycleSSHSpawner struct {
 	*scriptedSpawner
 	mu     sync.Mutex
 	shells []*shellSide
+	// writes carries every byte a spawned PLAIN shell is sent, so a test can
+	// wait for the person's keystroke to reach the far end before it decides
+	// what the order must have read.
+	writes chan string
 }
 
 func (s *orderLifecycleSSHSpawner) SpawnSSH(ctx context.Context, req helpersession.SSHSpawnRequest) (helpersession.Process, error) {
 	proc, err := s.scriptedSpawner.SpawnSSH(ctx, req)
-	if err != nil || req.Lifecycle == nil {
+	if err != nil {
 		return proc, err
+	}
+	if req.Lifecycle == nil {
+		if s.writes == nil {
+			return proc, nil
+		}
+		return &orderWriteRecordingProcess{Process: proc, writes: s.writes}, nil
 	}
 	helperEnd, shellEnd := net.Pipe()
 	s.mu.Lock()
@@ -83,6 +93,19 @@ type orderLifecycleProcess struct {
 }
 
 func (p *orderLifecycleProcess) Lifecycle() io.ReadWriteCloser { return p.carrier }
+
+type orderWriteRecordingProcess struct {
+	helpersession.Process
+	writes chan string
+}
+
+func (p *orderWriteRecordingProcess) Write(b []byte) (int, error) {
+	select {
+	case p.writes <- string(b):
+	default:
+	}
+	return p.Process.Write(b)
+}
 
 // orderBindingStand is the product's opener over a real store: the lifecycle
 // cursor lives in the same ledger as the binding it qualifies.
@@ -240,4 +263,260 @@ func TestAnOrderedCandidateIsBoundBeforeItsFirstFrameProvesIt(t *testing.T) {
 		t.Fatalf("closing the shown shell: %v", err)
 	}
 	stand.opener.paneConnections().PaneClosed(cfg.PaneID)
+}
+
+// rows reads the session table the way a later coordinator does — a second
+// store over the same file — so a test never reads its own in-memory claim
+// about what was written.
+func (s *orderBindingStand) rows(t *testing.T) map[string]content.PendingSession {
+	t.Helper()
+	db, err := content.Open(context.Background(), content.Config{
+		Path:   s.path,
+		Key:    make([]byte, 32),
+		Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: 0.8},
+	})
+	if err != nil {
+		t.Fatalf("reopen content: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	pending, err := db.Reconcile().Pending(context.Background())
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	out := make(map[string]content.PendingSession, len(pending))
+	for _, p := range pending {
+		out[p.SessionID] = p
+	}
+	return out
+}
+
+// openOrder drives one open to its first answer, moving the injected clock
+// past the pause. It answers the transport-level facts the test needs.
+func openOrder(t *testing.T, stand *orderBindingStand, spawner *orderLifecycleSSHSpawner, cfg session.Config, claim string) transport.HostedSessionOpen {
+	t.Helper()
+	type answer struct {
+		opened transport.HostedSessionOpen
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		opened, selected, err := stand.opener.OpenHosted(context.Background(), cfg, claim)
+		if !selected {
+			answered <- answer{err: errors.New("this machine's opener declined its own destination")}
+			return
+		}
+		answered <- answer{opened: opened, err: err}
+	}()
+	waittest.WaitFor(t, "the integrated attempt to be spawned", func() bool {
+		return len(spawner.sshSpawns()) == 1
+	})
+	clock, ok := stand.opener.orderClock.(*hostconntest.Clock)
+	if !ok {
+		t.Fatalf("the stand's order clock is %T", stand.opener.orderClock)
+	}
+	clock.Advance(panedriver.DefaultOpenPause)
+	var got answer
+	select {
+	case got = <-answered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the open never answered after the pause")
+	}
+	if got.err != nil {
+		t.Fatalf("opening the pane: %v", got.err)
+	}
+	return got.opened
+}
+
+// TestAProvedIntegratedShellQuietlyTakesThePaneFromThePlainOne is DONE WHEN
+// item 1's swap half: a plain shell shown after the pause is replaced by the
+// integrated attempt that proved itself afterwards, with no second spawn, one
+// transaction moving the pane, and the replaced row left for teardown.
+func TestAProvedIntegratedShellQuietlyTakesThePaneFromThePlainOne(t *testing.T) {
+	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}}
+	stand := startOrderBindingStand(t, spawner)
+	cfg := stand.sshConfig()
+	cfg.PaneID = "pane-order-swap"
+	claim := "spawn-order-swap"
+	stand.claimTheOrder(t, claim, cfg.PaneID)
+
+	driver := stand.opener.paneConnections()
+	var snapMu sync.Mutex
+	var snapshots []panedriver.Snapshot
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		snapMu.Lock()
+		snapshots = append(snapshots, s)
+		snapMu.Unlock()
+	})
+
+	plain := openOrder(t, stand, spawner, cfg, claim)
+	spawns := spawner.sshSpawns()
+	if len(spawns) != 2 {
+		t.Fatalf("%d spawns, want the integrated attempt and the plain shell", len(spawns))
+	}
+	plainSID := string(plain.Session.ID())
+	if plainSID != spawns[1].SessionID {
+		t.Fatalf("the pane was shown %q, want the plain shell %q", plainSID, spawns[1].SessionID)
+	}
+	// THE TRANSPORT'S OWN RECORD STEP, exactly as recordHostedBinding runs it:
+	// the shown shell's row carries the pane before a person can type.
+	zero := uint64(0)
+	if err := stand.db.Ledger().BindSpawnedSession(context.Background(), content.Session{
+		ID: plainSID, WorkspaceID: content.DefaultWorkspaceID, PaneID: cfg.PaneID, LifecycleApplied: &zero,
+	}, claim+"-plain"); err != nil {
+		t.Fatalf("recording the plain binding: %v", err)
+	}
+
+	integratedSID := spawns[0].SessionID
+	shell := spawner.theShell(t, 0)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+
+	waittest.WaitFor(t, "the pane to be told it moved to the proved shell", func() bool {
+		snapMu.Lock()
+		defer snapMu.Unlock()
+		for _, s := range snapshots {
+			if s.PaneID == cfg.PaneID && s.SessionID == integratedSID &&
+				s.Attempt == (panedriver.Attempt{Shown: panedriver.ShownIntegrated, Candidate: panedriver.CandidateNone}) {
+				return true
+			}
+		}
+		return false
+	})
+
+	rows := stand.rows(t)
+	if got := rows[integratedSID].PaneID; got != cfg.PaneID {
+		t.Fatalf("the proved shell records pane %q, want %q", got, cfg.PaneID)
+	}
+	if got := rows[plainSID].PaneID; got != "" {
+		t.Fatalf("the replaced plain shell still records pane %q", got)
+	}
+	// THE SWAP LEFT THE PLAIN SHELL AS A CLEANUP ROW, not as the pane's shell:
+	// its teardown removes the row after confirming the far side ended it,
+	// and the proved shell is the one this backend holds under the pane.
+	waittest.WaitFor(t, "the replaced plain shell to be ended", func() bool {
+		_, err := stand.opener.registry.Get(session.ID(plainSID))
+		return err != nil
+	})
+	if _, err := stand.opener.registry.Get(session.ID(integratedSID)); err != nil {
+		t.Fatalf("the proved shell this pane shows is not held: %v", err)
+	}
+	waittest.WaitFor(t, "the replaced plain shell's restore key to be removed", func() bool {
+		_, ok := stand.rows(t)[plainSID]
+		return !ok
+	})
+
+	_ = plain.Session.Close()
+	if sess, err := stand.opener.registry.Get(session.ID(integratedSID)); err == nil {
+		_ = sess.Close()
+	}
+	driver.PaneClosed(cfg.PaneID)
+}
+
+// TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves is the ordered
+// shell's rule at the store: one byte released to the plain shell and the
+// swap does not happen — the candidate is kept for a person's explicit
+// request, and no row moves.
+func TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves(t *testing.T) {
+	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}, writes: make(chan string, 4)}
+	stand := startOrderBindingStand(t, spawner)
+	cfg := stand.sshConfig()
+	cfg.PaneID = "pane-order-typed"
+	claim := "spawn-order-typed"
+	stand.claimTheOrder(t, claim, cfg.PaneID)
+
+	driver := stand.opener.paneConnections()
+	var snapMu sync.Mutex
+	var snapshots []panedriver.Snapshot
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		snapMu.Lock()
+		snapshots = append(snapshots, s)
+		snapMu.Unlock()
+	})
+
+	plain := openOrder(t, stand, spawner, cfg, claim)
+	plainSID := string(plain.Session.ID())
+	zero := uint64(0)
+	if err := stand.db.Ledger().BindSpawnedSession(context.Background(), content.Session{
+		ID: plainSID, WorkspaceID: content.DefaultWorkspaceID, PaneID: cfg.PaneID, LifecycleApplied: &zero,
+	}, claim+"-plain"); err != nil {
+		t.Fatalf("recording the plain binding: %v", err)
+	}
+	if _, err := plain.Session.Write([]byte("x")); err != nil {
+		t.Fatalf("typing into the plain shell: %v", err)
+	}
+	select {
+	case <-spawner.writes:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the plain shell never received the keystroke")
+	}
+
+	shell := spawner.theShell(t, 0)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+
+	waittest.WaitFor(t, "the head to say the proved candidate is ready behind the typed shell", func() bool {
+		snapMu.Lock()
+		defer snapMu.Unlock()
+		for _, s := range snapshots {
+			if s.PaneID == cfg.PaneID && s.SessionID == plainSID &&
+				s.Attempt == (panedriver.Attempt{Shown: panedriver.ShownPlain, Candidate: panedriver.CandidateReady}) {
+				return true
+			}
+		}
+		return false
+	})
+	rows := stand.rows(t)
+	if got := rows[plainSID].PaneID; got != cfg.PaneID {
+		t.Fatalf("the typed plain shell no longer records the pane: %q", got)
+	}
+	if got := rows[spawner.sshSpawns()[0].SessionID].PaneID; got != "" {
+		t.Fatalf("the proved candidate took pane %q although the person had typed", got)
+	}
+
+	if err := plain.Session.Close(); err != nil {
+		t.Logf("closing the plain shell: %v", err)
+	}
+	driver.PaneClosed(cfg.PaneID)
+}
+
+// TestACancelledOrderClosesItsHiddenCandidateAndRemovesTheRow is the teardown
+// half of DONE WHEN item 1: an open cancelled while its integrated attempt is
+// in flight leaves no hidden shell and no restore row behind.
+func TestACancelledOrderClosesItsHiddenCandidateAndRemovesTheRow(t *testing.T) {
+	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}}
+	stand := startOrderBindingStand(t, spawner)
+	cfg := stand.sshConfig()
+	cfg.PaneID = "pane-order-cancel"
+	claim := "spawn-order-cancel"
+	stand.claimTheOrder(t, claim, cfg.PaneID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := stand.opener.OpenHosted(ctx, cfg, claim)
+		done <- err
+	}()
+	waittest.WaitFor(t, "the integrated attempt to be spawned", func() bool {
+		return len(spawner.sshSpawns()) == 1
+	})
+	integratedSID := spawner.sshSpawns()[0].SessionID
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a cancelled open answered success")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the cancelled open never answered")
+	}
+	waittest.WaitFor(t, "the hidden candidate to be ended", func() bool {
+		_, err := stand.opener.registry.Get(session.ID(integratedSID))
+		return err != nil
+	})
+	waittest.WaitFor(t, "the hidden candidate's restore key to be removed", func() bool {
+		_, ok := stand.rows(t)[integratedSID]
+		return !ok
+	})
 }

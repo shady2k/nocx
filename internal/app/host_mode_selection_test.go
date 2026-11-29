@@ -367,7 +367,7 @@ func TestHelperInstallPinMismatchWritesNothing(t *testing.T) {
 		HostKeyFingerprint: fingerprint,
 		Destination:        proto.SSHDestination{Host: "host.example", Port: 22, User: "test"},
 	}
-	_, err := installer.Install(t.Context(), target, farhelper.Platform{GOOS: "linux", GOARCH: "amd64"})
+	_, err := installer.Install(t.Context(), target, farhelper.Platform{GOOS: "linux", GOARCH: "amd64"}, nil)
 	if !hostKeyPinMismatch(err) {
 		t.Fatalf("install failure lost pin mismatch: %v", err)
 	}

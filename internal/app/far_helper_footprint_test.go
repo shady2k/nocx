@@ -82,7 +82,7 @@ func TestFarHelperFootprint(t *testing.T) {
 				var found bool
 				var err error
 				if operation == "Install" {
-					installed, err = installer.Install(t.Context(), target, platform)
+					installed, err = installer.Install(t.Context(), target, platform, nil)
 				} else {
 					installed, found, err = installer.Find(t.Context(), target, platform)
 				}

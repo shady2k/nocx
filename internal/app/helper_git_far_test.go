@@ -50,7 +50,7 @@ func (s *gitFarSeams) Find(context.Context, farhelper.Target, farhelper.Platform
 	return farhelper.Installed{Dir: "/helper", Generation: syntheticArtifactHash}, true, nil
 }
 
-func (s *gitFarSeams) Install(context.Context, farhelper.Target, farhelper.Platform) (farhelper.Installed, error) {
+func (s *gitFarSeams) Install(context.Context, farhelper.Target, farhelper.Platform, farhelper.InstallProgress) (farhelper.Installed, error) {
 	s.installs.Add(1)
 	return farhelper.Installed{Dir: "/helper", Generation: syntheticArtifactHash}, nil
 }

@@ -507,7 +507,8 @@ func (c *openChannel) pumpToCoordinator(log *slog.Logger) {
 			break
 		}
 	}
-	c.finish(cause, channelExit(c.end))
+	// The close result remains on the channel for an explicit close request.
+	_ = c.finish(cause, channelExit(c.end))
 }
 
 // ChannelData routes bytes the coordinator wrote to one channel. An id this
@@ -527,7 +528,7 @@ func (s *Service) ChannelData(_ context.Context, f proto.ChannelFrame) {
 		// holds one connection for many channels, and a stream the remote
 		// end closed says nothing about the others.
 		s.log.Info("ssh: channel write failed", "channel", f.Channel.String(), "error", err)
-		ch.finish(err.Error(), nil)
+		_ = ch.finish(fmt.Sprint(err), nil)
 	}
 }
 

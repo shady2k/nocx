@@ -303,7 +303,7 @@ func (f *openForward) finish(s *Service, cause string) {
 		f.mu.Unlock()
 		for _, id := range live {
 			if ch := s.channel(id); ch != nil {
-				ch.finish(cause, nil)
+				_ = ch.finish(cause, nil)
 			}
 		}
 		_ = f.pool.Close()

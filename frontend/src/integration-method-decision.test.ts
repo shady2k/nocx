@@ -214,7 +214,7 @@ describe('trustAndDecideIntegrationMethod', () => {
     expect(state.setHelperConsentAskBusy.mock.calls).toEqual([[true], [false]])
     expect(state.showToast).toHaveBeenCalledExactlyOnceWith({
       level: 'danger',
-      message: `Confirmation of trust for the host key for ${combinedEvidence.host} was not received. The integration method was not saved.`,
+      message: `Confirmation that the host key for ${combinedEvidence.host} was trusted did not arrive. The integration method was not saved.`,
       duration: 0,
     })
   })

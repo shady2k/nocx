@@ -117,7 +117,7 @@ export async function trustAndDecideIntegrationMethod(
       level: 'danger',
       message: t(
         'connections.helperAsk.trustFailed',
-        'Confirmation of trust for the host key for {host} was not received. The integration method was not saved.',
+        'Confirmation that the host key for {host} was trusted did not arrive. The integration method was not saved.',
         { host: request.evidence.host },
       ),
       duration: 0,

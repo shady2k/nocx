@@ -2029,10 +2029,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The helper method is in force for this host, but the host’s method was not saved. Permission to deploy the helper was saved and can be reused after a restart without asking again.',
   'connections.helperAsk.applyFailed':
     'Could not apply the integration method for {host}. The choice was not saved.',
-  // The combined answer's key half could not be written, so nothing was
-  // recorded and the ask stays up on the same evidence.
+  // The combined answer's key half did not answer: the write may even have
+  // landed before the connection went, so the sentence says what the client
+  // knows — no confirmation arrived — and states the half it never sent.
   'connections.helperAsk.trustFailed':
-    'Confirmation of trust for the host key for {host} was not received. The integration method was not saved.',
+    'Confirmation that the host key for {host} was trusted did not arrive. The integration method was not saved.',
   'connections.import.sshConfigPath': 'SSH config ({path})',
   'connections.probe.accepted': 'Accepted',
   'connections.probe.hostKeyChanged': 'Host key changed',

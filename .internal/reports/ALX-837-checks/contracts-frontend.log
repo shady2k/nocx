@@ -1,4 +1,0 @@
-
-> nocx-frontend@0.1.0 contracts:check
-> node scripts/gen-operations.mjs --check && node scripts/gen-openrpc.mjs --check && node scripts/gen-contracts.mjs --check
-

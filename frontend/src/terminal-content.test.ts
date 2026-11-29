@@ -1076,8 +1076,12 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       )
       // ONE dialog answers both: the plain host-key hook never fires for a
       // refusal the combined ask already claimed (owner's decision,
-      // 2026-09-16 — never two dialogs in sequence).
+      // 2026-09-16 — never two dialogs in sequence), and the single answer
+      // buys exactly ONE more auth round (`nocx-oalo1.8.1`: `Trust and
+      // connect` trusts the key and records the method before this retry, so
+      // the retry is the post-confirm round and nothing asks again).
       expect(onHostKeyError).not.toHaveBeenCalled()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
       expect(openSSHSession).toHaveBeenCalledTimes(2)
     } finally {
       teardown()

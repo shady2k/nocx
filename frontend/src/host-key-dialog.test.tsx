@@ -204,6 +204,7 @@ function openHostKeyDialog(props: {
 }) {
   const onAcceptHostKey = vi.fn()
   const onChooseMethod = vi.fn()
+  const onTrustAndConnect = vi.fn()
   const onClose = vi.fn()
   const view = render(() => (
     <HostKeyDialog
@@ -212,10 +213,11 @@ function openHostKeyDialog(props: {
       busy={props.busy ?? false}
       onAcceptHostKey={onAcceptHostKey}
       onChooseMethod={onChooseMethod}
+      onTrustAndConnect={onTrustAndConnect}
       onClose={onClose}
     />
   ))
-  return { view, onAcceptHostKey, onChooseMethod, onClose }
+  return { view, onAcceptHostKey, onChooseMethod, onTrustAndConnect, onClose }
 }
 
 describe('HostKeyDialog — host-key-only ask (unchanged by ADR-0069)', () => {
@@ -316,22 +318,17 @@ describe('HostKeyDialog — connect-time integration-method ask (ADR-0069)', () 
     expect(onChooseMethod).toHaveBeenCalledWith('helper')
   })
 
-  it('when the key is ALSO unknown, one dialog shows both the host-key evidence and the method question, with its OWN Trust host key action (issue (b))', () => {
-    const { view, onAcceptHostKey, onChooseMethod } = openHostKeyDialog({
+  it('when the key is ALSO unknown, one dialog shows both the host-key evidence and the method question', () => {
+    const { view } = openHostKeyDialog({
       evidence: HOST_KEY_UNKNOWN,
       helperAsk: { fingerprint: HOST_KEY_UNKNOWN.fingerprint },
     })
-    // The host-key evidence is shown (so the person can judge it)...
+    // The host-key evidence is shown (so the person can judge it), beside the
+    // method question the same dial discovered.
     expect(view.container.textContent).toContain(HOST_KEY_UNKNOWN.fingerprint)
-    // ...and its own action is offered independently of the method choice —
-    // the owner's reversal of the earlier "shared precondition" reading.
-    fireEvent.click(view.getByText('Trust host key'))
-    expect(onAcceptHostKey).toHaveBeenCalledTimes(1)
-    expect(onChooseMethod).not.toHaveBeenCalled()
-
-    fireEvent.click(view.getByText('Raw'))
-    fireEvent.click(view.getByText('Continue'))
-    expect(onChooseMethod).toHaveBeenCalledWith('raw')
+    expect(view.getByText('Raw')).toBeTruthy()
+    expect(view.getByText('Trust and connect')).toBeTruthy()
+    expect(view.getByText('Trust host key only')).toBeTruthy()
   })
 
   it('busy disables every action, including the method choice and Continue', () => {
@@ -342,5 +339,95 @@ describe('HostKeyDialog — connect-time integration-method ask (ADR-0069)', () 
     fireEvent.click(view.getByText('Saving…'))
     expect(onChooseMethod).not.toHaveBeenCalled()
     expect((view.getByText('Script').closest('button') as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+/**
+ * The owner's decision recorded on `nocx-akyjc` (2026-11-05), carried by
+ * `nocx-oalo1.8.1`: an unknown host key and an unanswered integration method
+ * are answered by ONE gesture, so the first connect to a new machine costs one
+ * confirmation and one auth round rather than two dialogs and two attempts.
+ *
+ * The danger separation is untouchable: a CHANGED key never rides that
+ * gesture, because a mismatch is not a first contact and cannot be accepted by
+ * picking a method.
+ */
+describe('HostKeyDialog — one gesture for an unknown key and an unanswered method', () => {
+  afterEach(cleanup)
+
+  it('offers Trust and connect disabled until a method is chosen, and reaches only that callback', () => {
+    const { view, onAcceptHostKey, onChooseMethod, onTrustAndConnect } = openHostKeyDialog({
+      evidence: HOST_KEY_UNKNOWN,
+      helperAsk: { fingerprint: HOST_KEY_UNKNOWN.fingerprint },
+    })
+    // No default is picked for the person (ADR-0069), so the combined action
+    // starts disabled exactly as Continue does on a method-only ask.
+    const combined = view.getByText('Trust and connect').closest('button') as HTMLButtonElement
+    expect(combined.disabled).toBe(true)
+    expect(combined.getAttribute('data-variant')).toBe('primary')
+
+    fireEvent.click(view.getByText('Script'))
+    expect(combined.disabled).toBe(false)
+    fireEvent.click(combined)
+
+    // ONE callback carries both halves, so the caller can trust the key and
+    // record the method before the open is retried. The separate actions stay
+    // untouched: this is not "trust, then a second dialog".
+    expect(onTrustAndConnect).toHaveBeenCalledExactlyOnceWith('script')
+    expect(onAcceptHostKey).not.toHaveBeenCalled()
+    expect(onChooseMethod).not.toHaveBeenCalled()
+  })
+
+  it('keeps Trust host key only as the answer that chooses no method', () => {
+    const { view, onAcceptHostKey, onChooseMethod, onTrustAndConnect } = openHostKeyDialog({
+      evidence: HOST_KEY_UNKNOWN,
+      helperAsk: { fingerprint: HOST_KEY_UNKNOWN.fingerprint },
+    })
+    // The key alone can be trusted without answering the method — ADR-0069's
+    // own action, now named for what it is. It never rides the combined one.
+    const only = view.getByText('Trust host key only').closest('button') as HTMLButtonElement
+    expect(only.disabled).toBe(false)
+    fireEvent.click(only)
+    expect(onAcceptHostKey).toHaveBeenCalledTimes(1)
+    expect(onTrustAndConnect).not.toHaveBeenCalled()
+    expect(onChooseMethod).not.toHaveBeenCalled()
+  })
+
+  it('busy disables the combined action, the method choice and the key-only action', () => {
+    const { view, onTrustAndConnect } = openHostKeyDialog({
+      evidence: HOST_KEY_UNKNOWN,
+      helperAsk: { fingerprint: HOST_KEY_UNKNOWN.fingerprint },
+      busy: true,
+    })
+    const combined = view.getByText('Connecting…').closest('button') as HTMLButtonElement
+    expect(combined.disabled).toBe(true)
+    fireEvent.click(combined)
+    expect(onTrustAndConnect).not.toHaveBeenCalled()
+    expect((view.getByText('Script').closest('button') as HTMLButtonElement).disabled).toBe(true)
+    expect((view.getByText('Trusting…').closest('button') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('never offers the combined gesture for a CHANGED key: danger confirmation stands alone', () => {
+    const { view, onAcceptHostKey, onChooseMethod, onTrustAndConnect } = openHostKeyDialog({
+      evidence: HOST_KEY_CHANGED,
+      helperAsk: { fingerprint: HOST_KEY_CHANGED.fingerprint },
+    })
+    // The changed key keeps its explicit danger confirmation, and no method
+    // choice can accept it: the combined action and the method continue are
+    // both absent, and the method question is not even drawn.
+    expect(view.queryByText('Trust and connect')).toBeNull()
+    expect(view.queryByText('Trust host key only')).toBeNull()
+    expect(view.queryByText('Continue')).toBeNull()
+    expect(view.queryByText('Raw')).toBeNull()
+    expect(view.container.textContent).toContain('SHA256:old')
+    expect(view.container.textContent).toContain('SHA256:new')
+    expect(view.container.textContent).toContain('asked on the next connect')
+
+    const danger = view.getByText('Trust the new key').closest('button') as HTMLButtonElement
+    expect(danger.getAttribute('data-variant')).toBe('danger')
+    fireEvent.click(danger)
+    expect(onAcceptHostKey).toHaveBeenCalledTimes(1)
+    expect(onTrustAndConnect).not.toHaveBeenCalled()
+    expect(onChooseMethod).not.toHaveBeenCalled()
   })
 })

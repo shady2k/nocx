@@ -349,6 +349,19 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Метод Helper действует для этой машины, но он не сохранён. Разрешение на установку helper сохранено и может использоваться после перезапуска без повторного вопроса.',
   'connections.helperAsk.applyFailed':
     'Не удалось применить метод интеграции для {host}. Выбор не сохранён.',
+  // The combined answer's key half could not be written (ADR-bkck70qh).
+  // Wording no round has approved yet carries the English value, which is the
+  // catalogue's stated visible fallback.
+  'connections.helperAsk.trustFailed':
+    'Could not trust the host key for {host}. Nothing was saved.',
+  // The one-gesture answer and the action beside it (ADR-bkck70qh,
+  // `nocx-oalo1.8.1`). English until a round approves Russian wording.
+  'connections.hostKey.connecting': 'Connecting…',
+  'connections.hostKey.changedAsksMethodNext':
+    'A changed key is trusted on its own: how nocx integrates with this machine is asked on the next connect, never bundled with accepting a new key.',
+  'connections.hostKey.trustAndConnect': 'Trust and connect',
+  'connections.hostKey.trusting': 'Trusting…',
+  'connections.hostKey.trustOnly': 'Trust host key only',
   'connections.toasts.deleted': 'Удалено:',
   'connections.toasts.deleteFailedHead': 'Не удалось удалить',
   'connections.actions.edit': 'Изменить',

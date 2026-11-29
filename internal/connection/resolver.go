@@ -145,6 +145,19 @@ func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
 // buildConfig constructs a ConnectConfig from a profile, handling credential
 // resolution, effective profile inheritance, and jump host recursion.
 func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool) (*ssh.ConnectConfig, error) {
+	return r.buildConfigForHost(prof, visited, "", "")
+}
+
+// buildConfigForHost is buildConfig with the destination's canonical hostname
+// and route already decided by the caller.
+//
+// canonicalHost is what the ONE oracle call a unified resolution is allowed
+// answered for prof.Options.Host. Empty means "resolve it here", which is the
+// profile door's own behaviour and is kept for the callers that predate
+// ResolveConnection. jumpProfileID is a route the caller resolved from the
+// configuration's ProxyJump; empty means the profile's own jump host decides,
+// as it always has.
+func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[string]bool, canonicalHost, jumpProfileID string) (*ssh.ConnectConfig, error) {
 	cfg := &ssh.ConnectConfig{}
 
 	// Resolve effective profile (profile + group inheritance + defaults).
@@ -199,9 +212,13 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	// stored as the authorization identity. At connect time, the same
 	// resolution is applied to the dial target, so an alias connects and
 	// a HostName change (drift) is detected as a mismatch.
-	authHost, err := r.resolveProfileHost(prof.Options.Host)
-	if err != nil {
-		return nil, err
+	authHost := canonicalHost
+	if authHost == "" {
+		var err error
+		authHost, err = r.resolveProfileHost(prof.Options.Host)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg.AuthorizedEndpoint = authHost
 	if cfg.Port > 0 {
@@ -252,51 +269,67 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 
 	// Resolve jump host if set (from effective profile, which may inherit it).
 	jumpHostID := eff.ResolvedOptions.JumpHost
+	if jumpProfileID != "" {
+		jumpHostID = jumpProfileID
+	}
 	if jumpHostID != "" {
-		if visited[jumpHostID] {
-			return nil, fmt.Errorf("cyclic jump host reference: %s -> %s", prof.ID, jumpHostID)
-		}
-		visited[jumpHostID] = true
-
-		jumpProf, err := r.findProfile(jumpHostID)
-		if err != nil {
-			return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-		}
-
-		jumpCfg, err := r.buildConfig(&jumpProf, visited)
-		if err != nil {
-			return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-		}
-
-		// Populate flat fields for single-hop readers and JumpConfig for
-		// multi-hop support: JumpConfig carries the full recursive config, so
-		// whoever resolves a route can follow the chain without a second
-		// reading of the flat fields.
-		cfg.JumpHost = jumpProf.Options.Host
-		cfg.JumpPort = jumpCfg.Port
-		cfg.JumpUser = jumpCfg.User
-		cfg.JumpKeyFile = jumpCfg.KeyFile
-		cfg.JumpAuthMode = jumpCfg.AuthMode
-		cfg.JumpConfig = jumpCfg
-
-		if jumpCfg.Secrets != nil {
-			cfg.JumpSecrets = jumpCfg.Secrets
-			cfg.JumpSecretID = jumpCfg.SecretID
-			cfg.JumpPassphraseSecretID = jumpCfg.PassphraseSecretID
-			// Authorized endpoint for the jump credential: resolved through
-			// ~/.ssh/config, same as the target credential.
-			jumpAuthHost, err := r.resolveProfileHost(jumpProf.Options.Host)
-			if err != nil {
-				return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-			}
-			cfg.JumpAuthorizedEndpoint = jumpAuthHost
-			if jumpCfg.Port > 0 {
-				cfg.JumpAuthorizedEndpoint = net.JoinHostPort(jumpAuthHost, strconv.Itoa(jumpCfg.Port))
-			}
+		if err := r.attachJumpRoute(cfg, jumpHostID, visited, prof.ID); err != nil {
+			return nil, err
 		}
 	}
 
 	return cfg, nil
+}
+
+// attachJumpRoute points cfg at the given saved connection as its jump host:
+// the flat fields a single-hop reader uses, and JumpConfig carrying the whole
+// recursive chain so whoever resolves a route follows it without a second
+// reading of the flat fields.
+//
+// It is one function because two doors reach it — a profile whose own options
+// name a jump host, and a destination whose configuration's ProxyJump resolved
+// to one — and a hop's route fields must be derived the same way whichever
+// door was used.
+func (r *Resolver) attachJumpRoute(cfg *ssh.ConnectConfig, jumpHostID string, visited map[string]bool, from string) error {
+	if visited[jumpHostID] {
+		return fmt.Errorf("cyclic jump host reference: %s -> %s", from, jumpHostID)
+	}
+	visited[jumpHostID] = true
+
+	jumpProf, err := r.findProfile(jumpHostID)
+	if err != nil {
+		return fmt.Errorf("jump host %s: %w", jumpHostID, err)
+	}
+
+	jumpCfg, err := r.buildConfig(&jumpProf, visited)
+	if err != nil {
+		return fmt.Errorf("jump host %s: %w", jumpHostID, err)
+	}
+
+	cfg.JumpHost = jumpProf.Options.Host
+	cfg.JumpPort = jumpCfg.Port
+	cfg.JumpUser = jumpCfg.User
+	cfg.JumpKeyFile = jumpCfg.KeyFile
+	cfg.JumpAuthMode = jumpCfg.AuthMode
+	cfg.JumpConfig = jumpCfg
+
+	if jumpCfg.Secrets != nil {
+		cfg.JumpSecrets = jumpCfg.Secrets
+		cfg.JumpSecretID = jumpCfg.SecretID
+		cfg.JumpPassphraseSecretID = jumpCfg.PassphraseSecretID
+		// Authorized endpoint for the jump credential: resolved through
+		// ~/.ssh/config, same as the target credential.
+		jumpAuthHost, err := r.resolveProfileHost(jumpProf.Options.Host)
+		if err != nil {
+			return fmt.Errorf("jump host %s: %w", jumpHostID, err)
+		}
+		cfg.JumpAuthorizedEndpoint = jumpAuthHost
+		if jumpCfg.Port > 0 {
+			cfg.JumpAuthorizedEndpoint = net.JoinHostPort(jumpAuthHost, strconv.Itoa(jumpCfg.Port))
+		}
+	}
+
+	return nil
 }
 
 // resolveProfileHost applies the ConfigResolver's HostName resolution to a

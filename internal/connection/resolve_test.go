@@ -1,0 +1,639 @@
+package connection
+
+// The unified resolver's own answers (design §5.7, C14): which carrier a
+// destination resolves to, which saved connection supplies the credential, and
+// the closed table of reasons the system's ssh runs instead.
+//
+// The oracle is a fake here and that is deliberate: the count of `ssh -G`
+// invocations is part of the answer (nocx-u0yy1), and a test over the real
+// binary could not assert it — the real resolver's cache would hide a second
+// question, and the defect was a second question.
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/ssh"
+)
+
+// oracleStub is a ConfigResolver that answers fixtures and remembers what it
+// was asked.
+type oracleStub struct {
+	answers    map[string]*ssh.HostConfig
+	argvAnswer *ssh.HostConfig
+	err        error
+
+	hostsAsked []string
+	argvsAsked [][]string
+}
+
+func newOracleStub(answers map[string]*ssh.HostConfig) *oracleStub {
+	return &oracleStub{answers: answers}
+}
+
+func (o *oracleStub) ResolveHost(ctx context.Context, host string) (string, error) {
+	hc, err := o.ResolveConfig(ctx, host)
+	if err != nil {
+		return host, err
+	}
+	return hc.HostName, nil
+}
+
+func (o *oracleStub) ResolveConfig(_ context.Context, host string) (*ssh.HostConfig, error) {
+	o.hostsAsked = append(o.hostsAsked, host)
+	if o.err != nil {
+		return nil, o.err
+	}
+	if hc, ok := o.answers[host]; ok {
+		return hc, nil
+	}
+	return &ssh.HostConfig{HostName: host, User: "dev", Port: 22}, nil
+}
+
+func (o *oracleStub) ResolveArgv(_ context.Context, argv []string) (*ssh.HostConfig, error) {
+	o.argvsAsked = append(o.argvsAsked, argv)
+	if o.err != nil {
+		return nil, o.err
+	}
+	if o.argvAnswer != nil {
+		return o.argvAnswer, nil
+	}
+	return &ssh.HostConfig{HostName: "typed.example.com", User: "dev", Port: 22}, nil
+}
+
+// savedProfile stores one profile in the stub store and answers its id.
+func savedProfile(t *testing.T, ps *stubProfileStore, p profile.SSHProfile) string {
+	t.Helper()
+	if err := ps.SaveProfile(p); err != nil {
+		t.Fatalf("SaveProfile(%s): %v", p.ID, err)
+	}
+	return p.ID
+}
+
+func port(n int) *int                           { return &n }
+func str(s string) *string                      { return &s }
+func auth(a profile.AuthMode) *profile.AuthMode { return &a }
+
+// fixtureOracle is the answer a plain, healthy destination gets: an alias whose
+// own Port and IdentityFile differ from ssh's defaults, which is exactly the
+// case nocx-u0yy1 lost.
+func fixtureOracle() *oracleStub {
+	return newOracleStub(map[string]*ssh.HostConfig{
+		"prod": {
+			HostName:      "prod.internal.example",
+			User:          "deploy",
+			Port:          2222,
+			IdentityFiles: []string{"/home/dev/.ssh/prod_ed25519"},
+		},
+	})
+}
+
+// TestAnAliasResolvesWithOneOracleCallAndItsOwnPort is nocx-u0yy1's rule at the
+// resolver: one `ssh -G`, asked about the name the person gave, and the port and
+// identity that name resolves to are what the answer carries.
+func TestAnAliasResolvesWithOneOracleCallAndItsOwnPort(t *testing.T) {
+	oracle := fixtureOracle()
+	r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore(),
+		WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "prod"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+
+	if got, want := oracle.hostsAsked, []string{"prod"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ssh -G was asked about %v, want exactly %v — once, and about the alias", got, want)
+	}
+	if answer.Carrier != CarrierOurs {
+		t.Fatalf("Carrier = %q, want %q (reason %q)", answer.Carrier, CarrierOurs, answer.Reason)
+	}
+	if answer.Host != "prod" {
+		t.Errorf("Host = %q, want the alias the person named", answer.Host)
+	}
+	if answer.Config == nil {
+		t.Fatal("Config is nil for an ours answer")
+	}
+	if answer.Config.Port != 2222 {
+		t.Errorf("Port = %d, want 2222 from the alias's own configuration", answer.Config.Port)
+	}
+	if answer.Config.User != "deploy" {
+		t.Errorf("User = %q, want deploy from the alias", answer.Config.User)
+	}
+	if got, want := answer.Identities, []string{"/home/dev/.ssh/prod_ed25519"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Identities = %v, want the alias's own key list %v", got, want)
+	}
+	// The list is reported, not copied: a discovered default turned into a
+	// named credential would be offered alone.
+	if answer.Config.KeyFile != "" {
+		t.Errorf("KeyFile = %q, want empty — the oracle's list is not a named credential", answer.Config.KeyFile)
+	}
+	if answer.ProfileID != "" || len(answer.Ambiguous) != 0 {
+		t.Errorf("ProfileID = %q, Ambiguous = %v, want no saved connection for an ad-hoc alias", answer.ProfileID, answer.Ambiguous)
+	}
+}
+
+// TestASavedConnectionResolvesThroughItsProfile: a saved connection's credential
+// and route come from the profile door, and the oracle is asked once about the
+// profile's own host.
+func TestASavedConnectionResolvesThroughItsProfile(t *testing.T) {
+	ps := newStubProfileStore()
+	ss := newStubSecretStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_prod", Name: "prod"},
+		Options: profile.StoredSSHProfileOptions{
+			Host:    "prod",
+			Port:    port(2222),
+			User:    str("deploy"),
+			Auth:    auth(profile.AuthMode("publicKey")),
+			KeyPath: str("/home/dev/.ssh/prod_ed25519"),
+		},
+	})
+	oracle := fixtureOracle()
+	r := NewResolver(ps, ps, ss, WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{ProfileID: id})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if got, want := oracle.hostsAsked, []string{"prod"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ssh -G was asked about %v, want exactly %v", got, want)
+	}
+	if answer.Carrier != CarrierOurs || answer.ProfileID != id {
+		t.Fatalf("answer = %+v, want ours through %q", answer, id)
+	}
+	if answer.Config.KeyFile != "/home/dev/.ssh/prod_ed25519" {
+		t.Errorf("KeyFile = %q, want the profile's own key", answer.Config.KeyFile)
+	}
+	if answer.Config.AuthorizedEndpoint != "prod.internal.example:2222" {
+		t.Errorf("AuthorizedEndpoint = %q, want the oracle's canonical endpoint", answer.Config.AuthorizedEndpoint)
+	}
+}
+
+// TestExactlyOneSavedConnectionTakesTheCredential is design §5.7's matching
+// rule: one saved connection matching host, account and port supplies the
+// credential, and the answer names it.
+func TestExactlyOneSavedConnectionTakesTheCredential(t *testing.T) {
+	ps := newStubProfileStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_keeper", Name: "keeper"},
+		Options: profile.StoredSSHProfileOptions{
+			Host:    "127.0.0.1",
+			Port:    port(2222),
+			User:    str("dev"),
+			KeyPath: str("/home/dev/.ssh/keeper"),
+		},
+	})
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"127.0.0.1": {HostName: "127.0.0.1", User: "dev", Port: 2222, IdentityFiles: []string{"/home/dev/.ssh/id_ed25519"}},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.ProfileID != id {
+		t.Fatalf("ProfileID = %q, want %q — the one saved connection that matches host, account and port", answer.ProfileID, id)
+	}
+	if len(answer.Ambiguous) != 0 {
+		t.Errorf("Ambiguous = %v, want none for a single match", answer.Ambiguous)
+	}
+	if answer.Config.KeyFile != "/home/dev/.ssh/keeper" {
+		t.Errorf("KeyFile = %q, want the matched profile's credential", answer.Config.KeyFile)
+	}
+	// The profile's host IS the destination, so the one oracle call this
+	// resolution is allowed has already answered it.
+	if got, want := oracle.hostsAsked, []string{"127.0.0.1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ssh -G was asked about %v, want exactly %v", got, want)
+	}
+}
+
+// TestAMatchedConnectionIsNeverASecondOracleQuestion: the destination the
+// person named is the one thing ssh -G is asked about, even when the saved
+// connection spells the same host another way (nocx-u0yy1).
+func TestAMatchedConnectionIsNeverASecondOracleQuestion(t *testing.T) {
+	ps := newStubProfileStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_alias", Name: "alias"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "alias-in-config", Port: port(2222), User: str("dev"),
+			KeyPath: str("/home/dev/.ssh/alias"),
+		},
+	})
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"prod.example.com": {HostName: "alias-in-config", User: "dev", Port: 2222},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "prod.example.com"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if got, want := oracle.hostsAsked, []string{"prod.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ssh -G was asked about %v, want exactly %v — the saved connection is not a second question", got, want)
+	}
+	if answer.ProfileID != id {
+		t.Errorf("ProfileID = %q, want %q matched through the canonical host", answer.ProfileID, id)
+	}
+	if answer.Config.KeyFile != "/home/dev/.ssh/alias" {
+		t.Errorf("KeyFile = %q, want the matched profile's credential", answer.Config.KeyFile)
+	}
+}
+
+// TestSeveralSavedConnectionsApplyNoCredential is the other half: an ambiguous
+// destination applies NONE, says so, and lets the oracle's own answer stand.
+func TestSeveralSavedConnectionsApplyNoCredential(t *testing.T) {
+	ps := newStubProfileStore()
+	first := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_a", Name: "a"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "127.0.0.1", Port: port(2222), User: str("dev"),
+			KeyPath: str("/home/dev/.ssh/a"),
+		},
+	})
+	second := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_b", Name: "b"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "127.0.0.1", Port: port(2222), User: str("dev"),
+			KeyPath: str("/home/dev/.ssh/b"),
+		},
+	})
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"127.0.0.1": {HostName: "127.0.0.1", User: "dev", Port: 2222, IdentityFiles: []string{"/home/dev/.ssh/id_ed25519"}},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.Carrier != CarrierOurs {
+		t.Fatalf("Carrier = %q, want ours with no credential applied", answer.Carrier)
+	}
+	if answer.ProfileID != "" {
+		t.Errorf("ProfileID = %q, want none when several saved connections match", answer.ProfileID)
+	}
+	if got, want := answer.Ambiguous, []string{first, second}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Ambiguous = %v, want %v", got, want)
+	}
+	if answer.Config.KeyFile != "" || answer.Config.Secrets != nil {
+		t.Errorf("answer applied a credential (%q, Secrets %v) where the destination was ambiguous",
+			answer.Config.KeyFile, answer.Config.Secrets != nil)
+	}
+}
+
+// TestAnExplicitTypedIdentityWinsAndYieldsNoProfile: the person said which key,
+// so no saved connection's credential is chosen behind their back.
+func TestAnExplicitTypedIdentityWinsAndYieldsNoProfile(t *testing.T) {
+	ps := newStubProfileStore()
+	savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_typed", Name: "typed"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "typed.example.com", Port: port(22), User: str("dev"),
+			KeyPath: str("/home/dev/.ssh/profile_key"),
+		},
+	})
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"typed.example.com": {HostName: "typed.example.com", User: "dev", Port: 22},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+
+	argv := []string{"ssh", "-G", "-i", "/home/dev/.ssh/typed_key", "-p", "2222", "dev@typed.example.com"}
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Typed: &TypedPlan{
+			Destination:  Destination{Host: "typed.example.com", User: "dev", Port: 2222},
+			IdentityFile: "/home/dev/.ssh/typed_key",
+			Argv:         argv,
+		},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if got, want := oracle.argvsAsked, [][]string{argv}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ssh -G was asked %v, want exactly the typed argv %v", got, want)
+	}
+	if oracle.hostsAsked != nil {
+		t.Errorf("ssh -G was asked about hosts %v as well, want one question per resolution", oracle.hostsAsked)
+	}
+	if answer.ProfileID != "" {
+		t.Errorf("ProfileID = %q, want none when the line named its own identity", answer.ProfileID)
+	}
+	if answer.Config.KeyFile != "/home/dev/.ssh/typed_key" {
+		t.Errorf("KeyFile = %q, want the identity the person named", answer.Config.KeyFile)
+	}
+	if answer.Config.Port != 2222 {
+		t.Errorf("Port = %d, want the typed port", answer.Config.Port)
+	}
+}
+
+// TestATypedLineMatchesOneSavedConnectionWithoutAnIdentity: with no typed
+// identity, the same matching rule applies as for any destination.
+func TestATypedLineMatchesOneSavedConnectionWithoutAnIdentity(t *testing.T) {
+	ps := newStubProfileStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_match", Name: "match"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "typed.example.com", Port: port(2222), User: str("dev"),
+			KeyPath: str("/home/dev/.ssh/profile_key"),
+		},
+	})
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"typed.example.com": {HostName: "typed.example.com", User: "dev", Port: 2222},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Typed: &TypedPlan{
+			Destination: Destination{Host: "typed.example.com", User: "dev", Port: 2222},
+			Argv:        []string{"ssh", "-G", "dev@typed.example.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.ProfileID != id {
+		t.Errorf("ProfileID = %q, want %q", answer.ProfileID, id)
+	}
+	if answer.Config.KeyFile != "/home/dev/.ssh/profile_key" {
+		t.Errorf("KeyFile = %q, want the matched profile's key", answer.Config.KeyFile)
+	}
+}
+
+// TestTheRefusalTable is design §5.7's closed set, one row per reason. Every row
+// is paired with the SAME fixture minus the offending directive: a refusal table
+// that refuses everything would pass the first column alone, and one that
+// refuses nothing would pass the second.
+func TestTheRefusalTable(t *testing.T) {
+	skKey := filepath.Join(t.TempDir(), "id_ed25519_sk")
+	if err := os.WriteFile(skKey, []byte("sk-key"), 0o600); err != nil {
+		t.Fatalf("write fixture sk key: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		offending ssh.HostConfig
+		reason    PlainReason
+	}{
+		{
+			name:      "proxy command",
+			offending: ssh.HostConfig{ProxyCommand: "nc %h %p"},
+			reason:    PlainReasonProxyCommand,
+		},
+		{
+			name:      "certificate file",
+			offending: ssh.HostConfig{CertificateFile: "/home/dev/.ssh/id_ed25519-cert.pub"},
+			reason:    PlainReasonCertificateFile,
+		},
+		{
+			name:      "pkcs11 provider",
+			offending: ssh.HostConfig{PKCS11Provider: "/usr/lib/opensc-pkcs11.so"},
+			reason:    PlainReasonPKCS11Provider,
+		},
+		{
+			name:      "identity agent socket",
+			offending: ssh.HostConfig{IdentityAgent: "/run/user/1000/agent.sock"},
+			reason:    PlainReasonIdentityAgent,
+		},
+		{
+			name:      "identity agent disabled",
+			offending: ssh.HostConfig{IdentityAgent: "none"},
+			reason:    PlainReasonIdentityAgent,
+		},
+		{
+			name:      "security key on disk",
+			offending: ssh.HostConfig{IdentityFiles: []string{skKey}},
+			reason:    PlainReasonSecurityKey,
+		},
+		{
+			name:      "local forward",
+			offending: ssh.HostConfig{LocalForwards: []string{"8080 [db]:5432"}},
+			reason:    PlainReasonTypedOption,
+		},
+		{
+			name:      "remote forward",
+			offending: ssh.HostConfig{RemoteForwards: []string{"9000 [db]:90"}},
+			reason:    PlainReasonTypedOption,
+		},
+		{
+			name:      "dynamic forward",
+			offending: ssh.HostConfig{DynamicForwards: []string{"1080"}},
+			reason:    PlainReasonTypedOption,
+		},
+		{
+			name:      "x11 forwarding",
+			offending: ssh.HostConfig{ForwardX11: true},
+			reason:    PlainReasonTypedOption,
+		},
+	}
+
+	healthy := ssh.HostConfig{
+		HostName: "plain.example.com",
+		User:     "dev",
+		Port:     22,
+		// ssh -G always names its default keys, and the defaults include
+		// security-key paths on every modern OpenSSH. A file that does not
+		// exist is not a key this connection has.
+		IdentityFiles: []string{"~/.ssh/id_ed25519", "~/.ssh/id_ed25519_sk"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			offending := healthy
+			offending.ProxyCommand = tc.offending.ProxyCommand
+			offending.CertificateFile = tc.offending.CertificateFile
+			offending.PKCS11Provider = tc.offending.PKCS11Provider
+			offending.IdentityAgent = tc.offending.IdentityAgent
+			offending.ForwardX11 = tc.offending.ForwardX11
+			offending.LocalForwards = tc.offending.LocalForwards
+			offending.RemoteForwards = tc.offending.RemoteForwards
+			offending.DynamicForwards = tc.offending.DynamicForwards
+			if tc.offending.IdentityFiles != nil {
+				offending.IdentityFiles = tc.offending.IdentityFiles
+			}
+
+			r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore(),
+				WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{
+					"host": &offending,
+				})))
+
+			plain, err := r.ResolveConnection(context.Background(), Request{Destination: &Destination{Host: "host"}})
+			if err != nil {
+				t.Fatalf("ResolveConnection: %v", err)
+			}
+			if plain.Carrier != CarrierPlain || plain.Reason != tc.reason {
+				t.Fatalf("answer = carrier %q reason %q, want plain with %q", plain.Carrier, plain.Reason, tc.reason)
+			}
+			if plain.Config != nil {
+				t.Error("a plain answer carries a configuration, want none: nothing in this carrier dials it")
+			}
+
+			// The paired accepted case: the same destination with the
+			// directive absent must be ours, or the row proves nothing.
+			r = NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore(),
+				WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{
+					"host": &healthy,
+				})))
+			accepted, err := r.ResolveConnection(context.Background(), Request{Destination: &Destination{Host: "host"}})
+			if err != nil {
+				t.Fatalf("ResolveConnection (healthy fixture): %v", err)
+			}
+			if accepted.Carrier != CarrierOurs {
+				t.Fatalf("healthy destination = carrier %q reason %q, want ours", accepted.Carrier, accepted.Reason)
+			}
+		})
+	}
+}
+
+// TestAProxyJumpThatResolvesToASavedConnectionIsOurs is the accepted pair for
+// the one refusal the resolver can turn into a route.
+func TestAProxyJumpThatResolvesToASavedConnectionIsOurs(t *testing.T) {
+	ps := newStubProfileStore()
+	bastion := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_bastion", Name: "bastion"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "bastion.example.com", Port: port(22), User: str("pilot"),
+		},
+	})
+	hc := &ssh.HostConfig{
+		HostName:  "inner.example.com",
+		User:      "dev",
+		Port:      22,
+		ProxyJump: "pilot@bastion.example.com:22",
+	}
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{
+		"inner.example.com":   hc,
+		"bastion.example.com": {HostName: "bastion.example.com", User: "pilot", Port: 22},
+	})))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "inner.example.com"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.Carrier != CarrierOurs {
+		t.Fatalf("Carrier = %q reason %q, want ours through the saved bastion", answer.Carrier, answer.Reason)
+	}
+	if answer.Config.JumpHost != "bastion.example.com" || answer.Config.JumpUser != "pilot" {
+		t.Errorf("jump = %q@%q, want the saved bastion", answer.Config.JumpUser, answer.Config.JumpHost)
+	}
+	if answer.Config.JumpConfig == nil {
+		t.Error("JumpConfig is nil, want the hop's own resolved config")
+	}
+	_ = bastion
+}
+
+// TestAProxyJumpThatNamesNoSavedConnectionIsPlain is the refused half of the
+// same rule, in both of its shapes: an unknown hop, and a chain a profile route
+// cannot express.
+func TestAProxyJumpThatNamesNoSavedConnectionIsPlain(t *testing.T) {
+	for _, chain := range []string{"pilot@unknown.example.com:22", "a.example.com,b.example.com"} {
+		r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore(),
+			WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{
+				"inner.example.com": {HostName: "inner.example.com", User: "dev", Port: 22, ProxyJump: chain},
+			})))
+		answer, err := r.ResolveConnection(context.Background(), Request{
+			Destination: &Destination{Host: "inner.example.com"},
+		})
+		if err != nil {
+			t.Fatalf("ResolveConnection: %v", err)
+		}
+		if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonProxyJump {
+			t.Errorf("chain %q = carrier %q reason %q, want plain with %q",
+				chain, answer.Carrier, answer.Reason, PlainReasonProxyJump)
+		}
+	}
+}
+
+// TestASavedConnectionIsRefusedByItsConfigurationsOwnDirectives: the refusal
+// table applies to the saved connection's resolution too, and the answer still
+// names the connection it was about.
+func TestASavedConnectionIsRefusedByItsConfigurationsOwnDirectives(t *testing.T) {
+	ps := newStubProfileStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "p_proxied", Name: "proxied"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "proxied.example.com", Port: port(22), User: str("dev"),
+		},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{
+		"proxied.example.com": {
+			HostName: "proxied.example.com", User: "dev", Port: 22,
+			ProxyCommand: "cloudflared access ssh --hostname %h",
+		},
+	})))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{ProfileID: id})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonProxyCommand {
+		t.Fatalf("answer = carrier %q reason %q, want plain with %q", answer.Carrier, answer.Reason, PlainReasonProxyCommand)
+	}
+	if answer.ProfileID != id {
+		t.Errorf("ProfileID = %q, want %q — the refusal is about this connection", answer.ProfileID, id)
+	}
+}
+
+// TestAResolutionNamesExactlyOneDestination keeps the request honest.
+func TestAResolutionNamesExactlyOneDestination(t *testing.T) {
+	r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore())
+	for _, req := range []Request{
+		{},
+		{ProfileID: "p", Destination: &Destination{Host: "h"}},
+		{Destination: &Destination{Host: ""}},
+		{Destination: &Destination{Host: "-oProxyCommand=evil"}},
+	} {
+		if _, err := r.ResolveConnection(context.Background(), req); err == nil {
+			t.Errorf("ResolveConnection(%+v) = no error, want a refusal", req)
+		}
+	}
+}
+
+// TestAnUnknownSavedConnectionIsAnError: an id the store does not hold is not a
+// destination, and resolving it must not turn into an ad-hoc open.
+func TestAnUnknownSavedConnectionIsAnError(t *testing.T) {
+	r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore())
+	_, err := r.ResolveConnection(context.Background(), Request{ProfileID: "p_missing"})
+	if !errors.Is(err, ErrProfileNotFound) {
+		t.Fatalf("err = %v, want ErrProfileNotFound", err)
+	}
+}
+
+// TestADegradedOracleStillAnswers keeps the promise that a host opens somehow:
+// the refusal table needs an answer it does not have, so it says nothing.
+func TestADegradedOracleStillAnswers(t *testing.T) {
+	oracle := &oracleStub{answers: map[string]*ssh.HostConfig{}, err: errors.New("ssh -G timed out")}
+	r := NewResolver(newStubProfileStore(), newStubProfileStore(), newStubSecretStore(),
+		WithConfigResolver(oracle))
+
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "somewhere", Port: 2200},
+	})
+	if err != nil {
+		t.Fatalf("ResolveConnection: %v", err)
+	}
+	if answer.Carrier != CarrierOurs {
+		t.Fatalf("Carrier = %q, want ours when the oracle cannot answer", answer.Carrier)
+	}
+	if answer.Config.Port != 2200 {
+		t.Errorf("Port = %d, want the requested 2200", answer.Config.Port)
+	}
+	if strings.Contains(answer.Config.AuthorizedEndpoint, ":0") {
+		t.Errorf("AuthorizedEndpoint = %q, want a port", answer.Config.AuthorizedEndpoint)
+	}
+}

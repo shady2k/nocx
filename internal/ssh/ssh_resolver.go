@@ -141,6 +141,61 @@ type HostConfig struct {
 	ControlMaster  string
 	ControlPath    string
 	ControlPersist string
+
+	// The directives below decide whether nocx's own transport can serve a
+	// destination at all (design §5.7, C14). A resolver that answered `ours`
+	// for a connection whose host is reached through a ProxyCommand, whose
+	// key lives on a security key, or whose agent is somewhere else would
+	// hand the person a connection that cannot be made — so the party that
+	// asks ssh what the line means is the party that reads these, and the
+	// answer is a refusal with a name rather than a failed dial later.
+	//
+	// Each is normalized the way the oracle states "unset": ssh -G omits the
+	// line when no configuration names the directive, and older versions
+	// print OpenSSH's "none" sentinel. Both are the empty string here, for
+	// the same reason RemoteCommand's "none" is.
+
+	// ProxyCommand is the program ssh would run instead of opening its own
+	// TCP connection. Our transport opens the socket itself, so a host that
+	// names one cannot be reached through it.
+	ProxyCommand string
+
+	// ProxyJump is the resolved jump chain, rendered by the oracle exactly
+	// as the line asks for it ("user@bastion:2222", or a comma-separated
+	// chain). Our transport reaches a host through profile-configured jump
+	// hosts, so a chain of its own making is only honoured when every hop
+	// resolves to a saved connection.
+	ProxyJump string
+
+	// CertificateFile is a host certificate the oracle loaded. A certificate
+	// changes how the key is presented, and the certificate is not part of
+	// what our transport's auth chain builds.
+	CertificateFile string
+
+	// PKCS11Provider names a hardware-token provider library. The library
+	// signs, not our transport, so a host that requires one is plain.
+	PKCS11Provider string
+
+	// IdentityAgent is the agent socket the oracle resolved. It is EMPTY
+	// when the default applies — no configuration naming the directive, or
+	// an explicit SSH_AUTH_SOCK, which is the default's own spelling — and
+	// holds what the configuration said otherwise, including "none": an
+	// explicit "do not use an agent" is a policy about signing that the
+	// transport that DOES use one cannot honour silently.
+	IdentityAgent string
+
+	// LocalForwards, RemoteForwards and DynamicForwards are the forwarding
+	// requests the oracle resolved — typed -L/-R/-D and configuration-level
+	// LocalForward alike, because the oracle is the one party that knows
+	// both. Our transport forwards through its own tunnels rather than
+	// ssh's, so a connection that asks ssh for a forward is plain.
+	LocalForwards   []string
+	RemoteForwards  []string
+	DynamicForwards []string
+
+	// ForwardX11 is the resolved ForwardX11 directive. X11 forwarding is not
+	// part of our transport, so an explicit request for it is plain.
+	ForwardX11 bool
 }
 
 // Sentinel errors for ssh -G resolution failures. Each is distinguishable
@@ -614,7 +669,6 @@ func parseSSHGOutput(output, host string) (*HostConfig, error) {
 				cfg.ControlPersist = value
 			}
 		case "requesttty":
-			// "auto" is the RequestTTY default; ssh -G prints it when the
 			// directive is unset, and "auto" means "ssh decides" — for a
 			// command execution that is no TTY, indistinguishable from
 			// unset, so it collapses to the empty string. OpenSSH >= 10
@@ -631,10 +685,56 @@ func parseSSHGOutput(output, host string) (*HostConfig, error) {
 			default:
 				cfg.RequestTTY = value
 			}
+		case "proxycommand":
+			cfg.ProxyCommand = oracleUnset(value)
+		case "proxyjump":
+			cfg.ProxyJump = oracleUnset(value)
+		case "certificatefile":
+			cfg.CertificateFile = oracleUnset(value)
+		case "pkcs11provider":
+			cfg.PKCS11Provider = oracleUnset(value)
+		case "identityagent":
+			// The default's own spelling is a value, not an absence: a
+			// directive that says what it would have said anyway states no
+			// policy, so SSH_AUTH_SOCK collapses to empty. "none" does not,
+			// because it says something else.
+			if value != "SSH_AUTH_SOCK" && value != "${SSH_AUTH_SOCK}" {
+				cfg.IdentityAgent = value
+			}
+		case "localforward":
+			if value = oracleUnset(value); value != "" {
+				cfg.LocalForwards = append(cfg.LocalForwards, value)
+			}
+		case "remoteforward":
+			if value = oracleUnset(value); value != "" {
+				cfg.RemoteForwards = append(cfg.RemoteForwards, value)
+			}
+		case "dynamicforward":
+			if value = oracleUnset(value); value != "" {
+				cfg.DynamicForwards = append(cfg.DynamicForwards, value)
+			}
+		case "forwardx11":
+			// true/false are OpenSSH >= 10's spelling of yes/no, as on every
+			// other boolean above.
+			cfg.ForwardX11 = value == "yes" || value == "true"
 		}
 	}
 
 	return cfg, nil
+}
+
+// oracleUnset turns the oracle's spelling of "unset" into the empty string.
+//
+// ssh -G names a directive it has a value for and omits it otherwise, but
+// several directives print OpenSSH's own "none" sentinel instead — the same
+// two spellings of one fact the RemoteCommand parse above already answers. A
+// caller asking "did the configuration ask for this" must not have to know
+// which spelling the running ssh chose.
+func oracleUnset(value string) string {
+	if value == "none" {
+		return ""
+	}
+	return value
 }
 
 // reportOnce logs a warning for the given degradation condition, at most once

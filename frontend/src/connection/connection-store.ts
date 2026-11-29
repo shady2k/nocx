@@ -221,19 +221,42 @@ function parseShellFailure(value: unknown): boolean {
 /** The schema's cross-field rules for a healthy transport whose shell failed:
  *  the failure and a shell-only retry travel together, the retry ends no
  *  shells, and a failed shell never carries the session id of one that does
- *  not exist. */
+ *  not exist.
+ *
+ *  AND THE ORDER'S ONE PRESS (design §5.2, nocx-oalo1.8.4): a healthy
+ *  connection whose plain shell was shown and whose integrated attempt proved
+ *  itself behind it carries an offer that is NOT a shell retry — the press
+ *  opens a new shell over that integration, so the pane's plain shell ends and
+ *  the count is at least one. Every other healthy-connection offer still means
+ *  the shell-only retry, and a connected observation carrying neither is
+ *  refused. */
 function shellFailureRelations(value: Record<string, unknown>): boolean {
   const transport = value.transport as Record<string, unknown>
   const connected = transport.state === 'connected'
   const failure = value.shellFailure !== undefined
   if (failure && value.sessionId !== undefined) return false
   if (connected && value.reconnect !== undefined) {
-    if (!failure) return false
     const offer = value.reconnect as Record<string, unknown>
-    if (offer.endsShells !== 0) return false
+    if (failure) return offer.endsShells === 0
+    return promisesTheNewShell(value, offer)
   }
   if (connected && failure && value.reconnect === undefined) return false
   return true
+}
+
+/** Whether the offer is the open order's: a proved candidate behind the shown
+ *  plain shell, taken with a new shell that ends at least this pane's own. */
+function promisesTheNewShell(
+  value: Record<string, unknown>,
+  offer: Record<string, unknown>,
+): boolean {
+  const attempt = value.attempt as Record<string, unknown> | undefined
+  return (
+    attempt?.shown === 'plain' &&
+    attempt.candidate === 'ready' &&
+    typeof offer.endsShells === 'number' &&
+    offer.endsShells >= 1
+  )
 }
 
 function parseKnownHostsFailure(value: unknown): boolean {

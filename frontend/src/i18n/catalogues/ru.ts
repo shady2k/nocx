@@ -283,6 +283,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
   'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',
+  'connection.blocksReady': 'Блоки готовы',
+  'connection.blocksUnavailable': 'Блоки недоступны',
+  'connection.switchToBlocks': 'Перейти к блокам',
+  'connection.switchToBlocksTitle':
+    'Открыть оболочку с блоками; простая оболочка и её процессы завершатся',
+  'connection.switchConfirm': 'Перейти к блокам и завершить оболочек: {n}?',
   'connection.cancel': 'Отмена',
   'connection.typedNotSent':
     'Соединение завершилось раньше, чем удалось отправить нажатия. Ничего не доставлено.',

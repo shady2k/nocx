@@ -2050,6 +2050,15 @@ export class TerminalContent extends BasePaneContent {
    *  they go in order; on a failure they are dropped with one line saying so
    *  (design §5.8, "Type-ahead"). */
   private _heldTypeAhead: SessionIntent[] = []
+  /** The open order's `shown` half at the last observation. It is what tells
+   *  the quiet swap (`plain` became `integrated`) from every other move — a
+   *  reconnect, a re-attachment and an open answer each name their own session
+   *  on their own path, and promoting on "a session I do not hold" alone would
+   *  race all three (nocx-oalo1.8.4). */
+  private _shownAttempt: string = 'none'
+  /** The promoted session an adoption is in flight for, so one swap cannot
+   *  start two binds. */
+  private _promotingSession: string | null = null
   /** One refusal line per loss, not one per keystroke (nocx-oalo1.5.1). */
   private _inputRefusalAnnounced = false
   /** THE REFUSAL WHOSE METHOD QUESTION WAS ALREADY ASKED (nocx-oalo1.25).
@@ -2189,6 +2198,70 @@ export class TerminalContent extends BasePaneContent {
   }
 
   /**
+   * THE QUIET HALF OF THE OPEN ORDER (design §5.2; nocx-oalo1.8.4).
+   *
+   * A proved integrated shell the person never typed into becomes the pane's,
+   * and the plain one is closed behind it. The backend sends no open answer for
+   * this swap: it adopts the shell on the pane's binding (`AdoptSession`) and
+   * publishes the attempt that says so. So the pane reads the observation — the
+   * shown shell moved from `plain` to `integrated` — and takes that session the
+   * way any other unowned shell is taken: the live inventory names it, the
+   * claim attaches it, and the bind that follows is the same
+   * `_bindSession('rebind')` a `pane.opened` runs. That is why the scrollback
+   * stays and only the session's own wiring is replaced.
+   *
+   * ONLY THAT TRANSITION IS A SWAP. `candidate: ready` is a shell kept for a
+   * press (the person typed), and an open answer or a `pane.opened` names its own
+   * session, so neither may be adopted here.
+   */
+  private _promoteOpenOrderCandidate(observation: PaneConnection | null): void {
+    const shown = observation?.attempt.shown ?? 'none'
+    const swapped = this._shownAttempt === 'plain' && shown === 'integrated'
+    this._shownAttempt = shown
+    if (!swapped || observation === null) return
+    const sessionId = observation.sessionId
+    // A PANE WITH NO SESSION HAS A BIND IN FLIGHT and will adopt the shell the
+    // open answered with; taking it here would be the second owner of one
+    // adoption (AD-8).
+    if (sessionId === undefined || this.session === null) return
+    if (this.session.sessionId === sessionId || this._promotingSession !== null) return
+    this._promotingSession = sessionId
+    void this._adoptPromotedShell(sessionId).finally(() => {
+      this._promotingSession = null
+    })
+  }
+
+  /** Take the shell a quiet swap adopted. The inventory is the only place that
+   *  names a session's identity and the offset its bytes resume at, which is
+   *  why the claim starts there rather than with a bare id. */
+  private async _adoptPromotedShell(sessionId: string): Promise<void> {
+    try {
+      const entry = (await this.client.listLiveSessions()).find(
+        (session) => session.sessionId === sessionId && session.paneId === this.pane.paneId,
+      )
+      if (entry === undefined || this._disposed) return
+      // The open answer may have won the race and bound this very session.
+      if (this.session?.sessionId === sessionId) return
+      const handle = await this.client.reclaimSession(entry)
+      if (this._disposed) return
+      const outcome = await this._bindSession(new AbortController().signal, 'rebind', handle, false)
+      if (outcome !== 'bound') return
+      // Keys held for this pane belong to the shell that is now on screen; the
+      // bind's own wiring published nothing, so the flush is asked for here.
+      this._applyTypeAhead(this._connectionCondition)
+    } catch (err) {
+      // A swap the pane could not take is not a lost shell: the plain one is
+      // still on screen and the head keeps saying what it says. One line in the
+      // log names the session, and nothing is invented for the person.
+      log.warn('nocx: the proved shell behind the plain one could not be adopted', {
+        pane: this.pane.paneId,
+        session: sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  /**
    * Restate the one observation to every surface that draws it (design §5.1's
    * "status fold").
    *
@@ -2218,6 +2291,7 @@ export class TerminalContent extends BasePaneContent {
       this.session?.cancelPendingIntents()
     }
     this._maybeAskForTheReopensMethod(observation)
+    this._promoteOpenOrderCandidate(observation)
     this._applyTypeAhead(previous)
     if (this._connectionGate() === 'send') void this.drainSessionCallQueue()
   }
@@ -5520,11 +5594,22 @@ export class TerminalContent extends BasePaneContent {
    */
   private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
     if (!this._connectionStore.offerAsksFirst()) return true
+    // THE PRESS THAT TAKES A PROVED SHELL IS NOT A RECONNECT (design §5.2,
+    // nocx-oalo1.8.4): the connection is working, and what ends is the plain
+    // shell the person typed into. The question names what the button names.
+    const attempt = this._connectionStore.current()?.observation.attempt
+    const switching = attempt?.shown === 'plain' && attempt.candidate === 'ready'
     const proceed = await showConfirm(
-      t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
-        n: offer.endsShells,
-      }),
-      t('connection.reconnect', 'Reconnect'),
+      switching
+        ? t('connection.switchConfirm', 'Switch to blocks and end {n} shell(s)?', {
+            n: offer.endsShells,
+          })
+        : t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
+            n: offer.endsShells,
+          }),
+      switching
+        ? t('connection.switchToBlocks', 'Switch to blocks')
+        : t('connection.reconnect', 'Reconnect'),
       t('connection.cancel', 'Cancel'),
     )
     if (!proceed) return false

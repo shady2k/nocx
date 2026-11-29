@@ -79,8 +79,6 @@ import { t } from './i18n/locale-model'
  *  each row in palette mode (nocx-4t37). */
 export type QuickConnectItemKind = 'command' | 'host' | 'setting' | 'secret' | 'snippet'
 
-export type { AliasSnapshot }
-
 /** The palette's type vocabulary — rendered as the badge on the right of
  *  each row in palette mode (nocx-4t37). Display-only, so the words are
  *  looked up at the render site and a locale switch re-renders them. */
@@ -336,7 +334,7 @@ export type SSHPaneOpener = (
 export type HostPaneOpener = (host: string, user?: string, port?: number) => Pane
 
 /** An alias row's opener: the alias itself, and the snapshot beside it. */
-export type AliasPaneOpener = (alias: string, snapshot?: AliasSnapshot) => Pane
+type AliasPaneOpener = (alias: string, snapshot?: AliasSnapshot) => Pane
 
 declare const ARITY: unique symbol
 

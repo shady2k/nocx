@@ -267,6 +267,7 @@ func (s *Service) OpenShell(ctx context.Context, spec ShellSpec) (*ShellChannel,
 		return nil, &proto.Refusal{Code: proto.ErrCodeChannelRefused, Message: err.Error()}
 	}
 
+	pool.lease.SetShellReady(true)
 	ch := &ShellChannel{
 		pool: pool, sess: sess,
 		stdin: stdin, stdout: stdout, stderr: stderr,
@@ -439,6 +440,7 @@ func (c *ShellChannel) WaitErr() (error, bool) {
 // sharing it can see.
 func (c *ShellChannel) wait() {
 	err := c.sess.Wait()
+	c.pool.lease.SetShellReady(false)
 	switch c.pool.TaintReason() {
 	case ssh.ReasonDetachedWriterCap:
 		if err != nil {
@@ -480,6 +482,7 @@ func (c *ShellChannel) Close() error {
 		// BEFORE the channel closes: the wait this releases reads the flag to
 		// tell a pane's own close from a connection that died under it.
 		c.closedByUs.Store(true)
+		c.pool.lease.SetShellReady(false)
 		err = c.sess.Close()
 		_ = c.pool.Close()
 	})

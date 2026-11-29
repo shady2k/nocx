@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/helper/ssh.connection-state.schema.json",
   "title": "HelperSSHConnectionStateEvent",
-  "description": "One observation of an ssh connection, sent to the coordinator that opened the pane riding it (nocx-oalo1.5.3, repaired by nocx-oalo1.5.3's review finding 6). It is a NOTIFICATION because a connection's state is revised for as long as the connection exists, in both directions, and there is no request to answer. `seq` orders observations of one connection WITHIN one helper instance; the coordinator fences it on the hello-ok instance id, because a connection id is a destination digest and outlives a helper replacement while sequences restart at 1. The shape is a oneOf per state, like the renderer's own pane.connection: each branch requires the fields its state makes true (a stage while opening, a person while waiting, a cause when failed, ended or reconnecting, an attempt while reconnecting) and forbids every field that state cannot own. A flat shape would admit `connected` with a stage and let a helper payload that satisfies this contract produce a renderer payload its stricter contract forbids. `plainShells` and the measurement (roundTripMs/slow) are optional on every state, because they are counts and measurements the supervisor carries beside the state.",
+  "description": "One observation of an ssh connection, sent to the coordinator that opened the pane riding it (nocx-oalo1.5.3, repaired by nocx-oalo1.5.3's review finding 6). It is a NOTIFICATION because a connection's state is revised for as long as the connection exists, in both directions, and there is no request to answer. `seq` orders observations of one connection WITHIN one helper instance; the coordinator fences it on the hello-ok instance id, because a connection id is a destination digest and outlives a helper replacement while sequences restart at 1. The shape is a oneOf per state, like the renderer's own pane.connection: each branch requires the fields its state makes true (a stage while opening, a person while waiting, a cause when failed, ended or reconnecting, an attempt while reconnecting) and forbids every field that state cannot own. A flat shape would admit `connected` with a stage and let a helper payload that satisfies this contract produce a renderer payload its stricter contract forbids. `plainShells`, `shellReady` and the measurement (roundTripMs/slow) are optional on every state, because they are counts and measurements the supervisor carries beside the state.",
   "oneOf": [
     {
       "description": "A dial in progress, at one of its stages.",
@@ -43,6 +43,10 @@
           "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",
           "type": "integer",
           "minimum": 0
+        },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
         },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
@@ -103,6 +107,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
+        },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
           "type": "integer",
@@ -148,6 +156,10 @@
           "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",
           "type": "integer",
           "minimum": 0
+        },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
         },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
@@ -198,6 +210,10 @@
         "lookAnsweredAt": {
           "description": "When a look-only dial was answered during the current stall, RFC3339 in UTC. Only a stalled state may carry it: a look is evidence about the outage in progress.",
           "type": "string"
+        },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
         },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
@@ -255,6 +271,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
+        },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
           "type": "integer",
@@ -305,6 +325,10 @@
           "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",
           "type": "integer",
           "minimum": 0
+        },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
         },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
@@ -373,6 +397,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
+        },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",
           "type": "integer",
@@ -423,6 +451,10 @@
           "description": "How many shells would end if this connection closed: its own, and those of everything dialed through it. Optional on every state because it is a count the supervisor carries, and a state that has none omits it (zero and absent are the same count).",
           "type": "integer",
           "minimum": 0
+        },
+        "shellReady": {
+          "description": "Whether the server accepted at least one interactive shell or exec request on this link generation and that channel is still open. Absent means false. Pending channel opens and shells routed through this connection do not count.",
+          "type": "boolean"
         },
         "roundTripMs": {
           "description": "The newest probe's measurement, in milliseconds. Absent until a probe has answered; absent and zero are the same statement — nothing measured.",

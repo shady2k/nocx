@@ -495,4 +495,8 @@ package proto
 // read it as a lost link, and a file nobody can read would be re-dialled until
 // somebody stopped it. The reverse direction alone is enough to move the
 // number by the rule the other comments state.
-const Version = "38"
+//
+// Version 39 adds shellReady to the SSH connection event and table. An older
+// coordinator rejects the new field, and a coordinator waiting for it cannot
+// infer readiness from an older helper's plain-shell protection count.
+const Version = "39"

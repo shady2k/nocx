@@ -143,6 +143,9 @@ type Facts struct {
 	// PlainShells is how many shells would end if this connection closed: its
 	// own and those on every connection dialled through it.
 	PlainShells int
+	// ShellReady reports whether this link has an accepted interactive shell
+	// channel. Unlike PlainShells, it excludes pending opens and jump riders.
+	ShellReady bool
 	// HostKeyFingerprint is the SHA256 fingerprint of the host key the CURRENT
 	// link was verified against, empty while there is no link.
 	//
@@ -268,6 +271,7 @@ func (s *Supervisor) factsLocked() Facts {
 	f := Facts{
 		Key: s.key, Seq: s.seq, Generation: s.generation, State: state,
 		PlainShells: s.plainShellsLocked(), HostKeyFingerprint: s.hostKeyFingerprintLocked(),
+		ShellReady: s.live != nil && s.live.readyShells > 0,
 	}
 	if s.stateSince != 0 {
 		f.StateFor = time.Duration(now - s.stateSince)
@@ -681,6 +685,7 @@ type live struct {
 	link        Link
 	holders     int
 	plainShells int
+	readyShells int
 	route       []Key
 	// rideHops are the hops this GENERATION holds a rider on, and ridden is
 	// how many plain shells this generation contributes to them. Rider
@@ -1298,6 +1303,8 @@ func (s *Supervisor) release(lease *Lease) {
 		held.plainShells--
 		s.rideLocked(held, -1)
 	}
+	lease.released = true
+	s.setShellReadyLocked(lease, false)
 	delete(held.observers, lease)
 	last = held.holders == 0
 	if last && s.live == held && !held.closing.Load() && s.retained > 0 {
@@ -1602,6 +1609,37 @@ type Lease struct {
 	link  Link
 	holds Holds
 	once  sync.Once
+	// Guarded by sup.mu; these facts belong only to the lease's own link.
+	shellReady bool
+	released   bool
+}
+
+// SetShellReady records whether the server has accepted this lease's shell
+// or exec request and the channel remains open. The protection against
+// losing a plain shell begins at acquire and is not changed by readiness.
+func (l *Lease) SetShellReady(ready bool) {
+	s := l.sup
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !l.released && l.holds&HoldsPlainShell != 0 && (!ready || !l.held.closing.Load()) {
+		s.setShellReadyLocked(l, ready)
+	}
+}
+
+func (s *Supervisor) setShellReadyLocked(l *Lease, ready bool) {
+	if l.shellReady == ready {
+		return
+	}
+	l.shellReady = ready
+	hadShell := l.held.readyShells > 0
+	if ready {
+		l.held.readyShells++
+	} else {
+		l.held.readyShells--
+	}
+	if s.live == l.held && hadShell != (l.held.readyShells > 0) {
+		s.notifyLocked()
+	}
 }
 
 // Link is the connection this lease rides.

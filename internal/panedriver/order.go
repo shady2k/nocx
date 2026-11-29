@@ -323,7 +323,7 @@ func (o *Order) plainInstead(ctx context.Context, cause error) (Shown, error) {
 		return Shown{}, cause
 	}
 	reason := oneLine(cause)
-	plain, err := o.openPlain(ctx, nil)
+	plain, _, err := o.openPlain(ctx, nil)
 	if err != nil {
 		return Shown{}, o.noChannel(err, cause)
 	}
@@ -336,7 +336,15 @@ func (o *Order) plainInstead(ctx context.Context, cause error) (Shown, error) {
 // the pause beat it; in that case a goroutine keeps waiting for it so a late
 // proof still becomes the quiet swap.
 func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, integrated Candidate) (Shown, error) {
-	plain, err := o.openPlain(ctx, &integrated)
+	// TWO DIFFERENT REASONS WHY integrated IS NIL AT THIS POINT, and the
+	// attempt must not conflate them:
+	//   - it was nil on entry, so the pause beat channel 1's own answer and a
+	//     spawn is still in flight — the candidate is TRYING;
+	//   - openPlain closed it because the far side would not grant a second
+	//     session (MaxSessions) — there is no candidate left, and the attempt
+	//     says none.
+	inFlight := integrated == nil
+	plain, closed, err := o.openPlain(ctx, &integrated)
 	if err != nil {
 		if integrated != nil {
 			o.close(integrated)
@@ -348,19 +356,21 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 		}
 		return Shown{}, o.noChannel(err, nil)
 	}
-	if integrated == nil {
-		// CHANNEL 1 IS STILL IN FLIGHT, so the candidate is still TRYING. The
-		// pause expired on a spawn that has not answered yet; the attempt is
-		// not over, and a `none` here would tell a surface there is nothing
-		// left to wait on while a shell that may yet prove itself is being
-		// opened (design §5.2: "channel 1 continues hidden"). watchLate is the
-		// rest of that branch: a late proof, a late failure, or a swap.
-		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
-		go o.watchLate(opened, plain)
+	if closed {
+		// The unproven candidate is gone and the plain shell took its slot.
+		// Nothing is behind the shown shell, so `none` is the honest state —
+		// the same meaning it has after a fast integrated win.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateNone})
 		return Shown{Channel: ShownPlain, Shell: plain}, nil
 	}
+	// A candidate exists — answered but unproven, or still in flight — so it
+	// is TRYING until it proves itself, fails, or the pane ends.
 	o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
-	go o.watch(integrated, plain)
+	if inFlight {
+		go o.watchLate(opened, plain)
+	} else {
+		go o.watch(integrated, plain)
+	}
 	return Shown{Channel: ShownPlain, Shell: plain}, nil
 }
 
@@ -373,35 +383,37 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 // channel cannot become a login shell, so the slot has to be given back, and
 // the answer is the channel's own end rather than a delay. The carrier states
 // how it knows; this function only orders the two acts.
-func (o *Order) openPlain(ctx context.Context, integrated *Candidate) (Candidate, error) {
+func (o *Order) openPlain(ctx context.Context, integrated *Candidate) (Candidate, bool, error) {
 	plain, err := o.carrier.Plain(ctx)
 	if err == nil {
-		return plain, nil
+		return plain, false, nil
 	}
 	if !o.carrier.Refused(err) {
-		return nil, err
+		return nil, false, err
 	}
+	closed := false
 	if *integrated != nil {
 		// A candidate that has already proved itself never reaches here: Run
 		// adopts it the moment it is ready, so the only candidate still held
 		// when plain is refused is an unproven one whose session slot is the
 		// thing standing in the way.
 		if cerr := o.closeCandidate(*integrated); cerr != nil {
-			return nil, fmt.Errorf("close the unproven integrated candidate: %w", cerr)
+			return nil, false, fmt.Errorf("close the unproven integrated candidate: %w", cerr)
 		}
 		*integrated = nil
+		closed = true
 	}
 	// ONE MORE ASK. The second refusal is the host's answer and becomes the
 	// no-channel state; a first refusal that was only the release race is
 	// answered by the helper's own release barrier.
 	plain, err = o.carrier.Plain(ctx)
 	if err == nil {
-		return plain, nil
+		return plain, closed, nil
 	}
 	if o.carrier.Refused(err) {
-		return nil, &NoChannelError{Refusal: err}
+		return nil, closed, &NoChannelError{Refusal: err}
 	}
-	return nil, err
+	return nil, closed, err
 }
 
 // noChannel publishes the terminal attempt state and answers the caller with

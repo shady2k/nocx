@@ -52,7 +52,6 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/sshtest"
 	"github.com/shady2k/nocx/internal/transport"
 )

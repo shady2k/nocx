@@ -1189,6 +1189,16 @@ type realSession struct {
 	windowMu         sync.Mutex
 	window           *outputTap
 	inputQuarantined bool
+
+	// inputTap, when set, is told how many bytes of the person's input
+	// actually reached the session's channel. It is the one answer to "did a
+	// byte go to this shell" that the open order needs before it may replace
+	// that shell (design §5.2: "nothing typed" means no byte went to the
+	// channel, and a resize does not count). It lives at the write loop
+	// because that is the single place every user-input path — Write,
+	// EnqueueWrite, EnqueueInputIf — reaches the channel, so a second
+	// counter over the callers could only disagree with it.
+	inputTap atomic.Pointer[func(int)]
 }
 
 // writeJob carries a payload and its result channel. The result is
@@ -1347,6 +1357,11 @@ func (s *realSession) startWriteLoop() {
 					continue
 				}
 				n, err := s.ch.Write(job.p)
+				if n > 0 {
+					if tap := s.inputTap.Load(); tap != nil {
+						(*tap)(n)
+					}
+				}
 				if job.settle != nil {
 					// The caller that must not wait is told HERE, on this
 					// goroutine: this is the only place a queued payload's
@@ -1380,6 +1395,21 @@ func (s *realSession) startWriteLoop() {
 			}
 		}
 	}()
+}
+
+// SetInputTap installs the observer told the byte count of every input the
+// session's channel takes.
+//
+// It is an optional method rather than part of Session: only the open order
+// asks (design §5.2, nocx-oalo1.8.3), and a session constructed by a test or a
+// channel with no order beside it has no reason to carry a field it will never
+// fill. nil removes it.
+func (s *realSession) SetInputTap(fn func(int)) {
+	if fn == nil {
+		s.inputTap.Store(nil)
+		return
+	}
+	s.inputTap.Store(&fn)
 }
 
 func (s *realSession) EffectiveSize() Size {

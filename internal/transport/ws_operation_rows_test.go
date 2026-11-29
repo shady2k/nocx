@@ -56,7 +56,11 @@ func assertRow(t *testing.T, params []byte, event, id string) map[string]any {
 	return got
 }
 
-func sampleRow(id string, revision uint64) OperationRow {
+// sampleRow builds one row. done is explicit rather than derived from the
+// revision: a uint64-to-int64 conversion on an unbounded counter is exactly
+// what gosec's G115 refuses, and the pair the contract sees is the test's
+// choice anyway, not a fact of the revision.
+func sampleRow(id string, revision uint64, done int64) OperationRow {
 	return OperationRow{
 		OperationID: id,
 		Revision:    revision,
@@ -64,7 +68,7 @@ func sampleRow(id string, revision uint64) OperationRow {
 		Title:       "Installing the helper on this host",
 		Machine:     "dev@build-01",
 		Stage:       "copying",
-		Done:        int64(revision) * 10,
+		Done:        done,
 		Total:       100,
 	}
 }
@@ -74,13 +78,13 @@ func TestAnOperationRowIsStartedProgressedAndEndedOverTheWire(t *testing.T) {
 	conn := connectWS(t, ws)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	ws.operationRows.Started(sampleRow("row-one", 1))
+	ws.operationRows.Started(sampleRow("row-one", 1, 10))
 	started := assertRow(t, readNotification(t, conn, "operation.row", 5*time.Second), "started", "row-one")
 	if started["kind"] != "install" || started["machine"] != "dev@build-01" || started["stage"] != "copying" {
 		t.Fatalf("the started frame lost a field: %v", started)
 	}
 
-	ws.operationRows.Progress(sampleRow("row-one", 2))
+	ws.operationRows.Progress(sampleRow("row-one", 2, 20))
 	progressed := assertRow(t, readNotification(t, conn, "operation.row", 5*time.Second), "progress", "row-one")
 	if progressed["revision"] != float64(2) {
 		t.Fatalf("the progress revision is %v, want 2", progressed["revision"])
@@ -99,15 +103,15 @@ func TestAnUnknownOrStaleRowProgressIsNotDrawn(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	// No row was started: nothing may be drawn.
-	ws.operationRows.Progress(sampleRow("ghost", 1))
+	ws.operationRows.Progress(sampleRow("ghost", 1, 10))
 
-	ws.operationRows.Started(sampleRow("row-one", 3))
+	ws.operationRows.Started(sampleRow("row-one", 3, 30))
 	assertRow(t, readNotification(t, conn, "operation.row", 5*time.Second), "started", "row-one")
 	// A frame no newer than the one held is stale.
-	ws.operationRows.Progress(sampleRow("row-one", 2))
-	ws.operationRows.Progress(sampleRow("row-one", 3))
+	ws.operationRows.Progress(sampleRow("row-one", 2, 20))
+	ws.operationRows.Progress(sampleRow("row-one", 3, 30))
 	// The next frame the socket sees is the one that is genuinely newer.
-	ws.operationRows.Progress(sampleRow("row-one", 4))
+	ws.operationRows.Progress(sampleRow("row-one", 4, 40))
 	next := assertRow(t, readNotification(t, conn, "operation.row", 5*time.Second), "progress", "row-one")
 	if next["revision"] != float64(4) {
 		t.Fatalf("a stale progress frame was drawn: %v", next)
@@ -117,9 +121,9 @@ func TestAnUnknownOrStaleRowProgressIsNotDrawn(t *testing.T) {
 func TestAReconnectReplaysTheLiveRowWithoutAProgressFrame(t *testing.T) {
 	ws := newOperationRowEnv(t)
 	first := connectWS(t, ws)
-	ws.operationRows.Started(sampleRow("row-one", 1))
+	ws.operationRows.Started(sampleRow("row-one", 1, 10))
 	assertRow(t, readNotification(t, first, "operation.row", 5*time.Second), "started", "row-one")
-	ws.operationRows.Progress(sampleRow("row-one", 2))
+	ws.operationRows.Progress(sampleRow("row-one", 2, 20))
 	assertRow(t, readNotification(t, first, "operation.row", 5*time.Second), "progress", "row-one")
 	if err := first.Close(); err != nil {
 		t.Fatalf("close the first socket: %v", err)
@@ -141,7 +145,7 @@ func TestEverySocketIsReconciledOnceAndOneRowIsOneRow(t *testing.T) {
 	second := connectWS(t, ws)
 	t.Cleanup(func() { _ = second.Close() })
 
-	ws.operationRows.Started(sampleRow("row-one", 1))
+	ws.operationRows.Started(sampleRow("row-one", 1, 10))
 	assertRow(t, readNotification(t, first, "operation.row", 5*time.Second), "started", "row-one")
 	assertRow(t, readNotification(t, second, "operation.row", 5*time.Second), "started", "row-one")
 
@@ -161,7 +165,7 @@ func TestALargeSnapshotIsDeliveredOneRowAtATime(t *testing.T) {
 	// arriving, in order, on one socket.
 	const rows = 100
 	for i := 0; i < rows; i++ {
-		ws.operationRows.Started(sampleRow(fmt.Sprintf("row-%03d", i), 1))
+		ws.operationRows.Started(sampleRow(fmt.Sprintf("row-%03d", i), 1, 10))
 	}
 
 	snapshot := connectWS(t, ws)
@@ -174,7 +178,7 @@ func TestALargeSnapshotIsDeliveredOneRowAtATime(t *testing.T) {
 		}
 	}
 	// And a frame published after the snapshot is not lost.
-	ws.operationRows.Started(sampleRow("row-after", 1))
+	ws.operationRows.Started(sampleRow("row-after", 1, 10))
 	assertRow(t, readNotification(t, snapshot, "operation.row", 10*time.Second), "started", "row-after")
 }
 
@@ -183,7 +187,7 @@ func TestAnEndedRowIsNotReplayedAndNoRowStaysBehind(t *testing.T) {
 	reader := connectWS(t, ws)
 	t.Cleanup(func() { _ = reader.Close() })
 
-	ws.operationRows.Started(sampleRow("row-one", 1))
+	ws.operationRows.Started(sampleRow("row-one", 1, 10))
 	assertRow(t, readNotification(t, reader, "operation.row", 5*time.Second), "started", "row-one")
 	ws.operationRows.Ended("row-one")
 	assertRow(t, readNotification(t, reader, "operation.row", 5*time.Second), "ended", "row-one")
@@ -196,7 +200,7 @@ func TestAnEndedRowIsNotReplayedAndNoRowStaysBehind(t *testing.T) {
 
 	// The other order: a live row replayed, then ended — and a third socket
 	// after that sees nothing, so no row was left behind.
-	ws.operationRows.Started(sampleRow("row-two", 1))
+	ws.operationRows.Started(sampleRow("row-two", 1, 10))
 	replay := connectWS(t, ws)
 	t.Cleanup(func() { _ = replay.Close() })
 	assertRow(t, readNotification(t, replay, "operation.row", 5*time.Second), "started", "row-two")
@@ -223,7 +227,7 @@ func TestARowSnapshotNeverBlocksTheInstaller(t *testing.T) {
 		wc.out.Close()
 	})
 
-	rows.Started(sampleRow("row-one", 1))
+	rows.Started(sampleRow("row-one", 1, 10))
 	rows.subscribe(wc)
 	select {
 	case <-sock.writeStarted:
@@ -235,8 +239,8 @@ func TestARowSnapshotNeverBlocksTheInstaller(t *testing.T) {
 	// the install does now must return without waiting for it.
 	done := make(chan struct{})
 	go func() {
-		rows.Started(sampleRow("row-two", 1))
-		rows.Progress(sampleRow("row-two", 2))
+		rows.Started(sampleRow("row-two", 1, 10))
+		rows.Progress(sampleRow("row-two", 2, 20))
 		rows.Ended("row-two")
 		rows.Ended("row-one")
 		close(done)

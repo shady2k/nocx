@@ -14,7 +14,7 @@ import (
 
 func TestOperationRow_DTOConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "operation.row.schema.json")
-	row := sampleRow("row-one", 2)
+	row := sampleRow("row-one", 2, 20)
 	for name, frame := range map[string][]byte{
 		"started":  row.startedFrame(),
 		"progress": row.progressFrame(),
@@ -51,7 +51,7 @@ func TestOperationRow_OverTheWireConformsToContract(t *testing.T) {
 	conn := connectWS(t, ws)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	ws.operationRows.Started(sampleRow("row-one", 1))
+	ws.operationRows.Started(sampleRow("row-one", 1, 10))
 	started := readNotification(t, conn, "operation.row", 5*time.Second)
 	validateJSON(t, schema, started, "operation.row started notification")
 	// The install directory is the one thing a row must never carry, and a
@@ -61,7 +61,7 @@ func TestOperationRow_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatalf("a path crossed the wire on the row: %s", started)
 	}
 
-	ws.operationRows.Progress(sampleRow("row-one", 2))
+	ws.operationRows.Progress(sampleRow("row-one", 2, 20))
 	validateJSON(t, schema, readNotification(t, conn, "operation.row", 5*time.Second), "operation.row progress notification")
 
 	ws.operationRows.Ended("row-one")

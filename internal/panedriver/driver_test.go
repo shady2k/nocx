@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -873,6 +874,74 @@ func TestAWorkingConnectionThatEndedIsNotReopened(t *testing.T) {
 	if err := d.RequestReopen(context.Background(), "pane-1", out.last().ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
 		t.Fatalf("press on a connected pane = %v, want ErrNoOffer", err)
 	}
+}
+
+// TestAProvedShellBehindAPlainOneOffersTheNewShell is design §5.2's "a new shell
+// only on request" (nocx-oalo1.8.4).
+//
+// A person typed into the plain shell before channel 1 proved itself, so the
+// swap must not happen quietly: the candidate is kept, the attempt says
+// `plain`/`ready`, and the one action the pane is offered is a NEW shell over
+// the integration that proved itself. The press ends this pane's own shell — a
+// number the surface says before the press — and the order that was holding the
+// candidate ends with it, so nothing hidden outlives the layout.
+func TestAProvedShellBehindAPlainOneOffersTheNewShell(t *testing.T) {
+	d, out := newDriver(t)
+	actions := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		actions <- pane
+		return nil
+	})
+	apply(d, connected(1, 1))
+	d.Bind("pane-1", "conn-a")
+
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	run := make(chan error, 1)
+	go func() {
+		_, err := d.StartOrder(context.Background(), "pane-1", carrier, clock, panedriver.DefaultOpenPause)
+		run <- err
+	}()
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if err := <-run; err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	trying := out.last()
+	if trying.Attempt.Shown != panedriver.ShownPlain || trying.Attempt.Candidate != panedriver.CandidateTrying {
+		t.Fatalf("attempt = %+v, want plain with the candidate still tried", trying.Attempt)
+	}
+	if trying.Reconnect != nil {
+		t.Fatalf("a candidate still being tried already offers a press: %+v", trying.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", trying.ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
+		t.Fatalf("press while the candidate is still tried = %v, want ErrNoOffer", err)
+	}
+
+	// The person typed before channel 1 proved itself: the plain shell stays.
+	plain.typeByte()
+	integrated.prove()
+	waittest.WaitFor(t, "the ready candidate", func() bool {
+		return out.last().Attempt.Candidate == panedriver.CandidateReady
+	})
+	ready := out.last()
+	if ready.Reconnect == nil {
+		t.Fatal("a proved shell behind the plain one offers no way to take it")
+	}
+	if !ready.Reconnect.Reopens || ready.Reconnect.EndsShells != 1 {
+		t.Fatalf("offer = %+v, want a reopen ending this pane's own shell", ready.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", ready.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing the offer: %v", err)
+	}
+	waittest.WaitFor(t, "the pane's new shell", func() bool { return len(actions) == 1 })
+	// The order that held the candidate ends with the press.
+	waitClosed(t, carrier, integrated)
 }
 
 // TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne

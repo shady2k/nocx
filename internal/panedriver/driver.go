@@ -898,9 +898,14 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	}
 	// A refused shell is pressable while its connection still works; a
 	// connection nobody holds is pressable whatever it ended on, because the
-	// press starts a new connection rather than claiming this one.
+	// press starts a new connection rather than claiming this one. And a
+	// candidate that proved itself behind the shown shell is pressable for the
+	// same reason a refusal is (nocx-oalo1.8.4): the pane's own open run is what
+	// comes next, on the transport that is already working.
 	retryShell := b.shellFailure != nil && c.transport.State == proto.ConnectionConnected
-	if !retryShell && !releasedRest(c.transport) {
+	readyCandidate := b.shellFailure == nil && c.transport.State == proto.ConnectionConnected &&
+		b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady
+	if !retryShell && !releasedRest(c.transport) && !readyCandidate {
 		d.mu.Unlock()
 		return ErrNoOffer
 	}
@@ -919,7 +924,18 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	}
 	b.replacing = true
 	generation := b.generation
+	// THE ORDER THAT RACED THIS OPEN ENDS WITH THE PRESS THAT TAKES ITS
+	// CANDIDATE (nocx-oalo1.8.4). The new shell replaces the candidate as well
+	// as the shown one, and a hidden shell must not outlive the layout that
+	// would have shown it. Cancelled outside the lock: the order's watcher runs
+	// its own close and publishes nothing, but holding this mutex across any of
+	// it would be an invitation.
+	cancelOrder := b.orderCancel
+	b.orderCancel = nil
 	d.mu.Unlock()
+	if cancelOrder != nil {
+		cancelOrder()
+	}
 	d.launchAction(b.ctx, paneID, b, generation, action)
 	return nil
 }
@@ -1028,6 +1044,16 @@ func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapsh
 	offer := offerFor(c.transport)
 	if b.shellFailure != nil && c.transport.State == proto.ConnectionConnected {
 		offer = &Reconnect{EndsShells: 0, Reopens: true}
+	}
+	// A PROVED SHELL BEHIND A SHOWN PLAIN ONE IS THE PERSON'S TO TAKE (design
+	// §5.2, §5.8; nocx-oalo1.8.4). The order keeps that shell alive and says so
+	// with `candidate: ready`; what it may NOT do is replace a shell somebody
+	// has typed into, so the one action it can offer is a NEW shell over the
+	// integration that proved itself ("a new shell only on request"). One shell
+	// ends — this pane's own, whose work the press takes with it — which is the
+	// number the button says before the press rather than after it.
+	if b.shellFailure == nil && b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady {
+		offer = &Reconnect{EndsShells: 1, Reopens: true}
 	}
 	return Snapshot{
 		Generation:         b.generation,

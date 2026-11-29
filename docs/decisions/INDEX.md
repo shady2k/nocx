@@ -243,6 +243,7 @@ was left alone.
 | 727g63tr | 2026-11-16 | [The far helper is a fact of the connection, and panels reach the host only through it](727g63tr-the-far-helper-is-a-fact-of-the-connection-and-panels-reach-the-host-only-through-it.md) | Accepted (`nocx-oalo1.6.1`; owner decisions of 2026-11-16; supersedes part of ADR-0069 and of ADR-0068's first paragraph, extends ADR-akhhb098 and ADR-ba6xet1b) |
 | ydcx00yd | 2026-11-28 | [A reconnect asks the helper that already holds the shell, and asks it through the carrier](ydcx00yd-a-reconnect-asks-the-helper-that-holds-the-shell-through-the-carrier.md) | Accepted (`nocx-oalo1.7.2`; design §5.4, C16; decides the ask order and the in-memory route, leaves the persisted route for an unsaved route across a restart) |
 | amhn5ecr | 2026-11-28 | [A reconnect that could not ask keeps waiting, and the route it asks about is recorded](amhn5ecr-a-reconnect-that-cannot-ask-waits-and-the-route-it-asks-about-is-recorded.md) | Accepted (`nocx-oalo1.7.2` review round; design §5.4, C16; completes ADR-ydcx00yd — the persisted route, the retryable wait, the resume point and the incarnation fence) |
+| bdq2sbjy | 2026-11-29 | [A connected pane’s second press opens a shell with blocks](bdq2sbjy-a-connected-panes-second-press-opens-a-shell-with-blocks.md) | Accepted (`nocx-oalo1.8.4`; design §5.2, §5.8; admits the open order’s new-shell offer on a healthy connection, and keeps every other offer meaning the shell retry) |
 
 ## Adding one
 

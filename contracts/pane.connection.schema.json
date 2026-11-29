@@ -19,16 +19,47 @@
         "required": ["reconnect"]
       },
       "then": {
-        "required": ["shellFailure"],
-        "properties": {
-          "reconnect": {
+        "anyOf": [
+          {
+            "description": "A healthy transport whose SHELL was refused: the press retries the pane's shell and ends none of the connection's plain shells.",
+            "required": ["shellFailure"],
             "properties": {
-              "endsShells": {
-                "const": 0
+              "reconnect": {
+                "properties": {
+                  "endsShells": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "description": "A healthy transport carrying a plain shell whose INTEGRATED attempt proved itself behind it (design §5.2, “a new shell only on request”; nocx-oalo1.8.4). The press opens a NEW shell over that integration, so the pane's own plain shell ends and the number is at least one. This is the one offer a connected transport has that is not a shell retry, and it exists only where the open order says so: a named ceiling is what keeps a healthy connection's button meaning one thing.",
+            "not": {
+              "required": ["shellFailure"]
+            },
+            "required": ["attempt", "reconnect"],
+            "properties": {
+              "attempt": {
+                "properties": {
+                  "shown": {
+                    "const": "plain"
+                  },
+                  "candidate": {
+                    "const": "ready"
+                  }
+                }
+              },
+              "reconnect": {
+                "properties": {
+                  "endsShells": {
+                    "minimum": 1
+                  }
+                }
               }
             }
           }
-        }
+        ]
       }
     },
     {
@@ -509,7 +540,7 @@
       "type": "string"
     },
     "reconnect": {
-      "description": "The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport.",
+      "description": "The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport. A proved open-order candidate behind a shown plain shell (`attempt` with shown plain and candidate ready) is offered in the same place, because replacing a shell somebody has typed into is never quiet: the press opens a NEW shell over the integration that proved itself (design §5.2, “a new shell only on request”), and endsShells is the pane’s own shell that ends with it.",
       "type": "object",
       "additionalProperties": false,
       "required": ["endsShells"],

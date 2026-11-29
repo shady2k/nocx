@@ -737,3 +737,99 @@ func TestEndingTheOrderClosesTheHiddenCandidate(t *testing.T) {
 	d.EndOrder("pane-1")
 	waitClosed(t, carrier, integrated)
 }
+
+// TestALateIntegratedCandidateKeepsTheCandidateTrying is the pause expiring
+// before carrier.Integrated has answered: channel 1 is still being opened, so
+// the attempt says plain is shown and the candidate is still trying — not that
+// nothing is coming. The three continuations of that path are the same three
+// the early-opening branch has: the quiet swap, the ready-behind-typed-shell
+// state, and the failure with its reason.
+func TestALateIntegratedCandidateKeepsTheCandidateTrying(t *testing.T) {
+	cases := []struct {
+		name         string
+		continuation func(t *testing.T, carrier *fakeCarrier, integrated, plain *fakeShell, log *attemptLog)
+	}{
+		{
+			name: "a late proof swaps quietly",
+			continuation: func(t *testing.T, carrier *fakeCarrier, integrated, plain *fakeShell, log *attemptLog) {
+				integrated.prove()
+				waitAttempt(t, log, "the quiet swap", func(a panedriver.Attempt) bool {
+					return a.Shown == panedriver.ShownIntegrated && a.Candidate == panedriver.CandidateNone
+				})
+				waitClosed(t, carrier, plain)
+			},
+		},
+		{
+			name: "a late proof behind a typed shell is announced ready",
+			continuation: func(t *testing.T, carrier *fakeCarrier, integrated, plain *fakeShell, log *attemptLog) {
+				plain.typeByte()
+				integrated.prove()
+				waitAttempt(t, log, "the candidate ready behind a typed shell", func(a panedriver.Attempt) bool {
+					return a.Shown == panedriver.ShownPlain && a.Candidate == panedriver.CandidateReady
+				})
+				for _, action := range carrier.actionsSeen() {
+					if action == "show:integrated" || action == "close:plain" {
+						t.Fatalf("a typed shell was replaced: %v", carrier.actionsSeen())
+					}
+				}
+			},
+		},
+		{
+			name: "a late failure keeps the reason",
+			continuation: func(t *testing.T, carrier *fakeCarrier, integrated, plain *fakeShell, log *attemptLog) {
+				integrated.fail(errors.New("the shell never proved itself\nsecond line"))
+				got := waitAttempt(t, log, "the late candidate's failure", func(a panedriver.Attempt) bool {
+					return a.Shown == panedriver.ShownPlain && a.Candidate == panedriver.CandidateFailed
+				})
+				if got.Reason != "the shell never proved itself" {
+					t.Fatalf("reason = %q, want the failure's first line", got.Reason)
+				}
+				waitClosed(t, carrier, integrated)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := hostconntest.New()
+			carrier := newCarrier()
+			integrated := newShell("integrated")
+			plain := readyShell("plain")
+			release := make(chan struct{})
+			carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+				<-release
+				return integrated, nil
+			}
+			carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+			log := newAttemptLog()
+			lifetime, endPane := context.WithCancel(context.Background())
+			defer endPane()
+			order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+			order.SignIn()
+
+			run := startOrder(order, context.Background())
+			// The carrier has been asked for channel 1 and has not answered.
+			waitOpened(t, carrier, "integrated")
+			clock.Advance(panedriver.DefaultOpenPause)
+
+			shown, err := run.wait(t)
+			if err != nil {
+				t.Fatalf("the order failed: %v", err)
+			}
+			if shown.Channel != panedriver.ShownPlain {
+				t.Fatalf("shown %q, want plain while channel 1 is still opening", shown.Channel)
+			}
+			got := waitAttempt(t, log, "the fallback with channel 1 still in flight", func(a panedriver.Attempt) bool {
+				return a.Shown == panedriver.ShownPlain
+			})
+			if got.Candidate != panedriver.CandidateTrying {
+				t.Fatalf("the fallback said candidate %q, want %q: a spawn is still in flight and may yet prove itself",
+					got.Candidate, panedriver.CandidateTrying)
+			}
+
+			// Channel 1 answers after the pause, unseen; the continuation is
+			// whichever this case asked for.
+			close(release)
+			tc.continuation(t, carrier, integrated, plain, log)
+		})
+	}
+}

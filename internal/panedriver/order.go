@@ -349,10 +349,13 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 		return Shown{}, o.noChannel(err, nil)
 	}
 	if integrated == nil {
-		// Channel 1 is still opening. When it answers, it is watched exactly as
-		// if it had answered before the pause — the fact that its spawn was
-		// slow is not the fact that its integration is broken.
-		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateNone})
+		// CHANNEL 1 IS STILL IN FLIGHT, so the candidate is still TRYING. The
+		// pause expired on a spawn that has not answered yet; the attempt is
+		// not over, and a `none` here would tell a surface there is nothing
+		// left to wait on while a shell that may yet prove itself is being
+		// opened (design §5.2: "channel 1 continues hidden"). watchLate is the
+		// rest of that branch: a late proof, a late failure, or a swap.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
 		go o.watchLate(opened, plain)
 		return Shown{Channel: ShownPlain, Shell: plain}, nil
 	}

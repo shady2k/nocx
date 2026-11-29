@@ -15,6 +15,7 @@ import {
   FIXTURE_CWD,
   FIXTURE_DIRECTORY_LABEL,
   anchoredPane,
+  noRoute,
   MockWebSocket,
   type ClientFake,
   type SessionFake,
@@ -3813,6 +3814,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     cwd: '',
     kind: 'local',
     endpoint: null,
+    ...noRoute,
     sizeShare: 1,
   })
 
@@ -3830,7 +3832,14 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     const made = await chain.backend.createTab({
       id: 'worker-tab-1',
       workspaceId: layout.defaultWorkspaceId(),
-      firstPane: { id: 'worker-pane-1', cwd: '', kind: 'local', endpoint: null, sizeShare: 1 },
+      firstPane: {
+        id: 'worker-pane-1',
+        cwd: '',
+        kind: 'local',
+        endpoint: null,
+        ...noRoute,
+        sizeShare: 1,
+      },
     })
     client._fireWorkerTabCreated(workerFact(made.tab, made.firstPane))
 
@@ -3883,6 +3892,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
         cwd: '/repo/worker',
         kind: 'local',
         endpoint: null,
+        ...noRoute,
         sizeShare: 1,
       },
     })
@@ -3930,7 +3940,14 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     const made = await chain.backend.createTab({
       id: 'worker-tab-2',
       workspaceId: layout.defaultWorkspaceId(),
-      firstPane: { id: 'worker-pane-2', cwd: '', kind: 'local', endpoint: null, sizeShare: 1 },
+      firstPane: {
+        id: 'worker-pane-2',
+        cwd: '',
+        kind: 'local',
+        endpoint: null,
+        ...noRoute,
+        sizeShare: 1,
+      },
     })
     const fact = workerFact(made.tab, made.firstPane)
     client._fireWorkerTabCreated(fact)
@@ -4147,6 +4164,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           cwd: '/repo/worker',
           kind: 'local',
           endpoint: null,
+          ...noRoute,
           sizeShare: 1,
         },
       })

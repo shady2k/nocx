@@ -107,11 +107,25 @@ type tabWire struct {
 }
 
 type paneWire struct {
-	ID        string  `json:"id"`
-	TabID     string  `json:"tabId"`
-	Cwd       string  `json:"cwd"`
-	Kind      string  `json:"kind"`
-	Endpoint  *string `json:"endpoint"`
+	ID       string  `json:"id"`
+	TabID    string  `json:"tabId"`
+	Cwd      string  `json:"cwd"`
+	Kind     string  `json:"kind"`
+	Endpoint *string `json:"endpoint"`
+	// ProfileID is the saved connection this pane was opened from, or null
+	// (nocx-oalo1.9.2). It rides on the row rather than being re-derived from
+	// Endpoint by whoever restores the pane, because the derivation is wrong for
+	// a bare IPv6 address, for two connections on one host told apart by port,
+	// and for a connection that was deleted and made again (nocx-yrgxc).
+	ProfileID *string `json:"profileId"`
+	// SSHHost, SSHPort and SSHUser are the route the pane applies at, as it was
+	// given: the host without the spelling an endpoint forces on it, the port
+	// where one was stated, and the account. Null on a local pane and null where
+	// the fact was never stated — an omitted port is ssh's own default, which is
+	// not 0.
+	SSHHost   *string `json:"sshHost"`
+	SSHPort   *int    `json:"sshPort"`
+	SSHUser   *string `json:"sshUser"`
 	SizeShare float64 `json:"sizeShare"`
 }
 
@@ -131,7 +145,9 @@ func wireTab(t content.Tab) tabWire {
 func wirePane(p content.Pane) paneWire {
 	return paneWire{
 		ID: p.ID, TabID: p.TabID, Cwd: p.Cwd, Kind: string(p.Kind),
-		Endpoint: p.Endpoint, SizeShare: p.SizeShare,
+		Endpoint: p.Endpoint, ProfileID: p.ProfileID,
+		SSHHost: p.SSHHost, SSHPort: p.SSHPort, SSHUser: p.SSHUser,
+		SizeShare: p.SizeShare,
 	}
 }
 
@@ -261,13 +277,35 @@ type firstTabParams struct {
 	Layout   string  `json:"layout"`
 }
 
-// firstPaneParams is a pane minus its tab.
-type firstPaneParams struct {
+// paneFactsParams is one pane's own shape — everything a pane carries except
+// the edge that seats it — so the three places a pane arrives (panes.create,
+// tabs.create's firstPane, workspaces.create's firstPane) share ONE decoder and
+// ONE validator rather than three that agree until the day they do not.
+//
+// The field tags ARE the wire shape: a pane's keys are declared here and in
+// contracts/panes.create.params.schema.json, and the contract tests are what
+// keep the two in step.
+type paneFactsParams struct {
 	ID        string  `json:"id"`
 	Cwd       string  `json:"cwd"`
 	Kind      string  `json:"kind"`
 	Endpoint  *string `json:"endpoint"`
+	ProfileID *string `json:"profileId"`
+	SSHHost   *string `json:"sshHost"`
+	SSHPort   *int    `json:"sshPort"`
+	SSHUser   *string `json:"sshUser"`
 	SizeShare float64 `json:"sizeShare"`
+}
+
+// firstPaneParams is a pane minus its tab.
+type firstPaneParams struct {
+	paneFactsParams
+}
+
+// paneCreateParams is a pane plus the tab it is seated in.
+type paneCreateParams struct {
+	paneFactsParams
+	TabID string `json:"tabId"`
 }
 
 func (p firstTabParams) tab(workspaceID string, parentID *string) content.Tab {
@@ -278,10 +316,12 @@ func (p firstTabParams) tab(workspaceID string, parentID *string) content.Tab {
 	}
 }
 
-func (p firstPaneParams) pane(tabID string) content.Pane {
+func (p paneFactsParams) pane(tabID string) content.Pane {
 	return content.Pane{
 		ID: p.ID, TabID: tabID, Cwd: p.Cwd, Kind: content.PaneKind(p.Kind),
-		Endpoint: p.Endpoint, SizeShare: p.SizeShare,
+		Endpoint: p.Endpoint, ProfileID: p.ProfileID,
+		SSHHost: p.SSHHost, SSHPort: p.SSHPort, SSHUser: p.SSHUser,
+		SizeShare: p.SizeShare,
 	}
 }
 
@@ -366,15 +406,6 @@ type tabReorderParams struct {
 	IDs         []string `json:"ids"`
 }
 
-type paneCreateParams struct {
-	ID        string  `json:"id"`
-	TabID     string  `json:"tabId"`
-	Cwd       string  `json:"cwd"`
-	Kind      string  `json:"kind"`
-	Endpoint  *string `json:"endpoint"`
-	SizeShare float64 `json:"sizeShare"`
-}
-
 type paneMoveParams struct {
 	ID    string `json:"id"`
 	TabID string `json:"tabId"`
@@ -394,8 +425,18 @@ const (
 	// maxLayoutColourRunes bounds a colour. It is a token like "#ff8800" or a
 	// theme key, never a document.
 	maxLayoutColourRunes = 64
-	// maxLayoutEndpointRunes bounds a canonical user@host:port.
+	// maxLayoutEndpointRunes bounds a canonical user@host:port, and the host
+	// that sits inside one.
 	maxLayoutEndpointRunes = 512
+	// maxLayoutProfileIDRunes bounds a saved connection's id. It is an opaque
+	// identifier, not a name — the profile's name is a separate field and never
+	// travels on a pane row.
+	maxLayoutProfileIDRunes = 256
+	// maxLayoutSSHUserRunes bounds the account an ssh pane applies as.
+	maxLayoutSSHUserRunes = 256
+	// maxLayoutSSHPort is the largest port a route may name. The lower bound is
+	// 1: port 0 is not "the default", it is the zero value of an int.
+	maxLayoutSSHPort = 65_535
 	// maxLayoutMembers bounds a reorder. A strip a person can see is orders
 	// of magnitude under this; the bound exists so one frame cannot make the
 	// server hold an unbounded list, not to express a product limit.
@@ -560,7 +601,7 @@ func validateFirstPane(p firstPaneParams) string {
 	if msg := layoutID("firstPane.id", p.ID); msg != "" {
 		return msg
 	}
-	return validatePaneFacts("firstPane", p.Cwd, p.Kind, p.Endpoint, p.SizeShare)
+	return validatePaneFacts("firstPane", p.paneFactsParams)
 }
 
 func validateWorkspaceRenameRaw(raw json.RawMessage) string {
@@ -730,13 +771,20 @@ func validatePaneCreateRaw(raw json.RawMessage) string {
 	if msg := layoutID("tabId", p.TabID); msg != "" {
 		return msg
 	}
-	return validatePaneFacts("", p.Cwd, p.Kind, p.Endpoint, p.SizeShare)
+	return validatePaneFacts("", p.paneFactsParams)
 }
 
 // validatePaneFacts is the pane's own shape, wherever a pane arrives: on its
 // own through panes.create, or as the first member of a container. One
 // implementation, because two would agree until the day they did not.
-func validatePaneFacts(prefix, cwd, kind string, endpoint *string, sizeShare float64) string {
+//
+// THE FOUR ROUTE FIELDS ARE SSH FACTS, so they follow the endpoint's rule: on a
+// local pane they are refused rather than accepted and dropped, and on an ssh
+// pane they may be null, because a person who typed `srv-01` stated no port and
+// no account and null is the honest answer. There is no rule that profileId
+// implies a route: a saved connection is one way to open an ssh pane, and its
+// route is stored beside it so a restore survives the profile's deletion.
+func validatePaneFacts(prefix string, p paneFactsParams) string {
 	if prefix != "" {
 		prefix += "."
 	}
@@ -747,28 +795,56 @@ func validatePaneFacts(prefix, cwd, kind string, endpoint *string, sizeShare flo
 	// the cwd arrives from the session a round trip after the pane exists, so
 	// requiring one here would only buy a path the renderer invented. What is
 	// still refused is an unbounded one.
-	if utf8.RuneCountInString(cwd) > maxCwdRunes {
+	if utf8.RuneCountInString(p.Cwd) > maxCwdRunes {
 		return prefix + "cwd is bounded"
 	}
-	if msg := nullableBounded(prefix+"endpoint", endpoint, maxLayoutEndpointRunes); msg != "" {
+	if msg := nullableBounded(prefix+"endpoint", p.Endpoint, maxLayoutEndpointRunes); msg != "" {
 		return msg
 	}
-	switch content.PaneKind(kind) {
+	if msg := nullableBounded(prefix+"profileId", p.ProfileID, maxLayoutProfileIDRunes); msg != "" {
+		return msg
+	}
+	if msg := nullableBounded(prefix+"sshHost", p.SSHHost, maxLayoutEndpointRunes); msg != "" {
+		return msg
+	}
+	if msg := nullableBounded(prefix+"sshUser", p.SSHUser, maxLayoutSSHUserRunes); msg != "" {
+		return msg
+	}
+	if p.SSHPort != nil && (*p.SSHPort < 1 || *p.SSHPort > maxLayoutSSHPort) {
+		// 0 IS NOT "NO PORT": it is the zero value of an int, and an ssh
+		// client asked for port 0 has been asked for nothing. An absent port
+		// is null (§5.4 routes), which is why the field is nullable.
+		return fmt.Sprintf("%ssshPort must be between 1 and %d", prefix, maxLayoutSSHPort)
+	}
+	switch content.PaneKind(p.Kind) {
 	case content.PaneLocal:
 		// An endpoint on a local pane would be accepted and then dropped —
 		// the empty string is a real value meaning the local machine, so
-		// there is nowhere honest to put it.
-		if endpoint != nil {
+		// there is nowhere honest to put it. The route fields and the profile
+		// follow the same rule for the same reason.
+		if p.Endpoint != nil {
 			return prefix + "endpoint is an ssh fact and is only accepted on kind = ssh"
 		}
+		if p.ProfileID != nil || p.SSHHost != nil || p.SSHPort != nil || p.SSHUser != nil {
+			return prefix + "profileId and the ssh route are ssh facts and are only accepted on kind = ssh"
+		}
 	case content.PaneSSH:
-		if endpoint == nil || strings.TrimSpace(*endpoint) == "" {
+		if p.Endpoint == nil || strings.TrimSpace(*p.Endpoint) == "" {
 			return prefix + "endpoint is required on kind = ssh"
+		}
+		if p.SSHHost != nil && strings.TrimSpace(*p.SSHHost) == "" {
+			// A blank host is not "the host is unknown" — null is. Storing one
+			// would make a restore dial nothing while looking like it had a
+			// route.
+			return prefix + "sshHost must not be blank; leave it null when it is not known"
+		}
+		if p.ProfileID != nil && strings.TrimSpace(*p.ProfileID) == "" {
+			return prefix + "profileId must not be blank; leave it null when there is no saved connection"
 		}
 	default:
 		return prefix + "kind must be one of local, ssh"
 	}
-	if math.IsNaN(sizeShare) || math.IsInf(sizeShare, 0) || sizeShare <= 0 || sizeShare > 1 {
+	if math.IsNaN(p.SizeShare) || math.IsInf(p.SizeShare, 0) || p.SizeShare <= 0 || p.SizeShare > 1 {
 		return prefix + "sizeShare must be greater than 0 and at most 1 — it is this pane's share of its tab"
 	}
 	return ""
@@ -995,10 +1071,7 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 			if !h.decode(req, &p) {
 				return nil
 			}
-			made, err := svc.CreatePane(ctx, content.Pane{
-				ID: p.ID, TabID: p.TabID, Cwd: p.Cwd, Kind: content.PaneKind(p.Kind),
-				Endpoint: p.Endpoint, SizeShare: p.SizeShare,
-			})
+			made, err := svc.CreatePane(ctx, p.pane(p.TabID))
 			h.answer(req, err, func() any {
 				return paneCreateResponse{Pane: wirePane(made.Object), Replayed: made.Replayed}
 			})

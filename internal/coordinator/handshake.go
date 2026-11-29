@@ -237,28 +237,16 @@ package coordinator
 // outside this fingerprint deliberately: it is the helper<->coordinator wire,
 // versioned by the helper generation the coordinator installs.
 //
-// 50 (nocx-u0yy1): open's params state the port rule as a condition over the
-// raw keys — a port requires kind ssh, a non-empty host, and the absence of
-// profileId (an empty id included) — and the schema and the validator now
-// agree that only a mathematical integer reaches the opener, so `port: null`
-// and `22.0` are refused by both rather than by one side each. The set of
-// accepted requests therefore moved, and a contract's text is part of this
-// surface (ADR-0104), so the number moves with it.
-//
-// 51 (nocx-oalo1.8.2): removes request-bound operation rows from the control surface.
-//
-// 52 (nocx-oalo1.8.6): adds operation.row — one background operation's row,
-// replayed to a socket when it registers, with no Cancel and no outcome. A
-// window built against 51 has no subscriber for the method, so a live helper
-// install would run invisibly; a contract's text is part of this surface
-// (ADR-0104), so the number moves with it.
-//
-// 53 (nocx-oalo1.8.8): pane.connection's contract moved with the merged open
-// order — the attempt object and the fields the pane reads to decide a quiet
-// swap — while the committed fingerprint stayed at 52. A window built against
-// 52 reads an observation shape this build no longer promises, so the number
-// moves and the golden is written for the surface that is actually served.
-const ProtocolVersion = 53
+// 54 (nocx-oalo1.9.2, over main's 53): the pane shape gains `profileId`,
+// `sshHost`, `sshPort` and `sshUser` — the saved connection a pane was opened
+// from and the route it applies at — and the three param contracts that mint
+// a pane accept them (panes.create, tabs.create's firstPane and
+// workspaces.create's firstPane). A window built against 53 reads a
+// layout.read answer whose pane rows it does not know, drops the four fields,
+// and restores every saved connection by matching the endpoint string — which
+// is precisely the defect those columns end (nocx-yrgxc). A contract's text is
+// part of this surface (ADR-0104), so the number moves.
+const ProtocolVersion = 54
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

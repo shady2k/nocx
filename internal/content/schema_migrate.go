@@ -167,6 +167,7 @@ var schemaLadder = []migrationStep{
 	{from: 22, to: 23, apply: migrateAddTabPanel22to23, schemaDigest: "e14a246a0a8c98ff7f818f4081305a653111bc3adf0c10cfd7abda64b3b243db"},
 	{from: 23, to: 24, apply: migrateRetireSkillChecks23to24, schemaDigest: "69be96d0a97bf1670d22fd1bf49539684180982f01e20b98844036c3b77afbb4"},
 	{from: 24, to: 25, apply: migrateAgentConversations24to25, schemaDigest: "c7eb610c7ddff12d6536027e7ef6259b309efae06f0776de30e49f5d05fafdb1"},
+	{from: 25, to: 26, apply: migrateAddPaneProfileAndRoute25to26, schemaDigest: "0b43756d354e3d951067c39c514c271f59d06846171a40df411831606453760a"},
 }
 
 // validateLadder validates the shipped ladder against the current schema.
@@ -349,6 +350,11 @@ var schemaShapeDigests = map[int]string{
 	// skill_checks table with the skill library (ADR-anntnxdj §7).
 	23: "b74fd15629e38d82392d6a99dac1d2e9a64ae50fe176622ba8a0c49dbe86eeea",
 	24: "86ec94bc17fbaa27d1db675c83407c5343f9b6a5745cb215d9ee6a70577c1433",
+	// 25 is pinned in the commit that dethrones it, from testdata/schema_v25.sql
+	// — the exact schemaV1 the tree carried while `const schemaVersion` held 25.
+	// Schema 26 adds the four nullable pane columns (saved connection id and the
+	// route it was opened at) to that released shape (nocx-oalo1.9.2).
+	25: "f0d74ceb12d413dbf2983606585a8ed90d09ac04988b5d21edf1f43f86961385",
 }
 
 var historicalSchemaObjectNames = map[int]map[string]struct{}{
@@ -363,6 +369,7 @@ var historicalSchemaObjectNames = map[int]map[string]struct{}{
 	22: schema22ObjectNames(),
 	23: schema23ObjectNames(),
 	24: schema24ObjectNames(),
+	25: schema25ObjectNames(),
 }
 
 func schema14ObjectNames() map[string]struct{} {
@@ -496,6 +503,16 @@ func schema24ObjectNames() map[string]struct{} {
 	names := schema23ObjectNames()
 	delete(names, "table:skill_checks")
 	delete(names, "index:sqlite_autoindex_skill_checks_1")
+	return names
+}
+
+// schema25ObjectNames is schema24's set plus agent_conversations, the table the
+// 24→25 rung added (its primary key is a composite, so SQLite built one
+// internal index for it).
+func schema25ObjectNames() map[string]struct{} {
+	names := schema24ObjectNames()
+	names["table:agent_conversations"] = struct{}{}
+	names["index:sqlite_autoindex_agent_conversations_1"] = struct{}{}
 	return names
 }
 
@@ -1001,7 +1018,31 @@ func migrateRetireSkillChecks23to24(ctx context.Context, tx *sql.Tx) error {
 // tab shows (nocx-ouru5.1.18): which view, and whether its rail is collapsed.
 // Fresh databases carry them at the end of the tabs column list in schemaV1,
 // and SQLite's ADD COLUMN puts them there too, so a migrated file's normalised
-// DDL equals a fresh one's — which is what the shape comparison requires.
+// DDL equals a fresh one's — which is what the shape comparison requires.// migrateAddPaneProfileAndRoute25to26 adds the four nullable columns a restore
+// binds by (nocx-oalo1.9.2, carrying nocx-yrgxc): the saved connection the pane
+// was opened from, and the host, port and account it applies at. Purely
+// additive in the 22→23 sense — every column takes NULL on the rows already
+// there, which is exactly the honest state for them: a pane recorded before
+// this column existed was opened from something this build can no longer name,
+// and its route is recoverable only from the endpoint it already carries.
+//
+// The DDL lives in schemaV1 and SQLite's ADD COLUMN appends, so a migrated
+// file and a fresh one end up with the columns in the same place — which is
+// what the shape comparison requires.
+func migrateAddPaneProfileAndRoute25to26(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE panes ADD COLUMN profile_id TEXT`,
+		`ALTER TABLE panes ADD COLUMN ssh_host TEXT`,
+		`ALTER TABLE panes ADD COLUMN ssh_port INTEGER`,
+		`ALTER TABLE panes ADD COLUMN ssh_user TEXT`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("add a pane route column: %w", err)
+		}
+	}
+	return nil
+}
+
 func migrateAddTabPanel22to23(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		`ALTER TABLE tabs ADD COLUMN panel_view TEXT NOT NULL DEFAULT ''`,

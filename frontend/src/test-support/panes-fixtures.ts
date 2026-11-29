@@ -30,7 +30,7 @@ import { LayoutStore } from '../layout/layout-store'
 import { UIStateClient } from '../uistate-client'
 import type { UIState } from '../generated/uistate'
 import { RpcError, type Dispatcher } from '../dispatcher'
-import type { LayoutClientLike } from '../layout/layout-client'
+import type { LayoutClientLike, PaneFacts } from '../layout/layout-client'
 import type {
   Tab as LayoutTab,
   Pane as LayoutPane,
@@ -952,6 +952,23 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * The four route columns of a pane row with no saved connection and no stated
+ * route (nocx-oalo1.9.2, carrying nocx-yrgxc): a local pane's row, and an ssh
+ * row whose opener stated nothing beyond the endpoint.
+ *
+ * NULL IS THE VALUE, not an omission: the backend always sends the four keys,
+ * so a fixture that leaves them out describes a row the wire never carries.
+ * Spread it into a literal — `{ id, tabId, kind: 'local', endpoint: null,
+ * ...noRoute, sizeShare: 1 }` — so a row names the absence once.
+ */
+export const noRoute = {
+  profileId: null,
+  sshHost: null,
+  sshPort: null,
+  sshUser: null,
+} as const
+
+/**
  * A LayoutClientLike backed by three arrays, standing in for the backend that
  * owns the chain (nocx-isoph.4).
  *
@@ -962,6 +979,24 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
  * A fake that only recorded calls would let a test pass while the renderer
  * assumed a lifecycle the backend does not have.
  */
+
+/** The pane columns a create CARRIES — the four route fields included
+ *  (nocx-oalo1.9.2). A fake that copied only cwd, kind and endpoint would let
+ *  a store stop sending the saved connection while every UI test stayed green,
+ *  which is exactly the kind of half-wiring this chain's fakes exist to
+ *  refuse. */
+function paneColumnsOf<T extends PaneFacts>(facts: T): Partial<LayoutPane> {
+  return {
+    cwd: facts.cwd,
+    kind: facts.kind,
+    endpoint: facts.endpoint,
+    profileId: facts.profileId,
+    sshHost: facts.sshHost,
+    sshPort: facts.sshPort,
+    sshUser: facts.sshUser,
+  }
+}
+
 export function makeLayoutBackend(): LayoutClientLike & {
   rows: () => { tabs: LayoutTab[]; panes: LayoutPane[]; workspaces: LayoutWorkspace[] }
   fail: (method: keyof LayoutClientLike, err: Error) => void
@@ -1013,6 +1048,13 @@ export function makeLayoutBackend(): LayoutClientLike & {
     cwd: '',
     kind: 'local',
     endpoint: null,
+    // The route columns are PART OF THE ROW (nocx-oalo1.9.2), not an optional
+    // decoration: a fake that omitted them would let a test pass while the
+    // wire never carried the saved connection a restore binds by.
+    profileId: null,
+    sshHost: null,
+    sshPort: null,
+    sshUser: null,
     sizeShare: 1,
     ...over,
   })
@@ -1068,9 +1110,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       const workspace = { id: ws.id, name: ws.name, colour: ws.colour, position: ws.position }
       const tab = tabRow(ws.firstTab.id, { workspaceId: ws.id, position: 0 })
       const first = paneRow(ws.firstPane.id, ws.firstTab.id, {
-        cwd: ws.firstPane.cwd,
-        kind: ws.firstPane.kind,
-        endpoint: ws.firstPane.endpoint,
+        ...paneColumnsOf(ws.firstPane),
       })
       made = [...made, workspace]
       tabs = [...tabs, tab]
@@ -1148,11 +1188,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       // answer to a question the chain owns.
       const write = () => {
         const tab = tabRow(t.id, { position: 0, workspaceId: t.workspaceId })
-        const first = paneRow(t.firstPane.id, t.id, {
-          cwd: t.firstPane.cwd,
-          kind: t.firstPane.kind,
-          endpoint: t.firstPane.endpoint,
-        })
+        const first = paneRow(t.firstPane.id, t.id, paneColumnsOf(t.firstPane))
         tabs = [...tabs, tab]
         panes = [...panes, first]
         return { tab, firstPane: first, replayed: false }
@@ -1164,7 +1200,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
     },
 
     createPane: (p) => {
-      const row = paneRow(p.id, p.tabId, { cwd: p.cwd, kind: p.kind, endpoint: p.endpoint })
+      const row = paneRow(p.id, p.tabId, paneColumnsOf(p))
       panes = [...panes, row]
       return Promise.resolve({ pane: row, replayed: false })
     },

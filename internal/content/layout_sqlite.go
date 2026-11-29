@@ -126,7 +126,10 @@ func tabFields(t Tab) []any {
 }
 
 func paneFields(p Pane) []any {
-	return []any{p.ID, p.TabID, p.Cwd, string(p.Kind), p.Endpoint, p.SizeShare}
+	return []any{
+		p.ID, p.TabID, p.Cwd, string(p.Kind), p.Endpoint, p.SizeShare,
+		p.ProfileID, p.SSHHost, p.SSHPort, p.SSHUser,
+	}
 }
 
 func workspaceDigest(ws Workspace, firstTab Tab, firstPane Pane) string {
@@ -929,9 +932,10 @@ func (s *sqliteContent) CreatePane(ctx context.Context, pane Pane) (Created[Pane
 
 func insertPane(ctx context.Context, db execer, pane Pane, digest string) error {
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO panes (id, tab_id, cwd, kind, endpoint, size_share, digest)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		pane.ID, pane.TabID, pane.Cwd, string(pane.Kind), pane.Endpoint, pane.SizeShare, digest)
+		`INSERT INTO panes (`+paneColumns+`, digest)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		pane.ID, pane.TabID, pane.Cwd, string(pane.Kind), pane.Endpoint, pane.SizeShare,
+		pane.ProfileID, pane.SSHHost, pane.SSHPort, pane.SSHUser, digest)
 	return err
 }
 
@@ -940,7 +944,7 @@ func (s *sqliteContent) Panes(ctx context.Context, tabID string) ([]Pane, error)
 		return nil, ErrClosed
 	}
 	rows, err := s.conn(ctx).QueryContext(ctx,
-		`SELECT id, tab_id, cwd, kind, endpoint, size_share
+		`SELECT `+paneColumns+`
 		   FROM panes WHERE tab_id = ? AND closed_at IS NULL ORDER BY id`, tabID)
 	if err != nil {
 		return nil, err
@@ -948,16 +952,10 @@ func (s *sqliteContent) Panes(ctx context.Context, tabID string) ([]Pane, error)
 	defer func() { _ = rows.Close() }()
 	out := []Pane{}
 	for rows.Next() {
-		var (
-			p        Pane
-			kind     string
-			endpoint sql.NullString
-		)
-		if err := rows.Scan(&p.ID, &p.TabID, &p.Cwd, &kind, &endpoint, &p.SizeShare); err != nil {
+		var p Pane
+		if err := scanPane(rows, &p); err != nil {
 			return nil, err
 		}
-		p.Kind = PaneKind(kind)
-		p.Endpoint = nullableString(endpoint)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -1481,23 +1479,54 @@ type paneRow struct {
 }
 
 func paneByID(ctx context.Context, q rowQuerier, id string) (paneRow, error) {
-	var (
-		row      paneRow
-		kind     string
-		endpoint sql.NullString
-	)
-	err := q.QueryRowContext(ctx,
-		`SELECT id, tab_id, cwd, kind, endpoint, size_share, digest FROM panes WHERE id = ?`, id,
-	).Scan(&row.ID, &row.TabID, &row.Cwd, &kind, &endpoint, &row.SizeShare, &row.digest)
+	var row paneRow
+	err := scanPane(q.QueryRowContext(ctx,
+		`SELECT `+paneColumns+`, digest FROM panes WHERE id = ?`, id), &row.Pane, &row.digest)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return paneRow{}, fmt.Errorf("%w: %s", ErrNoSuchPane, id)
 	case err != nil:
 		return paneRow{}, err
 	}
-	row.Kind = PaneKind(kind)
-	row.Endpoint = nullableString(endpoint)
 	return row, nil
+}
+
+// paneColumns names the pane row ONCE, for the reason insertPane and every
+// reader share it: two column lists for one table drift the first time a
+// column is added, and the reader that was not updated fails at Scan — at a
+// place that says nothing about the column somebody added.
+const paneColumns = `id, tab_id, cwd, kind, endpoint, size_share, profile_id, ssh_host, ssh_port, ssh_user`
+
+// paneScan is the one-row surface *sql.Row and *sql.Rows share.
+type paneScan interface {
+	Scan(dest ...any) error
+}
+
+// scanPane reads paneColumns into p, then whatever the caller appended to its
+// SELECT — paneByID's digest is the only such column today.
+func scanPane(s paneScan, p *Pane, extra ...any) error {
+	var (
+		kind      string
+		endpoint  sql.NullString
+		profileID sql.NullString
+		host      sql.NullString
+		port      sql.NullInt64
+		user      sql.NullString
+	)
+	dest := []any{
+		&p.ID, &p.TabID, &p.Cwd, &kind, &endpoint, &p.SizeShare,
+		&profileID, &host, &port, &user,
+	}
+	if err := s.Scan(append(dest, extra...)...); err != nil {
+		return err
+	}
+	p.Kind = PaneKind(kind)
+	p.Endpoint = nullableString(endpoint)
+	p.ProfileID = nullableString(profileID)
+	p.SSHHost = nullableString(host)
+	p.SSHPort = nullableInt(port)
+	p.SSHUser = nullableString(user)
+	return nil
 }
 
 // idsOf reads one column of ids — the membership a reorder is checked
@@ -1551,6 +1580,14 @@ func nullableString(v sql.NullString) *string {
 	}
 	s := v.String
 	return &s
+}
+
+func nullableInt(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
 }
 
 func boolToInt(b bool) int {

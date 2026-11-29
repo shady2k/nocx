@@ -40,12 +40,26 @@ export interface Replacement {
 
 /** What a pane is opened as. `endpoint` is an ssh fact and is refused on a
  *  local pane — the empty string is a real value meaning the local machine,
- *  so there is nowhere honest to put it. */
+ *  so there is nowhere honest to put it.
+ *
+ *  `profileId` AND THE ROUTE ARE STORED, NOT DERIVED (nocx-oalo1.9.2,
+ *  carrying nocx-yrgxc). A restore used to re-derive the saved connection by
+ *  matching `endpoint` against every profile's canonical identity, which is
+ *  wrong for a bare IPv6 address (`::1` against `[::1]`), for two connections
+ *  on one host told apart by port, and for a connection that was deleted and
+ *  made again — the last case silently re-bound the pane to whatever now
+ *  shares the address. The four fields are null on a local pane and null
+ *  where the fact was never stated; `sshPort` is null for "ssh's own default"
+ *  and never 0, which is not a port. */
 export interface PaneFacts {
   id: string
   cwd: string
   kind: 'local' | 'ssh'
   endpoint: string | null
+  profileId: string | null
+  sshHost: string | null
+  sshPort: number | null
+  sshUser: string | null
   sizeShare: number
 }
 

@@ -41,7 +41,7 @@ import { type ClipboardAccess, type ClipboardGate } from './clipboard'
 import type { ClipboardBanner } from './banner'
 import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
-import { resolveSshProfileOverlay, type AliasSnapshot } from './quick-connect-assembly'
+import type { AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
@@ -60,6 +60,7 @@ import type {
   ProcessObservation,
 } from './overview/overview-port'
 import { LayoutStore } from './layout/layout-store'
+import type { PaneRoute } from './layout/layout-store'
 import type { UIStateClient } from './uistate-client'
 import { tabLabel } from './layout/tab-label'
 import { stripOrder } from './layout/strip-order'
@@ -1753,6 +1754,11 @@ export class PaneManager {
      *  case and the only one a create had before nocx-ouru5.1.4's Duplicate
      *  asked for a tab beside a row the person POINTED AT. */
     seat?: TabSeat,
+    /** Where an ssh pane was opened from — the saved connection and the route —
+     *  stored on the row so a restore binds by it instead of matching the
+     *  endpoint string (nocx-oalo1.9.2). Absent for a local pane, and absent
+     *  for an ssh pane whose opener knows no route. */
+    route?: PaneRoute,
   ): PaneIdentity {
     // No store is a DEGRADE, not a refusal: the id is minted and simply
     // names no row, which `registered: false` states rather than leaving the
@@ -1769,7 +1775,7 @@ export class PaneManager {
       // shell reports one a round trip later. A duplicate KNOWS the
       // directory (it is the source pane's own verified report), so it says
       // so here, which is also what lets the new shell start there.
-      { kind, endpoint, cwd: seat?.cwd ?? '' },
+      { kind, endpoint, cwd: seat?.cwd ?? '', route },
       seat?.workspaceId ?? this.currentWorkspaceId(),
       seat?.afterTabId ?? (this.activePane ? this.tabIdOfPane(this.activePane) : undefined),
     )
@@ -1959,15 +1965,22 @@ export class PaneManager {
   ): Pane {
     log.info('nocx: newSSHPane called', { profileId, host, user, port, name })
     // The endpoint is the destination the pane applies at, which is what §5
-    // stores — and what a restore reconnects through, since the chain has no
-    // column for the profile a pane was opened from (see reopenSSH).
+    // stores — and what a restore reconnects through. The route is stored
+    // BESIDE it, because a restore binds by the saved connection's id rather
+    // than by re-deriving one from this string (nocx-oalo1.9.2, carrying
+    // nocx-yrgxc).
     //
     // A DIRECT-HOST row is written with the `ssh://` prefix (nocx-u0yy1): it
     // is what keeps "the person chose no port" apart from the synthetic `:22`
     // an older row carries for every destination, so a restore can send 22
     // only when 22 was actually named. A saved profile keeps its own endpoint
     // — `user@host:port`, port 22 when the profile names none.
-    const identity = this.mintPane('ssh', endpointOf(host, user, port, profileId === ''))
+    const identity = this.mintPane(
+      'ssh',
+      endpointOf(host, user, port, profileId === ''),
+      undefined,
+      sshRouteOf(profileId, host, user, port),
+    )
     return this.buildSSHPane(
       identity,
       { profileId, host, user, port, name },
@@ -2030,12 +2043,21 @@ export class PaneManager {
       // so a copy of `ssh://workbox:22` stays a destination that names 22
       // (nocx-u0yy1). A saved profile keeps the identifier and the endpoint it
       // was opened from: its port belongs to the profile.
+      //
+      // And the copy carries the ROUTE its source was opened at, so the copy
+      // restores by id rather than by string-matching an endpoint
+      // (nocx-oalo1.9.2, carrying nocx-yrgxc).
       const endpoint =
         ssh.profileId === '' ? endpointOf(ssh.host, ssh.user, ssh.port, true) : source.endpoint
-      const identity = this.mintPane('ssh', endpoint, {
-        ...seat,
-        cwd: '',
-      })
+      const identity = this.mintPane(
+        'ssh',
+        endpoint,
+        {
+          ...seat,
+          cwd: '',
+        },
+        sshRouteOf(ssh.profileId, ssh.host, ssh.user, ssh.port),
+      )
       this.buildSSHPane(identity, ssh, ssh.host)
       return
     }
@@ -3549,19 +3571,25 @@ export class PaneManager {
 
   /**
    * Reopen a stored connection: the session the coordinator still holds for
-   * this pane, or a NEW one to the endpoint the row says the pane applies at.
+   * this pane, or a NEW one to the route the row says the pane applies at.
    *
-   * THE PROFILE IS RESOLVED FROM THE ENDPOINT, because the chain has no
-   * column for one — §5 stores where a pane applies, not which saved
-   * connection it was opened from. The match is the one the product already
-   * makes for a hand-typed destination (resolveSshProfileOverlay), and it
-   * counts only when the profile's canonical identity IS this endpoint:
-   * `deploy@srv-01:22` and `srv-01:22` are two destinations, and a profile
-   * that merely shares the host is not the one this pane was opened from.
+   * THE SAVED CONNECTION IS READ FROM THE ROW, not derived from it
+   * (nocx-oalo1.9.2, carrying nocx-yrgxc). Three cases, and each is a
+   * behaviour the string match this replaced got wrong:
    *
-   * NO MATCH IS THE ORDINARY CASE, not a failure — a pane opened on a plain
-   * host or an ssh-config alias never had a profile. It reopens the way it
-   * was opened, through the host, and the far end's config supplies the rest.
+   *  1. `profileId` names a saved connection that still exists: reopen through
+   *     that exact connection, so its port, its credentials and its name come
+   *     back with it. A bare IPv6 host is the case that never worked before —
+   *     `::1` in the route against `[::1]` in the endpoint are one host spelled
+   *     twice, and only the id survives that.
+   *  2. `profileId` names a connection that is GONE: reopen the stored route
+   *     with no profile. NEVER re-bind to another connection that happens to
+   *     share the address — a person who deleted `prod` and made `staging` on
+   *     the same host must not come back logged in as somebody they never
+   *     chose.
+   *  3. `profileId` is null — a hand-typed destination, or a row recorded
+   *     before the column existed: use the stored route, and fall back to
+   *     parsing the endpoint only when the row holds no route.
    *
    * The pane is built SYNCHRONOUSLY, in the turn the row arrives, so the row
    * is on screen before boot chooses which tab is in front.
@@ -3577,46 +3605,52 @@ export class PaneManager {
     // destination it names and NEVER as a saved profile, even when one now
     // matches: the person opened a host, not that connection.
     //
-    // An older row has no prefix, so the previous rule stands: the saved
-    // connection whose canonical identity IS this endpoint wins, and anything
-    // else reopens as the host it names. An older `:22` cannot say whether 22
-    // was chosen, so it travels as no choice — the destination's own
-    // configuration answers, exactly as it did when the row was written. A
-    // port other than 22 WAS a choice and travels as one.
+    // An older row has neither the prefix nor a `profileId` — both arrived
+    // with nocx-oalo1.9.2 — so the route beside the endpoint is what it holds,
+    // and the endpoint is read only when the route does not say. An older
+    // `:22` cannot say whether 22 was chosen, so it travels as no choice —
+    // the destination's own configuration answers, exactly as it did when the
+    // row was written. A port other than 22 WAS a choice and travels as one.
     const direct = endpoint.toLowerCase().startsWith('ssh://')
     // The one parser for `user@host:port` and `ssh://user@host:port` in this
     // codebase; an endpoint it cannot make a host out of leaves `host` empty,
     // and the open is refused for saying nothing about where to connect — the
-    // honest answer to a row that does not say either.
+    // honest answer to a row that does not say either. It is the FALLBACK now
+    // rather than the source: the route beside it is what the pane was opened
+    // at (nocx-oalo1.9.2, carrying nocx-yrgxc).
     const dest = parseQuickConnect(endpoint).options
-    const overlay =
-      !direct && dest.host
-        ? resolveSshProfileOverlay(this.savedProfiles, { host: dest.host, user: dest.user })
-        : null
-    const profileId = overlay?.identity === endpoint ? overlay.profileId : ''
-    // A prefixed row says exactly what it means, 22 included. An older row has
-    // to be read: a profile match keeps its own endpoint, and a bare one uses
-    // 22 only when that is all the row says.
-    const port = direct
-      ? dest.port
-      : profileId !== ''
-        ? dest.port
-        : dest.port === 22
-          ? undefined
-          : dest.port
-    // The row names no profile, so the saved connection is found by its
-    // endpoint above — and its NAME comes from that same match, because a
-    // reopened tab is the same tab it was before the restart (nocx-ouru5.1.2).
-    const profileName =
-      profileId === '' ? undefined : this.savedProfiles.find((p) => p.id === profileId)?.name
-    log.info('nocx: reopening a stored connection', { pane: row.id, endpoint, profileId, direct })
+    const saved =
+      row.profileId === null ? null : this.savedProfiles.find((p) => p.id === row.profileId)
+    // A row naming a connection this window no longer has is not a row
+    // opened from one: the id is kept in the store so the fact is not lost,
+    // but reopening it would mean inventing a profile or borrowing another
+    // one's credentials. And a prefixed row is a destination the person
+    // opened, so it binds no connection even when one matches now.
+    const profileId = direct || !saved ? '' : saved.id
+    const host = row.sshHost ?? dest.host
+    const user = row.sshUser ?? dest.user
+    // The route's own port when the opener stated one; otherwise the endpoint
+    // by the rule above, so a saved connection keeps the port it was opened
+    // at and a prefixed row keeps the one it names — never an invented 22.
+    const port =
+      row.sshPort ?? (direct || profileId !== '' ? dest.port : dest.port === 22 ? undefined : dest.port)
+    const profileName = saved?.name
+    log.info('nocx: reopening a stored connection', {
+      pane: row.id,
+      endpoint,
+      profileId,
+      direct,
+      // Named so a deleted connection is visible in the log rather than only
+      // in the difference between two runs.
+      recordedProfileId: row.profileId,
+    })
     const pane = this.buildSSHPane(
       { paneId: row.id, registered: Promise.resolve(true) },
-      { profileId, host: dest.host, user: dest.user, port, name: profileName },
+      { profileId, host, user, port, name: profileName },
       // The tab is named after the endpoint when the host cannot be read,
       // and after the connection's name beside its host otherwise — exactly
       // as a connection opened by hand is named.
-      connectionLabel(profileName, dest.host) || endpoint,
+      connectionLabel(profileName, host) || endpoint,
       false,
       // A CONNECTION THE COORDINATOR STILL HOLDS IS TAKEN BACK, not made a
       // second time. Without this the reconnect below would open another
@@ -4140,4 +4174,29 @@ function endpointOf(host: string, user?: string, port?: number, direct = false):
     return `ssh://${user ? `${user}@` : ''}${bracketed}${port !== undefined ? `:${port}` : ''}`
   }
   return `${user ? `${user}@` : ''}${host}:${port ?? 22}`
+}
+
+/**
+ * The route a pane was opened at, stored BESIDE the endpoint (nocx-oalo1.9.2,
+ * carrying nocx-yrgxc).
+ *
+ * The endpoint above canonicalises — it writes port 22 where nobody typed a
+ * port, and a bare IPv6 host becomes `[::1]` inside it. Those two
+ * normalisations are exactly what a restore cannot undo: re-deriving `host`
+ * and `port` from the string turned an omitted port into a stated 22 and
+ * `::1` into `[::1]`, and the saved connection that matched neither was
+ * silently dropped. So the route keeps what the person gave, and a field
+ * nobody stated is null rather than a default dressed up as a fact.
+ *
+ * An empty `profileId` is "no saved connection" (the renderer's own spelling
+ * for a hand-typed destination), and the store holds null for it: the two
+ * must not become one word with two meanings.
+ */
+function sshRouteOf(profileId: string, host: string, user?: string, port?: number): PaneRoute {
+  return {
+    profileId: profileId === '' ? null : profileId,
+    host: host === '' ? null : host,
+    port: port ?? null,
+    user: user === undefined || user === '' ? null : user,
+  }
 }

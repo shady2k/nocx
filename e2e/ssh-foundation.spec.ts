@@ -1361,7 +1361,12 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       await expect(page.locator(TAB)).toHaveCount(n + 1)
     }
     // EVERY TAB IS UP BEFORE THE LOSS, so what follows is the loss and
-    // nothing else.
+    // nothing else. `data-state="connected"` and `data-helper="serving"` are
+    // connection-level and can already be true from tab 1's pooled transport
+    // while tabs 2..6 are still finishing `open` / shell spawn — waiting for
+    // each pane's own `data-session-id` and verifying all six are live on the
+    // backend guarantees `proxy.cut()` never lands mid-open.
+    const openedSessions = new Set<string>()
     for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
       await page.locator(TAB).nth(tabIdx).click()
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
@@ -1370,7 +1375,26 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
         timeout: 120_000,
       })
+      await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+        timeout: 120_000,
+      })
+      const sid = await page.locator(PANE).getAttribute('data-session-id')
+      if (sid !== null) openedSessions.add(sid)
     }
+    expect(openedSessions.size, 'expected six distinct SSH sessions before the cut').toBe(6)
+    await expect
+      .poll(
+        async () => {
+          const live = new Set(
+            (
+              await ask<{ sessions: { sessionId: string }[] }>(endpoint, 'sessions.live', {})
+            ).sessions.map((s) => s.sessionId),
+          )
+          return [...openedSessions].every((sid) => live.has(sid))
+        },
+        { timeout: 60_000, message: 'not all six SSH sessions were live before the cut' },
+      )
+      .toBe(true)
 
     // THE COUNT THE RECONNECT COSTS, and a count is a DELTA: the far host's
     // own counter of connections that completed authentication, read before
@@ -1404,6 +1428,25 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
         timeout: 120_000,
       })
+      await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+        timeout: 120_000,
+      })
+      await expect
+        .poll(
+          async () => {
+            const sid = await page.locator(PANE).getAttribute('data-session-id')
+            if (sid === null) return false
+            const live = (
+              await ask<{ sessions: { sessionId: string }[] }>(endpoint, 'sessions.live', {})
+            ).sessions
+            return live.some((s) => s.sessionId === sid)
+          },
+          {
+            timeout: 120_000,
+            message: `tab ${tabIdx}'s session was not live after vault unlock`,
+          },
+        )
+        .toBe(true)
       await runAtPrompt(page, `C4-RECOVERED-TAB-${tabIdx}`)
     }
 

@@ -199,8 +199,8 @@ func TestARotatedHostKeyIsPresentedToTheNextHandshakeOnly(t *testing.T) {
 
 	// The flow that was already established is untouched: rotating a key is a
 	// decision about handshakes, and a client inside one may keep working.
-	if _, err := beforeSession.StdoutPipe(); err != nil {
-		t.Fatalf("session established before the rotation stopped being usable: %v", err)
+	if _, pipeErr := beforeSession.StdoutPipe(); pipeErr != nil {
+		t.Fatalf("session established before the rotation stopped being usable: %v", pipeErr)
 	}
 
 	// The next handshake presents the new key, so a client that trusts the old

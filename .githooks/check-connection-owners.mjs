@@ -248,6 +248,15 @@ export const ALLOWLIST = [
     reason: 'the e2e stand SSH SERVER: the peer a test connects to, never a connection nocx holds',
   },
   {
+    rule: 'xcrypto-ssh-import',
+    file: 'cmd/e2e-sshd/hostkeycue.go',
+    objects: ['golang.org/x/crypto/ssh.Signer'],
+    reason:
+      'the e2e stand SSH SERVER\'s switchable host key (main.go is the server itself): ' +
+      'the signer is the key this fixture PRESENTS, the peer a test connects to, never ' +
+      'a connection nocx holds',
+  },
+  {
     rule: 'net-dial',
     file: 'cmd/e2e-sshd/main.go',
     reason: 'the e2e stand SSH server dials a direct-tcpip destination for the test, as sshd does',

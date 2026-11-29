@@ -288,6 +288,26 @@ func (s *WSServer) PublishLifecycleProjection(ctx context.Context, f lifecyclepu
 	s.blockStream.attemptFact(ctx, s, stored)
 }
 
+// attemptStarted reports whether the lifecycle kernel holds this attempt
+// STARTED — the shell's own start attached to it, or a shell that opened the
+// attempt itself. The kernel is the authority (ADR-0024 §5): the submit
+// opens an attempt that is not started yet, and the start is what makes it
+// the command's authenticated run.
+//
+// An attempt the kernel does not know (a replay naming an id this process
+// never minted) answers "started": the store's open is the conservative
+// half, and the reservation alone would leave the block unopened.
+func (s *WSServer) attemptStarted(attemptID string) bool {
+	if s.lifecyclePub == nil || attemptID == "" {
+		return true
+	}
+	att, ok := s.lifecyclePub.Attempt(lifecycle.AttemptID(attemptID))
+	if !ok {
+		return true
+	}
+	return att.Started
+}
+
 // storedAttempt is f with its attempt named the way the store keys it
 // (ADR-0077). A coordinator that never saw a command's start knows it only
 // by the id the shell minted, while the store may key it by the id the app
@@ -1047,23 +1067,23 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: state.nextGeneration(),
 	}
 	s.lifecycleMu.Unlock()
-	if s.contentDB != nil {
-		s.recordAttemptEntry(ctx, string(att.ID), params.Command, params.Cwd,
-			fmt.Sprintf("%d", wconn.id), sess, att.StartedAt, content.Source(params.Source))
-	}
 	// The submit IS this command's authenticated start: the block stream
 	// answers the keep decision here, once per command, before any row
-	// exists. Inert without a rows source (ws_block_rows.go).
-	s.blockStream.openAttemptFor(ctx, s, sid, string(att.ID))
-	if current, ok := s.lifecyclePub.Attempt(att.ID); ok && current.Started {
-		// The shell can authenticate its Start concurrently with the
-		// store insert. The publisher emitted that fact before this row
-		// existed, so reconcile the kernel's current state once the row
-		// is durable.
-		s.syncLifecycleLedger(ctx, lifecyclepub.Fact{
-			Attempt: &lifecyclepub.Attempt{ID: string(current.ID), State: lifecyclepub.AttemptOpen},
-		})
-	}
+	// exists. Inert without a rows source (ws_block_rows.go). The
+	// RESERVATION is what the submit owes; the store's open belongs to the
+	// shell's start, which is what makes the attempt's execution exist
+	// (nocx-oalo1.6.17).
+	s.blockStream.reserveAttempt(sid, string(att.ID))
+	// THE DURABLE HALF LEAVES THE ANSWER'S PATH. The command runs on the
+	// answer — the renderer writes the bytes to the pty when this RPC
+	// resolves (ADR-0024 §5) — and the ledger row is a record of that run,
+	// not a precondition of it: a store that answers slowly must not hold
+	// the command for seconds. The row is still written, and still written
+	// before the renderer's bind can name it (the task is handed over
+	// before the answer goes out, and the store's writer is first in first
+	// out).
+	s.persistAttempt(string(att.ID), params.Command, params.Cwd,
+		fmt.Sprintf("%d", wconn.id), sess, att.StartedAt, content.Source(params.Source))
 	_ = r.TryResult(req.ID, mustMarshal(lifecycleSubmitAttemptResult{
 		ID:        string(att.ID),
 		Domain:    string(att.Domain),
@@ -1075,6 +1095,44 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		SubmitID:  att.SubmitID,
 		StartedAt: att.StartedAt,
 	}))
+}
+
+// persistAttempt writes the attempt's durable ledger row and reconciles the
+// kernel's state with it — OFF the answer's path.
+//
+// The command runs on the answer: the renderer writes the bytes to the pty
+// when lifecycle.submitAttempt resolves (ADR-0024 §5), and the row is a
+// RECORD of that run, not a precondition of it. A content store that answers
+// slowly must not hold the command for seconds (nocx-oalo1.6.17).
+//
+// The row is still written before the renderer's bind can name it: the task
+// is handed over before the answer goes out, the store's writer is first in
+// first out, and the bind's own request reaches the backend a round trip
+// after the fact that announced this attempt.
+//
+// Owner: the transport server — the row is the record of a command that ran,
+// and it outlives the connection that asked for it.
+// Closing event: Stop — the inflight set cancels this task and joins it,
+// bounded, before the store is closed.
+func (s *WSServer) persistAttempt(attemptID, command, cwd, client string, sess session.Session, startedAt time.Time, source content.Source) {
+	if s.contentDB == nil {
+		return
+	}
+	ctx := log.WithLogger(context.Background(), s.log)
+	if rej := s.attemptSub.TrySubmit(ctx, control.Task{Run: func(taskCtx context.Context) {
+		s.recordAttemptEntry(taskCtx, attemptID, command, cwd, client, sess, startedAt, source)
+		if current, ok := s.lifecyclePub.Attempt(lifecycle.AttemptID(attemptID)); ok && current.Started {
+			// The shell can authenticate its Start concurrently with the
+			// store insert. The publisher emitted that fact before this row
+			// existed, so reconcile the kernel's current state once the row
+			// is durable.
+			s.syncLifecycleLedger(taskCtx, lifecyclepub.Fact{
+				Attempt: &lifecyclepub.Attempt{ID: string(current.ID), State: lifecyclepub.AttemptOpen},
+			})
+		}
+	}}); rej != nil {
+		log.From(ctx).Warn("lifecycle submit attempt's ledger row was not handed over", "attempt", attemptID, "reason", rej.Reason)
+	}
 }
 
 // lifecycleShellLedgerClient is the client identity a shell-originated row

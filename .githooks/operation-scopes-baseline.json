@@ -138,6 +138,12 @@
     "reason": "a lifecycle notification outlives the fact that caused it"
   },
   {
+    "file": "internal/transport/ws_lifecycle.go",
+    "text": "ctx := log.WithLogger(context.Background(), s.log)",
+    "kind": "unscoped-context",
+    "reason": "the durable half of a submit outlives the request that armed it: the ledger row is the record of a command that ran, and its owner is the server and the inflight set (Stop cancels and joins it), not the request context"
+  },
+  {
     "file": "internal/transport/ws_readopt.go",
     "text": "s.pumpToRing(context.Background(), hosted.Session, rx.ring)",
     "kind": "unscoped-context",

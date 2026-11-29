@@ -897,6 +897,12 @@ type WSServer struct {
 	// screenOfferSub owns retries for prompt-boundary frames. Its tasks are
 	// registered with inflight so server shutdown cancels and joins them.
 	screenOfferSub control.Submission
+	// attemptSub runs the DURABLE half of a submitted command off the answer's
+	// path: the ledger row a submit opens is a record of a command that ran,
+	// and the store must not hold that command while it is written
+	// (nocx-oalo1.6.17). Its tasks are registered with inflight so server
+	// shutdown cancels and joins them.
+	attemptSub control.Submission
 	// dialogSub runs the dialog methods off the read loop. It does NOT carry
 	// the native-picker capability: that is dialogAdmit, acquired on the task
 	// goroutine.
@@ -2109,6 +2115,9 @@ func (s *WSServer) buildControlPlane() {
 	s.probeSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.screenOfferSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.askSub = &inflightSubmission{inflight: &s.inflight, inner: work}
+	// The durable half of a submit: the ledger row a command's submit opens,
+	// written after the answer that lets the command run (nocx-oalo1.6.17).
+	s.attemptSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	// The native picker is the same shape: one at a time, the second waits for
 	// the first to close (ADR-8eej3e66 §5). It is acquired on the task
 	// goroutine by the handler.

@@ -3294,7 +3294,18 @@ func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecycle
 
 	switch f.Attempt.State {
 	case lifecyclepub.AttemptOpen:
-		bs.openAttemptFor(ctx, s, sid, f.Attempt.ID)
+		if s.attemptStarted(f.Attempt.ID) {
+			bs.openAttemptFor(ctx, s, sid, f.Attempt.ID)
+		} else {
+			// NOT YET STARTED: the app's own submit opened this attempt, and
+			// the shell's start has not attached to it yet. The store's open
+			// belongs to the START — the entry's execution exists only then,
+			// so an open before it is answered with "no such entry" and can
+			// only cost the store a write lock (nocx-oalo1.6.17). What the
+			// submit owes is the RESERVATION: the rows that arrive before
+			// the start are held for this attempt.
+			bs.reserveAttempt(sid, f.Attempt.ID)
+		}
 	case lifecyclepub.AttemptCompleted:
 		bs.forgetEntered(sid, f.Attempt.ID)
 		if f.Attempt.Fence == "" {
@@ -3403,6 +3414,55 @@ func (bs *blockStream) abandonAttempt(ctx context.Context, s *WSServer, sid sess
 	// (closeBlockRowsNow's own "abandon"), reached directly here because
 	// there is no fence for a retry to ever resolve.
 	s.closeBlockRows(ctx, sid, attempt, rows, nil, "", false)
+}
+
+// reserveAttempt takes the block stream's reservation for an attempt that
+// has NOT started yet, without the store call.
+//
+// The submit is this command's authenticated start (ADR-0024 §5), and the
+// reservation is what it owes the stream: the rows that arrive before the
+// shell's own start attaches are held for this attempt instead of for the
+// block that was current before it (the `opening` reservation is the store
+// call's, and there is no store call here).
+//
+// THE STORE'S OPEN IS NOT OMITTED, IT IS LATER: an attempt's durable block
+// belongs to its execution, and the execution exists only once the start has
+// attached — the renderer's bind creates it, the shell's start does. An open
+// before that is answered with "no such entry", and it takes the store's
+// write lock to be told so (nocx-oalo1.6.17: a slow store must not hold the
+// command, and the command's own submit is the last thing that should ask
+// the store anything).
+func (bs *blockStream) reserveAttempt(sid session.ID, attempt string) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if _, sealed := bs.entered[sid][attempt]; sealed {
+		// Its block was sealed at an environment entry; the attempt running
+		// on under the child is not a new block (see blockStream.entered).
+		return
+	}
+	if bs.open[sid][attempt] != nil {
+		// Already installed: the block exists, and its rows are its own.
+		return
+	}
+	if bs.opening[sid] != "" {
+		// A store open is in flight for this session. Its own tail installs
+		// the block it reserved; this attempt's rows wait behind it, which
+		// is what the pending queue is for.
+		return
+	}
+	if waitingOn := bs.waiting[sid]; waitingOn != "" && waitingOn != attempt {
+		// Another attempt holds the reservation. The slot is one, and the
+		// attempt that holds it is the one whose rows are arriving.
+		return
+	}
+	if bs.current[sid] != nil {
+		// A block is current: it owns the rows until it closes.
+		return
+	}
+	if bs.waiting == nil {
+		bs.waiting = make(map[session.ID]string)
+	}
+	bs.waiting[sid] = attempt
 }
 
 // openAttemptFor answers the keep decision for one authenticated start the

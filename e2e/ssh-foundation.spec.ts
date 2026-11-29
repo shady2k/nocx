@@ -279,7 +279,7 @@ async function runShellCommand(page: Page, command: string): Promise<void> {
  */
 async function readShellPid(page: Page, dir: string, name: string): Promise<string> {
   const file = path.join(dir, name)
-  await runShellCommand(page, `echo $$ > ${file}`)
+  await runShellCommand(page, `echo $$ > "${file}"`)
   await expect
     .poll(() => (existsSync(file) ? readFileSync(file, 'utf8').trim() : ''), {
       timeout: 30_000,
@@ -847,7 +847,7 @@ test('a host that goes away and comes back leaves the shell alone (Q5, C7)', asy
 
     // THE SHELL'S OWN PID, AND A ONE-SHOT COMMAND THAT MUST NOT RUN TWICE.
     const pidBefore = await readShellPid(page, shellDir, 'pid-before')
-    await runShellCommand(page, `echo nocx-marker >> ${markerFile}`)
+    await runShellCommand(page, `echo nocx-marker >> "${markerFile}"`)
     await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
 
     // THE HOST GOES AWAY. The flow stays open and stops answering.
@@ -909,7 +909,7 @@ test('a host that was rebooted behind the flow replaces the shell and says so (Q
     await openConnectionPane(page, w.profileName)
 
     const pidBefore = await readShellPid(page, shellDir, 'pid-before')
-    await runShellCommand(page, `echo nocx-marker >> ${markerFile}`)
+    await runShellCommand(page, `echo nocx-marker >> "${markerFile}"`)
     await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
     const sessionBefore = await page.locator(PANE).getAttribute('data-session-id')
 

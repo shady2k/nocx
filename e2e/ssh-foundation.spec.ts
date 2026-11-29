@@ -31,11 +31,11 @@
  * block appears. No assertion sleeps a duration and none depends on how fast
  * this machine is.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import type { Browser } from '@playwright/test'
+import type { Browser, BrowserContext } from '@playwright/test'
 
 import { BASE_URL } from './base-url'
 import {
@@ -823,7 +823,10 @@ interface HelperStand {
   backend: VaultBackend
   fixture: SshdFixture
   proxy: FaultProxy
+  context: BrowserContext
   page: Page
+  /** Disposable directory holding `remoteHome`, removed on teardown. */
+  hostRoot: string
   /** The far account's home. The far host's filesystem IS this one, so the
    *  shell's own record of itself is a file here. */
   remoteHome: string
@@ -841,58 +844,77 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
   const remoteHome = path.join(hostRoot, 'home')
   mkdirSync(remoteHome, { recursive: true, mode: 0o700 })
 
-  const fixture = await startSshd({
-    home: remoteHome,
-    cwd: remoteHome,
-    args: ['-password', Q5_PASSWORD],
-  })
-  const proxy = await startFaultProxy(fixture.host, fixture.port)
-  const backend = new VaultBackend(readStand().server, {
-    root: mkdtempSync(path.join(tmpdir(), 'nocx-q5-')),
-  })
-  const endpoint = await backend.start()
+  let fixture: SshdFixture | null = null
+  let proxy: FaultProxy | null = null
+  let backend: VaultBackend | null = null
+  let context: BrowserContext | null = null
 
-  // THE HOST KEY THE COORDINATOR TRUSTS, for the port the profile names: the
-  // profile points at the relay, and the relay is in front of the fixture.
-  const sshDir = path.join(backend.isolatedHome, '.ssh')
-  mkdirSync(sshDir, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(sshDir, 'known_hosts'), `${knownHostsFor(fixture, proxy.port)}\n`)
+  try {
+    fixture = await startSshd({
+      home: remoteHome,
+      cwd: remoteHome,
+      args: ['-password', Q5_PASSWORD],
+    })
+    proxy = await startFaultProxy(fixture.host, fixture.port)
+    backend = new VaultBackend(readStand().server, {
+      root: mkdtempSync(path.join(tmpdir(), 'nocx-q5-')),
+    })
+    const endpoint = await backend.start()
 
-  await ask(endpoint, 'vault.setup', { passphrase: Q5_PASSPHRASE })
-  const minted = await ask<{ row: string }>(endpoint, 'secrets.savePassword', {
-    password: Q5_PASSWORD,
-    name: `e2e@${fixture.host}:${proxy.port}`,
-  })
-  await ask(endpoint, 'profiles.create', {
-    type: 'ssh',
-    name: Q5_PROFILE,
-    options: {
-      host: fixture.host,
-      port: proxy.port,
-      user: 'e2e',
-      auth: 'password',
-      passwordSecret: minted.row,
-    },
-  })
+    // THE HOST KEY THE COORDINATOR TRUSTS, for the port the profile names: the
+    // profile points at the relay, and the relay is in front of the fixture.
+    const sshDir = path.join(backend.isolatedHome, '.ssh')
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+    writeFileSync(path.join(sshDir, 'known_hosts'), `${knownHostsFor(fixture, proxy.port)}\n`)
 
-  const page = await c4Client(browser, endpoint)
-  await page.goto('/')
-  await promptReady(page)
-  // The vault seals ten seconds after the last client leaves, and the seeding
-  // above used short-lived control sockets.
-  await c4UnsealIfSealed(endpoint, Q5_PASSPHRASE)
-  await assertSshdReady(fixture)
-  // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
-  // anything, so the pane has to come back by itself.
-  await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
-  return { endpoint, backend, fixture, proxy, page, remoteHome }
+    await ask(endpoint, 'vault.setup', { passphrase: Q5_PASSPHRASE })
+    const minted = await ask<{ row: string }>(endpoint, 'secrets.savePassword', {
+      password: Q5_PASSWORD,
+      name: `e2e@${fixture.host}:${proxy.port}`,
+    })
+    await ask(endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: Q5_PROFILE,
+      options: {
+        host: fixture.host,
+        port: proxy.port,
+        user: 'e2e',
+        auth: 'password',
+        passwordSecret: minted.row,
+        keepaliveInterval: 2000,
+      },
+    })
+
+    const client = await c4Client(browser, endpoint)
+    context = client.context
+    const page = client.page
+    await page.goto('/')
+    await promptReady(page)
+    // The vault seals ten seconds after the last client leaves, and the seeding
+    // above used short-lived control sockets.
+    await c4UnsealIfSealed(endpoint, Q5_PASSPHRASE)
+    await assertSshdReady(fixture)
+    // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
+    // anything, so the pane has to come back by itself.
+    await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
+    return { endpoint, backend, fixture, proxy, context, page, hostRoot, remoteHome }
+  } catch (err) {
+    if (context !== null) await context.close().catch(() => {})
+    if (proxy !== null) await proxy.close().catch(() => {})
+    if (fixture !== null) fixture.proc.kill('SIGTERM')
+    if (backend !== null) backend.stop()
+    rmSync(hostRoot, { recursive: true, force: true })
+    throw err
+  }
 }
 
 async function stopHelperStand(stand: HelperStand | null): Promise<void> {
   if (stand === null) return
-  await stand.proxy.close()
+  await stand.context.close().catch(() => {})
+  await stand.proxy.close().catch(() => {})
   stand.fixture.proc.kill('SIGTERM')
   stand.backend.stop()
+  rmSync(stand.hostRoot, { recursive: true, force: true })
 }
 
 /**
@@ -981,6 +1003,83 @@ standalone(
       await expect(stand.page.locator(BOUNDARY)).toHaveCount(0)
       // AND THE SHELL ANSWERS.
       await runAtPrompt(stand.page, 'AFTER-THE-HOST-CAME-BACK')
+    } finally {
+      await stopHelperStand(stand)
+    }
+  },
+)
+
+/**
+ * Q5 + C7: A HOST THAT REBOOTS BEHIND A DEAD FLOW RETURNS INTO THE SAME LIVE
+ * SHELL WITHIN A MINUTE.
+ *
+ * Unlike the confirmed-absence journey below, the far shell survives the dead
+ * flow on the far helper. The relay confirms the old flow is genuinely silent
+ * (`heldChunks() > 0`), then stages `reboot()` so the next keepalive/nudge
+ * draws a TCP reset while new connections pass. Under the 60-second budget,
+ * the shipped supervisor must reconnect unaided and reattach the SAME `$$`
+ * with marker count 1 and zero new-shell dividers.
+ */
+standalone(
+  'a host that reboots behind a dead flow returns into the same live shell within a minute (Q5, C7)',
+  async ({ browser }) => {
+    standalone.setTimeout(900_000)
+    let stand: HelperStand | null = null
+    try {
+      stand = await startHelperStand(browser)
+      const proxy = stand.proxy
+      const fixture = stand.fixture
+      const markerFile = path.join(stand.remoteHome, 'nocx-q5-deadflow-marker')
+      await openHelperPane(stand)
+
+      const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-before')
+      await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
+      await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
+      const sessionBefore = await stand.page.locator(PANE).getAttribute('data-session-id')
+      expect(sessionBefore).not.toBeNull()
+
+      // Confirm the established flow is genuinely silenced and holding bytes
+      // before staging the reboot reset (while the far shell stays alive).
+      const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
+      proxy.silenceEstablished()
+      await expect
+        .poll(() => proxy.heldChunks(), {
+          timeout: 30_000,
+          message: 'silenced flow never buffered a keepalive/probe chunk before reboot',
+        })
+        .toBeGreaterThan(0)
+
+      const rebootedAt = Date.now()
+      proxy.reboot()
+
+      // Confirm on the far host that the reset actually forced a brand-new SSH
+      // transport login (deterministic even when loopback reconnect completes
+      // faster than a DOM poll can catch `reconnecting`), then wait for the
+      // pane and helper to return to serving.
+      await expect
+        .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - authBeforeReboot, {
+          timeout: 60_000,
+          message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
+        })
+        .toBe(1)
+      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+        timeout: 60_000,
+      })
+      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 60_000,
+      })
+
+      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-after')
+      await runAtPrompt(stand.page, 'AFTER-DEAD-FLOW-REBOOT')
+
+      expect(
+        Date.now() - rebootedAt,
+        'helper-owned shell did not recover and answer within 60 s after dead-flow reboot',
+      ).toBeLessThanOrEqual(60_000)
+      expect(pidAfter, 'dead-flow reboot replaced a live helper-owned shell').toBe(pidBefore)
+      await expect(stand.page.locator(PANE)).toHaveAttribute('data-session-id', sessionBefore ?? '')
+      expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(0)
     } finally {
       await stopHelperStand(stand)
     }
@@ -1151,11 +1250,19 @@ async function c4UnsealIfSealed(ep: BackendEndpoint, passphrase: string): Promis
 }
 
 /** Open a page on a context of its own, bound to this backend. */
-async function c4Client(browser: Browser, ep: BackendEndpoint): Promise<Page> {
+async function c4Client(
+  browser: Browser,
+  ep: BackendEndpoint,
+): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ baseURL: BASE_URL })
-  const page = await context.newPage()
-  await bindEndpoint(page, ep)
-  return page
+  try {
+    const page = await context.newPage()
+    await bindEndpoint(page, ep)
+    return { context, page }
+  } catch (err) {
+    await context.close().catch(() => {})
+    throw err
+  }
 }
 
 standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({ browser }) => {
@@ -1168,6 +1275,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
   const backend = new VaultBackend(readStand().server, home)
   let fixture: SshdFixture | null = null
   let proxy: FaultProxy | null = null
+  let context: BrowserContext | null = null
   try {
     fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
     proxy = await startFaultProxy(fixture.host, fixture.port)
@@ -1199,7 +1307,9 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       },
     })
 
-    const page = await c4Client(browser, endpoint)
+    const client = await c4Client(browser, endpoint)
+    context = client.context
+    const page = client.page
     const unlockPrompts = countUnlockPrompts(page)
     await page.goto('/')
     await promptReady(page)
@@ -1211,8 +1321,9 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     // own, and this spec counts prompts.
     await c4UnsealIfSealed(endpoint, C4_PASSPHRASE)
 
-    // SIX TABS ON THAT ONE PROFILE. The first open asks how to connect; the
-    // answer is remembered for this machine, so the other five are silent.
+    // SIX TABS ON THAT ONE PROFILE. The first open asks how to connect and
+    // deploys the helper; waiting for it to finish serving before opening tabs
+    // 2..6 avoids racing five cold opens against the initial helper upload.
     for (let n = 1; n <= 6; n += 1) {
       await startConnection(page, C4_PROFILE)
       if (n === 1) {
@@ -1221,6 +1332,12 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
         await helperAsk.getByRole('radio', { name: 'Helper' }).click()
         await helperAsk.getByRole('button', { name: 'Continue' }).click()
         await expect(helperAsk).not.toBeVisible()
+        await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+          timeout: 180_000,
+        })
+        await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+          timeout: 120_000,
+        })
       }
       await expect(page.locator(TAB)).toHaveCount(n + 1)
     }
@@ -1255,12 +1372,17 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     await page.getByRole('dialog').getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(dialog).not.toBeVisible()
 
-    // ALL SIX COME BACK, and they answer.
+    // ALL SIX COME BACK, and every single one answers a real shell command
+    // before checking the prompt and sign-in counters (matching Q6).
     for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
       await page.locator(TAB).nth(tabIdx).click()
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 300_000,
       })
+      await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 120_000,
+      })
+      await runAtPrompt(page, `C4-RECOVERED-TAB-${tabIdx}`)
     }
 
     // THE COUNTS, read after the storm: one prompt and one sign-in.
@@ -1270,8 +1392,10 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       'six tabs signed in more than once after the loss',
     ).toBe(1)
   } finally {
-    if (proxy !== null) await proxy.close()
+    if (context !== null) await context.close().catch(() => {})
+    if (proxy !== null) await proxy.close().catch(() => {})
     if (fixture !== null) fixture.proc.kill('SIGTERM')
     backend.stop()
+    rmSync(hostRoot, { recursive: true, force: true })
   }
 })

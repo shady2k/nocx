@@ -70,6 +70,14 @@ export interface FaultProxy {
    * accepts them.
    */
   reboot(): void
+  /**
+   * How many chunks the current silence has queued and not yet delivered — the
+   * e2e twin of `sshtest.FaultProxy.HeldChunks()`. Lets tests wait on the
+   * observable fact that bytes reached the relay buffer before switching mode.
+   */
+  heldChunks(): number
+  /** Total buffered bytes currently held across silenced flows. */
+  heldBytes(): number
   /** Destroy every live socket. The LOUD loss, for contrast. */
   cut(): void
   /** Stop listening and drop everything. Idempotent. */
@@ -266,6 +274,21 @@ export async function startFaultProxy(
         flow.toClient.length = 0
         flow.reboot = true
       }
+    },
+    heldChunks() {
+      let total = 0
+      for (const flow of openFlows()) {
+        total += flow.toUpstream.length + flow.toClient.length
+      }
+      return total
+    },
+    heldBytes() {
+      let total = 0
+      for (const flow of openFlows()) {
+        for (const chunk of flow.toUpstream) total += chunk.length
+        for (const chunk of flow.toClient) total += chunk.length
+      }
+      return total
     },
     cut() {
       for (const s of sockets) s.destroy()

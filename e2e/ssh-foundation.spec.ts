@@ -587,3 +587,101 @@ test('a connection that never drops performs no reconnect at all (paired normal)
     await unwire(page, w)
   }
 })
+
+/**
+ * Q6 + C4: six tabs on one account and route are ONE sign-in, and a tab on a
+ * different account is its own.
+ *
+ * ## Why the numbers come from the host
+ *
+ * "One sign-in per poolKey across six tabs" is a statement about what the far
+ * host was asked to do, so it is read from the host: `AUTH=<n>` is printed once
+ * per connection that COMPLETED authentication, and a delta across an action is
+ * the number of logins that action cost. Six panes sharing one pooled
+ * connection move it by one; six panes each dialling their own move it by six,
+ * which is the defect Q6 exists to refuse.
+ *
+ * ## Why the loss is staged and not assumed
+ *
+ * The criterion is written for the moment after a transport loss, because that
+ * is when a per-pane answer would show: six panes noticing one dead connection
+ * and each reconnecting. So the relay cuts every flow and the six reattach
+ * through the pool, which is one sign-in again — and the seventh, on another
+ * account, is a different pool key and therefore a second one.
+ *
+ * ## What this spec does NOT claim
+ *
+ * The credential PROMPT half of C4 (one vault prompt for six tabs) needs a
+ * sealed vault and a vault-held key, which is its own journey; this one proves
+ * the sign-in half on a profile whose key is a file.
+ */
+test('six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(600_000)
+  const home = testInfo.outputPath('six-tabs-home')
+  mkdirSync(home, { recursive: true })
+  let w: Wired | null = null
+  let otherProfileId = ''
+  try {
+    w = await wire(page, home)
+    await setReconnectPolicy(page, 'auto')
+    const endpoint = await resolveBackend(page)
+    const fixture = w.fixture
+    const authBefore = authenticatedConnections(fixture)
+
+    // Six tabs on ONE saved profile: one destination, one pool key.
+    for (let n = 0; n < 6; n += 1) {
+      await openConnectionPane(page, w.profileName)
+    }
+    await expect
+      .poll(() => authenticatedConnections(fixture) - authBefore, { timeout: 120_000 })
+      .toBe(1)
+
+    // The seventh is another ACCOUNT on the same host, so it must not share the
+    // first six's pool key and must sign in for itself.
+    const otherName = `e2e-foundation-other-${Date.now()}`
+    const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: otherName,
+      options: {
+        host: '127.0.0.1',
+        port: w.proxy.port,
+        user: 'e2e-other',
+        keyPath: fixture.userKey,
+        keepaliveInterval: 2000,
+      },
+    })
+    otherProfileId = created.id
+    await openConnectionPane(page, otherName)
+    await expect
+      .poll(() => authenticatedConnections(fixture) - authBefore, { timeout: 120_000 })
+      .toBe(2)
+
+    // EVERY FLOW DIES AT ONCE — the shape that makes a per-pane answer visible.
+    w.proxy.cut()
+
+    // SIX PANES, ONE RE-SIGN-IN, and one more for the seventh: four in total.
+    await expect
+      .poll(() => authenticatedConnections(fixture) - authBefore, { timeout: 180_000 })
+      .toBe(4)
+
+    // AND NOTHING KEEPS DIALING. A same-socket request is answered after every
+    // frame the window had queued, so the number below is read once the panes
+    // have stopped talking; a retry loop would have moved it again.
+    await page.keyboard.press('Control+Shift+P')
+    await expect(page.locator(QUICK_CONNECT)).toBeVisible({ timeout: 15_000 })
+    await page.keyboard.press('Escape')
+    expect(authenticatedConnections(fixture) - authBefore).toBe(4)
+  } finally {
+    try {
+      const endpoint = await resolveBackend(page)
+      if (otherProfileId !== '') {
+        await rpc(page, endpoint, 'profiles.delete', { id: otherProfileId })
+      }
+    } catch {
+      // A cleanup that throws would replace the real failure with its own.
+    }
+    await unwire(page, w)
+  }
+})

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"unicode/utf8"
 
 	"github.com/shady2k/nocx/internal/operation/catalog"
@@ -1761,7 +1762,7 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 
 func validateOpenRaw(raw json.RawMessage) string {
 	var p openParams
-	if msg := decodeObject(raw, &p, "cols", "rows"); msg != "" {
+	if msg := decodeObject(raw, &p, "cols", "rows", "port"); msg != "" {
 		return msg
 	}
 	if p.Cols == 0 {
@@ -1813,12 +1814,25 @@ func validateOpenRaw(raw json.RawMessage) string {
 	// session has no destination at all. Out of range is refused rather than
 	// clamped — a clamped 0 would silently mean "the default", which is the
 	// loss this field exists to end (nocx-u0yy1).
+	//
+	// THE CONTRACT AND THIS VALIDATOR ANSWER THE SAME MATRIX, including the
+	// raw KEY: a profileId is refused even when it is empty, because the
+	// branch a caller picked is what the field names, not whether that branch
+	// happens to have a value. The number is checked as a mathematical
+	// integer — the contract's `type: integer` — before it narrows to the
+	// opener's int, so `22.0` and `2.2e1` are 22 on both sides.
 	if p.Port != nil {
-		if p.Kind != "ssh" || p.ProfileID != "" {
+		if *p.Port != math.Trunc(*p.Port) || *p.Port < 1 || *p.Port > 65535 || math.IsInf(*p.Port, 0) || math.IsNaN(*p.Port) {
+			return "port must be an integer between 1 and 65535"
+		}
+		if p.Kind != "ssh" {
 			return "port is only meaningful for a direct-host ssh open"
 		}
-		if *p.Port < 1 || *p.Port > 65535 {
-			return "port must be between 1 and 65535"
+		if p.Host == "" {
+			return "host is required when a port is named"
+		}
+		if requireFields(raw, "profileId") == "" {
+			return "port is only meaningful for a direct-host ssh open"
 		}
 	}
 	if utf8.RuneCountInString(p.Shell) > maxShellPinRunes {
@@ -1872,11 +1886,11 @@ func validateOpenRaw(raw json.RawMessage) string {
 // portOrZero is the wire's optional port as the opener's plain one: absent
 // and zero are one fact at this layer ("the caller chose no port"), and the
 // wire refuses a present zero before this runs — see validateOpenRaw.
-func portOrZero(port *int) int {
+func portOrZero(port *float64) int {
 	if port == nil {
 		return 0
 	}
-	return *port
+	return int(*port)
 }
 
 // validateResizeRaw is the registered validator for "resize": the sessionId

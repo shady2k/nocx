@@ -77,6 +77,32 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 			code:    -32602,
 			message: "Invalid params: profileId or host is required for an ssh session",
 		},
+		{
+			// The port matrix's refusal reaches the wire before the opener is
+			// asked (nocx-u0yy1): a saved connection's port is the
+			// connection's, and the KEY is what says which branch the caller
+			// took.
+			name:    "a port beside a saved connection",
+			params:  map[string]any{"kind": "ssh", "profileId": "p", "host": "myhost", "port": 22, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
+		},
+		{
+			name:    "a port on a local session",
+			params:  map[string]any{"kind": "local", "port": 22, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
+		},
+		{
+			// "22.0" is not a string and not a fraction: it is the port 22, on
+			// the wire and in the contract, and this case proves the wire
+			// reads the whole JSON number rather than refusing it as a Go int
+			// would.
+			name:    "a port written as a whole JSON number",
+			params:  map[string]any{"kind": "local", "port": 22.0, "cols": 80, "rows": 24, "paneId": pane},
+			code:    -32602,
+			message: "Invalid params: port is only meaningful for a direct-host ssh open",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

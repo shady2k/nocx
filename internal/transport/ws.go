@@ -3345,7 +3345,14 @@ type openParams struct {
 	// destination's own configuration (an alias's Port directive, or ssh's
 	// 22), which is why it is a POINTER: "no port was named" and "port 0"
 	// are different claims and only the first is legitimate (nocx-u0yy1).
-	Port *int `json:"port,omitempty"`
+	//
+	// It is a float64 ON THE WIRE and not an int, because the contract's
+	// `type: integer` names the mathematical value: `22.0` and `2.2e1` are
+	// the port 22, exactly as the JSON Schema validator reads them. Decoding
+	// into an int would refuse a payload the contract accepts, and the two
+	// answers must agree. validateOpenRaw refuses a fraction before
+	// portOrZero narrows the accepted value to the opener's own int.
+	Port *float64 `json:"port,omitempty"`
 	// Shell pins the far shell the launcher must target (nocx-pu4.1): a
 	// user who knows their host runs zsh can say so, and where detection
 	// is wrong they have an override. Empty means detect — the launcher

@@ -45,5 +45,19 @@
         "sessionEpoch": { "type": "integer", "minimum": 1 }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "description": "A port belongs to a direct-host destination: the caller chose it for the host it named. A saved connection's port is part of the connection, and a local session has no destination at all. The test is the presence of the KEY, so `profileId: \"\"` beside a port is refused too — an empty id is still the caller naming a profile branch.",
+      "if": { "required": ["port"] },
+      "then": {
+        "required": ["kind", "host"],
+        "properties": {
+          "kind": { "const": "ssh" },
+          "host": { "minLength": 1 }
+        },
+        "not": { "required": ["profileId"] }
+      }
+    }
+  ]
 }

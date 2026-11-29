@@ -83,6 +83,9 @@ type lifecycleCursor struct {
 	applied uint64
 	waits   []cursorWait
 	ended   bool
+	// onPromptReady is told when a prompt_ready this leg applied was the one
+	// that proved the shell. Nil is every leg nobody is racing.
+	onPromptReady func()
 }
 
 // newLifecycleCursor builds a cursor whose writes run under ctx's values and
@@ -152,6 +155,13 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 		}
 		noted = true
 		diagnostics.NoteFirstPrompt(c.ctx)
+		// THE OPEN ORDER'S ONLY PROOF (design §5.2, AD-6): prompt_ready from
+		// the accepted domain, past HELLO and ACCEPT. It is reported for the
+		// leg this cursor belongs to, which is what makes a hidden attempt's
+		// readiness distinguishable from the shown shell's.
+		if c.onPromptReady != nil {
+			c.onPromptReady()
+		}
 	}
 	if !ok {
 		log.From(c.ctx).Warn("lifecycle cursor: a frame ends outside every relayed stretch; it is applied and the cursor stays where it was",

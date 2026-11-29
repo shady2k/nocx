@@ -107,6 +107,17 @@ type hostedSpawn struct {
 	cursors lifecycleCursorStore
 	// stopping is the coordinator's stopping signal. Nil never stops.
 	stopping *atomic.Bool
+	// promptReady is told when a lifecycle frame this spawn's leg APPLIES is a
+	// prompt_ready — the accepted domain's proof of itself (ADR-0024 §3). It is
+	// the open order's readiness signal (design §5.2, nocx-oalo1.8.3) and it is
+	// a callback rather than a channel because the caller that cares is a
+	// candidate the spawn does not know.
+	promptReady func()
+	// lifecycleLoss is told which path ended THIS spawn's lifecycle leg, for
+	// the same candidate: a leg lost before prompt_ready is an integration
+	// attempt that failed, and the order falls back rather than waiting out a
+	// shell that is healthy but will never integrate.
+	lifecycleLoss func(lifecyclechannel.Loss)
 
 	log *slog.Logger
 }
@@ -153,6 +164,15 @@ type hostedSpawnResult struct {
 	PublishFailure shellintegration.PublishFailureReason
 	// IntegrationReason is a coordinator-side refusal before delivery.
 	IntegrationReason ssh.RefusalReason
+	// IntegrationProved says this shell's accepted domain reached
+	// prompt_ready BEFORE the open returned (design §5.2, nocx-oalo1.8.3). It
+	// exists because the open order pumps the integrated candidate's
+	// lifecycle leg while the session is still hidden, so the fact that makes
+	// a session `integrated` can arrive before the transport knows the
+	// session — and a fact delivered to nobody is not a fact the axis may
+	// wait on. The opener carries it out; the composition root registers the
+	// axis resolved rather than `starting`.
+	IntegrationProved bool
 }
 
 // spawnFunc is the ONE act that differs between the panes this opener hosts:
@@ -242,8 +262,25 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 
 		coordinatorConn, peerConn := net.Pipe()
 		cursor = newLifecycleCursor(ctx, h.cursors, h.stopping)
+		cursor.onPromptReady = h.promptReady
+		// ONE SINK, TWO READERS: the connection's integration axis (h.loss)
+		// and, for an open-order candidate, the order itself. Neither replaces
+		// the other — the axis still states a loss to the pane, and the order
+		// still learns that this attempt will not prove itself.
+		lossSink := h.loss
+		var lossReport lifecyclechannel.LossReporter
+		if h.lifecycleLoss != nil || lossSink != nil {
+			lossReport = func(lane lifecycle.LaneID, loss lifecyclechannel.Loss) {
+				if h.lifecycleLoss != nil {
+					h.lifecycleLoss(loss)
+				}
+				if lossSink != nil {
+					lossSink(lane, loss)
+				}
+			}
+		}
 		opts := []lifecyclechannel.Option{
-			lifecyclechannel.WithLossReporter(h.loss),
+			lifecyclechannel.WithLossReporter(lossReport),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 		}
 		if h.helloTimeout > 0 {

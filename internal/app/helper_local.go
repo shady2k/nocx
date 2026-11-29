@@ -454,6 +454,14 @@ type localHelperOpener struct {
 	// nil is a wiring for a backend that opens no SSH pane, and then an
 	// observation is dropped, which is the truth for a pane nobody can name.
 	paneConns *panedriver.Driver
+	// orderClock and orderPause are the open order's time and its pause
+	// (design §5.2, nocx-oalo1.8.3). They are fields rather than constants for
+	// the reason hostconn's clock is injected: a test that must not sleep
+	// advances the clock, and "three seconds" is then the test's to decide
+	// rather than a timer it races. Nil/zero is the product's own: the process
+	// clock and panedriver.DefaultOpenPause.
+	orderClock panedriver.Clock
+	orderPause time.Duration
 	// client is the one connection to the local daemon. Held across panes,
 	// dropped when it is lost so the next open redials.
 	client *helperclient.Client
@@ -893,7 +901,24 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		status string
 		reason ssh.RefusalReason
 	)
-	if remote == nil {
+	if remote != nil && res.IntegrationProved {
+		// THE ORDER SAW THE DOMAIN GO LIVE BEFORE THIS OPEN ANSWERED. The
+		// kernel's prompt_ready is the same fact the axis consumes, and it
+		// was published while the pane's lane had no session to route to
+		// (the order runs before the open can return), so reporting it here
+		// is not a second derivation: it is the one fact arriving on the one
+		// path that still has a listener. `starting` would make a working,
+		// integrated pane wait out the startup bound and then read as
+		// conventional.
+		status, reason = transport.IntegrationIntegrated, ssh.ReasonNone
+		shell = remote.Shell
+		if shell == "" {
+			shell = string(cfg.Remote.Shell)
+		}
+		if shell == "" {
+			shell = "unknown"
+		}
+	} else if remote == nil {
 		// THE LOCAL BRANCH IS PRESENT EXACTLY WHEN THE PROCESS IS ON THIS
 		// MACHINE (nocx-s8mfn): the union carries one branch and the other is
 		// absent rather than zero-filled, so a session that described no
@@ -1326,24 +1351,74 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// configured sends zero, honestly, and this helper starts no prober.
 		KeepaliveIntervalMS: cfg.Remote.KeepaliveInterval.Milliseconds(),
 	}
-	// The spawn and the adoption are staged INSIDE hostedSpawn.run, which both
-	// routes share: a second pair here would name one wait twice.
-	res, err := spawn.run(ctx, cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
-		params.Lifecycle = life
-		return spawn.client.SpawnSSH(ctx, params)
-	})
-	if err != nil && params.HostKeyFingerprint != "" && hostKeyPinMismatch(err) {
-		// The new key may be trusted, but it has not authorised this integration.
-		params.HostKeyFingerprint = ""
-		params.IntegrationMode = proto.SSHMode(hostmode.Raw)
-		params.Lifecycle = nil
-		cfg.Remote.HostKeyFingerprint = ""
-		cfg.Remote.IntegrationMode = string(hostmode.Raw)
-		spawn.lifecycle = nil
-		integrationReason = ssh.ReasonHostKeyUnconfirmed
-		res, err = spawn.run(ctx, cfg, func(ctx context.Context, _ *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+	// THE SHELL IS OPENED THROUGH THE OPEN ORDER WHEN THERE IS ONE TO RACE
+	// (design §5.2, nocx-oalo1.8.3). A destination this build can integrate
+	// gets channel 1 and, when it has not proved itself inside the pause, the
+	// plain channel in front of it. Everything else — a raw destination, a
+	// build with no lifecycle kernel, a pane no driver was ever given — keeps
+	// the single shell this open has always opened, which is also the shape a
+	// backend test that wires no transport sees.
+	//
+	// It is decided HERE and not in the transport because only this function
+	// can spawn a shell, and only the driver knows the pane whose attempt the
+	// order publishes.
+	var res hostedSpawnResult
+	orderDriver, orderClock, orderPause := o.orderParts()
+	if orderApplies(cfg, spawn, bindingGeneration, orderDriver) {
+		plainSpawn := spawn
+		// A PLAIN SHELL HAS NO ACCEPTED DOMAIN: the spawn carries no lifecycle
+		// launch, so the helper opens one login shell with no command and
+		// nothing waits for a hello it will never receive.
+		plainSpawn.lifecycle = nil
+		plainParams := params
+		plainParams.IntegrationMode = proto.SSHMode(hostmode.Raw)
+		plainParams.Lifecycle = nil
+		// TWO CHANNELS ARE TWO REQUESTS. The claim names one spawn, and the
+		// helper answers a claim it already resolved with the session it made
+		// — which is what makes a retried open idempotent and what would make
+		// the fallback "open" the integrated shell a second time. The plain
+		// attempt is a different shell, so it carries a different key.
+		if plainParams.IdempotencyKey != "" {
+			plainParams.IdempotencyKey += "-plain"
+		}
+		carrier := &paneOrderCarrier{
+			opener: o, driver: orderDriver, cfg: cfg,
+			integrated: spawn, plain: plainSpawn,
+			integratedParams: params, plainParams: plainParams,
+			connectionID: connectionID, generation: bindingGeneration,
+		}
+		// STARTORDER IS THE SIGN-IN LINE. Every answer a person owed was given
+		// in the hold above, so the pause begins here and cannot have counted
+		// that time (design §5.2, C13's waiting_person rule).
+		var shown panedriver.Shown
+		shown, err = orderDriver.StartOrder(ctx, cfg.PaneID, carrier, orderClock, orderPause)
+		if err == nil {
+			res = carrier.result(shown)
+			integrationReason = carrier.IntegrationReason()
+		}
+	} else {
+		// The spawn and the adoption are staged INSIDE hostedSpawn.run, which
+		// both routes share: a second pair here would name one wait twice.
+		res, err = spawn.run(ctx, cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+			params.Lifecycle = life
 			return spawn.client.SpawnSSH(ctx, params)
 		})
+		if err != nil && params.HostKeyFingerprint != "" && hostKeyPinMismatch(err) {
+			// The new key may be trusted, but it has not authorised this
+			// integration. The order path decides this in its own carrier,
+			// where the plain shell is already the next attempt; this is the
+			// single-spawn path's copy of the same rule.
+			params.HostKeyFingerprint = ""
+			params.IntegrationMode = proto.SSHMode(hostmode.Raw)
+			params.Lifecycle = nil
+			cfg.Remote.HostKeyFingerprint = ""
+			cfg.Remote.IntegrationMode = string(hostmode.Raw)
+			spawn.lifecycle = nil
+			integrationReason = ssh.ReasonHostKeyUnconfirmed
+			res, err = spawn.run(ctx, cfg, func(ctx context.Context, _ *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+				return spawn.client.SpawnSSH(ctx, params)
+			})
+		}
 	}
 	if err != nil {
 		// A pane open that hit an unrecorded or changed host key is the
@@ -1402,6 +1477,45 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		}
 	}
 	return res, nil
+}
+
+// endOpenOrder ends the open order this machine's opener is racing for a pane.
+// It is the transport's seam for "the open this order served failed after its
+// shell existed", which the order itself cannot see: its lifetime is the pane's.
+func (o *localHelperOpener) endOpenOrder(paneID string) {
+	if driver := o.paneConnections(); driver != nil {
+		driver.EndOrder(paneID)
+	}
+}
+
+// orderParts answers the open order's injected time and its pause. Nil/zero is
+// the product's own, and a test that sets either gets exactly what it set.
+func (o *localHelperOpener) orderParts() (*panedriver.Driver, panedriver.Clock, time.Duration) {
+	o.mu.Lock()
+	clock, pause := o.orderClock, o.orderPause
+	o.mu.Unlock()
+	if clock == nil {
+		clock = hostconn.RealClock{}
+	}
+	if pause <= 0 {
+		pause = panedriver.DefaultOpenPause
+	}
+	return o.paneConnections(), clock, pause
+}
+
+// orderApplies answers whether this open has an order to race: a pane with a
+// binding, a driver to publish through, a lifecycle kernel for the integrated
+// attempt to prove itself with, and a mode that delivers scripts. Any of those
+// missing is a single shell, which is the product this open had before the
+// order existed and the only sensible answer for a destination that never
+// integrates.
+func orderApplies(cfg session.Config, spawn hostedSpawn, bindingGeneration uint64, driver *panedriver.Driver) bool {
+	return cfg.Remote != nil &&
+		cfg.PaneID != "" &&
+		bindingGeneration != 0 &&
+		driver != nil &&
+		spawn.lifecycle != nil &&
+		hostmode.Mode(cfg.Remote.IntegrationMode).DeliversScripts()
 }
 
 // publishForPane writes the shell-integration bundle onto the destination an
@@ -2205,6 +2319,17 @@ type sshIntegrationRefusalKey struct{}
 type hostedOpeners struct {
 	local  *localHelperOpener
 	remote *helperRegistry
+}
+
+// EndOpenOrder ends the open order racing for a pane, in whichever route this
+// dispatch gave the pane to. Only this machine's opener runs one today (the
+// order races the local helper's two channels); the far host's own helper
+// answers a single shell and has nothing to end.
+func (h *hostedOpeners) EndOpenOrder(paneID string) {
+	if h == nil || h.local == nil {
+		return
+	}
+	h.local.endOpenOrder(paneID)
 }
 
 // OpenHosted asks the far host's own helper first when the destination is

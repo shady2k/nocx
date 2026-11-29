@@ -1,0 +1,323 @@
+package app
+
+// The composition root's carriage for the open order (design §5.2,
+// nocx-oalo1.8.3).
+//
+// internal/panedriver decides WHAT the order does — channel 1, the pause, the
+// fallback, the quiet swap. This file is the half that can actually open a
+// shell: two spawns through this machine's helper over one connection, the
+// readiness of the integrated one out of the lifecycle kernel, and the end of a
+// candidate on both sides.
+//
+// # What is deliberately inherited rather than rebuilt
+//
+// The spawn itself is hostedSpawn.run, the same three acts every hosted pane
+// has always gone through (spawn, attach, adopt), so a candidate is a real
+// helper session with a real attachment and a real registry entry — the loser
+// is ended, never left behind. Readiness is the lifecycle kernel's prompt_ready
+// (ADR-0024 §3), carried out of the cursor by hostedSpawn.promptReady, so no
+// byte is ever read to decide it (AD-6). A channel refusal is classified by the
+// helper's own refusal code, which is probeoutcome's class one process out.
+//
+// # The hidden candidate is not a session the renderer knows
+//
+// Adopting into the pane is Show, and Show is the only act that publishes a
+// session id. Until then the candidate rides the same helper connection and the
+// same lifecycle lane as any shell, and the pane has no name for it (AD-7).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/lifecyclechannel"
+	"github.com/shady2k/nocx/internal/panedriver"
+	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
+)
+
+// paneOrderCarrier is one pane's open order over this machine's helper.
+type paneOrderCarrier struct {
+	opener *localHelperOpener
+	driver *panedriver.Driver
+	cfg    session.Config
+	// integrated and plain are the same seam with one difference that matters:
+	// the plain one carries no lifecycle kernel, because a raw login shell has
+	// no accepted domain to prove.
+	integrated hostedSpawn
+	plain      hostedSpawn
+
+	mu               sync.Mutex
+	integratedParams proto.SSHSpawnParams
+	plainParams      proto.SSHSpawnParams
+	// integrationReason is a coordinator-side refusal decided during the race
+	// (the approved install met a different host). It rides the open's result
+	// exactly as it did before the order existed.
+	integrationReason ssh.RefusalReason
+
+	connectionID string
+	generation   uint64
+}
+
+var _ panedriver.OrderCarrier = (*paneOrderCarrier)(nil)
+
+func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate, error) {
+	c.mu.Lock()
+	params := c.integratedParams
+	c.mu.Unlock()
+	shell := newOrderedShell()
+	spawn := c.integrated
+	// READINESS AND LOSS ARE PER CANDIDATE, not per connection: two channels
+	// on one connection have two lifecycle legs, and the one that matters is
+	// the one being raced.
+	spawn.promptReady = shell.proved
+	spawn.lifecycleLoss = func(loss lifecyclechannel.Loss) {
+		select {
+		case <-shell.ready:
+			// It proved itself; a later loss is the shown shell's integration
+			// and belongs to the integration axis, not to this race.
+		default:
+			shell.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
+		}
+	}
+	res, err := spawn.run(ctx, c.cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+		p := params
+		// THE GATE TRAVELS WITH THE LAUNCH, exactly as the single-spawn path
+		// has always had it: spawnFunc receives the leg's identity and only the
+		// caller knows which op carries it.
+		p.Lifecycle = life
+		return spawn.client.SpawnSSH(ctx, p)
+	})
+	if err != nil {
+		return nil, c.classify(err)
+	}
+	shell.res = res
+	// THE LEG IS PUMPED HERE, before the shell is the pane's. A hidden
+	// candidate has no renderer to start it, and a bridge nobody pumped would
+	// report a hello-timeout for a shell that was healthy all along.
+	res.StartLifecycle()
+	go shell.watchSession()
+	return shell, nil
+}
+
+func (c *paneOrderCarrier) Plain(ctx context.Context) (panedriver.Candidate, error) {
+	c.mu.Lock()
+	params := c.plainParams
+	c.mu.Unlock()
+	shell := newOrderedShell()
+	spawn := c.plain
+	spawnPlain := func(params proto.SSHSpawnParams) (hostedSpawnResult, error) {
+		return spawn.run(ctx, c.cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+			p := params
+			p.Lifecycle = life
+			return spawn.client.SpawnSSH(ctx, p)
+		})
+	}
+	res, err := spawnPlain(params)
+	if err != nil && hostKeyPinMismatch(err) {
+		// THE PIN IS THE CALLER'S EXPECTATION, NOT THE HOST'S DECISION. The
+		// single-spawn path has always retried without it, letting the host-key
+		// verdict — the coordinator's own known_hosts sheet — decide, and a
+		// plain shell that met a pin refused by the far side must do the same
+		// rather than turn a question into an open that never happens.
+		_ = c.classify(err)
+		c.mu.Lock()
+		params = c.plainParams
+		c.mu.Unlock()
+		res, err = spawnPlain(params)
+	}
+	if err != nil {
+		if c.isChannelRefusal(err) {
+			// THE REFUSAL IS THE ORDER'S TO READ (MaxSessions): it is the one
+			// error the order reacts to by closing channel 1.
+			return nil, err
+		}
+		return nil, c.classify(err)
+	}
+	shell.res = res
+	// A plain shell is ready when it exists: there is no acceptance to wait
+	// for, and the person's keystrokes are what will prove the shell usable.
+	shell.proved()
+	shell.tapInput()
+	return shell, nil
+}
+
+func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
+	shell, ok := candidate.(*orderedShell)
+	if !ok || shell == nil {
+		return errors.New("open order: show a candidate this carrier did not open")
+	}
+	if c.driver == nil {
+		return errors.New("open order: this open has no pane binding to show a shell on")
+	}
+	// THE SWAP IS THE ADOPTION. The renderer's half is its own rebind: a pane
+	// whose session id changed takes the new shell, and the attempt frame that
+	// accompanies this call says which way it went.
+	c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
+		string(shell.res.Session.ID()), string(shell.res.Session.Identity().InstanceID), c.generation)
+	return nil
+}
+
+func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candidate) error {
+	shell, ok := candidate.(*orderedShell)
+	if !ok || shell == nil {
+		return errors.New("open order: close a candidate this carrier did not open")
+	}
+	shell.end()
+	if c.opener == nil || c.opener.registry == nil || shell.res.Session == nil {
+		return nil
+	}
+	// THE FAR SIDE'S RELEASE IS THE CHANNEL'S OWN END (C21). EndSession reaches
+	// the helper's close-session op, which ends the shell's process and removes
+	// its row; for an ssh channel that means the far side answered the channel
+	// close, which is the observable the order waits for and not a delay. A
+	// later open on the same connection pays the pool's release barrier as
+	// always (internal/ssh's newSession), so a release that raced this close is
+	// answered by the far side rather than assumed.
+	if err := c.opener.registry.EndSession(shell.res.Session.ID()); err != nil {
+		return fmt.Errorf("end the %s candidate: %w", shell.res.Session.ID(), err)
+	}
+	return nil
+}
+
+func (c *paneOrderCarrier) Refused(err error) bool { return c.isChannelRefusal(err) }
+
+// result answers the spawn result of the shell the order showed. The order's
+// Shown carries the candidate, and this carrier is the one that made it, so the
+// mapping is a type assertion and never a lookup that could disagree.
+func (c *paneOrderCarrier) result(shown panedriver.Shown) hostedSpawnResult {
+	shell, ok := shown.Shell.(*orderedShell)
+	if !ok || shell == nil {
+		return hostedSpawnResult{}
+	}
+	res := shell.res
+	// THE ORDER ONLY SHOWS THE INTEGRATED SHELL AFTER ITS DOMAIN PROVED
+	// ITSELF, so the fact is the returned channel and not a second reading.
+	res.IntegrationProved = shown.Channel == panedriver.ShownIntegrated
+	return res
+}
+
+// IntegrationReason is the refusal decided while the order ran.
+func (c *paneOrderCarrier) IntegrationReason() ssh.RefusalReason {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.integrationReason
+}
+
+// classify turns a spawn failure into what the order must do with it.
+//
+// A CHANNEL REFUSAL IS NOT FATAL: it is the far side declining this channel,
+// and the plain shell is the whole point of the fallback. Everything else — a
+// refused credential, a host key nobody accepted, a destination this side
+// cannot reach, a cancelled request — is a reason a plain shell would meet too,
+// and retrying would be a second authentication against a server that has
+// already answered. The one exception is the PIN: it is the caller's own
+// expectation rather than the host's decision, so it is dropped and the plain
+// shell is tried without it, which is the retry the single-spawn path has
+// always made.
+func (c *paneOrderCarrier) classify(err error) error {
+	if err == nil {
+		return nil
+	}
+	if hostKeyPinMismatch(err) {
+		c.mu.Lock()
+		c.integrationReason = ssh.ReasonHostKeyUnconfirmed
+		c.plainParams.HostKeyFingerprint = ""
+		c.plainParams.IntegrationMode = proto.SSHMode(hostmode.Raw)
+		c.plainParams.Lifecycle = nil
+		c.mu.Unlock()
+		return err
+	}
+	if c.isChannelRefusal(err) {
+		return err
+	}
+	return &panedriver.FatalError{Err: err}
+}
+
+// isChannelRefusal answers whether err is the far side refusing the session
+// channel itself — MaxSessions, ordinarily, and the one case the order turns
+// into "close the unproven candidate and open plain in its place".
+func (c *paneOrderCarrier) isChannelRefusal(err error) bool {
+	var refusal *helperclient.RefusalError
+	return errors.As(err, &refusal) && refusal.Code == proto.ErrCodeChannelRefused
+}
+
+// orderedShell is one candidate: a real helper-hosted shell, plus the two
+// channels the order reads it through.
+type orderedShell struct {
+	res hostedSpawnResult
+
+	ready  chan struct{}
+	failed chan error
+	typed  atomic.Bool
+
+	proveOnce sync.Once
+	endOnce   sync.Once
+	ended     chan struct{}
+}
+
+func newOrderedShell() *orderedShell {
+	return &orderedShell{
+		ready:  make(chan struct{}),
+		failed: make(chan error, 1),
+		ended:  make(chan struct{}),
+	}
+}
+
+func (s *orderedShell) Ready() <-chan struct{} { return s.ready }
+func (s *orderedShell) Failed() <-chan error   { return s.failed }
+func (s *orderedShell) Typed() bool            { return s.typed.Load() }
+
+func (s *orderedShell) proved() { s.proveOnce.Do(func() { close(s.ready) }) }
+
+// failedWith records this candidate's first failure. The second is dropped: a
+// candidate has one end, and the order reads it once.
+func (s *orderedShell) failedWith(err error) {
+	select {
+	case s.failed <- err:
+	default:
+	}
+}
+
+// end marks the candidate closed: no watcher may report a failure for a shell
+// this side ended on purpose.
+func (s *orderedShell) end() {
+	s.endOnce.Do(func() { close(s.ended) })
+}
+
+// watchSession answers "the shell ended before it proved itself". A plain
+// candidate is never watched: it is shown, and its end is the person's shell
+// exiting rather than the race's answer.
+func (s *orderedShell) watchSession() {
+	select {
+	case <-s.ended:
+	case <-s.ready:
+	case <-s.res.Session.Done():
+		select {
+		case <-s.ready:
+		default:
+			s.failedWith(errors.New("the shell ended before its integration proved itself"))
+		}
+	}
+}
+
+// tapInput counts what actually reached the plain shell. The session is the one
+// owner of "a byte went to this terminal" (internal/session's input tap), so a
+// resize — control, not input — cannot make the order keep a shell the person
+// never typed into.
+func (s *orderedShell) tapInput() {
+	tapper, ok := s.res.Session.(interface{ SetInputTap(func(int)) })
+	if !ok {
+		return
+	}
+	tapper.SetInputTap(func(n int) {
+		if n > 0 {
+			s.typed.Store(true)
+		}
+	})
+}

@@ -210,6 +210,27 @@ func (s *WSServer) unregisterLifecycleLanes(sid session.ID) {
 	delete(s.pendingSessionLoss, sid)
 }
 
+// unregisterLifecycleLanesFor drops lanes bound to sess.ID() only if no newer
+// incarnation of that session.ID has already been admitted into s.registry
+// (nocx-oalo1.7.4).
+func (s *WSServer) unregisterLifecycleLanesFor(sess session.Session) {
+	if sess == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.supersededByNewerIncarnation(sess) {
+		return
+	}
+	sid := sess.ID()
+	for lane, cur := range s.lifecycleLanes {
+		if cur == sid {
+			delete(s.lifecycleLanes, lane)
+		}
+	}
+	delete(s.pendingSessionLoss, sid)
+}
+
 // signalDeliveryFor is what the lifecycle fact publishes about this attempt's
 // Stops, if it has any: "delivered" once an interrupt reached the command,
 // "undelivered" once none did and none can, and nothing at all while that is

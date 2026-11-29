@@ -263,25 +263,23 @@ export class LifecycleKernel {
     this.notify()
   }
 
-  /** Return to the initial condition (session exit / reset). Closed domain
-   *  ids stay closed — a new session is a new epoch, and a stale fact for a
-   *  dead domain stays rejected.
+  /** Return to the initial condition (session exit / reset).
    *
-   *  THE LANE IS RELEASED, and it is the one thing here that is not merely
-   *  tidying. This kernel belongs to the PANE and outlives any one session;
-   *  the adopted lane belongs to the SESSION. Keeping it across a reset made
-   *  the next session undescribable: a reconnect opens a new lane, every fact
-   *  it published failed the guard below, and the pane held a live shell it
-   *  could never present — native forever, ownership never moving, the editor
-   *  never shown (nocx-7z3sr).
+   *  THE LANE AND CLOSED-DOMAIN SET ARE BOTH RELEASED. This kernel belongs to
+   *  the PANE and outlives any one session; the adopted lane and closed
+   *  domains belong to the SESSION. Keeping the lane across a reset made a new
+   *  session undescribable (nocx-7z3sr); keeping `_closed` across a reset
+   *  broke helper re-adoption (nocx-oalo1.7.4): transport loss transitions the
+   *  living far shell's domain into `_closed` via `lost`, `session.exited`
+   *  calls `reset()`, and `pane.opened` (`newShell: false`) re-adopts the SAME
+   *  living far shell with the SAME domain id — whose replayed `prompt_ready`
+   *  was then silently rejected forever, leaving every subsequent command held.
    *
-   *  Releasing it cannot let a stale fact back in. The kernel is fed by one
-   *  subscription per bind, and that subscription delivers only facts whose
-   *  sessionId matches the session it was bound to (lifecycle/client.ts); the
-   *  previous one is unsubscribed before this runs. So after a reset the only
-   *  facts that can arrive are the new session's, and adopting the first of
-   *  them is exactly right. The guard's real work — one lane per session,
-   *  every other rejected — is unchanged, and pinned by its own test. */
+   *  Releasing both cannot let a stale fact back in. The kernel is fed by one
+   *  subscription per bind, fenced by `(sessionId, instanceId, sessionEpoch)`
+   *  (lifecycle/client.ts, nocx-3oupk), and the previous subscription is
+   *  unsubscribed before rebind. Within one session (no `reset()`), closed and
+   *  lost domains stay rejected. */
   reset(): void {
     const changed =
       this._state.kind !== 'native' ||
@@ -292,6 +290,7 @@ export class LifecycleKernel {
     this._buffer = 'normal'
     this._stack = emptyStack()
     this._attempts.clear()
+    this._closed.clear()
     this._lane = null
     this._ended = 0
     if (changed) this.notify()

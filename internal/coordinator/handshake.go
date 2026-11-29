@@ -246,7 +246,13 @@ package coordinator
 // surface (ADR-0104), so the number moves with it.
 //
 // 51 (nocx-oalo1.8.2): removes request-bound operation rows from the control surface.
-const ProtocolVersion = 51
+//
+// 52 (nocx-oalo1.8.6): adds operation.row — one background operation's row,
+// replayed to a socket when it registers, with no Cancel and no outcome. A
+// window built against 51 has no subscriber for the method, so a live helper
+// install would run invisibly; a contract's text is part of this surface
+// (ADR-0104), so the number moves with it.
+const ProtocolVersion = 52
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

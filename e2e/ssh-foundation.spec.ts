@@ -996,6 +996,16 @@ function countUnlockPrompts(page: Page): () => number {
   return () => prompts
 }
 
+/** A vault that sealed while nobody was attached is opened again, the way
+ *  the other specs do it: the seal is the PRODUCT's, and a surface that meets
+ *  a locked vault raises an unlock sheet over whatever the spec is driving. */
+async function c4UnsealIfSealed(ep: BackendEndpoint): Promise<void> {
+  const status = await ask<{ state: string }>(ep, 'vault.status', {})
+  if (status.state === 'sealed') {
+    await ask(ep, 'vault.unseal', { means: 'passphrase', secret: C4_PASSPHRASE })
+  }
+}
+
 /** Open a page on a context of its own, bound to this backend. */
 async function c4Client(browser: Browser, ep: BackendEndpoint): Promise<Page> {
   const context = await browser.newContext({ baseURL: BASE_URL })
@@ -1049,6 +1059,13 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     const unlockPrompts = countUnlockPrompts(page)
     await page.goto('/')
     await promptReady(page)
+
+    // THE VAULT SEALS TEN SECONDS AFTER THE LAST CLIENT LEAVES, and the
+    // seeding above used short-lived control sockets. Restore the same
+    // prerequisite the other specs restore, before the first open reads the
+    // key: a vault sealed at that moment would raise an unlock prompt of its
+    // own, and this spec counts prompts.
+    await c4UnsealIfSealed(endpoint)
 
     // SIX TABS ON THAT ONE PROFILE. The first open asks how to connect; the
     // answer is remembered for this machine, so the other five are silent.

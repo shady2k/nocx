@@ -998,9 +998,14 @@ func (syntheticSource) Artifact(_ deploy.Platform) ([]byte, string, error) {
 
 // refusingSource is an ArtifactSource that answers ErrArtifactsNotBuilt —
 // the state of a fresh checkout before `make helpers`.
-type refusingSource struct{}
+type refusingSource struct {
+	onLookup func(deploy.Platform)
+}
 
-func (refusingSource) Artifact(_ deploy.Platform) ([]byte, string, error) {
+func (s refusingSource) Artifact(platform deploy.Platform) ([]byte, string, error) {
+	if s.onLookup != nil {
+		s.onLookup(platform)
+	}
 	return nil, "", helperartifacts.ErrArtifactsNotBuilt
 }
 
@@ -1185,14 +1190,27 @@ func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
 // before taking an install lease or opening a lane. The ordinary opener can
 // still serve the pane; declining is not permission to deploy another binary.
 func TestHostedOpenRefusesUnavailableArtifactWithoutInstalling(t *testing.T) {
-	provider := &fakeLaneProvider{owner: t.Name()}
-	c := newCoordinator(t, provider)
-	c.reg.source = refusingSource{}
-	_, selected, err := c.reg.OpenHosted(t.Context(), remoteConfigFor(), "")
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
+	c := newCoordinatorWithoutFar(t, provider)
+	cfg := remoteConfigFor()
+	// An already-serving helper and a matching binding rule out declining
+	// merely because this connection has no serving lease.
+	binding := serveFarShellFixture(t, c.reg, provider, proto.SSHDestination{Host: cfg.Host, Port: 22, User: cfg.Remote.User})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	var lookedUp []deploy.Platform
+	c.reg.source = refusingSource{onLookup: func(platform deploy.Platform) {
+		lookedUp = append(lookedUp, platform)
+	}}
+	before := provider.laneCount()
+	_, selected, err := c.reg.OpenHosted(ctx, cfg, "")
 	if err != nil || selected {
 		t.Fatalf("unavailable hosted helper selected=%v err=%v", selected, err)
 	}
-	if provider.install != nil || provider.laneCount() != 0 {
-		t.Fatal("unavailable artifact installed or opened a helper")
+	want := []deploy.Platform{{GOOS: "linux", GOARCH: "amd64"}}
+	if !slices.Equal(lookedUp, want) {
+		t.Fatalf("artifact lookups = %+v, want %+v", lookedUp, want)
+	}
+	if provider.install != nil || provider.laneCount() != before {
+		t.Fatal("unavailable artifact installed or opened another helper lane")
 	}
 }

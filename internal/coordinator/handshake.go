@@ -60,10 +60,184 @@ package coordinator
 // with their translation keys — `settings.describe` gained `sectionKey` and
 // `zeroLabelKey` — which is a surface change and therefore a bump.
 //
+// 20 (fix/nocx-ouru5-tabs, over main's 19): two surface changes in one branch,
+// both from beads about the tab strip. `open.params` gained `cwd` — the
+// directory a LOCAL pane's program starts in, which the tab menu's Duplicate
+// sends and the validator refuses on an ssh open (nocx-ouru5.1.1's Duplicate
+// sibling, nocx-ouru5.1.4) — and the embedded zsh integration moved: its
+// end-of-run fence is now written from its own precmd hook, forced to the
+// front of precmd_functions (nocx-ouru5.1.1). Either alone moves this
+// fingerprint, because contracts and the embedded scripts are both part of the
+// surface ADR-0104 declares.
+//
+// 21 (fix/nocx-evj4b.1.5-mac-sshd, over main's 20): the embedded shell
+// integration moved again, in both script tiers. Their background snapshot job
+// now gives the terminal up before it runs — `</dev/null` plus a subshell-level
+// stderr in scripts/nocx.bash, `</dev/null >/dev/null 2>&1` in
+// scripts/nocx.zsh — because a job that inherits the pty keeps the SESSION
+// alive after its shell has exited: sshd ends a pty session by draining that
+// pty, so `exit` returned the shell and not the session on macOS, and a closed
+// window left a session behind (nocx-evj4b.1.5). No frame changed; the scripts
+// are part of the surface ADR-0104 declares, and a published byte of them
+// moving is a bump.
+//
+// 24 (fix/nocx-evj4b.1-2-submit-framing, over main's 23): session.intent's
+// params gained `framing`. "auto" (or absent) frames a paste by the program's
+// own mode 2004; "bare" never brackets it, for the composer's submit behind a
+// live integration, where the editor holds the whole line and a mode belief the
+// ssh path cannot prove must not decide the encoding (nocx-evj4b.1.2). A window
+// that asks for a bare paste and meets a coordinator built before this field
+// would be answered "invalid session.intent params: unknown field framing",
+// because session.intent's validator is a closed set (internal/transport/
+// ws_intent.go); the two versions do not pair.
+//
+// 25 (fix/nocx-4y82c-1-11-echo-twice, over main's 24): the stored block rows
+// summary carries WHERE A BLOCK'S OUTPUT BEGINS. The `summary` definition of
+// contracts/ledger.blockRows.schema.json declares `outputStartRow`
+// (nocx-4y82c.1.11) — an optional integer beside the dropped and lost counts,
+// so a reader can drop the command's echo — and a declared field is a surface
+// change even when it is optional and its absence means "no mark". Both
+// changes are in this tree: the branch's own 24 was written against a main at
+// 23, while main took 24 for the intent framing, so the merged surface is one
+// above main's and the golden below is written over the MERGED tree.
+//
+// 26 (fix/nocx-ouru5-1-18-panel-per-tab-2, over main's 25): the panel belongs
+// to the tab. `tabs.setPanel` is a new method, the tab shape gained
+// `panelView` and `panelCollapsed` (carried on every tabs.* result and on
+// layout.read), and the UI-state document's `sidebar` lost `collapsed` and
+// `activeViewId` — the window-wide pair it kept until this version. A window
+// built against 25 would read a tab's panel as absent and would send a
+// document refuses, so the two versions do not pair.
+//
 // The number in a stage branch means only that ITS surface moved; this is the
 // number the integrated surface carries, and its golden is the one written by
 // the recipe over all four stages at once.
-const ProtocolVersion = 19
+// 29 (diag/nocx-peg8e-1-1-top-split, over main's 28): block.outputStart's
+// description declared the anchor as a fixed place — "the anchor's screen row"
+// — and it is now the running interval's CURRENT screen cut, refreshed when a
+// program repaints rows above its own start (ADR-23dn5775, nocx-peg8e.1.1).
+// No field was added or removed: `row` moves and `fromRow` stays the
+// interval's one start, which is exactly the reading a window built against 28
+// cannot make, because it clips the live region at the first anchor it saw and
+// loses everything a primary-screen program painted above it. A contract's
+// text is part of the surface ADR-0104 declares, so this is a bump.
+//
+// 30 (nocx-a62cl.3.5): skills.* contracts are removed, agent approval
+// shapes change, and exact approval retirement is published. A window using
+// the previous surface must not pair with this coordinator.
+//
+// 31 (nocx-a62cl.12.1): agentRecords.detect is added, so a window built
+// against 30 does not know the method Settings now calls.
+//
+// 32 (nocx-a62cl.14.4): agentRecords.catalogue is added, so a window built
+// against 31 does not know the method Settings now calls for an agent's models.
+// 33: roles select a model per agent; conversations keep their first model.
+// 34: agent.status reports harness readiness instead of endpoint health.
+// 35 (nocx-a62cl.5.6): endpoints and agent.dump leave the control plane.
+// 36 (nocx-a62cl.13.1): agent.runState carries the agent's stated token usage.
+// 37 (nocx-oalo1.5.5): the merged SSH foundation adds pane.connection,
+// pane.reconnect and pane.opened, and retires session.liveness.
+// 38 (nocx-a62cl.6): agent.steer sends a message into the turn a window is
+// watching and says what became of it (steered, or kept for the next
+// question), and agent.cancel and agent.runState carry droppedSteers, the
+// messages a cancelled turn's agent never used, so a window built against 37
+// could neither steer nor ask a dropped message next.
+// 39 (nocx-oalo1.11.2): the integration method is the HOST's. The open result
+// carries `integrationMode` where it carried `desiredMode`, the open request
+// and every profile and group shape lose their copy of it, and
+// connections.setIntegrationMethod no longer patches a saved connection — so a
+// window built against 38 would send a field this coordinator refuses
+// (additionalProperties: false) and read one it no longer sends. Two new
+// methods, connections.hostMode and connections.setHostMode, are how the
+// connection editor reads and writes the host record now; a 38 window does not
+// know them, which is the second half of the same incompatibility.
+// 40 (nocx-oalo1.11.1, ALX-53; nocx-oalo1.11.2, ALX-72): the connection
+// editor's five states are on the wire, and the connect-time answer with them,
+// over one version carrying both. An applied integration-method answer is
+// always a result, with required hostRecordSaved stating its durability — an
+// error never means that the answer was applied. The host-mode read gains
+// `hostKnown`, without which a 39 window cannot tell "nobody answered" from
+// "never connected" and would show a method it could not write; the write
+// loses `note`, because a record that could not be persisted is now an error
+// carrying the reason the field shows, and nothing about the host changes. The
+// connect-time ask carries `profileId`, which is where a 39 window's copy would
+// claim a typed ssh can be changed "from the connection's settings" it does not
+// have.
+// 41 (nocx-oalo1.11.11): connections.setIntegrationMethod gains required
+// helperConsentSaved in its result; a version 40 window does not read it.
+// The integration axis also names host-key-unconfirmed when delivery cannot
+// be authorised without an authenticated host key.
+// 42 (nocx-pd55v): the embedded shell integration's agent wrapper changed, and
+// the scripts this build hands to a pane are part of this surface (ADR-0104).
+// An interrupt recorded while a launch's resolution was read now cancels the
+// launch before it enrols, instead of spending the launch ticket on an agent
+// the last door refuses to run, and the branch that cancels an admitted
+// enrolment withdraws the interval that enrolment opened rather than leaving it
+// live until the session's output ends. A 41 coordinator would keep serving a
+// wrapper whose cancel leaves that interval open, so the number moves and the
+// launcher replaces it. The wire the helper speaks is untouched: what moved is
+// what the shells do with a cancel.
+//
+// 43 (nocx-oalo1.6.2; nocx-pd55v, over main's 42): the far helper's axis reaches
+// the window. pane.connection carries it as a REQUIRED
+// helper{state, reason, action}, and connection.helperRefresh is the one action
+// on it — it redials a helper already installed and never installs, and it is
+// answered only for the frame whose helper offered that action, at that frame's
+// epoch. A window built against 42 neither reads the member nor knows the
+// method, so it must not pair with this coordinator. The branch was written
+// against 41 and took 42 for itself; main took 42 first for the embedded
+// integration's wrapper (ADR-0104), so this is the MERGED surface one above it
+// and the golden below is written over the merged tree.
+//
+// 44 (nocx-oalo1.13.5): tunnel.open's refusal carries a typed cause. Its error
+// payload gains a required `reason` with one value, `address-in-use`, for the
+// failure this build can act on — a local bind somebody else already holds —
+// and the window answers it by opening the same forward again on a port the OS
+// allocates, exactly once. The schema that describes it,
+// contracts/tunnel.error.schema.json, is part of the surface (ADR-0104), so a
+// 43 window validating the payload against the previous shape refuses one that
+// now conforms: the number moves with the contract.
+// 45 (nocx-a62cl.11, leaf .11.3): the assistant can list a directory and
+// search file contents on the pane's host — `files.list` and `files.search`
+// join the declaration table, so their params schemas are part of the surface
+// and the approval contracts' `tool` enum grows by those two names. A window
+// built against 44 renders an approval for a tool its union cannot name, and
+// the enum is what makes that a compile error there rather than a branch that
+// is never taken; hence the number moves with the contracts. The stage bumps
+// this ONCE and this leaf is where the contracts change: .11.1, .11.2 and
+// .11.4 touch no schema.
+//
+// 46 (nocx-oalo1.13.3): ports methods use the pane ID to reach discovery on
+// its connection. The ports error schema carries a typed refusal, and the
+// discovery result drops the old connection-loss flag and policy-refused
+// state. The window reads forwards from tunnel.list even when discovery is
+// unavailable. An older window sends profile IDs and expects forwards in
+// the discovery result, so the handshake refuses that combination.
+//
+// 47 (nocx-oalo1.25): pane.connection shellFailure carries a required sequence
+// so the window can recognize a refusal it already answered across repeated
+// notifications and retries. Protocol 46 does not carry that identity.
+//
+// 48 (nocx-oalo1.7.2): pane.opened carries newShell and replayFrom — whether
+// the answer is a SECOND shell beside the pane's old one, and where its output
+// stream begins — and pane.connection's shellFailure carries `retryable`, which
+// tells a wait nobody could answer from a refusal a person must act on. A 47
+// window reads a re-attachment as a replacement, resumes its cursor at zero
+// over a nonzero stream, and reports a helper nobody could ask as a hard
+// failure; all three are wrong statements about one reconnect, so the number
+// moves with the contracts.
+//
+// 49 (nocx-oalo1.7.1): pane.connection's failed branch gains the cause
+// `known-hosts-invalid`, this machine's own trust store being unreadable or
+// unparseable rather than a verdict about the host. A window built against 48
+// has that enum in its validator, so it drops the one observation that would
+// tell a person which file to edit and leaves the pane saying it is still
+// connecting — a soft degrade the product may not show (AGENTS.md), and a
+// contract's text is part of this surface (ADR-0104), so the number moves.
+// The helper's own connection-state contract carries the same value and is
+// outside this fingerprint deliberately: it is the helper<->coordinator wire,
+// versioned by the helper generation the coordinator installs.
+const ProtocolVersion = 49
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

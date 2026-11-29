@@ -1,7 +1,7 @@
 {
   "strength": "block-new",
   "currentMilestone": "v0-9",
-  "milestoneLabels": ["v0-5", "v0-6", "v0-7", "v0-8", "busy-terminal", "v0-9"],
+  "milestoneLabels": ["v0-5", "v0-6", "v0-7", "v0-8", "busy-terminal", "v0-8-2", "v0-8-3", "v0-9"],
   "areaLabels": [
     "transport",
     "session",
@@ -37,7 +37,7 @@
   "ideaLabels": ["idea"],
   "ideaTitlePrefixes": ["Brainstorming:", "Brainstorm:"],
   "findingLabels": ["finding"],
-  "findingBudget": null,
+  "findingBudget": 15,
   "staleDays": 14,
   "holdDays": 2,
   "bulkCluster": 20,
@@ -127,6 +127,7 @@
     "runMode": "worker-sessions",
     "maxBranchDays": 2,
     "landing": "pull-request",
+    "wayOfWorking": "github-flow",
     "maxWorkers": 3,
     "workersRunTests": true,
     "claims": "one coordinator serializes all readiness-affecting writes with assignments, including dependency edits, container/prerequisite status changes and stage acceptance; workers never self-assign; the holder is the agent under its full actor name <harness>-<role>:<person>@<machine>:<branch>#<session>; br claim_exclusive atomically protects the holder, not the adapter's whole prerequisite snapshot",

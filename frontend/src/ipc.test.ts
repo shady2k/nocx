@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { Dispatcher, RpcError } from './dispatcher'
 import { fixedEndpoint } from './endpoint'
-import {
-  SessionHandle,
-  WSClient,
-  isProvenSessionAbsence,
-  type SessionIntentKind,
-  type SessionRecovery,
-} from './ipc'
+import { ConnectionClient } from './connection/connection-client'
+import { isProvenSessionAbsence } from './connection/session-claim'
+import { SessionHandle, WSClient, type SessionIntentKind, type SessionRecovery } from './ipc'
 import {
   FRAME_HEADER_SIZE,
   FRAME_VERSION,
@@ -16,7 +12,6 @@ import {
   encodeFrame,
 } from './frame'
 import { MockWebSocket } from './test-support/panes-fixtures'
-import type { SessionLiveness } from './generated/session.liveness'
 import type { SessionEffect } from './generated/session.effect'
 import type { SessionIntegrationChanged } from './generated/session.integrationChanged'
 
@@ -126,6 +121,24 @@ afterEach(() => {
   vi.unstubAllGlobals()
   consoleLog.mockRestore()
   consoleWarn.mockRestore()
+})
+
+describe('ending sessions reports failure', () => {
+  it('reports a rejected close instead of silently claiming termination', async () => {
+    const { client, session, ws } = await connectedSession()
+    const failed = vi.fn()
+    session.close(failed)
+    const request = ws.requests().find((r) => r.method === 'close')!
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: request.id,
+      error: { code: -32000, message: 'hangup failed' },
+    })
+    await vi.waitFor(() =>
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'hangup failed' })),
+    )
+    client.close()
+  })
 })
 
 describe('session.intent', () => {
@@ -248,9 +261,15 @@ describe('session.intent', () => {
         refusal: { cause: 'busy' },
       },
     })
-    await flushMicrotasks()
+    // A backpressured cause is presented again after a short wait, so the
+    // second request is polled for rather than assumed on the next microtask.
+    await expect
+      .poll(
+        () => ws.requests().filter((candidate) => candidate.method === 'session.intent').length,
+        { timeout: 2_000 },
+      )
+      .toBe(2)
     const resent = ws.requests().filter((candidate) => candidate.method === 'session.intent')
-    expect(resent).toHaveLength(2)
     // The epoch it already held: a busy session is not a re-seating, and the
     // intent is unchanged.
     expect(resent[1].params).toEqual({
@@ -267,29 +286,278 @@ describe('session.intent', () => {
     await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
   })
 
-  // ONCE. A second refusal is the answer: retrying again would be a livelock
-  // around a control-plane call on every keystroke.
-  it('returns the second refusal rather than presenting a third time', async () => {
+  // A RE-PRESENTATION KEEPS THE FRAMING (nocx-evj4b.1.2). A composer submit
+  // behind a live integration asks for a bare paste, and the queue that
+  // re-presents a backpressured intent must deliver the SAME encoding: the
+  // wait is about when the intent is presented, never about how. Asserting
+  // the retried request is the whole test — a retry that dropped the
+  // parameter would send `auto` here and bracket a line the surface
+  // deliberately did not.
+  it('keeps a bare paste bare when backpressure presents it again', async () => {
     const { session, ws } = await connectedSession()
-    const pending = session.intent('text', 'h')
-    const first = ws.requests().filter((candidate) => candidate.method === 'session.intent')[0]
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('paste', 'echo hi', 'bare')
+    expect(attempts()[0].params).toEqual({
+      sessionId: SID,
+      accessEpoch: 3,
+      kind: 'paste',
+      payload: btoa('echo hi'),
+      framing: 'bare',
+    })
     ws.deliverText({
       jsonrpc: '2.0',
-      id: first.id,
+      id: attempts()[0].id,
       result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
     })
-    await flushMicrotasks()
-    const resent = ws.requests().filter((candidate) => candidate.method === 'session.intent')
-    expect(resent).toHaveLength(2)
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
+    expect(attempts()[1].params, 'the retry presents the same paste, not a re-framed one').toEqual({
+      sessionId: SID,
+      accessEpoch: 3,
+      kind: 'paste',
+      payload: btoa('echo hi'),
+      framing: 'bare',
+    })
     ws.deliverText({
       jsonrpc: '2.0',
-      id: resent[1].id,
+      id: attempts()[1].id,
+      result: { state: 'executed', bytesWritten: 1, fenceAfter: 6, accessEpoch: 3 },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+  })
+
+  // THE SAME RULE ON THE RE-SEATING PATH. A revoked epoch re-presents the
+  // intent once with the epoch the refusal named; the framing is the intent's,
+  // so it rides that presentation too (nocx-evj4b.1.2).
+  it('keeps a bare paste bare when a revocation re-presents it', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('paste', 'echo hi', 'bare')
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: {
+        state: 'refused',
+        bytesWritten: 0,
+        fenceAfter: 4,
+        accessEpoch: 9,
+        refusal: { cause: 'access_revoked' },
+      },
+    })
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
+    expect(attempts()[1].params).toEqual({
+      sessionId: SID,
+      accessEpoch: 9,
+      kind: 'paste',
+      payload: btoa('echo hi'),
+      framing: 'bare',
+    })
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[1].id,
+      result: { state: 'executed', bytesWritten: 1, fenceAfter: 6, accessEpoch: 9 },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+  })
+
+  // A BUSY SESSION IS BACKPRESSURE, NOT AN ANSWER ABOUT THE CHARACTER
+  // (nocx-evj4b.1.12): the queue fills and drains, and the keystroke is still
+  // the person's to make. It is presented again after the queue has had a
+  // moment — bounded, so a burst cannot spin the control plane.
+  it('presents a keystroke again after a busy refusal, until the queue has drained', async () => {
+    const { session, ws } = await connectedSession()
+    const pending = session.intent('text', 'h')
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
+    })
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[1].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 5, refusal: { cause: 'busy' } },
+    })
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(3)
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[2].id,
+      result: { state: 'executed', bytesWritten: 1, fenceAfter: 6, accessEpoch: 3 },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+  })
+
+  // AND IT DOES NOT END WHILE THE SESSION LIVES (nocx-evj4b.1.12). No attempt
+  // bound: the queue awaits this call, so the keystroke stays at the head and
+  // every later key waits behind it. The wait doubles and then caps, so a
+  // permanently backpressured session costs a handful of round trips a second.
+  it('keeps presenting a busy keystroke while the session lives, and never drops it', async () => {
+    const { session, ws } = await connectedSession()
+    const pending = session.intent('text', 'h')
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    for (let n = 0; n < 8; n += 1) {
+      ws.deliverText({
+        jsonrpc: '2.0',
+        id: attempts()[n].id,
+        result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
+      })
+      await expect.poll(() => attempts().length, { timeout: 3_000 }).toBe(n + 2)
+    }
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[8].id,
+      result: { state: 'executed', bytesWritten: 1, fenceAfter: 5, accessEpoch: 3 },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+    expect(attempts()).toHaveLength(9)
+  })
+
+  // AND IT ENDS WITH THE SESSION. The queued input belongs to the session that
+  // is gone; the next presentation rejects, and the queue's caller drops that
+  // input with the session — which is not a silent loss of a keystroke while
+  // somebody could still take it.
+  it('stops presenting when the session ends, so its input dies with it', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('text', 'h')
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
+    })
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
+    ws.serverHangsUp()
+    await expect(pending).rejects.toBeTruthy()
+    const seen = attempts().length
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(attempts().length).toBe(seen)
+  })
+
+  // ONLY BACKPRESSURE IS WAITED FOR (nocx-evj4b.1.12). The generic `refused` —
+  // the helper's catch-all for an error it has no sentinel for, which is what
+  // a mouse motion the program's modes do not report used to become — is not
+  // evidence that a second presentation would land. It ends at once, and the
+  // log names it, so the next failure block says which event reached a
+  // person's key.
+  it('does not present a refusal whose cause is not backpressure, and never loops on it', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('mouse', 'motion none 4 5')
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: {
+        state: 'refused',
+        bytesWritten: 0,
+        fenceAfter: 4,
+        refusal: { cause: 'refused' },
+      },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'refused' })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(attempts()).toHaveLength(1)
+  })
+
+  // AND NEITHER IS A CAUSE THIS LAYER DOES NOT KNOW. A refusal that names
+  // nothing is not a promise that the answer would change on a second ask.
+  it('does not present a refusal with no cause named at all', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('key', 'a')
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 4 },
+    })
+    await expect(pending).resolves.toMatchObject({ state: 'refused' })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(attempts()).toHaveLength(1)
+  })
+
+  // AND THE PERSON'S INTERRUPT ENDS A WAIT IN PROGRESS (nocx-evj4b.1.12). The
+  // retry has no attempt bound, so it must be releasable: the queue is serial,
+  // and an intent waiting behind it is the defect the cancellation prevents.
+  it('ends a waiting retry when the person interrupts, and does not re-present it', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('text', 'h')
+    // Drive the wait to its 250 ms cap, so the release is a fact the test can
+    // see rather than a coincidence of scheduling.
+    for (let n = 0; n < 8; n += 1) {
+      ws.deliverText({
+        jsonrpc: '2.0',
+        id: attempts()[n].id,
+        result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
+      })
+      await expect.poll(() => attempts().length, { timeout: 3_000 }).toBe(n + 2)
+    }
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[8].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 5, refusal: { cause: 'busy' } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    session.cancelPendingIntents()
+    await expect(pending).resolves.toMatchObject({ state: 'refused' })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(attempts()).toHaveLength(9)
+  })
+
+  // RACE ONE (nocx-evj4b.1.12): the interrupt lands while the presentation is
+  // IN FLIGHT — no wait is being held yet — and the busy answer arrives after
+  // it. The answer must end the intent, not start a retry the interrupt is
+  // behind.
+  it('ends an intent the interrupt cancelled while its presentation was in flight', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const pending = session.intent('text', 'h')
+    session.cancelPendingIntents()
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
       result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
     })
     await expect(pending).resolves.toMatchObject({ state: 'refused' })
-    expect(ws.requests().filter((candidate) => candidate.method === 'session.intent')).toHaveLength(
-      2,
-    )
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(attempts()).toHaveLength(1)
+  })
+
+  // RACE TWO (nocx-evj4b.1.12): a second intent was already presented when the
+  // interrupt arrived (the pane's queue can have one call in flight while
+  // another was presented at the handle), and its own busy answer must end it
+  // for the same reason — the interrupt is not to be held behind a retry of
+  // either, and releasing A is not what cancels B.
+  it('ends a second presented intent the interrupt cancelled, when its own busy answer arrives', async () => {
+    const { session, ws } = await connectedSession()
+    const attempts = (): ReturnType<typeof ws.requests> =>
+      ws.requests().filter((candidate) => candidate.method === 'session.intent')
+    const first = session.intent('text', 'a')
+    const second = session.intent('text', 'b')
+    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
+    session.cancelPendingIntents()
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[0].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause: 'busy' } },
+    })
+    await expect(first).resolves.toMatchObject({ state: 'refused' })
+    ws.deliverText({
+      jsonrpc: '2.0',
+      id: attempts()[1].id,
+      result: { state: 'refused', bytesWritten: 0, fenceAfter: 5, refusal: { cause: 'busy' } },
+    })
+    await expect(second).resolves.toMatchObject({ state: 'refused' })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(attempts()).toHaveLength(2)
   })
 
   // AND NOT THE ONES THAT CANNOT CHANGE THEIR ANSWER. `closing` means this
@@ -511,9 +779,10 @@ describe('openSession', () => {
     await Promise.resolve()
     socket().serverAccepts()
 
+    const connection = new ConnectionClient(client)
     void client.openSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 })
-    void client.openSSHSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'ssh:test:1')
-    void client.openSSHSessionByHost({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'pi@192.0.2.93')
+    void connection.openProfile({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'ssh:test:1')
+    void connection.openByHost({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'pi@192.0.2.93')
 
     for (const req of socket().requests()) {
       expect(req.params).not.toHaveProperty('enhanced')
@@ -552,9 +821,11 @@ describe('openSession', () => {
 
     it('carries it on a profile ssh open', async () => {
       const client = await connected()
-      void client.openSSHSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'ssh:test:1', {
-        paneId: PANE,
-      })
+      void new ConnectionClient(client).openProfile(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'ssh:test:1',
+        { paneId: PANE },
+      )
       expect(socket().requests()[0].params).toEqual({
         cols: 80,
         rows: 24,
@@ -568,7 +839,7 @@ describe('openSession', () => {
 
     it('carries it on a direct-host ssh open — an ssh tab is a pane too', async () => {
       const client = await connected()
-      void client.openSSHSessionByHost(
+      void new ConnectionClient(client).openByHost(
         { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
         '192.0.2.93',
         'pi',
@@ -592,13 +863,10 @@ describe('openSession', () => {
     // comes OFF the params rather than riding along blank.
     it('omits the key entirely when there is no pane row, on all three openers', async () => {
       const client = await connected()
+      const connection = new ConnectionClient(client)
       void client.openSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 })
-      void client.openSSHSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'ssh:test:1')
-      void client.openSSHSessionByHost(
-        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
-        '192.0.2.93',
-        'pi',
-      )
+      void connection.openProfile({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, 'ssh:test:1')
+      void connection.openByHost({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 }, '192.0.2.93', 'pi')
 
       const requests = socket().requests()
       expect(requests).toHaveLength(3)
@@ -1086,6 +1354,101 @@ describe('screen frames (msg-type 0x02)', () => {
   })
 })
 
+describe('a shell taken back after its channel was lost (design §5.4, C16)', () => {
+  // THE FIELD REPORT THIS ROW EXISTS FOR: an interrupted session keeps its
+  // record and blocks every frame and keystroke on purpose, and a
+  // re-attachment is the answer that lifts both. Without this the pane is a
+  // read-only grey rectangle over a shell that is alive and accepting input.
+  const TAKEN_BACK = { instanceId: OPEN_IDENTITY.instanceId, sessionEpoch: 2 }
+  const takenBackOpen = {
+    sessionId: SID,
+    ...TAKEN_BACK,
+    workspaceId: 'ws-1',
+    cwd: '/home/dev',
+    integrationMode: 'auto',
+    effectiveSize: { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+    parent: null,
+    awaitsIntegration: false,
+    accessEpoch: 3,
+  }
+
+  function blocked(client: WSClient): { protocolBlocked: boolean; offset: number } {
+    const state = (
+      client as unknown as { sessions: Map<string, { protocolBlocked: boolean; offset: number }> }
+    ).sessions.get(SID)!
+    return { protocolBlocked: state.protocolBlocked, offset: state.offset }
+  }
+
+  it('lifts the interrupt and resumes the stream at the offset the backend names', async () => {
+    const { client, session, ws } = await connectedSession()
+    const frames: unknown[] = []
+    session.onScreenFrame((f) => frames.push(f))
+    const attachments: string[] = []
+    session.onAttachment((a) => attachments.push(a.kind))
+
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'interrupted' },
+    })
+    expect(blocked(client).protocolBlocked).toBe(true)
+    expect(attachments[attachments.length - 1]).toBe('unavailable')
+    // Blocked is not "quiet": neither the screen nor the keyboard reaches the
+    // session while the shell's survival is unknown.
+    ws.deliverBinary(
+      encodeFrame(SID, new TextEncoder().encode('{"revision":2}'), MSG_TYPE_METADATA),
+    )
+    const sentBefore = ws.binaryFrames().length
+    client.sendToSession(SID, 'x')
+    expect(ws.binaryFrames().length).toBe(sentBefore)
+    expect(frames).toEqual([])
+
+    // THE SHELL COMES BACK: same session id, new epoch, a nonzero resume
+    // point (this machine's recording of that session ends there).
+    client.adoptOpen(
+      takenBackOpen as never,
+      { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+      {
+        takenBack: true,
+        replayFrom: 4096,
+      },
+    )
+    expect(blocked(client)).toEqual({ protocolBlocked: false, offset: 4096 })
+    expect(attachments[attachments.length - 1]).toBe('attached')
+
+    ws.deliverBinary(
+      encodeFrame(SID, new TextEncoder().encode('{"revision":3}'), MSG_TYPE_METADATA),
+    )
+    expect(frames).toHaveLength(1)
+    client.sendToSession(SID, 'x')
+    expect(ws.binaryFrames().length).toBe(sentBefore + 1)
+    // The bytes are counted from the backend's own resume point, so the ack
+    // names a byte the backend sent rather than one it never had.
+    ws.deliverBinary(encodeFrame(SID, new Uint8Array([0x82, 0xac])))
+    expect(blocked(client).offset).toBe(4096 + 2)
+  })
+
+  it('ignores an exit the previous incarnation sends after the shell came back', async () => {
+    const { client, ws } = await connectedSession()
+    client.adoptOpen(
+      takenBackOpen as never,
+      { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+      {
+        takenBack: true,
+        replayFrom: 7,
+      },
+    )
+    // The OLD shell's end, delivered late (its epoch is the one the interrupt
+    // named). It is not this session's end and must not block it again.
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'interrupted' },
+    })
+    expect(blocked(client)).toEqual({ protocolBlocked: false, offset: 7 })
+  })
+})
+
 describe('exit notification', () => {
   it('delivers an interrupted exit for a session the backend lost', async () => {
     const { session, ws } = await connectedSession()
@@ -1119,20 +1482,22 @@ describe('exit notification', () => {
     expect(exited).toEqual([{ sid: SID, status: 42 }])
   })
 
-  // An exit whose cause is missing or unknown reads as a loss, never as a
-  // clean exit: a wrongly-marked tab is recoverable, a wrongly destroyed
-  // tab is lost work (nocx-ictcq). One delivery per session — the exit
-  // handler removes the session, so a second notification cannot reach it.
-  it('treats an absent cause as a loss', async () => {
+  // AN EXIT WHOSE CAUSE IS MISSING OR UNKNOWN IS MALFORMED, AND DROPPED
+  // (task 5.5). It used to read as a loss, which made the renderer a second
+  // owner of a connection fact: it invented `interrupted` for anything it did
+  // not recognise, so a malformed notification ended a tab nobody had
+  // observed ending. The contract's closed set is the authority, and the
+  // backend sends `interrupted` itself when that is what happened.
+  it('drops an exit with no cause rather than inventing a loss', async () => {
     const { session, ws } = await connectedSession()
     const exited: string[] = []
     session.onExit((exit) => exited.push(exit.cause))
 
     ws.deliverText({ jsonrpc: '2.0', method: 'exit', params: { sessionId: SID } })
-    expect(exited).toEqual(['interrupted'])
+    expect(exited).toEqual([])
   })
 
-  it('treats an unknown cause as a loss', async () => {
+  it('drops an exit whose cause is not in the contract', async () => {
     const { session, ws } = await connectedSession()
     const exited: string[] = []
     session.onExit((exit) => exited.push(exit.cause))
@@ -1142,7 +1507,7 @@ describe('exit notification', () => {
       method: 'exit',
       params: { sessionId: SID, cause: 'the-wind' },
     })
-    expect(exited).toEqual(['interrupted'])
+    expect(exited).toEqual([])
   })
 
   it('ignores an exit for another session', async () => {
@@ -1585,7 +1950,11 @@ describe('multi-session', () => {
     const { sessionA, sessionB, ws } = await twoSessions()
     sessionA.onExit(() => {})
 
-    ws.deliverText({ jsonrpc: '2.0', method: 'exit', params: { sessionId: SID } })
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, cause: 'interrupted' },
+    })
 
     sessionA.send('echo should not send\n')
     expect(ws.binaryFrames()).toHaveLength(0)
@@ -2093,72 +2462,6 @@ describe('reconnect and reattach', () => {
     client.close()
   })
 
-  it('retries only the retained session on explicit request and refuses input until attached', async () => {
-    const client = new WSClient(mockDispatcher())
-    const { session, firstWS } = await connectedSessionWithBackoff(client)
-    const exits = vi.fn()
-    session.onExit(exits)
-    firstWS.deliverBinary(encodeFrame(SID, new Uint8Array(9)))
-    firstWS.serverHangsUp()
-    vi.advanceTimersByTime(475)
-    await Promise.resolve()
-    const ws = socket()
-    ws.serverAccepts()
-    const firstAttach = ws.requests().find((r) => r.method === 'attach')!
-    ws.deliverText({
-      jsonrpc: '2.0',
-      id: firstAttach.id,
-      error: { code: -32000, message: 'replay unavailable' },
-    })
-    for (let i = 0; i < 8; i++) await Promise.resolve()
-    const attachmentStates: string[] = []
-    const unavailableMessages: string[] = []
-    session.onAttachment((state) => {
-      attachmentStates.push(state.kind)
-      if (state.kind === 'unavailable') unavailableMessages.push(state.message)
-    })
-    expect(attachmentStates).toEqual(['unavailable'])
-    // The card states the retryable fact in its own words; the RPC's
-    // diagnostic belongs in the log, not in a sentence a person reads.
-    expect(unavailableMessages[0]).not.toContain('replay unavailable')
-    expect(unavailableMessages[0]).toContain('not been confirmed ended')
-    expect(unavailableMessages[0]).toContain('retry the same session')
-    const restored = vi.fn()
-    client.onReconnectResult(restored)
-    await expect(session.intent('text', 'must not reach the shell')).rejects.toThrow('not attached')
-    expect(() => session.send('must not reach the shell')).toThrow('not attached')
-    expect(ws.requests().filter((r) => r.method === 'session.intent')).toHaveLength(0)
-    expect(ws.binaryFrames()).toHaveLength(0)
-
-    const retry = session.retryAttach()
-    const duplicate = session.retryAttach()
-    const attaches = ws.requests().filter((r) => r.method === 'attach')
-    expect(attaches).toHaveLength(2)
-    expect(attaches[1].params).toMatchObject({ sessionId: SID, offset: 9, ...OPEN_IDENTITY })
-    await expect(session.intent('key', 'Enter')).rejects.toThrow('not attached')
-    ws.deliverText({
-      jsonrpc: '2.0',
-      id: attaches[1].id,
-      result: { resumed: true, reset: false, from: 9 },
-    })
-    expect(await retry).toBe(true)
-    expect(await duplicate).toBe(true)
-    expect(attachmentStates).toEqual(['unavailable', 'attaching', 'attached'])
-    expect(restored).toHaveBeenCalledTimes(1)
-    expect(restored).toHaveBeenCalledWith({ resumed: 1, lost: 0 })
-    expect(exits).not.toHaveBeenCalled()
-    expect(ws.requests().filter((r) => r.method === 'open')).toHaveLength(0)
-    const input = session.intent('text', 'accepted')
-    const request = ws.requests().find((r) => r.method === 'session.intent')!
-    ws.deliverText({
-      jsonrpc: '2.0',
-      id: request.id,
-      result: { state: 'executed', bytesWritten: 8, fenceAfter: 9 },
-    })
-    await expect(input).resolves.toMatchObject({ state: 'executed' })
-    client.close()
-  })
-
   it.each(['sessions.live', 'attach'] as const)(
     'does not lose a foreign-bound session when its %s recovery request fails',
     async (failedMethod) => {
@@ -2265,11 +2568,12 @@ describe('reconnect and reattach', () => {
 
     await Promise.resolve() // P1 rejection → P2 rejection
     await Promise.resolve() // P2 rejection → catch handler fires
-    // The reattach-failure path is a LOSS: the tab consumes this as
-    // "mark, never destroy" (nocx-ictcq). Delivering a clean exit here
-    // would close the tab exactly when its session went away — the bug
-    // this bead was reopened for.
-    expect(exits).toEqual([{ sid: SID, cause: 'interrupted' }])
+    // NO LOSS IS MINTED HERE (task 5.5). Whether the connection is gone is
+    // pane.connection's answer, and a claim refusal is not that answer: the
+    // renderer used to turn it into an `interrupted` exit, which made it a
+    // second owner of the fact. What this layer does is mark the binding
+    // unavailable and let the connection owner say the rest.
+    expect(exits).toEqual([])
   })
 
   // THE COORDINATOR THIS CLIENT IS BOUND TO CAN BE REPLACED UNDER IT
@@ -2389,10 +2693,10 @@ describe('reconnect and reattach', () => {
     for (let i = 0; i < 5; i++) await Promise.resolve()
 
     expect(reconnectedWS.requests().filter((r) => r.method === 'attach')).toHaveLength(1)
-    // A session the replacement really does not hold IS gone, and the tab is
-    // marked rather than destroyed (nocx-ictcq) — the same answer the ordinary
-    // failed reattach gives.
-    expect(exits).toEqual(['interrupted'])
+    // A session the replacement really does not hold ends this binding, but
+    // the LOSS is the connection owner's to report (task 5.5); this layer
+    // mints nothing.
+    expect(exits).toEqual([])
   })
 
   it('answers a refusal that is not a foreign binding without asking what is live', async () => {
@@ -2423,8 +2727,9 @@ describe('reconnect and reattach', () => {
 
     // This backend holds the session or it does not, and it has just said which:
     // there is no second incarnation to claim under, so the list is not asked.
+    // The answer is the binding's, not a loss the renderer invents.
     expect(reconnectedWS.requests().filter((r) => r.method === 'sessions.live')).toHaveLength(0)
-    expect(exits).toEqual(['interrupted'])
+    expect(exits).toEqual([])
   })
 
   it('sends attach for multiple sessions on reconnect', async () => {
@@ -2529,143 +2834,13 @@ describe('reconnect and reattach', () => {
       await Promise.resolve()
     }
 
-    expect(reports).toEqual([{ resumed: 1, lost: 1 }])
+    expect(reports).toEqual([{ resumed: 1, lost: 0 }])
   })
 })
 
 // The reachability axis (nocx-iarf9). The renderer's half of the rule the
 // backend's record keeps: an observation is about one incarnation, and only a
 // newer one may replace what is already believed.
-describe('session.liveness notification', () => {
-  const liveness = (over: Record<string, unknown> = {}) => ({
-    jsonrpc: '2.0',
-    method: 'session.liveness',
-    params: {
-      sessionId: SID,
-      ...OPEN_IDENTITY,
-      liveness: 'unknown',
-      livenessEpoch: 2,
-      observedAt: '2026-08-17T10:00:00Z',
-      ...over,
-    },
-  })
-
-  it('delivers unknown for a session whose host stopped answering', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: string[] = []
-    session.onLiveness((l) => seen.push(`${l.liveness}@${l.livenessEpoch}`))
-
-    ws.deliverText(liveness())
-
-    expect(seen).toEqual(['unknown@2'])
-  })
-
-  it('delivers the return to alive', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: string[] = []
-    session.onLiveness((l) => seen.push(l.liveness))
-
-    ws.deliverText(liveness())
-    ws.deliverText(liveness({ liveness: 'alive', livenessEpoch: 3 }))
-
-    expect(seen).toEqual(['unknown', 'alive'])
-  })
-
-  // The epoch's whole job, on this side of the wire: a report that arrives
-  // late describes an older moment, and applying it would revive a belief the
-  // backend has already moved on from.
-  it('drops an observation that is not newer than the last applied', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: string[] = []
-    session.onLiveness((l) => seen.push(`${l.liveness}@${l.livenessEpoch}`))
-
-    ws.deliverText(liveness({ livenessEpoch: 5 }))
-    ws.deliverText(liveness({ liveness: 'alive', livenessEpoch: 4 }))
-    ws.deliverText(liveness({ liveness: 'alive', livenessEpoch: 5 }))
-
-    expect(seen).toEqual(['unknown@5'])
-  })
-
-  // The measurement, which is the half a surface actually DRAWS.
-  //
-  // This dispatcher does not hand the payload on: it rebuilds the fact field
-  // by field, and it used to name six of the eight. roundTripMs and slow were
-  // dropped in the reconstruction, so `slow` reached the renderer as undefined
-  // and connectionCondition answered `reachable` for every host — the pane's
-  // "this host is answering slowly" indicator could never draw, in production,
-  // however slow the host got (nocx-y3i0s; measured against a real sshd behind
-  // an 800ms link: the backend graded slow=true and published, and no
-  // indicator ever appeared in the document).
-  //
-  // The same shape as vault.status losing defaultProvider (AGENTS.md rule 5):
-  // the schema declares the field, the Go side marshals it, the renderer's
-  // generated type has it, and the one hand-written copy in between forgets
-  // it. Every test on this axis asserted the fields it was about, and none
-  // asserted "and the rest arrived too".
-  it('carries the round trip and its grade, which are what a surface draws', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: SessionLiveness[] = []
-    session.onLiveness((l) => seen.push(l))
-
-    ws.deliverText(liveness({ liveness: 'alive', livenessEpoch: 7, roundTripMs: 801, slow: true }))
-
-    expect(seen).toHaveLength(1)
-    expect(seen[0].slow).toBe(true)
-    expect(seen[0].roundTripMs).toBe(801)
-  })
-
-  // Absent stays absent. The contract says absent and zero are the same
-  // statement — "no measurement" — so inventing a 0 here would make a host
-  // that never answered read as one that answered instantly.
-  it('invents no measurement when the backend sent none', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: SessionLiveness[] = []
-    session.onLiveness((l) => seen.push(l))
-
-    ws.deliverText(liveness())
-
-    expect(seen).toHaveLength(1)
-    expect(seen[0].roundTripMs).toBeUndefined()
-    expect(seen[0].slow).toBeUndefined()
-  })
-
-  // A report naming another incarnation is about a different session that
-  // merely shares the id (nocx-3oupk), and a report for another session is not
-  // ours at all.
-  it('refuses a report from another incarnation or another session', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: string[] = []
-    session.onLiveness((l) => seen.push(l.liveness))
-
-    ws.deliverText(liveness({ instanceId: '00000000000000000000000000000000' }))
-    ws.deliverText(liveness({ sessionEpoch: 99 }))
-    ws.deliverText(liveness({ sessionId: OTHER_SID }))
-
-    expect(seen).toEqual([])
-  })
-
-  // The terminal half of the record never rides this axis — the exit
-  // notification owns it — so a payload carrying one is refused rather than
-  // handed to a tab that would then have two sources for "did it end".
-  it('refuses a terminal value on the reachability axis', async () => {
-    const { session, ws } = await connectedSession()
-    const seen: string[] = []
-    session.onLiveness((l) => seen.push(l.liveness))
-
-    ws.deliverText(liveness({ liveness: 'dead', livenessEpoch: 6 }))
-    ws.deliverText(liveness({ liveness: 'interrupted', livenessEpoch: 7 }))
-
-    expect(seen).toEqual([])
-  })
-})
-
-// ── session.observationChanged (nocx-szb40.3) ─────────────────────────────
-//
-// What an ENROLLED agent pane's screen is inviting, classified in the backend
-// where the grid lives. Guarded at the boundary like every other unsolicited
-// notification, and bound to the incarnation HERE — this is the one place that
-// holds the (instanceId, sessionEpoch) pair the open ack minted, so every
-// consumer downstream inherits the binding instead of remembering it.
 describe('session.observationChanged notification', () => {
   const observation = (over: Record<string, unknown> = {}) => ({
     jsonrpc: '2.0',
@@ -2881,6 +3056,34 @@ describe('reclaiming a live session', () => {
     const late: (SessionRecovery | null)[] = []
     session.onRecoveryChanged(() => late.push(session.recovered))
     expect(late.map((recovered) => recovered?.produced)).toEqual([12_000])
+  })
+
+  it("keeps a session's integration fact when the same session is claimed again", async () => {
+    const { client, ws } = await freshClient()
+    const firstClaim = client.reclaimSession(liveEntry({ replayFrom: 5_000 }))
+    await answerRecoveryStatus(ws, { produced: 5_000 })
+    answerLast(ws, 'attach', { resumed: true, reset: false, from: 5_000 })
+    await firstClaim
+
+    const fact: SessionIntegrationChanged = {
+      sessionId: SID,
+      ...OPEN_IDENTITY,
+      status: 'integrated',
+      shell: '/bin/bash',
+    }
+    ws.deliverText({ jsonrpc: '2.0', method: 'session.integrationChanged', params: fact })
+
+    // The pane observes the replacement through pane.connection and claims it;
+    // the claim registers the session a second time. The fact that arrived in
+    // between is the one the pane must still read.
+    const secondClaim = client.reclaimSession(liveEntry({ replayFrom: 5_000 }))
+    await answerRecoveryStatus(ws, { produced: 5_000 })
+    answerLast(ws, 'attach', { resumed: true, reset: false, from: 5_000 })
+    const second = await secondClaim
+
+    const seen: SessionIntegrationChanged[] = []
+    second.onIntegrationChanged((received) => seen.push(received))
+    expect(seen).toEqual([fact])
   })
 
   it('asks the backend what is live instead of its own memory', async () => {

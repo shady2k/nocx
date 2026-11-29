@@ -60,10 +60,6 @@ const (
 	OpUname = "uname"
 	// OpHome answers where the account's home directory is.
 	OpHome = "home"
-	// OpSamplePorts runs ONE rung of port discovery's ladder, named by the
-	// caller. The rung is a member of a closed set and not a command: the
-	// caller chooses WHICH probe to run, and the helper owns what it is.
-	OpSamplePorts = "sample-ports"
 	// OpCompletion runs the shell-completion probe for one line at one caret.
 	//
 	// It carries the line, and that is not a command crossing: the line is an
@@ -75,6 +71,23 @@ const (
 	// invalidation probe, or the full scan. Two members of a closed set rather
 	// than a flag, because the two are bounded differently.
 	OpCommandNames = "command-names"
+	// OpInflate decompresses ONE file on the far host, in place, with the
+	// host's own gzip (nocx-evj4b.1.3).
+	//
+	// It exists because the one step of an ssh open that scales with the link
+	// is the helper install: 15.3 MB, ~30 s at 0.5 MB/s, paid by every host
+	// after every update. The artifact is already gzip on this side; sending
+	// the bytes the app already carries and letting the host write the file it
+	// is going to write anyway is the difference between 15.3 MB and ~5 MB
+	// crossing the link.
+	//
+	// The PATH is the only argument, and it arrives as an ARGUMENT to a fixed
+	// command (remoteprobe.InflateCommand quotes it): no caller text becomes
+	// shell syntax, the same rule OpCompletion states for its line. A host with
+	// no gzip answers with gzip's own exit status and the caller falls back to
+	// the plain upload — this op is an optimisation and never a requirement
+	// (remote-helper design D20, amended).
+	OpInflate = "inflate"
 )
 
 // LeaseParams asks for one pooled reference to a resolved destination.
@@ -86,6 +99,9 @@ const (
 // and holds the binding.
 type LeaseParams struct {
 	Destination SSHDestination `json:"destination"`
+	// HostKeyFingerprint pins this acquisition to a previously accepted host key.
+	// Empty leaves verification to the ordinary known_hosts policy.
+	HostKeyFingerprint string `json:"hostKeyFingerprint,omitempty"`
 	// AcceptOnTrust is the coordinator's answer to "may a host key this host
 	// has never presented be recorded", carried exactly as `probe` carries it:
 	// the helper may not decide that for itself. False is the ordinary value
@@ -152,31 +168,6 @@ type HomeResult struct {
 	Home string `json:"home"`
 }
 
-// PortProbe names one rung of the port-discovery ladder, in the spellings
-// internal/discovery uses for them (the name is what a person sees reported as
-// "which dialect produced this sample").
-//
-// The two halves are spelled here rather than imported because this package is
-// the wire's leaf: it is linked by every helper, including the untagged artifact
-// deployed to somebody else's host. TestPortProbeSpellingsMatchTheProbeVocabulary
-// is the guard that keeps the two in step, and it lives with the code that
-// converts between them (internal/helper/sshsvc).
-type PortProbe string
-
-const (
-	PortSS             PortProbe = "ss"
-	PortNetstat        PortProbe = "netstat"
-	PortBusyboxNetstat PortProbe = "busybox-netstat"
-	PortLsof           PortProbe = "lsof"
-	PortSockstat       PortProbe = "sockstat"
-)
-
-// SamplePortsParams runs one ladder rung.
-type SamplePortsParams struct {
-	ProbeRunParams
-	Probe PortProbe `json:"probe"`
-}
-
 // CompletionParams runs the completion probe for one line at one caret.
 //
 // Cwd and Line are the user's and they are the reason the command is composed
@@ -191,6 +182,17 @@ type CompletionParams struct {
 	Pos   int    `json:"pos"`
 	Limit int    `json:"limit"`
 	Nonce string `json:"nonce"`
+}
+
+// InflateParams decompresses one `.gz` file in place on the far host.
+//
+// The path is ABSOLUTE and inside the install directory the caller just wrote;
+// the helper appends it to a fixed command as a quoted argument
+// (remoteprobe.InflateCommand), so an unusable path is refused by name rather
+// than reaching a shell.
+type InflateParams struct {
+	ProbeRunParams
+	Path string `json:"path"`
 }
 
 // CommandNamesPhase names which half of the PATH enumeration to run.

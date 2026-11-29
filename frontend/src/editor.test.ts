@@ -116,18 +116,31 @@ describe('CommandEditor', () => {
     }
   })
 
-  it('Enter hides+clears before submit (atomic handoff)', () => {
+  // ADR-0004 §2 step 1 hid the box before sending anything; ADR-tqjt5rkk keeps
+  // the OWNERSHIP half of that step and leaves the PAINT to the host's submit
+  // grace, so a command that returns in a few milliseconds no longer flashes
+  // the composer off the screen and back.
+  it('Enter empties the draft and gives the keyboard up before submit; the box stays drawn (ADR-tqjt5rkk)', () => {
     const { ed, view, submit, order } = setup()
     ed.show()
     ed.insertText('echo hi')
     submit.mockImplementation((d: string) => order.push(`visible@submit:${ed.isVisible}|${d}`))
     enter(view)
     expect(submit).toHaveBeenCalledWith('echo hi')
-    expect(order[0]).toBe('visible@submit:false|echo hi') // hidden BEFORE submit
+    expect(order[0]).toBe('visible@submit:false|echo hi') // the keys are gone BEFORE submit
+    // The box is where it was. It is not an input surface any more — inert is
+    // what a click and the caret find — and nothing the person types from here
+    // reaches it: the host has already taken the keyboard to the grid.
+    expect(ed.root.style.display).toBe('')
+    expect(ed.root.hasAttribute('inert')).toBe(true)
+    expect(ed.root.contains(document.activeElement)).toBe(false)
 
     // The clear half of the handoff, observed publicly: the next prompt shows
     // an empty editor — had 'echo hi' survived, this submit would carry it.
+    // Showing it again is what the host does when the shell comes back inside
+    // the grace, and it hands the keyboard back with the box.
     ed.show()
+    expect(ed.root.hasAttribute('inert')).toBe(false)
     ed.insertText('fresh')
     enter(view)
     expect(submit).toHaveBeenLastCalledWith('fresh')
@@ -429,6 +442,31 @@ describe('CommandEditor', () => {
     expect(context(container).textContent).toContain('srv/nocx')
   })
 
+  it('names the saved connection first, then its host (nocx-ouru5.1.2)', () => {
+    // The owner saw 'dev@<ip> : ~' with no sign of the connection's own name.
+    // Both, the name first and the host beside it.
+    const { ed, container } = setup()
+    ed.show()
+    ed.setCwd('/srv/nocx')
+    ed.setLocation('root@192.0.2.57', 'Production')
+    const parts = [...context(container).querySelectorAll('.ui-prompt-context__part')].map(
+      (p) => p.textContent,
+    )
+    expect(parts).toEqual(['Production', 'root@192.0.2.57', '/srv/nocx'])
+    // The host is still the strong half: it is the answer to "where does
+    // Enter go", and the name is what the person called it.
+    const strong = context(container).querySelector('[data-emphasis="strong"]')
+    expect(strong?.textContent).toBe('root@192.0.2.57')
+  })
+
+  it('a connection with no name keeps the host alone (nocx-ouru5.1.2)', () => {
+    const { ed, container } = setup()
+    ed.show()
+    ed.setLocation('root@192.0.2.57')
+    expect(context(container).querySelector('[data-part="name"]')).toBeNull()
+    expect(context(container).querySelector('.ui-prompt-context__divider')).toBeNull()
+  })
+
   it('a local session names no host at all (nocx-3779)', () => {
     const { ed, container } = setup()
     ed.show()
@@ -662,7 +700,7 @@ describe('CommandEditor', () => {
     expect(submit).toHaveBeenCalledWith('a\nb')
   })
 
-  it('a throwing submit leaves the editor hidden and cleared (state consistent)', () => {
+  it('a throwing submit leaves the editor cleared and its keys given up (state consistent)', () => {
     const { ed, view } = setup({
       submit: (d: string) => {
         throw new Error(`submit exploded on ${d}`)
@@ -675,8 +713,9 @@ describe('CommandEditor', () => {
     // process 'uncaughtException' (failing the run) unless a user error
     // listener exists. So the throw cannot be observed with toThrow here; in a
     // real browser it surfaces as an uncaught error AFTER the handoff. What
-    // matters is the editor's state: the handoff (clear + hide) already
-    // completed before the throw.
+    // matters is the editor's state: the handoff (clear + release the keys)
+    // already completed before the throw, and the host's grace still holds the
+    // box on its own clock, so nothing is left half-owned.
     const swallowWindowError = () => {}
     window.addEventListener('error', swallowWindowError)
     try {
@@ -1231,14 +1270,16 @@ describe('the model chip (nocx-rikz5)', () => {
   it('names the endpoint and the model, each with the full value as its title and accessible name', () => {
     const { ed } = setup()
     const model = 'deepseek/deepseek-v4-flash-0731-preview'
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model })
     expect(textsOf(ed)).toEqual(['openrouter', model])
     const [endpointChip, modelChip] = chipsOf(ed)
     expect(endpointChip.title).toBe('openrouter')
-    expect(endpointChip.getAttribute('aria-label')).toBe('Answers with openrouter. Open Endpoints.')
+    expect(endpointChip.getAttribute('aria-label')).toBe(
+      'Answers with openrouter. Open agent settings.',
+    )
     expect(modelChip.title).toBe(model)
     expect(modelChip.getAttribute('aria-label')).toBe(
-      `Answers with the model ${model}. Open Roles.`,
+      `Answers with the model ${model}. Open agent settings.`,
     )
   })
 
@@ -1246,21 +1287,21 @@ describe('the model chip (nocx-rikz5)', () => {
     const { ed } = setup()
     const opened: string[] = []
     ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     const [endpointChip, modelChip] = chipsOf(ed)
     endpointChip.click()
     modelChip.click()
-    expect(opened).toEqual(['endpoints', 'roles'])
+    expect(opened).toEqual(['agent-installed', 'agent-installed'])
   })
 
   it('carries one rung sentence when the role does not resolve, and opens the page it names', () => {
     const { ed } = setup()
     const opened: string[] = []
     ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'endpoints' })
+    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'agent-installed' })
     expect(textsOf(ed)).toEqual(['Add an endpoint first'])
     chipsOf(ed)[0].click()
-    expect(opened).toEqual(['endpoints'])
+    expect(opened).toEqual(['agent-installed'])
   })
 
   it('a rung no page repairs is not a control — the chip is disabled and clicking it does nothing', () => {
@@ -1285,12 +1326,12 @@ describe('the model chip (nocx-rikz5)', () => {
     const opened: string[] = []
     ed.onModelChipClick((page) => opened.push(page))
     ed.setModelChip({ kind: 'action', text: 'unavailable', page: null })
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     const [endpointChip, modelChip] = chipsOf(ed)
     expect((endpointChip as HTMLButtonElement).disabled).toBe(false)
     expect((modelChip as HTMLButtonElement).disabled).toBe(false)
     modelChip.click()
-    expect(opened).toEqual(['roles'])
+    expect(opened).toEqual(['agent-installed'])
   })
 
   it('one click is one call however many states the chip has worn', () => {
@@ -1300,16 +1341,16 @@ describe('the model chip (nocx-rikz5)', () => {
     const { ed } = setup()
     const opened: string[] = []
     ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'action', text: 'Choose a model', page: 'roles' })
-    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'endpoints' })
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'action', text: 'Choose a model', page: 'agent-installed' })
+    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'agent-installed' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     chipsOf(ed)[1].click()
-    expect(opened).toEqual(['roles'])
+    expect(opened).toEqual(['agent-installed'])
   })
 
   it('null takes both chips away again — a Run target has no model to name', () => {
     const { ed } = setup()
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     expect(textsOf(ed)).toHaveLength(2)
     ed.setModelChip(null)
     expect(textsOf(ed)).toEqual([])
@@ -1317,7 +1358,7 @@ describe('the model chip (nocx-rikz5)', () => {
 
   it('is a kit ghost Button that truncates, in the controls group (spec §5.2)', () => {
     const { ed } = setup()
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     for (const chip of chipsOf(ed)) {
       expect(chip.classList.contains('ui-button')).toBe(true)
       expect(chip.dataset.truncate).toBe('true')
@@ -1336,7 +1377,7 @@ describe('the grant chip (nocx-wcswn)', () => {
     const grant = controls.querySelector<HTMLElement>('[data-control="grant"]')!
     expect(grant.classList.contains('ui-button')).toBe(true)
     expect([...controls.children].indexOf(grant)).toBe(controls.children.length - 1)
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     expect([...controls.children].indexOf(grant)).toBe(controls.children.length - 1)
   })
 

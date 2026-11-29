@@ -9,8 +9,8 @@ package content
 // codepoint count or column width departs from the default (one codepoint,
 // one column), and style runs measured in columns; a trailing run of
 // ordinary default blank cells is omitted rather than sent, since a stored
-// row carries no frame geometry to pad against and the reader (BlockRowsText,
-// frontend/src/scrollback/block-rows.ts) treats a shorter row as ending
+// row carries no frame geometry to pad against and the readers (BlockRowsTextAfter,
+// frontend/src/scrollback/block-rows.ts) treat a shorter row as ending
 // there.
 //
 // The Go shapes are declared HERE rather than borrowed from
@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -45,12 +46,20 @@ type blockRowsLine struct {
 // blockRow is one physical line of the screen, in the text+marks+runs shape
 // contracts/ledger.blockRows.schema.json declares. Marks and runs are
 // omitted (nil, dropped by omitempty) when the row needs neither.
+//
+// RUNS IS PRE-ENCODED JSON, exactly as sessionruntime's frameRow carries it
+// (nocx-4y82c.1.5): the shape it used to hold — [][2]any, two interface
+// values per run — costs two extra allocations per style run under Go 1.27's
+// encoding/json/v2, which makes each interface value addressable before
+// marshalling it. This encoder is the frame encoder's declared mirror, so it
+// takes the same shape; TestBlockRowsEncoder_MatchesTheFrameEncoderOnTheSameRows
+// is what keeps the two byte-identical.
 type blockRow struct {
-	Text         string   `json:"text"`
-	Marks        [][3]int `json:"marks,omitempty"`
-	Runs         [][2]any `json:"runs,omitempty"`
-	Wrap         bool     `json:"wrap,omitempty"`
-	Continuation bool     `json:"continuation,omitempty"`
+	Text         string          `json:"text"`
+	Marks        [][3]int        `json:"marks,omitempty"`
+	Runs         json.RawMessage `json:"runs,omitempty"`
+	Wrap         bool            `json:"wrap,omitempty"`
+	Continuation bool            `json:"continuation,omitempty"`
 }
 
 // encodeBlockRowsLine renders one departed row as one stored line, newline
@@ -62,16 +71,28 @@ func encodeBlockRowsLine(from uint64, row emulator.Row) ([]byte, error) {
 	cells := trimStoredTrailingCells(row.Cells)
 	var text strings.Builder
 	var marks [][3]int
-	var runs [][2]any
+	// A stack buffer for the runs array: a row with a couple of runs never
+	// reaches the heap, and one that does grows the same way any append does.
+	var runsBuf [128]byte
+	runs := runsBuf[:0]
+	runCount := 0
+	firstRunIsDefault := false
 	var runStyle emulator.Style
 	var runLength int
 	flush := func() {
 		if runLength == 0 {
 			return
 		}
-		runs = append(runs, [2]any{encodeBlockStyleValue(runStyle), runLength})
+		if runCount > 0 {
+			runs = append(runs, ',')
+		} else {
+			firstRunIsDefault = runStyle == (emulator.Style{})
+		}
+		runs = appendBlockStyleRun(runs, runStyle, runLength)
+		runCount++
 		runLength = 0
 	}
+	runs = append(runs, '[')
 	pos := 0
 	for _, cell := range cells {
 		if runLength > 0 && cell.Style == runStyle {
@@ -103,8 +124,9 @@ func encodeBlockRowsLine(from uint64, row emulator.Row) ([]byte, error) {
 		Wrap:         row.Wrap,
 		Continuation: row.Continuation,
 	}}
-	if !isImplicitDefaultBlockRuns(runs) {
-		line.Row.Runs = runs
+	if runCount > 0 && !(runCount == 1 && firstRunIsDefault) {
+		runs = append(runs, ']')
+		line.Row.Runs = json.RawMessage(runs)
 	}
 	raw, err := json.Marshal(line)
 	if err != nil {
@@ -113,33 +135,77 @@ func encodeBlockRowsLine(from uint64, row emulator.Row) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// isImplicitDefaultBlockRuns mirrors sessionruntime's isImplicitDefaultRuns:
-// true when runs is exactly the one a reader assumes when `runs` is absent
-// — a single run of the default style.
-func isImplicitDefaultBlockRuns(runs [][2]any) bool {
-	if len(runs) != 1 {
-		return false
+// appendBlockStyleRun writes one `[style, columns]` run in the bytes the
+// encoder used to produce for [][2]any{style, length}: the bare integer 0 for
+// the default style, or the five style numbers in one array. It mirrors
+// sessionruntime's appendStyleRun, and the cross-encoder test is what keeps
+// the two producing the same bytes.
+func appendBlockStyleRun(runs []byte, style emulator.Style, length int) []byte {
+	runs = append(runs, '[')
+	if style == (emulator.Style{}) {
+		runs = append(runs, '0')
+	} else {
+		runs = append(runs, '[')
+		runs = strconv.AppendInt(runs, int64(encodeBlockColorValue(style.Foreground)), 10)
+		runs = append(runs, ',')
+		runs = strconv.AppendInt(runs, int64(encodeBlockColorValue(style.Background)), 10)
+		runs = append(runs, ',')
+		runs = strconv.AppendInt(runs, int64(encodeBlockColorValue(style.UnderlineColor)), 10)
+		runs = append(runs, ',')
+		runs = strconv.AppendInt(runs, int64(style.Attributes), 10)
+		runs = append(runs, ',')
+		runs = strconv.AppendInt(runs, int64(style.Underline), 10)
+		runs = append(runs, ']')
 	}
-	style, ok := runs[0][0].(int)
-	return ok && style == 0
+	runs = append(runs, ',')
+	runs = strconv.AppendInt(runs, int64(length), 10)
+	return append(runs, ']')
 }
 
-// BlockRowsText turns a stored rows artifact into the plain text a block
-// reader needs. Styles are intentionally ignored; a mark's width is read
-// only to tell a spacer head from ordinary text (neither carries text, so
-// both already read as blank once hasText is false), and continuation rows
-// belong to the logical line above.
-func BlockRowsText(chunks [][]byte) (string, error) {
-	var body bytes.Buffer
-	for _, chunk := range chunks {
-		_, _ = body.Write(chunk)
+// BlockRowsOutputStart reads a block rows artifact's recorded output start
+// (nocx-4y82c.1.11) out of its payload: the absolute row a stored line's
+// `from` counts from. Zero means no mark was ever recorded, and then every
+// stored row belongs to the block's body.
+func BlockRowsOutputStart(payload string) uint64 {
+	var p struct {
+		OutputStartRow *uint64 `json:"outputStartRow"`
+	}
+	if strings.TrimSpace(payload) == "" {
+		return 0
+	}
+	if err := json.Unmarshal([]byte(payload), &p); err != nil || p.OutputStartRow == nil {
+		return 0
+	}
+	return *p.OutputStartRow
+}
+
+// BlockRowsTextAfter turns a stored rows artifact into the plain text a
+// block reader needs. Styles are intentionally ignored; a mark's width is
+// read only to tell a spacer head from ordinary text (neither carries text,
+// so both already read as blank once hasText is false), and continuation
+// rows belong to the logical line above.
+//
+// The chunks are decoded in place through one reader instead of being
+// copied into a single buffer first (nocx-4y82c.1.23), and the logical
+// lines are written as they are decoded instead of being grown one
+// concatenation at a time.
+//
+// startRow is the artifact payload's outputStartRow (nocx-4y82c.1.11): the
+// lines below it are the command's own echo and redraw, which no reader
+// shows. startRow 0 is every line, the unchanged read.
+func BlockRowsTextAfter(chunks [][]byte, startRow uint64) (string, error) {
+	readers := make([]io.Reader, len(chunks))
+	for i, chunk := range chunks {
+		readers[i] = bytes.NewReader(chunk)
 	}
 
-	var lines []string
-	decoder := json.NewDecoder(&body)
+	var out strings.Builder
+	hasRow := false
+	decoder := json.NewDecoder(io.MultiReader(readers...))
 	for {
 		var line struct {
-			Row struct {
+			From uint64 `json:"from"`
+			Row  struct {
 				Text         string     `json:"text"`
 				Marks        [][3]int64 `json:"marks"`
 				Continuation bool       `json:"continuation"`
@@ -151,22 +217,18 @@ func BlockRowsText(chunks [][]byte) (string, error) {
 			}
 			return "", fmt.Errorf("content: block rows: decode stored line: %w", err)
 		}
+		if line.From < startRow {
+			continue
+		}
 		rowText, err := blockRowPlainText(line.Row.Text, line.Row.Marks)
 		if err != nil {
 			return "", err
 		}
-		if line.Row.Continuation && len(lines) > 0 {
-			lines[len(lines)-1] += rowText
-		} else {
-			lines = append(lines, rowText)
-		}
-	}
-	var out bytes.Buffer
-	for i, line := range lines {
-		if i > 0 {
+		if hasRow && !line.Row.Continuation {
 			out.WriteByte('\n')
 		}
-		out.WriteString(line)
+		out.WriteString(rowText)
+		hasRow = true
 	}
 	return out.String(), nil
 }
@@ -198,9 +260,9 @@ func blockRowPlainText(text string, marks [][3]int64) (string, error) {
 	return strings.TrimRight(out.String(), " "), nil
 }
 
-// storedCell is the fully expanded (column-indexed) form BlockRowsText and
-// trimStoredTrailingCells's callers read: what decodeStoredRowCells rebuilds
-// from a row's text+marks, spacers synthesised back in.
+// storedCell is the fully expanded (column-indexed) form BlockRowsTextAfter
+// reads: what decodeStoredRowCells rebuilds from a row's text+marks,
+// spacers synthesised back in.
 type storedCell struct {
 	grapheme string
 	width    int
@@ -209,7 +271,7 @@ type storedCell struct {
 
 // decodeStoredRowCells rebuilds the column-indexed cells a stored row's
 // text+marks encode — the read half of encodeBlockRowsLine's write half,
-// used by BlockRowsText. It does not need runs (styles are not part of
+// used by BlockRowsTextAfter. It does not need runs (styles are not part of
 // plain text) and does not pad to any column count: a stored row carries no
 // frame geometry, and nothing here needs the untouched tail a live frame
 // pads back in.
@@ -261,21 +323,6 @@ func isDefaultBlankCell(cell emulator.Cell) bool {
 		!cell.HasText &&
 		cell.Width == emulator.WidthNarrow &&
 		cell.Style == (emulator.Style{})
-}
-
-// encodeBlockStyleValue mirrors sessionruntime's encodeStyleValue: the bare
-// integer 0 for the all-default style, or the 5-element tuple otherwise.
-func encodeBlockStyleValue(style emulator.Style) any {
-	if style == (emulator.Style{}) {
-		return 0
-	}
-	return [5]int{
-		encodeBlockColorValue(style.Foreground),
-		encodeBlockColorValue(style.Background),
-		encodeBlockColorValue(style.UnderlineColor),
-		int(style.Attributes),
-		int(style.Underline),
-	}
 }
 
 // encodeBlockColorValue mirrors sessionruntime's encodeColorValue: 0

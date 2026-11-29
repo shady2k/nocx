@@ -55,22 +55,21 @@ import {
   answerPermission,
   appReadyForInput,
   bindEndpoint,
+  ensureAssistantVault,
   clickIntoEditor,
-  createAiEndpoint,
   promptReady,
-  setDefaultModel,
   settingsReady,
   VaultBackend,
 } from './harness'
 import { readStand } from './stand'
+import { configurePiHome } from './pi-home'
 import { FakeOpenAI } from './fake-openai'
+import { rpc } from './sshd-fixture'
 
 const serverBin = () => readStand().server
 
 const TITLE = '.nocx-tab-title'
 const INPUT = '.pane.active .nocx-editor-input'
-const SETTINGS_AI_NAV = '.ui-grouped-nav__item[data-item="endpoints"]'
-const SETTINGS_ROLES_NAV = '.ui-grouped-nav__item[data-item="roles"]'
 const SETTINGS_POLICY_NAV = '.ui-grouped-nav__item[data-item="policy"]'
 /* `echo` resolves to observe; `session.run` can also reach mutate-destructive. */
 const APPROVAL_TITLE = 'This action needs your approval'
@@ -97,11 +96,9 @@ test.beforeAll(async () => {
   fake = new FakeOpenAI()
   await fake.start()
   const root = mkdtempSync(join(tmpdir(), 'nocx-4em1z-e2e-'))
-  // `true` = no Secret Service for this backend: the container has no
-  // keychain to ask, and the derived content key makes the vault available
-  // without user setup — the arrangement the other agent specs use.
+  // This backend and real pi share the disposable home.
   backend = new VaultBackend(serverBin(), { root })
-  endpoint = await backend.start()
+  endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
 })
 
 test.afterAll(async () => {
@@ -123,39 +120,6 @@ function recordAskSessions(page: Page): string[] {
     })
   })
   return ids
-}
-
-/** One JSON-RPC call on a socket of the test's own, against the backend the
- *  page is bound to. The page's client is the product's and is not reachable
- *  from here; this asks the same server the same question. */
-async function rpc(
-  page: Page,
-  ep: { port: number; token: string },
-  method: string,
-  params: unknown,
-): Promise<Record<string, unknown>> {
-  return page.evaluate(
-    (a: { p: number; t: string; m: string; par: unknown }) =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${a.p}/session`, `nocx.token.${a.t}`)
-        const timer = setTimeout(() => reject(new Error('rpc timeout')), 15_000)
-        ws.onopen = () =>
-          ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: a.m, params: a.par }))
-        ws.onerror = () => {
-          clearTimeout(timer)
-          reject(new Error('rpc socket error'))
-        }
-        ws.onmessage = (ev) => {
-          if (typeof ev.data !== 'string') return
-          const msg = JSON.parse(ev.data) as Record<string, unknown>
-          if (msg.id !== 1) return
-          clearTimeout(timer)
-          ws.close()
-          resolve((msg.result ?? { error: msg.error }) as Record<string, unknown>)
-        }
-      }),
-    { p: ep.port, t: ep.token, m: method, par: params },
-  )
 }
 
 /**
@@ -280,20 +244,9 @@ test.describe('a restored pane knows what each block was (nocx-4em1z)', () => {
     await appReadyForInput(page)
 
     // ── The assistant is configured, and `run` is allowed to run ──────────
-    await openSettings(page, SETTINGS_AI_NAV)
-    await expect(page.locator('.ep-root')).toBeVisible({ timeout: 10_000 })
-    const endpointName = `E2E Restore ${nonce}`
-    await createAiEndpoint(page, {
-      name: endpointName,
-      baseUrl: fake.baseUrl(),
-      models: ['e2e-model'],
-      key: `e2e-key-${nonce}`,
-      vaultPassphrase: `vault-pass-${nonce}`,
-    })
-    await page.locator(SETTINGS_ROLES_NAV).click()
-    await setDefaultModel(page, endpointName, 'e2e-model')
-
-    await page.locator(SETTINGS_POLICY_NAV).click()
+    await ensureAssistantVault(page, endpoint, `vault-pass-${nonce}`)
+    await page.locator(TITLE).first().click()
+    await openSettings(page, SETTINGS_POLICY_NAV)
     for (const effect of ['observe', 'mutate-destructive'] as const) {
       await answerPermission(page, effect, 'Allowed')
     }

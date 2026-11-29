@@ -134,7 +134,7 @@ export async function settingsReady(page: Page): Promise<void> {
  * Russian where it expects English and fails for a reason that has nothing to
  * do with what it measures. Measured on the #745 run: one spec failed at its
  * own assertion, and twenty-four in chromium-2 and eighteen in webkit-1 failed
- * behind it (`proof-matrix`, `sidebar`, `tabs`, `notes`, `skills-switch-column`,
+ * behind it (`proof-matrix`, `sidebar`, `tabs`, `notes`,
  * `renderer-memory-soak` waiting for `[aria-label="Close tab"]`,
  * `shell-startup-visibility` reading «Локальная оболочка`).
  *
@@ -233,6 +233,58 @@ export async function clickIntoEditor(
   opts: { button?: 'left' | 'right' } = {},
 ): Promise<void> {
   await page.locator('.pane.active .nocx-editor-input').click({ button: opts.button ?? 'left' })
+}
+
+declare global {
+  interface Window {
+    __nocxToastMessages?: string[]
+  }
+}
+
+/**
+ * Remember every toast the product draws, from before the first application
+ * script runs.
+ *
+ * It observes the RENDERED element — the kit's own `.ui-toast__message`, the
+ * thing a person sees — and not the `notify.toast` frame, so a build that
+ * received the push and failed to present it is still a failure here.
+ *
+ * The memory is what makes a claim about a toast that AUTO-DISMISSES safe: a
+ * bare `toBeVisible` is a bet on looking before the four-second timer runs out
+ * (frontend/src/ui/toast.tsx), and a spec that loses that bet on a slow runner
+ * reports a missing toast that was drawn.
+ */
+export async function recordToasts(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__nocxToastMessages = []
+    const harvest = (node: Node): void => {
+      if (!(node instanceof HTMLElement)) return
+      const toasts = node.matches('.ui-toast') ? [node] : [...node.querySelectorAll('.ui-toast')]
+      for (const el of toasts) {
+        window.__nocxToastMessages!.push(el.querySelector('.ui-toast__message')?.textContent ?? '')
+      }
+    }
+    const observe = (): void => {
+      new MutationObserver((records) => {
+        for (const record of records) record.addedNodes.forEach(harvest)
+      }).observe(document.documentElement, { childList: true, subtree: true })
+    }
+    if (document.documentElement) observe()
+    else document.addEventListener('DOMContentLoaded', observe)
+  })
+}
+
+/** Wait until the product has drawn a toast carrying `text`. The budget is a
+ *  hang detector, not a claim about how fast a shared runner is: this
+ *  predicate spans a real pty, the OSC parser, a round trip to the backend's
+ *  ingress, the router, the toast sink and a push back to the renderer. */
+export async function expectToast(page: Page, text: string): Promise<void> {
+  await baseExpect
+    .poll(async () => page.evaluate(() => window.__nocxToastMessages ?? []), {
+      timeout: 30_000,
+      message: `no toast ever carried ${JSON.stringify(text)}`,
+    })
+    .toContain(text)
 }
 
 // vite serves the page alone, so nothing installs the wails runtime — the
@@ -606,21 +658,17 @@ async function resetStand(): Promise<void> {
       })
     }
     // AND THE UI STATE, which is a second document and a second way for one
-    // spec to decide the next one's result. Since nocx-mqie.1 the sidebar's
-    // collapse and its ACTIVE VIEW are remembered across a renderer, so a
-    // spec that opened Git leaves Git open — and every view button is a
-    // TOGGLE, so the next spec's `click()` on that view closes the panel
-    // instead of opening it. That is why the git-panel specs alternated
-    // pass/fail down the file: the branch badge was in the DOM and `hidden`,
-    // which is what a toggled-shut panel looks like.
+    // spec to decide the next one's result. It carries the panel's WIDTH and
+    // the tab in front; which PANEL a tab shows is the tab's own, on its
+    // layout row (nocx-ouru5.1.18), and closing every pane above leaves a
+    // fresh replacement tab with no panel — which the next boot seeds with
+    // the declared default (the first registered view), exactly as a fresh
+    // profile starts.
     //
     // Written as the whole document, because `uistate.set` takes the whole
-    // renderer half (ADR-0048) — and to the DECLARED defaults rather than to
-    // "no view", because they are what a fresh profile has: the panel open on
-    // the first registered view. `activeViewId: ''` is repaired to that same
-    // first view on mount, so the two agree.
+    // renderer half (ADR-0048).
     await wire.call('uistate.set', {
-      sidebar: { collapsed: false, activeViewId: '', width: 240 },
+      sidebar: { width: 240 },
       activeTab: '',
     })
     // AND THE NOTES LIBRARY, which is the third durable document a spec can
@@ -947,6 +995,33 @@ export async function readVaultState(
   } finally {
     wire.close()
   }
+}
+
+/** Initialize protection for tool-result screening without creating an endpoint.
+ * Leaves Settings open after setup; callers choose their next surface. */
+export async function ensureAssistantVault(
+  page: Page,
+  endpoint: BackendEndpoint,
+  passphrase: string,
+): Promise<void> {
+  const state = await readVaultState(endpoint)
+  if (state === 'unsealed') return
+  if (state === 'sealed') {
+    const wire = await openControlPlane(endpoint.port, endpoint.token)
+    try {
+      await wire.call('vault.unseal', { means: 'passphrase', secret: passphrase })
+    } finally {
+      wire.close()
+    }
+  } else {
+    await page.keyboard.press('ControlOrMeta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="vault"]').click()
+    await baseExpect(page.getByText('Where it is stored')).toBeVisible()
+    await page.getByRole('button', { name: 'Set up protection', exact: true }).click()
+    await setUpVaultThroughTheSheet(page, passphrase)
+  }
+  await baseExpect.poll(() => readVaultState(endpoint)).toBe('unsealed')
 }
 
 /**

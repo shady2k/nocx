@@ -32,7 +32,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +42,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/helper/sshsvc"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -149,8 +149,8 @@ func startProbeStackWithStore(t *testing.T, srv *pwSSHServer, store credential.R
 	// credential resolver's authority, and the resolver of the destination. It
 	// dials NOTHING in this file — a dial would mean the migration had not
 	// happened.
-	khPath := filepath.Join(t.TempDir(), "known_hosts")
-	coordinatorClient, err := ssh.NewReal(logger, ssh.WithKnownHostsFile(khPath))
+	khPath := knownHostsIn(t, home)
+	coordinatorClient, err := ssh.NewReal(logger)
 	if err != nil {
 		t.Fatalf("coordinator ssh client: %v", err)
 	}
@@ -172,7 +172,7 @@ func startProbeStackWithStore(t *testing.T, srv *pwSSHServer, store credential.R
 		t.Fatalf("serving this machine's endpoint: %v", err)
 	}
 
-	svc := sshsvc.New(helperClient, discardLogger(t))
+	svc := sshsvc.New(sshconn.New(helperClient, log.NewSlogAdapter(discardLogger(t))), discardLogger(t))
 	wire := &wireLog{}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -220,8 +220,8 @@ func noHelperStack(t *testing.T) *probeStack {
 	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	logger := log.NewSlogAdapter(discardLogger(t))
-	khPath := filepath.Join(t.TempDir(), "known_hosts")
-	client, err := ssh.NewReal(logger, ssh.WithKnownHostsFile(khPath))
+	khPath := knownHostsIn(t, home)
+	client, err := ssh.NewReal(logger)
 	if err != nil {
 		t.Fatalf("coordinator ssh client: %v", err)
 	}

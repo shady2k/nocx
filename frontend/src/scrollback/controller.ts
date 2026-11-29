@@ -15,13 +15,75 @@ import {
 } from './blocks'
 import type { CommandSnapshotStore } from '../command-snapshot'
 import type { StoredBlockRows } from './block-rows'
-import { publishCellMetric, publishRowPitch } from './cell-metric'
+import { gridRows, publishCellMetric, publishRowPitch } from './cell-metric'
 import type { ExecutionAttempt } from '../lifecycle/state'
-import type { AgentDump } from '../generated/agent.dump'
 import { windowPet } from '../pets/window-pet'
-import { SETTLE_EASING, SETTLE_MS, motionAllowed } from '../motion'
 import { isAtTail, TailFollow } from './tail-follow'
 export type LiveRegionMode = 'idle' | 'running' | 'fullscreen' | 'unstructured'
+
+/** WHERE THE PERSON'S EYES ARE (nocx-3wmve): the first element the transcript
+ *  renders whose box starts inside the viewport, named so it can be found again
+ *  after a change.
+ *
+ *  THE IDENTITY IS TWO SCHEMES, because the transcript renders two kinds of
+ *  thing and only one of them carries an identity of its own. A painted output
+ *  row has the record's absolute line (`data-logical-line`, with the block's
+ *  `data-entry-id`): it is the backend's own numbering and does not move while
+ *  a block grows. Everything else — answer prose, a table, a code block, a
+ *  header — has no such mark, and giving every painted node one would be a new
+ *  attribute on every element for one reader's benefit. What IS true of those
+ *  is that a block's flow only ever grows at its end (a stream appends; a
+ *  freeze repaints the same content in order), so an element's ordinal among
+ *  the block's rendered units is stable, and its class signature makes the
+ *  lookup safe when a neighbour is inserted or removed nearby. */
+interface ReaderPlace {
+  /** THE ELEMENT ITSELF, when it is still the thing under the person's eyes
+   *  (nocx-3wmve). A live tool block carries no `data-entry-id`, so an identity
+   *  scheme names it by its turn — and restores against the turn's header,
+   *  which is a different element. The reference is the anchor; the identity
+   *  below is only the fallback for a mutation that REPLACED the element (the
+   *  freeze swap), where a reference cannot survive. Held for one settle (or a
+   *  program's excursion), never longer. */
+  element: HTMLElement | null
+  /** The block's durable identity (`data-entry-id`), null when it has none. */
+  blockId: string | null
+  kind: 'row' | 'unit' | 'header'
+  /** The record's absolute line, for a row. */
+  line: string | null
+  /** THE ROUTE FROM THE OWNING BLOCK TO THE UNIT, as child indices
+   *  (nocx-3wmve). A reasoning note sits beside a `.cmd-output`, a paragraph
+   *  inside an answer, a table cell in a table: naming the shape was what made
+   *  every new one fall back to the position. Empty for a row (its line names
+   *  it) and a header (its block names it). */
+  path: number[]
+  /** The unit's class signature, so an ordinal that moved one neighbour can be
+   *  corrected. */
+  signature: string
+  /** Where the element sat, measured from the scroller's top edge. */
+  offset: number
+  /** The scroller's own position, for the case no element can be named. */
+  top: number
+}
+
+/**
+ * HOW MUCH OF THE VIEW A PINNED HEADER MAY COVER (nocx-4y82c.1.3, P2).
+ *
+ * A multiline command wraps its own header, and a header taller than the
+ * scrollport would cover every row when pinned. The owner's rule is that the
+ * pinned header is a COMPACT part of the view -- Warp's is one line -- so a
+ * header that is more than a third of the scrollport does not pin at all; it
+ * scrolls away the way it did before the feature. One third is the bound
+ * because it is a share of the thing being covered, not a font-size constant:
+ * a short pane clamps sooner, a tall pane is allowed a taller header, and the
+ * rows always keep the other two thirds.
+ */
+const PINNED_HEADER_MAX_SHARE = 1 / 3
+
+/** `true` when a header of `headerHeight` may be pinned in `viewportHeight`. */
+export function headerFitsPinned(headerHeight: number, viewportHeight: number): boolean {
+  if (!(viewportHeight > 0)) return false
+  return headerHeight <= viewportHeight * PINNED_HEADER_MAX_SHARE
+}
 
 export interface ScrollbackControllerOpts {
   /** The pane this controller owns the scrollback inside. */
@@ -42,8 +104,11 @@ export interface ScrollbackControllerOpts {
    *  fixed in the DOM (nocx-tjppv: the run tool's completion wait reads the
    *  output window from the frozen block). */
   onBlockFrozen?: (rec: BlockRecord) => void
+  /** Elements the block manager actually removed; the caller's index drops
+   *  them and the rows they still hold. */
+  onBlocksRemoved?: (elements: readonly HTMLElement[]) => void
   /** Paints backend-owned rows through the shared row painter. */
-  paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows) => void
+  paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows, reserve?: boolean) => void
   /** What a session is called to a person — passed straight to the block
    *  manager, which hands it to every tool-call line it draws (nocx-vnzek).
    *  This controller neither derives nor caches it. */
@@ -53,7 +118,6 @@ export interface ScrollbackControllerOpts {
    *  frames (nocx-v13pd). This controller neither fetches nor caches it. */
   answerText?: (entryId: string) => Promise<string | null>
   /** The recorded provider drives for one finished answer turn. */
-  dump?: (entryId: string) => Promise<AgentDump>
   /** Reads back what a tool call returned, for the call's own expansion
    *  (nocx-hp8p2.13). Absent and a call draws none. */
   toolResult?: (actionEntryId: string) => Promise<string | null>
@@ -97,7 +161,24 @@ export class ScrollbackController {
   private _blockManager: BlockManager
   private readonly _liveContentHeight: () => number | null
   private readonly _cellMetrics: () => { cellWidth: number; cellHeight: number } | null
+  private readonly _pane: HTMLElement
   private _mode: LiveRegionMode = 'idle'
+  /** Whether this session has a structured layout at all. It is the one fact
+   *  the reserved-header question needs, and it must outlive a screen switch:
+   *  a full-screen program inherits the header the running block had, and a
+   *  markerless shell has none in either buffer (ADR-92zzg2y2). */
+  private _structured = true
+  /** How many whole screen rows the live grid is translated above its box.
+   *  The stored body above the box must paint those rows too, or the row that
+   *  leaves the screen top appears one row lower when it moves from the grid
+   *  to the body (the owner's "output moves down" frame). */
+  private _hiddenScreenRows = 0
+  /** The echo shift the rows currently painted were sized with. A sizing pass
+   *  that has NOT painted rows (an accepted anchor, a box resize) must not
+   *  release it to the new anchor: the grid on screen still holds the echo
+   *  row, and releasing the shift before the frame without it is painted
+   *  exposes that row (nocx-4y82c.1.21). */
+  private _paintedEchoShiftPx = 0
   /** A ready prompt asked for the idle layout while a completed block was
    *  still waiting for its block.closed; applied when the close lands, and
    *  dropped the moment a command owns the live region again. */
@@ -118,15 +199,25 @@ export class ScrollbackController {
    *  `tail-follow.ts`, which owns the same concept for the summoned answer
    *  list — one predicate, one memory, two scrollers. */
   private readonly _tail = new TailFollow()
-  /** The glide in flight per element, so a change landing mid-settle
-   *  retargets rather than snapping — see `_glide`. */
-  private readonly _settleAnimations = new Map<Element, Animation>()
-  /** Where the stack was on the last painted frame, and the handle of the
-   *  loop that records it — see `_watchPaintedTop`. */
-  private _paintedTop: number | null = null
+  /** A settle is running: a height write inside it is that settle's, not a
+   *  second one. */
+  private _settling = 0
   private _paintWatch = 0
   private _painting = false
   private _followObserver: IntersectionObserver | null = null
+  private _offReaderGesture: () => void = () => {}
+  /** ONE MECHANISM for "may this header pin" (nocx-4y82c.1.3): the observer
+   *  watches every ledger-level header's own box and the scroller's, and a
+   *  header's verdict is its own height against a third of the view. There is
+   *  no scroll, freeze or window trigger to add for the next path that re-wraps
+   *  a header -- a font, a theme, a rename, a width change -- because the
+   *  header's own size is what all of them change. */
+  private _sizeObserver: ResizeObserver | null = null
+  private readonly _observedHeaders = new Set<HTMLElement>()
+  /** Keeps the watched set in step with blocks being created, replaced and
+   *  removed. It judges nothing; it only registers the headers the one
+   *  observer watches. */
+  private _headerSetObserver: MutationObserver | null = null
   /** Watches the scroller's own box, so a box the mutation paths know
    *  nothing about still keeps the tail — see the constructor. */
   private _boxResizeObserver: ResizeObserver | null = null
@@ -143,6 +234,7 @@ export class ScrollbackController {
     this._onClear = opts.onClear
     this._onModeChanged = opts.onModeChanged
     this._onTailFollow = opts.onTailFollow
+    this._pane = opts.pane
     this.snapshotStore = opts.snapshotStore
     const now = opts.now ?? (() => performance.now())
 
@@ -162,7 +254,7 @@ export class ScrollbackController {
     // WHERE THE OUTPUT ENDS, as a fact about layout rather than about paint.
     // It is a sibling of the stack and never moves with it, which is the
     // whole point: the follow observer used to watch the live region, and the
-    // live region is inside the stack the settle displaces (see `_glide`).
+    // live region is inside the stack the settle measures.
     // One pixel tall with a matching negative margin, so it occupies a box
     // the observer can see and no space the layout can feel.
     this.followSentinel = document.createElement('div')
@@ -208,6 +300,17 @@ export class ScrollbackController {
     this._blockManager = new BlockManager(this.scrollbackInner, this.terminalLiveContainer, {
       now,
       snapshotStore: opts.snapshotStore,
+      // The freeze replaces a block's whole element, and the frozen card's
+      // header and body rhythm are not the running one's: the rows under it
+      // move by 30px as it arrives. A reader scrolled into that output is
+      // reading those rows (nocx-3wmve).
+      holdReaderPlace: (mutate) => this.holdReaderPlace(mutate),
+      // A block displaced by a new start takes a header the alternate seat
+      // borrowed back THROUGH this seat (nocx-evj4b.1.9): the controller is
+      // what holds that reference, so it is what drops it — a reparent by
+      // hand would leave the seat pointing at a header it no longer owns,
+      // and the next fullscreen exit would prepend it into the new block.
+      reclaimSeatedHeader: () => this._restoreRunningHeader(),
       // A DEFERRED freeze landed inside the manager (the backend's
       // block.closed met the completion): settle the block the way a direct
       // freeze does — the pet
@@ -220,10 +323,10 @@ export class ScrollbackController {
         if (this._idleRequested && this._blockManager.runningBlock === null) this.setIdle()
       },
       onBlockFrozen: opts.onBlockFrozen,
+      onBlocksRemoved: opts.onBlocksRemoved,
       paintStoredRows: opts.paintStoredRows,
       sessionName: opts.sessionName,
       answerText: opts.answerText,
-      dump: opts.dump,
       toolResult: opts.toolResult,
       runningActions: opts.runningActions,
     })
@@ -249,10 +352,67 @@ export class ScrollbackController {
     // box that caused it. Guarded like the observer below: jsdom has none.
     if (typeof ResizeObserver === 'function') {
       this._boxResizeObserver = new ResizeObserver(() => {
-        if (this._tail.following) this._scrollToBottom()
+        // A SCROLLER THAT CHANGED SIZE RESIZES THE LIVE BOX IN THE SAME TASK
+        // (owner, 2026-11-08: "the composer is back, the live grid is cut
+        // short mid-row, and a blank band lies between them"). The composer
+        // returning at the end of a command takes 130px back from the
+        // scroller; a live box still sized for the taller one overflows it,
+        // so its last rows are clipped mid-row for as long as the next
+        // resize pass takes, and the tail sits where the taller box put it.
+        // `runningLiveCap` is read from this box, so re-sizing here is the
+        // only place the two agree in the frame the box moved.
+        this.setLiveHeight(this._liveContentHeight())
+        if (this._followIntent()) this._scrollToBottom()
       })
       this._boxResizeObserver.observe(this.scrollbackArea)
     }
+
+    // A HEADER THAT IS TOO TALL TO BE COMPACT DOES NOT PIN (nocx-4y82c.1.3).
+    // ONE MECHANISM: a ResizeObserver watches every ledger-level header and the
+    // scroller, so any path that changes a header's own box is covered -- a
+    // font or theme change re-wraps it, a freeze replaces it, a pane resize
+    // shrinks the view, an expand/collapse changes it. The judge reads the
+    // header's height against a third of the scroller and writes one attribute;
+    // there is no scroll, freeze or window trigger left to miss the next path.
+    if (typeof ResizeObserver === 'function') {
+      this._sizeObserver = new ResizeObserver((entries) => {
+        if (entries.some((entry) => entry.target === this.scrollbackArea)) {
+          this._judgeHeaderSizes()
+          return
+        }
+        this._judgeHeaderSizes(
+          entries
+            .map((entry) => entry.target as HTMLElement)
+            .filter((header) => this._observedHeaders.has(header)),
+        )
+      })
+      this._sizeObserver.observe(this.scrollbackArea)
+    }
+    if (typeof MutationObserver === 'function') {
+      this._headerSetObserver = new MutationObserver(() => this._syncObservedHeaders())
+      this._headerSetObserver.observe(this.scrollbackInner, { childList: true })
+    }
+    this._syncObservedHeaders()
+
+    // A PERSON'S OWN GESTURE ENDS FOLLOWING AT THE GESTURE (nocx-3wmve). The
+    // sentinel reports the live end a frame behind the scroll it is about, so a
+    // settle landing in that frame — a freeze, a stored-rows delivery — used to
+    // take a just-scrolled-up reader for a follower and pin them to the bottom.
+    // A gesture that moves away from the end is the answer itself, and the
+    // watcher re-engages following when the end is on screen again.
+    const onReaderGesture = (ev: Event): void => {
+      if (this._gestureLeavesTail(ev)) this._tail.leave()
+    }
+    this._offReaderGesture = () => {
+      this.scrollbackArea.removeEventListener('wheel', onReaderGesture)
+      this.scrollbackArea.removeEventListener('keydown', onReaderGesture, true)
+      this.scrollbackArea.removeEventListener('touchstart', onReaderGesture)
+      this.scrollbackArea.removeEventListener('pointerdown', onReaderGesture, true)
+    }
+    this.scrollbackArea.addEventListener('wheel', onReaderGesture, { passive: true })
+    this.scrollbackArea.addEventListener('keydown', onReaderGesture, true)
+    this.scrollbackArea.addEventListener('touchstart', onReaderGesture, { passive: true })
+    this.scrollbackArea.addEventListener('pointerdown', onReaderGesture, true)
 
     // Whether the end of the live output is on screen. Not "did the last scroll
     // look like a human" — that question has no answer: the `scroll` event does
@@ -270,7 +430,12 @@ export class ScrollbackController {
       (entries) => {
         for (const e of entries) {
           const was = this._tail.following
-          this._tail.observe(this.scrollbackArea, e.isIntersecting)
+          // A SENTINEL PUSHED OUT BY A ROW IS CONTENT, NOT A GESTURE
+          // (nocx-ouru5.1.18): the live end leaves the root the moment a row
+          // lands below the fold, and the delivery says "the reader cannot see
+          // the end" about a reader who never moved. It is honoured only once
+          // they have moved from where the last pin put them.
+          this._tail.observe(this.scrollbackArea, e.isIntersecting || this._stayedAtPin())
           // The flip, not the delivery: the reader left the live end or
           // returned to it. The live tier's surface drops a stale past and
           // re-arms its paging on the return (nocx-zg3k3.10.4).
@@ -280,6 +445,30 @@ export class ScrollbackController {
       { root: this.scrollbackArea, threshold: 0 },
     )
     this._followObserver.observe(this.followSentinel)
+  }
+
+  /** Whether a gesture of the person's own can only have moved them AWAY from
+   *  the live end. Wheel-up and the keys that page or step up are the direct
+   *  answer; a touch, or a grab on the scrollbar's gutter, may go either way —
+   *  and the watcher re-engages following when they arrive at the end. */
+  private _gestureLeavesTail(ev: Event): boolean {
+    switch (ev.type) {
+      case 'wheel':
+        return (ev as WheelEvent).deltaY < 0
+      case 'keydown': {
+        const key = (ev as KeyboardEvent).key
+        return key === 'PageUp' || key === 'Home' || key === 'ArrowUp'
+      }
+      case 'touchstart':
+        return true
+      case 'pointerdown': {
+        const area = this.scrollbackArea
+        const rect = area.getBoundingClientRect()
+        return (ev as PointerEvent).clientX - rect.left >= area.clientWidth
+      }
+      default:
+        return false
+    }
   }
 
   /** The painter surface mounts into this stable terminal-live-inner wrapper,
@@ -320,20 +509,30 @@ export class ScrollbackController {
     }
     this._idleRequested = false
     this._mode = 'idle'
+    this._structured = true
+    this._hiddenScreenRows = 0
     // Both inline heights have to go: running content height and its clip
-    // otherwise outrank the idle/fullscreen mode classes.
-    this.terminalLiveContainer.style.height = ''
-    this.terminalLiveViewport.style.height = ''
+    // otherwise outrank the idle/fullscreen mode classes. THE BOX IS PART OF
+    // THE TRANSCRIPT'S HEIGHT (nocx-3wmve): a reader scrolled up keeps their
+    // place across the collapse, and a follower is put back at the end.
+    // THE CLASS IS PART OF THE SAME BOX (nocx-3wmve): `live-idle` carries the
+    // idle box's own height, so changing it outside the held mutation moved
+    // the transcript a second time — after the restore had already measured —
+    // and the reader lost the collapse's 140px. It goes in with the heights.
+    this._settleHeight(() => {
+      this.terminalLiveContainer.style.height = ''
+      this.terminalLiveViewport.style.height = ''
+      this.terminalLiveContainer.className =
+        'terminal-live-container terminal-live-container live-idle'
+      this.terminalLiveInner.className = 'terminal-live-inner terminal-live-inner'
+      this.scrollbackInner.classList.remove('inner-unstructured')
+    })
     this._setFilledPane(false)
-    this.terminalLiveContainer.className =
-      'terminal-live-container terminal-live-container live-idle'
-    this.terminalLiveInner.className = 'terminal-live-inner terminal-live-inner'
-    this.scrollbackInner.classList.remove('inner-unstructured')
     // The echo shift is a running-mode property: clear it with the region.
     this._applyEchoShift()
     this._updateSeparator()
     this._seatLive()
-    this._onModeChanged?.(this._mode)
+    this._announceMode()
   }
 
   /** Show live output below the running block. */
@@ -342,9 +541,12 @@ export class ScrollbackController {
     if (this._mode === 'fullscreen') return
     const entering = this._mode !== 'running'
     this._mode = 'running'
+    this._structured = true
     if (entering) {
-      this.terminalLiveContainer.style.height = ''
-      this.terminalLiveViewport.style.height = ''
+      this._settleHeight(() => {
+        this.terminalLiveContainer.style.height = ''
+        this.terminalLiveViewport.style.height = ''
+      })
     }
     this._setFilledPane(false)
     this.terminalLiveContainer.className =
@@ -356,8 +558,7 @@ export class ScrollbackController {
     this._applyEchoShift()
     this._updateSeparator()
     this._seatLive()
-    this._onModeChanged?.(this._mode)
-    this._watchPaintedTop()
+    this._announceMode()
     // Size both layers from the rows that exist now. A short command therefore
     // opens beside the prompt instead of reserving a pane-high empty window.
     // Both layers change in the same layout pass: a transition here can still
@@ -376,6 +577,8 @@ export class ScrollbackController {
   setUnstructured(): void {
     if (this._mode === 'fullscreen') return
     this._mode = 'unstructured'
+    this._structured = false
+    this._hiddenScreenRows = 0
     this.terminalLiveViewport.style.height = ''
     this.terminalLiveContainer.className =
       'terminal-live-container terminal-live-container live-unstructured'
@@ -388,7 +591,7 @@ export class ScrollbackController {
     this.scrollbackInner.classList.add('inner-unstructured')
     this._seatLive()
     this._fillPane()
-    this._onModeChanged?.(this._mode)
+    this._announceMode()
   }
 
   /** ADR-3kqrem7v: one fixed header cost in either buffer. The token is
@@ -403,7 +606,17 @@ export class ScrollbackController {
   get runningLiveCap(): number | null {
     if (this._mode !== 'running') return null
     const max = this._areaHeightPx() - this.runningHeaderHeightPx
-    return max > 0 ? max : null
+    if (max <= 0) return null
+    // A CAP THAT ENDS MID-ROW IS A ROW CUT IN HALF (owner, 2026-11-08: "the
+    // live grid is cut short mid-row"). The rows are laid at whole multiples
+    // of the cell height, so a ceiling between two of them leaves the clip
+    // slicing the last row — measured in the e2e container at the hand-off,
+    // 514px of pane for 30.24 rows, four pixels of a row left showing. Floored
+    // here, the ceiling is a row boundary and both the grid the fit sends and
+    // the box that clips it end on the same one.
+    const cell = this._cellMetrics()?.cellHeight ?? 0
+    if (cell > 0 && max > cell) return gridRows(max, cell) * cell
+    return max
   }
 
   /** The scroller's laid-out height in the FRACTIONAL CSS pixels the browser
@@ -438,25 +651,78 @@ export class ScrollbackController {
     this.setLiveHeight(this._lastLiveHeightPx ?? this._liveContentHeight())
   }
 
-  setLiveHeight(px: number | null): void {
+  /**
+   * Re-apply the echo shift after the backend has placed the running block on
+   * a frame that is ALREADY PAINTED (nocx-peg8e.1.1).
+   *
+   * `setLiveHeight`'s painted door belongs to the painter, because a shift read
+   * from a frame the grid has not drawn uncovers rows nobody has painted yet.
+   * This call is that same case from the other side: the frame is the one on
+   * screen — the anchor names its revision — and only the placement arrives
+   * late, after a resize's last frame, with nothing following it. The height
+   * stays the last painted one; only the anchor's shift moves.
+   */
+  outputAnchorLanded(): void {
+    this.setLiveHeight(this._lastLiveHeightPx, true)
+  }
+
+  /**
+   * Size the live box, from the height of the frame its rows were painted
+   * from.
+   *
+   * `painted` says the caller HAS just painted those rows and is handing in
+   * that frame's height; it is the only caller allowed to move the box. Every
+   * other door — the per-paint resize pass, a box change, a mode entry, a
+   * stored-rows delivery — re-applies the height the last paint recorded,
+   * because a box sized from a fresher model is a box the rows on screen do
+   * not agree with. With the block's bottom pinned, a row's place is
+   * `blockBottom - (px - row·cell)`: a box that takes two rows the grid has
+   * not painted moves every visible row down two rows while the box and the
+   * grid's translation stay exactly where they were (nocx-4y82c.1.1, the
+   * signature 9e7e2110a named for `settleAtTail`).
+   */
+  setLiveHeight(px: number | null, painted = false): void {
+    if (painted) this._lastLiveHeightPx = px
+    const height = painted ? px : (this._lastLiveHeightPx ?? px)
     // The two modes where the terminal owns the pane are re-measured from the
-    // scroller, and `px` — the running region's measured content — is not
+    // scroller, and `height` — the running region's measured content — is not
     // consulted there: the box is the pane, whatever the grid holds. This is
     // the seam terminal-content's scheduleLiveResize already calls on every
     // re-measure, which is why the fill belongs here rather than in a method
     // every caller has to remember to call (the version that had to be
     // remembered was called exactly twice, at the two mode entries).
     if (this._mode === 'unstructured' || this._mode === 'fullscreen') {
+      this._hiddenScreenRows = 0
       this._fillPane()
       return
     }
     if (this._mode !== 'running') return
     this._sizeRunningSeat()
-    this._lastLiveHeightPx = px
     // The backend anchor and its accepted frame decide the echo shift. Apply
     // it before height guards so a frame update can release the shift even
     // when the measured live box does not change.
-    this._applyEchoShift()
+    //
+    // ONLY A PASS THAT PAINTED THE ROWS MAY CHANGE IT. `painted` is the
+    // painter's own call, from the frame those rows were drawn from; every
+    // other caller (an accepted anchor, the box's ResizeObserver) still has
+    // the previous frame on screen. Releasing the echo shift from the new
+    // anchor there uncovered the pre-shrink echo row for as long as the
+    // paint took — and, when the anchor moves above the screen, cleared the
+    // shift entirely while the old row was the first thing in the grid
+    // (nocx-4y82c.1.21: the command's own echo visible in a waiting block
+    // after the pane got shorter).
+    let echoShift: number
+    if (painted) {
+      echoShift = this._echoShiftPx()
+      this._paintedEchoShiftPx = echoShift
+    } else if (this._lastLiveHeightPx === null) {
+      // Nothing has been painted yet: the mode-entry passes have no rows to
+      // protect, and the anchor is the only answer there is.
+      echoShift = this._echoShiftPx()
+    } else {
+      echoShift = this._paintedEchoShiftPx
+    }
+    this._applyShift(echoShift)
     // Null means the accepted grid has no usable metrics; the class fallback
     // height stands. Zero is a grid nobody has written to yet. While the
     // running block still owns its waiting stand-in, keep that fallback:
@@ -464,9 +730,9 @@ export class ScrollbackController {
     // border-box-sized live region would clip it before the editor's next
     // layout pass. Once output retires the stand-in, zero may size the
     // region to the body's padding again.
-    if (px === null) return
+    if (height === null) return
     if (
-      px === 0 &&
+      height === 0 &&
       this.terminalLiveContainer.querySelector(':scope > .cmd-answer-typing') !== null
     ) {
       return
@@ -480,8 +746,23 @@ export class ScrollbackController {
     // so the flow box must not reserve it. The padding: the block body has
     // it, this region is that body while the command runs, and the cap is a
     // ceiling on the whole box rather than on the rows inside it.
-    const content = Math.min(Math.max(0, px - this._echoShiftPx()), Math.max(0, max - pad))
+    const content = Math.min(Math.max(0, height - echoShift), Math.max(0, max - pad))
+    // ONE ARITHMETIC FOR THE BOX AND THE GRID (owner, 2026-11-08: "a row never
+    // moves down by a line when the live box grows by one"). The grid is
+    // translated by exactly what the box does NOT show — `px - content` —
+    // never by the anchor's own offset. The two agree while the box is
+    // growing with its rows; they part company the moment the CAP clamps,
+    // which is where the echo shift's release used to land: a frame measured
+    // in an ssh session carried the shift from 68px to 0 (four rows) while
+    // the box grew by only three, and every visible row moved DOWN a line.
+    // Derived this way a row's place is `bottom + row·cell - px`: a function
+    // of the painted content alone, so releasing the shift cannot move it.
+    const shift = height - content
+    this._applyShift(shift)
+    const cell = this._cellMetrics()?.cellHeight ?? 0
+    this._hiddenScreenRows = cell > 0 ? gridRows(shift, cell) : 0
     const box = `${content + pad}px`
+    const inner = `${content}px`
     // Keep the block's bottom at the bottom of the view — but only on the
     // frames where the box actually CHANGED SIZE. This runs on every chunk of
     // output, and a program that repaints in place changes nothing about the
@@ -489,11 +770,11 @@ export class ScrollbackController {
     // the scroll each time for no reason, which is unpleasant if you are
     // reading. The comparison below is the whole guard.
     if (this.terminalLiveContainer.style.height !== box) {
-      this.terminalLiveContainer.style.height = box
-      if (this._tail.following) this._scrollToBottom()
-    }
-    const inner = `${content}px`
-    if (this.terminalLiveViewport.style.height !== inner) {
+      this._settleHeight(() => {
+        this.terminalLiveContainer.style.height = box
+        this.terminalLiveViewport.style.height = inner
+      })
+    } else if (this.terminalLiveViewport.style.height !== inner) {
       this.terminalLiveViewport.style.height = inner
     }
   }
@@ -524,19 +805,6 @@ export class ScrollbackController {
     // a screen nothing clears (nocx-zg3k3.32). The echo itself stays visible
     // for that moment; the anchor is what knows where it ends.
     if (rec.outputAnchorOffset === undefined) return (rec.startOffset ?? 0) * cell
-    // A placed anchor carries the echo row's reading, and the shift is
-    // released only when that reading no longer ends with the command — a
-    // reflow can renumber the row it names (nocx-zg3k3.30). An anchor this
-    // screen cannot place carries no reading at all, because it names no
-    // visible row: its offset is already the whole grid (nocx-1ebrs.66.1.24).
-    const command = rec.command.trim()
-    if (
-      rec.outputAnchorText !== undefined &&
-      command !== '' &&
-      !rec.outputAnchorText.endsWith(command)
-    ) {
-      return 0
-    }
     return rec.outputAnchorOffset * cell
   }
 
@@ -612,9 +880,17 @@ export class ScrollbackController {
   /** Apply the echo shift to the grid, or clear it. The write is guarded:
    *  identical values are skipped so the per-frame sizing pass does not
    *  rewrite the style on every chunk of output. */
+  /** The grid's translation for the region's current structural state — the
+   *  anchor's own offset, for the frames before a height has been measured. */
   private _applyEchoShift(): void {
-    const px = this._echoShiftPx()
-    const next = px > 0 ? `translateY(-${px}px)` : ''
+    this._applyShift(this._echoShiftPx())
+  }
+
+  /** Translate the grid so that the rows below `shift` px of it are the ones
+   *  the box shows. The write is guarded: identical values are skipped so the
+   *  per-frame sizing pass does not rewrite the style on every chunk. */
+  private _applyShift(shift: number): void {
+    const next = shift > 0.01 ? `translateY(-${Math.round(shift * 100) / 100}px)` : ''
     if (this.terminalLiveInner.style.transform === next) return
     this.terminalLiveInner.style.transform = next
   }
@@ -623,8 +899,17 @@ export class ScrollbackController {
   cellMetricsChanged(): void {
     const metric = this._cellMetrics()
     if (metric === null) return
+    // THE GUTTER IS THE CELL (ADR-92zzg2y2). The frozen rows read the metric
+    // on the stack, and the pane's own `--pane-inline-padding` /
+    // `--pane-block-padding` read the same two numbers one level up, because a
+    // custom property's `var()` is resolved where it is declared and `.pane`
+    // is where the stylesheet declares the gutter. Publishing on the stack
+    // alone left the pane's gutter on its `1ch` fallback — the UI font's
+    // advance, not the terminal's.
     publishCellMetric(this.scrollbackInner, metric.cellWidth)
     publishRowPitch(this.scrollbackInner, metric.cellHeight)
+    this._pane.style.setProperty('--term-cell-width', `${metric.cellWidth}px`)
+    this._pane.style.setProperty('--term-cell-height', `${metric.cellHeight}px`)
   }
 
   /**
@@ -664,11 +949,19 @@ export class ScrollbackController {
     this.scrollbackInner.classList.toggle('inner-fullscreen-mode', on)
   }
 
+  /** Every mode change announces itself through here. There is no layout
+   *  exception left to carry: one gutter is the pane's in every mode
+   *  (ADR-92zzg2y2). */
+  private _announceMode(): void {
+    this._onModeChanged?.(this._mode)
+  }
+
   /** Show the alternate grid beneath the same one-line running header
    * (ADR-3kqrem7v), preserving the actual header node and its controls. */
   enterFullscreen(): void {
     this._idleRequested = false
     this._mode = 'fullscreen'
+    this._hiddenScreenRows = 0
     this.terminalLiveViewport.style.height = ''
     this.terminalLiveContainer.className =
       'terminal-live-container terminal-live-container live-fullscreen'
@@ -685,7 +978,7 @@ export class ScrollbackController {
     // second, in one task, so no frame sees both.
     this._seatLive()
     this._fillPane()
-    this._onModeChanged?.(this._mode)
+    this._announceMode()
   }
 
   /** The live box IS the scroller, in the two modes where the terminal owns
@@ -707,13 +1000,66 @@ export class ScrollbackController {
    *  by its overflow — `top` drawing 34 of the 40 rows it had been given.
    *  A window resize is the same defect with no card in it. */
   private _fillPane(): void {
-    const max = this._areaHeightPx() - (this._fullscreenHeader ? this.runningHeaderHeightPx : 0)
-    if (max > 0) this.terminalLiveContainer.style.height = `${max}px`
+    const grid = this.paneFillHeight
+    if (grid <= 0) return
+    // The box IS the grid. The gutter is on the layout and the rows
+    // (ADR-92zzg2y2), so `paneFillHeight` is the same number the fit reports.
+    this.terminalLiveContainer.style.height = `${grid}px`
+  }
+
+  /**
+   * THE HEIGHT OF THE BOX THAT FILLS THE PANE, AND OF THE GRID THAT FILLS IT.
+   *
+   * One owner, read by two callers: `_fillPane` writes it to the live box, and
+   * `terminal-content`'s `_gridHeight` returns it as the desired grid height.
+   * One expression, so the box and the grid the PTY is told cannot disagree —
+   * and it is the same in the primary and the alternate screen
+   * (ADR-92zzg2y2): a switch changes presentation, never geometry.
+   *
+   * Floored to whole rows for the reason `runningLiveCap` is: a box that ends
+   * inside a row shows a sliced one.
+   */
+  get paneFillHeight(): number {
+    const max = this.paneBoxHeight
+    if (max <= 0) return 0
+    const cell = this._cellMetrics()?.cellHeight ?? 0
+    return cell > 0 && max > cell ? gridRows(max, cell) * cell : max
+  }
+
+  /** How many whole rows the live grid is translated above its box. The
+   *  stored body above the box paints them too, so a row leaves the grid and
+   *  enters the body at the same y (ADR-92zzg2y2). */
+  get hiddenScreenRows(): number {
+    return this._hiddenScreenRows
+  }
+
+  /** THE SAME BOX, BEFORE ITS ROWS ARE COUNTED. `paneFillHeight` answers in
+   *  whole rows, which is what a box and a pty are told; anything that has to
+   *  subtract from it must subtract before that rounding. */
+  get paneBoxHeight(): number {
+    return Math.max(0, this._areaHeightPx() - this.reservedHeaderHeightPx)
+  }
+
+  /**
+   * THE HEADER THE FIT RESERVES, and the one number that decides whether the
+   * pane has one at all.
+   *
+   * A structured session reserves it at the prompt too, so a command's submit
+   * cannot resize the program after its bytes are delivered (ADR-3kqrem7v).
+   * A markerless session has no running block and no header: reserving one
+   * there would leave a band the terminal cannot paint. In the alternate
+   * screen the header is the running block's own, seated above the grid, so
+   * the same answer holds on both sides of a switch — which is what makes the
+   * terminal's size mode-independent (ADR-92zzg2y2).
+   */
+  get reservedHeaderHeightPx(): number {
+    return this._structured ? this.runningHeaderHeightPx : 0
   }
 
   /** Exit alt-screen: restore normal layout. */
   exitFullscreen(): void {
     this._mode = 'idle'
+    this._hiddenScreenRows = 0
     this.terminalLiveContainer.style.height = ''
     this.terminalLiveViewport.style.height = ''
     this._setFilledPane(false)
@@ -725,24 +1071,10 @@ export class ScrollbackController {
     this.scrollbackInner.classList.remove('inner-fullscreen-mode')
     this._updateSeparator()
     this._seatLive()
-    this._onModeChanged?.(this._mode)
+    this._announceMode()
   }
 
   // ── Command cycle ─────────────────────────────────────────────────────
-
-  /**
-   * Called on OSC 133 C: create a running block, expand the live region.
-   */
-  onCommandStart(
-    command: string,
-    cwd: string,
-    startLine: number,
-    startAnchor?: BlockScreenAnchor,
-  ): void {
-    const cmd = command || '(empty)'
-    this._blockManager.startBlock(cmd, cwd, startLine, 'shell', startAnchor)
-    this.setRunning()
-  }
 
   /**
    * Open a running block for an authenticated start (nocx-2v80t.3.2): the
@@ -767,7 +1099,7 @@ export class ScrollbackController {
     startAnchor?: BlockScreenAnchor,
   ): void {
     const cmd = command || '(empty)'
-    this._glide(() => {
+    this.settleAtTail(() => {
       this._blockManager.startBlock(cmd, cwd, startLine, author, startAnchor)
       // The pet learned only about endings before this, so during the minute a
       // build takes — the minute somebody is actually watching the terminal —
@@ -813,6 +1145,44 @@ export class ScrollbackController {
     return this._tail.intent(this.scrollbackArea)
   }
 
+  /** The scrollTop the last tail pin put the reader at (nocx-ouru5.1.18). */
+  private _pinnedTop: number | null = null
+
+  /** The reader is still standing where the last tail pin put them: nothing of
+   *  their own has moved them, so a gap between them and the end is content
+   *  arriving under a follower — a row committed, a box grown — and the answer
+   *  to "following?" has not changed (nocx-ouru5.1.18). */
+  private _stayedAtPin(): boolean {
+    return (
+      this._pinnedTop !== null && Math.abs(this.scrollbackArea.scrollTop - this._pinnedTop) <= 2
+    )
+  }
+
+  /** THE SETTLE'S ANSWER, and it is the position's (nocx-3wmve). The watcher
+   *  reports the live end a frame behind the scroll it is about, so on its own
+   *  it cannot answer for a mutation landing in that frame: a person who has
+   *  just scrolled up still reads as a follower there. The gesture seam ends
+   *  following at the gesture (`_gestureLeavesTail`); this also asks where the
+   *  scroller actually is, so the follower branch cannot take a reader who is
+   *  demonstrably away. A scroller with no layout box answers nothing — then
+   *  the remembered intent stands, as it always has. */
+  private _followsNow(): boolean {
+    const area = this.scrollbackArea
+    if (area.clientHeight === 0 || area.scrollHeight === 0) return this._tail.following
+    if (isAtTail(area)) return true
+    // ROWS THAT LANDED SINCE THE PIN ARE NOT A GESTURE (nocx-ouru5.1.18). The
+    // program commits a row before anything pins it, so a mutation arriving in
+    // that gap asks "following?" of a scroller exactly one row short of the
+    // end — measured at output-jitter's apt pace over ssh, top 3652 / max 3662
+    // on a 10px pitch. Answering from that gap alone said "the reader scrolled
+    // away", took the place of the ROW at the viewport's top, and pinned it
+    // after the mutation: every visible row moved DOWN by one pitch, which is
+    // the backwards step the spec reports. The reader still stands where the
+    // last pin put them, so the gap is content they have not been moved by
+    // yet; only their own move changes that position.
+    return this._stayedAtPin()
+  }
+
   /** At the live end, WITH an end to be at. A scroller whose content fits has
    *  nothing to scroll and is therefore trivially "at its end" — which is
    *  exactly the state a seated answer passes through before its box grows,
@@ -846,74 +1216,38 @@ export class ScrollbackController {
       top: this.scrollbackArea.scrollHeight,
       behavior: 'instant',
     })
+    // Where the pin left the reader, for `_followsNow` (nocx-ouru5.1.18): the
+    // distance between it and their position now is theirs, not the content's.
+    // The END it asked for, not the position read back: a browser clamps to the
+    // same number, and a scroller that has not laid out yet must not record the
+    // place it was at as if it were the tail.
+    this._pinnedTop = Math.max(
+      0,
+      this.scrollbackArea.scrollHeight - this.scrollbackArea.clientHeight,
+    )
   }
 
   /**
-   * MOVE THE PANE, DO NOT JUMP IT.
+   * Run `mutate` and hold the tail — the one door for a structural change.
    *
-   * Every structural change to a command's block — it opens, it freezes —
-   * changes the stack's total content height, and while the person is
-   * FOLLOWING the live end the scroller's `scrollTop` moves to match
-   * (`_scrollToBottom`), so the whole stack's position in the viewport
-   * shifts at once. Two of those in thirty milliseconds is what the owner
-   * reported as the pane "not settling": the eye reads a sequence of instant
-   * displacements as a twitch, whatever their direction. `.scrollback-inner`
-   * is top-aligned now (decision 2026-09-15-terminal-screen-mockup-decision.
-   * md §1 item 1 — it carried `margin-top: auto` before, and the whole stack
-   * hung from the scroller's bottom edge), which removes exactly the case
-   * this glide otherwise has nothing to compensate: a transcript that still
-   * FITS the scroller never changes `scrollTop` at all, so `dy` below comes
-   * out at (or under) zero and no settle plays — the FLIP mechanism itself
-   * is unchanged and still owns the case that does move: a transcript long
-   * enough that opening or freezing a block moves the live end's scrollTop.
+   * NO ANIMATION (owner, 2026-11-08, replacing an earlier wish for a smooth
+   * scroll): "like Warp, no animation. The output is anchored to the bottom,
+   * and every frame shows the newest rows where they will stay; nothing
+   * reflows". This used to be a FLIP settle: the mutation landed whole, the
+   * stack was translated by the displacement it caused, and the translation
+   * was released over 140 ms. The measurement that killed it, in the e2e
+   * container, is e2e/output-jitter.spec.ts: the frame after every
+   * `block.grew` carried the stack translated by the very rows it had just
+   * committed (68, 96, 116 px, one viewport at the worst), re-armed every
+   * 50 ms at apt's pace, so the pane never settled — and at the freeze it
+   * moved the last rows DOWN by 34 px, which is a frame that goes back.
    *
-   * This is FLIP, and the F and the I are why it is not the animation that
-   * was tried and removed. The DOM change is applied WHOLE and at once; then
-   * the stack is given the inverse translation, so the frame looks exactly as
-   * it did; then the translation is released over `SETTLE_MS`. What animates
-   * is a TRANSFORM — it takes no part in layout, so nothing measuring these
-   * elements can read a value mid-flight, which is precisely what a
-   * `transition: height` on the live region did (it re-laid the box on every
-   * frame of output and never finished, so the scroll aimed at a target that
-   * had already moved).
-   *
-   * ONE element carries it, because the stack is one element: the blocks, the
-   * separator and the live region are all inside `.scrollback-inner`. That is
-   * also why "am I following the output" is answered by a sentinel OUTSIDE it
-   * — `IntersectionObserver` reports the TRANSFORMED box, so while the stack
-   * is displaced the live region it used to watch is out of the scroller and
-   * the pane concludes the person scrolled away. That turned following off
-   * silently: no more scroll-to-bottom as output arrives, and every later
-   * glide skipped, which is a jump. It reproduced only where a command
-   * finishes INSIDE the settle it started — the owner's machine at 27ms,
-   * never the container at 900 (nocx-i4h04.3).
-   *
-   * Skipped when the person is not following the output — movement they did
-   * not cause is not theirs to watch — and under `prefers-reduced-motion`,
-   * like every other motion in this app. An in-flight glide is measured INTO
-   * the next one rather than cancelled first, so a change landing mid-settle
-   * retargets instead of snapping (nocx-i4h04.2).
-   */
-  /**
-   * Run `mutate` and play its displacement back as the settle glide.
-   *
-   * The public door to `_glide`, for a mutation this controller does not own.
-   * The editor's box is the case that opened it: the composer leaves the
-   * layout at submit — it has to, because the keyboard goes to the program
-   * and nocx may not sniff the stream to find out whether the program wants
-   * it (ADR-0004) — and `.scrollback-area` grows by the composer's 77px in
-   * response (it is the flex sibling that absorbs the freed space). A short
-   * transcript that still fits notices nothing: `.scrollback-inner` is
-   * top-aligned (decision §1 item 1) and its own position never depended on
-   * where the composer's box ended. A transcript that OVERFLOWS does move —
-   * the taller scroller needs less `scrollTop` to reach the same live end —
-   * and that is the 77px this glide still exists to play back rather than
-   * let land as a jump. Reserving the composer's box instead was the older
-   * answer and cost an inline TUI four rows of pane (nocx-i4h04). The
-   * displacement is not the defect; an UNGLIDED displacement is.
+   * What a person gets instead is the terminal's own behaviour: the DOM change
+   * lands in one task, the recalc and the re-pin land in the same task, and
+   * the frame that paints shows the rows where they will stay.
    */
   settleAround(mutate: () => void): void {
-    this._glide(mutate)
+    this.settleAtTail(mutate)
   }
 
   /**
@@ -933,143 +1267,405 @@ export class ScrollbackController {
    * already decided not to play back.
    */
   scrollToBottomIfFollowing(): void {
-    if (this._tail.following) this._scrollToBottom()
+    if (this._followIntent()) this._scrollToBottom()
   }
 
-  private _glide(mutate: () => void, followIntent = this._followIntent()): void {
-    // Measured with any in-flight transform still applied: this is where the
-    // stack IS, not where layout says it belongs. A capture taken earlier in
-    // this same task wins — see `_captureGlideOrigin`.
-    // WHERE THE STACK WAS LAST PAINTED, which is not where it is now.
-    // Several changes land in one task — the live region takes the shell's
-    // last row, then the block freezes and takes it back — and the frames
-    // between them are never drawn. Measuring here would invert the glide for
-    // exactly those, and it did: the block approached its place from the
-    // wrong side by one row (nocx-i4h04.2, measured in the container).
-    const before = this._paintedTop ?? this.scrollbackInner.getBoundingClientRect().top
-    // The in-flight transform goes BEFORE the mutation, not after it. A
-    // `scrollIntoView` inside `mutate` reads the element's transformed box and
-    // would scroll by the offset the glide is currently hiding — two owners of
-    // the scroll position, which is the defect `overflow-anchor: none` is set
-    // against one line further out. Cancelling first leaves the mutation to
-    // see layout, and `before` above has already remembered where the stack
-    // looked to be.
-    this._cancelGlides()
-    mutate()
-    this._watchPaintedTop()
-    if (!followIntent) return
-    // The observer can report the old sentinel position after this mutation
-    // has grown the scroller. The decision belongs to the pre-mutation state.
-    this._tail.follow()
-    this._scrollToBottom()
-    if (!this._motionAllowed()) return
-    const dy = before - this.scrollbackInner.getBoundingClientRect().top
-    // Below a pixel there is nothing to watch. Above a viewport it is not a
-    // settle at all — a clear, a restore, a jump the person asked for — and
-    // gliding it would be a second animation over their own gesture.
-    if (!Number.isFinite(dy) || Math.abs(dy) < 1) return
-    if (Math.abs(dy) > this.scrollbackArea.clientHeight) return
-    // THE SETTLE IS A STATE, NOT A STYLE (nocx-vydj). This class used to hide
-    // the scroller's bar so it would not flash on every command (nocx-i4h04.4).
-    // The scroller now always shows its bar — `overflow-y: scroll` in
-    // style.css, because the box the grid is fitted to must not depend on
-    // whether the transcript overflows — so there is no flash left to hide, and
-    // toggling the overflow here would move that box by the bar's width for the
-    // ~140ms of the glide, which a settling command would spend as a pending
-    // width refit. The class stays as the state: the e2e specs wait for it to
-    // clear, which is how they tell "the stack is gliding" from "it has
-    // landed".
-    //
-    // AND IS ONLY WRITTEN WHEN THE TRANSCRIPT FITS (nocx-2v80t.3.35). A class
-    // write on the scroller is not free — both engines treat it as a change to
-    // the whole scrolling subtree and re-lay out every block in it; measured in
-    // WebKit at 181 blocks, 218 ms per write, and a command settles about seven
-    // times. A transcript that already overflows says nothing this class does
-    // not, and a transcript that fits is short, which is exactly when the write
-    // is cheap. Layout is clean here — the rect read above settled it — so this
-    // read costs nothing.
-    const hidesBar = this.scrollbackArea.scrollHeight <= this.scrollbackArea.clientHeight
-    if (hidesBar) this.scrollbackArea.classList.add('is-settling')
-    for (const el of [this.scrollbackInner]) {
-      const anim = el.animate(
-        [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0px)' }],
-        { duration: SETTLE_MS, easing: SETTLE_EASING },
-      )
-      this._settleAnimations.set(el, anim)
-      anim.finished.then(
-        () => {
-          if (this._settleAnimations.get(el) === anim) this._settleAnimations.delete(el)
-          if (this._settleAnimations.size === 0) this._releaseSettlingBar()
-        },
-        () => {
-          /* cancelled by the next glide — the next one owns the element */
-        },
-      )
+  /** WHERE THE PERSON'S EYES ARE, so a mutation can give it back (nocx-3wmve).
+   *
+   * A row is named by the block it belongs to and its own line in that block
+   * (`data-block-id` + `data-logical-line`, the identity the painted rows
+   * carry), never by its element: a freeze re-paints the block's body, and the
+   * row a reader is on is the same LINE in the same block, not the same DOM
+   * node. `offset` is where that row sat, measured from the scroller's top
+   * edge — the one thing "not moved" means. */
+  private _captureReaderPlace(): ReaderPlace | null {
+    const area = this.scrollbackArea
+    if (area.scrollHeight <= area.clientHeight) return null
+    // The GEOMETRY answers "is this person reading rows", not the remembered
+    // intent: a wheel that has not reached the observer yet already moved
+    // them, and the intent's own staleness is what the observer exists to
+    // absorb. A reader at the live end is the tail rule's, and it is not this
+    // one's business (the caller's settle re-pins them).
+    if (isAtTail(area)) return null
+    const clip = area.getBoundingClientRect()
+    // ONLY THE BLOCK THE VIEWPORT'S TOP IS IN, not the whole transcript: a
+    // restored pane can hold thousands of rows, and a settle must not touch
+    // every one of them.
+    for (const block of this.scrollbackInner.querySelectorAll<HTMLElement>(':scope > .cmd-block')) {
+      const box = block.getBoundingClientRect()
+      if (box.bottom <= clip.top) continue
+      if (box.top >= clip.bottom) break
+      const unit = this._unitAtViewportTop(block, clip)
+      const element = unit.getBoundingClientRect()
+      // A HEADER IS ITS BLOCK'S OWN, and there is exactly one: its identity is
+      // the block that carries it, with no ordinal to shift.
+      // THE LIVE REGION IS NOT DURABLE CONTENT (nocx-3wmve). At a freeze it is
+      // re-seated below the frozen card and its rows keep their identity, so an
+      // element reference taken on one would follow the LIVE COPY of the row
+      // the person is reading instead of the frozen rows that replaced it —
+      // measured as a jump of the card's height. Nothing in the region can be
+      // named for after the freeze, and the position is the honest answer.
+      if (unit.closest('.terminal-live-container') !== null) {
+        return {
+          element: null,
+          blockId: null,
+          kind: 'unit',
+          line: null,
+          path: [],
+          signature: '',
+          offset: 0,
+          top: area.scrollTop,
+        }
+      }
+      if (unit.classList.contains('cmd-header')) {
+        const owner = unit.closest<HTMLElement>('.cmd-block') ?? block
+        return {
+          element: unit,
+          blockId: owner.dataset.entryId ?? block.dataset.entryId ?? null,
+          kind: 'header',
+          line: null,
+          path: [],
+          signature: '',
+          offset: element.top - clip.top,
+          top: area.scrollTop,
+        }
+      }
+      // THE NEAREST BLOCK THAT OWNS THE UNIT, and a route from it that is the
+      // unit's own (nocx-3wmve). A turn holds several commands, each with its
+      // own body: a route across every body under the turn shifts the moment an
+      // EARLIER command commits a row, and the restore then lands the reader on
+      // a different paragraph a few lines away. Nothing above a body can move a
+      // route inside it.
+      const owner = unit.closest<HTMLElement>('.cmd-block') ?? block
+      const blockId = owner.dataset.entryId ?? block.dataset.entryId ?? null
+      // A ROUTE IS ONLY FOR WHAT NEEDS ONE (nocx-3wmve). A row restores by its
+      // block and its logical line, so counting its position among the body's
+      // children would walk tens of thousands of siblings on every settle for a
+      // number nothing reads.
+      // A SPACER IS A ROW FOR THE ANCHOR (ADR-ywzcpbqe). A page replaces it
+      // with painted rows; its logical line is the only identity that follows
+      // the reader to the same stream row instead of to a neighbouring unit
+      // with the same class.
+      const isRow =
+        (unit.classList.contains('term-grid-row') ||
+          unit.classList.contains('cmd-output-spacer')) &&
+        unit.dataset.logicalLine !== undefined
+      if (isRow) {
+        return {
+          element: unit,
+          blockId,
+          kind: 'row',
+          line: unit.dataset.logicalLine ?? null,
+          path: [],
+          signature: '',
+          offset: element.top - clip.top,
+          top: area.scrollTop,
+        }
+      }
+      const path: number[] = []
+      for (
+        let node: HTMLElement | null = unit;
+        node !== null && node !== owner;
+        node = node.parentElement
+      ) {
+        if (node.parentElement === null) break
+        path.unshift(Array.prototype.indexOf.call(node.parentElement.children, node))
+      }
+      return {
+        element: unit,
+        blockId,
+        kind: 'unit',
+        line: null,
+        path,
+        signature: unit.className,
+        offset: element.top - clip.top,
+        top: area.scrollTop,
+      }
+    }
+    // Nothing painted in the viewport can be named (the live grid above the
+    // fold, an empty body). The scroller's own position still survives a
+    // shrink that is paid back in the same task.
+    return {
+      element: null,
+      blockId: null,
+      kind: 'unit',
+      line: null,
+      path: [],
+      signature: '',
+      offset: 0,
+      top: area.scrollTop,
     }
   }
 
-  private _cancelGlides(): void {
-    for (const anim of this._settleAnimations.values()) anim.cancel()
-    this._settleAnimations.clear()
-    this._releaseSettlingBar()
+  /** THE DEEPEST THING THE READER IS LOOKING AT (nocx-3wmve).
+   *
+   * AN ANCHOR IS NOT A KIND OF THING. The transcript's flow holds painted rows,
+   * answer prose, code, tables — and a turn's expanded reasoning, appended
+   * straight to `.cmd-children` with no `.cmd-output` above it. Enumerating the
+   * shapes an anchor could take meant every new one silently fell back to the
+   * numeric position, where the next mutation above moves the reader: a long
+   * reasoning note was the third.
+   *
+   * So the search does not name kinds. It walks down the transcript's flow —
+   * the block, then the child that meets the viewport's top edge, then that
+   * child's own child, to the deepest element that has a box — and whatever it
+   * lands on is the anchor, whatever its class. Two things end the walk because
+   * they are not flow containers: a painted row (its cells move with it, and
+   * its logical line is an identity a replaced element can be found by) and a
+   * header (its own parts are not a second thing to read).
+   *
+   * The walk is a bisection at every level because a flow's children are laid
+   * out one under the next, so their top edges are non-decreasing: a handful of
+   * measurements per level instead of one per row. Measured on a 50 000-row
+   * command, reading near its fortieth thousand: a linear walk took 39 984 row
+   * measurements on EVERY settle — and a settle is every stored-rows delivery,
+   * every freeze, every header change — while the bisection takes 17.
+   * `document.elementFromPoint` would answer in one call and is not acceptable:
+   * a modal, a menu or the composer over the scroller would name their element
+   * instead of the unit. */
+  private _unitAtViewportTop(
+    block: HTMLElement,
+    clip: { top: number; bottom: number },
+  ): HTMLElement {
+    let node: HTMLElement = block
+    // THE LAST ELEMENT THAT ACTUALLY HAD A BOX. A container can be a pass-through
+    // (`display: contents`) or unpainted for the moment, and neither is a thing
+    // to anchor on; its children still are. The block itself was measured by the
+    // caller, so there is always an answer.
+    let found: HTMLElement = block
+    for (;;) {
+      const child = this._childAtViewportTop(node, clip)
+      if (child === null) return found
+      if (child.getBoundingClientRect().height > 0) found = child
+      if (child.classList.contains('term-grid-row') || child.classList.contains('cmd-header')) {
+        return child
+      }
+      if (child.children.length === 0) return found
+      node = child
+    }
   }
 
-  /** End the settle's state — and write nothing when it was never entered:
-   *  every glide begins by cancelling the last one, and a class write on the
-   *  scroller is not free (see `_glide`). */
-  private _releaseSettlingBar(): void {
-    if (this.scrollbackArea.classList.contains('is-settling')) {
-      this.scrollbackArea.classList.remove('is-settling')
+  /** The first in-flow child of `node` that meets the viewport's top edge.
+   *
+   * A TALL CHILD COVERS THE EDGE FROM ABOVE (nocx-3wmve): a code fence, a
+   * table, a wrapped paragraph, a long row — the person is reading it even
+   * though it STARTS off-screen, and its offset is negative. Anchoring only
+   * children that start inside the viewport left exactly those readers on the
+   * numeric fallback. The first child that meets the viewport at all is the
+   * answer: wholly above the edge is skipped, wholly below it ends the search.
+   *
+   * A PINNED HEADER IS OUT OF THE FLOW (nocx-3wmve). A sticky header that is
+   * currently stuck sits at the viewport's top edge whatever the rows under it
+   * do, so an anchor taken on it reports zero displacement while the person's
+   * row moves — measured: a row moved 92 -> 122 with the restore computing
+   * nothing. The next child in normal flow is the thing they are reading; a
+   * header that is NOT stuck is still in flow and stays a legitimate anchor. */
+  private _childAtViewportTop(
+    node: HTMLElement,
+    clip: { top: number; bottom: number },
+  ): HTMLElement | null {
+    // THE COLLECTION IS INDEXED, NEVER MATERIALIZED (nocx-3wmve): a body holds
+    // tens of thousands of rows, and `Array.from` allocated a copy of every one
+    // of them on every settle — the measurement test now counts it.
+    const children = node.children
+    if (children.length === 0) return null
+    const topOf = (index: number): number =>
+      (children[index] as HTMLElement).getBoundingClientRect().top
+    // THE LAST CHILD WHOSE TOP IS AT OR ABOVE THE VIEWPORT'S TOP EDGE, found by
+    // bisection: children are in document order and laid out one under the
+    // next, so their top edges are non-decreasing.
+    let low = 0
+    let high = children.length - 1
+    let above = -1
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      if (topOf(mid) <= clip.top) {
+        above = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
     }
+    for (let index = Math.max(0, above); index < children.length; index += 1) {
+      const child = children[index] as HTMLElement
+      const cell = child.getBoundingClientRect()
+      // A CHILD WITH NO BOX IS A PASS-THROUGH, not a thing to read: `display:
+      // contents` and an unpainted container have no rect of their own, and
+      // their children are laid out as if they were the parent's. A leaf with no
+      // box is invisible and cannot be what the person is looking at.
+      if (cell.height <= 0) {
+        if (child.children.length > 0) return child
+        continue
+      }
+      if (cell.bottom <= clip.top + 0.5) continue
+      if (cell.top >= clip.bottom - 0.5) return null
+      const style = getComputedStyle(child)
+      if (style.position === 'absolute' || style.position === 'fixed') continue
+      if (style.position === 'sticky' && cell.top <= clip.top + 1) continue
+      return child
+    }
+    return null
+  }
+
+  private _restoreReaderPlace(place: ReaderPlace): void {
+    const area = this.scrollbackArea
+    const max = Math.max(0, area.scrollHeight - area.clientHeight)
+    // FIRST THE POSITION THEY CHOSE, as far as the content allows: across a
+    // program's excursion the elements above the reader are the same ones, and
+    // the scroller was only clamped because the transcript left the flow.
+    const top = Math.min(place.top, max)
+    if (area.scrollTop !== top) area.scrollTop = top
+    // THEN THE ELEMENT ITSELF, for the case the position alone cannot answer: a
+    // card that changed shape above the reader keeps what they were reading at
+    // the same distance from the top edge.
+    // THE ELEMENT ITSELF FIRST: it is the thing that was under the person's
+    // eyes, whatever identity its block does or does not carry.
+    const unit =
+      place.element !== null && place.element.isConnected
+        ? place.element
+        : this._findReaderUnit(place)
+    if (unit === null) return
+    const shift = unit.getBoundingClientRect().top - area.getBoundingClientRect().top - place.offset
+    if (Math.abs(shift) >= 0.5) area.scrollTop = Math.max(0, area.scrollTop + shift)
+  }
+
+  /** The element a place names, found again in the transcript as it is now. */
+  private _findReaderUnit(place: ReaderPlace): HTMLElement | null {
+    const area = this.scrollbackArea
+    if (place.kind === 'row') {
+      if (place.line === null) return null
+      const selector =
+        place.blockId === null
+          ? `.cmd-output [data-logical-line="${place.line}"]`
+          : `.cmd-block[data-entry-id="${place.blockId}"] .cmd-output` +
+            ` [data-logical-line="${place.line}"]`
+      return area.querySelector<HTMLElement>(selector)
+    }
+    if (place.kind === 'header') {
+      if (place.blockId === null) return null
+      const owner = area.querySelector<HTMLElement>(`.cmd-block[data-entry-id="${place.blockId}"]`)
+      return owner?.querySelector<HTMLElement>(':scope > .cmd-header') ?? null
+    }
+    if (place.blockId === null) return null
+    const owner = area.querySelector<HTMLElement>(`.cmd-block[data-entry-id="${place.blockId}"]`)
+    if (owner === null) return null
+    if (place.path.length === 0) return owner
+    // THE SAME ROUTE THROUGH THE REBUILT BLOCK (the freeze swap replaces it, so
+    // the element reference is gone but the shape is the same).
+    let node: HTMLElement = owner
+    for (let depth = 0; depth < place.path.length - 1; depth += 1) {
+      const child = node.children[place.path[depth]] as HTMLElement | undefined
+      if (child === undefined) return null
+      node = child
+    }
+    const siblings = node.children
+    const wanted = place.path[place.path.length - 1]
+    const matches = (index: number): boolean =>
+      siblings[index] !== undefined && siblings[index].className === place.signature
+    if (matches(wanted)) return siblings[wanted] as HTMLElement
+    // THE ROUTE SHIFTED BY A NEIGHBOUR (a row removed above, the working dots
+    // taken away): the nearest unit with the same signature is the same thing,
+    // and the search is bounded because a body that shifted by more than this
+    // is a different body.
+    for (let step = 1; step <= 64; step += 1) {
+      if (matches(wanted - step)) return siblings[wanted - step] as HTMLElement
+      if (matches(wanted + step)) return siblings[wanted + step] as HTMLElement
+    }
+    return null
+  }
+
+  /** THE ONE DOOR A CONTENT CHANGE GOES THROUGH (nocx-3wmve).
+   *
+   * Every mutation that can change the transcript's height ends in exactly one
+   * of two settles, and this is the only place that chooses: a reader who is
+   * following is put back at the bottom edge, and a reader who has scrolled up
+   * keeps the element they were reading at the same distance from the top.
+   * There is no third outcome — and no caller that can skip both, which was the
+   * defect: the freeze's swap went through an anchor-only door, so a deferred
+   * freeze landing while the person followed another command grew the
+   * transcript, found no anchor to take at the live end, and left the follower
+   * off it with nothing to re-pin them.
+   *
+   * The transcript changes shape for reasons that are nobody's gesture: a
+   * command ends and its card takes the frozen rhythm, a block is rebuilt, a
+   * body is re-painted. The scroller owns its position (`overflow-anchor: none`
+   * is deliberate — one controller, nocx-6w4z), so the settle is here rather
+   * than left to the engine. */
+  holdReaderPlace(mutate: () => void): void {
+    this.settleAtTail(mutate)
   }
 
   /**
-   * Record where the stack is, once per frame, while there is something to
-   * watch.
+   * The one implementation of "apply it, then hold the tail".
    *
-   * An animation frame runs after that frame's tasks and before its paint, so
-   * what it reads is exactly what is about to be drawn — the position the
-   * person will have seen when the next change arrives. That is the only
-   * honest origin for a glide: within one task the live region can take a row
-   * and the freeze give it back, and neither of those states is ever on
-   * screen.
-   *
-   * It runs while a command is running or a glide is unwinding, and stops
-   * itself otherwise: an idle pane watching nothing would be one layout read
-   * per frame per pane, for the life of the window.
+   * Read top to bottom it is the whole rule: decide the follow intent from
+   * the PRE-mutation geometry, apply the DOM change whole, re-pin the bottom
+   * edge, and leave the frame as it is. Nothing is translated, nothing is
+   * scheduled, and no second pass can grow a box this one has already
+   * measured.
    */
-  private _watchPaintedTop(): void {
-    if (this._paintWatch !== 0) return
-    const tick = (): void => {
-      // Re-entrancy, not recursion: a host that runs animation-frame callbacks
-      // synchronously — which the unit tests do, to make a frame deterministic
-      // — would otherwise re-enter here until the stack ends.
-      if (this._painting) return
-      this._painting = true
-      try {
-        this._paintedTop = this.scrollbackInner.getBoundingClientRect().top
-        // A command's life, not a layout class. The freeze no longer leaves
-        // `running` behind — nothing clears the terminal, so the whole
-        // surface stays up (nocx-2v80t.3.3) — and a watcher keyed on the
-        // mode would spin forever after the last command. The running BLOCK
-        // is the output; the settle animation is the playback.
-        if (this._blockManager.runningBlock !== null || this._settleAnimations.size > 0) {
-          this._paintWatch = requestAnimationFrame(tick)
-          return
-        }
-        this._paintWatch = 0
-        this._paintedTop = null
-      } finally {
-        this._painting = false
-      }
+  /** A HEIGHT THE TRANSCRIPT WEARS IS A CONTENT CHANGE (nocx-3wmve): the live
+   *  box is hundreds of pixels of the transcript's own height, so writing it
+   *  moves a reader exactly as a block growing does. It goes through the same
+   *  two outcomes as everything else — the bottom edge for a follower, the
+   *  anchor for a reader who is away — but it cannot call `settleAtTail`,
+   *  because `settleAtTail` writes the height itself; inside a settle the outer
+   *  one owns the outcome (`_settling`). */
+  private _settleHeight(write: () => void): void {
+    if (this._settling > 0) {
+      write()
+      return
     }
-    this._paintWatch = requestAnimationFrame(tick)
+    const following = this._followsNow()
+    const place = following ? null : this._captureReaderPlace()
+    write()
+    if (following) {
+      this._tail.follow()
+      this._scrollToBottom()
+    } else if (place !== null) {
+      this._restoreReaderPlace(place)
+    }
   }
 
-  /** Whether this build may move anything. The shared decision (motion.ts) —
-   *  the composer's box transition reads the same one. */
-  private _motionAllowed(): boolean {
-    return motionAllowed(this.scrollbackInner)
+  private settleAtTail(mutate: () => void, followIntent = this._followsNow()): void {
+    this._settling += 1
+    try {
+      this._settleTail(mutate, followIntent)
+    } finally {
+      this._settling -= 1
+    }
+  }
+
+  private _settleTail(mutate: () => void, followIntent: boolean): void {
+    // A FOLLOWER IS MOVED BY THE END; EVERYBODY ELSE IS MOVED BY THEIR ROWS
+    // (nocx-3wmve). This is the one door every structural change comes through
+    // — a stored-rows delivery growing an earlier block, a nested command
+    // freezing, a header changing — and only the follower branch had an anchor,
+    // so any height that changed above a reader who had scrolled up moved them.
+    const place = followIntent ? null : this._captureReaderPlace()
+    mutate()
+    // The live box follows the mutation IN THIS TASK. The composer returning
+    // takes 130px back from the scroller and the cap is read from that box; a
+    // box still sized for the taller one is a grid cut mid-row for as long as
+    // the next resize pass takes, which is the frame the owner photographed.
+    //
+    // SIZED FROM WHAT WAS PAINTED, never from a fresher model (owner,
+    // 2026-11-08). A stored-rows delivery lands between accepting a frame and
+    // painting it, and this call used to read the model at that instant: the
+    // box took the newer frame's text extent while the grid below it still
+    // showed the older one, so a block that had just grown by one committed
+    // row could lose a row of box and move every visible row down 17px.
+    // `_lastLiveHeightPx` is the height the last paint computed, which is the
+    // only one the rows on screen agree with.
+    this.setLiveHeight(this._lastLiveHeightPx ?? this._liveContentHeight())
+    if (!followIntent) {
+      if (place !== null) this._restoreReaderPlace(place)
+      return
+    }
+    // The observer can report the old sentinel position after this mutation
+    // has grown the scroller. The decision is the pre-mutation one.
+    this._tail.follow()
+    this._scrollToBottom()
   }
 
   /** The freeze landed: play back the card's displacement and tell the pet
@@ -1093,7 +1689,7 @@ export class ScrollbackController {
    *  from the assistant's, and guessing which lane a finished block came
    *  from is exactly the kind of derivation the ledger exists to make
    *  unnecessary. */
-  private _finishFreeze(rec: BlockRecord, followIntent = this._followIntent()): void {
+  private _finishFreeze(rec: BlockRecord, followIntent = this._followsNow()): void {
     windowPet()?.reactTo(
       rec.status === 'success' || rec.status === 'failure' ? rec.status : 'unknown',
       rec.author,
@@ -1111,9 +1707,9 @@ export class ScrollbackController {
     // glide plays back, not a second movement after it.
     // The mutate is otherwise empty on purpose: the card swap already
     // happened inside the manager, and the glide's painted-frame origin
-    // (see _glide) is what lets it play that swap back without
+    // (see settleAtTail) is what lets it land without
     // re-measuring mid-flight.
-    this._glide(() => {
+    this.settleAtTail(() => {
       this._applyEchoShift()
     }, followIntent)
   }
@@ -1130,7 +1726,7 @@ export class ScrollbackController {
    *  settles it when it does, and on nothing else (nocx-2v80t.3.27). The
    *  authority check (kernel freezeBlock) is the caller's. */
   freezeFromAttempt(attempt: ExecutionAttempt, endLine: number): boolean {
-    const followIntent = this._followIntent()
+    const followIntent = this._followsNow()
     this._restoreRunningHeader()
     const rec = this._blockManager.freezeFromAttempt(attempt, endLine)
     if (rec) {
@@ -1143,7 +1739,7 @@ export class ScrollbackController {
   /** The attempt-driven abandonment: the attempt went `unknown`, the block
    *  freezes as abandoned — never successful (ADR-0024 §5). */
   abandonAttempt(attempt: ExecutionAttempt, endLine: number, sessionGone = false): boolean {
-    const followIntent = this._followIntent()
+    const followIntent = this._followsNow()
     this._restoreRunningHeader()
     const rec = this._blockManager.abandonAttempt(attempt, endLine, sessionGone)
     if (rec) {
@@ -1157,7 +1753,7 @@ export class ScrollbackController {
    *  ended before any start frame arrived, so nothing will ever complete it
    *  (nocx-mlyu). Unknown, never successful. */
   abandonUnbound(endLine: number): boolean {
-    const followIntent = this._followIntent()
+    const followIntent = this._followsNow()
     this._restoreRunningHeader()
     const rec = this._blockManager.abandonUnbound(endLine)
     if (rec) {
@@ -1171,7 +1767,7 @@ export class ScrollbackController {
    *  nested environment, so it ends here, painted as neither success nor
    *  failure, and the running slot is freed for the blocks that follow. */
   enterBlock(endLine: number): boolean {
-    const followIntent = this._followIntent()
+    const followIntent = this._followsNow()
     this._restoreRunningHeader()
     const rec = this._blockManager.freezeEntered(endLine)
     if (rec) {
@@ -1181,10 +1777,50 @@ export class ScrollbackController {
     return false
   }
 
+  /** Register the headers the one size observer watches: every block seated
+   *  directly in the transcript contributes its own header. Called whenever
+   *  the stack's children change, so a block created, replaced (a freeze swaps
+   *  the element) or removed is watched from that moment. It does not decide
+   *  anything; `_judgeHeaderSizes` does. */
+  private _syncObservedHeaders(): void {
+    const observer = this._sizeObserver
+    if (observer === null) return
+    const current = new Set(
+      this.scrollbackInner.querySelectorAll<HTMLElement>(':scope > .cmd-block > .cmd-header'),
+    )
+    for (const header of this._observedHeaders) {
+      if (current.has(header)) continue
+      observer.unobserve(header)
+      this._observedHeaders.delete(header)
+    }
+    for (const header of current) {
+      if (this._observedHeaders.has(header)) continue
+      observer.observe(header)
+      this._observedHeaders.add(header)
+    }
+    this._judgeHeaderSizes()
+  }
+
+  /** Each watched header's verdict: its own height against a third of the
+   *  scroller. Independent of which block owns the top -- the sticky rule
+   *  already gives one pinned header -- so a scroll cannot make it stale, and
+   *  a header that changes size is re-judged by its own observer. The answer
+   *  is one attribute; no box changes. */
+  private _judgeHeaderSizes(headers: Iterable<HTMLElement> = this._observedHeaders): void {
+    const heightPx = this.scrollbackArea.clientHeight
+    for (const header of headers) {
+      if (!header.isConnected) continue
+      if (headerFitsPinned(header.offsetHeight, heightPx)) header.removeAttribute('data-pinnable')
+      else header.setAttribute('data-pinnable', 'false')
+    }
+  }
+
   dispose(): void {
-    if (this._paintWatch !== 0) cancelAnimationFrame(this._paintWatch)
-    this._paintWatch = 0
-    this._cancelGlides()
+    this._sizeObserver?.disconnect()
+    this._sizeObserver = null
+    this._headerSetObserver?.disconnect()
+    this._headerSetObserver = null
+    this._observedHeaders.clear()
     this._followObserver?.disconnect()
     this._followObserver = null
     this._boxResizeObserver?.disconnect()

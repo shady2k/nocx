@@ -117,11 +117,19 @@ const INLINE = [
 ]
 
 describe('rows are full width, and the gutter lives in them (nocx-9bpeq.8)', () => {
-  it('the gutter is one token on the spacing scale', () => {
-    // var(--space-4) (16px) until the terminal-screen mockup decision
-    // record's §3 shared contract raised it to var(--space-6) (24px,
-    // nocx-9bpeq.23) — still one token, still declared once.
-    expect(shipped(':root', '--pane-inline-padding')).toBe('var(--space-6)')
+  it('the gutter is one terminal cell, and it scales with the font', () => {
+    // ADR-92zzg2y2: one cell wide on the sides, half a row top and bottom.
+    // The renderer publishes the cell metric on `.pane`
+    // (controller.cellMetricsChanged), so the token is declared there — a
+    // `:root` declaration could not see the published value, because a custom
+    // property's `var()` is resolved where it is declared.
+    expect(shipped('.pane', '--pane-inline-padding')).toBe('var(--term-cell-width, 1ch)')
+    expect(shipped('.pane', '--pane-block-padding')).toBe(
+      'calc(var(--term-cell-height, 1.2em) / 2)',
+    )
+    // …and nowhere else, so there is no second owner of the number.
+    expect(shipped(':root', '--pane-inline-padding')).toBeNull()
+    expect(shipped(':root', '--pane-block-padding')).toBeNull()
   })
 
   it('the pane insets nothing, so the scroller and its scrollbar reach the pane edge', () => {
@@ -165,19 +173,53 @@ describe('rows are full width, and the gutter lives in them (nocx-9bpeq.8)', () 
     expect(shipped('.scrollback-restore-boundary', 'padding-block')).toBe('var(--space-2)')
   })
 
-  it('the active body pays no padding at all, in either presentation', () => {
-    // ADR-3kqrem7v: while a command runs, the pane's row inset and the body
-    // padding are both zero — the running block, its committed rows and the
-    // live region are one edge-to-edge box, so switching the program's screen
-    // mode cannot move the grid. The frozen transcript keeps its gutter and
-    // its own body pads; those are asserted where they live
-    // (running-body-seam.test.ts, command-block.css).
+  it('the running block wears the row gutter, and its body adds no inset of its own', () => {
+    // ADR-2yzsq8mk: a normal command — running or finished — is one column
+    // with the transcript's gutter, so the running block states NO inline
+    // inset of its own and wears the stack's row rule exactly as the frozen
+    // block does. ADR-3kqrem7v zeroed it here; that zero is what moved apt's
+    // rows 24px sideways at the instant the card froze.
+    expect(shipped('.cmd-block.cmd-block-running', 'padding-inline')).toBeNull()
+    // Inside the block nothing adds a second inset: the body pays no padding
+    // at all (its shorthand, and the vertical rhythm arrives with the frozen
+    // card), and the live region pays none either. Either one would shift
+    // every column of the grid off the width the PTY was told.
     expect(shipped('.terminal-live-container.live-running', 'padding')).toBe('0')
     expect(shipped('.cmd-block.cmd-block-running > .cmd-output', 'padding')).toBe('0')
-    // The row inset the frozen rows wear is not paid by the active block: a
-    // placeholder there would run the grid against the transcript's gutter.
-    expect(shipped('.cmd-block.cmd-block-running', 'padding-inline')).toBe('0')
-    expect(shipped('.cmd-block.cmd-block-running > .cmd-output', 'padding-inline')).toBe('0')
+    expect(shipped('.cmd-block.cmd-block-running > .cmd-output', 'padding-inline')).toBeNull()
+  })
+
+  it('no text touches the pane’s top or bottom edge, in any mode', () => {
+    // ADR-92zzg2y2: the margin is on the BOX the scroller sits in, so a
+    // scrolling transcript cannot carry it away with the content — and there
+    // is no mode exception left to cancel it.
+    expect(shipped('.scrollback-layout', 'padding-block')).toBe('var(--pane-block-padding)')
+    expect(shipped('.scrollback-layout.inner-pane-program', 'padding-block')).toBeNull()
+  })
+
+  it('a filled pane hangs from the top gutter, and a transcript from the bottom', () => {
+    // WHY THE STACK IS BOTTOM-ANCHORED AT ALL: a short transcript hangs from
+    // the scroller's bottom edge, right above the composer, the way output
+    // leaves a terminal (owner, 2026-09-15). The alternate screen has no
+    // composer above it and its live box is sized from the scroller less the
+    // one running header, floored to whole rows — so the pair is a few pixels
+    // short of the scroller, and the bottom anchor spent that remainder as a
+    // BAND ABOVE THE PINNED HEADER (nocx-4y82c.2: the header sat about a row
+    // below a block's first row). Nothing hangs from the bottom in that mode,
+    // so nothing is anchored there and the header starts on the gutter.
+    expect(shipped('.scrollback-inner', 'margin-top')).toBe('auto')
+    expect(shipped('.scrollback-inner.inner-fullscreen-mode', 'margin-top')).toBe('0')
+  })
+  it('a full-screen program wears the same gutter and no extra bottom margin', () => {
+    // ADR-92zzg2y2: the alternate screen is not an exception. The row rule
+    // above gives its live container the same one-cell gutter, and nothing
+    // adds a margin the fit would have to pay for.
+    expect(
+      shipped('.scrollback-inner > .terminal-live-container.live-fullscreen', 'padding-inline'),
+    ).toBeNull()
+    expect(
+      shipped('.scrollback-inner > .terminal-live-container.live-fullscreen', 'margin-bottom'),
+    ).toBeNull()
   })
 
   it('the summon stack is full width and its answers wear the row inset', () => {
@@ -187,7 +229,7 @@ describe('rows are full width, and the gutter lives in them (nocx-9bpeq.8)', () 
     expect(shipped('.nocx-summon-answers > *', 'box-sizing')).toBe('border-box')
   })
 
-  it('the composer is a card with its OWN inset, not a row wearing the ledger gutter', () => {
+  it('the composer is a card with its OWN fixed inset, not a row wearing the ledger gutter', () => {
     // Superseded by the mockup decision record's ComposerFrame (§4,
     // nocx-9bpeq.23 round 2): the composer stopped being a full-width row
     // carrying `--pane-inline-padding` like a block or the live region —
@@ -198,8 +240,21 @@ describe('rows are full width, and the gutter lives in them (nocx-9bpeq.8)', () 
     // deliberately narrower than the ledger's 24px row inset (the mockup's
     // own "10-12 px external gutter" for the card, not the row's).
     expect(shipped('.nocx-editor', 'padding')).toBeNull()
-    expect(shipped('.ui-composer-frame', 'margin')).toBe(
-      '0 var(--terminal-card-margin) var(--terminal-card-margin)',
+    // AND THE CARD DOES NOT FOLLOW THE PANE'S ONE-CELL GUTTER
+    // (ADR-my0wd0za). ADR-92zzg2y2 carried the composer along on a
+    // consequence the owner never decided: at a one-cell gutter the card
+    // spanned the pane and paid the gutter as its inline padding, so it
+    // stopped being an inset card. The geometry from before that change is
+    // restored as fixed spacing-scale numbers — the old 24px gutter
+    // (`--space-6`) less the card's own 12px padding and its 1px border for
+    // the margin, and the 12px padding itself — so the card is the same card
+    // at every font scale and nothing in it reads the cell metric.
+    expect(shipped('.ui-composer-frame', 'margin')?.replace(/\s+/g, ' ')).toBe(
+      '0 calc(var(--space-6) - var(--terminal-card-padding) - 1px) var(--terminal-card-margin)',
     )
+    expect(shipped('.ui-composer-frame', 'padding')?.replace(/\s+/g, ' ')).toBe(
+      'var(--terminal-card-padding)',
+    )
+    expect(shipped('.ui-composer-frame', 'padding') ?? '').not.toContain('--pane-inline-padding')
   })
 })

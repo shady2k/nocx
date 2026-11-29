@@ -47,8 +47,8 @@ import (
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -210,9 +210,9 @@ func startFarPaneStand(t *testing.T) *farPaneStand {
 	// The daemon ends with the test, so the sessions it holds do too
 	// (nocx-1ebrs.66.1.29).
 	t.Cleanup(svc.Close)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc), home: t.TempDir()}
-	store, installs := testConsentStores(t)
-	_, reg := helperGitFactory(provider, stubArtifacts(t), store, installs, discardLogger(t))
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc), home: t.TempDir()}
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
 	tools := &fakeFarTools{}
@@ -253,7 +253,7 @@ func farPaneConfig() session.Config {
 			// this machine's `spawn-ssh`. An `auto` connection here would
 			// resolve to the consent ask instead (helperConnection says the
 			// same, one package over).
-			DesiredMode:        string(profile.DesiredHelper),
+			IntegrationMode:    string(hostmode.Helper),
 			Secrets:            rememberedPassword{value: openPasswordFixturePassword},
 			SecretID:           "sec:far-tools:1",
 			AuthorizedEndpoint: "far.example:22",

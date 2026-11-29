@@ -114,8 +114,15 @@ type Client struct {
 	// three name different things, are ended by different ops, and one entry
 	// keyed by another's identity is how a `close` becomes an `unlease`.
 	probeLeases map[proto.LeaseID]*ProbeLease
-	nextID      uint64
-	lost        bool
+	// fsWatches holds the handlers this coordinator registered for the fs
+	// service's `changed` notifications, keyed by the watch id it minted
+	// (watch.go). A fourth map rather than a reuse of any above for the reason
+	// the others are separate: an fs watch id and a probe lease id are
+	// different identities on the same wire, and one map would make one a
+	// possible key for the other.
+	fsWatches map[string]fsHandler
+	nextID    uint64
+	lost      bool
 
 	done      chan struct{}
 	hsCh      chan error
@@ -254,20 +261,25 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 	_, err = c.conn.Stdin().Write(proto.EncodeFrame(proto.TypeRequest, 0, 0, payload))
 	c.writeMu.Unlock()
 	if err != nil {
-		return fmt.Errorf("helper: write request: %w", err)
+		// A FRAME THAT COULD NOT BE WRITTEN IS A LOST TRANSPORT (nocx-ouru5.1.8).
+		// The write is where a released helper is usually found out: its end of
+		// the socket is closed, the read pump has not reported anything yet, and
+		// this is the first call to touch the wire. Two facts follow, and both
+		// were wrong while this returned a plain error. The request never
+		// reached the daemon, so the caller may dial again and ask the same
+		// question — internal/app's local helper opener retries exactly
+		// ErrLost, and it gave up instead. And the connection is gone for
+		// EVERYONE riding it, not just this call, so it is marked lost here:
+		// Done closes, `connect` stops handing the dead client to the next
+		// open, and the panes attached through it learn what happened rather
+		// than waiting for a read that will never come.
+		c.lose(err)
+		return fmt.Errorf("%w: helper: write request: %v", ErrLost, err)
 	}
 
+	var resp proto.Response
 	select {
-	case resp := <-ch:
-		if resp.Error != nil {
-			return &RefusalError{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
-		}
-		if out != nil && len(resp.Result) > 0 {
-			if err := json.Unmarshal(resp.Result, out); err != nil {
-				return fmt.Errorf("helper: result: %w", err)
-			}
-		}
-		return nil
+	case resp = <-ch:
 	case <-ctx.Done():
 		// The caller gave up on the answer. Tell the helper, so the work
 		// actually stops on the remote host (D10) — abandoning the wait
@@ -277,8 +289,23 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 		c.Cancel(id)
 		return ctx.Err()
 	case <-c.done:
-		return fmt.Errorf("%w: %v", ErrLost, c.lostErr)
+		// A draining helper can close immediately after its last answer.
+		// Prefer the answer the read pump has already delivered.
+		select {
+		case resp = <-ch:
+		default:
+			return fmt.Errorf("%w: %v", ErrLost, c.lostErr)
+		}
 	}
+	if resp.Error != nil {
+		return &RefusalError{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
+	}
+	if out != nil && len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, out); err != nil {
+			return fmt.Errorf("helper: result: %w", err)
+		}
+	}
+	return nil
 }
 
 // Cancel sends a TypeCancel frame naming the request. Whether the helper
@@ -300,7 +327,34 @@ func (c *Client) Cancel(id uint64) {
 // helper's stdin reaches EOF and the helper exits — and the lane releases
 // its pooled reference. Requests still in flight fail with ErrLost; the
 // registry drains its use-guards before closing, so no caller sees that.
+//
+// THE LANE IS THIS CLIENT'S, so it ends when the client ends however that
+// happens: this call, or the loss (endLane, which lose reaches). The two are
+// one act and one once — a caller's Close after a loss closes nothing twice.
 func (c *Client) Close() error {
+	c.endLane()
+	return nil
+}
+
+// endLane ends the lane this client rides, once, whichever of the two ends
+// arrives first: this side's Close, or the transport's loss.
+//
+// WHY THE LOSS ENDS IT (nocx-ouru5.1.8). Done used to close only when the
+// CARRIER had already ended — a read that came back EOF, a lane's own Done —
+// so every caller that answered it by forgetting the client was forgetting
+// something whose lane was dead anyway. A frame that could not be written
+// made that false: the write is now the loss's observer (Call's own note),
+// the transport is gone for every pane riding it, and the lane may be all
+// too alive — a socket whose peer has not closed its half yet, or a lane
+// whose reads stay open. The opener and the registry answer what they always
+// answered — a lost client is dropped, never reused (internal/app's
+// dropIfLost, hostHelper.invalidate) — and a dropped client with an open lane
+// is a lane nobody owns, a read pump parked in it, and the loss watcher
+// Dial started still waiting on a Done that will never close. That is what
+// ci-linux's stand leak caught: the fake helper process behind the lane was
+// still serving after every test had ended, because nothing ever closed the
+// lane the test's lost client rode.
+func (c *Client) endLane() {
 	c.closeOnce.Do(func() {
 		// Closing ends the connection, which is the end of every reverse
 		// handler's lifetime too (reverse.go). Cancelled here as well as in
@@ -317,7 +371,6 @@ func (c *Client) Close() error {
 		c.stopLossWatch()
 		_ = c.conn.Close()
 	})
-	return nil
 }
 
 // stopLossWatch ends the goroutine Dial started to watch this lane's loss. It
@@ -385,6 +438,10 @@ func (c *Client) lose(reason error) {
 		// The parked ends go with them, for the same reason: nothing can claim
 		// a stream on a wire that is gone.
 		c.parkedEnds = make(map[proto.ChannelID]parkedEnd)
+		// Watch handlers do not outlive the connection either: the watches they
+		// belong to are re-subscribed on the next one, and a handler left here
+		// would be a subscription to a wire that no longer exists.
+		c.fsWatches = make(map[string]fsHandler)
 		c.mu.Unlock()
 		close(c.done)
 		for _, s := range channels {
@@ -409,6 +466,13 @@ func (c *Client) lose(reason error) {
 		// whose transport is this one, so a consumer watching Done must learn
 		// here rather than at its next probe, which may be minutes away.
 		c.endLeases(reason)
+		// AND THE LANE GOES WITH THE TRANSPORT. Everything above was told
+		// that the connection is over; this is the last party that has to be
+		// — the lane itself, which is this client's (endLane's own note says
+		// what a lane left open behind a lost client costs). LAST, so a
+		// reader released above cannot meet a carrier that is already closed
+		// and read that as a second, unexplained end.
+		c.endLane()
 	})
 }
 
@@ -430,8 +494,6 @@ func (c *Client) onFrame(ty proto.FrameType, payload []byte) {
 		c.serveReverse(payload)
 	case proto.TypeChunk:
 		c.deliverChunk(payload)
-	case proto.TypeKeepAlive:
-		// nothing to answer; keepalives keep the transport warm
 	case proto.TypeNotify:
 		c.sessionNotify(payload)
 	case proto.TypeSessionData:
@@ -468,6 +530,12 @@ func (c *Client) sessionNotify(payload []byte) {
 		return
 	}
 	switch n.Service {
+	case proto.ServiceFS:
+		// The fs service's one event: a watched directory's digest moved
+		// (watch.go). Routed by id, because the id is what the caller minted
+		// and the only thing that says which subscription this belongs to.
+		c.fsChanged(raw)
+		return
 	case proto.ServiceSSH:
 		// The ssh service's events: a proxied channel's remote end is gone, a
 		// connection arrived on a listener this coordinator asked for, and a
@@ -481,6 +549,8 @@ func (c *Client) sessionNotify(payload []byte) {
 			c.forwardedTCPIP(raw)
 		case proto.EventForwardClosed:
 			c.forwardClosed(raw)
+		case proto.EventConnectionState:
+			c.connectionState(raw)
 		}
 		return
 	case proto.ServiceSession:

@@ -64,7 +64,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/shady2k/nocx/internal/emulator"
@@ -78,12 +77,17 @@ const (
 	EntryShell  EntryKind = "shell"
 	EntryAsk    EntryKind = "ask"
 	EntryAction EntryKind = "action"
-	// EntryText is one run of assistant prose (ADR-0040): a thing that was
+	// EntryText is one run of prose in a turn (ADR-0040): a thing that was
 	// PRINTED, not attempted. It has no intent, no execution and no outcome
 	// to wait for, so the schema's CHECK pins its shape — inside a block
 	// (parent and pos), empty intent, born closed and successful. Everything
 	// drawn in the scrollback is an entry, and this is the kind that makes
 	// that true of what the model writes between its calls.
+	//
+	// WHOSE prose it is comes from `source`, never from a second kind: the
+	// model's answer and the person's own message into the running turn are
+	// the same row shape, and the restored block draws each from the pair
+	// (nocx-a62cl.6.4).
 	EntryText EntryKind = "text"
 	// EntryFrame is a captured frame (design §2.2): a row the ledger owns —
 	// it has no output and no outcome (a capture is a fact, complete at
@@ -355,6 +359,33 @@ const (
 // the defect the design spends most of its length avoiding. The ledger still
 // reads it through sessions.workspace_id; it no longer writes it.
 
+// SessionRoute is one session's route back to the host that owns its id
+// space, as an open resolved it (design §5.4). It carries the ROUTE, never
+// the material that authenticates it: a saved connection is named by
+// ProfileID and its keys stay in the vault, and a typed host is named by the
+// host `ssh` resolves, whose keys are that machine's own configuration.
+//
+// Every field here is one the resolver PRODUCED, not one it was handed: the
+// canonical hostname, the effective port and account, and the first jump hop.
+// That matters for the one comparison this type exists to make possible — a
+// profile edited to another endpoint between the open and the re-adoption
+// resolves to a route that differs from this one, and the difference is the
+// refusal ("the shell is out of reach"), never a silent replacement.
+type SessionRoute struct {
+	Host string
+	Port int
+	User string
+	// The first hop, when the route was dialled through one. It is a REFERENCE
+	// (host/port/account) and not a credential store: the hop's own keys are
+	// the profile's or the host's, exactly as the target's are.
+	JumpHost string
+	JumpPort int
+	JumpUser string
+	// ProfileID is the saved connection this route came from, or empty for a
+	// route resolved from the request itself (a typed host).
+	ProfileID string
+}
+
 // Session is a restore key, never a recall filter (ADR-0019 §5): it names
 // "that tab". An entry outlives its session (ON DELETE SET NULL).
 type Session struct {
@@ -398,6 +429,24 @@ type Session struct {
 	// a helper-hosted session's channel is not closed by an uninstall
 	// whether it was opened or taken back.
 	Fingerprint string
+	// Route is the complete route BACK to this session's host, as the open
+	// that spawned it resolved it (design §5.4): host, port, account, the
+	// first jump hop and the saved profile when there was one. Nil for a
+	// session no route was recorded for.
+	//
+	// IT EXISTS FOR THE ROUTE NO PROFILE NAMES. A typed host is a route a
+	// person can reconnect to after a transport loss — the coordinator still
+	// holds its carrier — but not after a RESTART, because Readopt used to
+	// demand a ProfileID and a typed route has none. With this, the cold path
+	// can ask the same host about the same id space again.
+	//
+	// NO SECRET IS IN IT, and none may ever be. Identity material is a
+	// REFERENCE at most: a saved route names the profile that holds the key
+	// (ProfileID), and a typed route names the host `ssh` itself resolves —
+	// its configuration files, its agent and its password prompt are the
+	// reference, and repeating that resolution is exactly what the person's
+	// own `ssh` does.
+	Route *SessionRoute
 	// LifecycleApplied is the coordinator's own lifecycle cursor (ADR-0077):
 	// the helper's lifecycle stream offset one past the last frame whose
 	// effect this coordinator stored. A binding records it at 0 — the leg is
@@ -744,7 +793,9 @@ func (g Grant) Expired(now time.Time) bool {
 // against: unlike a shell command, nobody but this process times a turn, so
 // the close is the only place the number can come from (nocx-hoeq3).
 type FinishAgentRun struct {
-	State             RunState // RunCompleted or RunFailed (this slice)
+	Usage             *RunUsage // nil when the agent stated no usage
+	Model             string    // the model the agent reported answering this turn
+	State             RunState  // RunCompleted or RunFailed (this slice)
 	TerminationReason TerminationReason
 	Error             string // the renderable reason; empty when completed
 	EndedAt           int64
@@ -956,16 +1007,27 @@ type FrameRegion struct {
 	ColEnd   *int
 }
 
+// RunUsage holds the token counts the agent stated, without estimating missing usage.
+type RunUsage struct {
+	Input      int `json:"input"`
+	Output     int `json:"output"`
+	CacheRead  int `json:"cacheRead"`
+	CacheWrite int `json:"cacheWrite"`
+}
+
 // RunFacts is the run's configuration as it was at the time (design §5:
 // "run mode, endpoint and model as they were at the time") — pinned into
 // the execution's payload at ask time, so a later endpoint change never
 // reinterprets what the run used. The credential is never part of this:
 // the key is resolved at stream time, never persisted.
 type RunFacts struct {
-	Mode       string `json:"mode"` // "explain" — the only mode this slice knows
-	EndpointID string `json:"endpointId,omitempty"`
-	BaseURL    string `json:"baseUrl,omitempty"`
-	Model      string `json:"model,omitempty"`
+	Usage          *RunUsage `json:"usage,omitempty"`
+	ConversationID string    `json:"conversationId,omitempty"`
+	Harness        string    `json:"harness,omitempty"`
+	Mode           string    `json:"mode"` // "explain" — the only mode this slice knows
+	EndpointID     string    `json:"endpointId,omitempty"`
+	BaseURL        string    `json:"baseUrl,omitempty"`
+	Model          string    `json:"model,omitempty"`
 }
 
 // AgentAsk is one ask transaction (agent.ask, design §5, §7): the question
@@ -1049,6 +1111,17 @@ type ProseBlock struct {
 	ArtifactID string
 }
 
+// SteerTarget is what a message that names a run can still reach: whose the run
+// was, and whether it has closed (nocx-a62cl.6.1).
+type SteerTarget struct {
+	// SessionID is the session the turn's ask named. Empty for a run recorded
+	// without one, and then nothing can be assumed about which conversation the
+	// message belonged to.
+	SessionID string
+	// Terminal is true once the run has reached a state no turn returns from.
+	Terminal bool
+}
+
 // ProseFacts is the part of a TEXT entry's payload the ledger reads back:
 // WHICH RUN printed this piece of prose (ADR-0040's "the conversation is
 // assembled from the children, in pos order, per run").
@@ -1072,96 +1145,6 @@ type ProseFacts struct {
 	// key — means the block records no run, which is what a `text` row
 	// written by anything other than OpenProse looks like.
 	RunID int64 `json:"runId"`
-}
-
-// ProseFactsOf decodes a TEXT entry's payload. It is the one reader of that
-// key, beside ShellExitCodeOf and EntryMaskingOf: one decoder per key, and it
-// is the one that already exists.
-//
-// A payload that is not JSON, or carries no runId, is NOT an error: it is a
-// block that records no run, and saying so is the honest answer. The error
-// return is kept for the malformed-JSON case a caller may want to log.
-func ProseFactsOf(payload string) (ProseFacts, error) {
-	var f ProseFacts
-	if strings.TrimSpace(payload) == "" {
-		return f, nil
-	}
-	if err := json.Unmarshal([]byte(payload), &f); err != nil {
-		return ProseFacts{}, fmt.Errorf("content: decode prose facts: %w", err)
-	}
-	return f, nil
-}
-
-// TurnProse is one turn's answer as a reader must be told it: the prose of
-// ONE run, in seat order, or the honest statement that it is gone.
-//
-// WHICH RUN, stated on the value rather than left to the caller to work out
-// (the brief's trap 2: "be explicit about which run's prose the assembled
-// message is"). It is the turn's LATEST agent-lane execution — the attempt
-// whose text is the one a person just read, and therefore the one a follow-up
-// question is asked about. An earlier attempt's prose is not in Text and is
-// not counted in Blocks; it is not a hole either, because an attempt that was
-// superseded is not part of the answer that stands.
-//
-// Today a turn has exactly one agent run: SubmitAgentAsk writes attempt 1 and
-// the approval resume drives that SAME execution to completion (the resume is
-// a real checkpoint resume — internal/transport askRunContext.nextSeq). So
-// the selection is a no-op on every path the product has, and it exists
-// because `executions` permits a second agent-lane row per entry by design
-// (ADR-0020 decision 4) and a reader that ignored the possibility would
-// interleave two attempts the day one arrived.
-type TurnProse struct {
-	// RunID and Attempt are the execution this prose is of — the answer to
-	// "which run", carried so a caller never has to re-derive it.
-	RunID   int64
-	Attempt int
-	// State is that run's own state, and it is what decides whether Text is
-	// a finished answer or an unfinished attempt (the brief's trap 3). The
-	// presence of `text` children cannot answer that: a run interrupted
-	// halfway leaves exactly the same rows as one that finished.
-	State RunState
-	// Blocks is how many runs of prose Text was joined from — zero when the
-	// run printed nothing, and zero when retention took what it printed.
-	Blocks int
-	// Text is those blocks' bodies, in pos order, concatenated. The order is
-	// the whole meaning: a sentence written before a call explains why the
-	// call was made, and a sentence written after it is a conclusion drawn
-	// from its output.
-	Text string
-	// Evicted says retention took the bodies of this run's prose (ADR-0040's
-	// retention rule: the prose of one run is evicted as a unit). It is read
-	// off the SAME receipt LedgerEntry.ProseEvicted reads — the sweep's mark
-	// on the body — narrowed to this run's blocks, so there is one stored
-	// fact and one reading of it.
-	//
-	// It is the reason Text being empty is not ambiguous. Evicted with empty
-	// Text is "there was an answer and it is no longer kept"; not evicted
-	// with empty Text is "this run printed nothing". A reader that could not
-	// tell them apart would have to either invent text or leave a hole, and
-	// both are worse than the sentence that says which it is.
-	Evicted bool
-}
-
-// PriorTurn is the turn that came before another one in the same pane: the
-// question that was asked and the answer that stands to it.
-//
-// The pane is the thread. A turn is anchored to a pane and not to a session
-// (nocx-4em1z: a session is gone by the time a restore runs), so "what did we
-// just say" is a pane-scoped question, and it is the same scope the restore
-// reads and the block tools list.
-type PriorTurn struct {
-	// EntryID is that turn's block — the id a caller can go on to read.
-	EntryID string
-	// Question is its intent: what was asked, exactly as it was recorded.
-	Question string
-	// ToolLines is one ledger-derived factual summary per action the turn
-	// caused. It rides with the turn's assistant message rather than inventing
-	// a fourth Message role or an OpenAI tool-call shape the engine does not
-	// have. The line names the call, its terminal outcome, and whether its
-	// output was retained, evicted, or never recorded; it never carries the
-	// result body.
-	ToolLines []string
-	Prose     TurnProse
 }
 
 // The ask's reference-validation failures — reachable from the renderer (an
@@ -1190,6 +1173,11 @@ var (
 	// open block rows artifact: the keep decision refused it, or the block
 	// is already sealed. Either way there is nowhere for the rows to go.
 	ErrBlockNotOpen = errors.New("content: block rows: no open block on this entry")
+	// ErrArtifactNotRows is what a RANGE read answers for an artifact that is
+	// not a block's stored rows. A row index is meaningless for a text body or
+	// an SGR grid, and answering a page of bytes as though it were rows would
+	// make one coordinate mean two things.
+	ErrArtifactNotRows = errors.New("content: artifact is not stored rows")
 )
 
 // MaxArtifactBytes is that ceiling. Four times the per-command cap's default,
@@ -1356,6 +1344,16 @@ type RecordBlockRowsFence struct {
 	EntryID    string
 	ArtifactID string
 	Fence      string
+}
+
+// RecordBlockRowsOutputStart is where a block's output begins (nocx-4y82c.1.11):
+// the helper's ordered output mark, in the same absolute row coordinate a
+// stored line's `from` uses. One idempotent write — the first mark wins, and a
+// block already sealed has nothing left to delimit.
+type RecordBlockRowsOutputStart struct {
+	EntryID    string
+	ArtifactID string
+	Row        uint64
 }
 
 // LostCauseCoordinatorUnavailable is the lost-rows cause the resend names:
@@ -1908,6 +1906,15 @@ type Artifact struct {
 	ByteEnd        *int64
 	Encoding       string
 	Gaps           []Gap
+	// RowCount, FirstRow, LastRow, EndRow and RetainedRanges are the
+	// stored-rows artifact's own geometry, read with its chunks (nocx-t7xhe).
+	// They are zero for any other media type and for a rows artifact that holds
+	// no line.
+	RowCount       int
+	FirstRow       uint64
+	LastRow        uint64
+	EndRow         uint64
+	RetainedRanges []RowRange
 	// Evicted says the store HAD this body and retention took it, as
 	// distinct from a capture that never held anything: both are zero bytes
 	// over zero chunks, and "this command printed nothing" and "this output
@@ -1919,12 +1926,68 @@ type Artifact struct {
 	Chunks  [][]byte
 }
 
+// RowRange is one retained run of a block's rows, in the stream's absolute row
+// indices: [From, To), half-open so adjacent runs join without arithmetic. Cap
+// eviction keeps a head and a tail run apart; an emulator loss can leave a hole
+// inside what would have been one run. The ranges are the block's geometry: the
+// rows between two of them are a fixed-size notice, never a height that a page
+// can change (ADR-y45sp41c).
+type RowRange struct {
+	From uint64 `json:"from"`
+	To   uint64 `json:"to"`
+}
+
+// ArtifactRange is one page of a rows artifact (nocx-t7xhe): the artifact's
+// metadata, the page's own lines joined in seq order, and the coordinates a
+// reader needs to place the page inside the whole block before any row of it
+// arrives. FirstRow/LastRow are absolute row indices of the retained runs;
+// EndRow is one past the block's whole stream span; RetainedRanges names the
+// runs the store actually holds. RowCount is how many stored lines the artifact
+// holds, which is the block's retained height in rows.
+//
+// A page is selected by absolute index, never by array position: a block whose
+// middle the per-command cap took keeps its head and its tail, and a reader
+// asking for rows around its viewport must receive the rows that exist there
+// or the nearest ones above them.
+type ArtifactRange struct {
+	Artifact *Artifact
+	// FirstRow is the absolute index of the artifact's first stored row, and
+	// LastRow of its last. Both are zero when RowCount is zero.
+	FirstRow uint64
+	LastRow  uint64
+	// RowCount is how many stored lines the artifact holds — the number of
+	// retained rows, before the notices that stand in the gaps.
+	RowCount int
+	// EndRow is one past the last stream row this block ever held. A reader
+	// reserves the block's whole span from FirstRow..EndRow; nothing a page
+	// returns can widen it.
+	EndRow uint64
+	// RetainedRanges are the runs of stream rows the artifact holds, in
+	// ascending order, each [From, To). A gap between two runs is one notice,
+	// whatever its row count.
+	RetainedRanges []RowRange
+	// RangeStart is the absolute index of the page's first row. A page that
+	// begins past the end answers EndRow (or 0 for an empty artifact), so a
+	// reader can tell "nothing here" from "zero is the first row".
+	RangeStart uint64
+	// RangeCount is the number of rows in the page.
+	RangeCount int
+	// HasMoreBefore and HasMoreAfter say whether stored rows exist outside
+	// this page, which is what the renderer pages on.
+	HasMoreBefore bool
+	HasMoreAfter  bool
+}
+
 // LedgerRepository is the typed repository for schema v1 (ADR-0019,
 // ADR-0020, design §5.2). It is the ONLY writer of the v1 tables; the
 // interim CommandHistoryRepository writes command_history, and nothing may
 // write both. The header above keeps the by-hand list of which methods have
 // a production caller and which do not.
 type LedgerRepository interface {
+	// PinConversationModel records the first admitted model, independently of run outcomes.
+	PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error
+	// ConversationModel reads the first resolved model of this agent conversation.
+	ConversationModel(ctx context.Context, conversationID, harnessID string) (string, error)
 	// CreateSession records a restore key under a workspace. The workspace
 	// itself belongs to LayoutRepository (layout.go).
 	CreateSession(ctx context.Context, sess Session) error
@@ -1941,6 +2004,29 @@ type LedgerRepository interface {
 	// LifecycleReconciled clears this incarnation's restart-unknown marker after
 	// the re-adopted lifecycle stream has been applied through its retained head.
 	LifecycleReconciled(ctx context.Context, sessionID string) error
+	// LifecycleCursor reads the binding's stored lifecycle cursor (ADR-0077):
+	// the stream offset one past the last frame whose effect this coordinator
+	// applied, where an attachment that must resume the same stream continues.
+	// ok is false for a session with no binding row and for one whose binding
+	// records no cursor — "no record" and "offset 0" are different facts, and
+	// the offset 0 is a real answer (nothing has been applied yet).
+	//
+	// IT IS A READER BECAUSE ONE OTHER PATH NEEDS IT (nocx-oalo1.7.2): a
+	// re-attachment after a TRANSPORT LOSS happens inside the process that was
+	// applying the stream, so the restart path's PendingSession is not there to
+	// carry the cursor, and re-delivering frames this coordinator already
+	// applied would record every command of a bounded window twice.
+	LifecycleCursor(ctx context.Context, sessionID string) (uint64, bool, error)
+	// SessionRoute reads the complete route a binding recorded at open
+	// (design §5.4), or nil when it recorded none.
+	//
+	// IT IS A READER BECAUSE THE RECONNECT THAT NEEDS IT DOES NOT HOLD IT: a
+	// transport loss inside one process keeps the carrier for a FAR helper,
+	// and that carrier's own options are the route — but a pane hosted by THIS
+	// machine's helper has no such carrier, and the route it must be asked
+	// about is the one its open wrote down. Reading the binding is what keeps
+	// one route (the recorded one) instead of a second copy on the pane.
+	SessionRoute(ctx context.Context, sessionID string) (*SessionRoute, bool, error)
 	// DeleteSession removes a restore key; entries keep their rows and
 	// lose the reference (ON DELETE SET NULL — an entry outlives its
 	// session, ADR-0019 §5).
@@ -2097,6 +2183,9 @@ type LedgerRepository interface {
 	// OpenBlockRowsForSession answers it back. A block already sealed is
 	// left as it is: its end has come.
 	RecordBlockRowsFence(ctx context.Context, in RecordBlockRowsFence) error
+	// RecordBlockRowsOutputStart records where a block's output begins, once,
+	// when the helper's ordered output mark applies (nocx-4y82c.1.11).
+	RecordBlockRowsOutputStart(ctx context.Context, in RecordBlockRowsOutputStart) error
 	// RecordClearBoundary records one sighted erase-saved-lines as a cursor
 	// an ordinary read applies rather than a mark on every entry it hides
 	// (nocx-2v80t.3.17, nocx-zg3k3.10.3's decision). Idempotent on nothing:
@@ -2109,6 +2198,11 @@ type LedgerRepository interface {
 	// Artifact returns one artifact with its chunk bodies, or nil when no
 	// artifact carries id.
 	Artifact(ctx context.Context, id string) (*Artifact, error)
+	// ArtifactRange returns one page of a stored-rows artifact, selected by
+	// absolute row index, with the whole artifact's coordinates. A nil result
+	// means no artifact carries id; a non-rows artifact is
+	// ErrArtifactNotRows. rowLimit <= 0 means "to the last stored row".
+	ArtifactRange(ctx context.Context, id string, fromRow uint64, rowLimit int) (*ArtifactRange, error)
 	// CaptureFrame ingests one renderer-minted frame (agent.captureFrame)
 	// and returns the BACKEND-MINTED frame id — the frame lands as its own
 	// closed entry (kind=agent, intent=frame-capture) whose execution owns
@@ -2159,6 +2253,28 @@ type LedgerRepository interface {
 	// than an error, because the caller's fact is "this block is finished",
 	// which is true either way.
 	SealProse(ctx context.Context, entryID string) error
+	// SubmitSteer writes ONE person's message into a turn's causal order: the
+	// `text` child at the turn's next free seat with `source` set to the
+	// person, and its words as that child's body, both in one transaction.
+	//
+	// It is prose of the same kind the answer's runs are, because that is what
+	// the block draws (ADR-0040), and `source` is the ledger's existing answer
+	// to "whose is this row" — the same fact a restored block's badge is
+	// painted from. A separate kind would answer "who spoke" twice
+	// (nocx-a62cl.6.4).
+	//
+	// The words are written COMPLETE, unlike a streamed answer: a person typed
+	// them, so the body is born sealed. runID is the agent-lane execution the
+	// turn is running under, refused for another turn's run for the same
+	// reason OpenProse refuses it.
+	SubmitSteer(ctx context.Context, turnID string, runID int64, text string) (ProseBlock, error)
+	// SteerTarget answers what a message naming runID can still reach: the
+	// session its turn belongs to, and whether the run has already
+	// terminalized. It is the fact a message that arrived too late needs
+	// (nocx-a62cl.6.1): the run is still this conversation's, so the message is
+	// asked next rather than refused, and an id that names nothing is refused.
+	// ErrNoSuchRun when no agent run carries id.
+	SteerTarget(ctx context.Context, runID int64) (SteerTarget, error)
 	// RunState returns the assistant run state of one execution: the
 	// durable state a reconnecting renderer reads (design §7 — it never
 	// infers liveness from notifications having stopped). Nil when the
@@ -2224,27 +2340,4 @@ type LedgerRepository interface {
 	// children and for an id no row carries: "what is inside this" has an
 	// honest answer either way.
 	Caused(ctx context.Context, entryID string) ([]CausedEntry, error)
-	// PriorTurns returns every agent turn before beforeEntryID in paneID,
-	// oldest first. Each turn carries its question, arranged prose and
-	// ledger-derived tool lines. The empty slice for an empty pane means
-	// there is no thread for that pane, not that a thread was found and
-	// happened to be empty. A missing cursor is refused, and an unknown
-	// non-empty cursor returns ErrNoSuchEntry.
-	//
-	// THE JOIN IS HERE, and that is the point (AD-8). It is three questions —
-	// which turns came before this one, which of each turn's runs is the one
-	// that stands, and what those runs printed in what order — and each of
-	// them has exactly one right answer. A caller that stitched them from a
-	// children read would be a second owner of the arrangement, in the surface
-	// with the least idea what it means, which is the defect ADR-0040 exists
-	// to remove.
-	//
-	// beforeEntryID names the turn to look BEFORE, and it is resolved to that
-	// row's ingest_seq inside the read — the same rule LedgerQuery.BeforeID
-	// states, and for the same reason: a UUIDv7 sorts by the moment a client
-	// minted it, which is not the moment the backend accepted it. An id no
-	// row carries is refused with ErrNoSuchEntry rather than answered with
-	// the newest turns in the pane, which would be different turns' answers
-	// presented as this one's context.
-	PriorTurns(ctx context.Context, paneID, beforeEntryID string) ([]PriorTurn, error)
 }

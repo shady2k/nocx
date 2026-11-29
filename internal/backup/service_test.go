@@ -144,7 +144,7 @@ func newFakeServiceWithNotes() (*backup.Service, *fakeSnippetStore, *fakeNoteSto
 	doc := &fakeDocStore{}
 	snips := &fakeSnippetStore{}
 	notes := &fakeNoteStore{}
-	return backup.NewService(conn, sett, doc, snips, notes, nil), snips, notes
+	return backup.NewService(conn, sett, doc, snips, notes), snips, notes
 }
 
 func newFakeService() (*backup.Service, *fakeConnStore, *fakeSettingsStore, *fakeDocStore, *fakeSnippetStore) {
@@ -157,7 +157,7 @@ func newFakeService() (*backup.Service, *fakeConnStore, *fakeSettingsStore, *fak
 	sett := &fakeSettingsStore{overrides: map[string]any{}}
 	doc := &fakeDocStore{}
 	snips := &fakeSnippetStore{}
-	svc := backup.NewService(conn, sett, doc, snips, nil, nil)
+	svc := backup.NewService(conn, sett, doc, snips, nil)
 	return svc, conn, sett, doc, snips
 }
 
@@ -340,6 +340,20 @@ func TestParse_RejectsObsoleteNeedsReviewField(t *testing.T) {
 	_, err := svc.Preview(contents, backup.RestoreMerge)
 	if err == nil || !strings.Contains(err.Error(), "needsReview") {
 		t.Fatalf("Preview error = %v, want obsolete needsReview field refusal", err)
+	}
+}
+
+// TestParse_AcceptsABackupWrittenBeforeTheMethodWasTheHosts: a backup from a
+// build that kept `desiredMode` on a connection carries it, and this decoder
+// refuses unknown fields. Dropping the value is the answer — the method is the
+// HOST's now (ADR-727g63tr decision 1), a backup carries no host-key record to
+// put it under, and "your old backup is invalid" would be a worse reply than
+// "that setting is no longer a connection's".
+func TestParse_AcceptsABackupWrittenBeforeTheMethodWasTheHosts(t *testing.T) {
+	svc, _, _, _, _ := newFakeService()
+	contents := `{"format":"nocx-backup","version":1,"createdAt":"2026-01-01T00:00:00Z","settings":{"overrides":{}},"connections":{"profiles":[{"id":"p1","type":"ssh","name":"a","options":{"host":"h","desiredMode":"helper"}}],"groups":[]}}`
+	if _, err := svc.Preview(contents, backup.RestoreMerge); err != nil {
+		t.Fatalf("Preview = %v, want the old document accepted with the value dropped", err)
 	}
 }
 
@@ -1153,7 +1167,7 @@ func TestRestore_WithoutSnippetStoreRefusesASnippetsBackup(t *testing.T) {
 	}
 	sett := &fakeSettingsStore{overrides: map[string]any{}}
 	doc := &fakeDocStore{}
-	svc := backup.NewService(conn, sett, doc, nil, nil, nil)
+	svc := backup.NewService(conn, sett, doc, nil, nil)
 
 	contents := backupWithSnippets(t)
 

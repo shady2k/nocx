@@ -19,14 +19,17 @@ import (
 	"github.com/gorilla/websocket"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/helper/sshdial"
 	"github.com/shady2k/nocx/internal/helper/sshsvc"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
-	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -60,7 +63,10 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		t.Fatalf("marshal fixture key: %v", err)
 	}
 	key := liveFixtureKeyResolver{pem: pem.EncodeToMemory(signerBlock)}
-	rc, err := ssh.NewReal(sshLog, ssh.WithKnownHostsFile(fx.knownHostsPath(t)))
+	// The fixture's host key goes where the client looks for it: this test's
+	// own $HOME, written by the fixture itself.
+	fx.knownHostsPath(t)
+	rc, err := ssh.NewReal(sshLog)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
 	}
@@ -73,7 +79,7 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sshdial.New: %v", err)
 	}
-	sshService := sshsvc.New(dialer, logger)
+	sshService := sshsvc.New(sshconn.New(dialer, log.NewSlogAdapter(logger)), logger)
 	sessions := helpersession.New(helpersession.Options{
 		Generation: filesFixtureGenera,
 		Spawner:    &scriptedSpawner{},
@@ -99,8 +105,12 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 			t.Error("helper did not stop")
 		}
 	})
+	driver := panedriver.New("cwd-wire-instance", sshLog)
+	observations := make(chan panedriver.Snapshot, 128)
+	driver.SetPublisher(func(s panedriver.Snapshot) { observations <- s })
 	peer, err := helperclient.Dial(helperCtx, helperclient.Config{
-		Exec: helperclient.NewSocketConn(coordEnd), ExpectHash: filesFixtureGenera,
+		OnConnectionEvent: func(source string, ev proto.ConnectionStateEvent) { driver.ApplyFrom(source, ev) },
+		Exec:              helperclient.NewSocketConn(coordEnd), ExpectHash: filesFixtureGenera,
 		SentinelTTL: 5 * time.Second,
 		Reverse:     helperReverseHandlers(rc, key, &helperPrompt{log: logger}, nil, logger),
 		Log:         logger,
@@ -112,7 +122,8 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 
 	registry := session.New(sshLog, nil)
 	opener := &localHelperOpener{
-		log: logger, registry: registry, client: peer, sshTargets: rc,
+		paneConns: driver,
+		log:       logger, registry: registry, client: peer, sshTargets: rc,
 		dir: t.TempDir(), installed: helperInstalledStub(),
 	}
 	lifePub := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
@@ -124,15 +135,15 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	// THE MACHINE IS ANSWERED BY ITS REAL KEY (ADR-0105): this stand opens in
 	// helper mode against a live sshd, and the fingerprint the resolver reads
 	// is the one that fixture minted — no canned identity can stand in for it.
-	consentStore, installStore := testConsentStoresFor(t, gossh.FingerprintSHA256(fx.hostKey))
-	_, helperReg := helperGitFactory(leases, source, consentStore, installStore, logger)
+	consentStore, _ := testConsentStoresFor(t, gossh.FingerprintSHA256(fx.hostKey))
+	helperReg := newHostedShellRegistry(leases, source, consentStore, logger)
 	helperReg.registry = registry
 	helperReg.lifecycle = lifePub
 	hosted := &hostedOpeners{local: opener, remote: helperReg}
 	resolverConfig := &ssh.ConnectConfig{
 		User: fx.user, AuthMode: "publickey", Secrets: key,
 		KeySecretID: liveFixtureKeyRef, AuthorizedEndpoint: fx.addr,
-		DesiredMode: string(profile.DesiredHelper), Shell: ssh.ShellBash,
+		IntegrationMode: string(hostmode.Helper), Shell: ssh.ShellBash,
 	}
 	ws := transport.NewWSServer(sshLog, registry,
 		transport.WithProfileResolver(liveHostedCwdResolver{host: fx.addr, config: resolverConfig}),
@@ -146,13 +157,32 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
 
-	opened, err := ws.OpenSession(context.Background(), transport.OpenSpec{
-		Kind: "ssh", ProfileID: "live-sshd-cwd", Cols: 100, Rows: 30,
+	// A consent-required attempt settles the provisional binding before the
+	// renderer retries the same pane after the person answers.
+	generation := driver.Bind("far-helper-pane", "pending:far-helper-pane")
+	driver.FailOpening("far-helper-pane", generation)
+	for len(observations) > 0 {
+		<-observations
+	}
+	// An open retried after local-helper replacement must not reuse the
+	// retiring client's binding, even when the destination has not changed.
+	openCtx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{
+		client: &helperclient.Client{}, connectionID: "retired-connection", generation: generation,
+	})
+	opened, err := ws.OpenSession(openCtx, transport.OpenSpec{
+		Kind: "ssh", ProfileID: "live-sshd-cwd", PaneID: "far-helper-pane", Cols: 100, Rows: 30,
 	})
 	if err != nil {
 		t.Fatalf("open helper-hosted SSH session: %v", err)
 	}
 	sid := opened.Session.ID()
+	var adopted panedriver.Snapshot
+	for len(observations) > 0 {
+		adopted = <-observations
+	}
+	if adopted.Transport.State != "connected" || adopted.SessionID != string(sid) || adopted.Generation <= generation {
+		t.Fatalf("far helper pane observation = %+v, want connected with session %s", adopted, sid)
+	}
 	conn := dialTestWSServer(t, ws)
 	attachAndAckRenderer(t, conn, string(sid))
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), 20*time.Second)

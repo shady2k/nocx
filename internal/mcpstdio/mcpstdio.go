@@ -20,11 +20,17 @@ import (
 
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/toolendpoint/panebind"
+	"github.com/shady2k/nocx/internal/toolendpoint/turnbind"
 )
 
 const (
 	maxMessageBytes = 256 << 10
 	latestVersion   = "2025-11-25"
+	// cancelWriteWindow bounds the one frame a cancellation writes. Nothing
+	// reads it and nothing answers it, so the only thing it protects is this
+	// process: a peer that stopped reading must not hold the goroutine that
+	// asked the backend to stop.
+	cancelWriteWindow = time.Second
 )
 
 var supportedVersions = [...]string{
@@ -54,11 +60,12 @@ type Config struct {
 	// request (nocx-50w7p.16). It is a SECRET: this adapter writes it to its
 	// endpoint and nowhere else — never to a log, never to a child, never to
 	// its own output stream, which for a bridge is the agent's stdin/stdout.
-	// Empty for a caller that presents none, which is every local agent: the
-	// endpoint reads a preamble only on the helper's lane, and a bridge that
-	// wrote one anyway would put bytes the far side never asked for in front
-	// of a request.
-	Token         string
+	// Empty for a caller that presents no pane bearer. Local coordinator
+	// turns use TurnToken instead; a bridge with neither writes no preamble.
+	Token string
+	// TurnToken authenticates a coordinator turn using a distinct frame.
+	// Token and TurnToken are mutually exclusive.
+	TurnToken     string
 	ServerName    string
 	ServerVersion string
 	// Logger receives this bridge's LIFECYCLE diagnostics and never its
@@ -81,16 +88,29 @@ var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
 type Server struct {
 	socket        string
 	dialer        Dialer
-	token         string
+	bearer        endpointBearer
 	serverName    string
 	serverVersion string
 	logger        *slog.Logger
+	// progressTicks is this session's clock for a long call's progress. It is
+	// a field rather than a direct time.NewTicker because progress is an EVENT
+	// a test must be able to produce without waiting for a duration: the
+	// production value is newProgressTicks, and the interval itself is stated
+	// once, in progressInterval.
+	progressTicks func(time.Duration) (<-chan time.Time, func())
 }
 
 // New validates configuration and constructs an adapter.
 func New(cfg Config) (*Server, error) {
 	if strings.TrimSpace(cfg.Socket) == "" {
 		return nil, fmt.Errorf("%w: socket is empty", ErrInvalidConfig)
+	}
+	if cfg.Token != "" && cfg.TurnToken != "" {
+		return nil, fmt.Errorf("%w: pane and turn tokens are mutually exclusive", ErrInvalidConfig)
+	}
+	bearer := endpointBearer{kind: paneBearer, token: cfg.Token}
+	if cfg.TurnToken != "" {
+		bearer = endpointBearer{kind: turnBearer, token: cfg.TurnToken}
 	}
 	if cfg.Dialer == nil {
 		cfg.Dialer = &net.Dialer{}
@@ -107,10 +127,11 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		socket:        cfg.Socket,
 		dialer:        cfg.Dialer,
-		token:         cfg.Token,
+		bearer:        bearer,
 		serverName:    cfg.ServerName,
 		serverVersion: cfg.ServerVersion,
 		logger:        cfg.Logger,
+		progressTicks: newProgressTicks,
 	}, nil
 }
 
@@ -120,20 +141,22 @@ func New(cfg Config) (*Server, error) {
 // reason the bearer is read from it and nowhere else: the two values that reach
 // this process from outside travel by exactly one route each, and this is the
 // route for the diagnostics (nocx-50w7p.16).
-func Serve(ctx context.Context, input io.Reader, output io.Writer, socket string, logger *slog.Logger) error {
-	// THE PANE'S BEARER, read from this process's own environment and from
-	// nowhere else (nocx-50w7p.16). The agent's MCP client passes it from the
+func Serve(ctx context.Context, input io.Reader, output io.WriteCloser, socket string, logger *slog.Logger) error {
+	// The pane or turn bearer is read from this process's own environment
+	// and nowhere else. The agent's MCP client passes it from the
 	// staged config, so it is this process alone that holds it — never a
 	// sibling, never a child, never a log line.
-	server, err := New(Config{Socket: socket, Token: os.Getenv(panebind.TokenEnvVar), Logger: logger})
+	server, err := New(Config{Socket: socket, Token: os.Getenv(panebind.TokenEnvVar), TurnToken: os.Getenv(turnbind.TokenEnvVar), Logger: logger})
 	if err != nil {
 		return err
 	}
 	return server.Serve(ctx, input, output)
 }
 
-// Serve runs the configured adapter over the supplied streams.
-func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) error {
+// Serve runs the configured adapter over the supplied streams. Output must
+// implement Close by unblocking any current Write (as pipes and sockets do).
+// A stalled or cancelled in-flight output write retires this session stream.
+func (s *Server) Serve(ctx context.Context, input io.Reader, output io.WriteCloser) error {
 	if input == nil || output == nil {
 		return fmt.Errorf("%w: nil stream", ErrInvalidConfig)
 	}
@@ -141,16 +164,18 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 		ctx = context.Background()
 	}
 
+	ctx, endSession := context.WithCancel(ctx)
+	defer endSession()
 	lines := make(chan readResult, 1)
 	go readMessages(input, lines)
-	writer := &lineWriter{output: output}
+	writer := &lineWriter{output: output, failed: endSession}
 	active := newCalls()
 	// THE SESSION'S TWO EDGES, logged and nothing else. What is worth a line
 	// here is that the bridge came up, whether it holds a bearer to present,
 	// and that it stopped — and the bearer itself is NOT among them: whether
 	// one was handed in is a boolean, the value is what admits into a pane, and
 	// this is the one process that holds it in the clear (nocx-50w7p.16).
-	s.logger.Info("mcp bridge serving", "socket", s.socket, "bearer_presented", s.token != "")
+	s.logger.Info("mcp bridge serving", "socket", s.socket, "bearer_presented", s.bearer.token != "")
 	defer s.logger.Info("mcp bridge stopped", "socket", s.socket)
 	// ONE ENDPOINT CONNECTION FOR THE LIFE OF THIS SESSION. A connection IS
 	// the endpoint's admission interval (ADR-0058): toolendpoint's serve calls
@@ -163,7 +188,7 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 	// words as a problem with the caller, though the peer was never in
 	// question. One shared connection is that interval expressed literally,
 	// and the endpoint already serves concurrent requests on it.
-	link := newEndpointLink(s.socket, s.dialer, s.token, s.logger)
+	link := newEndpointLink(s.socket, s.dialer, s.bearer, s.logger)
 	var requests sync.WaitGroup
 	defer func() {
 		// Cancel first, then close, then wait. Cancelling is what every
@@ -174,7 +199,10 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 		// waiting before closing could park the last caller far enough into a
 		// full socket buffer to hold the session open.
 		active.cancelAll()
+		endSession()
+		_ = output.Close()
 		link.close()
+		active.sends.Wait()
 		requests.Wait()
 	}()
 	state := &sessionState{}
@@ -220,13 +248,26 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 			}
 
 			callCtx, cancel := context.WithCancel(ctx)
-			active.add(request.ID, cancel)
+			// THE CALL'S FLIGHT, carried by the context so every request this
+			// call makes on the shared connection can be named by a cancel —
+			// including the catalogue and instructions loads it makes on the
+			// way (nocx-98qho).
+			flight := &callFlight{}
+			callCtx = withCallFlight(callCtx, flight)
+			owner := active.add(request.ID, cancel, flight)
+			if owner == nil {
+				cancel()
+				if err := writer.errorResponse(request.ID, -32600, "invalid request", "request id is already active"); err != nil {
+					return err
+				}
+				continue
+			}
 			requests.Add(1)
 			wait, leave := gate.enter(writesSessionState(request.Method))
 			go func(request requestMessage, callCtx context.Context, cancel context.CancelFunc, wait <-chan struct{}, leave func(bool)) {
 				defer cancel()
 				defer requests.Done()
-				defer active.remove(request.ID)
+				defer active.remove(request.ID, owner)
 				select {
 				case <-wait:
 				case <-callCtx.Done():
@@ -243,8 +284,11 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 					return
 				}
 				defer leave(true)
-				if err := s.handle(callCtx, writer, state, link, request); err != nil && callCtx.Err() == nil {
-					_ = writer.errorResponse(request.ID, -32603, "internal error", err.Error())
+				callWriter := writer.forCall(callCtx, flight)
+				callWriter.retire = func() { active.remove(request.ID, owner) }
+				if err := s.handle(callCtx, callWriter, state, link, request); err != nil && callCtx.Err() == nil {
+					reason := fmt.Sprint(err)
+					_ = callWriter.errorResponse(request.ID, -32603, "internal error", reason)
 				}
 			}(request, callCtx, cancel, wait, leave)
 		}
@@ -652,6 +696,13 @@ func (s *Server) handleCall(ctx context.Context, writer *lineWriter, state *sess
 	var call struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		// Meta is MCP's per-request metadata, and the one member this adapter
+		// reads is the progress token: a client that sent one is asking to be
+		// told the call is still running, which is what keeps a wait longer
+		// than its own request timeout from being cut off (nocx-a62cl.4.2).
+		Meta struct {
+			ProgressToken json.RawMessage `json:"progressToken"`
+		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(params, &call); err != nil || call.Name == "" {
 		return writer.errorResponse(id, -32602, "invalid params", "tools/call requires a name")
@@ -662,6 +713,21 @@ func (s *Server) handleCall(ctx context.Context, writer *lineWriter, state *sess
 	var arguments map[string]json.RawMessage
 	if err := json.Unmarshal(call.Arguments, &arguments); err != nil || arguments == nil {
 		return writer.errorResponse(id, -32602, "invalid params", "tools/call arguments must be an object")
+	}
+	var agentCallKey string
+	// The assistant connector attaches this to Pi's validated argument copy.
+	// Lift it into the endpoint envelope before the kernel sees the arguments.
+	const agentCallKeyArg = "__nocx_tool_call_key"
+	if raw, ok := arguments[agentCallKeyArg]; ok && link.bearer.kind == turnBearer {
+		if err := json.Unmarshal(raw, &agentCallKey); err != nil || agentCallKey == "" {
+			return writer.errorResponse(id, -32602, "invalid params", "invalid assistant tool call key")
+		}
+		delete(arguments, agentCallKeyArg)
+		encoded, err := json.Marshal(arguments)
+		if err != nil {
+			return err
+		}
+		call.Arguments = encoded
 	}
 	if !state.hasTool(call.Name) {
 		token := state.catalogueToken()
@@ -680,7 +746,13 @@ func (s *Server) handleCall(ctx context.Context, writer *lineWriter, state *sess
 			return writer.toolError(id, fmt.Sprintf("tool %q is not offered by the endpoint", call.Name))
 		}
 	}
-	result, upstream, err := link.call(ctx, call.Name, call.Arguments)
+	// PROGRESS STARTS WITH THE CALL AND ENDS BEFORE ITS ANSWER. The call's own
+	// lifetime is the backend's — the declaration the catalogue gives the tool
+	// — and this only reports while it runs; stop is called before any answer
+	// is written, so a frame can never follow the result it was reporting on.
+	progress := s.startProgress(ctx, writer, call.Meta.ProgressToken)
+	result, upstream, err := link.callWithAgentKey(ctx, call.Name, call.Arguments, agentCallKey)
+	progress.stop()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -727,6 +799,62 @@ func (e *upstreamError) refusal() bool {
 	return e.Code == -32000 || e.Code == -32001
 }
 
+// callFlight is the endpoint request one bridge call is waiting on, and the way
+// that call's cancellation reaches the backend (nocx-98qho).
+//
+// The bridge's ids are its CLIENT's and the endpoint's are its own; a cancel
+// has to name the id the endpoint is holding, so the id is bound where it is
+// chosen — at the moment the frame is about to leave — and the cancel reads it
+// from here.
+//
+// IT IS NEVER CLEARED, deliberately. A cancel that lands after the answer is a
+// no-op at the endpoint, which has already forgotten the id; clearing on return
+// would instead race the cancellation this exists to deliver. The binding is
+// only written before a send, so a cancel that finds none has found a call
+// whose context was already cancelled and whose frame therefore never left
+// (see endpointLink.call).
+type callFlight struct {
+	mu   sync.Mutex
+	conn *endpointConn
+	id   int64
+	// cancelled makes a repeated notification cost one frame rather than one
+	// goroutine each. A client that repeats its cancellation is asking for
+	// something already asked for.
+	cancelled  bool
+	terminal   bool
+	cancelSent bool
+}
+
+func (f *callFlight) bind(conn *endpointConn, id int64) {
+	f.mu.Lock()
+	f.conn, f.id = conn, id
+	f.mu.Unlock()
+}
+
+func (f *callFlight) cancel() {
+	f.mu.Lock()
+	conn, id := f.conn, f.id
+	repeat := f.cancelSent || f.terminal
+	f.cancelled = true
+	f.cancelSent = true
+	f.mu.Unlock()
+	if conn == nil || repeat {
+		return
+	}
+	conn.cancelRequest(id)
+}
+
+type callFlightContextKey struct{}
+
+func withCallFlight(ctx context.Context, flight *callFlight) context.Context {
+	return context.WithValue(ctx, callFlightContextKey{}, flight)
+}
+
+func callFlightFrom(ctx context.Context) *callFlight {
+	flight, _ := ctx.Value(callFlightContextKey{}).(*callFlight)
+	return flight
+}
+
 // endpointLink is the adapter's ONE connection to the local tool endpoint,
 // multiplexed for the life of a stdio session.
 //
@@ -744,14 +872,39 @@ func (e *upstreamError) refusal() bool {
 // so serialising the requests here would reproduce the defect one layer up:
 // the long-poll would hold the lock, and the call a coordinator needs to run
 // beside a wait would be exactly the call that waits.
+type bearerKind uint8
+
+const (
+	paneBearer bearerKind = iota
+	turnBearer
+)
+
+// endpointBearer keeps the wire format explicit. A rejected turn credential
+// must never be retried as a pane credential (or the reverse).
+type endpointBearer struct {
+	kind  bearerKind
+	token string
+}
+
+func (b endpointBearer) encode() ([]byte, error) {
+	switch b.kind {
+	case paneBearer:
+		return panebind.EncodeToken(b.token)
+	case turnBearer:
+		return turnbind.EncodeToken(b.token)
+	default:
+		return nil, errors.New("mcpstdio: invalid bearer kind")
+	}
+}
+
 type endpointLink struct {
 	socket string
 	dialer Dialer
-	// token is presented once, right after the dial and before any request:
+	// bearer is presented once, right after the dial and before any request:
 	// the endpoint reads its preamble before it decides anything, and a call
 	// that arrived first would be refused for a bearer that was about to be
 	// said.
-	token string
+	bearer endpointBearer
 	// logger receives this link's own diagnostics: a dial that failed and a
 	// connection that was made. Never the bearer, and never a request — the
 	// payloads this link carries are the agent's calls (nocx-50w7p.16).
@@ -763,11 +916,11 @@ type endpointLink struct {
 	stopped bool
 }
 
-func newEndpointLink(socket string, dialer Dialer, token string, logger *slog.Logger) *endpointLink {
+func newEndpointLink(socket string, dialer Dialer, bearer endpointBearer, logger *slog.Logger) *endpointLink {
 	if logger == nil {
 		logger = discardLogger
 	}
-	return &endpointLink{socket: socket, dialer: dialer, token: token, logger: logger}
+	return &endpointLink{socket: socket, dialer: dialer, bearer: bearer, logger: logger}
 }
 
 // close releases the shared connection when the stdio session ends. The
@@ -811,8 +964,8 @@ func (l *endpointLink) attach(ctx context.Context) (*endpointConn, int64, error)
 		// Only when there is one: a local agent's connection is not on the
 		// helper's lane and the endpoint reads no preamble on it, so writing
 		// bytes here would be bytes in front of a request.
-		if l.token != "" {
-			token, err := panebind.EncodeToken(l.token)
+		if l.bearer.token != "" {
+			token, err := l.bearer.encode()
 			if err != nil {
 				_ = raw.Close()
 				return nil, 0, err
@@ -828,11 +981,22 @@ func (l *endpointLink) attach(ctx context.Context) (*endpointConn, int64, error)
 	return l.conn, l.nextID, nil
 }
 
+// Assistant bridges keep their session bearer across reconnects. The endpoint
+// closes a turn's connections after settling its calls. A normal agent turn
+// leaves no request in flight; cancelling a turn retires the entire session
+// bearer (ADR-4khgzeyp decisions 3 and 5). Those lifecycle rules, not this
+// transport retry, prevent an abandoned request from reaching a later turn.
+// Only an incomplete frame may be retried once; a complete frame is never replayed.
+//
 // call sends one request over the shared connection and waits for the answer
 // carrying ITS id. Waiting is per request: a cancelled caller stops waiting
 // for its own answer and leaves the connection, and every other call on it,
 // exactly as they were.
 func (l *endpointLink) call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, *upstreamError, error) {
+	return l.callWithAgentKey(ctx, method, params, "")
+}
+
+func (l *endpointLink) callWithAgentKey(ctx context.Context, method string, params json.RawMessage, agentCallKey string) (json.RawMessage, *upstreamError, error) {
 	for round := 0; ; round++ {
 		// A REQUEST THE CALLER ALREADY CANCELLED IS NOT SENT. On the parent a
 		// fresh DialContext(ctx) refused this before anything left the
@@ -846,7 +1010,14 @@ func (l *endpointLink) call(ctx context.Context, method string, params json.RawM
 			return nil, nil, fmt.Errorf("%w: %v", ErrEndpointUnavailable, err)
 		}
 		reply := conn.expect(id)
-		arrived, writeErr := conn.send(ctx, id, method, params)
+		// BOUND BEFORE THE FRAME IS WRITTEN. A cancel that sees no binding has
+		// therefore found a context already cancelled, and the send below
+		// refuses to write it; the other order would leave a window in which
+		// the frame is out and the cancel names nothing (nocx-98qho).
+		if flight := callFlightFrom(ctx); flight != nil {
+			flight.bind(conn, id)
+		}
+		arrived, writeErr := conn.send(ctx, id, method, params, agentCallKey)
 		if writeErr != nil {
 			conn.forget(id)
 			if err := ctx.Err(); err != nil {
@@ -943,15 +1114,8 @@ func (l *endpointLink) call(ctx context.Context, method string, params json.RawM
 			}
 			return nil, nil, fmt.Errorf("%w: %v", ErrEndpointUnavailable, conn.failure())
 		case <-ctx.Done():
-			// The endpoint keeps working on the call; this caller stops
-			// waiting for its answer. Nothing here touches the connection,
-			// because closing it is what used to cancel the siblings: on a
-			// shared connection one caller's cancellation is not another
-			// caller's failure (nocx-tlaft). The answer, if it arrives, is
-			// dropped — and the call goes on executing at the endpoint, which
-			// is nocx-98qho and deliberately not fixed here: the endpoint's
-			// request context belongs to the CONNECTION, so cancelling one
-			// call would take its siblings with it.
+			// Stop waiting here. The call's flight independently forwards targeted
+			// cancellation; only an unusable connection can disturb its siblings.
 			conn.forget(id)
 			return nil, nil, ctx.Err()
 		}
@@ -991,7 +1155,7 @@ type endpointConn struct {
 	// endpointLink): no REQUEST waits here, the answers stay demultiplexed by
 	// id exactly as before, and what is serialised is one write at a time —
 	// which is what a socket already does to the bytes on it.
-	writeTurn sync.Mutex
+	writeTurn writeGate
 
 	mu      sync.Mutex
 	pending map[int64]chan endpointAnswer
@@ -1058,6 +1222,49 @@ func (c *endpointConn) failure() error {
 		return errors.New("endpoint closed the connection")
 	}
 	return c.err
+}
+
+// cancelRequest delivers cancellation within one bounded interval, including
+// waiting for a sibling's write turn. If delivery fails, retiring the socket
+// makes the endpoint cancel every request on the unusable connection.
+func (c *endpointConn) cancelRequest(id int64) {
+	envelope, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "method": "calls.cancel",
+		"params": map[string]any{"requestId": id},
+	})
+	frame := append(envelope, '\n')
+	expired := make(chan struct{})
+	timer := time.AfterFunc(cancelWriteWindow, func() {
+		c.fail(context.DeadlineExceeded)
+		close(expired)
+	})
+	defer func() {
+		if !timer.Stop() {
+			<-expired
+		}
+	}()
+	if !c.writeTurn.acquire(c.closed) {
+		return
+	}
+	defer c.writeTurn.Unlock()
+	if c.gone() {
+		return
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(cancelWriteWindow)); err != nil {
+		c.fail(err)
+		return
+	}
+	n, err := c.conn.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	if err := c.conn.SetWriteDeadline(time.Time{}); err != nil {
+		c.fail(err)
+	}
 }
 
 // close ends the connection. Once, whatever else reports it end.
@@ -1196,12 +1403,15 @@ func idless(raw json.RawMessage) bool {
 // descriptor — which is why the interrupted-caller case cannot be answered by
 // the select that follows the write. A context cannot reach a write already in
 // progress; a deadline can.
-func (c *endpointConn) send(ctx context.Context, id int64, method string, params json.RawMessage) (bool, error) {
+func (c *endpointConn) send(ctx context.Context, id int64, method string, params json.RawMessage, agentCallKey string) (bool, error) {
 	envelope := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
 		"params":  params,
+	}
+	if agentCallKey != "" {
+		envelope["agentCallKey"] = agentCallKey
 	}
 	// The far side opens a CHILD of this frame, which is what makes the hop
 	// visible in the tree rather than collapsing two processes into one span.
@@ -1220,7 +1430,9 @@ func (c *endpointConn) send(ctx context.Context, id int64, method string, params
 	// here to the clear below happens inside this turn, so no other writer on
 	// the connection can be undone by the interrupt this one arms
 	// (nocx-xn63t.6.14) — see writeTurn.
-	c.writeTurn.Lock()
+	if !c.writeTurn.acquire(ctx.Done()) {
+		return false, ctx.Err()
+	}
 	defer c.writeTurn.Unlock()
 	// A CALLER CANCELLED WHILE IT WAITED FOR THE TURN WRITES NOTHING. The
 	// interrupt below belongs to a write this caller no longer wants: arming it
@@ -1260,19 +1472,131 @@ func (c *endpointConn) send(ctx context.Context, id int64, method string, params
 	return written == len(frame), writeErr
 }
 
-type lineWriter struct {
-	mu     sync.Mutex
-	output io.Writer
+// writeGate serializes whole frames and lets queued writers leave on stop.
+type writeGate struct {
+	once sync.Once
+	turn chan struct{}
 }
 
-func (w *lineWriter) write(value any) error {
+func (g *writeGate) init() {
+	g.once.Do(func() { g.turn = make(chan struct{}, 1); g.turn <- struct{}{} })
+}
+
+func (g *writeGate) acquire(done <-chan struct{}) bool {
+	g.init()
+	select {
+	case <-done:
+		return false
+	case <-g.turn:
+		return true
+	}
+}
+func (g *writeGate) Lock()   { g.acquire(nil) }
+func (g *writeGate) Unlock() { g.turn <- struct{}{} }
+
+// outputWriteWindow bounds a frame once admitted to the output stream.
+const outputWriteWindow = time.Second
+
+// lineWriter owns frame admission and output interruption. Output.Close must
+// unblock Write; Serve requires that contract instead of abandoning goroutines.
+type lineWriter struct {
+	mu           writeGate
+	output       io.WriteCloser
+	failed       context.CancelFunc
+	base         *lineWriter
+	ctx          context.Context
+	interruptCtx context.Context
+	flight       *callFlight
+	retire       func()
+}
+
+func (w *lineWriter) forCall(ctx context.Context, flight *callFlight) *lineWriter {
+	return &lineWriter{base: w, ctx: ctx, flight: flight}
+}
+func (w *lineWriter) write(value any) error { return w.writeFrame(value, true) }
+func (w *lineWriter) writeFrame(value any, terminal bool) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, err = w.output.Write(append(data, '\n'))
+	owner := w
+	if w.base != nil {
+		owner = w.base
+	}
+	ctx := w.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !owner.mu.acquire(ctx.Done()) {
+		return ctx.Err()
+	}
+	defer owner.mu.Unlock()
+	// Cancellation and every response branch share this admission decision.
+	// A response admitted first owns completion; a queued response owns nothing.
+	if w.flight != nil {
+		w.flight.mu.Lock()
+		if w.flight.cancelled || w.flight.terminal || ctx.Err() != nil {
+			w.flight.mu.Unlock()
+			return context.Canceled
+		}
+		if terminal {
+			w.flight.terminal = true
+		}
+		// Progress publication and cancellation election share this interval.
+		// Cancellation signals its context first so a blocked Write can leave.
+		if terminal {
+			w.flight.mu.Unlock()
+		} else {
+			defer w.flight.mu.Unlock()
+		}
+	} else if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if terminal && w.retire != nil {
+		// Retire before the client can observe bytes, not in handler cleanup.
+		w.retire()
+	}
+	frame := append(data, '\n')
+	finished := make(chan struct{})
+	interrupt := func() {
+		if owner.failed != nil {
+			owner.failed()
+		}
+		_ = owner.output.Close()
+		close(finished)
+	}
+	writeCtx, cancel := context.WithTimeout(context.Background(), outputWriteWindow)
+	defer cancel()
+	// Progress has no terminal ownership: cancelling it interrupts a blocked
+	// output write by retiring the stream, not by leaving a sender behind.
+	stopCall := func() bool { return true }
+	if !terminal {
+		interruptCtx := w.interruptCtx
+		if interruptCtx == nil {
+			interruptCtx = ctx
+		}
+		stopCall = context.AfterFunc(interruptCtx, func() { cancel() })
+	}
+	stop := context.AfterFunc(writeCtx, interrupt)
+	var n int
+	if !terminal && ctx.Err() != nil {
+		err = ctx.Err()
+	} else {
+		n, err = owner.output.Write(frame)
+	}
+	stopCall()
+	if !stop() {
+		<-finished
+	}
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		if owner.failed != nil {
+			owner.failed()
+		}
+		_ = owner.output.Close()
+	}
 	return err
 }
 
@@ -1319,46 +1643,90 @@ func (w *lineWriter) toolResult(id json.RawMessage, result json.RawMessage, stru
 	return w.write(value)
 }
 
+// activeCall is one request this session is serving: the way to end it here,
+// and the endpoint request it is waiting on, so a cancellation reaches both.
+type activeCall struct {
+	cancel context.CancelFunc
+	flight *callFlight
+}
+
 type activeCalls struct {
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
+	mu    sync.Mutex
+	calls map[string]*activeCall
+	sends sync.WaitGroup
 }
 
 func newCalls() *activeCalls {
-	return &activeCalls{cancels: make(map[string]context.CancelFunc)}
+	return &activeCalls{calls: make(map[string]*activeCall)}
 }
 
-func (c *activeCalls) add(id json.RawMessage, cancel context.CancelFunc) {
+func (c *activeCalls) add(id json.RawMessage, cancel context.CancelFunc, flight *callFlight) *activeCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cancels[string(bytes.TrimSpace(id))] = cancel
+	key := string(bytes.TrimSpace(id))
+	if c.calls[key] != nil {
+		return nil
+	}
+	call := &activeCall{cancel: cancel, flight: flight}
+	c.calls[key] = call
+	return call
 }
 
-func (c *activeCalls) remove(id json.RawMessage) {
+func (c *activeCalls) remove(id json.RawMessage, owner *activeCall) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.cancels, string(bytes.TrimSpace(id)))
+	key := string(bytes.TrimSpace(id))
+	if c.calls[key] == owner {
+		delete(c.calls, key)
+	}
 }
 
+// cancel ends one call HERE and, when its frame is out, at the ENDPOINT. The
+// context is what stops this process waiting for an answer; the message is what
+// stops the backend running the call, which used to go on to its own bound or
+// its own effect (nocx-98qho). Cancelling the context comes first, and the
+// ordering is load-bearing: a flight that is not bound yet means the frame has
+// not been written, and a write checks that context before it sends.
 func (c *activeCalls) cancel(id string) {
 	if id == "" {
 		return
 	}
 	c.mu.Lock()
-	cancel := c.cancels[id]
+	call := c.calls[id]
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if call == nil {
+		return
 	}
+	// Interrupt progress before waiting for its publication guard. Terminal
+	// writes already admitted deliberately ignore this late cancellation.
+	call.cancel()
+	if call.flight != nil {
+		call.flight.mu.Lock()
+		if call.flight.terminal || call.flight.cancelled {
+			call.flight.mu.Unlock()
+			return
+		}
+		call.flight.cancelled = true
+		call.flight.mu.Unlock()
+	}
+	if call.flight == nil {
+		return
+	}
+	// THE READ LOOP DOES NOT WAIT FOR THE WRITE. The cancel takes the
+	// connection's write turn, which a sibling's frame may hold, and the loop
+	// that read this notification has every other request of the session to
+	// serve.
+	c.sends.Add(1)
+	go func() { defer c.sends.Done(); call.flight.cancel() }()
 }
 
 func (c *activeCalls) cancelAll() {
 	c.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(c.cancels))
-	for _, cancel := range c.cancels {
-		cancels = append(cancels, cancel)
+	cancels := make([]context.CancelFunc, 0, len(c.calls))
+	for _, call := range c.calls {
+		cancels = append(cancels, call.cancel)
 	}
-	c.cancels = make(map[string]context.CancelFunc)
+	c.calls = make(map[string]*activeCall)
 	c.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()

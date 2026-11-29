@@ -8,6 +8,12 @@ import { DEFAULT_SNAPSHOT, type TerminalSnapshot } from './serializer'
 import { restoredBlock } from './restored-block'
 import {
   blockColumnsOf,
+  loadedRowRanges,
+  retainedOutputRanges,
+  mergeStoredBlockRows,
+  missingRowRanges,
+  nextPageForRows,
+  streamRowAtVisualOffset,
   paintStoredRows,
   repaintStoredRows,
   paintUnreadableRows,
@@ -59,6 +65,17 @@ describe('stored block rows', () => {
     expect(row.dataset.logicalLine).toBe('12')
   })
 
+  it("writes the artifact's own sealed state onto the block", () => {
+    const block = document.createElement('article')
+    const opts = { metric: null, palette: DEFAULT_SNAPSHOT }
+    paintStoredRows(block, { ...stored, sealed: true }, opts)
+    expect(block.dataset.rowsSealed).toBe('true')
+    paintStoredRows(block, { ...stored, sealed: false }, opts)
+    expect(block.dataset.rowsSealed).toBe('false')
+    paintStoredRows(block, { ...stored, sealed: undefined }, opts)
+    expect(block.dataset.rowsSealed).toBeUndefined()
+  })
+
   it('repaints loaded output without moving the live region or losing a read-failure notice', () => {
     const container = document.createElement('div')
     const block = document.createElement('article')
@@ -90,6 +107,255 @@ describe('stored block rows', () => {
       block.querySelector('[data-artifact-version]')?.getAttribute('data-artifact-version'),
     ).toBe('font-artifact')
     expect(block.querySelector('[data-output-unreadable]')).toBe(notice)
+  })
+
+  it('carries the whole artifact coordinates a page reports (nocx-t7xhe)', () => {
+    const body = [
+      JSON.stringify({ from: 10, row: wireRowOf(okRow) }),
+      JSON.stringify({ from: 11, row: wireRowOf(abcRow) }),
+    ].join('\n')
+    const parsed = parseStoredBlockRows(
+      body,
+      { truncated: null, payload: { rowCount: 25 }, state: 'sealed' },
+      'artifact-1',
+      {
+        firstRow: 0,
+        lastRow: 24,
+        endRow: 25,
+        rowCount: 25,
+        retainedRanges: [{ from: 0, to: 25 }],
+        rangeStart: 10,
+        rangeCount: 2,
+        hasMoreBefore: true,
+        hasMoreAfter: true,
+      },
+    )
+    expect(parsed.firstRow).toBe(0)
+    expect(parsed.lastRow).toBe(24)
+    expect(parsed.rowCount).toBe(25)
+    expect(parsed.lines.map((line) => line.from)).toEqual([10, 11])
+  })
+
+  it('reserves the block height around a page before the rest of its rows arrive', () => {
+    const block = document.createElement('article')
+    block.dataset.entryId = 'block-page'
+    paintStoredRows(
+      block,
+      {
+        ...stored,
+        lines: [
+          { from: 10, row: wireRowOf(okRow) },
+          { from: 11, row: wireRowOf(abcRow) },
+        ],
+        artifactVersion: 'artifact-page',
+        firstRow: 0,
+        lastRow: 24,
+        rowCount: 25,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    const spacers = [...block.querySelectorAll<HTMLElement>('.cmd-output-spacer')]
+    expect(spacers.map((el) => el.dataset.rows)).toEqual(['10', '13'])
+    expect(spacers[0].style.height).toContain('calc(var(--term-cell-height, 1.2em) * 10)')
+    expect(spacers[1].style.height).toContain('calc(var(--term-cell-height, 1.2em) * 13)')
+    expect(block.querySelectorAll('.term-grid-row')).toHaveLength(2)
+  })
+
+  it('reserves a block whose first page has not arrived at all', () => {
+    const block = document.createElement('article')
+    block.dataset.entryId = 'block-unloaded'
+    paintStoredRows(
+      block,
+      {
+        lines: [],
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        artifactVersion: 'artifact-unloaded',
+        firstRow: 0,
+        lastRow: 4999,
+        rowCount: 5000,
+        sealed: true,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    const grid = block.querySelector<HTMLElement>('.cmd-output')!
+    expect(grid).not.toBeNull()
+    expect(grid.querySelectorAll('.term-grid-row')).toHaveLength(0)
+    const spacer = grid.querySelector<HTMLElement>('.cmd-output-spacer')!
+    expect(spacer.dataset.rows).toBe('5000')
+    expect(spacer.style.height).toContain('* 5000)')
+    // An unloaded block printed nothing is a different fact from a block
+    // whose page has not arrived; the second must not say the first.
+    expect(block.querySelector('[data-output-empty]')).toBeNull()
+  })
+
+  it('tracks loaded rows as ranges, so an interior hole is still missing', () => {
+    const loaded = loadedRowRanges([{ from: 0 }, { from: 1 }, { from: 4800 }, { from: 4801 }])
+    expect(loaded).toEqual([
+      { from: 0, to: 2 },
+      { from: 4800, to: 4802 },
+    ])
+    expect(missingRowRanges([{ from: 0, to: 5000 }], loaded)).toEqual([
+      { from: 2, to: 4800 },
+      { from: 4802, to: 5000 },
+    ])
+  })
+
+  it('fetches an interior hole when the reader reaches it, not because a tail is loaded', () => {
+    const retained = [{ from: 0, to: 5000 }]
+    const loaded = [
+      { from: 0, to: 200 },
+      { from: 4800, to: 5000 },
+    ]
+    expect(nextPageForRows(retained, loaded, 4800, 200)).toBeNull()
+    const page = nextPageForRows(retained, loaded, 2500, 200)!
+    expect(page.fromRow).toBeGreaterThanOrEqual(200)
+    expect(page.fromRow + page.rowLimit).toBeLessThanOrEqual(4800)
+    expect(page.rowLimit).toBe(200)
+  })
+
+  it('reserves a disjoint page set at the artifact height, not at the pages between them', () => {
+    const block = document.createElement('article')
+    block.dataset.entryId = 'disjoint'
+    paintStoredRows(
+      block,
+      {
+        ...stored,
+        lines: [
+          { from: 0, row: wireRowOf(okRow) },
+          { from: 1, row: wireRowOf(abcRow) },
+          { from: 4800, row: wireRowOf(okRow) },
+          { from: 4801, row: wireRowOf(abcRow) },
+        ],
+        artifactVersion: 'artifact-disjoint',
+        firstRow: 0,
+        lastRow: 4999,
+        endRow: 5000,
+        rowCount: 5000,
+        retainedRanges: [{ from: 0, to: 5000 }],
+        sealed: true,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    expect(block.querySelectorAll('.term-grid-row')).toHaveLength(4)
+    expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(0)
+    const spacer = block.querySelector<HTMLElement>('.cmd-output-spacer')!
+    expect(spacer.dataset.rows).toBe('4798')
+    expect(spacer.dataset.logicalLine).toBe('2')
+    expect(block.querySelector<HTMLElement>('.cmd-output')!.dataset.rowsLoaded).toBe('4')
+  })
+
+  it('keeps the reservation and the rows when a page is entirely blank', () => {
+    const block = document.createElement('article')
+    block.dataset.entryId = 'blank-page'
+    const body = Array.from({ length: 200 }, (_, i) =>
+      JSON.stringify({ from: i, row: { text: '' } }),
+    ).join('\n')
+    const parsed = parseStoredBlockRows(
+      body,
+      {
+        truncated: null,
+        payload: { rowCount: 5000, endRow: 5000, retainedRanges: [{ from: 0, to: 5000 }] },
+        state: 'sealed',
+      },
+      'artifact-blank',
+      {
+        firstRow: 0,
+        lastRow: 4999,
+        endRow: 5000,
+        rowCount: 5000,
+        retainedRanges: [{ from: 0, to: 5000 }],
+        rangeStart: 0,
+        rangeCount: 200,
+        hasMoreBefore: false,
+        hasMoreAfter: true,
+      },
+    )
+    paintStoredRows(block, parsed, { metric: null, palette: DEFAULT_SNAPSHOT })
+    const output = block.querySelector<HTMLElement>('.cmd-output')
+    expect(output).not.toBeNull()
+    expect(output!.querySelectorAll('.term-grid-row')).toHaveLength(200)
+    expect(output!.querySelector<HTMLElement>('.cmd-output-spacer')!.dataset.rows).toBe('4800')
+  })
+
+  it('maps a compressed capped gap to the first row of the tail, not to its visual offset', () => {
+    const rows: StoredBlockRows = {
+      lines: [],
+      droppedRows: 4400,
+      lostRows: 0,
+      truncated: 'cap',
+      sealed: true,
+      firstRow: 0,
+      lastRow: 4999,
+      endRow: 5000,
+      rowCount: 600,
+      retainedRanges: [
+        { from: 0, to: 300 },
+        { from: 4700, to: 5000 },
+      ],
+      reserve: true,
+    }
+    expect(streamRowAtVisualOffset(rows, 0)).toBe(0)
+    expect(streamRowAtVisualOffset(rows, 299)).toBe(299)
+    expect(streamRowAtVisualOffset(rows, 300)).toBe(4700)
+    expect(streamRowAtVisualOffset(rows, 301)).toBe(4700)
+    expect(streamRowAtVisualOffset(rows, 600)).toBe(4999)
+  })
+
+  it('reserves a capped block from its retained runs, one notice on the hole', () => {
+    const block = document.createElement('article')
+    block.dataset.entryId = 'capped'
+    paintStoredRows(
+      block,
+      {
+        ...stored,
+        lines: [],
+        artifactVersion: 'artifact-capped',
+        firstRow: 0,
+        lastRow: 4999,
+        endRow: 5000,
+        rowCount: 600,
+        retainedRanges: [
+          { from: 0, to: 300 },
+          { from: 4700, to: 5000 },
+        ],
+        sealed: true,
+        truncated: 'cap',
+        droppedRows: 4400,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    const spacers = [...block.querySelectorAll<HTMLElement>('.cmd-output-spacer')]
+    expect(spacers.map((el) => el.dataset.rows)).toEqual(['300', '300'])
+    expect(spacers.map((el) => el.dataset.logicalLine)).toEqual(['0', '4700'])
+    expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(1)
+    expect(block.querySelector('[data-output-empty]')).toBeNull()
+    expect(block.querySelector<HTMLElement>('.cmd-output')!.dataset.rowsCount).toBe('600')
+  })
+
+  it("keeps a running block's body element when it has geometry but no lines yet", () => {
+    const block = document.createElement('article')
+    paintStoredRows(
+      block,
+      {
+        lines: [],
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        sealed: false,
+        firstRow: 0,
+        lastRow: 4999,
+        endRow: 5000,
+        rowCount: 5000,
+        retainedRanges: [{ from: 0, to: 5000 }],
+        reserve: false,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    const output = block.querySelector<HTMLElement>('.cmd-output')
+    expect(output).not.toBeNull()
+    expect(output!.dataset.rowsLoaded).toBe('0')
   })
 
   it('paints backend rows through the shared row painter', () => {
@@ -242,6 +508,172 @@ describe('stored block rows', () => {
     )
   })
 
+  describe('paged retention', () => {
+    const options = { metric: null, palette: DEFAULT_SNAPSHOT, reserve: false }
+    const page = (
+      from: number,
+      count: number,
+      retainedRanges: { from: number; to: number }[],
+      artifactVersion = 'paged-artifact',
+    ): StoredBlockRows =>
+      parseStoredBlockRows(
+        Array.from({ length: count }, (_, index) =>
+          JSON.stringify({ from: from + index, row: { text: `row ${from + index}` } }),
+        ).join('\n'),
+        {
+          state: 'open',
+          truncated: retainedRanges.length > 1 ? 'cap' : null,
+          payload: {
+            retainedRanges,
+            rowCount: retainedRanges.reduce((total, range) => total + range.to - range.from, 0),
+            endRow: retainedRanges[retainedRanges.length - 1]?.to ?? from,
+          },
+        },
+        artifactVersion,
+      )
+    const rowNumbers = (block: HTMLElement) =>
+      [...block.querySelectorAll<HTMLElement>('.term-grid-row')].map((el) =>
+        Number(el.dataset.logicalLine),
+      )
+
+    it('removes evicted loaded rows from a running body and selection while keeping its head', () => {
+      const block = document.createElement('article')
+      block.dataset.entryId = 'capped-running'
+      const previous = page(0, 4, [{ from: 0, to: 4 }])
+      paintStoredRows(block, previous, options)
+      const head = block.querySelector('.term-grid-row')
+      const next = page(8, 2, [
+        { from: 0, to: 2 },
+        { from: 8, to: 10 },
+      ])
+      const merged = mergeStoredBlockRows(previous, next)
+      paintStoredRows(block, merged, options)
+
+      expect(merged.lines.map((line) => line.from)).toEqual([0, 1, 8, 9])
+      expect(rowNumbers(block)).toEqual([0, 1, 8, 9])
+      expect(block.querySelector('.term-grid-row')).toBe(head)
+      expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(1)
+      expect(block.querySelector('.cmd-output-gap')?.textContent).toContain('6')
+      expect(storedBlockRowsForSelection(block, 'paged-artifact')?.lines).toEqual(merged.lines)
+      expect(storedBlockRowsText(merged)).not.toContain('row 2')
+      expect(previous.lines.map((line) => line.from)).toEqual([0, 1, 2, 3])
+    })
+
+    it('applies a late output start and cap eviction to the same cached body', () => {
+      const block = document.createElement('article')
+      block.dataset.entryId = 'late-output-start'
+      const previous = page(0, 6, [{ from: 0, to: 6 }])
+      paintStoredRows(block, previous, options)
+      const next = parseStoredBlockRows(
+        [8, 9].map((from) => JSON.stringify({ from, row: { text: `row ${from}` } })).join('\n'),
+        {
+          state: 'open',
+          truncated: 'cap',
+          payload: {
+            outputStartRow: 1,
+            retainedRanges: [
+              { from: 0, to: 3 },
+              { from: 8, to: 10 },
+            ],
+            rowCount: 5,
+            endRow: 10,
+          },
+        },
+        'paged-artifact',
+      )
+      const merged = mergeStoredBlockRows(previous, next)
+      paintStoredRows(block, merged, options)
+
+      expect(rowNumbers(block)).toEqual([1, 2, 8, 9])
+      expect([...block.querySelectorAll('.term-grid-row')].map((row) => row.textContent)).toEqual([
+        'row 1',
+        'row 2',
+        'row 8',
+        'row 9',
+      ])
+      expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(1)
+      expect(block.querySelector('.cmd-output-gap')?.textContent).toContain('5')
+      expect(storedBlockRowsText(storedBlockRowsForSelection(block, 'paged-artifact')!)).toBe(
+        'row 1\nrow 2\nrow 8\nrow 9',
+      )
+    })
+
+    it('bounds cached and painted rows across many cap-crossing batches', () => {
+      const block = document.createElement('article')
+      block.dataset.entryId = 'capped-batches'
+      let current: StoredBlockRows | undefined
+      for (let from = 0; from < 400; from += 2) {
+        const end = from + 2
+        const ranges =
+          end <= 8
+            ? [{ from: 0, to: end }]
+            : [
+                { from: 0, to: 4 },
+                { from: end - 4, to: end },
+              ]
+        current = mergeStoredBlockRows(current, page(from, 2, ranges))
+        paintStoredRows(block, current, options)
+        const expected =
+          end <= 8
+            ? Array.from({ length: end }, (_, index) => index)
+            : [0, 1, 2, 3, end - 4, end - 3, end - 2, end - 1]
+        expect(current.lines.map((line) => line.from)).toEqual(expected)
+        expect(rowNumbers(block)).toEqual(expected)
+        expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(end > 8 ? 1 : 0)
+        expect(storedBlockRowsForSelection(block, 'paged-artifact')?.lines).toHaveLength(
+          Math.min(8, end),
+        )
+      }
+    })
+
+    it('preserves loaded pages and unloaded retained ranges, replacing only overlapping rows', () => {
+      const ranges = [{ from: 0, to: 100 }]
+      const previous = mergeStoredBlockRows(page(0, 2, ranges), page(50, 2, ranges))
+      const next = page(98, 2, ranges)
+      const merged = mergeStoredBlockRows(previous, next)
+      expect(merged.lines.map((line) => line.from)).toEqual([0, 1, 50, 51, 98, 99])
+      expect(merged.retainedRanges).toEqual(ranges)
+      expect(missingRowRanges(merged.retainedRanges!, loadedRowRanges(merged.lines))).toEqual([
+        { from: 2, to: 50 },
+        { from: 52, to: 98 },
+      ])
+      const replacement = { from: 50, row: { text: 'updated' } }
+      expect(mergeStoredBlockRows(merged, { ...next, lines: [replacement] }).lines[2]).toBe(
+        replacement,
+      )
+      const block = document.createElement('article')
+      paintStoredRows(block, merged, { ...options, reserve: true })
+      expect(
+        [...block.querySelectorAll<HTMLElement>('.cmd-output-spacer')].map((el) => el.dataset.rows),
+      ).toEqual(['48', '46'])
+      expect(block.querySelectorAll('.cmd-output-gap')).toHaveLength(0)
+    })
+
+    it('honours explicitly empty retained ranges rather than resurrecting previous geometry', () => {
+      const block = document.createElement('article')
+      block.dataset.entryId = 'fully-evicted'
+      const previous = page(0, 4, [{ from: 0, to: 4 }])
+      paintStoredRows(block, previous, options)
+      const next = page(4, 0, [])
+      const merged = mergeStoredBlockRows(previous, next)
+      paintStoredRows(block, merged, options)
+      expect(merged.lines).toEqual([])
+      expect(merged.retainedRanges).toEqual([])
+      expect(merged.rowCount).toBe(0)
+      expect(merged.endRow).toBe(4)
+      expect(block.querySelector('.cmd-output')).toBeNull()
+      expect(storedBlockRowsForSelection(block, 'paged-artifact')?.lines).toEqual([])
+    })
+
+    it('replaces a different artifact identity instead of merging its rows', () => {
+      const previous = page(0, 4, [{ from: 0, to: 4 }])
+      const next = page(8, 2, [{ from: 8, to: 10 }], 'replacement-artifact')
+      expect(mergeStoredBlockRows(previous, next)).toBe(next)
+      expect(mergeStoredBlockRows(undefined, next)).toBe(next)
+      expect(mergeStoredBlockRows({ ...previous, artifactVersion: undefined }, next)).toBe(next)
+    })
+  })
+
   describe('incremental retained output', () => {
     const options = { metric: null, palette: DEFAULT_SNAPSHOT }
     const artifact = (
@@ -384,7 +816,11 @@ describe('stored block rows', () => {
       expect(rowsOf(block)[0].textContent).toBe('abc')
       expect(block.querySelector('[data-output-empty], [data-output-unreadable]')).toBeNull()
       paintStoredRows(block, artifact([{ from: 1, row: { text: 'abc', runs: [[0, 1]] } }]), options)
-      expect(block.querySelector('.cmd-output')).toBeNull()
+      // A malformed row paints no rectangle, but the body and its height stay:
+      // removing the output element collapsed the reservation under the reader
+      // (ADR-ywzcpbqe).
+      expect(block.querySelector('.cmd-output')).not.toBeNull()
+      expect(block.querySelectorAll('.term-grid-row')).toHaveLength(0)
       paintStoredRows(block, artifact([line(1, 'abc')]), options)
       expect(rowsOf(block)[0].textContent).toBe('abc')
     })
@@ -472,6 +908,204 @@ describe('stored block rows', () => {
     expect(storedBlockRowsText(rows)).toBe(blockOutputText(block))
   })
 
+  // THE CUT IS WHERE A PERSON SEES IT (nocx-ipuy3). A stored block holds the
+  // rows the store kept, and when the per-command limit dropped a middle
+  // stretch, the rows either side of the hole are still here with a gap in
+  // their absolute row numbers. That gap is the only place in the product
+  // that says WHERE the output was cut, so the one quiet sentence a person
+  // reads belongs there — at the place they scroll to — instead of a card
+  // above the pane announcing a session-level accounting nobody can point at.
+  // The owner's decision of 2026-11-08 removed that card altogether.
+  describe('the cut a command’s stored rows carry (nocx-ipuy3)', () => {
+    const rowOf = (text: string): LedgerBlockRowsLine['row'] =>
+      wireRowOf([...text].map((char) => [char, 1, true] as CellSpec))
+
+    const cutStored = (over: Partial<StoredBlockRows> = {}): StoredBlockRows => ({
+      lines: [
+        { from: 0, row: rowOf('before') },
+        { from: 1, row: rowOf('cut-here') },
+        { from: 900, row: rowOf('after') },
+      ],
+      droppedRows: 898,
+      lostRows: 0,
+      truncated: 'cap',
+      sealed: true,
+      ...over,
+    })
+
+    const gapsOf = (block: HTMLElement): HTMLElement[] => [
+      ...block.querySelectorAll<HTMLElement>('.cmd-output-gap'),
+    ]
+
+    it('puts one quiet line between the rows either side of the cut', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored(), { metric: null, palette: DEFAULT_SNAPSHOT })
+
+      const [gap] = gapsOf(block)
+      expect(gapsOf(block)).toHaveLength(1)
+      expect(gap.previousElementSibling?.textContent).toBe('cut-here')
+      expect(gap.nextElementSibling?.textContent?.trim()).toBe('after')
+    })
+
+    it("names this session's size limit and the rows it took", () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored(), { metric: null, palette: DEFAULT_SNAPSHOT })
+
+      expect(gapsOf(block)[0].textContent).toBe(
+        "Earlier output was not kept: this session's size limit dropped 898 rows here.",
+      )
+    })
+
+    it('says one row when the cut took one', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(
+        block,
+        cutStored({
+          lines: [
+            { from: 0, row: rowOf('before') },
+            { from: 2, row: rowOf('after') },
+          ],
+          droppedRows: 1,
+        }),
+        { metric: null, palette: DEFAULT_SNAPSHOT },
+      )
+
+      expect(gapsOf(block)[0].textContent).toBe(
+        "Earlier output was not kept: this session's size limit dropped 1 row here.",
+      )
+    })
+
+    it('says only that the rows were not kept when the store has named no cause yet', () => {
+      // An artifact is open while its command runs, and the verdict that it
+      // was the cap arrives with the seal. The rows are already gone, so the
+      // line is already at the cut; it may not blame a limit the store has
+      // not named.
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored({ truncated: null, sealed: false }), {
+        metric: null,
+        palette: DEFAULT_SNAPSHOT,
+      })
+
+      expect(gapsOf(block)[0].textContent).toBe('898 rows of earlier output were not kept here.')
+    })
+
+    it('does not blame the size limit for a stream that overflowed', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored({ truncated: 'gap', droppedRows: 0 }), {
+        metric: null,
+        palette: DEFAULT_SNAPSHOT,
+      })
+
+      expect(gapsOf(block)[0].textContent).toBe('898 rows of earlier output were not kept here.')
+    })
+
+    it('shows no line at all in a block whose rows are whole', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(
+        block,
+        { ...stored, sealed: true },
+        {
+          metric: null,
+          palette: DEFAULT_SNAPSHOT,
+        },
+      )
+
+      expect(gapsOf(block)).toHaveLength(0)
+    })
+
+    it('never puts a line before a block’s first row, which may start past zero', () => {
+      // A block begins where its command began; rows that departed before it
+      // belonged to no block, and the gap before the first row is not a cut
+      // in this command's output.
+      const block = document.createElement('article')
+
+      paintStoredRows(
+        block,
+        { ...stored, sealed: true },
+        {
+          metric: null,
+          palette: DEFAULT_SNAPSHOT,
+        },
+      )
+
+      expect(stored.lines[0].from).toBeGreaterThan(0)
+      expect(gapsOf(block)).toHaveLength(0)
+    })
+
+    it('keeps the line at the cut while later rows arrive and the cut widens', () => {
+      const block = document.createElement('article')
+      paintStoredRows(block, cutStored(), { metric: null, palette: DEFAULT_SNAPSHOT })
+      const painted = gapsOf(block)[0]
+
+      paintStoredRows(
+        block,
+        cutStored({
+          lines: [
+            { from: 0, row: rowOf('before') },
+            { from: 1, row: rowOf('cut-here') },
+            { from: 1900, row: rowOf('after') },
+            { from: 1901, row: rowOf('later') },
+          ],
+          droppedRows: 1898,
+        }),
+        { metric: null, palette: DEFAULT_SNAPSHOT },
+      )
+
+      const [gap] = gapsOf(block)
+      expect(gapsOf(block)).toHaveLength(1)
+      expect(gap).toBe(painted)
+      expect(gap.previousElementSibling?.textContent).toBe('cut-here')
+      expect(gap.textContent).toBe(
+        "Earlier output was not kept: this session's size limit dropped 1898 rows here.",
+      )
+    })
+
+    it('drops the line with the rows when a later read holds a whole body', () => {
+      const block = document.createElement('article')
+      paintStoredRows(block, cutStored(), { metric: null, palette: DEFAULT_SNAPSHOT })
+      expect(gapsOf(block)).toHaveLength(1)
+
+      paintStoredRows(
+        block,
+        { ...stored, sealed: true },
+        {
+          metric: null,
+          palette: DEFAULT_SNAPSHOT,
+        },
+      )
+
+      expect(gapsOf(block)).toHaveLength(0)
+    })
+
+    it('keeps the line out of a copy of the output, which is the program’s text', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored(), { metric: null, palette: DEFAULT_SNAPSHOT })
+
+      const copied = blockOutputText(block)
+      expect(copied).toContain('cut-here')
+      expect(copied).toContain('after')
+      expect(copied).not.toContain('Earlier output was not kept')
+    })
+
+    it('is the block’s body for a read with no rows at all, never a stray line', () => {
+      const block = document.createElement('article')
+
+      paintStoredRows(block, cutStored({ lines: [], truncated: 'cap' }), {
+        metric: null,
+        palette: DEFAULT_SNAPSHOT,
+      })
+
+      expect(gapsOf(block)).toHaveLength(0)
+    })
+  })
+
   it('uses the same missing-output sentences only when no readable rows exist', () => {
     const missing: StoredBlockRows = {
       ...stored,
@@ -495,12 +1129,15 @@ describe('stored block rows', () => {
   // store counted one (nocx-zg3k3.5.5). A cause that arrives later — rows
   // lost while the coordinator was away, say — is one more table entry in
   // block-rows.ts, not a second derivation.
-  it('names the cap cause with its count and the setting that raises it', () => {
+  // THE CAP IS SAID AT THE CUT WHEN THERE IS ONE (nocx-ipuy3). The notice
+  // under the block is for a body that has no rows left to carry the line;
+  // a block whose rows do carry it states the cap once, at the place.
+  it('names the cap cause with its count and the setting that raises it, when no rows are left', () => {
     const block = document.createElement('article')
 
     paintStoredRows(
       block,
-      { ...stored, droppedRows: 3, truncated: 'cap', sealed: true },
+      { ...stored, lines: [], droppedRows: 3, truncated: 'cap', sealed: true },
       { metric: null, palette: DEFAULT_SNAPSHOT },
     )
 
@@ -509,12 +1146,36 @@ describe('stored block rows', () => {
     )
   })
 
-  it('names the cap cause without a count while the block is still open', () => {
+  it('says the cap only at the cut, and never twice, when the block kept rows', () => {
     const block = document.createElement('article')
 
     paintStoredRows(
       block,
-      { ...stored, truncated: 'cap' },
+      {
+        ...stored,
+        lines: [
+          { from: 0, row: wireRowOf(okRow) },
+          { from: 900, row: wireRowOf(abcRow) },
+        ],
+        droppedRows: 899,
+        truncated: 'cap',
+        sealed: true,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+
+    expect(block.querySelector('[data-output-incomplete]')).toBeNull()
+    expect(block.querySelector('.cmd-output-gap')?.textContent).toBe(
+      "Earlier output was not kept: this session's size limit dropped 899 rows here.",
+    )
+  })
+
+  it('names the cap cause without a count while the block is still open and holds no rows', () => {
+    const block = document.createElement('article')
+
+    paintStoredRows(
+      block,
+      { ...stored, lines: [], truncated: 'cap' },
       { metric: null, palette: DEFAULT_SNAPSHOT },
     )
 
@@ -630,12 +1291,12 @@ describe('stored block rows', () => {
     )
   })
 
-  it('names two causes at once, each with its own count', () => {
+  it('names two causes at once, each with its own count, when no rows are left', () => {
     const block = document.createElement('article')
 
     paintStoredRows(
       block,
-      { ...stored, droppedRows: 3, lostRows: 2, truncated: 'cap', sealed: true },
+      { ...stored, lines: [], droppedRows: 3, lostRows: 2, truncated: 'cap', sealed: true },
       { metric: null, palette: DEFAULT_SNAPSHOT },
     )
 
@@ -643,6 +1304,33 @@ describe('stored block rows', () => {
     expect(text).toContain('3 rows are missing')
     expect(text).toContain('the output passed the history output limit')
     expect(text).toContain('output was lost 2 times')
+  })
+
+  it('keeps naming a loss at the block when a cut carries the cap', () => {
+    const block = document.createElement('article')
+
+    paintStoredRows(
+      block,
+      {
+        ...stored,
+        lines: [
+          { from: 0, row: wireRowOf(okRow) },
+          { from: 900, row: wireRowOf(abcRow) },
+        ],
+        droppedRows: 899,
+        lostRows: 2,
+        truncated: 'cap',
+        sealed: true,
+      },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+
+    const text = block.querySelector('[data-output-incomplete]')?.textContent ?? ''
+    expect(text).toContain('output was lost 2 times')
+    expect(text).not.toContain('history output limit')
+    expect(block.querySelector('.cmd-output-gap')?.textContent).toContain(
+      "this session's size limit dropped 899 rows here",
+    )
   })
 
   it('shows no missing-rows notice for a complete block (paired positive)', () => {
@@ -708,11 +1396,12 @@ describe('stored block rows', () => {
   })
 
   it('renders every readable state with its own words, none an unexplained empty body', () => {
-    // The states a card can be read in (nocx-zg3k3.5.5): complete, capture
+    // The states a block can be read in (nocx-zg3k3.5.5): complete, capture
     // refused, incomplete with EACH cause, evicted, empty, unreadable. Each
     // must carry visible words, and no two may share them — a person staring
-    // at any card must be able to tell which state it is in without opening
-    // anything else.
+    // at any block must be able to tell which state it is in without opening
+    // anything else. The cap's words are AT ITS CUT now (nocx-ipuy3), so a
+    // cap state is painted with the rows a cut leaves.
     const paint = (over: Partial<StoredBlockRows>): string => {
       const block = document.createElement('article')
       paintStoredRows(
@@ -724,6 +1413,10 @@ describe('stored block rows', () => {
       expect(text.trim(), `state ${JSON.stringify(over)} must render words`).not.toBe('')
       return text
     }
+    const cutRows = [
+      { from: 12, row: wireRowOf(okRow) },
+      { from: 900, row: wireRowOf(abcRow) },
+    ] satisfies LedgerBlockRowsLine[]
     const unreadable = document.createElement('article')
     paintUnreadableRows(unreadable)
     const evicted = restoredBlock(
@@ -748,11 +1441,11 @@ describe('stored block rows', () => {
 
     const states: ReadonlyArray<readonly [string, string]> = [
       ['complete', paint({})],
-      ['cap', paint({ droppedRows: 3, truncated: 'cap' })],
+      ['cap', paint({ lines: cutRows, droppedRows: 887, truncated: 'cap' })],
       ['lost', paint({ lostRows: 2 })],
       ['gap', paint({ truncated: 'gap' })],
       ['suppressed', paint({ truncated: 'suppressed' })],
-      ['two causes', paint({ droppedRows: 3, lostRows: 2, truncated: 'cap' })],
+      ['two causes', paint({ lines: cutRows, droppedRows: 887, lostRows: 2, truncated: 'cap' })],
       ['empty', paint({ lines: [] })],
       ['unreadable', unreadable.textContent ?? ''],
       ['evicted', evicted.textContent ?? ''],
@@ -764,6 +1457,97 @@ describe('stored block rows', () => {
     expect(() => parseStoredBlockRows('{"from":12}', { truncated: null, payload: {} })).toThrow(
       'stored block row is malformed',
     )
+  })
+
+  it('reserves only output rows after the echo prefix and keeps raw artifact coordinates', () => {
+    const parsed = parseStoredBlockRows(
+      [2, 3, 8, 9].map((from) => JSON.stringify({ from, row: { text: `row-${from}` } })).join('\n'),
+      {
+        truncated: null,
+        state: 'sealed',
+        payload: {
+          outputStartRow: 2,
+          retainedRanges: [
+            { from: 0, to: 4 },
+            { from: 8, to: 10 },
+          ],
+          endRow: 10,
+        },
+      },
+      'same-artifact',
+    )
+    const block = document.createElement('article')
+    paintStoredRows(block, parsed, { metric: null, palette: DEFAULT_SNAPSHOT })
+    expect(block.querySelector('.cmd-output')?.getAttribute('data-rows-loaded')).toBe('4')
+    expect(block.querySelector('.cmd-output')?.getAttribute('data-rows-count')).toBe('4')
+    expect(block.querySelectorAll('.cmd-output-spacer')).toHaveLength(0)
+    expect(streamRowAtVisualOffset(parsed, 0)).toBe(2)
+    expect(streamRowAtVisualOffset(parsed, 3)).toBe(8)
+    expect(parsed.retainedRanges).toEqual([
+      { from: 0, to: 4 },
+      { from: 8, to: 10 },
+    ])
+  })
+
+  it('clips retained runs before an output mark in a cap gap or after all retained rows', () => {
+    const raw = {
+      ...stored,
+      retainedRanges: [
+        { from: 0, to: 4 },
+        { from: 8, to: 10 },
+      ],
+    }
+    expect(retainedOutputRanges({ ...raw, outputStartRow: 6 })).toEqual([{ from: 8, to: 10 }])
+    expect(retainedOutputRanges({ ...raw, outputStartRow: 10 })).toEqual([])
+    const block = document.createElement('article')
+    paintStoredRows(
+      block,
+      { ...raw, lines: [], outputStartRow: 10 },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+    expect(block.querySelector('.cmd-output')).toBeNull()
+    expect(raw.retainedRanges).toEqual([
+      { from: 0, to: 4 },
+      { from: 8, to: 10 },
+    ])
+  })
+
+  it('drops previously loaded echo rows when the same artifact output start advances', () => {
+    const body = [0, 1, 2, 3]
+      .map((from) => JSON.stringify({ from, row: { text: `row-${from}` } }))
+      .join('\n')
+    const previous = parseStoredBlockRows(body, { truncated: null, payload: {} }, 'same-artifact')
+    const next = parseStoredBlockRows(
+      body,
+      { truncated: null, payload: { outputStartRow: 2 } },
+      'same-artifact',
+    )
+    expect(mergeStoredBlockRows(previous, next).lines.map((line) => line.from)).toEqual([2, 3])
+  })
+
+  it('drops the rows below the recorded output start, once, for every consumer', () => {
+    // The backend records where the block's output begins (nocx-4y82c.1.11):
+    // rows below it are the command's own echo and redraw.
+    const body = [
+      { from: 0, row: { text: '$ printf OUT' } },
+      { from: 1, row: { text: "'OUT'" } },
+      { from: 2, row: { text: 'OUT' } },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n')
+    const parsed = parseStoredBlockRows(body, {
+      truncated: null,
+      payload: { outputStartRow: 2 },
+      state: 'sealed',
+    })
+    expect(parsed.lines.map((line) => line.from)).toEqual([2])
+    expect(parsed.outputStartRow).toBe(2)
+    expect(storedBlockRowsText(parsed)).toBe('OUT')
+
+    // No recorded start: every row is the block's own, unchanged.
+    const whole = parseStoredBlockRows(body, { truncated: null, payload: {}, state: 'sealed' })
+    expect(whole.lines.map((line) => line.from)).toEqual([0, 1, 2])
+    expect(whole.outputStartRow).toBeUndefined()
   })
 
   it('paints nothing for a line whose run does not partition its own text, rather than inventing a rectangle', () => {

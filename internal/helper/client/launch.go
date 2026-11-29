@@ -31,6 +31,21 @@ type Config struct {
 	// request with unknown_service, which is what a helper built against a
 	// newer generation needs to hear rather than wait forever for.
 	Reverse *ReverseRegistry
+	// OnConnectionEvent receives an `ssh` connection's observations: the
+	// states a pane is told, and the measurements they carry (design §5.6).
+	// The SOURCE is the helper instance that produced them (its hello-ok
+	// instance id): a connection id is a destination digest and survives a
+	// helper replacement, while the sequence in each observation belongs to
+	// one supervisor's lifetime. A consumer that keeps sequences must fence on
+	// the source or a replacement's first observations look stale.
+	//
+	// Called synchronously on the client reader goroutine, which must not
+	// wait. The callback may only enqueue O(1) work and cancel contexts;
+	// it must not perform RPC, close clients, or wait for remote work.
+	//
+	// Nil is ordinary for a caller that opens no ssh pane and prefers no
+	// parsing cost; the frame is decoded only when the callback exists.
+	OnConnectionEvent func(sourceInstance string, ev proto.ConnectionStateEvent)
 }
 
 // DefaultSentinelTTL is the handshake budget when Config leaves SentinelTTL
@@ -79,6 +94,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		parkedChannels:  make(map[proto.ChannelID][][]byte),
 		parkedEnds:      make(map[proto.ChannelID]parkedEnd),
 		forwards:        make(map[proto.ForwardID]*Forward),
+		fsWatches:       make(map[string]fsHandler),
 		parkedForwards:  make(map[proto.ForwardID][]proto.ForwardedTCPIPEvent),
 		done:            make(chan struct{}),
 		closed:          make(chan struct{}),

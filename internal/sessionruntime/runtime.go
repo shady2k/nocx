@@ -191,6 +191,14 @@ type Session struct {
 	// are state for a full frame, not replayable effect deliveries.
 	title *string
 	cwd   *CwdReport
+	// runOutputSeen is whether the stream has carried the shell's OSC 133 C
+	// output mark since the last render fence: the command's own output has
+	// begun, and everything a title report says from here until that fence is
+	// the RUN's, not the shell's (nocx-ouru5.1.1, title.go).
+	runOutputSeen bool
+	// titleFromRun is whether the title held in `title` arrived inside that
+	// window, and therefore ends with the run.
+	titleFromRun bool
 	// commandNames is the latest session-local shell snapshot. It is copied to
 	// a newly attached consumer as current state, never replayed from output.
 	commandNames []string
@@ -1091,6 +1099,31 @@ func (s *Session) ReportOutcome(id IntentID, writeErr error) {
 // one sequence and a program that did not gets another, with nothing in the
 // caller's intent saying which (ADR-0066, AD-1 as amended).
 func (s *Session) encode(i Intent) ([]byte, error) {
+	out, err := s.encodeForModes(i)
+	// AN EVENT THE PROGRAM'S OWN MODES DO NOT CARRY IS NOTHING TO THE PROGRAM
+	// (nocx-evj4b.1.12) — ONE RULE, FOR EVERY KIND. The port answers an event
+	// the modes do not report with ErrUnsupported and no bytes: focus reporting
+	// off and a focus change ("mode 1004: not carried by this port"), mouse
+	// tracking off and a click, button-event tracking (DEC 1000/1002) and a
+	// button-less motion ("mouse action 2 button 0: not carried by this port"),
+	// a key identity the port has no sequence for. That is a statement about
+	// the MODES, and every one of them means the same thing here: nothing is
+	// owed, no bytes go to the program, and the record reports executed. It is
+	// NOT a refusal — a refusal is the vocabulary's word for input the program
+	// is owed and did not get, and the renderer rightly keeps a refusal in its
+	// queue; a queue held by a motion nobody asked for is a queue that never
+	// moves again, with every later keystroke and the person's Ctrl-C behind
+	// it. A program that DID set the mode still gets its bytes, which is why
+	// the rule is on the port's answer and not on the intent's kind.
+	if errors.Is(err, emulator.ErrUnsupported) {
+		return nil, nil
+	}
+	return out, err
+}
+
+// encodeForModes is what the program's current modes make of one intent. Only
+// encode interprets the answer; see its rule about ErrUnsupported.
+func (s *Session) encodeForModes(i Intent) ([]byte, error) {
 	switch i.Kind {
 	case IntentKindKey:
 		ev, err := keyEvent(i.Payload)
@@ -1101,6 +1134,9 @@ func (s *Session) encode(i Intent) ([]byte, error) {
 	case IntentKindText:
 		return append([]byte(nil), i.Payload...), nil
 	case IntentKindPaste:
+		if i.Framing == PasteFramingBare {
+			return s.emulator.PasteBare(i.Payload)
+		}
 		return s.emulator.Paste(i.Payload)
 	case IntentKindMouse:
 		ev, err := mouseEvent(i.Payload)
@@ -1398,6 +1434,11 @@ func (s *Session) Ingest(b []byte) error {
 				// (the split above), so the screen read here is the screen
 				// exactly as the fence left it.
 				s.sightDrainedFenceLocked(e)
+				// AND THE RUN IT CLOSES (nocx-ouru5.1.1): a fence is the
+				// shell's own end-of-command boundary, drawn in the same byte
+				// stream as the title reports around it, so this is the moment
+				// a title the program set stops being the tab's.
+				s.commandRunEndedLocked()
 				continue
 			}
 			if e.Kind == emulator.EffectOutputMark {
@@ -1407,6 +1448,9 @@ func (s *Session) Ingest(b []byte) error {
 				// fed yet (the split above) is what lets the screen read
 				// inside it be the screen exactly as THIS mark left it.
 				s.sightOutputMarkLocked()
+				// THE COMMAND'S OUTPUT HAS BEGUN: from here until the fence, a
+				// title report is the RUN's (nocx-ouru5.1.1).
+				s.runOutputSeen = true
 				continue
 			}
 			if e.Kind == emulator.EffectEraseDisplay {
@@ -1434,8 +1478,7 @@ func (s *Session) Ingest(b []byte) error {
 			// restore title and cwd without replaying session.effect.
 			switch e.Kind {
 			case emulator.EffectTitle:
-				title := string(e.Body)
-				s.title = &title
+				s.sightTitleLocked(e.Body)
 			case emulator.EffectCwdReport:
 				if cwd, ok := decodeCwdReport(e.Body); ok {
 					s.cwd = &cwd
@@ -2460,6 +2503,7 @@ func (s *Session) publishNowLocked() error {
 	if err != nil {
 		return err
 	}
+	s.refreshLiveOutputAnchorLocked(snap)
 	s.latest = &publishedFrame{rev: snap.Revision, bytes: encoded}
 	return s.deliverLocked(queued{class: DeliveryCoalescable, rev: snap.Revision, bytes: encoded})
 }

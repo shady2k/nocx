@@ -22,14 +22,14 @@ import (
 // nocx-9fzkk — twice burned, which is why this is a test and not a comment).
 func TestTheWiredConfigPlanFencesAnOperationStanceRead(t *testing.T) {
 	store := &fencedStore{sealed: true}
-	resolver := credential.NewResolver(store, nil, store)
+	resolver := credential.NewResolver(store, store)
 
 	server := &WSServer{storeGuard: capability.NewStoreGuard(catalog.Declarations(), time.Second)}
 	op, _ := server.buildConfigOp(server.domainGates().configVault)
 
 	var read error
 	err := op.Run(context.Background(), func(ctx context.Context, _ capability.ConfigService) error {
-		_, read = resolver.Resolve(ctx, "sec:v1:file:endpoint", credential.Operation("audit a skill"))
+		_, read = resolver.Resolve(ctx, "sec:v1:file:endpoint", credential.Operation("answer the ask"))
 		return nil
 	})
 	if err != nil {

@@ -439,85 +439,6 @@
       "preempts": []
     },
     {
-      "id": "agent.dump",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "session",
-              "name": "",
-              "mode": "key"
-            },
-            {
-              "kind": "store",
-              "name": "content",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "session",
-            "content",
-            "model",
-            "config"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a model stream has no explicit bound today; the probe has its own 30 s context"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "same-key",
-      "waiting": "Reading the agent run",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "session",
-          "name": "",
-          "mode": "key"
-        },
-        {
-          "kind": "store",
-          "name": "content",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "session",
-        "content",
-        "model",
-        "config"
-      ],
-      "preempts": []
-    },
-    {
       "id": "agent.emitting",
       "kind": "method",
       "owner": "request",
@@ -1086,6 +1007,71 @@
       "preempts": []
     },
     {
+      "id": "agent.steer",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "session",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "session",
+            "model"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 300000,
+        "basis": "read",
+        "note": "read: the message waits for the agent's own acceptance; the run's bound governs how long a turn may answer"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Handing your message to the agent",
+      "row": "never",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "session",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "session",
+        "model"
+      ],
+      "preempts": []
+    },
+    {
       "id": "agent.type",
       "kind": "method",
       "owner": "request",
@@ -1287,6 +1273,112 @@
       ],
       "dependencies": [
         "config"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "agentRecords.catalogue",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "config",
+            "filesystem"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 35000,
+        "basis": "read",
+        "note": "read: connector catalogue pass bounded at 30 s, including login shell, readiness and model subprocesses"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "same-key",
+      "waiting": "Reading your agents' models",
+      "row": "past-wait",
+      "expired": "retry-read",
+      "resources": [],
+      "dependencies": [
+        "config",
+        "filesystem"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "agentRecords.detect",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "config",
+            "filesystem"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: five version probes and one readiness probe, each bounded at 2 s, and one login shell bounded at 5 s"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "same-key",
+      "waiting": "Finding your agents",
+      "row": "past-wait",
+      "expired": "retry-read",
+      "resources": [],
+      "dependencies": [
+        "config",
+        "filesystem"
       ],
       "preempts": []
     },
@@ -3081,7 +3173,7 @@
         "kind": "deadline",
         "millis": 600000,
         "basis": "read",
-        "note": "re-read at stage 7 and now enforced: Recover is at most six atomic document writes (connections, settings, snippets, notes, skills, journal), so the envelope is generous; the operation enforces it and a test reaches the expiry with a short budget"
+        "note": "re-read at stage 7 and now enforced: Recover is at most five atomic document writes (connections, settings, snippets, notes, journal), so the envelope is generous; the operation enforces it and a test reaches the expiry with a short budget"
       },
       "merge": "none",
       "waiting": "Restoring your settings",
@@ -3299,6 +3391,138 @@
       ]
     },
     {
+      "id": "connection.helperRefresh",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "session",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "session",
+            "helper",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 5000,
+        "basis": "read",
+        "note": "read: validates the pane's own refresh offer and wakes the far helper's redial; the dial and its hello continue on pane.connection after the RPC answers"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Refreshing the helper connection",
+      "row": "never",
+      "expired": "not-started",
+      "resources": [
+        {
+          "kind": "session",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "session",
+        "helper",
+        "ssh"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "connections.hostMode",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "store",
+              "name": "config",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "config",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: the profile is resolved through ~/.ssh/config twice (the connection's own authorized endpoint and the known_hosts storage identity), each bounded by the config resolver's subprocess timeout, plus one known_hosts read"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Reading the host's integration method",
+      "row": "never",
+      "expired": "not-started",
+      "resources": [
+        {
+          "kind": "store",
+          "name": "config",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "config",
+        "ssh"
+      ],
+      "preempts": []
+    },
+    {
       "id": "connections.passwordResolved",
       "kind": "method",
       "owner": "request",
@@ -3362,6 +3586,71 @@
         "config",
         "ssh",
         "loopback"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "connections.setHostMode",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "store",
+              "name": "config",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "config",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: one profile resolution and one known_hosts read, then one atomic document write per known key"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Saving the host's integration method",
+      "row": "never",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "store",
+          "name": "config",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "config",
+        "ssh"
       ],
       "preempts": []
     },
@@ -3819,331 +4108,6 @@
       "preempts": []
     },
     {
-      "id": "endpoints.create",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: endpoint store write plus vault material; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "none",
-      "waiting": "Saving your endpoints",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "endpoints.delete",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: endpoint store write plus vault material; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "none",
-      "waiting": "Saving your endpoints",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "endpoints.list",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: endpoint store write plus vault material; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "same-key",
-      "waiting": "Saving your endpoints",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "endpoints.probe",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: endpoint store write plus vault material; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "same-key",
-      "waiting": "Checking the model endpoint",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "endpoints.update",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: endpoint store write plus vault material; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "none",
-      "waiting": "Saving your endpoints",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
       "id": "files.close",
       "kind": "method",
       "owner": "request",
@@ -4387,7 +4351,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: the declared 30 s work bound is applied by filesWorkContext in internal/transport/ws_files.go; the local provider also caps listing at 10 s"
       },
       "silence": {
         "kind": "none",
@@ -4454,7 +4418,7 @@
       "max": {
         "millis": 300000,
         "basis": "read",
-        "note": "read: an open builds a provider, and on a helper-hosted session that may install the helper (600 s budget, internal.helper.install); 300 s is the declared envelope"
+        "note": "read: an open registers a provider and resolves its root within the declared 300 s work bound; a starting far-helper decision is awaited within that context"
       },
       "silence": {
         "kind": "none",
@@ -4521,7 +4485,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
       },
       "silence": {
         "kind": "none",
@@ -4655,7 +4619,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
       },
       "silence": {
         "kind": "none",
@@ -4937,7 +4901,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound to establishing the watch"
       },
       "silence": {
         "kind": "none",
@@ -6509,6 +6473,11 @@
             "model",
             "config"
           ]
+        },
+        {
+          "name": "answer",
+          "resources": [],
+          "dependencies": []
         }
       ],
       "turn": {
@@ -6528,10 +6497,10 @@
         "note": "declared model progress bound; present behaviour has none"
       },
       "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
+        "kind": "deadline",
+        "millis": 900000,
+        "basis": "read",
+        "note": "read: the engine’s suspension has no answer bound today; ADR-anntnxdj §3 requires at least ten minutes, and fifteen keeps an answer at the ten-minute measure inside the limit (nocx-a62cl.3.1)"
       },
       "recovery": {
         "kind": "none",
@@ -6560,128 +6529,6 @@
         "content",
         "model",
         "config"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "internal.assistant.askStream",
-      "kind": "internal",
-      "owner": "session",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "session",
-              "name": "",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "model",
-            "network",
-            "session",
-            "content"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 1000,
-        "basis": "read",
-        "note": "the operation waits on its owner’s resources; the smallest non-zero turn is declared until the resource scheduler lands"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a model stream; the assistant kernel declares per-attempt deadlines but this path declares none"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared model progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Waiting for the model",
-      "row": "never",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "session",
-          "name": "",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "model",
-        "network",
-        "session",
-        "content"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "internal.assistant.probe",
-      "kind": "internal",
-      "owner": "server",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [],
-          "dependencies": [
-            "model",
-            "network"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 1000,
-        "basis": "read",
-        "note": "the operation waits on its owner’s resources; the smallest non-zero turn is declared until the resource scheduler lands"
-      },
-      "max": {
-        "millis": 60000,
-        "basis": "read",
-        "note": "read: probeTimeout (30 s) in internal/assistant/probe.go; 60 s is the declared envelope"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Checking the model endpoint",
-      "row": "never",
-      "expired": "retry-read",
-      "resources": [],
-      "dependencies": [
-        "model",
-        "network"
       ],
       "preempts": []
     },
@@ -7214,6 +7061,73 @@
       "preempts": []
     },
     {
+      "id": "internal.files.watchSync",
+      "kind": "internal",
+      "owner": "binding",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "binding",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "filesystem",
+            "ssh",
+            "helper"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 1000,
+        "basis": "read",
+        "note": "a visibility edge waits for the watched folder's failure domain"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "a visibility edge installs or releases one watch set within the files.watch work bound"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Updating folder subscriptions",
+      "row": "never",
+      "expired": "retry-read",
+      "resources": [
+        {
+          "kind": "binding",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "filesystem",
+        "ssh",
+        "helper"
+      ],
+      "preempts": []
+    },
+    {
       "id": "internal.git.process",
       "kind": "internal",
       "owner": "checkout",
@@ -7279,71 +7193,6 @@
         "filesystem",
         "ssh",
         "helper"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "internal.helper.bootstrap",
-      "kind": "internal",
-      "owner": "binding",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "binding",
-              "name": "",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "helper",
-            "ssh"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 1000,
-        "basis": "read",
-        "note": "the operation waits on its owner’s resources; the smallest non-zero turn is declared until the resource scheduler lands"
-      },
-      "max": {
-        "millis": 120000,
-        "basis": "read",
-        "note": "read: the bootstrap stream has a fixed token window; no explicit total bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 30000,
-        "basis": "read",
-        "note": "declared bootstrap progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Starting the helper session",
-      "row": "never",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "binding",
-          "name": "",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "helper",
-        "ssh"
       ],
       "preempts": []
     },
@@ -7960,6 +7809,75 @@
       "preempts": []
     },
     {
+      "id": "internal.ssh.attempt",
+      "kind": "internal",
+      "owner": "binding",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "binding",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "ssh",
+            "network",
+            "config",
+            "vault"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 1000,
+        "basis": "read",
+        "note": "the supervisor serializes attempts per connection"
+      },
+      "max": {
+        "millis": 600000,
+        "basis": "read",
+        "note": "design §5.5: each progressing handshake or sign-in stage may wait ten minutes; person waits are separately bounded and pause the stage budget"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Connecting to the host",
+      "row": "past-wait",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "binding",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "ssh",
+        "network",
+        "config",
+        "vault"
+      ],
+      "preempts": []
+    },
+    {
       "id": "internal.ssh.dial",
       "kind": "internal",
       "owner": "server",
@@ -8017,34 +7935,40 @@
       "preempts": []
     },
     {
-      "id": "internal.ssh.keepalive",
+      "id": "internal.ssh.release",
       "kind": "internal",
-      "owner": "server",
+      "owner": "binding",
       "phases": [
         {
           "name": "run",
-          "resources": [],
+          "resources": [
+            {
+              "kind": "binding",
+              "name": "",
+              "mode": "key"
+            }
+          ],
           "dependencies": [
             "ssh",
-            "network"
+            "helper"
           ]
         }
       ],
       "turn": {
         "millis": 1000,
         "basis": "read",
-        "note": "the operation waits on its owner’s resources; the smallest non-zero turn is declared until the resource scheduler lands"
+        "note": "a pane close releases its logical connection hold"
       },
       "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: one keepalive round trip; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
         "millis": 10000,
         "basis": "read",
-        "note": "declared keepalive interval progress bound"
+        "note": "bounded helper registration cleanup, not shell teardown"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
       },
       "answer": {
         "kind": "none",
@@ -8059,13 +7983,19 @@
         "note": ""
       },
       "merge": "none",
-      "waiting": "Keeping the connection alive",
+      "waiting": "Releasing the pane connection",
       "row": "never",
       "expired": "outcome-unknown",
-      "resources": [],
+      "resources": [
+        {
+          "kind": "binding",
+          "name": "",
+          "mode": "key"
+        }
+      ],
       "dependencies": [
         "ssh",
-        "network"
+        "helper"
       ],
       "preempts": []
     },
@@ -9942,6 +9872,77 @@
       "preempts": []
     },
     {
+      "id": "pane.reconnect",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "session",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "session",
+            "helper",
+            "ssh",
+            "config",
+            "vault"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 10000,
+        "basis": "read",
+        "note": "read: validates and registers the reconnect; supervisor attempts and pane adoption continue on pane.connection after the RPC answers"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "deadline",
+        "millis": 10000,
+        "basis": "read",
+        "note": "read: a reconnect that produced no shell must release the session it retired, like the open's own rollback"
+      },
+      "merge": "none",
+      "waiting": "Reconnecting your pane",
+      "row": "past-wait",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "session",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "session",
+        "helper",
+        "ssh",
+        "config",
+        "vault"
+      ],
+      "preempts": []
+    },
+    {
       "id": "panes.close",
       "kind": "method",
       "owner": "request",
@@ -11658,69 +11659,6 @@
       "waiting": "Saving the model roles",
       "row": "past-wait",
       "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "roles.setDefault",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: role assignment write in the config store; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Saving the model roles",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
       "resources": [
         {
           "kind": "store",
@@ -13590,676 +13528,6 @@
       "preempts": []
     },
     {
-      "id": "skills.approve",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.audit",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 600000,
-        "basis": "read",
-        "note": "read: an audit asks a model; present behaviour has none"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound for a model-backed audit; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Asking the model to audit this skill",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.check",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: parses one skill file; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "same-key",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.file",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "same-key",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.files",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "same-key",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.list",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "same-key",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "retry-read",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.remove",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.scan",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound for a directory walk; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Scanning your skills",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.setEnabled",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
-      "id": "skills.setPin",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "filesystem",
-            "model"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 300000,
-        "basis": "read",
-        "note": "read: a skill scan walks directories; no explicit bound today"
-      },
-      "silence": {
-        "kind": "deadline",
-        "millis": 60000,
-        "basis": "read",
-        "note": "declared progress bound; present behaviour has none"
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "merge": "none",
-      "waiting": "Reading your skills",
-      "row": "past-wait",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "filesystem",
-        "model"
-      ],
-      "preempts": []
-    },
-    {
       "id": "snippets.create",
       "kind": "method",
       "owner": "request",
@@ -15059,6 +14327,69 @@
       "preempts": []
     },
     {
+      "id": "tabs.setPanel",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "collection",
+              "name": "workspace-layout",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "content"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: layout document write; no explicit bound today"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Changing the tab layout",
+      "row": "past-wait",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "collection",
+          "name": "workspace-layout",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "content"
+      ],
+      "preempts": []
+    },
+    {
       "id": "transport.credit",
       "kind": "method",
       "owner": "request",
@@ -15154,6 +14485,57 @@
       "waiting": "Checking the backend is alive",
       "row": "never",
       "expired": "not-started",
+      "resources": [],
+      "dependencies": [
+        "server"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "tunnel.list",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "server"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 10000,
+        "basis": "read",
+        "note": "read: snapshot the coordinator's forwarding ledger"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "same-key",
+      "waiting": "Reading the forwards",
+      "row": "past-wait",
+      "expired": "retry-read",
       "resources": [],
       "dependencies": [
         "server"

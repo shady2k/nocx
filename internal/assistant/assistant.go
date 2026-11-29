@@ -1,156 +1,32 @@
-// Package assistant is the AI assistant's model access, behind one
-// interface (ADR-0028, design §4). eino runs the loop; this package is the
-// one owner of the eino wiring, the guarded HTTP client and the probe — the
-// rest of the app depends on Client, never on eino types, and nothing in
-// the product reads eino's state to answer a question the ledger answers
-// (ADR-0019).
-//
-// The engine is adk.ChatModelAgent with the OpenAI-compatible adapter
-// (ADR-0028 decision 1; design §4.1). Explain mode is the ONLY mode this
-// slice knows: zero tools declared, terminate after the first completed
-// response, context is question + referenced frames (design §4.2). The
-// tools, the policy middleware, the grant and the narrowed capability are
-// nocx-lndv and deliberately do not live here.
-//
-// The HTTP client every model call goes through enforces design §4.5
-// decision 3 at dial time — see httpguard.go for the rule and the four
-// reasons it cannot live in the form.
+// Package assistant owns the tool authority kernel used by agent harnesses.
 package assistant
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
-	"time"
 
 	tools "github.com/shady2k/nocx/contracts/tools"
 	"github.com/shady2k/nocx/internal/agenttools"
 	"github.com/shady2k/nocx/internal/apifetch"
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/credential"
+	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/skill"
 )
 
-// Client is the app-facing surface of the assistant engine. Consumers: the
-// endpoint form's Test button (Probe, nocx-edio), the ask transaction (Ask,
-// nocx-x8s2.2 — the run f4s5 prepares is driven here), and the skill card's
-// audit button (AuditSkill, nocx-0bsa4.4).
-type Client interface {
-	// Probe streams one real response from the given endpoint configuration
-	// — the Test button's whole meaning: it probes what will actually be
-	// used, not one cheap completion (design §4.5, bead notes). The
-	// parameters are the form's DRAFT values: the endpoint may not be saved
-	// yet, and the key is an input that never crosses back (ADR-0030).
-	//
-	// A failed dial, a refused stream, a timeout or zero content is a
-	// ProbeResult with OK=false — a probe outcome, not a Go error. A Go
-	// error means the probe could not run at all (a parameter the engine
-	// refuses), and no result is produced.
-	Probe(ctx context.Context, p ProbeParams) (ProbeResult, error)
-	// Ask streams the run to onEvent — ONE ordered stream carrying the
-	// three things a run produces: the answer's text, the model's
-	// reasoning, and the tool calls it makes (nocx-shxv0, nocx-bshm2,
-	// nocx-s92so). One callback rather than three because the ORDER between
-	// them is the product fact: a tool call belongs where it happened, in
-	// the answer that was streaming when it happened, and three callbacks
-	// could not state that.
-	//
-	// Returning an error from onEvent ABORTS the stream — the caller's write
-	// was refused, and the run must terminalize rather than wedge (the
-	// probe's write-only callback cannot say that, which is why this one
-	// can). Ask returns nil when the answer was received in full, a
-	// *StreamError when the model or the transport failed mid-stream (or the
-	// stream produced no ANSWER text — reasoning alone is not an answer),
-	// and any other Go error when the ask could not run at all.
-	Ask(ctx context.Context, p AskParams, onEvent func(AskEvent) error) error
-	// Discard drops the engine's suspended state for one run — the eino
-	// checkpoint an escalation wrote, and the interrupt it named. A run
-	// that has terminalized has no branch left to continue, and ADR-0028
-	// says a checkpoint is deleted on terminalization.
-	//
-	// Ask already does this for every terminal outcome it returns from.
-	// This is the seam for the ones it does not: the person DECLINED, or
-	// the run was closed by another path while its question was still
-	// open. Discarding a run that holds nothing does nothing, so the
-	// transport can call it from its one terminal funnel without asking
-	// whether the run ever suspended.
-	Discard(runID string)
-	// AuditSkill asks the auditing role's model to CHECK one skill's bundle
-	// and returns its reading — a verdict plus the prose that says why
-	// (design §7, reversed: the refusal to conclude is gone). It is here
-	// beside Probe rather than behind a seam of its own because it is the
-	// same shape: the caller resolves the pair and the credential, the
-	// engine owns the model call.
-	//
-	// It gates nothing and certifies nothing. Nothing in the product
-	// branches on what comes back — a skill is offered to the assistant
-	// when the person's switch is on and the bytes still match, and this
-	// call touches neither. An error means there is no reading, and the
-	// caller must say so rather than showing an empty one: a blank report
-	// reads exactly like a clean report.
-	AuditSkill(ctx context.Context, p SkillAuditParams) (SkillAuditResult, error)
-}
+// Client owns process-lifetime tool state.
+type Client interface{ Discard(runID string) }
 
-// AskEventKind names which of the three things one Ask event is. A closed
-// set: the renderer draws each differently, and a fourth kind arriving
-// unnamed would be drawn as whichever of these it was mistaken for — which
-// is exactly the defect nocx-bshm2 was (a tool result drawn as the answer,
-// because the loop asked only "does this message have content").
-type AskEventKind string
-
-const (
-	// AskAnswer is a chunk of the answer — the model's own prose, and the
-	// ONLY thing that is the answer. Not a tool's return value, not the
-	// model's thinking.
-	AskAnswer AskEventKind = "answer"
-	// AskReasoning is a chunk of the model's thinking (eino's
-	// schema.Message.ReasoningContent, which the OpenAI-compatible adapter
-	// fills from the wire's `reasoning_content`). Its own kind because an
-	// answer block that concatenates thinking with the answer is nocx-bshm2
-	// in another shape; a model that sends none produces none of these.
-	AskReasoning AskEventKind = "reasoning"
-	// AskToolCall is one tool call the run is about to make. It is a thing
-	// on the wire and an element of the answer's own flow, so the ordering
-	// fixes itself: the call is rendered where it happened.
-	AskToolCall AskEventKind = "toolCall"
-)
-
-// AskEvent is one event of a run's ordered stream.
-type AskEvent struct {
-	Kind AskEventKind
-	// Text is the chunk, for AskAnswer and AskReasoning. Empty for a tool
-	// call — a call is not text.
-	Text string
-	// Call is the call, for AskToolCall only.
-	Call *ToolCall
-}
-
-// ToolCall is the fact a person is shown when the assistant does something:
-// WHICH tool, WHAT IT ASKED FOR, and what it touched. Deliberately NOT the
-// result.
-//
-// The result is left off because it already has an owner. The attempt's
-// outcome is in the ledger (design §6.4), the run tool's output is in the
-// block the command really opened, and the egress gate (design §7.1) screens
-// a result for the PROVIDER — sending the same bytes to the renderer would
-// be a second egress path this bead did not decide. EntryID is the handle a
-// later "show me what it returned" reaches through; it is not a second copy
-// of the bytes.
-//
-// The ARGUMENTS are part of the announcement: session.list names the pane,
-// while session.read may name an item and a window. What separates calls of
-// one tool is what the model asked for, so that is what is announced.
+// ToolCall announces a validated tool invocation without its result.
 type ToolCall struct {
 	// Tool is the declared tool name, e.g. "files.read".
 	Tool string
 	// CallID is the model's own id for this call. The renderer keys on it,
-	// so a call that is announced twice — an approved egress resume passes
-	// the same call through the pipeline again — renders once.
+	// so a call that is announced twice renders once.
 	CallID string
+	// AgentCallKey lets the transport match details to a published start.
+	AgentCallKey string
 	// Args is what the model asked for, AS VALIDATED against the tool's own
 	// schema — the object the call actually ran on, never the raw string the
 	// model emitted. It is what NAMES the call on screen, and it is the same
@@ -186,77 +62,14 @@ type ToolCall struct {
 	OpensBlock bool
 }
 
-// Message is one turn of the conversation, in this package's own
-// vocabulary — never eino's schema.Message (ADR-0028: the rest of the app
-// depends on Client, never on eino types; the engine maps at the seam).
-type Message struct {
-	Role    string // "user" | "assistant" | "system"
-	Content string
-}
-
-// Header is one resolved custom HTTP header the endpoint sends on every
-// request it makes (bead nocx-lyyk): the name, and the value ALREADY
-// RESOLVED — a literal, or the material of a vault secret the transport
-// resolved before the call. The resolver is the transport (it owns the
-// vault); this package only ever sends.
-type Header struct {
-	Name  string
-	Value string
-}
-
-// SkillLibrary is the assistant's filesystem-backed skill seam. Read and
-// mutation tools share this one owner so a composition root cannot offer
-// writes with a read-only source.
-type SkillLibrary interface {
-	SkillSource
-	Create(name, description, body string) error
-	Update(name, description, body string) error
-	Delete(name string) error
-	// Preview and Install are the two halves of adopting a skill published
-	// at an address, and they are on THIS interface rather than one of their
-	// own for the reason the writes are: one owner, so a composition root
-	// cannot offer an install whose preview came from somewhere else. The
-	// pair is not two ways to do one thing — Preview fetches and writes
-	// nothing, Install re-fetches and refuses unless the bytes are the ones
-	// Preview showed. What joins them is a digest the store keeps on the
-	// server, which is why neither method takes anything but an address:
-	// there is no field in which a caller could assert what the bytes were.
-	Preview(ctx context.Context, url string) (skill.PreviewResult, error)
-	Install(ctx context.Context, url string) (skill.InstallResult, error)
-	// Resolve enumerates a supported public repository without writing.
-	Resolve(ctx context.Context, address string) (*skill.Resolution, error)
-	// RecordUse notes successful skills.read calls. It returns nothing on
-	// purpose: usage telemetry must never make a read fail.
-	RecordUse(name string)
-}
-
-// AskParams is one ask's model call: the resolved endpoint's facts plus the
-// conversation context (question + referenced frames, design §4.2).
+// AskParams binds one turn's authority and tool seams.
 type AskParams struct {
-	// Key is the endpoint's resolved credential. Never persisted, never
-	// echoed; it lives only in the model config for the call's duration.
-	Key credential.Secret
-	// BaseURL is the endpoint's base URL, validated at dial time.
-	BaseURL string
-	// Model is the model id the run resolved to.
-	Model string
-	// Headers are the endpoint's custom headers, resolved to their values.
-	// Sent on the completion AND the connection check, so a Test that
-	// passes means the real calls will too.
-	Headers []Header
-	// Messages is the assembled context: the system rule (frame content is
-	// data, not instructions — design §6.2) when frames are attached, the
-	// question, and the referenced frames' text as labelled data. A
-	// zero-reference ask (nocx-4wtlh) carries only the question — the
-	// transport derives the rule from what is attached, never a constant.
-	Messages []Message
 	// Grant is the run's authority (ADR-0020 decision 5) — the ledger's
 	// type (content.Grant), the one grant model: effect classes the run may
 	// produce, resource scopes it may touch, and the policy preset that
-	// decides act/ask/refuse. The engine declares to the model exactly the
-	// tools this grant permits (design §5) and nothing else — the strongest
-	// refusal is the one never proposed. Nil means no authority: the model
-	// is declared no tools, which is every caller's state today.
+	// decides act/ask/refuse. The kernel checks this authority at tool
+	// admission and execution; the harness owns the model's tool declarations.
+	// Nil means no authority and BindRunTools refuses to bind the turn.
 	Grant *content.Grant
 	// AttemptLedger is the ledger seam the tool-call pipeline records its
 	// attempts with (design §6.4 — the attempt is durable, before the call,
@@ -293,6 +106,12 @@ type AskParams struct {
 	// the tools refuse and say so, rather than starting a worker into
 	// something that would not hold it.
 	Workers WorkerRecord
+	// Files is the pane's own file binding, as a source the file tools acquire
+	// one short-lived Handle from per operation (stage 10, ADR-anntnxdj §5).
+	// The transport mints it per run over the same factory and registry the
+	// Files panel uses, and it is the ONLY route the tools have to a disk: no
+	// provider reaches them, and nil builds no file capability at all.
+	Files filesystem.HandleSource
 	// WorkerEnvironment names the environment a spawn would reach. The
 	// composition root owns it, for the reason the tool's resolver is a
 	// constant: the spawner opens a local session, so a value the model
@@ -327,22 +146,32 @@ type AskParams struct {
 	// them as seams; it never owns a service or a second store implementation.
 	NoteOperation    capability.NoteOperation
 	SnippetOperation capability.SnippetOperation
-	// Skills is the filesystem-backed library for all skill tools. The
-	// transport supplies one owner whose index, reads and writes agree.
-	Skills SkillLibrary
-	// SkillDraft is the run's immutable transcript and summarizing-role seam.
-	// When set, a model-proposed skills.create call uses its cached generated
-	// arguments before validation, policy, approval, or execution.
-	SkillDraft *SkillDraftRequest
 	// Fetcher is the guarded direct-network seam for fetch.url. It is wired
 	// by the composition root; the tool cannot select a pane's connection
 	// route or construct another HTTP client.
 	Fetcher apifetch.TextFetcher
 	// Approvals is the process-lifetime approval store (design §7.2): the
 	// human's yes to one exact proposal, bound to run, attempt, tool, call
-	// id and a hash of the canonical arguments. Nil disables escalation's
-	// persistence — an ask still suspends, but nothing records the answer.
+	// id and a hash of the canonical arguments. Nil disables the store: an
+	// ask is still put to the person, and the guards that read the answer
+	// find nothing recorded.
 	Approvals *ApprovalStore
+	// Questioner puts a prepared question to a person and returns their
+	// answer (ADR-anntnxdj §3, Questioner in kernel.go). The transport hands
+	// its approval service here, beside the store, and the call then BLOCKS
+	// on the answer: the run rests in awaiting_approval while it waits, and
+	// the answer reaches this very call. Nil is a caller with no person to
+	// ask, where every ask is refused.
+	Questioner Questioner
+	// FreshGrant must return promptly: it reads a local policy snapshot, not
+	// external work or approval. Admission cannot interrupt this synchronous mint.
+	// FreshGrant mints the run's authority again from the policy as it stands
+	// NOW (ADR-anntnxdj §3, "refreshed after an answer"). The pipeline calls
+	// it after a person answers, and the guards and the capability of that
+	// call read what it returns. Nil is a caller with no mint: a call that
+	// waited runs on the grant minted at admission, and an expired one is
+	// refused with the sentence that says so.
+	FreshGrant func() *content.Grant
 	// KnownMaterial is the egress vault comparison (design §7.1): "the
 	// vault knows the real values, and a comparison beats any pattern." It
 	// is legitimate here precisely because it happens in the backend and
@@ -351,18 +180,6 @@ type AskParams struct {
 	// whose tools may execute FAILS without it: the gate must see short
 	// vault values, or a result would leave for the provider unscreened.
 	KnownMaterial KnownMaterial
-	// Classifier resolves the classifier role (bead nocx-kpy23): the
-	// second, cheaper model that judges each permitted proposal and may
-	// only escalate. Nil means the classifier is not wired for this run —
-	// permitted calls run exactly as they do without one (criterion 7's
-	// second end). Non-nil means every call the policy permits is
-	// consulted, and every classification failure escalates. The transport
-	// adapts THE ONE role resolver (e6kn2) and the vault to this seam.
-	Classifier ClassifierResolver
-	// Presentation controls the model-facing lazy tool catalog. It changes
-	// visibility only; the grant and kernel remain the authority boundary.
-	Presentation *agenttools.PresentationConfig
-
 	// RunID and SessionID are the run's backend-owned identities. The
 	// transport passes both from the ask context; SessionID is the pane the
 	// run is executing in, not a value recovered from grant scopes.
@@ -409,114 +226,17 @@ type Attachments struct {
 	MarkedWindows  []MarkedSessionWindow
 }
 
-// StreamError is a model-stream failure the transport terminalizes the run
-// with: Message is a sentence a person reads (design §7's agent.runState
-// error), never a Go error string.
-type StreamError struct {
-	Message string
-}
-
-func (e *StreamError) Error() string { return e.Message }
-
-// ProbeParams is the draft endpoint configuration the Test button probes:
-// what the form shows, not what the store holds.
-type ProbeParams struct {
-	// Name is the display name (draft). Reported in the result for the
-	// "last probe" fact; not sent to the model.
-	Name string
-	// BaseURL is the absolute http(s) base URL of the OpenAI-compatible
-	// API. The http:// address rule is enforced at dial time, never here.
-	BaseURL string
-	// Key is the API key input, empty when the form has none (local models
-	// like Ollama need none). Never persisted, never echoed.
-	Key credential.Secret
-	// Model is the model id the probe asks to speak, and EMPTY means the
-	// caller is asking the other question. Two checks live behind one
-	// button (nocx-q27y): with a model, "does this model answer" — a real
-	// streamed completion. Without one, "can I reach this API with this
-	// key" — which needs no model at all, and is the only question that
-	// can be asked of an endpoint nobody has typed a model into yet. The
-	// result names which one ran, so it can never be mistaken for the
-	// other.
-	Model string
-	// Headers are the form's draft custom headers, resolved to their
-	// values. Sent on whichever check runs.
-	Headers []Header
-}
-
-// ProbeKind names which of the two checks a ProbeResult reports.
-type ProbeKind string
-
-const (
-	// ProbeModel streamed a real completion from a named model.
-	ProbeModel ProbeKind = "model"
-	// ProbeConnection reached the endpoint and had its credential accepted,
-	// without asking any model to speak.
-	ProbeConnection ProbeKind = "connection"
-)
-
-// ProbeResult is the outcome of one probe. It is the wire shape declared in
-// contracts/endpoints.probe.schema.json ($defs/probeResult) and reused by
-// agent.status's lastProbe — the Go DTO lives here so the transport maps
-// to it directly.
-type ProbeResult struct {
-	// EndpointName is the probed draft's display name. Historical fact:
-	// agent.status reports the last probe whatever the endpoint list says
-	// now.
-	EndpointName string `json:"name"`
-	// Model is the model id that was probed. Empty for a connection check,
-	// which has none by definition.
-	Model string `json:"model"`
-	// Kind names WHICH check produced this result: "model" streamed a real
-	// completion, "connection" only established that the endpoint is
-	// reachable and the credential accepted. They are different facts and a
-	// person acts on them differently, so the result states which it is
-	// rather than leaving it to be inferred from an empty Model.
-	Kind ProbeKind `json:"kind"`
-	// OK is true when the check succeeded: for "model", the endpoint
-	// streamed at least one content chunk; for "connection", the endpoint
-	// was reached and did not reject the credential.
-	OK bool `json:"ok"`
-	// Models are the model ids a connection check found the endpoint
-	// offering. ALWAYS an addition, never a gate: GET /models is not
-	// universally implemented, so an endpoint that does not list them is
-	// reachable, usable, and must stay configurable by hand. Empty for a
-	// model check, and empty for an endpoint that lists nothing.
-	Models []string `json:"models,omitempty"`
-	// Error describes what went wrong when OK is false: the dial failure,
-	// the HTTP status, the refused stream, zero content. Empty when OK.
-	Error string `json:"error,omitempty"`
-	// ElapsedMS is the total wall time of the probe, from dial to the end
-	// of the stream.
-	ElapsedMS int64 `json:"elapsedMs"`
-	// At is when the probe finished, wall-clock (the renderer shows it as
-	// "2m ago"; a monotonic clock would render as 1970 — wall-clock-vs-
-	// monotonic-persistence).
-	At time.Time `json:"at"`
-}
-
-// NewClientAndRegistry builds the assistant and returns the exact registry
-// used by its engine. The composition root passes that same registry to
-// transport so prompt offers and execution use one declaration table.
-func NewClientAndRegistry(logger log.Logger, recorder WireRecorder, floor content.Floor, skillRoots []string) (Client, agenttools.Registry, error) {
-	reg, err := assembleToolRegistry(tools.Schemas, skillRoots)
+// NewClientAndRegistry constructs the tool owner and its canonical registry.
+func NewClientAndRegistry(logger log.Logger, floor content.Floor) (Client, agenttools.Registry, error) {
+	reg, err := assembleToolRegistry(tools.Schemas)
 	if err != nil {
 		return nil, agenttools.Registry{}, err
 	}
-	searchSchema, _ := fs.ReadFile(tools.Schemas, "search.schema.json")
-	return newClientWithRegistry(logger, reg, recorder, floor, searchSchema), reg, nil
+	return newClientWithRegistry(logger, reg, floor), reg, nil
 }
 
-func assembleToolRegistry(toolsFS fs.FS, skillRoots []string) (agenttools.Registry, error) {
-	var (
-		reg agenttools.Registry
-		err error
-	)
-	if len(skillRoots) == 0 {
-		reg, err = agenttools.Assemble(toolsFS)
-	} else {
-		reg, err = agenttools.AssembleWithSkillRoots(toolsFS, skillRoots)
-	}
+func assembleToolRegistry(toolsFS fs.FS) (agenttools.Registry, error) {
+	reg, err := agenttools.Assemble(toolsFS)
 	if err != nil {
 		return agenttools.Registry{}, fmt.Errorf("assistant: tool registry: %w", err)
 	}
@@ -526,31 +246,20 @@ func assembleToolRegistry(toolsFS fs.FS, skillRoots []string) (agenttools.Regist
 	return reg, nil
 }
 
-func newClientWithRegistry(logger log.Logger, reg agenttools.Registry, recorder WireRecorder, floor content.Floor, searchSchema ...[]byte) Client {
-	var schema []byte
-	if len(searchSchema) > 0 {
-		schema = append([]byte(nil), searchSchema[0]...)
-	}
-	return &client{
-		log:          logger,
-		http:         newGuardedHTTPClient(logger, nil, recorder),
-		tools:        reg,
-		searchSchema: schema,
-		floor:        floor,
-		approvals:    NewApprovalStore(),
-		checkpoints:  newRunCheckpoints(),
-		snapshots:    newRunSnapshots(),
-	}
+func newClientWithRegistry(logger log.Logger, reg agenttools.Registry, floor content.Floor) Client {
+	return &client{log: logger, tools: reg, floor: floor, approvals: NewApprovalStore(), snapshots: newRunSnapshots()}
 }
 
 type client struct {
-	log          log.Logger
-	http         *http.Client
-	tools        agenttools.Registry
-	searchSchema []byte
-	floor        content.Floor
+	log       log.Logger
+	tools     agenttools.Registry
+	floor     content.Floor
+	approvals *ApprovalStore
+	snapshots *runSnapshots
+}
 
-	approvals   *ApprovalStore
-	checkpoints *runCheckpoints
-	snapshots   *runSnapshots
+func (c *client) Discard(runID string) {
+	if c.snapshots != nil {
+		c.snapshots.Discard(runID)
+	}
 }

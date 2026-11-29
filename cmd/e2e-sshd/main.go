@@ -60,7 +60,63 @@
 //	                        e2e/ssh-helper-happy-path.spec.ts, whose first
 //	                        criterion is that a pane and Files on one host
 //	                        share ONE connection (nocx-50w7p.6).
+//	HELPERKILL=<path>       printed ONLY under -helper-kill-dir: the gate this
+//	                        run watches for a kill cue, a new content there
+//	                        kills the far helper daemon (below)
+//	HOSTKEYCUE=<path>       printed ONLY under -host-key-cue: the gate this run
+//	                        watches for a key-rotation cue. Each new content
+//	                        makes the NEXT connection present a different host
+//	                        key, answering HOSTKEYROTATED=<n> cue=<cue>; the
+//	                        flows already open are untouched. KNOWNHOSTS= keeps
+//	                        naming the original key, so a client that trusts it
+//	                        is refused at the handshake — with no auth attempt,
+//	                        which is the count Q8/C3 is stated in
+//	                        (hostkeycue.go)
+//	PORTSTOOLS=<dir>        printed ONLY under -ports-tools: the directory of
+//	                        port-probe fixtures this run put in front of the
+//	                        session's PATH. `calls` inside it records every
+//	                        invocation, which is how a spec says "the ladder
+//	                        never ran here" (portstools.go)
 //	READY
+//
+// Fault switches, for the tests that need the far side to be the broken thing:
+//
+//	-drop-after-accept <n>  reset the next <n> accepted connections before a
+//	                        single SSH byte is sent, then serve normally: the
+//	                        shape a real sshd produces at MaxStartups, where
+//	                        the dial succeeds and the handshake never starts.
+//	                        The client's connection is reset, not refused.
+//	-changed-host-key       present a host key other than the one the
+//	                        KNOWNHOSTS= line names, so a client that trusts
+//	                        its own record of the host meets a host whose key
+//	                        changed.
+//	-sign-in-delay <d>      hold every real userauth answer by <d> (a Go
+//	                        duration, such as 2s): a host that lets a person in
+//	                        late but does let them in, which is not the same
+//	                        condition as one that refuses them.
+//	-helper-kill-dir <dir>  watch <dir>/cue for a kill cue, announcing
+//	                        HELPERKILL=<dir>/cue. The directory is the
+//	                        caller's, and it is the caller's to remove; no run
+//	                        without this flag watches anything.
+//	-ports-tools <mode>     make the host's port tool a chosen fact, by putting
+//	                        a fixture directory FIRST on the session's PATH
+//	                        (portstools.go). `fake` prints one fixed listener;
+//	                        `absent` makes ss, netstat, lsof and sockstat exit
+//	                        127 with "not found" — design §5.10 scenario 8.
+//
+// The far helper's death, on cue, is what -helper-kill-dir turns on. Each
+// distinct content written to the announced gate is one cue that SIGKILLs the
+// helper daemon installed under this account's home — the process whose command
+// is `<home>/.nocx/helper/<generation>/nocx-helper serve`, and nothing else.
+// The SSH transport is untouched, which is the whole point: the daemon's death
+// and the connection's life are different facts (design §5.10, lifecycle
+// scenario 4).
+//
+// The writer publishes a cue by renaming a complete file onto the gate, and a
+// blank gate is not a cue. Every answer names the request it answers: each
+// covered pid as HELPERKILLED=<pid> cue=<cue>, then HELPERKILLDONE=<n> cue=<cue>
+// — and HELPERKILLFAILED=<msg> cue=<cue> for a process table that could not be
+// read, counted as zero.
 package main
 
 import (
@@ -100,6 +156,67 @@ func main() {
 // not the explicit interpreter that executes the SSH command itself.
 var fixtureLoginShell string
 
+// inputLogDir is where -input-log records THE BYTES THE REMOTE PROGRAM RECEIVED
+// on its stdin, one file per shell channel, named shell-<n>.bytes and announced
+// as INPUTLOG=<path> when the channel starts.
+//
+// It is the far side's own account of what arrived, not a reading of the
+// fixture's chatter: a spec that asserts "the bytes the shell received equal the
+// bytes the person typed" needs the bytes the pty was actually given, and
+// nothing on this side of the channel can answer that. The file holds the stream
+// as it arrived (raw, no framing of the fixture's own), so a caller compares it
+// against what it typed byte for byte.
+//
+// Empty disables it, which is every caller that does not set the flag.
+var inputLogDir string
+
+// inputLogSeq names each shell channel's file. Taken under inputLogMu so two
+// channels never share a name, and never reused so a spec that opens a second
+// shell reads a second file.
+var (
+	inputLogMu  sync.Mutex
+	inputLogSeq int
+)
+
+// openInputLog makes this shell channel's record and returns it with the path
+// to announce. A nil file with an empty path is "not asked for"; an error here
+// is reported rather than swallowed, because a spec that then read an empty
+// file would be asserting on silence it had asked the fixture to produce.
+func openInputLog() (*os.File, string, error) {
+	if inputLogDir == "" {
+		return nil, "", nil
+	}
+	inputLogMu.Lock()
+	inputLogSeq++
+	seq := inputLogSeq
+	inputLogMu.Unlock()
+	path := filepath.Join(inputLogDir, "shell-"+strconv.Itoa(seq)+".bytes")
+	//nolint:gosec // a fixture file under a directory the spec created for it.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, "", fmt.Errorf("input log %s: %w", path, err)
+	}
+	return f, path, nil
+}
+
+// recordingWriter writes to the pty master and appends what the write ACCEPTED
+// to the log. The order is the point: a byte is recorded once it has landed, so
+// the file never claims more than the program could have read.
+type recordingWriter struct {
+	master *os.File
+	log    *os.File
+}
+
+func (w recordingWriter) Write(p []byte) (int, error) {
+	n, err := w.master.Write(p)
+	if n > 0 && w.log != nil {
+		if _, logErr := w.log.Write(p[:n]); logErr != nil {
+			return n, logErr
+		}
+	}
+	return n, err
+}
+
 func run() error {
 	flag.StringVar(&fixtureLoginShell, "shell", "", "account shell advertised to the remote launcher")
 	banner := flag.String("banner", "", "sshd banner sent before authentication")
@@ -110,7 +227,14 @@ func run() error {
 	repo := flag.String("repo", "", "seed a git repository at this path for the git acceptance spec: an initial commit, an untracked file whose name has a space, a quote, a leading dash and a newline, and a pre-commit hook that writes a marker outside the repository and prints more than one packet of output; the fixture chdirs into it, so a shell this process serves directly starts inside the repository — a helper-hosted shell does not: the far nocx-helper spawns it and starts it in the login user's home, like any real sshd's login shell")
 	legacyIntegration := flag.Bool("legacy-integration", false, "plant an installer-era loader with retired accept semantics and production rc gates")
 	flag.StringVar(&sftpSlowUntil, "sftp-slow-until", "", "while this path does not exist, SFTP uploads are read at -sftp-upload-bps: a link slow enough for a spec to watch a helper install for as long as it needs, ended by creating the file")
+	flag.StringVar(&inputLogDir, "input-log", "", "record the bytes each shell channel receives into <dir>/shell-<n>.bytes, announced as INPUTLOG=<path>: the far program's own account of what arrived")
 	flag.IntVar(&sftpUploadBps, "sftp-upload-bps", 0, "bytes per second SFTP uploads are read at while -sftp-slow-until is absent; 0 disables pacing")
+	dropAfterAccept := flag.Int("drop-after-accept", 0, "reset this many newly accepted connections before any SSH byte is sent, then serve normally: a real sshd at MaxStartups (0 disables)")
+	changedHostKey := flag.Bool("changed-host-key", false, "present a host key other than the one KNOWNHOSTS= names: a host whose key changed under a client that trusts its own record")
+	signInDelay := flag.Duration("sign-in-delay", 0, "hold every real userauth answer this long (a Go duration such as 2s): a host that lets a person in late")
+	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
+	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
+	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)
@@ -137,7 +261,21 @@ func run() error {
 		*repo = abs
 	}
 
-	hostSigner, _, _, err := signer()
+	f := serverFaults{
+		dropAfterAccept: *dropAfterAccept,
+		changedHostKey:  *changedHostKey,
+		signInDelay:     *signInDelay,
+	}
+
+	advertisedHostSigner, _, _, err := signer()
+	if err != nil {
+		return err
+	}
+	// The key the KNOWNHOSTS= line names and the key the server presents are
+	// normally the same one. -changed-host-key is what separates them: the
+	// client keeps a record of a host it used to know, and this host no
+	// longer holds the private half of it.
+	hostSigner, err := presentedHostKey(f.changedHostKey, advertisedHostSigner)
 	if err != nil {
 		return err
 	}
@@ -145,6 +283,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
+	// THE RING the accept loop reads: -host-key-cue switches what the NEXT
+	// handshake presents and leaves every established flow as it was.
+	ring := newHostKeyRing(hostSigner)
 
 	userKeyPath, err := writeUserKey(userKey)
 	if err != nil {
@@ -190,7 +332,7 @@ func run() error {
 	if rsaKeyPath != "" {
 		printLine("RSAKEY=" + rsaKeyPath)
 	}
-	printLine("KNOWNHOSTS=" + knownhosts.Line([]string{ln.Addr().String()}, hostSigner.PublicKey()))
+	printLine("KNOWNHOSTS=" + knownhosts.Line([]string{ln.Addr().String()}, advertisedHostSigner.PublicKey()))
 
 	if *repo != "" {
 		marker, hostile, err := seedRepo(*repo)
@@ -203,29 +345,188 @@ func run() error {
 		printLine("MARKER=" + marker)
 		printLine("HOSTILE_B64=" + base64.StdEncoding.EncodeToString([]byte(hostile)))
 	}
-	printLine("READY")
-
-	for {
-		conn, err := ln.Accept()
+	// The far helper's kill switch, for the fixture a spec starts to watch the
+	// helper DIE. It is off unless -helper-kill-dir names the directory, because
+	// a gate is a poller that opens a file twenty times a second and runs `ps`
+	// on every cue: a fixture that kills nothing should pay none of that. The
+	// file lives in the directory the CALLER named — its own temporary
+	// directory, which it removes — never in a global TMPDIR this fixture would
+	// leak on every start. Announced before READY so a spec never has to guess
+	// it, and armed only once READY has been said.
+	// The port-probe fixtures, if this run asked for a host whose port tool is
+	// a chosen fact. Installed before READY so a spec never has to guess the
+	// directory. The removal below is the ORDERLY exit's and no spec performs
+	// one — a fixture ended with a signal runs no defer — so the caller's
+	// teardown removes it too (portstools.go, e2e/sshd-fixture.ts stopSshd).
+	if *portsTools != "" {
+		dir, err := installPortsTools(*portsTools)
 		if err != nil {
-			return nil // listener closed
+			return err
 		}
+		portsToolsDir = dir
+		defer func() { _ = os.RemoveAll(dir) }()
+		printLine("PORTSTOOLS=" + dir)
+	}
+
+	// THE TWO CUE GATES. Both are announced before READY and armed after it, so
+	// a cue written the moment the fixture is up is never mistaken for a file
+	// that predates this run. Each is started only when its switch names a
+	// directory, because a gate is a poller and a fixture that rotates nothing
+	// should pay none of that.
+	var startGates []func()
+	if *helperKillDir != "" {
+		dir, err := filepath.Abs(*helperKillDir)
+		if err != nil {
+			return fmt.Errorf("helper kill dir: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("helper kill dir %s: %w", dir, err)
+		}
+		helperKillPath := filepath.Join(dir, "cue")
+		printLine("HELPERKILL=" + helperKillPath)
+		helperKill := newHelperKillGate(helperKillPath, accountHome())
+		helperKill.seed()
+		startGates = append(startGates, helperKill.watch)
+	}
+	if *hostKeyCue != "" {
+		dir, err := filepath.Abs(*hostKeyCue)
+		if err != nil {
+			return fmt.Errorf("host key cue dir: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("host key cue dir %s: %w", dir, err)
+		}
+		cuePath := filepath.Join(dir, "cue")
+		printLine("HOSTKEYCUE=" + cuePath)
+		gate := newHostKeyGate(cuePath, ring, func() (gossh.Signer, error) {
+			next, _, _, mintErr := signer()
+			return next, mintErr
+		})
+		gate.seed()
+		startGates = append(startGates, gate.watch)
+	}
+	printLine("READY")
+	for _, start := range startGates {
+		go start()
+	}
+
+	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
 		// CONN= is per connection: printed when the client's first userauth
 		// attempt reaches the server — key exchange done, one response before
 		// the client renders the password prompt. The journey waits for it
 		// before typing the password; without it the run is timed, not
 		// deterministic.
 		var once sync.Once
-		config := buildConfig(userSigner, rsaUserSigner, hostSigner, *banner, *password, *algorithms, func() {
-			once.Do(func() { printLine("CONN=" + conn.RemoteAddr().String()) })
-		})
-		go serveConn(conn, config)
+		return connConfig{
+			userSigner:    userSigner,
+			rsaUserSigner: rsaUserSigner,
+			banner:        *banner,
+			password:      *password,
+			algorithms:    *algorithms,
+			faults:        f,
+			onAuthAttempt: func() {
+				once.Do(func() { printLine("CONN=" + conn.RemoteAddr().String()) })
+			},
+		}
+	}))
+	return nil // the listener was closed
+}
+
+// perConnection answers the configuration for each accepted connection, which
+// is the ONE place a connection is given the current host key: the ring is read
+// here rather than at startup, so a rotation applies to the NEXT dial and leaves
+// every established flow as it was. run() and the fixture tests build their
+// server through this, so neither can disagree about when a key is chosen.
+func perConnection(ring *hostKeyRing, configFor func(net.Conn) connConfig) func(net.Conn) *gossh.ServerConfig {
+	return func(conn net.Conn) *gossh.ServerConfig {
+		c := configFor(conn)
+		c.hostSigner = ring.signer()
+		return buildConfig(c)
 	}
 }
 
-// buildConfig assembles the ServerConfig for one connection. onAuthAttempt
-// fires on the client's first userauth attempt by any method, after key
-// exchange and before the password prompt.
+// serverFaults are the conditions only the server can produce, because they
+// happen to a connection the sshd process itself has accepted. The wire faults
+// a test can stage from outside the server — a black hole, a one-way loss, a
+// reset mid-flow — belong to internal/sshtest's proxy instead.
+type serverFaults struct {
+	// dropAfterAccept resets this many newly accepted connections before any
+	// SSH byte is sent. A real sshd does it at MaxStartups: the TCP
+	// connection is accepted and then closed, so a client sees the dial
+	// succeed and the handshake die.
+	dropAfterAccept int
+	// changedHostKey makes the fixture present a host key other than the one
+	// its KNOWNHOSTS= line names: a host whose key changed under a client
+	// that trusts its own record of it.
+	changedHostKey bool
+	// signInDelay holds every real userauth answer by this much: the host is
+	// slow to let a person in, and still lets them in.
+	signInDelay time.Duration
+}
+
+// acceptor runs the fixture's accept loop: it drops what the faults say to
+// drop and serves the rest, building one ServerConfig per connection. It
+// returns when the listener is closed.
+func acceptor(ln net.Listener, f serverFaults, newConfig func(conn net.Conn) *gossh.ServerConfig) {
+	dropped := 0
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if dropped < f.dropAfterAccept {
+			dropped++
+			dropNewConnection(conn)
+			continue
+		}
+		printLine("ACCEPT=" + conn.RemoteAddr().String())
+		go serveConn(conn, newConfig(conn))
+	}
+}
+
+// dropNewConnection ends a connection the fixture has just accepted without
+// saying anything on it. The reset rather than an orderly close is deliberate:
+// a client that only saw an end of file could not tell this from a server that
+// answered and hung up mid-protocol, and the condition being staged is one
+// where the dial itself was fine.
+func dropNewConnection(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+// presentedHostKey is the host key the fixture actually presents. With
+// changedKey it mints a fresh one, so the KNOWNHOSTS= line stays the record of
+// a host this process no longer holds the private half of.
+func presentedHostKey(changedKey bool, advertised gossh.Signer) (gossh.Signer, error) {
+	if !changedKey {
+		return advertised, nil
+	}
+	other, _, _, err := signer()
+	if err != nil {
+		return nil, fmt.Errorf("changed host key: %w", err)
+	}
+	return other, nil
+}
+
+// connConfig is everything one connection's ServerConfig is built from. A
+// struct rather than positional parameters because the fault switches keep
+// arriving, and a call site that swaps two strings still compiles.
+type connConfig struct {
+	userSigner    gossh.Signer
+	rsaUserSigner gossh.Signer
+	hostSigner    gossh.Signer
+	banner        string
+	password      string
+	algorithms    string
+	// faults are the server-side faults staged on this connection.
+	faults serverFaults
+	// onAuthAttempt fires on the client's first userauth attempt by any
+	// method, after key exchange and before the password prompt.
+	onAuthAttempt func()
+}
+
 // modernPubkeyAlgorithms is what an OpenSSH 8.8 and later sshd accepts for a
 // public key, and the ABSENCE of `ssh-rsa` is the whole point: since 8.8 it is
 // excluded from `PubkeyAcceptedAlgorithms` by default because it is SHA-1.
@@ -234,22 +535,24 @@ func run() error {
 // `signature algorithm ssh-rsa not in PubkeyAcceptedAlgorithms`).
 const modernPubkeyAlgorithms = "ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ecdsa-sha2-nistp256"
 
-func buildConfig(userSigner, rsaUserSigner, hostSigner gossh.Signer, banner, password, algorithms string, onAuthAttempt func()) *gossh.ServerConfig {
+// buildConfig assembles the ServerConfig for one connection.
+func buildConfig(c connConfig) *gossh.ServerConfig {
 	config := &gossh.ServerConfig{}
-	if algorithms != "" {
+	if c.algorithms != "" {
 		// ADVERTISED (the `server-sig-algs` extension) and ENFORCED (on the
 		// signature that arrives), which is both halves of a real host's
 		// `PubkeyAcceptedAlgorithms`.
-		config.PublicKeyAuthAlgorithms = strings.Split(algorithms, ",")
+		config.PublicKeyAuthAlgorithms = strings.Split(c.algorithms, ",")
 	}
-	if password != "" {
+	if c.password != "" {
 		// Password-auth fixture (the journey's hand-typed `ssh` must be
 		// prompted): the fixture's own key is REFUSED so the client has no
 		// publickey path, and the callback accepts exactly the one password.
 		// A wrong password is an auth failure with the client's own exit
 		// status — the journey's fail-open assertion.
 		config.PasswordCallback = func(_ gossh.ConnMetadata, pass []byte) (*gossh.Permissions, error) {
-			if string(pass) == password {
+			holdSignIn(c.faults.signInDelay)
+			if string(pass) == c.password {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("e2e-sshd: wrong password")
@@ -259,15 +562,16 @@ func buildConfig(userSigner, rsaUserSigner, hostSigner gossh.Signer, banner, pas
 		}
 	} else {
 		config.PublicKeyCallback = func(_ gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
+			holdSignIn(c.faults.signInDelay)
 			// Compare the wire blob (algorithm + key), not the raw key: the
 			// client sends key.Marshal(), which for ed25519 carries the
 			// algorithm string ahead of the 32-byte key.
-			if string(key.Marshal()) == string(userSigner.PublicKey().Marshal()) {
+			if string(key.Marshal()) == string(c.userSigner.PublicKey().Marshal()) {
 				return nil, nil
 			}
 			// A SECOND accepted key, when the fixture minted one: two shapes in
 			// one host, which is what a spec storing both in the vault needs.
-			if rsaUserSigner != nil && string(key.Marshal()) == string(rsaUserSigner.PublicKey().Marshal()) {
+			if c.rsaUserSigner != nil && string(key.Marshal()) == string(c.rsaUserSigner.PublicKey().Marshal()) {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("e2e-sshd: unknown public key")
@@ -300,14 +604,24 @@ func buildConfig(userSigner, rsaUserSigner, hostSigner gossh.Signer, banner, pas
 		if method == "none" {
 			return
 		}
-		onAuthAttempt()
+		c.onAuthAttempt()
 	}
-	if banner != "" {
-		b := banner
+	if c.banner != "" {
+		b := c.banner
 		config.BannerCallback = func(_ gossh.ConnMetadata) string { return b }
 	}
-	config.AddHostKey(hostSigner)
+	config.AddHostKey(c.hostSigner)
 	return config
+}
+
+// holdSignIn is -sign-in-delay. It runs inside the auth callbacks, so the
+// delay lands on the one exchange a person waits through — the answer to their
+// method — and not on the key exchange or the version line before it. Zero
+// holds nothing.
+func holdSignIn(d time.Duration) {
+	if d > 0 {
+		time.Sleep(d)
+	}
 }
 
 func signer() (gossh.Signer, ed25519.PrivateKey, ed25519.PublicKey, error) {
@@ -363,19 +677,16 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig) {
 	defer func() { _ = conn.Close() }()
 	sshConn, chans, reqs, err := gossh.NewServerConn(conn, config)
 	if err != nil {
+		printLine("HANDSHAKE_FAILED=" + conn.RemoteAddr().String())
 		return
 	}
 	// AUTHENTICATED, and that is exactly where the count moves.
 	//
-	// NewServerConn returns only after the handshake AND the userauth exchange
-	// have both succeeded, so this line is one per connection a client
-	// actually got in on — not one per dial, and not one per connection that
-	// attempted. A refused client never reaches it, which is what makes the
-	// number usable as an assertion: e2e/ssh-helper-happy-path.spec.ts reads
-	// the count after a pane and Files have both been served and requires
-	// exactly 1, because one connection is what a shared pool means
-	// (nocx-50w7p.6).
-	printLine("AUTH=" + strconv.Itoa(noteAuthenticated()))
+	// Incrementing and printing under stdoutMu guarantees monotonic AUTH=<n>
+	// order even when two connections finish concurrently, and emits
+	// AUTH_USER=<user> in the same atomic section so callers can verify per-user
+	// sign-in deltas without racing.
+	printAuthenticated(sshConn.User())
 	defer func() { _ = sshConn.Close() }()
 	fwd := &forwards{conn: sshConn, listeners: map[string]net.Listener{}}
 	defer fwd.closeAll()
@@ -526,6 +837,18 @@ func noteAuthenticated() int {
 	defer authenticated.mu.Unlock()
 	authenticated.n++
 	return authenticated.n
+}
+
+// printAuthenticated increments the authenticated counter and writes both
+// AUTH=<n> and AUTH_USER=<user> under stdoutMu so concurrent logins cannot
+// reorder AUTH=<n> lines on stdout.
+func printAuthenticated(user string) {
+	stdoutMu.Lock()
+	defer stdoutMu.Unlock()
+	n := noteAuthenticated()
+	fmt.Println("AUTH=" + strconv.Itoa(n))
+	fmt.Println("AUTH_USER=" + oneLine(user))
+	_ = os.Stdout.Sync()
 }
 
 // pipe splices an SSH channel and a TCP connection, returning when either
@@ -696,7 +1019,7 @@ type sessionState struct {
 	mu      sync.Mutex
 	cols    uint16
 	rows    uint16
-	slave   *os.File
+	master  *os.File
 	started bool
 	// ptyReq records whether a pty-req preceded the command request. sshd
 	// treats the pty as an option on the session: a client that wants a
@@ -762,18 +1085,25 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
 					st.mu.Lock()
 					st.cols = clampU16(w.Cols)
 					st.rows = clampU16(w.Rows)
-					slave := st.slave
+					// THE MASTER, NOT THE SLAVE (nocx-evj4b.1.9). The parent
+					// closes its slave copy the moment the child owns the pty,
+					// so the child's exit is an EOF on the master; an ioctl on
+					// that closed fd answers "use of closed file" and a real
+					// sshd's window-change would silently do nothing. A
+					// running shell would then keep the pty-req's size while
+					// the client's screen had the new one.
+					master := st.master
 					st.mu.Unlock()
-					if slave != nil {
+					if master != nil {
 						rows := clampU16(w.Rows)
 						cols := clampU16(w.Cols)
-						_ = pty.Setsize(slave, &pty.Winsize{Rows: rows, Cols: cols})
+						_ = pty.Setsize(master, &pty.Winsize{Rows: rows, Cols: cols})
 					}
 				}
 				_ = req.Reply(true, nil)
 			case "shell":
 				_ = req.Reply(true, nil)
-				startCommand(ch, st, "exec bash -i")
+				startCommand(ch, st, "exec bash -i", "shell")
 			case "exec":
 				var e struct{ Command string }
 				if gossh.Unmarshal(req.Payload, &e) != nil {
@@ -782,7 +1112,7 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
 				}
 				_ = req.Reply(true, nil)
 				if st.sawPtyReq() {
-					startCommand(ch, st, e.Command)
+					startCommand(ch, st, e.Command, "exec")
 				} else {
 					// A pty-less exec is the helper's own lane: internal/helper's
 					// client frames its protocol over stdin/stdout of a channel
@@ -847,14 +1177,28 @@ func sessionEnv(shell string) []string {
 	if fixtureLoginShell != "" {
 		shell = fixtureLoginShell
 	}
+	// -ports-tools puts its fixture directory FIRST on the session's PATH
+	// (portstools.go): the far helper is started from a command this fixture
+	// runs, so the ladder resolves its rungs against the environment below.
+	// The switch is off in every run that does not ask for it, and then PATH
+	// passes through untouched — a fixture that rewrote it unconditionally
+	// would be changing the thing it is supposed to serve.
+	prefix := portsToolsPathPrefix()
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "SHELL=") || strings.HasPrefix(kv, "TERM=") {
 			continue
 		}
+		if prefix != "" && strings.HasPrefix(kv, "PATH=") {
+			continue
+		}
 		env = append(env, kv)
 	}
-	return append(env, "SHELL="+shell, "TERM=xterm-256color")
+	env = append(env, "SHELL="+shell, "TERM=xterm-256color")
+	if prefix != "" {
+		env = append(env, "PATH="+withPortsToolsString(os.Getenv("PATH")))
+	}
+	return env
 }
 
 // claim reports whether this channel is still free to start something. A
@@ -976,7 +1320,7 @@ func sftpUploadRate() int {
 	return sftpUploadBps
 }
 
-func startCommand(ch gossh.Channel, st *sessionState, command string) {
+func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
 		return
 	}
@@ -987,7 +1331,7 @@ func startCommand(ch gossh.Channel, st *sessionState, command string) {
 		return
 	}
 	st.mu.Lock()
-	st.slave = slave
+	st.master = master
 	cols, rows := st.cols, st.rows
 	st.mu.Unlock()
 	_ = pty.Setsize(slave, &pty.Winsize{Rows: rows, Cols: cols})
@@ -998,6 +1342,16 @@ func startCommand(ch gossh.Channel, st *sessionState, command string) {
 		_ = slave.Close()
 		_ = master.Close()
 		return
+	}
+	// The far program's input record, announced before the channel that fills it
+	// exists so a caller can open the file and wait on its LENGTH rather than on
+	// a guess about when the fixture got to it.
+	inputLog, inputLogPath, logErr := openInputLog()
+	if logErr != nil {
+		fmt.Fprintln(os.Stderr, "e2e-sshd:", logErr)
+	}
+	if inputLogPath != "" {
+		printLine("INPUTLOG=" + inputLogPath + " KIND=" + kind)
 	}
 	//nolint:gosec // dev-only fixture: the command string is this binary's own contract.
 	cmd := exec.Command(bash, "-c", command)
@@ -1010,6 +1364,9 @@ func startCommand(ch gossh.Channel, st *sessionState, command string) {
 		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
 		_ = slave.Close()
 		_ = master.Close()
+		if inputLog != nil {
+			_ = inputLog.Close()
+		}
 		return
 	}
 	// The child holds the slave through its stdio fds; the parent's copy is
@@ -1045,7 +1402,10 @@ func startCommand(ch gossh.Channel, st *sessionState, command string) {
 		_ = ch.Close()
 	}()
 	go func() {
-		_, _ = io.Copy(master, ch)
+		if inputLog != nil {
+			defer func() { _ = inputLog.Close() }()
+		}
+		_, _ = io.Copy(recordingWriter{master: master, log: inputLog}, ch)
 		// THE CLIENT HALF-CLOSING ITS STDIN IS NOT THE END OF THE COMMAND,
 		// and closing the master here said it was.
 		//

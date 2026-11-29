@@ -59,6 +59,7 @@
 @import './styles/components/composer-frame.css';
 @import './styles/components/secret-value-field.css';
 @import './styles/components/block-notice.css';
+@import './styles/components/person-message.css';
 @import './styles/components/block-receipt.css';
 @import './styles/components/empty-state.css';
 @import './styles/components/status-card.css';
@@ -80,7 +81,6 @@
 @import './styles/components/toast.css';
 @import './styles/components/marker-list.css';
 @import './styles/components/code-block.css';
-@import './styles/components/dump-panel.css';
 @import './styles/components/spinner.css';
 @import './styles/components/collection-view.css';
 @import './styles/components/file-status-row.css';
@@ -99,13 +99,11 @@
 @import './styles/components/tree-empty.css';
 @import './styles/components/context-menu.css';
 @import './styles/components/file-viewer.css';
-@import './styles/components/endpoints.css';
 @import './styles/components/snippets.css';
 @import './styles/components/notes.css';
 @import './styles/components/api-workbench.css';
 @import './styles/components/notifications-panel.css';
 @import './styles/components/overview.css';
-@import './styles/components/roles.css';
 @import './styles/components/folder-picker.css';
 @import './styles/components/mark-affordance.css';
 @import './styles/components/toggle-matrix.css';
@@ -115,7 +113,6 @@
 @import './styles/surfaces/integration-notice.css';
 @import './styles/surfaces/integration-waiting.css';
 @import './styles/surfaces/publish-notice.css';
-@import './styles/surfaces/recovery-notice.css';
 @import './styles/surfaces/unreconciled-notice.css';
 @import './styles/surfaces/about.css';
 @import './styles/surfaces/settings.css';
@@ -131,7 +128,6 @@
 @import './styles/surfaces/agent-calibration.css';
 @import './styles/surfaces/agent-rules.css';
 @import './styles/surfaces/git.css';
-@import './styles/surfaces/skill-view.css';
 @import './styles/surfaces/command-block.css';
 @import './styles/surfaces/composer.css';
 
@@ -351,6 +347,14 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  /* NO TEXT TOUCHES THE PANE'S TOP OR BOTTOM EDGE (ADR-92zzg2y2). The margin
+     is on the BOX the scroller sits in, not on the rows: a transcript scrolls,
+     so a padding inside the scroller would scroll away with the content and
+     the row at the top edge would be a row at the top edge again on the next
+     line. Here the scroller itself is the pane less half a row top and bottom,
+     in every mode — the alternate screen included — which is also what the fit
+     reads (`_areaHeightPx`) — no row is clipped to pay for it. */
+  padding-block: var(--pane-block-padding);
   /* The terminal screen's one ground (spec §7), not the canvas: history rows
      and the live region paint `transparent` and composite to what sits behind
      them. That is `.pane`'s --color-canvas — the one theme where it differs from
@@ -358,8 +362,8 @@
      read grey instead of white. This box spans the whole history + live
      region, including the empty space above bottom-anchored blocks
      (`.scrollback-inner`'s `margin-top: auto`), so painting it here covers
-     that too. `.pane` itself stays on --color-canvas: Settings, the API
-     workbench and the skill view are `.pane-manager`, not this class. */
+     that too. `.pane` itself stays on --color-canvas: Settings and the API
+     workbench are `.pane-manager`, not this class. */
   background: var(--terminal-background);
   /* THE SCROLLBAR IS THE PANE'S TRAILING EDGE, NOT AN OBJECT NEAR IT. The
      pane used to inset its children and this layout cancelled the trailing
@@ -444,6 +448,18 @@
    window crops or scrolls, a larger one shows margins. `min-width: 100%`
    is what keeps the narrow case a margin rather than a shrunken box, and the
    layers below the scroller stop clipping only while the attribute is set. */
+/* A HORIZONTAL BAR COSTS THIS BOX A ROW (nocx-ouru5.1.18). A session keeps its
+   grid scrollable while a frame's grid is another window's fit, so a horizontal
+   bar can appear and leave as the cells are measured; each appearance takes a
+   row of `clientHeight` with it (measured: 649 -> 659 with the border box
+   unchanged), and a transcript pinned at its tail has nowhere to go but down by
+   that row. Its own rows are laid out for the width it has, so the bar is drawn
+   at zero height: the grid stays scrollable, the box's height stays the
+   layout's, and the row a bar would have taken is a row of output. */
+.scrollback-area::-webkit-scrollbar:horizontal {
+  height: 0;
+}
+
 .scrollback-area[data-grid-owner='session'] {
   overflow-x: auto;
 }
@@ -476,6 +492,15 @@
   display: flex;
   flex-direction: column;
   margin-top: auto;
+}
+
+/* A filled pane starts on the top gutter (nocx-4y82c.2). The live box
+   remains exactly the whole-row grid beneath the running header. Only the
+   sub-row fit remainder falls below it, inside the scroller; the layout
+   supplies the same half-row outer gutter on both edges (ADR-92zzg2y2).
+   Blank rows inside that grid belong to the program, not to the gutter. */
+.scrollback-inner.inner-fullscreen-mode {
+  margin-top: 0;
 }
 
 /* EVERY ROW WEARS THE GUTTER, AND THE STACK DOES NOT (nocx-9bpeq.8).
@@ -611,7 +636,7 @@
 .live-history {
   display: none;
   flex: none;
-  font-family: var(--font-family-mono);
+  font-family: var(--font-family-terminal);
 }
 
 .scrollback-inner.inner-unstructured > .live-history:not([hidden]) {
@@ -663,12 +688,6 @@
 /* Fullscreen: override min-height so the painted grid fills the viewport. */
 .terminal-live-inner.inner-fullscreen {
   min-height: auto;
-}
-
-/* ADR-3kqrem7v: alternate and primary live grids both fill the pane width.
-   Transcript rows retain their own gutter; it never determines PTY columns. */
-.scrollback-inner > .terminal-live-container.live-fullscreen {
-  padding-inline: 0;
 }
 
 /* ADR-3kqrem7v: alternate mode hides transcript content, while keeping the
@@ -815,7 +834,7 @@
      the running region and the frozen body it becomes must occupy the same
      height, or the pane moves at the moment one replaces the other. */
   padding: var(--cmd-output-pad-top) 0 var(--cmd-output-pad-bottom);
-  font-family: var(--font-family-mono);
+  font-family: var(--font-family-terminal);
   font-size: var(--font-size-terminal);
   line-height: 1.2;
   color: var(--color-text);
@@ -1000,7 +1019,7 @@
    selection gesture reads, so the two cannot disagree. */
 .term-grid {
   position: relative;
-  font-family: var(--font-family-mono);
+  font-family: var(--font-family-terminal);
   cursor: text;
 }
 
@@ -1319,6 +1338,17 @@
   font-style: italic;
 }
 
+.cmd-output-gap {
+  /* The place a command's output was cut (nocx-ipuy3). The per-command limit
+     keeps the head and the tail and drops the middle, and a stored block's
+     rows carry an absolute row number, so the hole between two kept rows is
+     where the sentence belongs: a person finds it by scrolling to the cut,
+     never as a banner above the pane. Dimmed and italic for the reason
+     .cmd-output-evicted is — it is our sentence, not the program's. */
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
 .cmd-output-ask {
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -1397,22 +1427,42 @@
   visibility: hidden;
   pointer-events: none;
   white-space: pre;
-  font-family: var(--font-family-mono);
+  font-family: var(--font-family-terminal);
   font-size: var(--font-size-terminal);
   line-height: 1.2;
 }
 
 /* ADR-3kqrem7v: running geometry is a pane property, never a buffer-mode
    property. Frozen rows retain the ordinary transcript gutter and rhythm. */
-.cmd-block.cmd-block-running,
-.scrollback-inner > .terminal-live-container.live-idle,
-.scrollback-inner > .terminal-live-container.live-unstructured,
-.cmd-block.cmd-block-running > .cmd-output,
-.cmd-block.cmd-block-running > .terminal-live-container.live-running {
-  padding-inline: 0;
-}
+/* ONE COLUMN FOR EVERYTHING THE PANE SHOWS (ADR-92zzg2y2). A normal command —
+   running or finished, at the prompt or under an unstructured session — and a
+   full-screen program alike wear the transcript's one-cell gutter, so nothing
+   moves when a command ends or when a program takes the pane. The running body
+   keeps `padding-block: 0`: only the inline shape is the gutter, and the
+   body's vertical rhythm arrives with the frozen card. */
 .cmd-block.cmd-block-running > .cmd-output {
   padding-block: 0;
+}
+/* A RUNNING COMMAND NESTED IN A TURN PAYS THE GUTTER ON ITS BODY
+   (nocx-4y82c.1.13). An assistant's `run` call opens an ordinary command block
+   inside the turn's `.cmd-children`, and while it runs the controller widens
+   that block to the pane (`_sizeRunningSeat`, ADR-3kqrem7v: placement only,
+   never the desired PTY size) so the active box spans the pane. The widening
+   cancels the turn's insets, and the block is not a direct child of
+   `.scrollback-inner`, so nothing else pays the gutter there: the body's rows
+   touched the pane's left edge and the header stood on an edge they did not.
+
+   The boxes stay where the controller placed them — the block and the live
+   region still span the pane, so the active rectangle still extends through
+   the ancestors' insets — and their CONTENT pays the gutter, which is exactly
+   the column the grid is fitted into (`usableViewport` subtracts
+   `--pane-inline-padding` from the scroller's width). The header's half of
+   this is its own appearance and lives in command-block-frame.css; the same
+   token puts the chevron and the output's first column on one edge, both clear
+   of the pane, and the painted cells still occupy the width the PTY was told. */
+.cmd-children > .cmd-block.cmd-block-running > .cmd-output,
+.cmd-children > .cmd-block.cmd-block-running > .terminal-live-container {
+  padding-inline: var(--pane-inline-padding);
 }
 .scrollback-inner > .cmd-header[data-variant='running'] {
   flex: none;

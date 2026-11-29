@@ -16,6 +16,7 @@ import type { WorkspaceMenuRow } from './workspace-menu'
 import {
   ChevronDownIcon,
   CloseIcon,
+  CopyIcon,
   KeyIcon,
   LayersIcon,
   PencilIcon,
@@ -83,6 +84,15 @@ export interface PaneView {
   /** When true, the tab offers a save action (alias adoption). */
   readonly adoptable?: boolean
   readonly onAdopt?: (() => void) | null
+  /**
+   * When true, this row's menu offers Duplicate (nocx-ouru5.1.4) — because it
+   * stands for a pane the chain holds, which is the only kind of row there is
+   * something to copy. A surface the window draws without storing it
+   * (Settings, a file viewer) has no directory, no connection and no row to
+   * seat a copy beside, so its menu carries no such row: an action that can
+   * only decline must not look like one that can do something.
+   */
+  readonly duplicable?: boolean
   /** The environment degraded or became uncertain (nocx-4t37.2): tab
    *  chrome carries at most this warning mark, never a permanent badge. */
   readonly warning?: boolean
@@ -121,6 +131,7 @@ interface PaneDisplayRecord {
   subtitle: string
   preview: string
   adoptable: boolean
+  duplicable: boolean
   warning: boolean
   warningLabel: string
   hasActivity: boolean
@@ -140,6 +151,7 @@ function paneDisplayRecord(tab: PaneView): PaneDisplayRecord {
     subtitle: tab.subtitle,
     preview: tab.preview,
     adoptable: tab.adoptable === true,
+    duplicable: tab.duplicable === true,
     warning: tab.warning === true,
     warningLabel: tab.warningLabel ?? '',
     hasActivity: tab.hasActivity,
@@ -294,6 +306,16 @@ export interface TabStrip {
   /** null clears the colour, which is a real operation and not a no-op. */
   onRecolour: ((paneId: number, colour: string | null) => void) | null
   onPin: ((paneId: number, pinned: boolean) => void) | null
+  /**
+   * DUPLICATE was chosen for this row (nocx-ouru5.1.4): open a NEW tab beside
+   * it, in the same place — the same directory, or the same connection for an
+   * ssh tab (a new session, never a mirror of the old one's screen).
+   *
+   * The strip raises the intent and copies nothing: what a copy of a pane IS
+   * belongs to the one model that holds the panes, and a strip that built one
+   * itself would be building chrome for a row the backend had not stored.
+   */
+  onDuplicate: ((paneId: number) => void) | null
   onQuickConnect: (() => void) | null
   onInsertSecret: (() => void) | null
   /** The snippets action was pressed. Shaped exactly like onQuickConnect
@@ -327,6 +349,9 @@ abstract class TabStripBase implements TabStrip {
   protected dispose: (() => void) | null = null
   protected container: HTMLElement | null = null
   private mounted = false
+  /** Widths held while a pointer is on the strip's actions; see freezeTabWidths. */
+  private frozenTabs: { el: HTMLElement; width: string; flex: string }[] | null = null
+  private releaseWidthsTimer: ReturnType<typeof setTimeout> | null = null
 
   // Solid stores/signals — set during mount(), used by imperative API
   private _setPaneViews!: Setter<PaneView[]>
@@ -351,6 +376,7 @@ abstract class TabStripBase implements TabStrip {
   onRename: ((paneId: number) => void) | null = null
   onRecolour: ((paneId: number, colour: string | null) => void) | null = null
   onPin: ((paneId: number, pinned: boolean) => void) | null = null
+  onDuplicate: ((paneId: number) => void) | null = null
   onQuickConnect: (() => void) | null = null
   onInsertSecret: (() => void) | null = null
   onSnippets: (() => void) | null = null
@@ -630,6 +656,7 @@ abstract class TabStripBase implements TabStrip {
        */
       const menuItems = (paneId: number) => {
         const pinned = display.records[paneId]?.pinned === true
+        const duplicable = display.records[paneId]?.duplicable === true
         return [
           {
             id: 'rename',
@@ -643,6 +670,22 @@ abstract class TabStripBase implements TabStrip {
             icon: PinIcon,
             onSelect: () => this.onPin?.(paneId, !pinned),
           },
+          // DUPLICATE SITS AFTER THE DECORATION AND BEFORE THE CLOSE, and in
+          // this list rather than in a menu of its own: this function is the
+          // ONE owner of what a tab's menu offers, which is what keeps the row
+          // from appearing in one of the two menus and not the other, or
+          // meaning two things. It is drawn only for a row the chain holds —
+          // an ungrouped surface (Settings, a viewer) has nothing to copy.
+          ...(duplicable
+            ? [
+                {
+                  id: 'duplicate',
+                  label: t('tabs.duplicate', 'Duplicate'),
+                  icon: CopyIcon,
+                  onSelect: () => this.onDuplicate?.(paneId),
+                },
+              ]
+            : []),
           {
             id: 'close',
             label: 'Close',
@@ -1117,7 +1160,12 @@ abstract class TabStripBase implements TabStrip {
                 where they have room for their names — and a name is a better
                 affordance than a key glyph for an action performed twice an
                 hour. */}
-            <div class="tabstrip-actions">
+            <div
+              class="tabstrip-actions"
+              onPointerEnter={() => this.freezeTabWidths()}
+              onPointerLeave={() => this.releaseTabWidths()}
+              onPointerDown={() => this.freezeTabWidths()}
+            >
               <IconButton ariaLabel="New tab" onClick={() => this.onNewPane?.()}>
                 <PlusIcon />
               </IconButton>
@@ -1161,6 +1209,60 @@ abstract class TabStripBase implements TabStrip {
         </>
       )
     }, container)
+  }
+
+  /**
+   * HOLD THE TAB ROW STILL WHILE A POINTER IS ON ITS ACTIONS (nocx-4y82c.1.26).
+   *
+   * The New tab control is the row's last item, so it sits wherever the last
+   * tab's width puts it — and a tab's width follows its label between 184 and
+   * 220px. A label that lands late therefore moves the control: in CI run
+   * 42920156062 the fifth tab widened by 36px between the pointerdown and the
+   * pointerup of a click on the +, the pointerup hit the tab bar instead, and
+   * the click was never synthesised. A person sees exactly that: a click that
+   * opens nothing.
+   *
+   * So the row's current widths are pinned while the pointer is on the
+   * actions, and released when it leaves or when the gesture ends. A late
+   * label settles as soon as no click is in flight; the tab under the pointer
+   * does not move.
+   */
+  private readonly freezeTabWidths = (): void => {
+    if (this.orientation !== 'horizontal' || this.frozenTabs !== null) return
+    const tabs = this.container?.querySelectorAll<HTMLElement>('.nocx-tab')
+    if (tabs === undefined || tabs.length === 0) return
+    this.frozenTabs = Array.from(tabs, (el) => {
+      const held = { el, width: el.style.width, flex: el.style.flex }
+      el.style.width = `${el.getBoundingClientRect().width}px`
+      el.style.flex = '0 0 auto'
+      return held
+    })
+    // A gesture can end outside the strip, and a pointer that leaves the
+    // window may never send pointerleave; both releases are the same method.
+    window.addEventListener('mouseup', this.releaseTabWidths, true)
+    window.addEventListener('pointercancel', this.releaseTabWidths, true)
+    this.releaseWidthsTimer = setTimeout(this.releaseTabWidths, 5000)
+  }
+
+  private readonly releaseTabWidths = (): void => {
+    window.removeEventListener('mouseup', this.releaseTabWidths, true)
+    window.removeEventListener('pointercancel', this.releaseTabWidths, true)
+    if (this.releaseWidthsTimer !== null) {
+      clearTimeout(this.releaseWidthsTimer)
+      this.releaseWidthsTimer = null
+    }
+    const held = this.frozenTabs
+    if (held === null) return
+    this.frozenTabs = null
+    // The browser synthesises the click synchronously after mouseup. Release
+    // in a later task, so the click already on its way is measured against
+    // the geometry it was aimed at.
+    setTimeout(() => {
+      for (const { el, width, flex } of held) {
+        el.style.width = width
+        el.style.flex = flex
+      }
+    }, 0)
   }
 
   addPane(tab: PaneView): void {

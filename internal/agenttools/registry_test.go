@@ -15,7 +15,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/filesystem"
-	"github.com/shady2k/nocx/internal/hashline"
 )
 
 // realToolsFS is the repo's contracts/tools directory, the way the transport
@@ -47,6 +46,16 @@ func mustDirFS(t *testing.T) fs.FS {
 	return fsys
 }
 
+// localPane is the run context of a run with the real per-call file binding
+// over a local provider in a package Registry — the shape the transport binds
+// for the assistant, and the same one the Files panel registers in. The binding
+// is the whole of "which machine": a context that carries none is refused on
+// purpose, so a test that expects a capability says where its files are.
+func localPane(t *testing.T) RunContext {
+	t.Helper()
+	return RunContext{Files: newTestFileSource(t)}
+}
+
 const filesReadSchema = `{
   "type": "object",
   "additionalProperties": false,
@@ -57,6 +66,35 @@ const filesReadSchema = `{
     "additionalProperties": false,
     "required": ["text"],
     "properties": {"text": {"type": "string"}}
+  }}
+}`
+
+// filesListSchema and filesSearchSchema are the in-memory shapes for the two
+// read-side file tools: enough for Assemble to lift a params object and a
+// $defs/result out of, which is all these tests ask of a contract.
+const filesListSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path"],
+  "properties": {"path": {"type": "string"}, "recursive": {"type": "boolean"}},
+  "$defs": {"result": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["entries", "truncated"],
+    "properties": {"entries": {"type": "array"}, "truncated": {"type": "boolean"}}
+  }}
+}`
+
+const filesSearchSchema = `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path", "pattern"],
+  "properties": {"path": {"type": "string"}, "pattern": {"type": "string"}},
+  "$defs": {"result": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["matches", "truncated"],
+    "properties": {"matches": {"type": "array"}, "truncated": {"type": "boolean"}}
   }}
 }`
 
@@ -251,23 +289,6 @@ const contentToolSchema = `{
   }}
 }`
 
-const skillsReadSchema = `{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["name"],
-  "properties": {"name": {"type": "string"}},
-  "$defs": {"result": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": ["name", "path", "content"],
-    "properties": {
-      "name": {"type": "string"},
-      "path": {"type": "string"},
-      "content": {"type": "string"}
-    }
-  }}
-}`
-
 // TestAssemble_MissingSchemaDoesNotAssemble is acceptance criterion 1: a tool
 // whose params schema is absent from contracts/ does not assemble into the
 // set — asserted, not documented in a comment. The tool is omitted and named
@@ -457,6 +478,8 @@ func TestFamilyCoveredIgnoresNonContentScopes(t *testing.T) {
 
 func TestDeclarationsHaveExpectedEffectSets(t *testing.T) {
 	want := map[string][]content.Effect{
+		"files.list":   {content.EffectObserve},
+		"files.search": {content.EffectObserve},
 		"files.read":   {content.EffectObserve},
 		"fetch.url":    {content.EffectCrossBoundary},
 		"session.list": {content.EffectObserve},
@@ -493,12 +516,6 @@ func TestDeclarationsHaveExpectedEffectSets(t *testing.T) {
 		"snippets.update":  {content.EffectMutateReversible},
 		"snippets.delete":  {content.EffectMutateReversible},
 		"snippets.reorder": {content.EffectMutateReversible},
-		"skills.read":      {content.EffectObserve},
-		"skills.create":    {content.EffectMutateReversible},
-		"skills.update":    {content.EffectMutateReversible},
-		"skills.delete":    {content.EffectMutateReversible},
-		"skills.resolve":   {content.EffectCrossBoundary},
-		"skills.install":   {content.EffectMutateReversible, content.EffectCrossBoundary},
 		"workers.holdings": {content.EffectObserve},
 		// DELEGATE for the spawn itself, and MUTATE-REVERSIBLE beside it for
 		// the worktree ask, which creates a branch and a linked checkout
@@ -540,8 +557,8 @@ func TestDeclarationsHaveExpectedEffectSets(t *testing.T) {
 		// or anything that is not one of nocx's own checkouts.
 		"workers.removeCheckout": {content.EffectMutateDestructive},
 	}
-	if len(declarations) != 33 {
-		t.Fatalf("declaration count = %d, want 33", len(declarations))
+	if len(declarations) != 29 {
+		t.Fatalf("declaration count = %d, want 29", len(declarations))
 	}
 	for _, declaration := range declarations {
 		effects, ok := want[declaration.Name]
@@ -605,38 +622,11 @@ func TestForGrantDoesNotOfferSnippetsOnANoteOnlyGrant(t *testing.T) {
 	}
 }
 
-func TestForGrantOffersSkillsReadOnlyOnASkillGrant(t *testing.T) {
-	reg, err := Assemble(mustDirFS(t))
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
-	g := content.Grant{
-		Effects: []content.Effect{content.EffectObserve},
-		Scopes:  []content.GrantScope{{Kind: content.ResourceContent, ID: "skill"}},
-	}
-	if !containsName(reg.ForGrant(g), "skills.read") {
-		t.Fatalf("a skill grant must offer skills.read; got %v", toolNames(reg.ForGrant(g)))
-	}
-	mutationGrant := content.Grant{
-		Effects: []content.Effect{content.EffectMutateReversible},
-		Scopes:  []content.GrantScope{{Kind: content.ResourceContent, ID: "skill"}},
-	}
-	for _, name := range []string{"skills.create", "skills.update", "skills.delete"} {
-		if !containsName(reg.ForGrant(mutationGrant), name) {
-			t.Fatalf("a mutation skill grant omitted %q; got %v", name, toolNames(reg.ForGrant(mutationGrant)))
-		}
-	}
-	if containsName(reg.ForGrant(content.Grant{
-		Effects: []content.Effect{content.EffectObserve},
-		Scopes:  []content.GrantScope{{Kind: content.ResourceContent, ID: "note/deploy"}},
-	}), "skills.read") {
-		t.Fatal("a note grant must not offer skills.read")
-	}
-}
-
 func TestForGrant_ExactPermittedSet(t *testing.T) {
 	reg, err := Assemble(schemaFS(t, map[string]string{
 		"files.read.schema.json":             filesReadSchema,
+		"files.list.schema.json":             filesListSchema,
+		"files.search.schema.json":           filesSearchSchema,
 		"fetch.url.schema.json":              fetchURLSchema,
 		"git.status.schema.json":             gitStatusSchema,
 		"session.list.schema.json":           sessionListSchema,
@@ -656,12 +646,6 @@ func TestForGrant_ExactPermittedSet(t *testing.T) {
 		"snippets.update.schema.json":        contentToolSchema,
 		"snippets.delete.schema.json":        contentToolSchema,
 		"snippets.reorder.schema.json":       contentToolSchema,
-		"skills.read.schema.json":            skillsReadSchema,
-		"skills.create.schema.json":          skillsReadSchema,
-		"skills.update.schema.json":          skillsReadSchema,
-		"skills.delete.schema.json":          skillsReadSchema,
-		"skills.install.schema.json":         skillsReadSchema,
-		"skills.resolve.schema.json":         skillsReadSchema,
 		"workers.holdings.schema.json":       workerHoldingsSchema,
 		"workers.say.schema.json":            workerSaySchema,
 		"workers.close.schema.json":          workerCloseSchema,
@@ -676,7 +660,9 @@ func TestForGrant_ExactPermittedSet(t *testing.T) {
 
 	observePath := grant([]content.Effect{content.EffectObserve}, content.ResourcePath)
 	got := toolNames(reg.ForGrant(observePath))
-	want := []string{"files.read"}
+	// Every observe+path tool and nothing else: the three file reads, with
+	// git.status declared but not executable and session/mutating tools out.
+	want := []string{"files.list", "files.search", "files.read"}
 	if len(got) != len(want) {
 		t.Fatalf("ForGrant(observe+path) = %v, want exactly %v (git.status is declared but not executable)", got, want)
 	}
@@ -810,6 +796,8 @@ func TestForGrant_PermittedToolCarriesSchema(t *testing.T) {
 	reg, err := Assemble(schemaFS(t, map[string]string{
 		"fetch.url.schema.json":              fetchURLSchema,
 		"files.read.schema.json":             filesReadSchema,
+		"files.list.schema.json":             filesListSchema,
+		"files.search.schema.json":           filesSearchSchema,
 		"git.status.schema.json":             gitStatusSchema,
 		"session.list.schema.json":           sessionListSchema,
 		"session.read.schema.json":           sessionReadSchema,
@@ -828,12 +816,6 @@ func TestForGrant_PermittedToolCarriesSchema(t *testing.T) {
 		"snippets.update.schema.json":        contentToolSchema,
 		"snippets.delete.schema.json":        contentToolSchema,
 		"snippets.reorder.schema.json":       contentToolSchema,
-		"skills.read.schema.json":            skillsReadSchema,
-		"skills.create.schema.json":          skillsReadSchema,
-		"skills.update.schema.json":          skillsReadSchema,
-		"skills.delete.schema.json":          skillsReadSchema,
-		"skills.install.schema.json":         skillsReadSchema,
-		"skills.resolve.schema.json":         skillsReadSchema,
 		"workers.holdings.schema.json":       workerHoldingsSchema,
 		"workers.say.schema.json":            workerSaySchema,
 		"workers.close.schema.json":          workerCloseSchema,
@@ -847,8 +829,8 @@ func TestForGrant_PermittedToolCarriesSchema(t *testing.T) {
 	}
 
 	set := reg.ForGrant(grant([]content.Effect{content.EffectObserve}, content.ResourcePath))
-	if len(set) != 1 {
-		t.Fatalf("ForGrant = %d tools, want 1 (git.status is declared but not executable)", len(set))
+	if len(set) != 3 {
+		t.Fatalf("ForGrant = %d tools, want 3 (files.list, files.search, files.read; git.status is declared but not executable)", len(set))
 	}
 	for _, tool := range set {
 		if len(tool.ParamsSchema) == 0 {
@@ -1318,7 +1300,7 @@ func TestNarrowFilesRead_UsesOnlyResolvedResources(t *testing.T) {
 	// literal names declaration coverage and no authority. The assertions
 	// below are unchanged.
 	capability, err := narrowFilesRead(pathScopeGrant(insideRoot, otherRoot),
-		[]ResourceRef{{Kind: content.ResourcePath, ID: inside}}, RunContext{})
+		[]ResourceRef{{Kind: content.ResourcePath, ID: inside}}, localPane(t))
 	if err != nil {
 		t.Fatalf("narrowFilesRead: %v", err)
 	}
@@ -1326,10 +1308,10 @@ func TestNarrowFilesRead_UsesOnlyResolvedResources(t *testing.T) {
 	if !ok {
 		t.Fatalf("capability = %T, want *filesystem.ScopedReader", capability)
 	}
-	if _, err := reader.Read(context.Background(), inside, 100); err != nil {
+	if _, err := reader.ReadSnapshot(context.Background(), inside, 100); err != nil {
 		t.Fatalf("resolved path refused: %v", err)
 	}
-	if _, err := reader.Read(context.Background(), other, 100); !errors.Is(err, filesystem.ErrOutOfScope) {
+	if _, err := reader.ReadSnapshot(context.Background(), other, 100); !errors.Is(err, filesystem.ErrOutOfScope) {
 		t.Fatalf("second granted root read error = %v, want ErrOutOfScope", err)
 	}
 }
@@ -1355,7 +1337,7 @@ func TestNarrowFilesEdit_UsesOnlyResolvedResources(t *testing.T) {
 	// Minted through the policy matrix; see TestNarrowFilesRead_UsesOnlyResolvedResources.
 	grant := pathScopeGrant(insideRoot, otherRoot)
 	resolved := []ResourceRef{{Kind: content.ResourcePath, ID: inside}}
-	capability, err := narrowFilesEdit(grant, resolved, RunContext{})
+	capability, err := narrowFilesEdit(grant, resolved, localPane(t))
 	if err != nil {
 		t.Fatalf("narrowFilesEdit: %v", err)
 	}
@@ -1363,15 +1345,12 @@ func TestNarrowFilesEdit_UsesOnlyResolvedResources(t *testing.T) {
 	if !ok {
 		t.Fatalf("capability = %T, want *filesystem.ScopedEditor", capability)
 	}
-	snapshot, err := hashline.Read(inside, 64<<10)
-	if err != nil {
-		t.Fatalf("hashline.Read: %v", err)
-	}
-	if _, err := editor.Edit(context.Background(), inside, snapshot.Revision, "PUT 1.=1:\n+changed"); err != nil {
+	revision := readRevision(t, grant, inside)
+	if _, err := editor.Edit(context.Background(), inside, revision, "PUT 1.=1:\n+changed"); err != nil {
 		t.Fatalf("resolved edit refused: %v", err)
 	}
 	for _, path := range []string{sibling, other} {
-		if _, err := editor.Edit(context.Background(), path, snapshot.Revision, "PUT 1.=1:\n+changed"); !errors.Is(err, filesystem.ErrOutOfScope) {
+		if _, err := editor.Edit(context.Background(), path, revision, "PUT 1.=1:\n+changed"); !errors.Is(err, filesystem.ErrOutOfScope) {
 			t.Fatalf("unrequested edit %q error = %v, want ErrOutOfScope", path, err)
 		}
 	}
@@ -1395,7 +1374,7 @@ func TestNarrowFilesCreate_UsesResolvedParent(t *testing.T) {
 	other := filepath.Join(otherRoot, "other.txt")
 	// Minted through the policy matrix; see TestNarrowFilesRead_UsesOnlyResolvedResources.
 	grant := pathScopeGrant(insideRoot, otherRoot)
-	capability, err := narrowFilesCreate(grant, []ResourceRef{{Kind: content.ResourcePath, ID: target}}, RunContext{})
+	capability, err := narrowFilesCreate(grant, []ResourceRef{{Kind: content.ResourcePath, ID: target}}, localPane(t))
 	if err != nil {
 		t.Fatalf("narrowFilesCreate: %v", err)
 	}
@@ -1414,7 +1393,7 @@ func TestNarrowFilesCreate_UsesResolvedParent(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", symlinkErr)
 	}
 	escapeTarget := filepath.Join(link, "escape.txt")
-	escapeCapability, err := narrowFilesCreate(grant, []ResourceRef{{Kind: content.ResourcePath, ID: escapeTarget}}, RunContext{})
+	escapeCapability, err := narrowFilesCreate(grant, []ResourceRef{{Kind: content.ResourcePath, ID: escapeTarget}}, localPane(t))
 	if err != nil {
 		t.Fatalf("narrowFilesCreate escape: %v", err)
 	}

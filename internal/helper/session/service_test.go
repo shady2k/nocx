@@ -92,6 +92,7 @@ type fakeProcess struct {
 	signalPgid int
 	pgid       int
 	sigErr     error
+	closeErr   error
 }
 
 func newFakeProcess() *fakeProcess {
@@ -118,6 +119,9 @@ func (p *fakeProcess) Write(b []byte) (int, error) {
 }
 
 func (p *fakeProcess) Close() error {
+	p.mu.Lock()
+	err := p.closeErr
+	p.mu.Unlock()
 	p.closeOne.Do(func() {
 		p.mu.Lock()
 		p.closed = true
@@ -125,7 +129,7 @@ func (p *fakeProcess) Close() error {
 		_ = p.produce.CloseWithError(io.EOF)
 		close(p.done)
 	})
-	return nil
+	return err
 }
 
 func (p *fakeProcess) Resize(_ context.Context, cols, rows, _, _ uint16) error {
@@ -832,7 +836,7 @@ func TestAnExitedUnclaimedSessionKeepsTheDaemonAliveUntilItsRowIsClosed(t *testi
 	if err != nil {
 		t.Fatalf("close-session: %v", err)
 	}
-	svc.ResponseWritten(callCtx(), proto.OpCloseSession, closed)
+	svc.ResponseWritten(callCtx(), proto.OpCloseSession, closed, host.AnswerDelivery{})
 	select {
 	case <-drained:
 	default:
@@ -1109,7 +1113,7 @@ func TestExplicitCloseOfLastSessionDrainsDaemon(t *testing.T) {
 		t.Fatal("the daemon drained before the close-session answer was written; its caller never hears it")
 	default:
 	}
-	svc.ResponseWritten(callCtx(), proto.OpCloseSession, result)
+	svc.ResponseWritten(callCtx(), proto.OpCloseSession, result, host.AnswerDelivery{})
 	select {
 	case <-drained:
 	default:
@@ -1138,7 +1142,7 @@ func TestCloseSessionOfANonFinalSessionDoesNotDrainWhenAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("close-session: %v", err)
 	}
-	svc.ResponseWritten(callCtx(), proto.OpCloseSession, result)
+	svc.ResponseWritten(callCtx(), proto.OpCloseSession, result, host.AnswerDelivery{})
 	select {
 	case <-drained:
 		t.Fatal("closing one of two sessions drained the daemon")

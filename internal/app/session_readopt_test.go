@@ -41,8 +41,8 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -364,22 +364,16 @@ type coordinator struct {
 	reg      *helperRegistry
 	sess     *session.Reg
 	consent  *consent.Store
-	// gitFor is the SAME selection closure ws_git.go's handleOpen would call
-	// (transport.GitFactoryFor), captured from the one helperGitFactory call
-	// that also built reg — a second call would build a second, unrelated
-	// registry, and a test driving git.open against reg's own hostHelpers
-	// needs the closure that actually looks them up in this reg.
-	gitFor transport.GitFactoryFor
 }
 
 func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 	t.Helper()
 	source := stubArtifacts(t)
-	store, installs := testConsentStores(t)
-	gitFor, reg := helperGitFactory(provider, source, store, installs, discardLogger(t))
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
 	sess := session.New(log.NewSlogAdapter(discardLogger(t)), nil)
 	reg.registry = sess
-	c := &coordinator{t: t, provider: provider, reg: reg, sess: sess, consent: store, gitFor: gitFor}
+	c := &coordinator{t: t, provider: provider, reg: reg, sess: sess, consent: store}
 	// THE STAND'S PROCESS ENDS WITH THE TEST, which is what quit is, and it
 	// is registered here rather than at each of the thirty call sites for the
 	// reason this bead exists: a test that forgot it left its helper's own
@@ -398,7 +392,7 @@ func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 // would resolve to the consent ASK instead only if that answer were missing,
 // and there would be nothing to take back.
 func helperConnection(user string) *ssh.ConnectConfig {
-	return &ssh.ConnectConfig{User: user, DesiredMode: string(profile.DesiredHelper)}
+	return &ssh.ConnectConfig{User: user, IntegrationMode: string(hostmode.Helper)}
 }
 
 // quit is this coordinator's process ending: every helper channel it holds is
@@ -501,7 +495,7 @@ func routesFor(p content.PendingSession) *stubRoutes {
 // keyed to the pane it was the pipe of, and without spawning a second shell.
 func TestAFreshCoordinatorTakesBackTheSessionStillRunningOnItsHost(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
@@ -578,7 +572,7 @@ func TestAFreshCoordinatorTakesBackTheSessionStillRunningOnItsHost(t *testing.T)
 // gracefully — an accident of a different code path, not a guarantee.
 func TestAReadoptedSessionAnswersItsOwnHostKeyFingerprint(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
@@ -645,7 +639,7 @@ func closeHelperSession(t *testing.T, svc *helpersession.Service, p content.Pend
 // because that verdict is what stops a recording being deleted.
 func TestAnUnreachableHostNeverReadsAsTheSessionBeingGone(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -686,7 +680,7 @@ func TestAnUnreachableHostNeverReadsAsTheSessionBeingGone(t *testing.T) {
 // does not exist".
 func TestAGenerationThatIsGoneIsNotTheSessionBeingGone(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -719,7 +713,7 @@ func TestAGenerationThatIsGoneIsNotTheSessionBeingGone(t *testing.T) {
 // finished session would be kept for the retention age.
 func TestAHelperThatAnswersAndDoesNotHoldItStillProducesAbsent(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -751,7 +745,7 @@ func TestAHelperThatAnswersAndDoesNotHoldItStillProducesAbsent(t *testing.T) {
 // exact hazard nocx-k6p18.15's ordering exists to prevent.
 func TestAConnectionThatNowLeadsElsewhereIsNotAsked(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -786,7 +780,7 @@ func TestAConnectionThatNowLeadsElsewhereIsNotAsked(t *testing.T) {
 // itself and not as a generic unreachable host.
 func TestASealedVaultIsReportedAsItselfAndNotAsAbsent(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -814,7 +808,7 @@ func TestASealedVaultIsReportedAsItselfAndNotAsAbsent(t *testing.T) {
 // connection is dialled to guess with.
 func TestASessionWithNoRouteIsLeftExactlyWhereItWas(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	binding.ProfileID = ""
@@ -845,7 +839,7 @@ func TestASessionWithNoRouteIsLeftExactlyWhereItWas(t *testing.T) {
 // in the registry pretending it was adopted.
 func TestATransportThatRefusesLeavesTheSessionLiveAndUnadopted(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 
@@ -880,7 +874,7 @@ func TestATransportThatRefusesLeavesTheSessionLiveAndUnadopted(t *testing.T) {
 // deleted by the arrival of a second nocx.
 func TestASessionAnotherCoordinatorIsHoldingIsLeftToIt(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	// first does NOT quit: it is still running, still attached, still holding
@@ -934,7 +928,7 @@ func TestASessionThatEndedWhileNocxWasAwayCarriesTheHostsExitStatus(t *testing.T
 	// The daemon ends with the test, so the sessions it holds do too
 	// (nocx-1ebrs.66.1.29).
 	t.Cleanup(svc.Close)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1002,7 +996,7 @@ func TestAReadoptedAlreadyExitedSessionReleasesItsHelperWindow(t *testing.T) {
 	// The daemon ends with the test, so the sessions it holds do too
 	// (nocx-1ebrs.66.1.29).
 	t.Cleanup(svc.Close)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1072,7 +1066,7 @@ func waitForHelperExit(t *testing.T, svc *helpersession.Service, p content.Pendi
 func TestConsentWithdrawnBetweenRunsStopsTheHelperBeingReached(t *testing.T) {
 	const machine = "SHA256:test-host"
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1118,7 +1112,7 @@ func TestConsentWithdrawnBetweenRunsStopsTheHelperBeingReached(t *testing.T) {
 func TestConsentStandingLetsTheSameBindingBeTakenBack(t *testing.T) {
 	const machine = "SHA256:test-host"
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1148,7 +1142,7 @@ func TestConsentStandingLetsTheSameBindingBeTakenBack(t *testing.T) {
 // reading the host.
 func TestATransportRefusingAfterTheAdoptTakesTheSessionBackOut(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1182,7 +1176,7 @@ func TestATransportRefusingAfterTheAdoptTakesTheSessionBackOut(t *testing.T) {
 // spawns anything.
 func TestTwoSessionsOnOneHostAreBothTakenBack(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	one := openHostedFixture(t, first, "pane-1")
 	two := openHostedFixture(t, first, "pane-2")
@@ -1230,7 +1224,7 @@ func TestTwoSessionsOnOneHostAreBothTakenBack(t *testing.T) {
 // emphatically not `absent`.
 func TestAHostThatNeverAnswersIsBoundedAndNeverReadsAsGone(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()
@@ -1272,7 +1266,7 @@ func TestAHostThatNeverAnswersIsBoundedAndNeverReadsAsGone(t *testing.T) {
 // answer is taken back rather than being cut off by its own guard.
 func TestTheBoundDoesNotCutOffAHostThatAnswers(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
 	binding := openHostedFixture(t, first, "pane-1")
 	first.quit()

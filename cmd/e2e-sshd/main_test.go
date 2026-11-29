@@ -14,9 +14,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -93,8 +95,15 @@ func TestConnSignal_FiresForAClientThatOffersNoPublicKey(t *testing.T) {
 
 	fired := make(chan struct{}, 1)
 	var once sync.Once
-	config := buildConfig(userSigner, nil, hostSigner, "banner", "the-password", modernPubkeyAlgorithms, func() {
-		once.Do(func() { fired <- struct{}{} })
+	config := buildConfig(connConfig{
+		userSigner: userSigner,
+		hostSigner: hostSigner,
+		banner:     "banner",
+		password:   "the-password",
+		algorithms: modernPubkeyAlgorithms,
+		onAuthAttempt: func() {
+			once.Do(func() { fired <- struct{}{} })
+		},
 	})
 
 	go func() {
@@ -363,7 +372,7 @@ func dialFixture(t *testing.T) *gossh.Client {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
-	config := buildConfig(userSigner, nil, hostSigner, "", "", modernPubkeyAlgorithms, func() {})
+	config := buildConfig(connConfig{userSigner: userSigner, hostSigner: hostSigner, algorithms: modernPubkeyAlgorithms, onAuthAttempt: func() {}})
 	go func() {
 		for {
 			conn, acceptErr := ln.Accept()
@@ -525,22 +534,29 @@ func startFixture(t *testing.T) (addr string, hostKey gossh.PublicKey, userSigne
 	if err != nil {
 		t.Fatalf("user signer: %v", err)
 	}
+	return serveFixture(t, hostSigner, userSigner, serverFaults{}), hostSigner.PublicKey(), userSigner
+}
+
+// serveFixture serves the fixture on an ephemeral loopback address through the
+// accept loop run() uses, presenting hostSigner and accepting exactly
+// userSigner, with f staged. It returns the address; the listener is closed by
+// the test's cleanup.
+func serveFixture(t *testing.T, hostSigner, userSigner gossh.Signer, f serverFaults) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			config := buildConfig(userSigner, nil, hostSigner, "", "", modernPubkeyAlgorithms, func() {})
-			go serveConn(conn, config)
+	go acceptor(ln, f, perConnection(newHostKeyRing(hostSigner), func(net.Conn) connConfig {
+		return connConfig{
+			userSigner:    userSigner,
+			algorithms:    modernPubkeyAlgorithms,
+			faults:        f,
+			onAuthAttempt: func() {},
 		}
-	}()
-	return ln.Addr().String(), hostSigner.PublicKey(), userSigner
+	}))
+	return ln.Addr().String()
 }
 
 // dial opens a client connection to the fixture, trusting exactly the host
@@ -843,4 +859,289 @@ func TestSFTPUploadRateIsTheSlowLinkOnlyWhileItsGateIsAbsent(t *testing.T) {
 	if got := sftpUploadRate(); got != 0 {
 		t.Fatalf("once the gate exists the link is paced at %d, want ordinary", got)
 	}
+}
+
+// The far program's input record: what a spec reads to decide "the bytes the
+// shell received equal the bytes that were typed" (nocx-3j4ua).
+//
+// The writer must record exactly what the pty ACCEPTED, never what it tried
+// to write: a short write recorded whole would make the file claim bytes the
+// program never had, which is the one error a comparison against typed input
+// cannot absorb.
+func TestInputLog_RecordsOnlyTheBytesThePtyAccepted(t *testing.T) {
+	dir := t.TempDir()
+	inputLogDir = dir
+	t.Cleanup(func() { inputLogDir = "" })
+
+	first, firstName, err := openInputLog()
+	if err != nil {
+		t.Fatalf("openInputLog: %v", err)
+	}
+	if firstName == "" || !strings.HasPrefix(firstName, dir) {
+		t.Fatalf("the input log path %q is not under the directory that was asked for (%q)", firstName, dir)
+	}
+	second, secondName, err := openInputLog()
+	if err != nil {
+		t.Fatalf("openInputLog: %v", err)
+	}
+	if secondName == firstName {
+		t.Fatalf("two shell channels share the input log %q; a spec could not tell one session's bytes from another's", firstName)
+	}
+
+	// A real pty on one side, so the accepted count is the kernel's answer
+	// rather than a number this test made up.
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty open: %v", err)
+	}
+	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
+	w := recordingWriter{master: master, log: first}
+	payload := []byte("apt-get update\r")
+	n, werr := w.Write(payload)
+	if werr != nil || n != len(payload) {
+		t.Fatalf("recorded write = (%d, %v), want (%d, nil)", n, werr, len(payload))
+	}
+	_ = first.Close()
+	_ = second.Close()
+
+	recorded, err := os.ReadFile(firstName) //nolint:gosec // a path this test just created under t.TempDir()
+	if err != nil {
+		t.Fatalf("read the input log: %v", err)
+	}
+	if string(recorded) != string(payload) {
+		t.Fatalf("the log holds %q, want exactly the bytes the pty accepted %q", recorded, payload)
+	}
+	other, err := os.ReadFile(secondName) //nolint:gosec // a path this test just created under t.TempDir()
+	if err != nil {
+		t.Fatalf("read the second input log: %v", err)
+	}
+	if len(other) != 0 {
+		t.Fatalf("the second shell channel's log holds %q; it saw no input", other)
+	}
+}
+
+// TestWindowChange_ResizesThePtyOfARunningShell proves the fixture's
+// window-change reaches the child's pty after the shell has started.
+//
+// It did not. startCommand closes the parent's slave copy as soon as the child
+// owns the pty (so the child's exit is an EOF on the master), and the
+// window-change handler then called pty.Setsize on that closed fd. Setsize
+// answered "use of closed file", the error was dropped, and every resize after
+// a shell started left the remote pty at its pty-req size. A client whose
+// window had a different size then painted the program at one width and read
+// it at another — the ssh case of e2e/top-split.spec.ts.
+func TestWindowChange_ResizesThePtyOfARunningShell(t *testing.T) {
+	addr, hostKey, userSigner := startFixture(t)
+	client := dial(t, addr, hostKey, userSigner)
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin: %v", err)
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout: %v", err)
+	}
+	if err = sess.RequestPty("xterm", 137, 43, gossh.TerminalModes{}); err != nil {
+		t.Fatalf("pty-req: %v", err)
+	}
+	if err = sess.Shell(); err != nil {
+		t.Fatalf("shell: %v", err)
+	}
+
+	// ONE reader for the whole session, so a chunk that arrives early is not
+	// lost between two waits.
+	chunks := make(chan string, 64)
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, readErr := stdout.Read(buf)
+			if n > 0 {
+				chunks <- string(buf[:n])
+			}
+			if readErr != nil {
+				close(chunks)
+				return
+			}
+		}
+	}()
+	waitFor := func(want string) {
+		t.Helper()
+		var seen strings.Builder
+		deadline := time.After(10 * time.Second)
+		for {
+			if strings.Contains(seen.String(), want) {
+				return
+			}
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					t.Fatalf("the shell ended before it said %q; saw %q", want, seen.String())
+				}
+				seen.WriteString(chunk)
+			case <-deadline:
+				t.Fatalf("the shell never said %q; saw %q", want, seen.String())
+			}
+		}
+	}
+
+	// A command that has already run is what proves the shell, not merely the
+	// channel, is up; only then does a window-change reach a running pty.
+	if _, err = io.WriteString(stdin, "echo SHELL-READY\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	waitFor("SHELL-READY")
+
+	if err = sess.WindowChange(41, 137); err != nil {
+		t.Fatalf("window-change: %v", err)
+	}
+	if _, err = io.WriteString(stdin, "stty size\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	waitFor("41 137")
+}
+
+// -drop-after-accept stages what a real sshd does at MaxStartups: the TCP
+// connection is ACCEPTED and then closed before a single SSH byte, so a client
+// sees its dial succeed and its handshake die. The next attempt is served
+// normally, because the shape being staged is one dropped connection and not a
+// host that is gone — the distinction a reconnect path has to make.
+func TestDropAfterAccept_ResetsTheNextConnectionAndThenServes(t *testing.T) {
+	hostSigner, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("host signer: %v", err)
+	}
+	userSigner, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("user signer: %v", err)
+	}
+	addr := serveFixture(t, hostSigner, userSigner, serverFaults{dropAfterAccept: 1})
+
+	// What the client sees is a connection that is reset and never carries a
+	// handshake. Whether the reset lands before connect(2) returns or on the
+	// first read afterwards is a race the kernel decides — a server that
+	// accepts and resets at once can win either — so both are accepted here.
+	// A REFUSAL is not: that would be a host that was never listening, which
+	// is a different condition and a different fault.
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		if !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("dial: %v, want a reset connection", err)
+		}
+	} else {
+		defer func() { _ = conn.Close() }()
+		if dlErr := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); dlErr != nil {
+			t.Fatalf("set read deadline: %v", dlErr)
+		}
+		var one [1]byte
+		_, err = conn.Read(one[:])
+		if err == nil {
+			t.Fatal("the dropped connection sent an SSH version byte; a host at MaxStartups sends nothing at all")
+		}
+		if !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("read after the drop = %v, want a connection reset", err)
+		}
+	}
+
+	// And the drop is bounded: the next connection authenticates and opens a
+	// session.
+	client := dial(t, addr, hostSigner.PublicKey(), userSigner)
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession on the connection after the drop: %v", err)
+	}
+	_ = sess.Close()
+}
+
+// -changed-host-key presents a key other than the one the fixture's
+// KNOWNHOSTS= line names, which is the shape of a host whose key changed under
+// a client that trusts its own record. A client that trusts the advertised key
+// must be refused, and the refusal must be about the key — not a timeout, and
+// not a successful connection to a host somebody else is now answering as.
+func TestChangedHostKey_RefusesAClientTrustingTheAdvertisedKey(t *testing.T) {
+	advertised, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("advertised signer: %v", err)
+	}
+
+	unchanged, err := presentedHostKey(false, advertised)
+	if err != nil {
+		t.Fatalf("presentedHostKey(false): %v", err)
+	}
+	if !bytes.Equal(unchanged.PublicKey().Marshal(), advertised.PublicKey().Marshal()) {
+		t.Fatal("without -changed-host-key the fixture presents a key its KNOWNHOSTS= line does not name")
+	}
+	presented, err := presentedHostKey(true, advertised)
+	if err != nil {
+		t.Fatalf("presentedHostKey(true): %v", err)
+	}
+	if bytes.Equal(presented.PublicKey().Marshal(), advertised.PublicKey().Marshal()) {
+		t.Fatal("with -changed-host-key the fixture presents the same key, so no client can see a change")
+	}
+
+	userSigner, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("user signer: %v", err)
+	}
+	addr := serveFixture(t, presented, userSigner, serverFaults{})
+
+	changed := errors.New("test: the host key differs from the record")
+	_, err = gossh.Dial("tcp", addr, &gossh.ClientConfig{
+		User: "e2e",
+		Auth: []gossh.AuthMethod{gossh.PublicKeys(userSigner)},
+		HostKeyCallback: func(_ string, _ net.Addr, key gossh.PublicKey) error {
+			if !bytes.Equal(key.Marshal(), advertised.PublicKey().Marshal()) {
+				return changed
+			}
+			return nil
+		},
+		Timeout: 10 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("a client trusting the advertised key was let in, so the fixture presented that key after all")
+	}
+	if !errors.Is(err, changed) {
+		t.Fatalf("dial error = %v, want the host-key refusal", err)
+	}
+}
+
+// -sign-in-delay holds the answer to a real userauth attempt, so a person
+// waits at the prompt on a host that is slow rather than broken. The delay is
+// asserted as a floor, and only a floor: the connection must ALSO authenticate
+// and open a session, which is the half that says "late" and not "refused".
+func TestSignInDelay_HoldsTheSignInWithoutRefusingIt(t *testing.T) {
+	hostSigner, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("host signer: %v", err)
+	}
+	userSigner, _, _, err := signer()
+	if err != nil {
+		t.Fatalf("user signer: %v", err)
+	}
+	const delay = 200 * time.Millisecond
+	addr := serveFixture(t, hostSigner, userSigner, serverFaults{signInDelay: delay})
+
+	started := time.Now()
+	client := dial(t, addr, hostSigner.PublicKey(), userSigner)
+	elapsed := time.Since(started)
+
+	// The dial's work is the TCP connection, the version exchange and the
+	// sign-in: nowhere near a fifth of a second by itself, so a connection
+	// that came back faster than most of the hold was not held. The floor is
+	// under the delay rather than at it, which is what keeps a slow machine
+	// from tripping a test that only means to prove the hold happens.
+	if elapsed < delay/4*3 {
+		t.Fatalf("sign-in through -sign-in-delay=%v completed in %v, want at least %v", delay, elapsed, delay/4*3)
+	}
+
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession after a delayed sign-in: %v", err)
+	}
+	_ = sess.Close()
 }

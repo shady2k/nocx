@@ -47,8 +47,8 @@ import (
 
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/remoteprobe"
-	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // errBadLeaseParams is a probe this helper will not run: a request that names
@@ -65,7 +65,7 @@ var errBadLeaseParams = errors.New("probe lease params are incomplete")
 // auxiliary session is the only thing that stops a remote exec.
 type probeLease struct {
 	id          proto.LeaseID
-	pool        *ssh.PooledConn
+	pool        *pooledConn
 	fingerprint string
 
 	mu       sync.Mutex
@@ -120,9 +120,9 @@ func (s *Service) probeOps() []string {
 		proto.OpUnlease,
 		proto.OpUname,
 		proto.OpHome,
-		proto.OpSamplePorts,
 		proto.OpCompletion,
 		proto.OpCommandNames,
+		proto.OpInflate,
 	}
 }
 
@@ -141,7 +141,7 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	if err := validateDestinationAddress(p.Destination); err != nil {
 		return proto.LeaseResult{}, err
 	}
-	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, "", 0, 0, nil)
+	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, p.HostKeyFingerprint, false, 0)
 	if err != nil {
 		// THE DIAL'S OWN ANSWER, typed (nocx-1ebrs.18). A lease that failed
 		// because the server refused the credential used to leave here as a
@@ -223,6 +223,33 @@ func (s *Service) uname(ctx context.Context, p proto.UnameParams) (proto.ProbeEx
 	return s.runProbe(ctx, p.Lease, remoteprobe.UnameCommand)
 }
 
+// inflate decompresses one file on the far host, in place (nocx-evj4b.1.3).
+//
+// It is a PROBE in this file's sense and not a new capability: one fixed
+// command, one argument, run on the lease the caller holds, answered with the
+// remote exit status. The caller decides what an exit status means — 127 is "no
+// gzip here", which is the fallback, and any other non-zero is the host's own
+// answer to a file it would not decompress — exactly as discovery decides what
+// 127 means for `ss`.
+//
+// NO OUTPUT IS EXPECTED, and stdout is captured anyway: a gzip that complains
+// writes to stderr and one that succeeds writes nothing, so the captured streams
+// cost nothing and give the coordinator's log the host's own words when the
+// fallback runs.
+func (s *Service) inflate(ctx context.Context, p proto.InflateParams) (proto.ProbeExecResult, error) {
+	// AN EMPTY PATH IS THE AVAILABILITY QUESTION, asked before the upload so a
+	// host without gzip never pays the compressed transfer (remoteprobe's own
+	// note).
+	command := remoteprobe.InflateProbe()
+	if p.Path != "" {
+		command = remoteprobe.InflateCommand(p.Path)
+	}
+	if command == "" {
+		return proto.ProbeExecResult{}, fmt.Errorf("%w: path %q", errBadLeaseParams, p.Path)
+	}
+	return s.runProbe(ctx, p.Lease, command)
+}
+
 // home answers where the account's home directory is.
 //
 // It runs the probe's commands IN ORDER and answers the first non-empty one,
@@ -244,15 +271,6 @@ func (s *Service) home(ctx context.Context, p proto.HomeParams) (proto.HomeResul
 		}
 	}
 	return proto.HomeResult{}, nil
-}
-
-// samplePorts runs one rung of port discovery's ladder, named by the caller.
-func (s *Service) samplePorts(ctx context.Context, p proto.SamplePortsParams) (proto.ProbeExecResult, error) {
-	command, ok := remoteprobe.PortCommand(remoteprobe.PortProbe(p.Probe))
-	if !ok {
-		return proto.ProbeExecResult{}, fmt.Errorf("%w: unknown port probe %q", errBadLeaseParams, p.Probe)
-	}
-	return s.runProbe(ctx, p.Lease, command)
 }
 
 // completion runs the completion probe for one line at one caret.
@@ -364,13 +382,15 @@ func (s *Service) runProbeOn(ctx context.Context, lease *probeLease, command str
 	}
 	// The exit status is an ANSWER, not a failure: 127 means the tool is
 	// missing, 1 from lsof means nothing matched, and a policy wrapper may exit
-	// anything at all. Only a failure to run AT ALL is a refusal.
-	var exitErr *gossh.ExitError
+	// anything at all. Only a failure to run AT ALL is a refusal. "Did the peer
+	// report a status" is the carrier's question (sshconn.Exit), asked once for
+	// the whole helper.
+	status, exited := sshconn.Exit(runErr)
 	switch {
 	case runErr == nil:
 		return result, nil
-	case errors.As(runErr, &exitErr):
-		result.ExitStatus = exitErr.ExitStatus()
+	case exited:
+		result.ExitStatus = status
 		return result, nil
 	case errors.Is(runErr, errProbeOutputCapped), capFired:
 		// We stopped it ourselves, so whatever Run reports afterwards is a

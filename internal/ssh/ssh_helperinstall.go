@@ -32,9 +32,17 @@ import (
 	iofs "io/fs"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 )
+
+// ErrFSSubsystemRefused marks a refused SFTP channel for helper installation.
+var ErrFSSubsystemRefused = errors.New("ssh: sftp subsystem refused")
+
+// The install lease bounds the SFTP version handshake even when the caller
+// has no deadline. Closing the stream at expiry unblocks the client setup.
+const fsHardTimeout = 30 * time.Second
 
 // HelperInstallConn is the write-capable lease the helper installer holds
 // for the duration of one install: the SFTP write surface deploy.RemoteFS
@@ -53,6 +61,14 @@ type HelperInstallConn interface {
 	Remove(path string) error
 	ReadDir(path string) ([]iofs.FileInfo, error)
 	ReadFile(path string) ([]byte, error)
+	// Chmod sets one file's mode: a host's own gzip writes the decompressed
+	// helper, and what it writes carries the umask rather than the install's
+	// 0700 (nocx-evj4b.1.3).
+	Chmod(path string, mode os.FileMode) error
+	// Sync makes that same file's bytes durable before the install renames it
+	// into place: the bytes are the host's gzip's, not a File this package
+	// wrote and synced itself (nocx-evj4b.1.3).
+	Sync(path string) error
 	// Home resolves the remote account's home directory, SFTP-native: the
 	// server canonicalises "." — the SFTP session's starting directory is
 	// the remote account's home — so no `echo $HOME` over exec is needed

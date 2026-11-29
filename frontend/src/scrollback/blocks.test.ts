@@ -13,6 +13,7 @@ import {
   freezeBlock,
   deselectAllBlocks,
   getSelectedBlock,
+  openBlockMenuAt,
   blockOutputText,
   blockCommandText,
   blockKindRules,
@@ -20,7 +21,7 @@ import {
   setBlockWhere,
   type BlockKind,
 } from './blocks'
-import { paintStoredRows } from './block-rows'
+import { paintStoredRows, parseStoredBlockRows } from './block-rows'
 import { restoredBlock } from './restored-block'
 import type { Row } from '../generated/ledger.blockRows'
 import { wireRowOf, type CellSpec } from '../painter/fixtures'
@@ -975,6 +976,38 @@ describe('BlockManager', () => {
     }
   })
 
+  it('counts a long run in hours and days, and keeps that wording when it settles', () => {
+    // nocx-ouru5.1.7: the owner saw "167m 36s" on a finished block. One
+    // formatter answers for both states now, so the figure a person watches
+    // and the figure it becomes when the command ends cannot be two
+    // different wordings of one duration.
+    vi.useFakeTimers()
+    try {
+      const rec = manager.startBlock('make it take a while', '~', 10)
+      const durationSelector =
+        ':scope > .cmd-header .cmd-header-right > .ui-meta[data-column="duration"]'
+      const shown = () => rec.el.querySelector<HTMLElement>(durationSelector)?.textContent ?? null
+
+      const started = fixedNow
+      const tick = (elapsed: number): void => {
+        fixedNow = started + elapsed
+        vi.advanceTimersByTime(100)
+      }
+
+      tick(43 * 60_000 + 8_000)
+      expect(shown()).toBe('43m 8s')
+      tick(2 * 3_600_000 + 47 * 60_000)
+      expect(shown()).toBe('2h 47m')
+      tick(24 * 3_600_000 + 3 * 3_600_000)
+      expect(shown()).toBe('1d 3h')
+
+      closeRunningBlock(manager)
+      expect(shown()).toBe('1d 3h')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // `document.hidden` has one owner, app-visible.ts (grant.test.ts's "keeps
   // direct document visibility reads in the app visibility module"), so the
   // ticker's pause/resume reads it through an injected `AppVisibility`
@@ -1098,11 +1131,68 @@ describe('BlockManager', () => {
     expect(liveContainer.parentElement).toBe(rec.el)
   })
 
-  it('finalizes orphaned running block on next start', () => {
-    const first = manager.startBlock('cmd1', '~', 0)
-    const second = manager.startBlock('cmd2', '~', 5)
-    expect(first.status).toBe('failure')
+  it('a backend second start leaves the first attempt running until its own completion', () => {
+    const domain = mintDomain({
+      lane: 'test-lane',
+      lifecycle: 'prompt_ready',
+      domain: 'd-top',
+      epoch: 1,
+    }) as IntegrationDomain
+    const first = manager.startBlock('top', '~', 0)
+    manager.bindAttempt('att-top')
+    const second = manager.startBlock('htop', '~', 4)
+    manager.bindAttempt('att-htop')
+
+    expect(first.status).toBe('running')
+    expect(first.exitCode).toBeNull()
+    expect(first.el.classList.contains('cmd-block-running')).toBe(true)
     expect(manager.runningBlock).toBe(second)
+
+    manager.freezeFromAttempt(
+      {
+        id: 'att-top',
+        domain,
+        state: 'completed',
+        exitCode: 0,
+        fence: 'f'.repeat(64),
+        startedAt: '2026-11-10T10:00:00.000Z',
+        completedAt: '2026-11-10T10:00:03.400Z',
+      },
+      2,
+    )
+    expect(first.status).toBe('success')
+    expect(first.durationMs).toBe(3400)
+    // Rows close on the backend's own boundary, not the next command's start.
+    expect(first.el.classList.contains('cmd-block-running')).toBe(true)
+    manager.blockClosed('att-top')
+    expect(first.el.classList.contains('cmd-block-running')).toBe(false)
+    expect(first.el.dataset.outcome).toBe('success')
+    expect(second.status).toBe('running')
+    expect(second.exitCode).toBeNull()
+    expect(manager.runningBlock).toBe(second)
+  })
+
+  it('a prior attempt becomes unknown only on its own backend abandonment', () => {
+    const first = manager.startBlock('top', '~', 0)
+    manager.bindAttempt('att-first')
+    const second = manager.startBlock('htop', '~', 4)
+    manager.bindAttempt('att-second')
+    manager.blockClosed('att-first')
+    expect(first.status).toBe('running')
+    const domain = mintDomain({
+      lane: 'test-lane',
+      lifecycle: 'prompt_ready',
+      domain: 'd-first',
+      epoch: 1,
+    }) as IntegrationDomain
+    const frozen = manager.abandonAttempt({ id: 'att-first', domain, state: 'unknown' }, 3)
+    expect(frozen).toBe(first)
+    expect(first.status).toBe('unknown')
+    expect(first.exitCode).toBeNull()
+    expect(first.el.classList.contains('cmd-block-running')).toBe(false)
+    expect(second.status).toBe('running')
+    expect(manager.runningBlock).toBe(second)
+    expect(liveContainer.parentElement).toBe(second.el)
   })
 
   it('opening a block keeps the keyboard in the live grid it seats as its body (nocx-askcb)', () => {
@@ -1370,6 +1460,71 @@ describe('overflow menu (P1-6)', () => {
     document.body.removeChild(container)
   })
 
+  it('opens the SAME rows at the pointer — the pane’s right-click door (nocx-a9x6u)', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const el = createCommandBlock(
+      'command',
+      1,
+      'echo hello',
+      '~',
+      '',
+      'output',
+      42,
+      0,
+      'success',
+      () => container,
+      noopSelect,
+      freshStore(),
+      'shell',
+    )
+    container.appendChild(el)
+
+    const rows = (menu: HTMLElement): (string | undefined)[] =>
+      [...menu.querySelectorAll<HTMLElement>('.ui-context-menu__item')].map((r) => r.dataset.itemId)
+
+    const fromButton = rows(openBlockMenu(el))
+    // The pointer's door reports that a menu exists, so the pane can let the
+    // event go when it does not.
+    expect(openBlockMenuAt(el, 120, 40)).toBe(true)
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="block-actions-menu"]')!
+    // ONE LIST: the ⋮'s rows, not a second table written for the pointer.
+    expect(rows(menu)).toEqual(fromButton)
+    expect(fromButton).toContain('copy-command')
+    // AT THE POINTER: the kit places its own left/top from the point it is
+    // given (context-menu.tsx), and this asks for the top-left corner.
+    expect(menu.style.left).toBe('120px')
+    expect(menu.style.top).toBe('40px')
+
+    menu.remove()
+    document.body.removeChild(container)
+  })
+
+  it('offers no menu to open on a kind that draws no header', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const el = createCommandBlock(
+      'text',
+      2,
+      '',
+      '~',
+      '',
+      'a run of prose',
+      0,
+      0,
+      'success',
+      () => container,
+      noopSelect,
+      freshStore(),
+      'shell',
+    )
+    container.appendChild(el)
+    expect(el.querySelector('[data-block-actions]')).toBeNull()
+    expect(openBlockMenuAt(el, 120, 40)).toBe(false)
+    expect(document.body.querySelector('[data-testid="block-actions-menu"]')).toBeNull()
+    document.body.removeChild(container)
+  })
+
   it('closes menu on outside click', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -1470,63 +1625,6 @@ describe('overflow menu (P1-6)', () => {
 
     document.body.removeChild(container)
   })
-  it('loads a finished answer dump through the menu with its entry id', async () => {
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    const seen: string[] = []
-    const dump = (entryId: string) => {
-      seen.push(entryId)
-      return Promise.resolve({
-        request: [{ text: 'request bytes', truncated: false }],
-        response: [],
-      })
-    }
-    const el = createCommandBlock(
-      'ask',
-      1,
-      'what happened?',
-      '~',
-      '',
-      '',
-      null,
-      null,
-      'settled',
-      () => container,
-      noopSelect,
-      freshStore(),
-      'shell',
-      undefined,
-      undefined,
-      'turn-entry-1',
-      dump,
-    )
-    el.dataset.turnState = 'success'
-    container.appendChild(el)
-
-    ;(el.querySelector('[data-block-actions]') as HTMLElement).click()
-    const item = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="block-actions-menu"] .ui-context-menu__item',
-      ),
-    ).find((button) => button.textContent === 'Show dump')
-    expect(item).toBeDefined()
-    item!.click()
-    await new Promise<void>((resolve) => queueMicrotask(resolve))
-
-    expect(seen).toEqual(['turn-entry-1'])
-    document.querySelector('[data-testid="block-actions-menu"]')?.remove()
-    document.querySelector('.nocx-dialog')?.remove()
-    document.body.removeChild(container)
-  })
-})
-
-describe('frozen block header highlighting', () => {
-  // The frozen header is highlighted by the same Shiki tokenizer as the live
-  // editor; the grammar loads asynchronously at module init, so wait for it.
-  beforeAll(async () => {
-    await shellHighlightReady
-  })
-
   it('highlights the frozen header with the same token classes as the live editor', () => {
     const container = document.createElement('div')
     const el = createCommandBlock(
@@ -1920,6 +2018,22 @@ describe('BlockManager attempt projections (ADR-0024 §5, §7 — bead nocx-u7uh
     rows = 24,
   ) => ({ row, screenRevision, bufferKind, bufferInstance, cols, rows })
 
+  it('uses the backend elapsed duration when UTC timestamps step backwards during a command', () => {
+    const rec = manager.startBlock('sleep 2', '~', 0)
+    manager.bindAttempt('att-1')
+    manager.blockClosed('att-1')
+    manager.freezeFromAttempt(
+      attempt({
+        startedAt: '2026-11-11T16:30:47.360Z',
+        completedAt: '2026-11-11T16:30:49.286Z',
+        durationMs: 2024,
+      }),
+      0,
+    )
+    expect(rec.durationMs).toBe(2024)
+    expect(rec.el.querySelector('[title="2024ms"]')).not.toBeNull()
+  })
+
   it('reclaims an alternate-seated header before a deferred visual freeze', () => {
     const rec = manager.startBlock('make', '~', 3)
     manager.bindAttempt('att-1')
@@ -2221,6 +2335,50 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     const frozen = manager.freezeFromAttempt(attempt(), 4)
     expect(frozen).not.toBeNull()
     expect(closedOnScreen('att-1')).toBe(true)
+  })
+
+  it('keeps the leading marker across freezes and moves it when the leading block is cleared', () => {
+    const first = manager.startBlock('first', '~', 0)
+    manager.bindAttempt('first')
+    expect(first.el.dataset.firstEntry).toBe('true')
+    manager.blockClosed('first')
+    manager.freezeFromAttempt(attempt({ id: 'first' }), 0)
+    expect(first.el.dataset.firstEntry).toBe('true')
+
+    const second = manager.startBlock('second', '~', 0)
+    manager.bindAttempt('second')
+    expect(second.el.dataset.firstEntry).toBeUndefined()
+    manager.applyClearBoundary('second')
+    expect(first.el.dataset.firstEntry).toBeUndefined()
+    expect(second.el.dataset.firstEntry).toBe('true')
+    manager.clearAll()
+    expect(second.el.dataset.firstEntry).toBeUndefined()
+    expect(manager.startBlock('third', '~', 0).el.dataset.firstEntry).toBe('true')
+    manager.dispose()
+  })
+
+  it('a pasted burst keeps every early close until its authenticated completion', () => {
+    vi.useFakeTimers()
+    try {
+      const ids = Array.from({ length: 501 }, (_, i) => `burst-${i}`)
+      manager.startBlock(ids[0], '~', 0)
+      manager.bindAttempt(ids[0])
+      for (const id of ids) manager.blockClosed(id)
+      expect(manager.freezeFromAttempt(attempt({ id: ids[0] }), 0)).not.toBeNull()
+      expect(closedOnScreen(ids[0])).toBe(true)
+      for (const id of ids.slice(1)) {
+        manager.startBlock(id, '~', 0)
+        manager.bindAttempt(id)
+        manager.freezeFromAttempt(attempt({ id }), 0)
+        expect(manager.runningBlock).toBeNull()
+        expect(closedOnScreen(id), id).toBe(true)
+      }
+      expect(manager.blocks).toHaveLength(501)
+      expect(vi.getTimerCount(), 'completed commands leave no duration ticker').toBe(0)
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('a block.closed for a block this pane does not hold, or one already closed, changes nothing', () => {
@@ -2530,6 +2688,42 @@ describe('BlockManager.addAnswerBlock', () => {
     expect(h.el.textContent).not.toContain('sess-9bb9')
   })
 
+  it('draws a person\u2019s message in the seat they sent it, and the answer goes on below', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('what went wrong?', '/')
+    h.append('let me look')
+    h.steer('also check the second log')
+    h.append('line 3 is wrong')
+    // The message is between the prose written before it and the prose written
+    // after: one turn, one block, and the position in the flow is the claim
+    // about when the person spoke (ADR-anntnxdj decision 4).
+    expect(flowOf(h)).toEqual(['text:let me look', 'ui-person-message', 'text:line 3 is wrong'])
+    expect(h.el.querySelector('.ui-person-message__text')?.textContent).toBe(
+      'also check the second log',
+    )
+    // The label says whose words these are, so the line cannot be read as the
+    // answer's own.
+    expect(h.el.querySelector('.ui-person-message__label')?.textContent).toBe('You')
+  })
+
+  it('restates a message as waiting when the turn drops what its agent had queued', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('what is in the log?', '/')
+    h.append('let me look')
+    const line = h.steer('check the second log')
+    // Taken by the agent: the words are in this turn, unmarked.
+    expect(line.root.dataset.state).toBe('steered')
+    expect(line.root.querySelector('.ui-person-message__note')).toBeNull()
+    // The cancel dropped it: the SAME line says so — one line, one truth — and
+    // the run of prose above it is not disturbed.
+    line.markQueued()
+    expect(line.root.dataset.state).toBe('next_question')
+    expect(line.root.querySelector('.ui-person-message__note')?.textContent).toBe(
+      'asked when this answer ends',
+    )
+    expect(flowOf(h)).toEqual(['text:let me look', 'ui-person-message'])
+  })
+
   it('renders one child per call id, however many times the backend announces it', () => {
     const { manager } = newManager()
     const h = manager.addAnswerBlock('q', '/')
@@ -2548,6 +2742,28 @@ describe('BlockManager.addAnswerBlock', () => {
     // second time, so the same announcement arrives twice.
     h.toolCall(call)
     expect(flowOf(h)).toEqual(['call:files.read'])
+  })
+
+  it('renders distinct actions when the model reuses a call id', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    const first = {
+      callId: 'call_1',
+      actionEntryId: 'read-action',
+      tool: 'files.read',
+      effect: 'observe' as const,
+      opensBlock: false,
+    }
+    const second = {
+      ...first,
+      actionEntryId: 'edit-action',
+      tool: 'files.edit',
+      effect: 'mutate-reversible' as const,
+    }
+    h.toolCall(first)
+    h.toolCall(second)
+    h.toolCall(second)
+    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.edit'])
   })
 
   it('renders two calls when BOTH lack an id — an empty key is not an identity', () => {
@@ -2763,6 +2979,28 @@ describe('BlockManager.addAnswerBlock', () => {
     h.append('the answer')
     h.close('success')
     expect(h.el.querySelector('.cmd-answer-provenance')).toBeNull()
+  })
+
+  it.each([
+    [
+      { input: 104, output: 27, cacheRead: 40, cacheWrite: 8 },
+      '104 input · 27 output · 40 from cache',
+    ],
+    [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, '0 input · 0 output · 0 from cache'],
+  ])('shows stated usage facts, including zero counts', (usage, expected) => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.close('success', undefined, 'test-model', usage)
+    const row = h.el.querySelector('.cmd-agent-usage')
+    expect(row?.textContent).toBe(expected)
+    expect(row?.querySelector('.ui-meta')).not.toBeNull()
+  })
+
+  it('does not invent usage when the harness did not state any', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.close('success', undefined, 'test-model')
+    expect(h.el.querySelector('.cmd-agent-usage')).toBeNull()
   })
 
   it('clearAll removes answer blocks too', () => {
@@ -4723,7 +4961,7 @@ describe('backend-owned block rows', () => {
   const row = (text: string): Row =>
     wireRowOf(Array.from(text, (char) => [char, 1, true] as CellSpec))
 
-  function newManager() {
+  function newManager(reserve?: boolean) {
     const inner = document.createElement('div')
     const liveContainer = document.createElement('div')
     inner.appendChild(liveContainer)
@@ -4731,10 +4969,159 @@ describe('backend-owned block rows', () => {
     const manager = new BlockManager(inner, liveContainer, {
       snapshotStore: freshStore(),
       paintStoredRows: (block, rows) =>
-        paintStoredRows(block, rows, { metric: null, palette: DEFAULT_SNAPSHOT }),
+        paintStoredRows(block, rows, { metric: null, palette: DEFAULT_SNAPSHOT, reserve }),
     })
     return { inner, manager, liveContainer }
   }
+
+  it('accepts an advancing output mark that removes all echo without accepting its stale predecessor', () => {
+    const { manager, inner } = newManager()
+    const rec = manager.startBlock('echo', '~', 0)
+    manager.bindAttempt('echo-only')
+    const body = [0, 1].map((from) => JSON.stringify({ from, row: { text: 'echo' } })).join('\n')
+    const previous = parseStoredBlockRows(body, { truncated: null, payload: {} }, 'same')
+    const next = parseStoredBlockRows(
+      body,
+      { truncated: null, payload: { outputStartRow: 2 } },
+      'same',
+    )
+    try {
+      manager.applyStoredRows('echo-only', previous)
+      manager.applyStoredRows('echo-only', next)
+      expect(rec.storedRows).toBe(next)
+      expect(rec.el.querySelector('.cmd-output')).toBeNull()
+      manager.applyStoredRows('echo-only', previous)
+      expect(rec.storedRows).toBe(next)
+    } finally {
+      manager.dispose()
+      inner.remove()
+    }
+  })
+
+  it.each([false, true])(
+    'accepts full retention eviction with unchanged durable end (pending=%s)',
+    (pending) => {
+      const { manager, inner } = newManager()
+      const previous = {
+        lines: [0, 1].map((from) => ({ from, row: row(`retained-${from}`) })),
+        artifactVersion: 'same',
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        firstRow: 0,
+        lastRow: 1,
+        endRow: 2,
+        rowCount: 2,
+        retainedRanges: [{ from: 0, to: 2 }],
+      }
+      const evicted = {
+        ...previous,
+        lines: [],
+        firstRow: 0,
+        lastRow: 0,
+        rowCount: 0,
+        retainedRanges: [],
+      }
+      let rec
+      try {
+        if (!pending) {
+          rec = manager.startBlock('stream', '~', 0)
+          manager.bindAttempt('evicted')
+        }
+        manager.applyStoredRows('evicted', previous)
+        if (rec) expect(blockOutputText(rec.el)).toBe('retained-0\nretained-1')
+        manager.applyStoredRows('evicted', evicted)
+        if (!rec) {
+          rec = manager.startBlock('stream', '~', 0)
+          manager.bindAttempt('evicted')
+        }
+        expect(rec.storedRows?.lines).toEqual([])
+        expect(rec.storedRows?.retainedRanges).toEqual([])
+        expect(blockOutputText(rec.el)).toBe('')
+        expect(rec.el.querySelector('.cmd-output')).toBeNull()
+      } finally {
+        manager.dispose()
+        inner.remove()
+      }
+    },
+  )
+
+  it('clears evicted live ink while preserving an unloaded retained body', () => {
+    const { manager, inner } = newManager(false)
+    const rec = manager.startBlock('stream', '~', 0)
+    manager.bindAttempt('unloaded')
+    const previous = {
+      lines: [0, 1].map((from) => ({ from, row: row(`old-${from}`) })),
+      artifactVersion: 'same',
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+      firstRow: 0,
+      lastRow: 1,
+      endRow: 2,
+      rowCount: 2,
+      retainedRanges: [{ from: 0, to: 2 }],
+    }
+    const unloaded = {
+      ...previous,
+      lines: [],
+      firstRow: 2,
+      lastRow: 3,
+      endRow: 4,
+      retainedRanges: [{ from: 2, to: 4 }],
+    }
+    try {
+      manager.applyStoredRows('unloaded', previous)
+      const body = rec.el.querySelector('.cmd-output')
+      expect(body?.textContent).toBe('old-0old-1')
+      manager.applyStoredRows('unloaded', unloaded)
+      expect(rec.el.querySelector('.cmd-output')).toBe(body)
+      expect(body?.textContent).toBe('')
+      expect(body?.getAttribute('data-rows-count')).toBe('2')
+      expect(rec.storedRows?.lines).toEqual([])
+      expect(blockOutputText(rec.el)).toBe('')
+      expect(rec.el.querySelector('[data-output-empty]')).toBeNull()
+      manager.applyStoredRows('unloaded', previous)
+      expect(rec.storedRows?.endRow).toBe(4)
+      expect(body?.textContent).toBe('')
+      manager.applyStoredRows('unloaded', {
+        ...unloaded,
+        lines: [2, 3].map((from) => ({ from, row: row(`new-${from}`) })),
+      })
+      expect(blockOutputText(rec.el)).toBe('new-2\nnew-3')
+      expect(body?.textContent).toBe('new-2new-3')
+    } finally {
+      manager.dispose()
+      inner.remove()
+    }
+  })
+
+  it('paints a replacement artifact that holds fewer rows instead of keeping a stale cache', () => {
+    const { manager, inner } = newManager()
+    const rec = manager.startBlock('stream', '~', 0)
+    manager.bindAttempt('replaced')
+    const artifact = (count: number, label: string, version: string) =>
+      parseStoredBlockRows(
+        Array.from({ length: count }, (_, from) =>
+          JSON.stringify({ from, row: row(`${label}-${from}`) }),
+        ).join('\n'),
+        { state: 'sealed', truncated: null, payload: {} },
+        version,
+      )
+    try {
+      manager.applyStoredRows('replaced', artifact(4, 'old', 'old-artifact'))
+      expect(blockOutputText(rec.el)).toBe('old-0\nold-1\nold-2\nold-3')
+      // A replacement artifact's rows share no index with the cache it
+      // replaces, so a shorter one is what the store holds now — not an older
+      // read of the same rows.
+      manager.applyStoredRows('replaced', artifact(2, 'new', 'new-artifact'))
+      expect(rec.storedRows?.lines.map((line) => line.from)).toEqual([0, 1])
+      expect(blockOutputText(rec.el)).toBe('new-0\nnew-1')
+    } finally {
+      manager.dispose()
+      inner.remove()
+    }
+  })
 
   it('keeps the real input focused without focus transitions while retained output grows', () => {
     const { manager, inner, liveContainer } = newManager()
@@ -4777,11 +5164,24 @@ describe('backend-owned block rows', () => {
     const { manager, inner } = newManager()
     const earlier = {
       lines: [{ from: 0, row: row('earlier') }],
+      artifactVersion: 'grew',
       droppedRows: 0,
       lostRows: 0,
       truncated: null,
+      firstRow: 0,
+      lastRow: 0,
+      endRow: 1,
+      rowCount: 1,
+      retainedRanges: [{ from: 0, to: 1 }],
     }
-    const latest = { ...earlier, lines: [...earlier.lines, { from: 1, row: row('latest') }] }
+    const latest = {
+      ...earlier,
+      lines: [...earlier.lines, { from: 1, row: row('latest') }],
+      lastRow: 1,
+      endRow: 2,
+      rowCount: 2,
+      retainedRanges: [{ from: 0, to: 2 }],
+    }
     try {
       manager.setVisible(false)
       manager.applyStoredRows('entry-hidden', earlier)
@@ -4803,6 +5203,129 @@ describe('backend-owned block rows', () => {
           .map((line) => line.trimEnd()),
       ).toEqual(['earlier', 'latest'])
       expect(old.querySelector('.cmd-output')).toBeNull()
+    } finally {
+      manager.dispose()
+      inner.remove()
+    }
+  })
+
+  it("releases the live region only when it is the freezing block's own (nocx-3wmve)", () => {
+    const inner = document.createElement('div')
+    const liveContainer = document.createElement('div')
+    inner.appendChild(liveContainer)
+    document.body.appendChild(inner)
+    const manager = new BlockManager(inner, liveContainer, {
+      snapshotStore: freshStore(),
+      paintStoredRows: (block, rows) =>
+        paintStoredRows(block, rows, { metric: null, palette: DEFAULT_SNAPSHOT }),
+    })
+    const completed = {
+      id: 'att-a',
+      domain: mintDomain({
+        lane: 'test-lane',
+        lifecycle: 'prompt_ready',
+        domain: 'test-domain',
+        epoch: 1,
+      }) as IntegrationDomain,
+      state: 'completed' as const,
+      exitCode: 0,
+      fence: 'a'.repeat(64),
+    }
+    try {
+      // A runs, completes, and waits for its block.closed (the sealed rows are
+      // still on the wire, which is what the freeze now waits for).
+      manager.startBlock('printf a', '~', 0)
+      manager.bindAttempt('att-a')
+      manager.freezeFromAttempt(completed, 0)
+      // B starts and the live region becomes B's body.
+      const b = manager.startBlock('printf b', '~', 0)
+      manager.bindAttempt('att-b')
+      expect(liveContainer.parentElement).toBe(b.el)
+
+      // A's close lands while B owns the grid. It may not take B's region.
+      manager.blockClosed('att-a')
+
+      expect(liveContainer.parentElement).toBe(b.el)
+      expect(b.el.contains(liveContainer)).toBe(true)
+    } finally {
+      inner.remove()
+      manager.dispose()
+    }
+  })
+
+  it('enters the reader hold before any DOM change of the freeze (nocx-3wmve)', () => {
+    const inner = document.createElement('div')
+    const liveContainer = document.createElement('div')
+    inner.appendChild(liveContainer)
+    document.body.appendChild(inner)
+    const order: string[] = []
+    const manager = new BlockManager(inner, liveContainer, {
+      snapshotStore: freshStore(),
+      paintStoredRows: (block, rows) =>
+        paintStoredRows(block, rows, { metric: null, palette: DEFAULT_SNAPSHOT }),
+      holdReaderPlace: (mutate) => {
+        order.push('hold')
+        mutate()
+      },
+    })
+    const insert = inner.insertBefore.bind(inner)
+    inner.insertBefore = ((node: Node, child: Node | null) => {
+      order.push('dom')
+      return insert(node, child)
+    }) as typeof inner.insertBefore
+    const replace = inner.replaceChild.bind(inner)
+    inner.replaceChild = ((node: Node, old: Node) => {
+      order.push('dom')
+      return replace(node, old)
+    }) as typeof inner.replaceChild
+    try {
+      manager.startBlock('printf rows', '~', 0)
+      manager.bindAttempt('entry-order')
+      order.length = 0
+      closeRunningBlock(manager)
+      // The region leaving its block, the header going back and the element
+      // swap are ONE change: every DOM move of the freeze happens inside the
+      // hold, so the anchor is taken before the first of them.
+      expect(order[0]).toBe('hold')
+      expect(order).toContain('dom')
+    } finally {
+      inner.remove()
+      manager.dispose()
+    }
+  })
+
+  it('freezes a block whole: the element that arrives already carries its rows', () => {
+    const { manager, inner } = newManager()
+    manager.startBlock('printf rows', '~', 0)
+    manager.bindAttempt('entry-whole')
+    manager.applyStoredRows('entry-whole', {
+      lines: [
+        { from: 0, row: row('first line') },
+        { from: 1, row: row('second line') },
+      ],
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    })
+    try {
+      // THE NODE THE SWAP HANDS OVER, AS IT ARRIVED. A reader scrolled into a
+      // running command's output is reading rows of exactly this block, so a
+      // block that arrives bodyless takes their place in the transcript away
+      // for as long as the paint takes — and the first layout read in that
+      // window clamps them to the top of the history (nocx-3wmve; measured in
+      // e2e/scroll-anchor-while-running.spec.ts at scrollTop 5956 -> 2672).
+      const arrived: Array<{ node: HTMLElement; body: boolean }> = []
+      const replaceChild = inner.replaceChild.bind(inner)
+      inner.replaceChild = ((node: Node, old: Node) => {
+        if (node instanceof HTMLElement) {
+          arrived.push({ node, body: node.querySelector('.cmd-output') !== null })
+        }
+        return replaceChild(node, old)
+      }) as typeof inner.replaceChild
+      closeRunningBlock(manager)
+      expect(arrived).toHaveLength(1)
+      expect(arrived[0].body, 'the frozen block arrived without its rows').toBe(true)
+      expect(blockOutputText(arrived[0].node)).toContain('second line')
     } finally {
       manager.dispose()
       inner.remove()
@@ -4972,6 +5495,229 @@ describe('backend-owned block rows', () => {
     expect(blockOutputText(frozen.el)).toBe('first \nsecond')
   })
 
+  it('a screen that grows takes its rows back out of the body (nocx-4y82c.1.1)', () => {
+    // A pane that GROWS pulls rows back out of history onto the top of the
+    // screen, so the painted screen has passed two fewer rows of the block.
+    // The body must stop painting them — the grid shows them again, and a
+    // hold that only ever widened left the same two lines in both bodies for
+    // a frame (measured on webkit under load: `GET-207, GET-208` in the body
+    // and the same two rows at the top of the grid).
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    const four = {
+      lines: [
+        { from: 0, row: row('first ') },
+        { from: 1, row: row('second') },
+        { from: 2, row: row('third ') },
+        { from: 3, row: row('fourth') },
+      ],
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    }
+    manager.applyStoredRows('entry-stream', four, 4)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond\nthird \nfourth')
+
+    // The screen grew by two rows: two rows are back on it, and the body is
+    // one continuous run again only if it stops at the row the screen's top
+    // now names.
+    expect(manager.holdStoredRows('entry-stream', 2)).toBe(true)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')
+
+    // And the screen departing them again paints them back in the same task.
+    expect(manager.holdStoredRows('entry-stream', 4)).toBe(true)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond\nthird \nfourth')
+    // A count that did not move is not a paint.
+    expect(manager.holdStoredRows('entry-stream', 4)).toBe(false)
+  })
+
+  it('a paint handed the whole artifact shows only what the screen passed (nocx-4y82c.1.1)', () => {
+    // The binding and the deferred-visibility flush both arrive at the one
+    // paint door with the whole artifact — not the slice a delivery carries —
+    // and a running block may show only the rows the painted screen has
+    // passed. Measured on webkit under load: a late binding painted the full
+    // 208 rows while the hold said 207, and the body showed the two rows the
+    // grid still had.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    const four = {
+      lines: [
+        { from: 0, row: row('first ') },
+        { from: 1, row: row('second') },
+        { from: 2, row: row('third ') },
+        { from: 3, row: row('fourth') },
+      ],
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    }
+    manager.applyStoredRows('entry-stream', four, 4)
+    expect(manager.holdStoredRows('entry-stream', 2)).toBe(true)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')
+
+    manager.paintStoredRows(manager.runningBlock!.el, four)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')
+  })
+
+  it("maps the hold through the artifact's own first row (nocx-4y82c.1.1)", () => {
+    // `from` counts from the block's first output row, but a record whose head
+    // was lost starts later: `from: 2` is the block's third row. Slicing by
+    // the hold alone paints two rows past the painted screen, and the body
+    // and the grid show the same lines — the overlap the gate's chromium run
+    // caught as GET-207, GET-208 twice.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    const late = {
+      lines: [
+        { from: 2, row: row('third ') },
+        { from: 3, row: row('fourth') },
+        { from: 4, row: row('fifth ') },
+        { from: 5, row: row('sixth ') },
+      ],
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    }
+    manager.applyStoredRows('entry-stream', late, 4)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('third \nfourth')
+
+    expect(manager.holdStoredRows('entry-stream', 5)).toBe(true)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('third \nfourth\nfifth ')
+  })
+
+  it('places the hold in the stream coordinate the record uses (nocx-4y82c.1.10)', () => {
+    // The block's first output row is `fromRow` in the ordered rows stream —
+    // the coordinate a stored row's `from` uses — so a record numbered from a
+    // later stream row must not be sliced as if it started at zero, and one
+    // whose head was lost must still stop where the painted screen stops.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    manager.setOutputStartAnchor(
+      'entry-stream',
+      {
+        entryId: 'entry-stream',
+        row: 2,
+        fromRow: 5,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: 80,
+        rows: 24,
+      },
+      0,
+    )
+    const rows = (from: number, texts: string[]) => ({
+      lines: texts.map((text, i) => ({ from: from + i, row: row(text) })),
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    })
+    manager.applyStoredRows('entry-stream', rows(5, ['a', 'b', 'c', 'd', 'e']), 4)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('a\nb\nc\nd')
+
+    // The head was lost: the record starts at stream row 7, two block rows on.
+    manager.applyStoredRows('entry-stream', rows(7, ['c', 'd', 'e']), 4)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('c\nd')
+  })
+
+  it('a response parked before the binding keeps its hold (nocx-4y82c.1.1)', () => {
+    // The delivery arrives before the attempt is bound: `blockForAttempt`
+    // finds nothing, so the rows are parked — with the hold the painted frame
+    // gave them. Draining the parking without it painted the whole artifact
+    // over rows the grid still showed, and a quiet command kept the overlap
+    // until its next frame, because binding never widens the hold.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    const four = {
+      lines: [
+        { from: 0, row: row('first ') },
+        { from: 1, row: row('second') },
+        { from: 2, row: row('third ') },
+        { from: 3, row: row('fourth') },
+      ],
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    }
+    manager.applyStoredRows('entry-stream', four, 2)
+    manager.bindAttempt('entry-stream')
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')
+  })
+
+  it('a gapped artifact paints only the rows the screen passed (nocx-4y82c.1.1)', () => {
+    // A capped artifact keeps a head and a tail with a gap (from 0, 1, 900,
+    // 901). A pane that grew pulled 900-901 back onto the grid, so the hold is
+    // 900; slicing by array length painted all four and duplicated the tail
+    // over rows the grid was showing.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    const gapped = {
+      lines: [
+        { from: 0, row: row('a') },
+        { from: 1, row: row('b') },
+        { from: 900, row: row('y') },
+        { from: 901, row: row('z') },
+      ],
+      droppedRows: 898,
+      lostRows: 0,
+      truncated: 'cap' as const,
+    }
+    manager.applyStoredRows('entry-stream', gapped, 900)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('a\nb')
+
+    // The tail comes back as the screen departs it.
+    expect(manager.holdStoredRows('entry-stream', 901)).toBe(true)
+    expect(blockOutputText(manager.runningBlock!.el)).toBe('a\nb\ny')
+  })
+
+  it('places a block from the anchor row, which is already absolute (nocx-4y82c.1.10)', () => {
+    // A session that had scrolled before the command: the backend's
+    // `screenRowAnchorLocked` emits `Row = base + cursorRow`, so `row` is
+    // already absolute in the shared screen coordinate and adding the stream
+    // counter (`fromRow`) again would place the block 80 rows too low.
+    const { manager } = newManager()
+    manager.startBlock('printf rows', '/repo', 0)
+    manager.bindAttempt('entry-stream')
+    manager.setOutputStartAnchor(
+      'entry-stream',
+      {
+        entryId: 'entry-stream',
+        row: 105,
+        fromRow: 80,
+        screenRevision: 5,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: 80,
+        rows: 24,
+      },
+      0,
+    )
+    const emptyRow = { cells: [], wrap: false }
+    const snapshot = {
+      revision: 10,
+      geometry: { cols: 80, rows: 24, cellWidthPx: 8, cellHeightPx: 17, revision: 10 },
+      state: {
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        baseRow: 100,
+        bracketedPaste: false,
+        mouseTracking: false,
+        pointerShape: null,
+        title: null,
+        cwd: null,
+      },
+      rows: [],
+      rowAt: () => emptyRow,
+    } as unknown as Parameters<typeof manager.acceptOutputStartFrame>[0]
+    manager.acceptOutputStartFrame(snapshot)
+    expect(manager.runningBlock!.outputStart).toBe(105)
+  })
+
   it("keeps the body's order: its rows above the live region, on every growth (ADR-0091)", () => {
     // `paintStoredRows` replaces `.cmd-output` on each block.grew, so the rows
     // it appends land after the live region unless the seat is restored with
@@ -5013,14 +5759,10 @@ describe('backend-owned block rows', () => {
     expect(liveContainer.previousElementSibling).toBe(frozen.el)
   })
 
-  it('never lets a block.grew fetch that resolves late shrink an already-painted block', () => {
-    // terminal-content.ts refetches the whole artifact on every block.grew /
-    // block.closed and applies whatever comes back; two in-flight requests
-    // for the same entry can resolve in either order. Simulated here by
-    // calling applyStoredRows with the LARGER delivery first (as if its
-    // fetch, dispatched second, resolved first) and the smaller one after
-    // (its earlier fetch, resolving late) — the block must keep the rows it
-    // already has.
+  it('never lets a delivery whose durable end is behind the accepted one shrink a painted block', () => {
+    // A block never shrinks below the rows it has accepted: the durable end a
+    // delivery reports is what makes it the newer of the two, so a delivery
+    // whose end is behind the accepted one can only be an older read.
     const { manager } = newManager()
     manager.startBlock('printf rows', '/repo', 0)
     manager.bindAttempt('entry-stream')
@@ -5030,9 +5772,15 @@ describe('backend-owned block rows', () => {
         { from: 0, row: row('first ') },
         { from: 1, row: row('second') },
       ],
+      artifactVersion: 'grew',
       droppedRows: 0,
       lostRows: 0,
       truncated: null,
+      firstRow: 0,
+      lastRow: 1,
+      endRow: 2,
+      rowCount: 2,
+      retainedRanges: [{ from: 0, to: 2 }],
     })
     expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')
 
@@ -5040,9 +5788,15 @@ describe('backend-owned block rows', () => {
     // had appended.
     manager.applyStoredRows('entry-stream', {
       lines: [{ from: 0, row: row('first ') }],
+      artifactVersion: 'grew',
       droppedRows: 0,
       lostRows: 0,
       truncated: null,
+      firstRow: 0,
+      lastRow: 0,
+      endRow: 1,
+      rowCount: 1,
+      retainedRanges: [{ from: 0, to: 1 }],
     })
 
     expect(blockOutputText(manager.runningBlock!.el)).toBe('first \nsecond')

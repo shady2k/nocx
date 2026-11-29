@@ -11,10 +11,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, fireEvent, waitFor } from '@solidjs/testing-library'
-import { createSignal } from 'solid-js'
+import { batch, createSignal } from 'solid-js'
 import { clearToasts } from './ui/toast'
+import { RpcError, TransportUnavailableError } from './dispatcher'
+import type { PaneConnection } from './generated/pane.connection'
+import type { ActiveOrigin } from './pane-content'
 import type { TunnelOpenResult } from './generated/tunnel.open'
-import { LOCAL_TARGET_ID } from './ports-client'
 import type { PortsStatusResult } from './generated/ports.status'
 import {
   PortsPanel,
@@ -52,7 +54,6 @@ const discoveryFixture = (
   lastSampleAt: null,
   paused: false,
   visible: true,
-  connLost: false,
   ...over,
 })
 
@@ -60,12 +61,13 @@ const statusFixture = (
   over: Partial<PortsStatusResult['discovery']> = {},
   extra: Partial<PortsStatusResult> = {},
 ): PortsStatusResult => ({
-  profileId: 'ssh:p1:1',
+  paneId: 'ssh:p1:1',
   host: 'host.example',
   discovery: discoveryFixture(over),
-  forwards: [],
   ...extra,
 })
+
+const LOCAL_PANE = 'local-pane'
 
 const listenerFixture = (
   port: number,
@@ -94,6 +96,7 @@ const runningRecord = (over: Partial<TunnelOpenResult> = {}): TunnelOpenResult =
 
 function fakeServices(over: Partial<PortsPanelServices> = {}): PortsPanelServices {
   return {
+    listForwards: vi.fn().mockResolvedValue({ forwards: [] }),
     status: vi.fn().mockResolvedValue(statusFixture()),
     sample: vi.fn().mockResolvedValue(statusFixture()),
     pause: vi.fn().mockResolvedValue({}),
@@ -125,17 +128,27 @@ function renderPanel(services: PortsPanelServices, over: Partial<PortsPanelProps
   const pause = createPortsPauseControl()
   const filter = over.filter ?? createPortsFilterControl()
   const PortsFilter = createPortsFilter(filter)
+  // Built as ONE object rather than spread into the JSX: a partial spread
+  // makes every prop optional in the resulting type, and `activeOrigin` is
+  // required — a panel handed no axis would gate on nothing and ask a raw
+  // host for ports (ALX-1852).
+  const props: PortsPanelProps = {
+    paneId: () => 'ssh:p1:1',
+    savedProfileId: () => (over.paneId?.() === LOCAL_PANE ? null : 'ssh:p1:1'),
+    isLocal: () => over.paneId?.() === LOCAL_PANE,
+    // No origin by default: this suite's axis cases hand one in, and the
+    // rest model a surface with nothing to gate on.
+    activeOrigin: () => null,
+    services,
+    visible: () => true,
+    pause,
+    filter,
+    ...over,
+  }
   return render(() => (
     <>
       <PortsFilter />
-      <PortsPanel
-        profileId={() => 'ssh:p1:1'}
-        services={services}
-        visible={() => true}
-        pause={pause}
-        {...over}
-        filter={filter}
-      />
+      <PortsPanel {...props} />
     </>
   ))
 }
@@ -183,20 +196,6 @@ describe('PortsPanel — detected rows', () => {
     await waitFor(() => expect(screen.getByText('Nothing is listening')).toBeTruthy())
   })
 
-  it('a refused host renders the refusal and offers Retry', async () => {
-    const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture({
-          state: 'permission-or-policy-refused',
-          classification: 'additional sessions refused',
-        }),
-      ),
-    })
-    renderPanel(services)
-    await waitFor(() => expect(screen.getByText('Discovery refused on this host')).toBeTruthy())
-    expect(screen.getByText('additional sessions refused')).toBeTruthy()
-  })
-
   it('the forward action on a detected row reaches the client method and changes that row in place', async () => {
     const openForward = vi.fn().mockResolvedValue(runningRecord())
     const services = fakeServices({
@@ -235,7 +234,11 @@ describe('PortsPanel — detected rows', () => {
   it('a busy local port falls back to an allocated loopback port', async () => {
     const openForward = vi
       .fn()
-      .mockRejectedValueOnce(new Error('listen tcp 127.0.0.1:6768: bind: address already in use'))
+      .mockRejectedValueOnce(
+        new RpcError('listen tcp 127.0.0.1:6768: bind: address already in use', -32603, {
+          reason: 'address-in-use',
+        }),
+      )
       .mockResolvedValueOnce(
         runningRecord({
           requestedBind: { host: '127.0.0.1', port: 0 },
@@ -263,6 +266,30 @@ describe('PortsPanel — detected rows', () => {
       (r.textContent ?? '').includes('6768'),
     )
     expect(rows).toHaveLength(1)
+  })
+
+  it('an "address already in use" MESSAGE alone is not a reason to retry', async () => {
+    // The old rule was a regex over this exact prose. A plain Error carries
+    // no typed cause (contracts/tunnel.error.schema.json), so the panel must
+    // report the failure rather than silently opening a second port.
+    const openForward = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('listen tcp 127.0.0.1:6768: bind: address already in use'))
+    const services = fakeServices({
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
+      openForward,
+    })
+    renderPanel(services)
+    await waitFor(() => expect(screen.getByText('0.0.0.0:6768')).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId('ports-forward'))
+
+    // The failure reaching the person is the observable the retry would have
+    // pre-empted; assert on it, then on the single call.
+    await waitFor(() =>
+      expect(listingToasts.some((t) => /address already in use/.test(t.message))).toBe(true),
+    )
+    expect(openForward).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -326,41 +353,56 @@ describe('PortsPanel — loading and refresh (nocx-wzc4.9)', () => {
     }
   })
 
-  it('a backend-reported pause stops the status poll (nocx-wzc4.11)', async () => {
+  it('retries visibility when the first status arrives after the helper is ready', async () => {
+    const visible = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('helper unavailable'))
+      .mockResolvedValue({})
+    const status = vi.fn().mockResolvedValue(statusFixture({ visible: false }))
+    renderPanel(fakeServices({ status, visible }))
+
+    await waitFor(() => expect(visible).toHaveBeenCalledTimes(2))
+    expect(visible).toHaveBeenLastCalledWith('ssh:p1:1', true)
+  })
+
+  it('a backend-reported pause stops the status poll and keeps the forward list current', async () => {
     // The header action is Refresh now, so nothing in the renderer flips this;
     // the control only REFLECTS a pause the backend reports, and the poll must
     // still honour it.
     vi.useFakeTimers()
     try {
       const status = vi.fn().mockResolvedValue(statusFixture({ state: 'available', paused: true }))
-      const services = fakeServices({ status })
-      renderPanel(services)
+      const listForwards = vi.fn().mockResolvedValue({ forwards: [] })
+      renderPanel(fakeServices({ status, listForwards }))
       await vi.advanceTimersByTimeAsync(0)
+      const listsAfterFirst = listForwards.mock.calls.length
+      expect(listsAfterFirst).toBeGreaterThan(0)
       const callsAfterFirst = status.mock.calls.length
       expect(callsAfterFirst).toBeGreaterThan(0)
 
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2)
       expect(status.mock.calls.length).toBe(callsAfterFirst)
+      expect(listForwards).toHaveBeenCalledTimes(listsAfterFirst + 2)
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('a failure state offers exactly one Retry, and the body offers no toolbar copy', async () => {
+  it('an unavailable probe offers no Retry or duplicate toolbar controls', async () => {
     const services = fakeServices({
       status: vi.fn().mockResolvedValue(
         statusFixture({
-          state: 'permission-or-policy-refused',
-          classification: 'additional sessions refused',
+          state: 'unavailable',
+          classification: 'no probe tool usable on this host',
         }),
       ),
     })
     renderPanel(services)
-    await waitFor(() => expect(screen.getByText('Discovery refused on this host')).toBeTruthy())
+    await waitFor(() =>
+      expect(screen.getByText('Could not determine what is listening')).toBeTruthy(),
+    )
 
-    // Retry exists exactly where it belongs: inside the failure state. The
-    // toolbar copy (ports-retry) and the body Pause button are gone.
-    expect(screen.getAllByText('Retry')).toHaveLength(1)
+    expect(screen.queryByText('Retry')).toBeNull()
     expect(screen.queryByTestId('ports-retry')).toBeNull()
     expect(screen.queryByTestId('ports-pause')).toBeNull()
   })
@@ -406,7 +448,9 @@ describe('PortsPanel — loading and refresh (nocx-wzc4.9)', () => {
   it('a failed status fetch raises one Toast, not one per poll tick (nocx-8sudy)', async () => {
     vi.useFakeTimers()
     try {
-      const status = vi.fn().mockRejectedValue(new Error('rpc: tunnel is closed'))
+      // A socket that dropped is the dispatcher's OWN class — the panel reads
+      // that, never the words "closed" or "not connected" (C26).
+      const status = vi.fn().mockRejectedValue(new TransportUnavailableError())
       const services = fakeServices({ status })
       renderPanel(services)
       // The first fetch fails immediately (refresh runs on mount).
@@ -417,8 +461,26 @@ describe('PortsPanel — loading and refresh (nocx-wzc4.9)', () => {
       // mapped, not dropped (AGENTS.md: a soft degrade must be visible;
       // nocx-8sudy BRIEF-2). A dropped connection is one case.
       expect(listingToasts[0].message).toBe('Could not read the ports — the connection was lost.')
-      expect(listingToasts[0].message).not.toContain('rpc:')
       // The failure persists across polls — the toast must not restack.
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3)
+      expect(listingToasts.length).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an untyped failure is quoted into ONE open sentence — its prose decides nothing', async () => {
+    // The sentence a failure earns is chosen by the wire's reason, the
+    // dispatcher's typed loss, and nothing else (C26). A message that spells
+    // a lost connection in English earns the OPEN sentence, with the
+    // backend's own words appended so the diagnostic survives.
+    vi.useFakeTimers()
+    try {
+      const status = vi.fn().mockRejectedValue(new Error('rpc: tunnel is closed'))
+      renderPanel(fakeServices({ status }))
+      await vi.advanceTimersByTimeAsync(0)
+      await waitFor(() => expect(listingToasts.length).toBe(1))
+      expect(listingToasts[0].message).toBe('Could not read the ports (rpc: tunnel is closed).')
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3)
       expect(listingToasts.length).toBe(1)
     } finally {
@@ -500,25 +562,21 @@ describe('PortsPanel — forwards', () => {
       .fn()
       .mockResolvedValue(runningRecord({ id: 'fwd-retried', destination: 'host.example:5432' }))
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [listenerFixture(5432)] },
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(5432)] })),
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({
-                  id: 'fwd-lost',
-                  destination: 'host.example:5432',
-                  requestedBind: { host: '127.0.0.1', port: 5432 },
-                }),
-                state: 'stopped' as const,
-                stopReason: 'connection lost' as const,
-                error: 'connection closed',
-              },
-            ],
+            ...runningRecord({
+              id: 'fwd-lost',
+              destination: 'host.example:5432',
+              requestedBind: { host: '127.0.0.1', port: 5432 },
+            }),
+            state: 'stopped' as const,
+            stopReason: 'connection lost' as const,
+            error: 'connection closed',
           },
-        ),
-      ),
+        ],
+      }),
       openForward,
     })
     renderPanel(services)
@@ -553,25 +611,20 @@ describe('PortsPanel — forwards', () => {
   it('a self-stopped forward whose port is no longer detected stays visible, with its reason and Retry', async () => {
     const openForward = vi.fn().mockResolvedValue(runningRecord())
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [] },
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({
-                  id: 'fwd-lost',
-                  destination: 'host.example:5432',
-                  requestedBind: { host: '127.0.0.1', port: 5432 },
-                }),
-                state: 'stopped' as const,
-                stopReason: 'error' as const,
-                error: 'remote refused the channel',
-              },
-            ],
+            ...runningRecord({
+              id: 'fwd-lost',
+              destination: 'host.example:5432',
+              requestedBind: { host: '127.0.0.1', port: 5432 },
+            }),
+            state: 'stopped' as const,
+            stopReason: 'error' as const,
+            error: 'remote refused the channel',
           },
-        ),
-      ),
+        ],
+      }),
       openForward,
     })
     renderPanel(services)
@@ -604,26 +657,21 @@ describe('PortsPanel — forwards', () => {
     // what has already been done.
     const dest = '192.0.2.93:9993'
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [] },
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({
-                  id: 'fwd-first',
-                  destination: dest,
-                  requestedBind: { host: '127.0.0.1', port: 39871 },
-                }),
-                state: 'stopped' as const,
-                stopReason: 'connection lost' as const,
-                error: 'ssh: connection lost',
-              },
-              runningRecord({ id: 'fwd-live', destination: dest }),
-            ],
+            ...runningRecord({
+              id: 'fwd-first',
+              destination: dest,
+              requestedBind: { host: '127.0.0.1', port: 39871 },
+            }),
+            state: 'stopped' as const,
+            stopReason: 'connection lost' as const,
+            error: 'ssh: connection lost',
           },
-        ),
-      ),
+          runningRecord({ id: 'fwd-live', destination: dest }),
+        ],
+      }),
     })
     renderPanel(services)
     await waitFor(() => expect(screen.getByText('Orphaned forwards')).toBeTruthy())
@@ -640,26 +688,22 @@ describe('PortsPanel — forwards', () => {
   it('a detected row shows the RUNNING forward, never a stale failure for the same destination', async () => {
     const dest = 'host.example:6768'
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [listenerFixture(6768)] },
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({
-                  id: 'fwd-lost',
-                  destination: dest,
-                  requestedBind: { host: '127.0.0.1', port: 6768 },
-                }),
-                state: 'stopped' as const,
-                stopReason: 'connection lost' as const,
-                error: 'connection closed',
-              },
-              runningRecord({ id: 'fwd-live', destination: dest }),
-            ],
+            ...runningRecord({
+              id: 'fwd-lost',
+              destination: dest,
+              requestedBind: { host: '127.0.0.1', port: 6768 },
+            }),
+            state: 'stopped' as const,
+            stopReason: 'connection lost' as const,
+            error: 'connection closed',
           },
-        ),
-      ),
+          runningRecord({ id: 'fwd-live', destination: dest }),
+        ],
+      }),
     })
     renderPanel(services)
     // The port's own row carries the LIVE forward: Stop is reachable, the
@@ -676,21 +720,17 @@ describe('PortsPanel — forwards', () => {
 
   it('a user stop offers no retry — the row is simply back to un-forwarded', async () => {
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [listenerFixture(5432)] },
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(5432)] })),
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({ id: 'fwd-user', destination: 'host.example:5432' }),
-                state: 'stopped' as const,
-                stopReason: 'user' as const,
-                error: null,
-              },
-            ],
+            ...runningRecord({ id: 'fwd-user', destination: 'host.example:5432' }),
+            state: 'stopped' as const,
+            stopReason: 'user' as const,
+            error: null,
           },
-        ),
-      ),
+        ],
+      }),
     })
     renderPanel(services)
     await waitFor(() => expect(screen.getByText('0.0.0.0:5432')).toBeTruthy())
@@ -708,20 +748,15 @@ describe('PortsPanel — forwards', () => {
       error: null,
     })
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          { listeners: [] },
-          {
-            forwards: [
-              runningRecord({
-                id: 'fwd-orphan',
-                destination: 'host.example:9999',
-                actualBind: { host: '127.0.0.1', port: 9999 },
-              }),
-            ],
-          },
-        ),
-      ),
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
+          runningRecord({
+            id: 'fwd-orphan',
+            destination: 'host.example:9999',
+            actualBind: { host: '127.0.0.1', port: 9999 },
+          }),
+        ],
+      }),
       stopForward,
     })
     renderPanel(services)
@@ -741,23 +776,18 @@ describe('PortsPanel — forwards', () => {
     const caveat =
       'bind address 0.0.0.0 requested but not verified: the server may have bound a different address (GatewayPorts), so a URL built from this forward may only work on the server'
     const services = fakeServices({
-      status: vi.fn().mockResolvedValue(
-        statusFixture(
-          {},
+      listForwards: vi.fn().mockResolvedValue({
+        forwards: [
           {
-            forwards: [
-              {
-                ...runningRecord({
-                  id: 'fwd-remote',
-                  direction: 'remote',
-                  destination: 'host.example:5901',
-                }),
-                caveat,
-              },
-            ],
+            ...runningRecord({
+              id: 'fwd-remote',
+              direction: 'remote',
+              destination: 'host.example:5901',
+            }),
+            caveat,
           },
-        ),
-      ),
+        ],
+      }),
     })
     renderPanel(services)
     await waitFor(() => expect(screen.getByTestId('forwarded-row')).toBeTruthy())
@@ -772,12 +802,52 @@ describe('PortsPanel — forwards', () => {
     expect(note.closest('.ui-marker-list__item')?.getAttribute('data-tone')).toBe('note')
   })
 
+  it('draws the shared axis card, not a line of its own, when a read says helper-unavailable', async () => {
+    // The race ALX-1852 closes: the answer arrives before the connection's
+    // own observation has caught up. The panel draws the SAME card Files and
+    // Git draw — its waiting state, because no axis sentence has arrived to
+    // quote — and raises no toast.
+    const record = runningRecord({ id: 'fwd-orphan' })
+    const status = vi
+      .fn()
+      .mockRejectedValue(
+        new RpcError('helper unavailable', -32602, { reason: 'helper-unavailable' }),
+      )
+    const listForwards = vi
+      .fn()
+      .mockResolvedValueOnce({ forwards: [record] })
+      .mockResolvedValue({ forwards: [] })
+    const stopForward = vi
+      .fn()
+      .mockResolvedValue({ ...record, state: 'stopped', stopReason: 'user' })
+    renderPanel(fakeServices({ status, listForwards, stopForward }))
+
+    const card = await screen.findByTestId('ports-helper-axis')
+    expect(card.closest('section')?.textContent).toContain('Detected')
+    expect(card.getAttribute('data-helper')).toBe('starting')
+    expect(screen.getByText('Orphaned forwards')).toBeTruthy()
+    expect(screen.getByTestId('forwarded-row').getAttribute('data-state')).toBe('forwarded')
+    expect(screen.queryByTestId('ports-loading')).toBeNull()
+    expect(listingToasts).toEqual([])
+
+    fireEvent.click(screen.getByTestId('ports-stop'))
+    await waitFor(() => expect(stopForward).toHaveBeenCalledWith(record.id))
+    await waitFor(() => expect(screen.queryByTestId('forwarded-row')).toBeNull())
+  })
+
+  it('shows detected listeners when reading forwards fails', async () => {
+    const status = vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] }))
+    const listForwards = vi.fn().mockRejectedValue(new Error('forward list unavailable'))
+    renderPanel(fakeServices({ status, listForwards }))
+
+    expect(await screen.findByText('0.0.0.0:6768')).toBeTruthy()
+    expect(listForwards).toHaveBeenCalled()
+  })
+
   it('a clean bind renders no caveat chrome', async () => {
     const { container } = renderPanel(
       fakeServices({
-        status: vi
-          .fn()
-          .mockResolvedValue(statusFixture({}, { forwards: [runningRecord({ id: 'fwd-clean' })] })),
+        listForwards: vi.fn().mockResolvedValue({ forwards: [runningRecord({ id: 'fwd-clean' })] }),
       }),
     )
     await waitFor(() => expect(screen.getByTestId('forwarded-row')).toBeTruthy())
@@ -795,7 +865,7 @@ describe('PortsPanel — active-tab scope', () => {
       .mockResolvedValue(statusFixture({ state: 'available', listeners: [listenerFixture(22)] }))
     const services = fakeServices({ status })
     const [pid, setPid] = createSignal<string | null>('ssh:p1:1')
-    renderPanel(services, { profileId: pid })
+    renderPanel(services, { paneId: pid })
     await waitFor(() => expect(screen.getByText('0.0.0.0:22')).toBeTruthy())
 
     setPid(null)
@@ -814,7 +884,7 @@ describe('PortsPanel — active-tab scope', () => {
       .mockResolvedValue(statusFixture({ state: 'available' }))
     const services = fakeServices({ status })
     const [pid, setPid] = createSignal<string | null>('ssh:p1:1')
-    renderPanel(services, { profileId: pid })
+    renderPanel(services, { paneId: pid })
     await waitFor(() => expect(screen.getByText('0.0.0.0:22')).toBeTruthy())
 
     setPid('ssh:p2:2')
@@ -838,7 +908,7 @@ describe('PortsPanel — active-tab scope', () => {
       .mockResolvedValue(statusFixture({ state: 'available' }))
     const services = fakeServices({ status })
     const [pid, setPid] = createSignal<string | null>('ssh:p1:1')
-    renderPanel(services, { profileId: pid })
+    renderPanel(services, { paneId: pid })
 
     setPid('ssh:p2:2')
     await waitFor(() => expect(status).toHaveBeenCalledWith('ssh:p2:2'))
@@ -854,7 +924,7 @@ describe('PortsPanel — active-tab scope', () => {
     const services = fakeServices({ visible })
     const [pid, setPid] = createSignal<string | null>('ssh:p1:1')
     const [vis, setVis] = createSignal(true)
-    renderPanel(services, { profileId: pid, visible: vis })
+    renderPanel(services, { paneId: pid, visible: vis })
 
     await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', true))
     setVis(false)
@@ -904,18 +974,20 @@ describe('PortsPanel — the local machine (nocx-wzc4.8)', () => {
       .mockResolvedValue(
         statusFixture(
           { state: 'available', listeners: [listenerFixture(22)] },
-          { profileId: LOCAL_TARGET_ID, host: 'my-machine' },
+          { paneId: LOCAL_PANE, host: 'my-machine' },
         ),
       )
     const openForward = vi.fn()
-    const services = fakeServices({ status, openForward })
-    renderPanel(services, { profileId: () => LOCAL_TARGET_ID })
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [] })
+    const services = fakeServices({ status, openForward, listForwards })
+    renderPanel(services, { paneId: () => LOCAL_PANE })
 
-    await waitFor(() => expect(status).toHaveBeenCalledWith(LOCAL_TARGET_ID))
+    await waitFor(() => expect(status).toHaveBeenCalledWith(LOCAL_PANE))
     await waitFor(() => expect(screen.getByText('0.0.0.0:22')).toBeTruthy())
     // The row offers copy-address; Forward is not offered on this machine.
     expect(screen.queryByTestId('ports-forward')).toBeNull()
     expect(screen.getByTestId('ports-copy')).toBeTruthy()
+    expect(listForwards).not.toHaveBeenCalled()
     // No forwarding vocabulary at all on a local scope — the sections would
     // be an empty offer of an impossible action.
     expect(screen.queryByText('Forwarded')).toBeNull()
@@ -938,12 +1010,12 @@ describe('PortsPanel — the local machine (nocx-wzc4.8)', () => {
           .mockResolvedValue(
             statusFixture(
               { state: 'available', listeners: [listenerFixture(22)] },
-              { profileId: LOCAL_TARGET_ID, host: 'my-machine' },
+              { paneId: LOCAL_PANE, host: 'my-machine' },
             ),
           ),
         openForward,
       })
-      renderPanel(services, { profileId: () => LOCAL_TARGET_ID })
+      renderPanel(services, { paneId: () => LOCAL_PANE })
       await waitFor(() => expect(screen.getByText('0.0.0.0:22')).toBeTruthy())
 
       fireEvent.click(screen.getByTestId('ports-copy'))
@@ -964,11 +1036,11 @@ describe('PortsPanel — the local machine (nocx-wzc4.8)', () => {
         .mockResolvedValue(
           statusFixture(
             { state: 'available', listeners: [listenerFixture(22, 'permission-denied')] },
-            { profileId: LOCAL_TARGET_ID, host: 'my-machine' },
+            { paneId: LOCAL_PANE, host: 'my-machine' },
           ),
         ),
     })
-    renderPanel(services, { profileId: () => LOCAL_TARGET_ID })
+    renderPanel(services, { paneId: () => LOCAL_PANE })
 
     // The same explanation as a remote host: a fact about privilege, not an
     // error on the user's own machine.
@@ -981,11 +1053,9 @@ describe('PortsPanel — the local machine (nocx-wzc4.8)', () => {
     const services = fakeServices({
       status: vi
         .fn()
-        .mockResolvedValue(
-          statusFixture({ state: 'pending' }, { profileId: LOCAL_TARGET_ID, host: '' }),
-        ),
+        .mockResolvedValue(statusFixture({ state: 'pending' }, { paneId: LOCAL_PANE, host: '' })),
     })
-    renderPanel(services, { profileId: () => LOCAL_TARGET_ID })
+    renderPanel(services, { paneId: () => LOCAL_PANE })
 
     // Connected-and-waiting is loading, not an empty state: the settle delay
     // plus a round trip is exactly the window a spinner is for (nocx-wzc4.11).
@@ -1005,7 +1075,7 @@ describe('PortsPanel — the unavailable-host empty state (W2)', () => {
   it('renders the empty state with an enabled action when unavailableIn names a host', async () => {
     const onOpenAsConnection = vi.fn()
     const { container } = renderPanel(fakeServices(), {
-      profileId: () => null,
+      paneId: () => null,
       unavailableIn: () => 'pi@192.0.2.93',
       onOpenAsConnection,
     })
@@ -1021,7 +1091,7 @@ describe('PortsPanel — the unavailable-host empty state (W2)', () => {
   it('activating it reaches the seam with the host and user split out of unavailableIn', async () => {
     const onOpenAsConnection = vi.fn()
     renderPanel(fakeServices(), {
-      profileId: () => null,
+      paneId: () => null,
       unavailableIn: () => 'pi@192.0.2.93',
       onOpenAsConnection,
     })
@@ -1034,7 +1104,7 @@ describe('PortsPanel — the unavailable-host empty state (W2)', () => {
   it('passes an undefined user when unavailableIn names a bare host', async () => {
     const onOpenAsConnection = vi.fn()
     renderPanel(fakeServices(), {
-      profileId: () => null,
+      paneId: () => null,
       unavailableIn: () => '192.0.2.93',
       onOpenAsConnection,
     })
@@ -1047,7 +1117,7 @@ describe('PortsPanel — the unavailable-host empty state (W2)', () => {
   it('offers no action when there is no unavailable host', async () => {
     const onOpenAsConnection = vi.fn()
     renderPanel(fakeServices(), {
-      profileId: () => null,
+      paneId: () => null,
       unavailableIn: () => '',
       onOpenAsConnection,
     })
@@ -1058,7 +1128,7 @@ describe('PortsPanel — the unavailable-host empty state (W2)', () => {
 
   it('offers no action when no seam is wired (a dead action would be worse than none)', async () => {
     renderPanel(fakeServices(), {
-      profileId: () => null,
+      paneId: () => null,
       unavailableIn: () => 'pi@192.0.2.93',
     })
     await waitFor(() => {
@@ -1185,9 +1255,8 @@ describe('PortsPanel — the filter (nocx-cdub)', () => {
       requestedBind: { host: '127.0.0.1', port: 9993 },
     })
     const services = fakeServices({
-      status: vi
-        .fn()
-        .mockResolvedValue(statusFixture({ listeners: threeListeners }, { forwards: [fwd] })),
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: threeListeners })),
+      listForwards: vi.fn().mockResolvedValue({ forwards: [fwd] }),
     })
     renderPanel(services)
     await waitFor(() => expect(screen.getAllByTestId('detected-row')).toHaveLength(3))
@@ -1211,9 +1280,8 @@ describe('PortsPanel — the filter (nocx-cdub)', () => {
       error: 'connection reset',
     })
     const services = fakeServices({
-      status: vi
-        .fn()
-        .mockResolvedValue(statusFixture({ listeners: threeListeners }, { forwards: [fwd] })),
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: threeListeners })),
+      listForwards: vi.fn().mockResolvedValue({ forwards: [fwd] }),
     })
     renderPanel(services)
     await waitFor(() => expect(screen.getAllByTestId('detected-row')).toHaveLength(3))
@@ -1222,5 +1290,489 @@ describe('PortsPanel — the filter (nocx-cdub)', () => {
     await waitFor(() => expect(screen.getAllByTestId('detected-row')).toHaveLength(1))
     expect(screen.getByTestId('ports-retry-forward')).toBeTruthy()
     expect(screen.queryByText('No ports match that')).toBeNull()
+  })
+})
+
+// ── The helper axis (nocx-oalo1.13.4, ALX-1852) ───────────────────────────
+// The panel's host answer is gated on the connection's helper axis — the same
+// `helperGate` Files and Git gate on — while the ledger (`tunnel.list`) is
+// read whatever the axis says, because forwards live in the backend's own
+// record and not on the host. What a person gets: no spinner and no toast on
+// a host whose helper is not running, the ONE card every other panel draws
+// with its reason and its action, a forward still visible and stoppable under
+// it, and the ports back on screen by themselves the moment the helper
+// serves again.
+const SSH_PANE = 'ssh:p1:1'
+
+function sshOrigin(helper: PaneConnection['helper']): ActiveOrigin {
+  return {
+    paneId: 1,
+    sessionId: 'session-1',
+    kind: 'ssh',
+    cwd: '/home/dev',
+    cwdVerified: true,
+    cwdFollow: true,
+    host: 'host.example',
+    machine: 'dev@host.example',
+    connection: { paneId: SSH_PANE, connectionId: 'conn-1', helper },
+  }
+}
+
+/** Every reason the connection contract's closed enum can carry, with the
+ *  field a person reads in the fold's words (connection/helper-axis.ts). One
+ *  table, so a reason added to the wire fails HERE rather than reaching a
+ *  window as a blank card. */
+const BLOCKED_REASONS: Array<{
+  helper: PaneConnection['helper']
+  sentence: string
+}> = [
+  {
+    helper: { state: 'paused', reason: 'connection', action: 'none' },
+    sentence: 'The connection is paused, so the nocx helper is not reachable.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'mode-raw', action: 'host-settings' },
+    sentence: 'This host uses Raw integration, so the nocx helper is not used.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'mode-script', action: 'host-settings' },
+    sentence: 'This host uses Script integration, so the nocx helper is not used.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+    sentence: 'The nocx helper stopped on this connection.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'consent-pending', action: 'none' },
+    sentence: 'The nocx helper is waiting for permission on this host.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'consent-denied', action: 'none' },
+    sentence: 'The nocx helper is not allowed on this host.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'unsupported-platform', action: 'none' },
+    sentence: 'This host cannot run the nocx helper.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'install-failed', action: 'none' },
+    sentence: 'The nocx helper could not be installed on this host.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'exec-forbidden', action: 'none' },
+    sentence: 'The host refused to run the nocx helper.',
+  },
+  {
+    helper: { state: 'unavailable', reason: 'version-mismatch', action: 'none' },
+    sentence: 'The nocx helper on this host is a different version.',
+  },
+]
+
+describe('PortsPanel — the helper axis (nocx-oalo1.13.4)', () => {
+  it('every closed-enum reason draws the shared card, in the fold’s own words', () => {
+    for (const { helper, sentence } of BLOCKED_REASONS) {
+      const { unmount } = renderPanel(fakeServices(), {
+        activeOrigin: () => sshOrigin(helper),
+      })
+      const card = screen.getByTestId('ports-helper-axis')
+      expect(card.closest('section')?.textContent).toContain('Detected')
+      expect(card.textContent).toContain(sentence)
+      // The wire's vocabulary never reaches a window.
+      expect(card.textContent).not.toMatch(/mode-raw|mode-script|helper-lost|consent-/)
+      unmount()
+      cleanup()
+    }
+  })
+
+  it('draws no ports.* answer at all while the gate is closed — but keeps reading the ledger', async () => {
+    const record = runningRecord({ id: 'fwd-orphan', destination: 'host.example:9999' })
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [record] })
+    const status = vi.fn().mockResolvedValue(statusFixture())
+    const sample = vi.fn().mockResolvedValue(statusFixture())
+    const visible = vi.fn().mockResolvedValue({})
+    const pause = vi.fn().mockResolvedValue({})
+    const services = fakeServices({ listForwards, status, sample, visible, pause })
+    renderPanel(services, {
+      activeOrigin: () =>
+        sshOrigin({ state: 'unavailable', reason: 'mode-raw', action: 'host-settings' }),
+    })
+
+    const card = await screen.findByTestId('ports-helper-axis')
+    expect(card.textContent).toContain('This host uses Raw integration')
+    // The ledger answers whatever the axis says (ALX-1852): the forward is
+    // on screen under the card and stays stoppable.
+    await waitFor(() => expect(screen.getByText('Orphaned forwards')).toBeTruthy())
+    expect(screen.getByText(/host.example:9999/)).toBeTruthy()
+    expect(listForwards).toHaveBeenCalled()
+
+    expect(status).not.toHaveBeenCalled()
+    expect(sample).not.toHaveBeenCalled()
+    expect(visible).not.toHaveBeenCalled()
+    expect(pause).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('ports-loading')).toBeNull()
+    expect(listingToasts).toEqual([])
+  })
+
+  it('returns by itself: the axis serves again and the ports are read with nobody pressing anything', async () => {
+    const [origin, setOrigin] = createSignal(sshOrigin({ state: 'starting', action: 'none' }))
+    // A forward for a destination no listener owns: it stays in the ledger
+    // across the gate, which is the map this test proves is not discarded.
+    const record = runningRecord({ id: 'fwd-live', destination: 'host.example:9999' })
+    const status = vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] }))
+    const visible = vi.fn().mockResolvedValue({})
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [record] })
+    const services = fakeServices({ status, visible, listForwards })
+    renderPanel(services, { activeOrigin: origin })
+
+    // `starting` is the waiting card, and still nothing leaves.
+    await waitFor(() =>
+      expect(screen.getByTestId('ports-helper-axis').getAttribute('data-helper')).toBe('starting'),
+    )
+    expect(status).not.toHaveBeenCalled()
+
+    setOrigin(sshOrigin({ state: 'serving', action: 'none' }))
+
+    await waitFor(() => expect(screen.getByText('0.0.0.0:6768')).toBeTruthy())
+    expect(status).toHaveBeenCalledWith(SSH_PANE)
+    // The visibility flag the gate held back is sent on the way in, with the
+    // visibility the tab has NOW — and no button was pressed to cause it.
+    expect(visible).toHaveBeenCalledWith(SSH_PANE, true)
+    // The forward map is not discarded on the way through the gate.
+    expect(screen.queryByTestId('ports-helper-axis')).toBeNull()
+    expect(listForwards).toHaveBeenCalled()
+  })
+
+  it('an ad-hoc tab (no saved profile) offers no Forward button', async () => {
+    const services = fakeServices({
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
+    })
+    renderPanel(services, {
+      savedProfileId: () => null,
+      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+    })
+    await waitFor(() => expect(screen.getByText('0.0.0.0:6768')).toBeTruthy())
+    // Forward is `tunnel.open`, which is addressed by a saved profile: a
+    // hand-typed tab has no host record to forward from, so the control is
+    // absent from the DOM rather than dead (D14).
+    expect(screen.queryByTestId('ports-forward')).toBeNull()
+    expect(screen.getByTestId('ports-copy')).toBeTruthy()
+  })
+
+  it('a running forward on an ad-hoc tab keeps its Stop — only Forward and Retry need a profile', async () => {
+    const record = runningRecord({ id: 'fwd-adhoc', destination: 'host.example:6768' })
+    const stopForward = vi
+      .fn()
+      .mockResolvedValue({ ...record, state: 'stopped', stopReason: 'user', error: null })
+    const services = fakeServices({
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
+      listForwards: vi.fn().mockResolvedValue({ forwards: [record] }),
+      stopForward,
+    })
+    renderPanel(services, {
+      savedProfileId: () => null,
+      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+    })
+
+    await waitFor(() => expect(screen.getByText(/127.0.0.1:6768/)).toBeTruthy())
+    // Stop is addressed by the forward's own id, so it is a working action on
+    // a tab with no host record — and the only way out of a forward whose
+    // target the person can no longer re-open (ALX-1852 r2).
+    fireEvent.click(screen.getByTestId('ports-stop'))
+    await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-adhoc'))
+    expect(screen.queryByTestId('ports-forward')).toBeNull()
+  })
+
+  it('a forward the last serving sample owned keeps its Stop when the gate closes', async () => {
+    const [origin, setOrigin] = createSignal(sshOrigin({ state: 'serving', action: 'none' }))
+    const record = runningRecord({ id: 'fwd-live', destination: 'host.example:6768' })
+    const stopForward = vi
+      .fn()
+      .mockResolvedValue({ ...record, state: 'stopped', stopReason: 'user', error: null })
+    const services = fakeServices({
+      status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
+      listForwards: vi.fn().mockResolvedValue({ forwards: [record] }),
+      stopForward,
+    })
+    renderPanel(services, { activeOrigin: origin })
+
+    // While the host serves, the forward lives on its detected row and the
+    // orphan section has no subject.
+    await waitFor(() => expect(screen.getByTestId('ports-stop')).toBeTruthy())
+    expect(screen.queryByText('Orphaned forwards')).toBeNull()
+
+    setOrigin(sshOrigin({ state: 'unavailable', reason: 'helper-lost', action: 'refresh' }))
+
+    // The Detected section is gone, and the row that owned the forward with
+    // it. The cached listener must not keep claiming the forward: an orphan
+    // is the only row left, and a running one is stoppable (ALX-1852 r2).
+    await waitFor(() => expect(screen.getByText('Orphaned forwards')).toBeTruthy())
+    expect(screen.getByTestId('ports-helper-axis')).toBeTruthy()
+    const orphans = screen.getAllByTestId('forwarded-row')
+    expect(orphans).toHaveLength(1)
+    expect(orphans[0].textContent).toContain('host.example:6768')
+
+    fireEvent.click(screen.getByTestId('ports-stop'))
+    await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-live'))
+  })
+
+  it('a typed refusal does not silence the reason and the action that arrive after it', async () => {
+    const [origin, setOrigin] = createSignal(sshOrigin({ state: 'serving', action: 'none' }))
+    const onRefreshHelper = vi.fn()
+    // The refusal reaches the panel before the connection's own observation
+    // does, which is the order ALX-1852 is about.
+    const status = vi
+      .fn()
+      .mockRejectedValue(
+        new RpcError('helper unavailable', -32602, { reason: 'helper-unavailable' }),
+      )
+    renderPanel(fakeServices({ status }), { activeOrigin: origin, onRefreshHelper })
+
+    // Nothing has named a reason yet, so the card WAITS — never a toast and
+    // never a spinner that would never end.
+    await waitFor(() =>
+      expect(screen.getByTestId('ports-helper-axis').getAttribute('data-helper')).toBe('starting'),
+    )
+    expect(listingToasts).toEqual([])
+
+    setOrigin(sshOrigin({ state: 'unavailable', reason: 'helper-lost', action: 'refresh' }))
+
+    // The observation is now the authority, and it carries the backend's
+    // action: a card that kept drawing the waiting state here left the person
+    // with no way back, on a poll that had already stopped.
+    await waitFor(() =>
+      expect(screen.getByTestId('ports-helper-axis').getAttribute('data-helper')).toBe(
+        'unavailable',
+      ),
+    )
+    expect(screen.getByTestId('ports-helper-axis').textContent).toContain(
+      'The nocx helper stopped on this connection.',
+    )
+    fireEvent.click(screen.getByTestId('ports-helper-refresh'))
+    expect(onRefreshHelper).toHaveBeenCalledWith(SSH_PANE)
+  })
+
+  it('leaving a serving tab for a blocked one still retires the tab it left', async () => {
+    const [pane, setPane] = createSignal<string | null>('ssh:p1:1')
+    const [origin, setOrigin] = createSignal(sshOrigin({ state: 'serving', action: 'none' }))
+    const visible = vi.fn().mockResolvedValue({})
+    renderPanel(fakeServices({ visible }), {
+      paneId: pane,
+      activeOrigin: origin,
+      savedProfileId: () => 'ssh:p1:1',
+    })
+
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', true))
+    visible.mockClear()
+
+    // One tab switch, one batch: the new target's axis is already blocked
+    // when the panel re-scopes, which is the shape that used to skip the
+    // retirement of the tab it left.
+    batch(() => {
+      setPane('ssh:p2:2')
+      setOrigin(sshOrigin({ state: 'unavailable', reason: 'mode-raw', action: 'host-settings' }))
+    })
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', false))
+    // The target it cannot ask is asked nothing.
+    expect(visible).not.toHaveBeenCalledWith('ssh:p2:2', true)
+  })
+
+  it('moving between two gated tabs owes the backend nothing at all', async () => {
+    const [pane, setPane] = createSignal<string | null>('ssh:p1:1')
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [] })
+    const visible = vi.fn().mockResolvedValue({})
+    renderPanel(fakeServices({ listForwards, visible }), {
+      paneId: pane,
+      activeOrigin: () =>
+        sshOrigin({ state: 'unavailable', reason: 'mode-raw', action: 'host-settings' }),
+      savedProfileId: () => 'ssh:p1:1',
+    })
+
+    // A gated panel draws the card and still reads the ledger; the ledger read
+    // is the re-scope's own observable, and it lands after the visibility
+    // decision the same batch made.
+    await waitFor(() => expect(screen.getByTestId('ports-helper-axis')).toBeTruthy())
+    await waitFor(() => expect(listForwards.mock.calls.length).toBeGreaterThan(0))
+    visible.mockClear()
+
+    setPane('ssh:p2:2')
+    await waitFor(() => expect(listForwards.mock.calls.length).toBeGreaterThan(1))
+
+    // NEITHER TAB WAS EVER ARMED, so neither owes a retirement: a `false` for
+    // the tab the panel left would be a `ports.*` behind closed gates, and
+    // ALX-1852 holds the panel to zero of those (ALX-1865 r3).
+    expect(visible).not.toHaveBeenCalled()
+  })
+
+  it('a panel that goes away gives back the visibility it armed', async () => {
+    const visible = vi.fn().mockResolvedValue({})
+    const panel = renderPanel(fakeServices({ visible }), {
+      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+    })
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', true))
+    visible.mockClear()
+
+    // The sidebar is switched away from Ports, or closed, while this tab is the
+    // visible one. The flag the panel armed is the panel's to give back, and a
+    // scheduler left armed keeps sampling a host nobody watches.
+    panel.unmount()
+
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', false))
+    expect(visible).toHaveBeenCalledTimes(1)
+  })
+
+  it('a status that lands after the panel is gone does not re-arm the scheduler', async () => {
+    // Switching from Ports to Git on the same tab leaves the sidebar mounted
+    // elsewhere, but the observation still says this panel is visible —
+    // `props.visible()` cannot tell "the sidebar is open" from "this panel is
+    // on screen". A status that left before the switch therefore resumes on a
+    // disposed component and, with `discovery.visible: false`, used to send
+    // `visible(pid, true)` straight after cleanup retired the same flag
+    // (ALX-1865 r4).
+    let resolveStatus!: (st: PortsStatusResult) => void
+    const status = vi.fn(
+      () =>
+        new Promise<PortsStatusResult>((res) => {
+          resolveStatus = res
+        }),
+    )
+    const visible = vi.fn().mockResolvedValue({})
+    const panel = renderPanel(fakeServices({ status, visible }), {
+      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+    })
+    await waitFor(() => expect(status).toHaveBeenCalled())
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', true))
+
+    panel.unmount()
+    await waitFor(() => expect(visible).toHaveBeenCalledWith('ssh:p1:1', false))
+    visible.mockClear()
+
+    // The answer the disposed panel asked for, carrying the flag it would arm
+    // from. Nothing of this panel may leave after cleanup.
+    resolveStatus(statusFixture({ visible: false }))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(visible).not.toHaveBeenCalled()
+  })
+
+  it('a status that lands after the gate closed does not arm the scheduler it answers', async () => {
+    vi.useFakeTimers()
+    try {
+      const [origin, setOrigin] = createSignal(sshOrigin({ state: 'serving', action: 'none' }))
+      let resolveStatus!: (st: PortsStatusResult) => void
+      const status = vi.fn(
+        () =>
+          new Promise<PortsStatusResult>((res) => {
+            resolveStatus = res
+          }),
+      )
+      const visible = vi.fn().mockResolvedValue({})
+      renderPanel(fakeServices({ status, visible }), { activeOrigin: origin })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(status).toHaveBeenCalled()
+      visible.mockClear()
+
+      // The answer left while the panel was serving and lands after the
+      // observation closed the gate. The tab is still the same tab, so an
+      // identity check alone passes — the gate is the second half.
+      setOrigin(sshOrigin({ state: 'unavailable', reason: 'helper-lost', action: 'refresh' }))
+      resolveStatus(statusFixture({ visible: false }))
+      await vi.advanceTimersByTimeAsync(0)
+
+      // The gate closing RETIRES the flag the panel armed — a `false` owed to
+      // the target it armed, not an ask — so the answer is not what may arm a
+      // scheduler on a host this panel may no longer ask (ALX-1865 r3).
+      expect(visible).not.toHaveBeenCalledWith('ssh:p1:1', true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('chooses the sentence by the wire’s reason, never by the message’s prose', async () => {
+    vi.useFakeTimers()
+    try {
+      // A refusal the wire typed: `unknown-pane` has a sentence of its own.
+      const unknownPane = vi
+        .fn()
+        .mockRejectedValue(new RpcError('Invalid params', -32602, { reason: 'unknown-pane' }))
+      const first = renderPanel(fakeServices({ status: unknownPane }))
+      await vi.advanceTimersByTimeAsync(0)
+      await waitFor(() => expect(listingToasts.length).toBe(1))
+      expect(listingToasts[0].message).toBe(
+        'Could not read the ports — this tab is no longer a connection nocx can ask.',
+      )
+      first.unmount()
+      cleanup()
+      listingToasts.length = 0
+
+      // The same words WITHOUT the typed cause decide nothing: the prose
+      // that used to be matched ("invalid params", "not available", "closed")
+      // is quoted into the one open sentence.
+      const prose = vi
+        .fn()
+        .mockRejectedValue(new Error('Invalid params: port discovery is not available, ws closed'))
+      renderPanel(fakeServices({ status: prose }))
+      await vi.advanceTimersByTimeAsync(0)
+      await waitFor(() => expect(listingToasts.length).toBe(1))
+      expect(listingToasts[0].message).toBe(
+        'Could not read the ports (Invalid params: port discovery is not available, ws closed).',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a refusal the observation has not caught up with is retried, and clears itself', async () => {
+    // The race ALX-1852 closes has TWO endings, and the second is the one a
+    // card that silenced the poll would lose: the backend said the helper was
+    // gone, the observation still says it serves, and the next tick must be
+    // allowed to ask again — otherwise a helper that came back is invisible
+    // until the person switches tabs.
+    vi.useFakeTimers()
+    try {
+      const refusal = (): RpcError =>
+        new RpcError('helper unavailable', -32602, { reason: 'helper-unavailable' })
+      // Two refusals, then an answer: the observation lags long enough for the
+      // card to be a state a person sees, and then catches up.
+      const status = vi
+        .fn()
+        .mockRejectedValueOnce(refusal())
+        .mockRejectedValueOnce(refusal())
+        .mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] }))
+      renderPanel(fakeServices({ status }), {
+        activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+      })
+
+      // Under fake timers nothing waits: each advance flushes the microtasks
+      // an answered call resolves in, which is the whole observable here.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(screen.getByTestId('ports-helper-axis')).toBeTruthy()
+      // ONE retry per refusal, and no more: the card state is also a gate the
+      // effect watches, so a refusal that keeps arriving cannot spin.
+      expect(status.mock.calls.length).toBeLessThanOrEqual(2)
+
+      // The tick asks again — the gate that decides what may LEAVE is the
+      // observation's, and it says serving — so the answer clears the card
+      // with nobody pressing anything.
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS)
+      expect(screen.getByText('0.0.0.0:6768')).toBeTruthy()
+      expect(screen.queryByTestId('ports-helper-axis')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a probe-less host names the state in a fixed sentence, not the backend’s classification', async () => {
+    const services = fakeServices({
+      status: vi.fn().mockResolvedValue(
+        statusFixture({
+          state: 'unavailable',
+          classification: 'no probe tool usable on this host',
+        }),
+      ),
+    })
+    renderPanel(services, { activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }) })
+    await waitFor(() => expect(screen.getByText('No port tool on this host.')).toBeTruthy())
+    expect(screen.queryByText('Nothing is listening')).toBeNull()
   })
 })

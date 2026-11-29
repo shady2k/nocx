@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"sort"
 	"strconv"
@@ -375,6 +376,8 @@ type StringSpec struct {
 
 // NumberSpec is the declaration site for a numeric setting.
 type NumberSpec struct {
+	// Integer rejects fractional values on every write path.
+	Integer     bool
 	Key         string
 	Section     string
 	Label       string
@@ -525,6 +528,7 @@ func (s *String) toDeclaration() Declaration {
 
 // Number is a typed key for a numeric setting with optional min/max.
 type Number struct {
+	integer     bool
 	key         string
 	section     string
 	label       string
@@ -718,6 +722,7 @@ func MustRegisterNumber(spec NumberSpec) *Number {
 		unit:        spec.Unit,
 		zeroLabel:   spec.ZeroLabel,
 		slider:      spec.Slider,
+		integer:     spec.Integer,
 	}
 	if spec.Slider && (spec.Min == nil || spec.Max == nil) {
 		panic("settings: slider " + spec.Key + " must declare both Min and Max")
@@ -787,33 +792,6 @@ var HistoryEnabled = MustRegisterBool(BoolSpec{
 	Default:     true,
 })
 
-// SkillsEnabled controls whether discovered skills participate in assistant
-// grants and prompt facts. It is deliberately a normal declaration so the
-// setting persists with the rest of the application settings.
-var SkillsEnabled = MustRegisterBool(BoolSpec{
-	Key:         "skills.enabled",
-	Section:     "Skills",
-	Label:       "Enable skills",
-	Description: "Allow the assistant to discover and use local skills.",
-	DataClass:   PublicConfig,
-	Default:     true,
-})
-
-// SkillsIdleDays is how long a skill may go unused before nocx switches it
-// off. Zero disables automatic switching off.
-var SkillsIdleDays = MustRegisterNumber(NumberSpec{
-	Key:         "skills.idleDays",
-	Section:     "Skills",
-	Label:       "Switch off unused skills after",
-	Description: "A skill nobody has used for this long is switched off, and the row says nocx did it. Turning it back on clears that mark. Built-in skills are never switched off this way.",
-	DataClass:   PublicConfig,
-	Default:     90,
-	Min:         fp(0),
-	Max:         fp(3650),
-	Unit:        "days",
-	ZeroLabel:   "Never switched off automatically",
-})
-
 // WorktreeIdleDays is how long a nocx-made worker checkout may go unused
 // before the sweep removes it (nocx-xn63t.1.6). Unused means nobody: no
 // worker's close, and no pane of nocx's opened in it. The removal takes the
@@ -830,34 +808,6 @@ var WorktreeIdleDays = MustRegisterNumber(NumberSpec{
 	Max:         fp(3650),
 	Unit:        "days",
 	ZeroLabel:   "Never removed automatically",
-})
-
-// SkillsReadingMinutes bounds one reading of a skill: every per-file call and
-// the conclusion together.
-//
-// It is a SETTING for the reason the two agent-run bounds above are settings.
-// It began as a constant in internal/assistant, written in the session that
-// discovered a reading could hang forever, and the owner met the consequence
-// within the hour: on their own machine a 27B model on a 32 KB bundle blew
-// through two minutes while a smaller one on the same box answered in
-// seventy-three seconds. The number was never anybody's choice, and a bound
-// nobody chose is the bound that stops the work somebody wanted.
-//
-// The reading is not a command, so it is neither of the two above: nothing is
-// signalled and nothing keeps a timer alive by printing. It is a wall clock
-// over the whole reading — a reading that spends the budget on the first of
-// nine files has still spent it, and the person is waiting for the reading
-// rather than for a call.
-var SkillsReadingMinutes = MustRegisterNumber(NumberSpec{
-	Key:         "skills.readingMinutes",
-	Section:     "Skills",
-	Label:       "Give up on a skill reading after",
-	Description: "The longest one check of a skill may take, counted over every file it reads and the conclusion it draws. When it is reached the check stops and says so, and nothing is stored. A local model on a large skill can need several minutes; a hosted one is usually done inside one.",
-	DataClass:   PublicConfig,
-	Default:     5,
-	Min:         fp(1),
-	Max:         fp(60),
-	Unit:        "minutes",
 })
 
 // HistoryRetentionDays is the age-based retention limit. The label is honest
@@ -951,6 +901,20 @@ var HistoryOutputCapKB = MustRegisterNumber(NumberSpec{
 	Min:         fp(16),
 	Max:         fp(4096),
 	Unit:        "KB",
+})
+
+// SessionIdleDays is fixed when a session is created, like its output buffer.
+var SessionIdleDays = MustRegisterNumber(NumberSpec{
+	Key:         "sessions.idleDays",
+	Integer:     true,
+	Section:     "Sessions",
+	Label:       "End unattended sessions after",
+	Description: "Ends a session after no nocx window has been attached for this long, even if a program is running. A day is 24 hours. Applies only to newly opened sessions.",
+	DataClass:   PublicConfig,
+	Default:     3,
+	Min:         fp(0),
+	Unit:        "days",
+	ZeroLabel:   "Never end unattended sessions",
 })
 
 // HistoryHelperBufferMB and HistoryCoordinatorBufferMB are the two row
@@ -1057,13 +1021,21 @@ var TabPlacement = MustRegisterSelect(SelectSpec{
 // resurrects anything, and nothing in the product may suggest otherwise —
 // the same promise RestoreOnStartup makes below, for the same reason.
 //
-// WHY THE DEFAULT IS ASK. `auto` is the convenient answer and it is the one
-// that can duplicate work: a reconnect that lands while the old process is
-// still running on the host leaves two, and the person did not ask for the
-// second. Being asked costs a click on an event that is already an
-// interruption; being surprised costs whatever the duplicate did. `never`
-// leaves the tab exactly as it is — marked, readable, with the offer on it —
-// which is what every value does when the attempts are spent.
+// WHY THE DEFAULT IS AUTO (owner decision, design §5.3). A lost connection is
+// an interruption the person did not ask for, and waiting to be asked costs
+// them a click on top of it; the shell that comes back is a NEW one, so the
+// duplicate-work worry is about a command still running on the far side, and
+// the head says what the old shell was doing. The three-attempt cap is gone
+// with it: an automatic retry backs off to a cap of fifteen seconds and keeps
+// trying for as long as a pane holds the connection, so a laptop that wakes
+// after a night is not left with a dead tab. `ask` is the same behaviour with
+// the click put back, and `never` leaves the tab exactly as it is — marked,
+// readable, with the offer on it.
+//
+// The OFFER IS NOT A POLICY. Every value leaves the button on the tab, because
+// whether a person may reconnect is not the policy's question: `ask` and
+// `never` differ in what the backend does BY ITSELF. Under `auto` the button is
+// still there while an attempt is in flight, and pressing it acts at once.
 //
 // The TAB IS NEVER CLOSED by any of them. Its scrollback is the work, and
 // losing it is the failure this setting exists to prevent.
@@ -1071,9 +1043,9 @@ var SSHReconnect = MustRegisterSelect(SelectSpec{
 	Key:         "ssh.reconnect",
 	Section:     "Interface",
 	Label:       "When an SSH connection is lost",
-	Description: "Ask offers a button on the tab. Automatically opens a new shell at the same endpoint by itself, and falls back to the button when the attempts are spent. Never leaves the tab alone with the button. In every case the tab stays open with everything it printed, and the shell that comes back is a NEW one — anything the old shell was running may still be going on the host.",
+	Description: "Automatically opens a new shell at the same endpoint by itself, retrying with a backoff that caps at fifteen seconds. Ask offers a button on the tab instead. Never leaves the tab alone with the button. In every case the button is still there, the tab stays open with everything it printed, and the shell that comes back is a NEW one — anything the old shell was running may still be going on the host.",
 	DataClass:   PublicConfig,
-	Default:     "ask",
+	Default:     "auto",
 	Options: []SelectOption{
 		{Value: "ask", Label: "Ask"},
 		{Value: "auto", Label: "Automatically"},
@@ -1411,10 +1383,6 @@ func init() {
 	RegisterSectionGroup("Clipboard", "application")
 	RegisterSectionGroup("History", "application")
 	RegisterSectionGroup("Pets", "application")
-	// "Skills" is deliberately absent. The section is OWNED by the Skills
-	// component page in settings.tsx, which renders its declarations itself
-	// and mints no rail row for them; a group mapping here would name a
-	// placement that nothing places. See settings-rail-pages.ts.
 	RegisterSectionGroup("Worktrees", "application")
 	RegisterSectionGroup("Updates", "application")
 	RegisterSectionGroup("Terminal", "application")
@@ -1693,19 +1661,9 @@ func (r *Registry) GetNumber(n *Number) (float64, error) {
 // SetNumber validates and persists a number setting.
 func (r *Registry) SetNumber(n *Number, value float64) error {
 	r.mu.Lock()
-	if n.min != nil && value < *n.min {
+	if err := validateValue(n, value); err != nil {
 		r.mu.Unlock()
-		return &ValidationError{
-			SettingKey: n.key, Value: value,
-			Message: fmt.Sprintf("value %v below minimum %v", value, *n.min),
-		}
-	}
-	if n.max != nil && value > *n.max {
-		r.mu.Unlock()
-		return &ValidationError{
-			SettingKey: n.key, Value: value,
-			Message: fmt.Sprintf("value %v above maximum %v", value, *n.max),
-		}
+		return err
 	}
 	newValues := copyValues(r.values)
 	newValues[n.key] = value
@@ -1894,6 +1852,9 @@ func validateValue(d Descriptor, value any) error {
 		if !ok {
 			return &ValidationError{SettingKey: d.Key(), Message: "expected number"}
 		}
+		if n, ok := d.(*Number); ok && n.integer && (math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f) {
+			return &ValidationError{SettingKey: d.Key(), Value: f, Message: "expected a whole number"}
+		}
 		if min := d.Min(); min != nil && f < *min {
 			return &ValidationError{SettingKey: d.Key(), Message: fmt.Sprintf("minimum is %v", *min)}
 		}
@@ -2047,17 +2008,8 @@ func coerceValue(d Descriptor, value any) (any, error) {
 		if !ok {
 			return nil, &ValidationError{SettingKey: d.Key(), Message: "declared as number but is not a Number key"}
 		}
-		if n.min != nil && f < *n.min {
-			return nil, &ValidationError{
-				SettingKey: d.Key(), Value: f,
-				Message: fmt.Sprintf("value %v below minimum %v", f, *n.min),
-			}
-		}
-		if n.max != nil && f > *n.max {
-			return nil, &ValidationError{
-				SettingKey: d.Key(), Value: f,
-				Message: fmt.Sprintf("value %v above maximum %v", f, *n.max),
-			}
+		if err := validateValue(n, f); err != nil {
+			return nil, err
 		}
 		return f, nil
 	}

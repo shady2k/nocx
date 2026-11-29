@@ -18,11 +18,17 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/pty"
+	"github.com/shady2k/nocx/internal/sessionid"
 	"github.com/shady2k/nocx/internal/ssh"
 	gossh "golang.org/x/crypto/ssh"
 )
 
-type ID string
+// ID is a session's identity. It is an ALIAS rather than a defined type
+// so that a package which only needs to name a session depends on
+// internal/sessionid instead of on this package and, through it, on the
+// whole connection stack (design C24, C30). Every existing session.ID
+// call site keeps compiling without a conversion.
+type ID = sessionid.ID
 
 // InstanceID names one backend instance: minted once per registry (one per
 // backend start), so two instances are never equal and a record from a
@@ -190,6 +196,17 @@ type Config struct {
 	// It is recorded rather than derived, unlike the workspace beside it —
 	// see the note on Session.PaneID.
 	PaneID string
+	// Options are the connection options this session rides, for a caller
+	// that holds them AS OPTIONS rather than as a Remote config — a
+	// re-attachment, whose route is the carrier's own option list and whose
+	// ConnectConfig nobody kept. When set they are used as they are, and
+	// Remote is not consulted for them.
+	//
+	// It is not a second spelling of Remote: a fresh open builds a
+	// ConnectConfig because that is what the resolver answers, and this is
+	// the same list after the one conversion that turns a config into it.
+	// A caller with a config leaves this empty.
+	Options []ssh.ConnectOption
 }
 
 // clientSize is the geometry this config reports, as one value. One reader
@@ -228,13 +245,6 @@ type Session interface {
 	// deciding an authority question from this value is the defect ADR-0020 §5
 	// names; the revocable delegation that does answer it is a later epic.
 	Parent() (Ref, bool)
-	// Liveness returns what the backend currently believes about this
-	// session: {liveness, livenessEpoch, observedAt} over alive | dead |
-	// unknown | interrupted (nocx-iarf9). See liveness.go — in particular
-	// that a terminal value is derived from this session's own end and can
-	// be asserted by nobody, and that `unknown` is what a session on an
-	// unreachable host reads as, because both other renderings would lie.
-	Liveness() LivenessState
 	// PaneID returns the pane this session is the pipe of, or empty when it
 	// is attached to none (nocx-rtg0.28). Immutable: a session is the pipe
 	// of one pane for its whole life, and the pane outlives it (D5) rather
@@ -402,13 +412,9 @@ type Session interface {
 	// beat the watcher) it is ExitInterrupted — a teardown is never dressed
 	// up as a shell's own exit.
 	ExitOutcome() (ExitCause, int)
-	// SSHOptions returns the connect options this session's SSH connection
-	// was opened with: exactly what Reg.Open handed to the SSH factory, in
-	// order. Nil for local sessions. The file manager's SFTP lease
-	// (ssh.FSConn) is acquired with these same options so it resolves to
-	// the same destination the shell did (fm-w8, spec D3) — the lease
-	// shares the tab's pooled connection (AD-4) only when the pool keys
-	// agree, and the options are what make them agree.
+	// SSHOptions returns the connect options this session opened with, in
+	// order. They identify the resolved route and credentials. Local
+	// sessions return nil.
 	SSHOptions() []ssh.ConnectOption
 	// HostKeyFingerprint returns the SHA256 fingerprint of the remote
 	// host's public key, as observed and verified when the connection was
@@ -492,7 +498,6 @@ func mintInstanceID(r io.Reader) (InstanceID, error) {
 type Reg struct {
 	log          log.Logger
 	ptf          PTYFactory
-	ssh          SSHFactory
 	mu           sync.Mutex
 	sessions     map[ID]*realSession
 	usageTracker ProfileUsageTracker
@@ -501,22 +506,11 @@ type Reg struct {
 	// every session it opens. A record from a previous backend instance
 	// carries a different one, which is what the refusal compares.
 	instanceID InstanceID
-	// livenessObserver is told (by Ref) when a session's liveness value
-	// changes, so the transport can publish it (nocx-iarf9). Set at the
-	// composition root after the transport exists; nil until then, and nil
-	// forever in any build that does not publish it. Guarded by mu.
-	livenessObserver func(Ref)
 	// epochCounter mints the per-session epoch: atomic because Open is
 	// called concurrently (one per tab) and the counter has no other lock
 	// of its own — the sessions-map insert takes r.mu, but the mint must be
 	// safe whether or not the open later fails.
 	epochCounter atomic.Uint64
-}
-
-// SSHFactory creates SSH connections (AD-4). Injected at the composition
-// root so tests can stub it.
-type SSHFactory interface {
-	Connect(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.Channel, error)
 }
 
 // New builds a registry with crypto/rand as its entropy source. It cannot
@@ -549,12 +543,6 @@ func newReg(logger log.Logger, ptf PTYFactory, entropy io.Reader) (*Reg, error) 
 	}, nil
 }
 
-// WithSSHFactory injects an SSH factory, enabling KindRemote sessions.
-func (r *Reg) WithSSHFactory(f SSHFactory) *Reg {
-	r.ssh = f
-	return r
-}
-
 // WithProfileUsageTracker injects a ProfileUsageTracker, enabling last-used
 // persistence and the sessions.status RPC (nocx-uxs5.4). A nil tracker is a
 // no-op — Open and Close work without it.
@@ -564,19 +552,31 @@ func (r *Reg) WithProfileUsageTracker(t ProfileUsageTracker) *Reg {
 }
 
 func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
-	// Mint the session ID BEFORE any connect: the remote launcher embeds it
-	// as NOCX_SESSION_ID in the start command (nocx-r52q), so the ID the
-	// session is later registered under must already exist while Connect
-	// runs. A failed connect registers nothing — the ID is simply unused.
+	// AN SSH SESSION IS NOT OPENED HERE (ADR-0057, nocx-50w7p.5).
+	//
+	// Every ssh connection this product makes is this machine's helper's: the
+	// coordinator resolves and authorizes the destination and the helper dials
+	// it. A registry that could also dial would be a second owner of one
+	// connection, and the second dial stack that made that possible survived
+	// only through its own tests (nocx-oalo1.3.2). The refusal names the ROUTE
+	// rather than a missing seam, because the route is what a caller has to
+	// use: a fallback here is exactly the rarely executed path that diverges
+	// silently (ADR-0057).
+	if cfg.Kind == KindRemote {
+		return nil, errors.New("ssh sessions are opened by this machine's helper, not by the session registry")
+	}
+
+	// Mint the session ID before anything is created: a refused open
+	// registers nothing and the ID is simply unused.
 	id := NewID()
 	// Mint the session's epoch up front, like the id: the record the id
 	// names is (instance, epoch), and the identity is immutable from the
 	// moment the session exists.
 	epoch := r.epochCounter.Add(1)
-	// The parent edge is checked BEFORE anything is spawned or dialed
-	// (nocx-9hu9d): a claim that cannot be true must not cost the user a shell
-	// or an ssh handshake, and a refused open must leave nothing behind for a
-	// later session to inherit. A zero Ref is a root session and skips it.
+	// The parent edge is checked BEFORE anything is spawned (nocx-9hu9d): a
+	// claim that cannot be true must not cost the user a shell, and a refused
+	// open must leave nothing behind for a later session to inherit. A zero
+	// Ref is a root session and skips it.
 	if !cfg.Parent.Zero() {
 		if err := r.validateParent(id, cfg.Parent); err != nil {
 			return nil, err
@@ -584,79 +584,39 @@ func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
 	}
 
 	// THE size decision, made once, before anything is created (nocx-eidfb.1).
-	// Both arms below create their channel at exactly this size and neither
-	// resizes it afterwards, which is AD-1's "created at that size — never
-	// spawned-then-resized" with the chooser changed from the client to the
-	// backend. A config that reported nothing lands on DefaultSize here, so
-	// there is no path from this point on where a session has no size.
+	// The channel is created at exactly this size and never resized afterwards,
+	// which is AD-1's "created at that size — never spawned-then-resized" with
+	// the chooser changed from the client to the backend. A config that
+	// reported nothing lands on DefaultSize here, so there is no path from this
+	// point on where a session has no size.
 	eff := effectiveSize(cfg.clientSize())
 
-	var ch Channel
-	var err error
-	var opts []ssh.ConnectOption
-
-	if cfg.Kind == KindRemote {
-		if r.ssh == nil {
-			return nil, fmt.Errorf("SSH sessions not available (no SSH factory wired)")
-		}
-		if cfg.Remote == nil {
-			return nil, fmt.Errorf("remote session requires ConnectConfig")
-		}
-		opts = sshOptionsFromConfig(cfg.Remote)
-		// The size is appended HERE rather than read off the ConnectConfig,
-		// because the registry is the one that decided it. sshOptionsFromConfig
-		// translates what the caller supplied; this is the backend's own
-		// conclusion, and it is supplied on every remote open — including the
-		// one with no client — so internal/ssh's own 80x24 fallback
-		// (ssh_config.go) can no longer be what decides a session's geometry.
-		opts = append(opts, ssh.WithPTYSize(eff.Cols, eff.Rows, eff.XPixel, eff.YPixel))
-		opts = append(opts, ssh.WithSessionID(string(id)))
-		// The keepalive prober's findings come back here (nocx-iarf9): it is
-		// the one mechanism that already notices a host has stopped answering
-		// while the session is still open, and without this the knowledge was
-		// spent entirely on the decision to close the connection. Bound to
-		// the host name THIS open used, because the connection underneath is
-		// pooled and belongs to no single session.
-		opts = append(opts, ssh.WithLivenessObserver(r.hostLivenessObserver(cfg.Host)))
-		if cfg.Enhanced {
-			opts = append(opts, ssh.WithEnhanced())
-		}
-		ch, err = r.ssh.Connect(ctx, cfg.Host, opts...)
-		if err != nil {
-			return nil, fmt.Errorf("ssh connect: %w", err)
-		}
-	} else {
-		// A LOCAL SESSION IS NOT OPENED HERE ANY MORE, and this says so in the
-		// same words the line above says it about ssh (nocx-ie23r.3). On this
-		// machine the pane belongs to the helper: the daemon owns the PTY, the
-		// coordinator adopts what the helper minted, and the shipped
-		// composition root supplies no local PTY factory at all — so there is
-		// exactly one constructor of a local PTY in the repository and it is
-		// not reachable from here.
-		//
-		// It is a refusal rather than a fallback, deliberately (ADR-0057):
-		// opening the pane by a second route would be the rarely executed path
-		// that diverges silently, and the person would get a terminal that
-		// looks like nocx and behaves differently in ways nobody chose. The
-		// factory survives as a SEAM because the registry is a general one and
-		// a test may legitimately supply a channel; nothing shipped does.
-		if r.ptf == nil {
-			return nil, fmt.Errorf("local sessions are opened by this machine's helper, not by the session registry (no local PTY factory wired)")
-		}
-		pt, perr := r.ptf.NewPTY(ctx, pty.Config{
-			Cwd:       cfg.Cwd,
-			Cols:      eff.Cols,
-			Rows:      eff.Rows,
-			XPixel:    eff.XPixel,
-			YPixel:    eff.YPixel,
-			Enhanced:  cfg.Enhanced,
-			SessionID: string(id),
-		})
-		if perr != nil {
-			return nil, fmt.Errorf("open session: %w", perr)
-		}
-		ch = pt
+	// A LOCAL SESSION IS NOT OPENED HERE IN A SHIPPED BUILD, and this says so
+	// (nocx-ie23r.3). On this machine the pane belongs to the helper: the
+	// daemon owns the PTY, the coordinator adopts what the helper minted, and
+	// the shipped composition root supplies no local PTY factory at all — so
+	// there is exactly one constructor of a local PTY in the repository and it
+	// is not reachable from here.
+	//
+	// It is a refusal rather than a fallback, deliberately (ADR-0057). The
+	// factory survives as a SEAM because the registry is a general one and a
+	// test may legitimately supply a channel; nothing shipped does.
+	if r.ptf == nil {
+		return nil, errors.New("local sessions are opened by this machine's helper, not by the session registry (no local PTY factory wired)")
 	}
+	pt, perr := r.ptf.NewPTY(ctx, pty.Config{
+		Cwd:       cfg.Cwd,
+		Cols:      eff.Cols,
+		Rows:      eff.Rows,
+		XPixel:    eff.XPixel,
+		YPixel:    eff.YPixel,
+		Enhanced:  cfg.Enhanced,
+		SessionID: string(id),
+	})
+	if perr != nil {
+		return nil, fmt.Errorf("open session: %w", perr)
+	}
+	var ch Channel = pt
 
 	s := &realSession{
 		id:           id,
@@ -669,7 +629,6 @@ func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
 		paneID:       cfg.PaneID,
 		profileID:    cfg.ProfileID,
 		credentialID: cfg.CredentialID,
-		sshOpts:      opts,
 		ch:           ch,
 		size:         eff,
 		// THE SESSION KEEPS THE EXCHANGE THAT OPENED IT (nocx-n14oo.3). A
@@ -719,7 +678,9 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	eff := effectiveSize(cfg.clientSize())
 	epoch := r.epochCounter.Add(1)
 	var opts []ssh.ConnectOption
-	if cfg.Remote != nil {
+	if len(cfg.Options) > 0 {
+		opts = cfg.Options
+	} else if cfg.Remote != nil {
 		opts = sshOptionsFromConfig(cfg.Remote)
 	}
 	// The carried opened-at wins when a re-adoption supplies it; a fresh
@@ -1009,14 +970,17 @@ func kindName(k Kind) string {
 
 // sshOptionsFromConfig converts a ssh.ConnectConfig into ConnectOptions.
 //
-// It deliberately does NOT translate the config's Cols/Rows/XPixel/YPixel
-// (removed in nocx-eidfb.1). The channel's size is the registry's decision,
-// not the caller's, so Open appends WithPTYSize itself with the size it
-// concluded; translating the caller's copy here as well would be a second
-// answer to one question, and the two would part company the first time a
-// session ran at a size no client had reported.
+// It deliberately does NOT translate a size. The channel's size is the
+// registry's decision, not the caller's (nocx-eidfb.1), and the open that
+// reaches a helper carries it in its own spawn params — a size written onto
+// the ConnectConfig as well would be a second answer to one question, and the
+// two would part company the first time a session ran at a size no client had
+// reported.
 func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	var opts []ssh.ConnectOption
+	if cfg.HostKeyFingerprint != "" {
+		opts = append(opts, ssh.WithHostKeyPin(cfg.HostKeyFingerprint))
+	}
 	if cfg.User != "" {
 		opts = append(opts, ssh.WithUser(cfg.User))
 	}
@@ -1082,12 +1046,12 @@ func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	if cfg.RemoteLifecycle != nil {
 		opts = append(opts, ssh.WithRemoteLifecycle(cfg.RemoteLifecycle))
 	}
-	// The resolved destination mode rides the same path (nocx-mlm7):
-	// without this the profile's effective desiredMode dies here and every
-	// profile — raw or helper included — would integrate at open. A field
-	// that is carried and discarded is worse than one that is missing.
-	if cfg.DesiredMode != "" {
-		opts = append(opts, ssh.WithDesiredMode(cfg.DesiredMode))
+	// The host's mode rides the same path (ADR-727g63tr decision 1): without
+	// this the open path's answer dies here and every session — raw included —
+	// would integrate at open. A field that is carried and discarded is worse
+	// than one that is missing.
+	if cfg.IntegrationMode != "" {
+		opts = append(opts, ssh.WithIntegrationMode(cfg.IntegrationMode))
 	}
 	// The shell pin rides the same path as the launcher: without this the
 	// pin dies here and the launcher always receives ShellAuto — a field
@@ -1116,13 +1080,13 @@ func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	// exit, no mark and nothing to reconnect from.
 	//
 	// This is the third time a field has been carried to this function and
-	// dropped by it (DesiredMode, nocx-mlm7; Shell, nocx-pu4.1), and both of
+	// dropped by it (the integration mode, nocx-mlm7; Shell, nocx-pu4.1), and both of
 	// those comments say why it is worse than a field that was never there:
 	// it looks configured. TestSSHOptions_Carry* is the ratchet — a field
 	// added to ConnectConfig and not to this list now fails a test rather
 	// than waiting to be noticed.
 	if cfg.KeepaliveInterval > 0 {
-		opts = append(opts, ssh.WithKeepalive(cfg.KeepaliveInterval, cfg.KeepaliveCountMax))
+		opts = append(opts, ssh.WithKeepalive(cfg.KeepaliveInterval))
 	}
 	if cfg.ReadyTimeout > 0 {
 		opts = append(opts, ssh.WithTimeout(cfg.ReadyTimeout))
@@ -1200,16 +1164,6 @@ type realSession struct {
 	// a handler swap or a write.
 	sizeMu sync.Mutex
 	size   Size
-
-	// The liveness projection (nocx-iarf9). livenessMu guards the record;
-	// livenessEpochs is this session's own monotonic source of observation
-	// epochs, so any two observations of THIS session are ordered without a
-	// shared clock (an observation of another incarnation is refused by
-	// identity, never by number). The zero record means "not observed yet",
-	// which livenessLocked resolves on the first read.
-	livenessMu     sync.Mutex
-	liveness       LivenessState
-	livenessEpochs atomic.Uint64
 
 	// writeCh feeds a single write goroutine that serialises every write in
 	// arrival order. The readLoop hands frames over without waiting, so
@@ -1582,15 +1536,19 @@ func (s *realSession) ExitOutcome() (ExitCause, int) {
 	// termination keeps the existing -1 status semantics.
 	var helperStatus interface{ ExitCode() int }
 	if errors.As(waitErr, &helperStatus) {
-		// A keepalive giving up is connection loss, not an authoritative
-		// exit (nocx-y6fh7 item 6, round 3): the helper names the cause on
-		// its ExitStatus DTO, read here through the SAME kind of optional
-		// interface probe as ExitCode itself, so this mapping stays free of
-		// any dependency on the helper's own wire types. Anything else —
-		// including the far side hanging up with no status at all, which
-		// carries no cause — is unchanged: an authoritative exit.
+		// A CONNECTION THAT ENDED UNDER THE SHELL is connection loss, not an
+		// authoritative exit: the helper names the cause on its ExitStatus
+		// DTO, read here through the SAME kind of optional interface probe as
+		// ExitCode itself, so this mapping stays free of any dependency on the
+		// helper's own wire types. The cause used to be a shell's own
+		// keepalive prober giving up; since stage 2 it is the connection's
+		// supervisor (design §5.3, nocx-oalo1.4.3), and the fact named is the
+		// same one either way — the link is gone and the far command may still
+		// be running. Anything else — including the far side hanging up with
+		// no status at all, which carries no cause — is unchanged: an
+		// authoritative exit.
 		var causer interface{ ExitCause() string }
-		if errors.As(waitErr, &causer) && causer.ExitCause() == string(proto.ExitCauseKeepaliveLost) {
+		if errors.As(waitErr, &causer) && causer.ExitCause() == string(proto.ExitCauseLinkLost) {
 			return ExitInterrupted, helperStatus.ExitCode()
 		}
 		return ExitExited, helperStatus.ExitCode()

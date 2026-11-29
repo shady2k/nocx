@@ -59,10 +59,6 @@
               "type": "integer",
               "minimum": 0
             },
-            "keepaliveCountMax": {
-              "type": "integer",
-              "minimum": 0
-            },
             "readyTimeout": {
               "type": "integer",
               "minimum": 0
@@ -75,9 +71,6 @@
             },
             "agentForward": {
               "type": "boolean"
-            },
-            "desiredMode": {
-              "type": "string"
             },
             "portDiscovery": {
               "type": "string"

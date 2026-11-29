@@ -65,13 +65,19 @@ type paneInstaller struct {
 	mu      sync.Mutex
 	hosts   []string
 	pending []int
+	pins    []string
 }
 
 var _ ssh.RemoteInstaller = (*paneInstaller)(nil)
 
-func (p *paneInstaller) EnsureInstalledRemote(_ context.Context, host string, _ ...ssh.ConnectOption) error {
+func (p *paneInstaller) EnsureInstalledRemote(_ context.Context, host string, opts ...ssh.ConnectOption) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var cfg ssh.ConnectConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	p.pins = append(p.pins, cfg.HostKeyFingerprint)
 	p.hosts = append(p.hosts, host)
 	p.pending = append(p.pending, p.daemon.spawned())
 	return p.err
@@ -107,7 +113,7 @@ func startPaneStand(t *testing.T) *paneStand {
 
 	slogger := log.NewSlogAdapter(discardLogger(t))
 	reg := session.New(slogger, &reachPTYFactory{stub: pty.NewStub(slogger)})
-	rc, err := ssh.NewReal(slogger, ssh.WithKnownHostsFile(home+"/known_hosts"))
+	rc, err := ssh.NewReal(slogger)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
 	}
@@ -142,7 +148,7 @@ func (s *paneStand) sshConfig(mode string, installer ssh.RemoteInstaller) sessio
 			// A linked credential may only be spent on the endpoint its profile
 			// names, and this process is the party that checks it.
 			AuthorizedEndpoint: "host.example:22",
-			DesiredMode:        mode,
+			IntegrationMode:    mode,
 			Shell:              "bash",
 			RemoteInstaller:    installer,
 		},
@@ -207,7 +213,7 @@ func TestAnSSHPanePublishesItsBundleBeforeItAsksForTheSpawn(t *testing.T) {
 
 // TestARawPanePublishesNothing is the first pair, and it is the mode axis's own
 // rule rather than this file's: `raw` is the one answer that means "nothing
-// added" (profile.DesiredMode.DeliversScripts), and a pane that asks for a
+// added" (hostmode.Mode.DeliversScripts), and a pane that asks for a
 // plain login shell must not have a bundle written on somebody's host for it.
 //
 // It is asserted through the SAME open, because the gate is a predicate applied

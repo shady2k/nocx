@@ -14,6 +14,7 @@ import {
 import { LifecycleProjections } from './lifecycle/projections'
 import type { UnattributedCommand } from './lifecycle/projections'
 import { CommandEditor } from './editor'
+import { attemptBlockMs } from './scrollback/blocks'
 import { machineName, remoteMachineName } from './machine-name'
 import { shellExtensions } from './shell-highlight'
 import { RecallOverlay, queryLedgerHistory, withSessionText, type RecallQuery } from './recall'
@@ -24,7 +25,12 @@ import type { FsComplete } from './generated/fs.complete'
 import type { ShellComplete } from './generated/shell.complete'
 import { CommandSnapshotStore } from './command-snapshot'
 import type { ShellCommandNames } from './generated/shell.commandNames'
-import { ShellInputTarget, createRegistry, type InputTargetRegistry } from './input-target'
+import {
+  ShellInputTarget,
+  createRegistry,
+  type InputTarget,
+  type InputTargetRegistry,
+} from './input-target'
 import { IntentInput, type SessionIntent } from './intent-input'
 import { insideLiveRegion } from './live-region'
 import { AgentInputTarget } from './agent-ask'
@@ -81,37 +87,23 @@ import {
 } from './publish-notice'
 import type { SessionPublishFailed } from './generated/session.publishFailed'
 import type { SessionEffect } from './generated/session.effect'
-import type { SessionOutputGap } from './generated/session.outputGap'
-import {
-  mountRecoveryNotice,
-  mountLiveOutputGapNotice,
-  recoveryAccount,
-  uncoveredGapRanges,
-  type LiveOutputGapAccount,
-  type LiveOutputGapNoticeHandle,
-} from './recovery-notice'
 import { mountUnreconciledNotice, type UnreconciledCause } from './unreconciled-notice'
-import { mountConnectionMark } from './connection-mark'
+import { mountConnectionMark, type ConnectionMark } from './connection-mark'
 import {
-  mountReconnectOffer,
-  mountAttachOffer,
-  type ReconnectOfferHandle,
-  type AttachOfferHandle,
-} from './reconnect-offer'
-import {
-  autoReconnectDelayMs,
-  AUTO_RECONNECT_ATTEMPTS,
-  sshReconnectPolicy,
-} from './reconnect-setting'
+  mountSessionInventoryOffer,
+  type SessionInventoryOfferHandle,
+} from './session-inventory-offer'
+import { mountOpeningCard, type OpeningCardHandle, type OpeningCardState } from './opening-card'
 import type { WakeObservation } from './wake-report'
-import {
-  connectionCondition,
-  type ConnectionCondition,
-  type ConnectionFacts,
-} from './connection-condition'
-import type { SessionLiveness as SessionLivenessFact } from './generated/session.liveness'
+import { connectionWarning, type ConnectionCondition } from './connection-condition'
+import { ConnectionClient } from './connection/connection-client'
+import type { PaneConnection } from './generated/pane.connection'
+import { ConnectionStore, type ConnectionOffer } from './connection/connection-store'
+import { mountConnectionHead, type ConnectionHeadHandle } from './connection/connection-head'
+import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource, BranchRequest } from './where/branch-source'
+import { connectionLabel } from './connection-label'
 
 /** What a pane reads when nothing supplied the recording seam: the fact is
  *  unknown and stays unknown, so the card says nothing about this session's
@@ -141,10 +133,11 @@ import { attachTerminalLinks, type TerminalLinksHandle } from './terminal-links'
 import type { ClipboardBanner } from './banner'
 import { ScrollbackController } from './scrollback/controller'
 import { LiveHistorySurface } from './scrollback/live-history'
+import { openBlockMenuAt } from './scrollback/blocks'
 import type {
+  AnswerBlockHandle,
   AnswerToolCall,
   BlockRecord,
-  DumpSource,
   RunningBlockActions,
 } from './scrollback/blocks'
 import {
@@ -159,16 +152,30 @@ import {
   answerTextForTurn,
   arrangedByCause,
   blockRowsForEntry,
+  blockRowsForEntryWithMetadata,
+  blockRowsMetadataForEntry,
   blocksForPane,
+  BLOCK_ROWS_PAGE,
+  LAZY_BLOCK_ROWS,
   restoredBody,
   toolResultForEntry,
+  type BlockRowsMetadata,
+  type BlockRowsRead,
 } from './restore-client'
-import { restoredBlock, restoredTurn } from './scrollback/restored-block'
+import { restoredBlock, restoredPersonMessage, restoredTurn } from './scrollback/restored-block'
 import {
   blockColumnsOf,
+  loadedRowRanges,
+  retainedOutputRanges,
+  mergeStoredBlockRows,
+  missingRowRanges,
+  nextPageForRows,
   paintStoredRows,
+  streamRowAtVisualOffset,
   repaintStoredRows,
   storedBlockRowsText,
+  type StoredBlockRows,
+  type StoredBlocksRange,
 } from './scrollback/block-rows'
 import { recordStoredBlock } from './scrollback/cell-drift'
 import { toolCallTitle } from './scrollback/tool-call-title'
@@ -178,7 +185,15 @@ import { getCurrentTheme, subscribeThemeChanges } from './renderers/theme-adapte
 import { subscribeTerminalFontChanges } from './terminal-font'
 import { log, logDecision, isDecisionTracing } from './log'
 import type { BlockClosed } from './generated/block.closed'
-import type { WSClient, SessionHandle, OpenAnchor, SessionSize, SessionAttachment } from './ipc'
+import {
+  SessionNotAttachedError,
+  type WSClient,
+  type SessionHandle,
+  type OpenAnchor,
+  type OpenResult,
+  type SessionSize,
+} from './ipc'
+import type { PendingCallView } from './dispatcher'
 import { showConfirm } from './ui/dialog'
 import { createFilesPanelServices } from './files/files-client'
 import { attachTerminalDrop, TERMINAL_DROP_TARGET } from './files/terminal-drop'
@@ -208,7 +223,6 @@ import { createPaneContext, updatePaneContext, type PaneContextFacts } from './u
 import { cwdLabel, homeRelation } from './cwd-label'
 import { secretReference } from './secret-reference'
 import { hasSecretReference } from './snippets/resolve'
-import { LOCAL_TARGET_ID } from './ports-client'
 import { DomainEnvironmentProjection } from './lifecycle/domain-environment'
 import {
   deriveActions,
@@ -216,15 +230,9 @@ import {
   shellStateFromLifecycle,
   type ShellState,
   type InputPresentation,
-  type DesiredMode,
+  type HostMode,
 } from './capability'
-import {
-  createCellModel,
-  padSnapshotToColumns,
-  snapshotRowText,
-  type CellModel,
-  type ScreenSnapshot,
-} from './cell-model'
+import { createCellModel, snapshotRowText, type CellModel, type ScreenSnapshot } from './cell-model'
 import type { SessionFrame } from './generated/session.frame'
 import { createCellPainter, metricOf, type CellPainter } from './painter/painter'
 import { createMapping } from './painter/mapping'
@@ -232,6 +240,7 @@ import { installLiveSelectionGesture, type LiveSelectionGesture } from './painte
 import { createCellFit, type CellFit } from './scrollback/cell-fit'
 import { devicePxToCssPx, displayDpr } from './painter/committed-metric'
 import { measureNaturalAdvance, measureNaturalLineHeight } from './scrollback/cell-metric'
+import { gridRows } from './scrollback/cell-metric'
 import { t } from './i18n/locale-model'
 import { blockReceiptLabels } from './i18n/kit-labels'
 
@@ -355,30 +364,59 @@ function summonAnswersCeiling(pane: HTMLElement): number {
 const RESIZE_SETTLE_MS = 80
 
 /**
- * The LAST-RESORT release of an alternate-screen fence (nocx-1ebrs.10): how
- * long the switch may hold the person's input with no answer at all.
+ * The submit grace (ADR-tqjt5rkk, `nocx-j9v81`): 40 ms, the owner's number,
+ * measured from Warp by the block time it prints (2026-11-08 — a 0.028 s block
+ * keeps its editor, a 0.052 s block hides it, so the threshold sits between 28
+ * and 52).
  *
- * IT IS NOT THE NORMAL PATH. The fence opens on the transport's own receipt,
- * and nothing below this line decides an ordinary switch.
+ * It governs the composer's departure on BOTH sides of the completion, and the
+ * two uses are the same 40 ms:
  *
- * It exists because NOTHING ELSE BOUNDS THE WAIT. `dispatcher.call` carries no
- * per-request timeout — a pending call is settled by its answer, by a socket
- * close, or by an abort, and by nothing else — and the connection's heartbeat
- * does not help: it pings an idle socket and closes one that stops answering
- * PINGS, so a coordinator that stalls this one request while still answering
- * transport frames leaves the receipt pending forever and the held keys with
- * it.
+ *   - a command that has reported no completion 40 ms after the submit, on
+ *     this renderer's clock, takes the box down then. A command still running
+ *     is what the owner wants the box gone for, and no fact is needed to know
+ *     it has not finished;
+ *   - a completion that arrives BEFORE that deadline decides on the block's
+ *     own length — `completedAt` minus `startedAt`, the interval the block's
+ *     header prints — so a quick command, whose completion lands in time,
+ *     keeps its composer and a command that outlived the grace leaves at the
+ *     completion.
  *
- * The value comes from the measurements this bead was opened with: on a real
- * PTY program the resize request goes out 87–234 ms after the first fullscreen
- * frame and the pty is corrected 109–274 ms after the switch. 1.5 s is more
- * than five times the slowest observed round trip, and a person's held
- * keystrokes surfacing late is still better than keystrokes that never land.
- * On expiry the held intents are DELIVERED, in order — a key typed at the
- * wrong width is a rendering problem; a key swallowed forever is lost work —
- * and the release is logged so the next investigation can see it happened.
+ * A shell submit gives the keyboard to the program at once (ADR-0004 §1, and
+ * the hand-off releases it synchronously), so what waits is only the paint.
+ *
+ * Exported so the tests pin the decision: a block one millisecond under the
+ * grace keeps the box, the grace itself takes it down.
  */
-const ALT_SCREEN_RECEIPT_DEADLINE_MS = 1_500
+export const SUBMIT_GRACE_MS = 40
+
+/**
+ * How long a composer that STAYED waits for the prompt that ends the command
+ * (ADR-tqjt5rkk, `nocx-j9v81`).
+ *
+ * A completion under the grace keeps the box where it is, and the prompt mark —
+ * a few milliseconds behind the completion — is what hands the keyboard back.
+ * That mark can be lost, and then nothing would ever take down a box that owns
+ * nobody's keys, so this bounds that wait. It is a bound on a missing fact, not
+ * a measurement: well above the delivery tail a healthy machine shows, and
+ * short enough that a broken lane does not leave an empty composer on screen.
+ * No test asserts the number; the tests assert the behaviour it protects.
+ */
+export const PROMPT_BACKSTOP_MS = 250
+
+/**
+/**
+ * How long a submit waits for the grid it will run at to APPLY before its
+ * bytes go out (nocx-evj4b.1.9).
+ *
+ * A stall guard, not a working budget: the receipt is one control-plane round
+ * trip on a socket that is already open, and every observed one is far inside
+ * this. It exists because the wait is a *submit*: a receipt that never came —
+ * a backend that stopped answering, a frame lost in a reconnect — must not
+ * leave a person unable to run a command. On expiry the bytes go out at the
+ * size the pty has, which is what happened before the wait existed.
+ */
+const SUBMIT_GRID_DEADLINE_MS = 1_000
 
 /**
  * How long output is treated as the shell's answer to a resize rather than as
@@ -448,13 +486,9 @@ export interface HostKeyErrorEvidence {
   storedFingerprint?: string
   key: string
   changed: boolean
-  profileId?: string
 }
 
-function hostKeyEvidenceFromOpenError(
-  err: unknown,
-  profileId?: string,
-): HostKeyErrorEvidence | null {
+function hostKeyEvidenceFromOpenError(err: unknown): HostKeyErrorEvidence | null {
   if (!(err instanceof RpcError)) return null
   const data: unknown = err.data
   if (
@@ -486,7 +520,6 @@ function hostKeyEvidenceFromOpenError(
         ? data.storedFingerprint
         : undefined,
     key: data.key,
-    profileId,
   }
 }
 
@@ -499,31 +532,52 @@ function hostKeyEvidenceFromOpenError(
 export interface HelperConsentAskEvidence {
   host: string
   fingerprint: string
-  hostKey: HostKeyErrorEvidence | null
+  /** The saved connection the open named; absent for a typed ssh. The ask's
+   *  dialog chooses where the answer can be changed later from this field —
+   *  the question's own data, never a guess from renderer state. */
   profileId?: string
+  hostKey: HostKeyErrorEvidence | null
 }
 
-function helperConsentAskFromOpenError(
-  err: unknown,
-  profileId?: string,
-): HelperConsentAskEvidence | null {
+/** What the connect-time ask resolved to. `note` is present when the backend
+ *  answered with the method but could not write the host's record: the answer
+ *  stands for this open — the retried open uses it and does not ask again —
+ *  and the sentence says it will not be remembered after a restart. It is
+ *  carried here rather than shown as a toast because the head is where a
+ *  statement about a pane's host belongs, and a toast fades whether or not the
+ *  fact still holds. */
+export interface HelperConsentAnswer {
+  method: IntegrationMethod
+  note?: string
+}
+
+function helperConsentAskFromOpenError(err: unknown): HelperConsentAskEvidence | null {
   if (!(err instanceof RpcError)) return null
-  const data: unknown = err.data
+  return helperConsentAskFromData(err.data)
+}
+
+/**
+ * The same evidence, read from the ask's own DATA — the shape both carriers
+ * share: an `open` refusal and a pane's failed-reopen report (`shellFailure`)
+ * carry `open.helperConsent.schema.json`'s object, so one reader serves both
+ * and a second one cannot drift (nocx-oalo1.25).
+ */
+function helperConsentAskFromData(raw: unknown): HelperConsentAskEvidence | null {
   if (
-    !data ||
-    typeof data !== 'object' ||
-    !('helperAsk' in data) ||
-    data.helperAsk !== true ||
-    !('host' in data) ||
-    typeof data.host !== 'string' ||
-    !('fingerprint' in data) ||
-    typeof data.fingerprint !== 'string'
+    !raw ||
+    typeof raw !== 'object' ||
+    !('helperAsk' in raw) ||
+    raw.helperAsk !== true ||
+    !('host' in raw) ||
+    typeof raw.host !== 'string' ||
+    !('fingerprint' in raw) ||
+    typeof raw.fingerprint !== 'string'
   ) {
     return null
   }
   let hostKey: HostKeyErrorEvidence | null = null
-  if ('hostKey' in data && data.hostKey && typeof data.hostKey === 'object') {
-    const hk: unknown = data.hostKey
+  if ('hostKey' in raw && raw.hostKey && typeof raw.hostKey === 'object') {
+    const hk: unknown = raw.hostKey
     if (
       typeof hk === 'object' &&
       hk !== null &&
@@ -551,15 +605,14 @@ function helperConsentAskFromOpenError(
             ? hk.storedFingerprint
             : undefined,
         key: hk.key,
-        profileId,
       }
     }
   }
   return {
-    host: data.host,
-    fingerprint: data.fingerprint,
+    host: raw.host,
+    fingerprint: raw.fingerprint,
+    profileId: 'profileId' in raw && typeof raw.profileId === 'string' ? raw.profileId : undefined,
     hostKey,
-    profileId,
   }
 }
 
@@ -603,6 +656,17 @@ export interface PaneIdentity {
    * the ordinary case look exceptional.
    */
   readonly registered: Promise<boolean>
+  /**
+   * Where this pane's shell is asked to START, or undefined for the ordinary
+   * "wherever an unconfigured local shell starts".
+   *
+   * Only a duplicate names one (nocx-ouru5.1.4): it copies a pane that is
+   * already standing in a directory, and a copy in another directory would not
+   * be one. It rides the OPEN rather than arriving as a command typed into the
+   * new shell, because a `cd` a person did not type is a line in their
+   * history and a block they never ran.
+   */
+  readonly startCwd?: string
 }
 
 /** A scrollback selection held across a transaction that would overwrite it. */
@@ -624,6 +688,108 @@ interface HeldRange {
  *  holds no keys — the interrupt discards the line it interrupted, and every
  *  key in here belongs to that line. Read as one take (takeHeldWindow) for
  *  the same reason. */
+/**
+ * The session a person's line was TYPED FOR (review round 6): the pane's bind
+ * generation and the session id, taken at the moment of the Enter — before the
+ * vault resolves a reference, before an attempt RPC, before anything can wait.
+ *
+ * Every async step between that Enter and the write carried the identity of
+ * "the pane's session" instead, which is whatever is bound when the step
+ * finishes: a reference line submitted in one session and resolved after a
+ * reconnect was queued — and run — in its replacement. A command belongs to the
+ * session it was typed for, and that is a fact only the Enter can answer.
+ */
+/** One command held for a session that is still proving itself: the resolved
+ *  plan, the input target it was typed for, and the bind it was typed for. */
+interface HeldSubmission {
+  readonly plan: SubmitPlan
+  readonly target: InputTarget
+  readonly origin: BindIdentity
+}
+
+interface BindIdentity {
+  /** The pane's monotonic bind token — the identity every check compares. */
+  readonly generation: number
+  /** The session it was bound to, for a log line that names which one; the
+   *  rebind window makes it unusable as a key (see _bindIsCurrent). */
+  readonly sessionId: string
+}
+
+/**
+ * EVERYTHING THE COMPOSER'S SUBMIT PATH KEEPS FOR ONE BIND.
+ *
+ * Nine review rounds each found one more field that outlived the session that
+ * owned it: a held queue, a held raw window, a startup flag, an integration
+ * verdict, a pending attempt, a bind generation. Each was fixed where it
+ * showed. This is the shape that stops the class (review round 9): all of it
+ * lives HERE, one object per bind, created when a bind starts and REPLACED —
+ * never mutated across — when the next one starts. Release, write and cancel
+ * consult only the current object, so nothing a previous session held can be
+ * read, released or delivered by the next.
+ *
+ * A new object starts with an UNKNOWN integration verdict (`integration` null,
+ * `awaitsIntegration` false) in the phase `opening`: nothing is released on the
+ * strength of the session that just went away, and nothing is written into a
+ * handle that does not exist yet.
+ */
+class BindState {
+  constructor(readonly generation: number) {}
+  /** `opening` until _finishBind says the bind produced (or gave up on) its
+   *  session; only `live` may release held submissions. */
+  phase: 'opening' | 'live' = 'opening'
+  /** The session id this bind produced, once it has one. */
+  sessionId = ''
+  /** A local input refusal waits for this handle's next attachment. */
+  callHeld = false
+  /** Fences an attachment arriving before the local refusal settles. */
+  attachmentRevision = 0
+  /** Human shell submits taken while the session is proving its shell's
+   *  integration state, in the order the person made them (nocx-evj4b.1.6).
+   *  Each entry carries the TARGET it was typed for and the BIND it was typed
+   *  for, so a release cannot hand it to another target or another session. */
+  readonly held: HeldSubmission[] = []
+  /** True while the queue is being delivered: one chain, never two (round 1,
+   *  sequence 2). */
+  releasing = false
+  /** Keys typed while a submit's bytes are on their way (the window
+   *  holdRawUntilSubmitted arms), and whether a Ctrl-C cancelled it. */
+  heldRaw: HeldWindow | null = null
+  /** A submitted command is on the pty queue and its running fact has not been
+   *  applied yet (nocx-atpw5.1.20). */
+  submittedAwaitingStart = false
+  /** The session's integration status as the backend revises it (nocx-dvql).
+   *  null in a NEW bind means "unknown", which is not the same as the previous
+   *  session's answer. */
+  integration: SessionIntegrationChanged | null = null
+  /** The ack's own field (nocx-ui8q6.6, nocx-ty0hc): whether THIS session
+   *  entered the axis `starting`, read while `integration` is still null. */
+  awaitsIntegration = false
+  /** Whether THIS bind entered the axis at `starting` (the ack said so, or a
+   *  `starting` fact arrived) — what lets a proved-but-not-yet-prompted
+   *  session keep the composer (nocx-xn63t.6.27). */
+  enteredIntegrationStartup = false
+  /** Agent-run waits minted at submit, parked under the submit token until the
+   *  authenticated start opens the block (nocx-2v80t.3.2). */
+  readonly pendingAgentRuns = new Map<
+    string,
+    {
+      ledgerId: number
+      stopped: boolean
+      resolve: (run: AgentRunCompletion) => void
+      reject: (reason: unknown) => void
+    }
+  >()
+  /** The store's entry id for an agent run's record, keyed by the renderer's
+   *  own record id (nocx-9sqii). */
+  readonly runEntryIds = new Map<
+    number,
+    { entryId: string | null; waiting: ((entryId: string) => void) | null }
+  >()
+  /** Intents already queued against this bind's handle. Signals are sent on
+   *  their own path and never wait here (nocx-evj4b.1.12). */
+  readonly callQueue: PendingSessionCall[] = []
+}
+
 interface HeldWindow {
   /** The intents, in the order they were produced. A cancelled window holds
    *  none. */
@@ -631,35 +797,6 @@ interface HeldWindow {
   /** True once a Ctrl-C arrived in the window: the submission is not to be
    *  written, and nothing held for it is delivered. */
   cancelled: boolean
-}
-
-/** What an alternate-screen switch holds until the pty has APPLIED the
- *  pane's grid (nocx-1ebrs.10).
- *
- *  `held` is what the person produced after the switch, in order, and it is
- *  delivered only once a receipt says the resize applied — an ordinary error
- *  or a closed session releases it too, because a pane that can no longer
- *  carry the input must not keep holding it. `generation` numbers the
- *  requests so a late answer to an older one cannot open the fence, and
- *  `sent` remembers the report the newest one carried, so the same
- *  measurement is not asked for twice, and `deadline` is the one timer here —
- *  the last-resort release of a request that is never answered
- *  (ALT_SCREEN_RECEIPT_DEADLINE_MS), not a step in the normal path.
- *
- *  Otherwise there is no timer in here and no frame count: the receipt is an
- *  RPC answer, the close is an RPC rejection or a socket loss, and those are
- *  what opens the fence. */
-interface AlternateScreenFence {
-  /** The intents produced after the switch, in the order produced. */
-  held: SessionIntent[]
-  /** How many resize requests this fence has issued. */
-  generation: number
-  /** The newest generation whose answer may open this fence. */
-  newest: number
-  /** The report the newest request carried, so a repeat is not sent again. */
-  sent: SessionSize | null
-  /** The last-resort release's timer (ALT_SCREEN_RECEIPT_DEADLINE_MS). */
-  deadline: number | undefined
 }
 
 /**
@@ -671,7 +808,7 @@ interface AlternateScreenFence {
  * the question was not answered — and the helper's shell may be alive behind
  * every one of them. So this is the one error an adoption may throw that the
  * pane must NOT answer with a replacement shell. The pane keeps its surface,
- * says so with the same card a failed reattach uses (mountAttachOffer), and
+ * says so with the inventory retry offer (mountSessionInventoryOffer), and
  * the card's retry asks again; only an ANSWERED absence opens a fresh shell.
  */
 export class LiveSessionUncertainError extends Error {
@@ -735,6 +872,11 @@ export interface TerminalContentHooks {
    *  onCwdChange: OSC 7 is one cause, and a cwd-only hook would
    *  silently miss the other three. */
   onActiveOriginChange?: () => void
+  /** Open the saved connection's editor on its host-integration field — the
+   *  far helper axis's `host-settings` action. Only a pane opened from a saved
+   *  profile answers it; an ad-hoc tab tells the person to save the
+   *  connection instead (the axis fold carries that sentence). */
+  onOpenHostSettings?: (profileId: string) => void
   /** The pane's own shell reported a VERIFIED directory it had not reported
    *  before (nocx-zkiv4). This is what a restore reopens the pane in, so it
    *  fires only for a cwd the shell itself sent (AD-5) and only while the
@@ -756,19 +898,18 @@ export interface TerminalContentHooks {
    *  Abort closes a pending decision when the tab is closed. */
   onHostKeyError?: (evidence: HostKeyErrorEvidence, signal: AbortSignal) => Promise<boolean>
   /** An SSH connection needs a person's choice of integration method for
-   *  this destination before it may proceed (ADR-0069's connect-time ask) —
-   *  with the host-key evidence carried alongside when the same dial also
-   *  needs a trust decision. The promise resolves with the chosen method
-   *  once it was written (to the saved connection's desiredMode, or —
-   *  absent a profileId — nowhere, since a hand-typed connection carries the
-   *  choice on the retried open instead); mount then retries. null means the
-   *  person closed the dialog, or trusted only the host key, without
-   *  choosing a method — the open fails. Abort closes a pending decision
-   *  when the tab is closed. */
+   *  this HOST before it may proceed (ADR-727g63tr decision 1 — the ask
+   *  itself is ADR-0069) with the host-key evidence carried alongside when
+   *  the same dial also needs a trust decision. The promise resolves with the
+   *  chosen method, plus a sentence when the backend could not remember it;
+   *  mount then retries, and the sentence goes to the pane's head. null means
+   *  the person closed the dialog, or trusted only the host key, without
+   *  choosing a method — the open fails. Abort closes a pending decision when
+   *  the tab is closed. */
   onHelperConsentAsk?: (
     ask: HelperConsentAskEvidence,
     signal: AbortSignal,
-  ) => Promise<IntegrationMethod | null>
+  ) => Promise<HelperConsentAnswer | null>
   /** The reference picker's setup offer needs the setup dialog (no OS key):
    *  the vault layer owns it — wired by main.tsx to
    *  vaultController.openSetup. */
@@ -791,11 +932,6 @@ export interface TerminalContentHooks {
    *  and the toolbar menu use (AD-8: one owner for what a snippet becomes). */
   onSnippetAccepted?: (snippetId: string) => void
 
-  /** A question was refused because no endpoint is configured: open the
-   *  endpoint editor so the refusal comes with its repair — wired by
-   *  main.tsx to the Settings tab's Endpoints page. Reused, not duplicated,
-   *  by the model chip's `endpoints` destination (nocx-rikz5). */
-  onCreateEndpoint?: () => void
   /** What a session is called TO A PERSON — the pane's own display title,
    *  the words already on the tab (nocx-vnzek). A tool-call line in an
    *  answer names the session it touched with this instead of the session
@@ -805,14 +941,12 @@ export interface TerminalContentHooks {
    *  tool alone. */
   sessionName?: (sessionId: string) => string | null
   /** The model chip's other destination: the Roles page, where the model
-   *  that answers is chosen (nocx-rikz5). Beside onCreateEndpoint because
    *  it is the same idea — a state names one page that repairs it — and
    *  wired by main.tsx to the Settings tab's Roles page. */
-  onOpenRoles?: () => void
+  onOpenAgentSettings?: () => void
   /** The approval receipt's second action: open Settings → Assistant
    *  permissions,
-   *  where standing answers are managed (nocx-2019q). Beside onOpenRoles for
-   *  the same reason it is beside onCreateEndpoint — a line on screen names
+   *  where standing answers are managed (nocx-2019q). Beside onOpenAgentSettings for
    *  the one page that governs what it is about — and wired by main.tsx. */
   onManagePermissions?: () => void
   /** TAKE A LIVE SESSION BACK instead of opening a new one (design D5, §5).
@@ -975,15 +1109,10 @@ function isBlockScreenAnchor(value: unknown): value is BlockScreenAnchor {
   )
 }
 
-type PendingSessionCall =
-  | { type: 'intent'; session: SessionHandle; intent: SessionIntent }
-  | {
-      type: 'signal'
-      session: SessionHandle
-      signal: SessionSignal['signal']
-      resolve: (result: Awaited<ReturnType<SessionHandle['signal']>>) => void
-      reject: (reason?: unknown) => void
-    }
+/** One intent waiting for its turn at the pane's serial queue. Signals are not
+ *  here: an interrupt goes on its own path, never behind anything
+ *  (nocx-evj4b.1.12). */
+type PendingSessionCall = { type: 'intent'; session: SessionHandle; intent: SessionIntent }
 
 /** The live surfaces' palette: the current theme as a snapshot, one object
  *  per theme, so the painter can tell a theme change from a repeat read by
@@ -1005,11 +1134,16 @@ export class TerminalContent extends BasePaneContent {
   private _metadataSessionId: string | null = null
   private _frameTitle: string | undefined
   private _frameCwdPath: string | undefined
-  /** Session control calls stay in user order. Adjacent committed-text intents
+  /** Session intents stay in user order. Adjacent committed-text intents
    *  coalesce while queued, so fast typing does not flood the bounded executor;
-   *  keys, mouse events and signals remain ordering fences. */
-  private _sessionCallQueue: PendingSessionCall[] = []
+   *  keys and mouse events remain ordering fences. An interrupt is not here at
+   *  all: it is sent immediately and cancels everything before it
+   *  (nocx-evj4b.1.12). */
+  private get _sessionCallQueue(): PendingSessionCall[] {
+    return this._bind.callQueue
+  }
   private _sessionCallSending = false
+  private _sessionCallEpoch = 0
   private editor: CommandEditor | null = null
   private shellTarget: ShellInputTarget | null = null
   /** The input-target registry (ADR-0004 §3): a submitted document routes
@@ -1035,6 +1169,17 @@ export class TerminalContent extends BasePaneContent {
    *  of a switch, tracked here because the registry's change notification
    *  names only the incoming target. */
   private activeTargetId: string | null = null
+  /** THE DRAFTS THIS PANE HANDED BACK TO THE PERSON, by target id
+   *  (nocx-evj4b.1.8, P2). One rule for every path that restores a line — a
+   *  settle returning the held ones, a verdict vetoed after its startup
+   *  settled, a shell draft written while Ask was active — set at the one
+   *  place they all pass through (`_keepRestoredShellDraft`). The ownership
+   *  projection hides the composer at a non-ready fact unless the line is
+   *  typed AND focused, so a restored draft shown without focus was hidden in
+   *  the same update and the person's text vanished into an invisible box. A
+   *  restored draft keeps the composer of ITS OWN target visible whenever that
+   *  target is the one shown, until the person submits or clears it. */
+  private readonly _restoredDrafts = new Set<string>()
   private agentTarget: AgentInputTarget | null = null
   /** The editor is SUMMONED: the person asked for it over a command that is
    *  still running (nocx-92gfl).
@@ -1178,7 +1323,6 @@ export class TerminalContent extends BasePaneContent {
   /** The running-state footer (decision §1, "Running-state gap"), mounted
    *  once beside the composer and shown/hidden by `_syncLifecycleOwnership`
    *  — never both surfaces visible at once. */
-  private dumpSource: DumpSource | null = null
   private ledger: CommandLedger | null = null
   /** The vault RPC client, built over this tab's WS client (the shared
    *  dispatcher — the sealed-access seam it carries is already installed at
@@ -1228,24 +1372,17 @@ export class TerminalContent extends BasePaneContent {
    *  attempt (nocx-2v80t.3.2): the submit opens no card, so the waiter is
    *  parked under the submit token and transfers to the block when the
    *  authenticated start opens it (_openAuthenticatedBlock). */
-  private readonly pendingAgentRuns = new Map<
-    string,
-    {
-      ledgerId: number
-      stopped: boolean
-      resolve: (run: AgentRunCompletion) => void
-      reject: (reason: unknown) => void
-    }
-  >()
+  private get pendingAgentRuns() {
+    return this._bind.pendingAgentRuns
+  }
   /** The store's entry id for an agent run's record, keyed by the renderer's
    *  own record id: opened at submit (only a run needs one), filled by the
    *  history.recorded receipt, and removed when the run resolves. `entryId`
    *  is null until the store has answered; '' is the store's answer that it
    *  wrote no row (nocx-9sqii). */
-  private readonly runEntryIds = new Map<
-    number,
-    { entryId: string | null; waiting: ((entryId: string) => void) | null }
-  >()
+  private get runEntryIds() {
+    return this._bind.runEntryIds
+  }
   /** Renderer record ids awaiting the backend-owned history.recorded receipt. */
   private readonly attemptEntryIds = new Map<string, number>()
   /** Receipts can precede the lifecycle.submitAttempt response. */
@@ -1376,9 +1513,19 @@ export class TerminalContent extends BasePaneContent {
     if (
       active &&
       (this.editor.rootContains(active) ||
-        this.scrollback?.terminalLiveContainer.contains(active) ||
+        (this.scrollback?.terminalLiveContainer.contains(active) && !this._restoredShellDraft()) ||
         this.receipt?.root.contains(active) ||
-        active.closest('[data-block-control]'))
+        active.closest('[data-block-control]') ||
+        // …AND THE MENU A RIGHT-CLICK OPENS, which is the one overlay created
+        // DURING the gesture rather than after it (nocx-a9x6u). A press on a
+        // block arms this bounce; the contextmenu that arrives between that
+        // press and its release opens the block's menu and focuses its first
+        // row; the release then took the keyboard straight back out of it, so
+        // the menu was visible and dead — Escape and the arrows reached the
+        // composer. The ⋮'s menu never met this because it opens on click,
+        // after the release. A row of the kit's menu is an owner the gesture
+        // chose, exactly as the ⋮ and Stop are.
+        active.closest('.ui-context-menu'))
     )
       return
     this.editor.focus()
@@ -1559,10 +1706,18 @@ export class TerminalContent extends BasePaneContent {
     sessionId: string
     episodeId: string
   } | null = null
+  /** THE ONE PER-BIND OBJECT (review round 9): everything the composer's
+   *  submit path keeps for one session. A new bind REPLACES it — never mutates
+   *  it across — so release, write and cancel can only ever consult the
+   *  session that is current. See BindState for the fields and why they are
+   *  one object. */
+  private _bind: BindState = new BindState(0)
   /** Monotonic identity for the pane's current session bind. Async
    *  acknowledgements from an old shell may settle after reconnect, but they
    *  must never mutate the new shell's episode. */
-  private _bindGeneration = 0
+  private get _bindGeneration(): number {
+    return this._bind.generation
+  }
   /** The disposable projections (ADR-0024 §5–§7, bead nocx-u7uh.7): the
    *  ledger, history and the block model, driven by this kernel. */
   private _projections: LifecycleProjections | null = null
@@ -1601,13 +1756,6 @@ export class TerminalContent extends BasePaneContent {
   /** True once the session's exit was observed — the tab is closing, and an
    *  origin that names this session would name a machine that is gone. */
   private _sessionExited = false
-  /** True once the session ended in a loss (an interrupted exit: the channel
-   *  is gone, the host unreachable, a handshake expired, a reattach failed).
-   *  The tab stays open and marked, and this flag owns the warning state for
-   *  the rest of the tab's life: a late integration fact — the last status
-   *  the backend emitted before the session died — must not clear it
-   *  (nocx-ictcq). */
-  private _sessionLost = false
   private _host = ''
   /** The ssh user of `_host` ('' for local shells) — the location line's
    *  `user@host`, from the same projection view. */
@@ -1660,47 +1808,6 @@ export class TerminalContent extends BasePaneContent {
    *  tier), detached at dispose. */
   private env: DomainEnvironmentProjection | null = null
   private _bufferType: 'normal' | 'alternate' = 'normal'
-  /** THE ALTERNATE-SCREEN SIZE FENCE (nocx-1ebrs.10). An alternate-screen
-   *  program is told its new grid by a resize REQUEST, and until that request
-   *  has APPLIED the program still reads and writes at the previous mode's
-   *  width — measured: 87–234 ms after the first fullscreen frame, with the
-   *  pty still at the old width while the person's keys arrived.
-   *
-   *  So the switch opens one fence. It sends the pane's own measured grid at
-   *  once (no settle timer: the moment is known), presents the frames that
-   *  arrive before it against that grid, and holds what the person produces
-   *  until a receipt says the resize applied. Nothing here waits on a
-   *  painted frame — a frame can depend on the input this fence is holding,
-   *  which is the deadlock the receipt exists to avoid.
-   *
-   *  The one timer is a last-resort release, not a step in the order: nothing
-   *  else bounds a request that is never answered, because `dispatcher.call`
-   *  has no per-request timeout and the connection's heartbeat keeps a socket
-   *  that still answers pings alive. See ALT_SCREEN_RECEIPT_DEADLINE_MS. */
-  private _fence: AlternateScreenFence | null = null
-  /** Whether alternate-screen frames are presented on THIS PANE's measured
-   *  grid, from the switch until the program's own grid catches up with it
-   *  (nocx-1ebrs.10). Read by _presentedSnapshot; false is the steady state,
-   *  where the frame's own geometry is the truth.
-   *
-   *  It is a FLAG and not a number on purpose. The columns it presents are
-   *  read from `lastLocalGridSize` at the moment of the paint, because the
-   *  number that matters is the pane's fit AFTER the switch applied — the one
-   *  the fullscreen layout produces, with the prose inset gone. A number
-   *  captured when the switch was accepted was the PREVIOUS layout's fit (192
-   *  columns with the gutter, where the fullscreen pane admits 199), and
-   *  presenting it reproduced the defect exactly: the assertion is the pane's
-   *  own grid, so the presentation has to read the pane's current one.
-   *
-   *  It outlives the fence on purpose. The fence opens on the resize RECEIPT
-   *  — that is when input may go — while the frame that carried the previous
-   *  mode's width may still be the one waiting in the paint queue: the answer
-   *  can arrive in 2 ms (measured: resize sent → PTY correction 0.5–11 ms) and
-   *  the paint is the next animation frame. Binding the presentation to the
-   *  receipt would let exactly the frame this bead is about paint at the old
-   *  width, so the presentation ends where the evidence does — a frame whose
-   *  own grid is the pane's. */
-  private _switchPresents = false
   private nativeMode = false
   private _disposed = false
   private mountAbortController: AbortController | null = null
@@ -1721,14 +1828,20 @@ export class TerminalContent extends BasePaneContent {
    *  disagreed with the cascade's default is the two-defaults defect that
    *  ADR closed on the backend. raw refuses every rewrite and remote
    *  write; helper allows the Tier-B binary. */
-  private _policy: DesiredMode = 'auto'
+  private _policy: HostMode = 'auto'
   /** The session's integration status, as the backend keeps revising it
    *  (nocx-dvql). It replaced the open ack's one-shot shellIntegrationReason,
    *  which could not report the two failures that matter most because both
    *  arrive after the ack: a handshake that expires ten seconds in, and a
    *  channel lost mid-session. null means the session never asked for
    *  integration and there is nothing to say about it. */
-  private _integration: SessionIntegrationChanged | null = null
+  private get _integration(): SessionIntegrationChanged | null {
+    return this._bind.integration
+  }
+
+  private set _integration(fact: SessionIntegrationChanged | null) {
+    this._bind.integration = fact
+  }
   /** The session handle's own `awaitsIntegration` — the open ack's field
    *  (nocx-ui8q6.6) for a session this pane opened, or the attach ack's same
    *  field (nocx-ty0hc) for one it reclaimed or reattached to. Either way it
@@ -1741,25 +1854,56 @@ export class TerminalContent extends BasePaneContent {
    *  once a fact exists this is ignored; and it is set fresh on every
    *  `_bindSession` call — first bind and rebind alike — so a reconnect's new
    *  session is never judged by the old one's answer. */
-  private _awaitsIntegration = false
-  /** Human shell submits remain in the editor until startup yields a live prompt
-   *  or settles as conventional. The promise owns the editor draft; this set
-   *  only releases those submits when one of those facts arrives. */
-  private readonly _deferredShellSubmissionWaiters = new Set<(resume: boolean) => void>()
+  private get _awaitsIntegration(): boolean {
+    return this._bind.awaitsIntegration
+  }
+
+  private set _awaitsIntegration(value: boolean) {
+    this._bind.awaitsIntegration = value
+  }
+  /** Human shell submits taken while the session is proving its shell's
+   *  integration state, in the order the person made them (nocx-evj4b.1.6).
+   *  Each held Enter accepted its line — the editor emptied its draft — so
+   *  five submits during startup are five lines; they are delivered one by one
+   *  when startup settles (a live prompt, or a conventional/lost outcome).
+   *
+   *  Each entry carries the TARGET it was typed for, not the target that
+   *  happens to be active at release: a shell command does not become an
+   *  assistant question because the person opened the Ask composer while the
+   *  shell was still proving itself. */
+  private get _deferredShellSubmissions(): HeldSubmission[] {
+    return this._bind.held
+  }
+  /** True while the queue is being delivered. The release is one CHAIN, not a
+   *  loop of independent submissions: no later fact may start a second chain
+   *  beside it, or two lines could be in flight at once (sequence 2). */
+  private get _releasingDeferredShellSubmissions(): boolean {
+    return this._bind.releasing
+  }
+
+  private set _releasingDeferredShellSubmissions(value: boolean) {
+    this._bind.releasing = value
+  }
   /** Whether THIS session entered the integration axis at `starting` — the ack
    *  said so, or a `starting` fact arrived. Set fresh on every bind. It is what
    *  lets `_awaitsFirstPrompt` tell a session that has just proved itself and
    *  not yet published its first prompt from one that is integrated and merely
    *  replaying its status on a reattach. */
-  private _enteredIntegrationStartup = false
+  private get _enteredIntegrationStartup(): boolean {
+    return this._bind.enteredIntegrationStartup
+  }
+
+  private set _enteredIntegrationStartup(value: boolean) {
+    this._bind.enteredIntegrationStartup = value
+  }
   /** The subscription to that status, dropped on dispose. */
   private _integrationUnsub: (() => void) | null = null
   /** Backend block-row notification subscriptions for the current pane. */
   private _blockRowsUnsubs: Array<() => void> = []
-  /** One stored-row read chain per entry, keyed by attempt id. Growth
-   *  notifications during a read share it and queue one follow-up; block.closed
-   *  marks that same follow-up final. `_ensureBlockRows` waits for the chain so
-   *  a freeze sees the latest rows without duplicate fetches or paints. */
+  /** One stored-row read chain per entry, shared by viewport pages and refreshes.
+   *  Growth during any read queues one follow-up; block.closed marks that
+   *  follow-up final. `_ensureBlockRows` waits for the chain so a freeze sees
+   *  the latest rows, and an older page cannot overwrite a newer refresh. */
   private readonly _blockRowsInFlight = new Map<string, Promise<void>>()
   /** At least one newer notification arrived during a read. This is state,
    *  not a debounce timer: the next read starts when the current one settles,
@@ -1768,6 +1912,27 @@ export class TerminalContent extends BasePaneContent {
   /** The promise that includes a queued final read, for `_ensureBlockRows` to
    *  await after block.closed. It points at the same chain as `_blockRowsInFlight`. */
   private readonly _blockRowsFinalPending = new Map<string, Promise<void>>()
+  /** The rows of a RESTORED block, which has no BlockRecord to hold them.
+   *  They are also the record of which pages have arrived, so scrolling into
+   *  an unloaded stretch asks only for what is missing (ADR-y45sp41c). */
+  private readonly _restoredRows = new Map<string, StoredBlockRows>()
+  /** ONE index from a block's entry id to the element that carries it. A
+   *  restored command can be nested inside a turn's `.cmd-children`, and a
+   *  live record's element is replaced at freeze; every door that needs a
+   *  block — loader, refresh, revalidation, settle — asks here first. */
+  private readonly _blockIndex = new Map<string, { element: HTMLElement; record?: BlockRecord }>()
+  /** Transcript rank changes only when a top-level block is inserted,
+   *  frozen into a replacement, or removed. Visibility stays a live read. */
+  private readonly _rowReadOrder = new Map<HTMLElement, number>()
+  private _rowReadOrderRoot: HTMLElement | null = null
+  private _rowReadOrderObserver: MutationObserver | null = null
+  private _rowReadOrderDirty = true
+  /** Viewport demand arrived during a page or refresh. The chain's completion
+   *  recomputes it rather than losing a scroll or replaying an obsolete window. */
+  private readonly _blockRowsPagePending = new Set<string>()
+  /** The scroll listener that fills lazy rows in as they become visible. */
+  private _lazyScrollUnsub: (() => void) | null = null
+  private _lazyScrollRaf: number | null = null
 
   /** The held-Stop settlement subscription (nocx-zas0d). It exists because
    *  `held` is an ACCEPTANCE the request cannot follow up on: whatever happens
@@ -1798,29 +1963,6 @@ export class TerminalContent extends BasePaneContent {
    *  axis reads `starting` (nocx-ui8q6.1). Null means the terminal grid is
    *  showing — either the axis has answered, or this session never asked. */
   private _integrationWaitingDispose: (() => void) | null = null
-  /** The disposer for the reclaimed-pane card that names the output this
-   *  session produced and nothing kept (nocx-fz4qa). Separate from the card
-   *  above because the two report different KINDS of fact: that one is a
-   *  session state that comes and goes, this one is a settled fact about one
-   *  reclaim that will never stop being true. */
-  private _recoveryNoticeDispose: (() => void) | null = null
-  /** User dismissal is sticky for this reclaim only; a session rebind resets it. */
-  private _recoveryNoticeDismissedForSession = false
-  /** The account the mounted reclaim card states, as JSON — what a revision is
-   *  compared against before the card is rebuilt (nocx-zg3k3.14.24). Null when
-   *  no card is up. */
-  private _recoveryNoticeSignature: string | null = null
-  /** Presentation expires; the binding's loss account survives it. */
-  private _liveOutputGapNotice: LiveOutputGapNoticeHandle | null = null
-  private _liveOutputGapNoticeTimer: ReturnType<typeof setTimeout> | undefined
-  private _liveOutputGapAccount: LiveOutputGapAccount = {
-    missing: 0,
-    hostWindow: false,
-    unknownCause: false,
-  }
-  /** Every live range named during this session, used to partition those
-   *  bytes out of the historical recovery account. */
-  private _liveOutputGaps: SessionOutputGap[] = []
   /** The third state's card (nocx-k6p18.5), raised by a RESTORE rather
    *  than by a session: it is a fact about the blocks this pane read back,
    *  not about the pipe it is attached to now. */
@@ -1833,6 +1975,14 @@ export class TerminalContent extends BasePaneContent {
    *  screen, fed by the session's screen frames — one per pane, created
    *  when the pane binds a session, fed by nothing else. */
   private _cellModel: CellModel | null = null
+  /** WHICH SCREEN this pane is painting (nocx-djx1u). The pane paints one
+   *  installed screen at a time, and a screen's life ends in a step of its
+   *  own: a bind installs the next one, a loss or an attachment that falls
+   *  away ends the current one with nothing to replace it yet. The running
+   *  block's held rows are qualified by the generation they were measured on
+   *  (`_rowsTheScreenPassed`), so a step that ends a screen releases them in
+   *  the same instant, rather than by a timer or a flag of its own. */
+  private _screenGeneration = 0
   /** The live region's painter (nocx-zg3k3.2.5): what a person SEES of the
    *  screen, drawing the model's revisions. Created at mount — the pane has
    *  a live region before it has a session — and fed by the one frame
@@ -1849,6 +1999,16 @@ export class TerminalContent extends BasePaneContent {
    *  revision, never an intermediate one nobody could have seen. */
   private _pendingPaint: ScreenSnapshot | null = null
   private _paintFrameHandle = 0
+  /** The `baseRow` of the frame the grid was last painted from. The body's
+   *  hold is taken against it, never against a fresher model: a frame that
+   *  has been accepted but not painted is not on screen, and a hold taken
+   *  from it paints rows the grid still shows (nocx-4y82c.1.1). */
+  private _lastPaintedBaseRow: number | undefined
+  /** The revision the grid was last painted from, for the one caller that has
+   *  to tell "a frame is on screen" from "a frame was accepted": an anchor the
+   *  backend publishes for a revision already painted places the block even
+   *  though no frame follows it (nocx-peg8e.1.1). */
+  private _lastPaintedRevision: number | undefined
   /** The live tier's scrollback surface (nocx-zg3k3.10.4): the rows above
    *  the live rectangle in a session with no shell integration. Created at
    *  mount beside the painter it shares its painter and its measuring
@@ -1859,163 +2019,56 @@ export class TerminalContent extends BasePaneContent {
    *  the reader (ADR-0078) — is seen by the one watcher frames flow
    *  through. */
   private _paintedCols: number | null = null
-  // The last thing the backend said about REACHING this pane's host, and the
-  // corner mark drawn from it. Null liveness is the ordinary state of a local
-  // pane: this machine is never probed, so there is nothing to say about
-  // reaching it (connection-condition.ts).
-  private _liveness: SessionLivenessFact | null = null
-  private _connectionMark: { set(f: ConnectionFacts): void; dispose(): void } | null = null
-  private _connection: ConnectionCondition = 'reachable'
-  private _reconnecting = false
-  private _reconnectAbort: AbortController | null = null
-  private _offer: ReconnectOfferHandle | null = null
-  private _attachment: SessionAttachment = { kind: 'attached' }
-  private _attachOffer: AttachOfferHandle | null = null
-  private _autoAttempts = 0
-  private _autoTimer: number | undefined
-
-  /** Spend an automatic attempt, if the person asked for automatic ones.
-   *
-   *  `ask` and `never` both do nothing here, and they are the same code path
-   *  for a reason: what `never` means is "the tab keeps the offer and nothing
-   *  happens by itself", which is exactly what `ask` looks like before the
-   *  button is pressed. The difference between them is only whether the
-   *  attempts would ever have been spent, so it is expressed once, here.
-   *
-   *  The attempts are bounded and backed off (reconnect-setting.ts). When they
-   *  are spent the pane is left in the state every policy ends in: lost, with
-   *  the offer on it, which is the honest end and not a failure to report. */
-  private _maybeAutoReconnect(): void {
-    if (sshReconnectPolicy() !== 'auto') return
-    if (this._autoAttempts >= AUTO_RECONNECT_ATTEMPTS) return
-    this._autoAttempts++
-    const attempt = this._autoAttempts
-    clearTimeout(this._autoTimer)
-    this._autoTimer = window.setTimeout(() => {
-      if (this._disposed || !this._sessionLost) return
-      void this.reconnect().then((ok) => {
-        // A failed automatic attempt schedules the next one; the guard above
-        // is what stops it. A SUCCESSFUL one resets the budget, so a
-        // connection that drops again tomorrow gets its own three tries
-        // rather than inheriting yesterday's spent ones.
-        if (ok) this._autoAttempts = 0
-        else this._maybeAutoReconnect()
-      })
-    }, autoReconnectDelayMs(attempt))
-  }
-
-  /** Raise, update or drop the offer, from the same place that publishes the
-   *  condition — so the card and the corner mark can never disagree about
-   *  whether this pane has a session. */
-  private _syncReconnectOffer(): void {
-    const target = this._paneTarget
-    if (!target) return
-    const wanted = this._sessionLost || this._reconnecting
-    if (!wanted) {
-      this._offer?.dispose()
-      this._offer = null
-      return
-    }
-    const auto = sshReconnectPolicy() === 'auto' && this._autoAttempts > 0
-    const props = {
-      host: this.sshOpts?.host ?? '',
-      attempting: this._reconnecting,
-      attempt: auto ? { spent: this._autoAttempts, of: AUTO_RECONNECT_ATTEMPTS } : undefined,
-      onReconnect: () => void this.reconnect(),
-    }
-    if (this._offer) this._offer.set(props)
-    else this._offer = mountReconnectOffer(target, props)
-    // The card takes height at the tail of the pane, so the grid fitted to
-    // the old box is now taller than the space it has — the same re-measure
-    // the integration card and the editor already go through.
-    this.scheduleLiveResize()
-  }
-
-  /** ONE place a pane's attachment state becomes the pane's surface.
-   *
-   *  A session's own `onAttachment` and the uncertain-adoption path both land
-   *  here (nocx-3an1s.1.5), so "what an unattached pane looks like" is not
-   *  written twice: input is disabled, deferred submissions are dropped, the
-   *  card follows the state, and the tab mark says the same thing the card
-   *  does. */
-  private _applyAttachment(attachment: SessionAttachment): void {
-    const changed = this._attachment.kind !== attachment.kind
-    this._attachment = attachment
-    if (this._intentInput) this._intentInput.element.disabled = attachment.kind !== 'attached'
-    if (attachment.kind !== 'attached') this._cancelDeferredShellSubmissions()
-    this._syncAttachOffer()
-    if (changed) this._syncLifecycleOwnership()
-    this._publishTabMark()
-  }
-
-  private _syncAttachOffer(): void {
-    const target = this._paneTarget
-    if (!target) return
-    // A pane with NO session still has something to retry when its adoption
-    // could not be decided (nocx-3an1s.1.5): the same card, the same words,
-    // and a retry that asks the unanswered question again rather than opening
-    // a second shell.
-    const recoverable = this.session !== null || this._pendingAdoption
-    if (
-      this._attachment.kind === 'attached' ||
-      !recoverable ||
-      this._sessionLost ||
-      this._sessionExited
-    ) {
-      if (!this._attachOffer) return
-      this._attachOffer?.dispose()
-      this._attachOffer = null
-    } else if (this._attachOffer) {
-      this._attachOffer.set(this._attachment)
-    } else {
-      this._attachOffer = mountAttachOffer(target, this._attachment, () => {
-        if (this.session !== null) void this.session.retryAttach()
-        else void this.retryPendingAdoption()
-      })
-    }
-    this.scheduleLiveResize()
-  }
-
-  /** The attach card's retry for a pane whose adoption was never decided.
-   *
-   *  The question is asked again from the top — the live inventory, then the
-   *  claim — because that is the question that went unanswered. It is the
-   *  person's own act, so it is the one thing that re-arms the once-per-bind
-   *  attempt; nothing here retries on a timer, and a second failure leaves the
-   *  same card standing rather than escalating to a replacement shell. */
-  private async retryPendingAdoption(): Promise<void> {
-    if (!this._pendingAdoption || this._disposed) return
-    const signal = this.mountAbortController?.signal
-    if (!signal) return
-    this._adoptAttempted = false
-    this._attachment = { kind: 'attaching' }
-    this._syncAttachOffer()
-    this._publishTabMark()
-    try {
-      const outcome = await this._bindSession(signal, 'recover')
-      if (outcome === 'bound') this._publishConnectionCondition()
-    } catch (err) {
-      // The retry got an ANSWER and the answer was a refusal — a fresh open
-      // this pane was allowed to make, or a host that refused it. That is not
-      // the uncertainty this card is for, so the card says what happened
-      // rather than pretending the question is still open.
-      const message = err instanceof Error ? err.message : String(err)
-      log.warn('nocx: the recovery attempt for this pane failed', {
-        pane: this.pane.paneId,
-        error: message,
-      })
-      this._applyAttachment({
-        kind: 'unavailable',
-        message: t(
-          'app.restore.couldNotRestore',
-          'This tab’s session could not be restored ({error}).',
-          {
-            error: message,
-          },
-        ),
-      })
-    }
-  }
+  // ── The connection, from its one owner (ADR-ba6xet1b) ────────────────
+  //
+  // The pane DRIVES nothing about its connection. The store receives the
+  // backend's pane.connection observations, folds them (connection-condition)
+  // and answers the condition, the offer and the state; the mark and the head
+  // draw that answer. What remains here is the pane's own input gate: a person
+  // typing into a connection that is not usable sends nothing, and the head
+  // that says why is the notice.
+  private readonly _connectionStore: ConnectionStore
+  private readonly _connectionClient: ConnectionClient
+  private _connectionMark: ConnectionMark | null = null
+  private _connectionHead: ConnectionHeadHandle | null = null
+  private _connectionUnsub: () => void = () => undefined
+  private _connectionCondition: ConnectionCondition = 'reachable'
+  private _openedUnsub: () => void = () => undefined
+  /** The last far-helper axis this pane published to origin-following
+   *  surfaces (ADR-727g63tr decision 2). The hook fires on a CHANGE of the
+   *  axis, not on every observation: a heartbeat that carries the same
+   *  state must not re-scope every panel, while a new backend instance or a
+   *  real state/reason/action move must. The epoch deliberately does not
+   *  participate — it is read fresh from the origin when an action needs
+   *  it. */
+  private _lastAxisKey = ''
+  /** The session id whose screen seam this pane last installed, so a rebind
+   *  removes that entry whatever `this.session` is at that instant. */
+  private _boundSessionId: string | null = null
+  /** Keys pressed while the connection is opening. They are held, not sent:
+   *  the shell they belong to does not exist yet. On the first usable state
+   *  they go in order; on a failure they are dropped with one line saying so
+   *  (design §5.8, "Type-ahead"). */
+  private _heldTypeAhead: SessionIntent[] = []
+  /** One refusal line per loss, not one per keystroke (nocx-oalo1.5.1). */
+  private _inputRefusalAnnounced = false
+  /** THE REFUSAL WHOSE METHOD QUESTION WAS ALREADY ASKED (nocx-oalo1.25).
+   *  The refusal's own sequence, never the observation's epoch: a pane keeps
+   *  its last refusal on every frame until a replacement shell is adopted, so
+   *  the epoch moves while the question stays the same — and an epoch-keyed ask
+   *  raised the dialog a second time after the person had just answered it.
+   *  A genuinely new refusal carries a new sequence and is asked again. */
+  private _reopenAskedFailure: number | null = null
+  /** The question this pane is asking about that refusal, and the offer it was
+   *  drawn from (nocx-oalo1.25). Held so the dialog can be closed when a newer
+   *  fact makes it stale, and so its answer can press only the offer the person
+   *  was actually shown. */
+  private _reopenAsk: {
+    failure: number
+    endsShells: number
+    abort: AbortController
+    detach: () => void
+  } | null = null
 
   /** What this pane looks like right now, for the wake diagnostic
    *  (wake-report.ts). Measurements only — nothing here decides or repairs,
@@ -2032,36 +2085,308 @@ export class TerminalContent extends BasePaneContent {
       height: Math.round(box?.height ?? 0),
       editorPresent: this.editor !== null,
       editorVisible: this.editor?.isVisible === true,
-      connection: this._connection,
+      connection: this._connectionCondition,
     }
   }
 
   /** What this pane currently says about reaching its host. Read-only, and
    *  the same value every surface draws — connection-condition.ts owns the
-   *  derivation and this is the pane's answer from it. */
+   *  derivation over the one observation, and this is the pane's answer from
+   *  it. */
   connectionCondition(): ConnectionCondition {
-    return this._connection
+    return this._connectionCondition
   }
 
-  /** Whether this pane's session has ended. Read-only: the offer and the
-   *  reconnect path are the only things that may change it. */
+  /** Whether this pane's connection is in the terminal `lost` state. */
   sessionLost(): boolean {
-    return this._sessionLost
+    return this._connectionCondition === 'lost'
   }
 
-  /** Restate the pane's connection condition to every surface that draws it.
+  /**
+   * A RECONNECT'S OWN REFUSAL CAN BE THE METHOD QUESTION (nocx-oalo1.25).
    *
-   *  ONE derivation, in connection-condition.ts, read from here and from
-   *  nowhere else. The corner mark and the tab must not be able to disagree
-   *  about whether a host is answering. */
-  private _publishConnectionCondition(): void {
-    const facts: ConnectionFacts = { sessionLost: this._sessionLost, liveness: this._liveness }
-    this._connectionMark?.set(facts)
-    this._connection = connectionCondition(facts)
-    this._syncReconnectOffer()
-    this._syncAttachOffer()
-    this.hooks.onConnectionConditionChange?.(this._connection)
+   * The press is a fresh open of the pane, and a fresh open of a host whose
+   * helper use nobody has answered refuses with the connect-time ask. On the
+   * FIRST open that ask arrives as the `open` RPC's refusal and the loop below
+   * raises the dialog. A press has no such round trip to hang it on: the
+   * backend registers the reopen, runs it, and reports the outcome on this
+   * channel — so the same ask arrives as the pane's `shellFailure`, carrying
+   * the same data.
+   *
+   * THE QUESTION BELONGS TO ONE REFUSAL, NOT TO ONE FRAME. The refusal stays on
+   * every observation until a replacement shell is adopted (deliberately: the
+   * way out must stay on screen while the retry is in flight), so it is
+   * republished under a new epoch each time the pane binds again — and asking
+   * per epoch put a second dialog in front of a shell the person had already
+   * answered for. `sequence` is the refusal's own identity, minted by the
+   * driver, so this asks once per refusal and once more only when the backend
+   * names a new one.
+   *
+   * THE ANSWER BELONGS TO THE QUESTION THAT ASKED IT. Its dialog may outlive
+   * the refusal — the connection can come back and open a shell while the
+   * person is still reading — so the answer presses only while the same refusal
+   * still stands, and only the offer it was drawn from. A late answer that
+   * found a different action would otherwise press a button nobody was looking
+   * at, which on a stalled connection ends the shells that appeared meanwhile.
+   */
+  private _maybeAskForTheReopensMethod(observation: PaneConnection | null): void {
+    const failure = observation?.shellFailure
+    const ask = helperConsentAskFromData(failure?.data)
+    if (failure === undefined || ask === null) {
+      // The refusal is gone: the attempt it ended is over, so the next one is
+      // a new question rather than a stale answer waiting to be applied.
+      this._reopenAskedFailure = null
+      this._endReopenAsk()
+      return
+    }
+    if (this._reopenAskedFailure === failure.sequence) return
+    const offer = this._connectionStore.offer()
+    if (offer === null || this.hooks.onHelperConsentAsk === undefined) return
+    this._endReopenAsk()
+    this._reopenAskedFailure = failure.sequence
+    const abort = new AbortController()
+    const mountSignal = this.mountAbortController?.signal
+    const forward = (): void => abort.abort()
+    if (mountSignal !== undefined) {
+      if (mountSignal.aborted) return
+      mountSignal.addEventListener('abort', forward, { once: true })
+    }
+    const question = {
+      failure: failure.sequence,
+      endsShells: offer.endsShells,
+      abort,
+      detach: () => mountSignal?.removeEventListener('abort', forward),
+    }
+    this._reopenAsk = question
+    const answer = this.hooks.onHelperConsentAsk(ask, abort.signal)
+    void answer.then((given) => {
+      // The question was closed under this answer: a newer fact made it stale,
+      // and an answer to a question nobody is asking must not act.
+      if (this._reopenAsk !== question) return
+      this._reopenAsk = null
+      question.detach()
+      if (given === null) return
+      // The same refusal, and the same action the dialog was drawn from. A
+      // different one means the pane has moved on and this answer is history.
+      const now = this._connectionStore.current()?.observation.shellFailure
+      const standing = this._connectionStore.offer()
+      if (now?.sequence !== question.failure) return
+      if (standing === null || standing.endsShells !== question.endsShells) return
+      this._connectionHead?.note(given.note ?? null)
+      void this.pressReconnect()
+    })
+  }
+
+  /** End the question this pane is asking, if any: the refusal it belongs to
+   *  has been replaced or is gone, so the dialog must not answer for it. */
+  private _endReopenAsk(): void {
+    const question = this._reopenAsk
+    this._reopenAsk = null
+    if (question !== null) {
+      question.detach()
+      question.abort.abort()
+    }
+  }
+
+  /**
+   * Restate the one observation to every surface that draws it (design §5.1's
+   * "status fold").
+   *
+   * The store is the only subscriber; this is the pane's reaction to a new
+   * observation, and it touches no fact of its own. The corner mark, the tab,
+   * the pane's own agent indicator and the input gate all read the same fold,
+   * so they cannot disagree about whether a host is answering.
+   */
+  private _publishConnectionState(): void {
+    const observation = this._connectionStore.current()?.observation ?? null
+    const previous = this._connectionCondition
+    this._connectionCondition = this._connectionStore.condition()
+    // A usable connection is a new loss's beginning, so the one refusal line
+    // is available again.
+    const state = observation?.transport.state
+    if (state === 'connected' || state === 'plain') this._inputRefusalAnnounced = false
+    this._connectionMark?.set(observation, this._connectionCondition)
+    this.hooks.onConnectionConditionChange?.(this._connectionCondition)
     this._publishTabMark()
+    this._publishAxisChange(observation)
+    // INPUT QUEUED FOR THE OLD ANSWER MUST NOT OUTLIVE THE CONNECTION'S
+    // (task 5.1's ordering defect): an outstanding intent can resolve after
+    // the gate has closed, and the loop would present what still sits behind
+    // it. Dropping the queue with its epoch is what makes the drain stop.
+    if (this._connectionGate() === 'drop') {
+      this._discardQueuedIntents()
+      this.session?.cancelPendingIntents()
+    }
+    this._maybeAskForTheReopensMethod(observation)
+    this._applyTypeAhead(previous)
+    if (this._connectionGate() === 'send') void this.drainSessionCallQueue()
+  }
+
+  /** Tell origin-following surfaces that the helper axis moved. The key
+   *  names every field a surface may branch on — the backend instance (a
+   *  replacement coordinator republishes the same state under a new one),
+   *  the state, the reason and the action — and nothing a surface must not
+   *  wake for (the epoch, the transport's own stage).
+   *
+   *  THE EPOCH IS NOT ONE OF THEM (ALX-1019). It belongs to the press, not to
+   *  the snapshot: the axis's one action reads it from the pane's
+   *  ConnectionStore at the moment of the press, as the head already did.
+   *  Publishing it here made every quality sample wake the origin surfaces,
+   *  and the Git panel then treated the wake as a new open context. */
+  private _publishAxisChange(observation: PaneConnection | null): void {
+    const helper = observation?.helper
+    if (observation === null || helper === undefined) {
+      if (this._lastAxisKey === '') return
+      this._lastAxisKey = ''
+      this.hooks.onActiveOriginChange?.()
+      return
+    }
+    const reason = 'reason' in helper ? helper.reason : ''
+    const key = `${observation.instanceId}:${observation.connectionId}:${helper.state}:${reason}:${helper.action}`
+    if (key === this._lastAxisKey) return
+    this._lastAxisKey = key
+    // THE HELPER JUST STARTED SERVING: a home the source refused while the
+    // axis was starting is now readable, and nobody pressed anything to make
+    // that true. Ask again so the prompt line shortens to `~` without a `cd`
+    // (m3) — the ask is `_ensureHome`'s, so the two triggers cannot drift.
+    if (helper.state === 'serving') this._ensureHome()
+    this.hooks.onActiveOriginChange?.()
+  }
+
+  /** A replacement is an open answered by notification. Register and wire it
+   * synchronously, before the socket can deliver its first frame. */
+  private _adoptReplacement(result: OpenResult, newShell: boolean, replayFrom: number): void {
+    if (this._disposed) return
+    // The stream's own resume point rides the answer (AD-9): a taken-back
+    // shell continues where this machine's recording ends, and the client's
+    // cursor has to be that number or its acks name bytes nobody sent.
+    const session = this.client.adoptOpen(result, this._reportedSize(), {
+      takenBack: !newShell,
+      replayFrom,
+    })
+    // THE DIVIDER IS THE BACKEND'S ANSWER, NOT A GUESS (design §5.4). A pane
+    // that took its running shell back re-adopts the SAME host session and its
+    // process never ended, so a boundary line above it would be a claim the
+    // product cannot support. newShell is true only when a replacement shell
+    // was really opened, which is the one case where the previous shell may
+    // still be running on its host.
+    if (newShell) this.scrollback?.blockManager.markReconnected()
+    void this._bindSession(new AbortController().signal, 'rebind', session, !newShell).catch(
+      (err: unknown) => {
+        log.warn('nocx: the replacement session could not be adopted', {
+          pane: this.pane.paneId,
+          session: result.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      },
+    )
+  }
+
+  /** The type-ahead rule (design §5.8): held while the connection opens, sent
+   *  in the order typed once a shell is usable, and dropped with one line if
+   *  the connection fails first. Nothing is ever sent while a person is being
+   *  asked for something — those keys belong to the prompt that asked. */
+  private _applyTypeAhead(previous: ConnectionCondition): void {
+    const observation = this._connectionStore.current()?.observation
+    const state = observation?.transport.state
+    if (this._heldTypeAhead.length === 0) return
+    // THE INTENDED SHELL, NOT JUST A HANDLE, AND ITS OWN VERDICT. A further
+    // connected observation can arrive after a bind but before the shell has
+    // proved integration; a retained old handle during a replacement is not
+    // the session the observation names. Release only when the bound session
+    // IS the observed one, and either the shell was raw (no integration was
+    // awaited) or its own prompt has arrived.
+    const intended =
+      observation?.sessionId !== undefined &&
+      this.session !== null &&
+      this.session.sessionId === observation.sessionId
+    const verdictSettled =
+      !this._bind.awaitsIntegration || this.lifecycle.state.kind === 'prompt_ready'
+    if (
+      observation?.shellFailure !== undefined ||
+      state === 'failed' ||
+      state === 'ended' ||
+      this._connectionCondition === 'lost'
+    ) {
+      this._heldTypeAhead = []
+      showToast({
+        level: 'warning',
+        message: t(
+          'connection.typedNotSent',
+          'The connection ended before your keys could be sent. Nothing was delivered.',
+        ),
+      })
+      return
+    }
+    if ((state === 'connected' || state === 'plain') && intended && verdictSettled) {
+      const held = this._heldTypeAhead
+      this._heldTypeAhead = []
+      this._releaseTypeAhead(held)
+      return
+    }
+    if (state === 'waiting_person' && previous !== 'lost') {
+      // Keys never go to a password dialog from a buffer. The prompt that
+      // asked has the keyboard; this is the same "said once" surface.
+      this._heldTypeAhead = []
+    }
+  }
+
+  /**
+   * Deliver held keys to where they now belong (design §5.8): the composer
+   * draft for an integrated shell, the shell's stdin for a raw one. A key that
+   * is not text takes the same path it always would — only typing is placed.
+   */
+  private _releaseTypeAhead(held: SessionIntent[]): void {
+    const integrated = this.lifecycle.state.kind === 'prompt_ready'
+    if (integrated && this.editor !== null) {
+      let typed = ''
+      for (const intent of held) {
+        if (intent.kind === 'text' || intent.kind === 'paste') typed += intent.payload
+        else if (intent.kind === 'key' && intent.payload.length === 1) typed += intent.payload
+        else this.sendIntent(intent)
+      }
+      if (typed !== '') this.editor.insertText(typed)
+      return
+    }
+    for (const intent of held) this.sendIntent(intent)
+  }
+
+  /** What an intent may do at this moment, from the backend's own state. */
+  private _connectionGate(): 'send' | 'hold' | 'drop' {
+    if (this.sshOpts === undefined) return 'send'
+    const observation = this._connectionStore.current()?.observation
+    // A CONNECTED TRANSPORT WITH NO SHELL TAKES NO INPUT: the backend said the
+    // shell failed and there is nothing to write to until its retry succeeds.
+    if (observation?.shellFailure !== undefined) return 'drop'
+    const state = observation?.transport.state
+    if (state === undefined) {
+      // No observation yet. A pane with a handle has a shell the client is
+      // attached to — the backend's first observation is on its way, and
+      // holding keystrokes until it lands would type into a buffer nobody
+      // asked for. A pane with NO handle is still opening: keys are held.
+      return this.session === null ? 'hold' : 'send'
+    }
+    switch (state) {
+      case 'connected':
+      case 'plain':
+      case 'stalled':
+        return 'send'
+      case 'opening':
+        return 'hold'
+      case 'waiting_person':
+      case 'reconnecting':
+      case 'failed':
+      case 'ended':
+        return 'drop'
+    }
+  }
+
+  /** Whether this pane has a session it may send to. The attachment card is
+   *  gone (task 5.5): a session exists or it does not, and the connection's own
+   *  state says whether it is usable. */
+  private get _hasUsableSession(): boolean {
+    if (this.session === null) return false
+    return this._connectionGate() !== 'drop'
   }
 
   /** The tab's warning mark, from ONE place.
@@ -2082,16 +2407,15 @@ export class TerminalContent extends BasePaneContent {
    *  nothing here at all — the corner mark says it, and a tab strip that
    *  warned about latency would cry wolf. */
   private _publishTabMark(): void {
-    if (this._sessionLost) {
-      this.hooks.onWarningChange?.(true, 'Connection lost')
-      return
-    }
-    if (this._attachment.kind !== 'attached') {
-      this.hooks.onWarningChange?.(true, 'Session not attached')
-      return
-    }
-    if (this._connection === 'unreachable') {
-      this.hooks.onWarningChange?.(true, 'Host not answering')
+    // THE CONNECTION'S MARK COMES FROM ITS ONE FOLD, and it outranks the
+    // integration axis: a shell whose host is gone is not degraded, it is
+    // lost, and offering an integration remedy would send a person to fix
+    // something they cannot currently talk to. A SLOW host says nothing here
+    // at all — the corner mark says it, and a tab strip that warned about
+    // latency would cry wolf.
+    const warning = connectionWarning(this._connectionStore.current()?.observation ?? null)
+    if (warning !== null || this._connectionCondition === 'lost') {
+      this.hooks.onWarningChange?.(true, warning?.label ?? 'Connection lost')
       return
     }
     this.hooks.onWarningChange?.(this._degraded, this._degradedLabel)
@@ -2162,6 +2486,10 @@ export class TerminalContent extends BasePaneContent {
    *  retry which question to ask again — and what keeps the pane from opening
    *  a replacement shell. */
   private _pendingAdoption = false
+  private _inventoryRetrying = false
+  private _disposeEndsSession = false
+  private _inventoryOffer: SessionInventoryOfferHandle | null = null
+
   /** This pane's files binding, opened on the FIRST upload and reused. A
    *  terminal does not need one to run, so it is not opened at mount: a
    *  binding is a provider, a pooled SSH reference and a watch set, and a
@@ -2192,6 +2520,10 @@ export class TerminalContent extends BasePaneContent {
       host: string
       user?: string
       port?: number
+      /** The saved connection's own display name, when the person gave it one
+       *  (nocx-ouru5.1.2). It names the tab and the composer's place line
+       *  beside the host; absent keeps the host alone. */
+      name?: string
     },
     /** The optional host callbacks, NAMED. They used to be four trailing
      *  positional parameters, and a caller that skipped the middle two put
@@ -2211,6 +2543,18 @@ export class TerminalContent extends BasePaneContent {
     // exists; a block hears none of them (see `_onBranchChanged`).
     this.branchSource = hooks.createBranchSource?.() ?? null
     this.branchSource?.subscribe((branch) => this._onBranchChanged(branch))
+    // The one subscriber of pane.connection (ADR-ba6xet1b). Per pane, because
+    // the contract is keyed by the pane's durable id and an observation about
+    // another pane is not this pane's business; the dispatcher is shared, so
+    // this costs one listener among many.
+    this._connectionStore = new ConnectionStore(this.client.dispatcher, this.pane.paneId, () =>
+      this.client.backendInstanceId(),
+    )
+    this._connectionClient = new ConnectionClient(this.client)
+    this._connectionUnsub = this._connectionStore.onChange(() => this._publishConnectionState())
+    this._openedUnsub = this._connectionStore.onOpened(({ open, newShell, replayFrom }) =>
+      this._adoptReplacement(open, newShell, replayFrom),
+    )
   }
 
   /**
@@ -2220,6 +2564,16 @@ export class TerminalContent extends BasePaneContent {
    */
   get ready(): Promise<boolean> {
     return this._readyPromise
+  }
+
+  /** Whether the accepted backend screen frame says the program is tracking
+   *  the pointer (a DECSET 1000/1002/1003 program). One reading of one frame
+   *  field, for every gesture that asks — the pointer intents the program is
+   *  sent, the live selection's own stance, and the pane's right-click
+   *  (nocx-a9x6u). "Never" while no frame has been accepted: a pane with no
+   *  program is a pane whose right-clicks nobody else owns. */
+  private get mouseReporting(): boolean {
+    return this._cellModel?.current()?.state.mouseTracking ?? false
   }
 
   /** Whether the pane walked into a child domain that names a remote host
@@ -2246,10 +2600,35 @@ export class TerminalContent extends BasePaneContent {
    *  profile until it is adopted, so it has no valid ports scope. Null
    *  also while the pane walks on a remote host it reached by hand — the
    *  scope follows where the pane IS, never how it was opened. */
+  /**
+   * HOW THIS PANE WAS OPENED, for a caller that must open another one the same
+   * way — the tab menu's Duplicate (nocx-ouru5.1.4). Null for a local pane.
+   *
+   * THE CHROME IS THE ONLY THING THAT KNOWS IT: the chain stores where a pane
+   * APPLIES (`user@host:port`), never which saved connection it was opened
+   * from, and a saved connection carries the port and the credentials. A copy
+   * that resolved the endpoint instead would dial the same host on its default
+   * ssh port with no profile behind it, which is a different service and not a
+   * copy of this tab.
+   *
+   * Read-only and unparsed: the caller hands it straight back to buildSSHPane,
+   * which is the one place that decides what an ssh pane is opened with.
+   */
+  sshOptions(): { profileId: string; host: string; user?: string; port?: number } | null {
+    return this.sshOpts ?? null
+  }
+
   get portsTargetId(): string | null {
     if (this._paneWalkedToRemoteChild) return null
-    if (this.sshOpts === undefined) return LOCAL_TARGET_ID
-    return this.sshOpts.profileId || null
+    return this.backendPaneId
+  }
+
+  /** The saved connection this tab was opened from, or null. Quick Connect and
+   *  a hand-typed host carry `''` — no profile — and the surfaces that must
+   *  tell "saved" from "ad-hoc" (the pane head, the Git panel) read THIS one
+   *  answer through helper-axis.ts's fold rather than testing the raw option. */
+  savedProfileId(): string | null {
+    return savedProfileId(this.sshOpts?.profileId)
   }
 
   /** Why portsTargetId is null, when it is null because the pane went
@@ -2261,6 +2640,14 @@ export class TerminalContent extends BasePaneContent {
     if (this._paneWalkedToRemoteChild) return this.locationLine()
     return ''
   }
+  /** The BACKEND's pane id — the key `pane.connection` and
+   *  `connection.helperRefresh` are addressed by — distinct from the tab's
+   *  numeric id. The composition root compares it before forwarding a
+   *  surface's press to this pane's connection (ALX-1019). */
+  get backendPaneId(): string {
+    return this.pane.paneId
+  }
+
   /** The machine this tab's content speaks for (B.9) — the session it was
    *  opened with, answered only while that session is live and in front.
    *  Null when there is no honest answer: no session yet, or a session
@@ -2279,9 +2666,22 @@ export class TerminalContent extends BasePaneContent {
    *  files.open as rootPath (D2) and must surface an unverified one (AD-5). */
   activeOrigin(): Omit<ActiveOrigin, 'paneId'> | null {
     if (this.session === null || this._sessionExited) return null
+    const observation = this._connectionStore.current()?.observation ?? null
     return {
       sessionId: this.session.sessionId,
       kind: this.sshOpts === undefined ? 'local' : 'ssh',
+      // The axis rides the origin only for a pane that HAS a connection: a
+      // local tab has none, and an SSH tab speaks for its connection only
+      // after the backend has described it (ADR-ba6xet1b). The member is
+      // copied verbatim; this layer decides nothing about it.
+      connection:
+        this.sshOpts !== undefined && observation !== null
+          ? {
+              paneId: observation.paneId,
+              connectionId: observation.connectionId,
+              helper: observation.helper,
+            }
+          : null,
       // '' is "no cwd yet" inside the live session (a session opened with
       // no cwd, a fresh domain that has not reported yet, or a lane gap).
       cwd: this._cwd === '' ? null : this._cwd,
@@ -2293,6 +2693,28 @@ export class TerminalContent extends BasePaneContent {
       // "This machine" for a local session rather than nothing at all.
       machine: machineName(this._user, this._host),
     }
+  }
+
+  /** The helper axis's ONE press, wherever it is made from.
+   *
+   *  The epoch is the observation's own, read from the pane's
+   *  ConnectionStore at the moment of the press — the store owns it, and the
+   *  origin snapshot no longer carries a copy (ALX-1019). The head and the
+   *  Git panel both come through here; a press the backend refuses is a
+   *  stale press (a newer observation already replaced the button the
+   *  person saw), so it is logged and never turned into a dialog. */
+  pressHelperRefresh(): void {
+    const observation = this._connectionStore.current()?.observation
+    const axis = helperAxis(observation?.helper ?? null)
+    if (observation === null || observation === undefined || axis?.action !== 'refresh') return
+    void this._connectionClient
+      .refreshHelper(observation.paneId, observation.connectionEpoch)
+      .catch((err: unknown) => {
+        log.warn('nocx: the helper refresh press was not accepted', {
+          pane: this.pane.paneId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
   }
 
   /** This tab's session and the session that opened it, as the backend
@@ -2475,7 +2897,7 @@ export class TerminalContent extends BasePaneContent {
   private pushTitle(): void {
     if (!this.host) return
     const commandTitle = this.runningCommandTitle()
-    const title = this.programTitle || commandTitle || this.cwdTitle
+    const title = this.programTitle || commandTitle || this.connectionTitle() || this.cwdTitle
     this.host.setTitle(title)
     // The location line earns a row only when the title is a name of its
     // own. With no program title the title IS the location, and a second
@@ -2487,6 +2909,22 @@ export class TerminalContent extends BasePaneContent {
     // Agent-state classification keys on the program's own title, never
     // on the composed one: tabs.ts feeds this into detectAgentStatus.
     this.hooks.onProgramTitleChange?.(this.programTitle)
+  }
+
+  /** What this tab calls itself when no program and no command has named it:
+   *  the saved connection's name beside its host, or the host alone for a
+   *  connection nobody named (nocx-ouru5.1.2). '' for a local pane, whose
+   *  title stays its directory.
+   *
+   *  The NAME is dropped once the pane has walked into a remote child: it is
+   *  the connection the pane was opened from, and that is not where the
+   *  command being typed will run — the same rule the ports scope and the
+   *  composer's place line keep. */
+  private connectionTitle(): string {
+    if (!this.sshOpts) return ''
+    const host = this._host || this.sshOpts.host
+    if (this._paneWalkedToRemoteChild) return host
+    return connectionLabel(this.sshOpts.name, host)
   }
 
   /** The name of the currently running command, or '' when none: the
@@ -2579,7 +3017,14 @@ export class TerminalContent extends BasePaneContent {
     // and the prompt's live destination must never disagree.
     const location = this._host ? this.locationLine() : ''
     this.scrollback?.blockManager.setLocation(location)
-    this.editor?.setLocation(location)
+    // The composer hears the connection's NAME too (nocx-ouru5.1.2): its
+    // place line answers "where does Enter go" with the saved connection first
+    // and the host beside it. Dropped inside a remote child, where the pane is
+    // somewhere the saved connection does not name (connectionTitle says why).
+    this.editor?.setLocation(
+      location,
+      this._paneWalkedToRemoteChild ? '' : (this.sshOpts?.name ?? ''),
+    )
     this.pushTitle()
     // The origin answer changed (cwd, host, or the active domain itself):
     // origin-following surfaces (the Files panel's reveal) follow it live,
@@ -2674,21 +3119,8 @@ export class TerminalContent extends BasePaneContent {
         // origin): it exists so a `~` can be drawn, and nobody pressed
         // anything for it. So a refusal must not be remembered as done —
         // the next verified cwd asks again, which is the same rule every
-        // other background ask follows (ADR-8eej3e66 stage 1). The source
-        // keeps no rejected promise either; this flag only stops a burst of
-        // views from stacking calls while one is still unanswered.
-        if (homeSrc.home(sessionId) === undefined && this._homeEnsurePending !== sessionId) {
-          this._homeEnsurePending = sessionId
-          const settled = (): void => {
-            if (this._homeEnsurePending === sessionId) this._homeEnsurePending = null
-          }
-          // Both outcomes clear the claim: success because the source now
-          // answers `home()`, refusal because the next verified cwd must be
-          // free to ask again. Nothing is surfaced — the prompt line simply
-          // keeps the absolute path, which is what "home unknown" already
-          // renders.
-          void homeSrc.ensure(sessionId, cwd, cwdVerified).then(settled, settled)
-        }
+        // other background ask follows (ADR-8eej3e66 stage 1).
+        this._ensureHome()
       }
     }
     if (this.branchSource) {
@@ -2707,6 +3139,36 @@ export class TerminalContent extends BasePaneContent {
         this._branchRequestKey = ''
       }
     }
+  }
+
+  /** Ask the session's home source for the home once, on the pane's account.
+   *
+   *  THE ONE OWNER of that ask (m3): a verified cwd asks, and so does the
+   *  helper axis BECOMING serving (see _publishAxisChange). On an SSH tab the
+   *  first ask is spent while the helper is still starting — the source
+   *  refuses it with no `files.open` at all, which is the rule design §5.10
+   *  sets — so without the second trigger the prompt line would keep the
+   *  absolute path until the shell happened to report a new directory under
+   *  `~`. The person would see the full path in a host that is answering.
+   *
+   *  A refusal is not remembered: the source keeps no rejected promise, and
+   *  this flag only stops a burst of views from stacking calls while one is
+   *  still unanswered. Nothing is surfaced — the prompt line keeps the
+   *  absolute path, which is what "home unknown" already renders. The tab
+   *  rides along so a connection whose helper does not serve spends no
+   *  `files.open` on a home nobody could be told about. */
+  private _ensureHome(): void {
+    const sessionId = this.session?.sessionId
+    const homeSrc = this.hooks.sessionHome
+    if (!sessionId || !homeSrc) return
+    if (!this._cwdVerified || this._cwd === '') return
+    if (homeSrc.home(sessionId) !== undefined) return
+    if (this._homeEnsurePending === sessionId) return
+    this._homeEnsurePending = sessionId
+    const settled = (): void => {
+      if (this._homeEnsurePending === sessionId) this._homeEnsurePending = null
+    }
+    void homeSrc.ensure(sessionId, this._cwd, true, this.activeOrigin()).then(settled, settled)
   }
 
   /** A settled command block asks the branch source again (spec §3: "and
@@ -2844,33 +3306,167 @@ export class TerminalContent extends BasePaneContent {
   private async openRequestedSession(): Promise<SessionHandle> {
     const adopted = await this.adoptLiveSession()
     if (adopted !== null) return adopted
-    const anchor: OpenAnchor = (await this.pane.registered) ? { paneId: this.pane.paneId } : {}
+    // THE STARTING DIRECTORY, when this pane was born with one (a duplicate:
+    // nocx-ouru5.1.4). It travels with the pane's own id rather than as a
+    // command typed into the new shell, because a `cd` nobody typed would be
+    // a line in the person's history and a block they never ran.
+    const startCwd = this.pane.startCwd
+    const anchor: OpenAnchor = {
+      ...((await this.pane.registered) ? { paneId: this.pane.paneId } : {}),
+      ...(startCwd ? { cwd: startCwd } : {}),
+    }
     // AD-1: the shell must start in the measured grid, before it can print.
     // Adopted sessions keep their accepted geometry until this pane fits them.
     if (this._latestViewport) {
       this.fitUsableViewport(this.usableViewport(this._latestViewport))
     }
-    if (!this.sshOpts) {
-      return this.client.openSession(this._reportedSize(), anchor)
+    // WHAT THE PERSON SEES WHILE THIS TAKES MINUTES (nocx-q9od5). The open's
+    // own stages end in 150 ms on a healthy link, but a first open of a host
+    // where the helper is not installed is mostly a 15.3 MB upload — and the
+    // pane said nothing at all for the whole of it. The card is mounted here,
+    // where the call is made, and retired when it settles.
+    this._beginOpeningStatement()
+    try {
+      if (!this.sshOpts) {
+        return await this.client.openSession(this._reportedSize(), anchor, this._watchOpeningCall)
+      }
+      if (this.sshOpts.profileId) {
+        return await this._connectionClient.openProfile(
+          this._reportedSize(),
+          this.sshOpts.profileId,
+          anchor,
+          this._watchOpeningCall,
+        )
+      }
+      return await this._connectionClient.openByHost(
+        this._reportedSize(),
+        this.sshOpts.host,
+        this.sshOpts.user,
+        anchor,
+        this._watchOpeningCall,
+      )
+    } finally {
+      this._endOpeningStatement()
     }
-    if (this.sshOpts.profileId) {
-      return this.client.openSSHSession(this._reportedSize(), this.sshOpts.profileId, anchor)
-    }
-    return this.client.openSSHSessionByHost(
-      this._reportedSize(),
-      this.sshOpts.host,
-      this.sshOpts.user,
-      anchor,
-      this._sessionDesiredModeOverride,
-    )
   }
 
-  /** A one-shot integration-method override for a hand-typed connection with
-   *  no saved profile, set once the connect-time ask (ADR-0069) is answered
-   *  for THIS session — there is nowhere else to keep the choice. Read by
-   *  openRequestedSession's retry; a profile-backed connection never sets
-   *  this, since its answer was written to the connection itself. */
-  private _sessionDesiredModeOverride: IntegrationMethod | undefined
+  // ── The pane's own account of a slow open (nocx-q9od5) ──────────────────
+  /** The card, once the open has outlived the grace below. */
+  private _openingCard: OpeningCardHandle | null = null
+  /** The call the card is about: its id names the work the backend reports
+   *  inside it, and its cancel is what the card's button presses. */
+  private _openingCall: PendingCallView | null = null
+  /** The grace before the card is drawn. An open that finishes sooner than
+   *  this — every local pane, every repeat ssh open — shows no card rather
+   *  than one that flickers; an open that lasts is what the card is for. */
+  private static readonly OPENING_CARD_GRACE_MS = 300
+  private _openingTimer: ReturnType<typeof setTimeout> | null = null
+  private _openingUnsubs: (() => void)[] = []
+  /** The install progress the backend last reported for THIS call, so a frame
+   *  that arrives before the card is mounted still reaches it. */
+  private _openingProgress: { done: number; total: number } | undefined
+
+  /** The dispatcher's announce, handed to the client so the card can name its
+   *  own call and cancel it. Bound once, in the constructor, so the identity
+   *  the client keeps is stable. */
+  private _watchOpeningCall = (call: PendingCallView): void => {
+    this._openingCall = call
+  }
+
+  private _beginOpeningStatement(): void {
+    this._endOpeningStatement()
+    this._openingProgress = undefined
+    this._openingUnsubs.push(
+      this.client.onOperationRow((row) => {
+        if (this._openingCall === null || row.callID !== this._openingCall.id) return
+        this._openingProgress = row.total > 0 ? { done: row.done, total: row.total } : undefined
+        this._openingCard?.set(this._openingState(row.title))
+      }),
+    )
+    this._openingTimer = setTimeout(() => {
+      this._openingTimer = null
+      this._showOpeningCard()
+    }, TerminalContent.OPENING_CARD_GRACE_MS)
+  }
+
+  private _openingState(title?: string): OpeningCardState {
+    return {
+      title: title ?? t('operations.waiting.open', 'Opening your terminal'),
+      host: this._openingDestination(),
+      progress: this._openingProgress,
+      onCancel: () => this._openingCall?.cancel(),
+    }
+  }
+
+  /** The machine the card names. The environment projection has not run yet
+   *  — nothing is bound — so the answer is the destination the person
+   *  clicked, which is the one thing about this wait that is already true. */
+  private _openingDestination(): string {
+    const bound = this.hostLabel()
+    if (bound !== '') return bound
+    const ssh = this.sshOpts
+    if (ssh === undefined) return ''
+    return remoteMachineName(ssh.user, ssh.host)
+  }
+
+  private _showOpeningCard(): void {
+    if (this._disposed || this._paneTarget === null) return
+    if (this._openingCard !== null) return
+    // A session that arrived is the end of the wait, whatever the call is
+    // still doing: a card under a live shell would be a claim about nothing.
+    if (this.session !== null) return
+    this._openingCard = mountOpeningCard(this._paneTarget, this._openingState())
+  }
+
+  private _endOpeningStatement(): void {
+    if (this._openingTimer !== null) {
+      clearTimeout(this._openingTimer)
+      this._openingTimer = null
+    }
+    for (const stop of this._openingUnsubs) stop()
+    this._openingUnsubs = []
+    this._openingCard?.dispose()
+    this._openingCard = null
+    this._openingCall = null
+  }
+
+  private _showInventoryOffer(message: string): void {
+    if (!this._paneTarget || this._disposed) return
+    if (this._inventoryOffer) this._inventoryOffer.set(message)
+    else {
+      this._inventoryOffer = mountSessionInventoryOffer(this._paneTarget, message, () => {
+        void this._retryInventoryAdoption()
+      })
+    }
+    this.scheduleLiveResize()
+  }
+
+  /** Re-ask the unanswered inventory/claim, not the SSH connection owner.
+   * Only a confirmed absence may take openSession's existing fresh-shell path. */
+  private async _retryInventoryAdoption(): Promise<void> {
+    if (!this._pendingAdoption || this._inventoryRetrying || this._disposed) return
+    const signal = this.mountAbortController?.signal
+    if (!signal || signal.aborted) return
+    this._inventoryRetrying = true
+    this._adoptAttempted = false
+    this._inventoryOffer?.set(null)
+    try {
+      await this._bindSession(signal, 'recover')
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      log.warn('nocx: the recovery attempt for this pane failed', {
+        pane: this.pane.paneId,
+        error: message,
+      })
+      this._showInventoryOffer(
+        t('app.restore.couldNotRestore', 'This tab’s session could not be restored ({error}).', {
+          error: message,
+        }),
+      )
+    } finally {
+      this._inventoryRetrying = false
+    }
+  }
 
   /**
    * Take back the session the coordinator is already running for this pane,
@@ -2914,27 +3510,25 @@ export class TerminalContent extends BasePaneContent {
         // evidence, nested, when the key also needs a trust decision — so
         // checking host-key-only second is what keeps a combined refusal
         // from ever raising two dialogs in sequence.
-        const ask = helperConsentAskFromOpenError(err, this.sshOpts?.profileId)
+        const ask = helperConsentAskFromOpenError(err)
         if (ask && this.hooks.onHelperConsentAsk) {
-          const method = await this.hooks.onHelperConsentAsk(ask, signal)
-          if (!method) {
+          const answer = await this.hooks.onHelperConsentAsk(ask, signal)
+          if (!answer) {
             throw new Error(`The connection to ${ask.host} needs an answer before it can continue`)
           }
           if (signal.aborted) {
             throw new Error('SSH open cancelled')
           }
-          // A hand-typed connection (no saved profile) has nowhere to keep
-          // the answer — connections.setIntegrationMethod wrote nothing for
-          // it to persist — so the retry itself carries the chosen method,
-          // for this session alone (ADR-0069). A saved connection needs no
-          // override: the write already updated its desiredMode, and the
-          // resolver reads that fresh on every open.
-          if (!this.sshOpts?.profileId) {
-            this._sessionDesiredModeOverride = method
-          }
+          // THE ANSWER IS THE HOST'S (ADR-727g63tr decision 1), recorded by
+          // the fingerprint the ask named, so the retry carries no copy of it:
+          // it reads the same record the first attempt would have. A record the
+          // backend could not write is kept for this run and said out loud, in
+          // the head, rather than lost silently or turned into a dialog the
+          // person answers again on the next connect.
+          this._connectionHead?.note(answer.note ?? null)
           continue
         }
-        const evidence = hostKeyEvidenceFromOpenError(err, this.sshOpts?.profileId)
+        const evidence = hostKeyEvidenceFromOpenError(err)
         if (!evidence || !this.hooks.onHostKeyError) {
           throw err
         }
@@ -2949,6 +3543,28 @@ export class TerminalContent extends BasePaneContent {
     }
   }
 
+  private _mountConnectionHead(target: HTMLElement): void {
+    this._connectionHead = mountConnectionHead(target, {
+      store: this._connectionStore,
+      onReconnect: () => void this.reconnectFromHead(),
+      // The axis action is the backend's offer; this layer only presses it
+      // with the epoch the button was drawn from, and the redial is observed
+      // on the next pane.connection. A refusal is a stale press — the newer
+      // observation has already replaced the button the person saw — so it
+      // is logged and never turned into a dialog.
+      // The head decides WHICH action is offered; the press itself is the
+      // pane's one method, which reads the live epoch from the store.
+      onRefreshHelper: () => {
+        this.pressHelperRefresh()
+      },
+      onHostSettings: () => {
+        const profileId = this.sshOpts?.profileId ?? ''
+        if (profileId !== '') this.hooks.onOpenHostSettings?.(profileId)
+      },
+      profileId: this.savedProfileId(),
+    })
+  }
+
   async mount(target: HTMLElement, host: PaneHost, signal: AbortSignal): Promise<void> {
     if (this._disposed) return
     this.host = host
@@ -2960,6 +3576,13 @@ export class TerminalContent extends BasePaneContent {
     // Absent in the healthy state, so mounting it here costs an empty host
     // element and nothing else.
     this._connectionMark = mountConnectionMark(target)
+    // THE HEAD IS PAINTED ON THE FIRST FRAME (Q1, review finding B): it is a
+    // pane's own chrome, and waiting for the scrollback to be built put it
+    // after the backend's first observation. It claims nothing until that
+    // observation arrives; the placement below moves it above the transcript.
+    if (this.sshOpts !== undefined) {
+      this._mountConnectionHead(target)
+    }
 
     // Wire the signal: if the tab is disposed during mount, abort.
     if (signal.aborted) {
@@ -2980,7 +3603,6 @@ export class TerminalContent extends BasePaneContent {
       }
 
       const agentClient = new AgentClient(this.client.dispatcher)
-      this.dumpSource = (entryId) => agentClient.dump(entryId)
       // ── DOM scrollback controller ───────────────────────────────────────
       this.scrollback = new ScrollbackController({
         pane: target,
@@ -3001,11 +3623,20 @@ export class TerminalContent extends BasePaneContent {
           this.clearGrants()
         },
         onBlockFrozen: (rec) => this._onBlockFrozen(rec),
-        paintStoredRows: (block, rows) => {
+        onBlocksRemoved: (elements) => {
+          const gone = new Set(elements)
+          for (const [entryId, indexed] of [...this._blockIndex]) {
+            if (!gone.has(indexed.element)) continue
+            this._blockIndex.delete(entryId)
+            this._restoredRows.delete(entryId)
+          }
+        },
+        paintStoredRows: (block, rows, reserve) => {
           const fit = this._cellFit
           const metric = fit !== null && fit.begin() ? metricOf(fit) : null
           paintStoredRows(block, rows, {
             metric,
+            reserve,
             palette: fromITheme(getCurrentTheme()),
             // cell-fit's batch write (nocx-2v80t.3.18): warmed here, once
             // for the whole block, so `boxOf` inside `paintRow` above is a
@@ -3027,7 +3658,6 @@ export class TerminalContent extends BasePaneContent {
         // `text` children joined — never an artifact of its own, which since
         // ADR-0040 it does not have (nocx-3dteo).
         answerText: (entryId) => answerTextForTurn(this.client, entryId),
-        dump: (entryId) => agentClient.dump(entryId),
         // What a tool call returned, read back from the action entry it was
         // recorded under — the handle agent.runToolCall sends instead of the
         // bytes (nocx-hp8p2.13).
@@ -3075,7 +3705,16 @@ export class TerminalContent extends BasePaneContent {
       // the design's measurement seam. begin() runs per apply: mount, font
       // loads, zoom and dpr changes move the published numbers, and a
       // verdict must never outlive the numbers it was measured with.
-      this._cellFit = createCellFit(() => this.scrollback?.scrollbackInner ?? null)
+      this._cellFit = createCellFit(
+        () => this.scrollback?.scrollbackInner ?? null,
+        undefined,
+        // A face that lands after its first measurement changes the advance of
+        // every glyph it now serves — yazi's private-use icons measured as the
+        // primary font's .notdef and then swapped for a 1em glyph, moving the
+        // columns after them (nocx-peg8e.1.3). cell-fit cannot repaint; this
+        // pane can, through the same path a font-setting change takes.
+        () => this._refreshFontMetrics(),
+      )
       this._painter = createCellPainter({
         surface: painterSurface,
         metric: () => {
@@ -3178,6 +3817,13 @@ export class TerminalContent extends BasePaneContent {
       this.paneContext.hidden = true
       target.insertBefore(this.paneContext, this.scrollback.scrollbackLayout)
 
+      // The head was mounted on the first frame; the scrollback claimed the
+      // pane's first child since then, so put the strip back above it.
+      if (this._connectionHead !== null) {
+        target.insertBefore(this._connectionHead.element, this.paneContext)
+      }
+      this._publishConnectionState()
+
       if (signal.aborted) {
         this.scrollback.dispose()
         this.paneContext?.remove()
@@ -3207,7 +3853,7 @@ export class TerminalContent extends BasePaneContent {
         // Mouse reporting is an emulator mode. Use only the latest accepted
         // backend frame; with no accepted mode the pointer remains available
         // to selection and native scrollback.
-        mouseTracking: () => this._cellModel?.current()?.state.mouseTracking ?? false,
+        mouseTracking: () => this.mouseReporting,
         // The wheel is counted in LINES, so it needs the row pitch: the
         // painter's accepted cell height, which is the same number the caret,
         // the selection and hit-testing are placed by (nocx-1ebrs.26). A
@@ -3317,6 +3963,10 @@ export class TerminalContent extends BasePaneContent {
         // seam: the shell highlighter and the completion surface — the two
         // that ARE about commands — on top of the shared document layer.
         [...shellExtensions(this.snapshotStore), ...this.completion.extensions(), ...documentLayer],
+        // HOW THIS PANE FRAMES A SUBMIT (owner, 2026-11-10; nocx-evj4b.1.2):
+        // asked per submit, because the answer is the pane's state at that
+        // instant — a program can start, and a prompt can come back.
+        () => this.submitPasteFraming(),
       )
       const vault = new VaultClient(this.client)
       this.vault = vault
@@ -3332,7 +3982,10 @@ export class TerminalContent extends BasePaneContent {
       // to be here was `() => new AgentClient(…).status()` handed to the
       // ask target — a function called at refusal time, which no surface
       // can render and nothing can repaint.
-      const readiness = new AgentReadiness(agentClient)
+      const readiness = new AgentReadiness({
+        // Match agent.ask's session; the backend resolves its durable pane pin.
+        status: () => agentClient.status(this.session?.sessionId),
+      })
       this.readiness = readiness
       this._readinessUnsub = readiness.subscribe(() => this.renderTargetChips())
       // And a write to the configuration behind that chip, whenever it lands
@@ -3380,6 +4033,14 @@ export class TerminalContent extends BasePaneContent {
           this.restoreScrollbackRange(held)
         }
         this.activeTargetId = target.id
+        // THE TARGET THAT WAS SWITCHED TO MAY OWE THE PERSON A DRAFT
+        // (nocx-evj4b.1.8, P2). A restored shell draft stored while Ask was
+        // active is loaded by the swap above into a hidden editor. The rule
+        // is the one predicate the ownership projection reads; this is its
+        // other half — the target is on screen NOW, and the draft with it.
+        if (this._restoredShellDraft() && this.editor !== null && !this.editor.isVisible) {
+          this.editor.show({ focus: false })
+        }
         // The line-start indicator renders the registry's active target
         // and nothing else repaints it: this notification IS its refresh
         // signal (ask-entry.ts). The indicator derives its own WORD from
@@ -3407,6 +4068,8 @@ export class TerminalContent extends BasePaneContent {
       this.agentTarget = new AgentInputTarget({
         dispatcher: this.client.dispatcher,
         cancel: (runId) => agentClient.cancel(runId),
+        steer: (runId, text) => agentClient.steer(runId, text),
+        consumeGrants: () => this.clearGrants(),
         sessionId: () => this.session?.sessionId ?? '',
         cwd: () => this._cwd,
         // The ask's payload is the whole-block grants plus the renderer-owned
@@ -3515,17 +4178,18 @@ export class TerminalContent extends BasePaneContent {
               status: 'success' | 'failure' | 'cancelled',
               error?: string,
               model?: string,
+              usage?: Parameters<AnswerBlockHandle['close']>[3],
             ) => {
               if (this._liveAnswer?.el === handle.el) this._liveAnswer = null
               this._mutateSummonAnswers(() => {
-                handle.close(status, error, model)
+                handle.close(status, error, model, usage)
                 this._terminalizeSummonedAnswer(handle.el)
               })
               this.scrollback?.scrollToBottom()
             },
           }
         },
-        // The no-endpoint refusal is visible in the product, never only in
+        // An unavailable-agent refusal is visible in the product, never only in
         // a log (AGENTS.md: a soft degrade the UI contradicts is how a
         // feature that does not exist survives a release).
         onRefusal: (message) => {
@@ -3535,17 +4199,9 @@ export class TerminalContent extends BasePaneContent {
         onTurnEnd: () => {
           if (!this._summoned) this.clearAutomaticFrozenFrame()
         },
-        // The typed readiness fact behind a refusal (agent.status), so the
-        // target never has to read the reason out of the message text.
-        // Through the store, not around it: a refusal is exactly when the
-        // facts are freshest and the chip most needs to catch up, and a
-        // second caller of agent.status would be a second owner of the
-        // answer (AD-8).
-        status: () => readiness.refresh(),
-        // No endpoint: the toast says what is wrong and this opens where it
-        // is fixed. A refusal with nowhere to go is how a person concludes
-        // the feature is broken rather than unconfigured.
-        onNoEndpoint: () => this.hooks.onCreateEndpoint?.(),
+        // Both preflight and a raced backend refusal use the same readiness
+        // owner, so the reason, chip and Settings destination stay together.
+        ensureReady: () => this.ensureAgentReady(),
         // Where a standing answer is managed, for the receipt the turn
         // draws when one is saved (nocx-2019q).
         openPermissions: () => this.hooks.onManagePermissions?.(),
@@ -3582,8 +4238,21 @@ export class TerminalContent extends BasePaneContent {
           // masked row is refused first: the draft stays and resolution
           // opens on the first chip (ADR-0021's consequence).
           beforeSubmit: (doc) => {
-            if (this._attachment.kind !== 'attached') return false
+            if (!this._hasUsableSession) return false
             if (this.promptVault?.openResolution()) return false
+            // THE ENTER DECIDES WHOSE LINE THIS IS (review round 6). Taken
+            // here, synchronously, before any step that can wait — the vault's
+            // resolution, the attempt round trip — because those steps finish
+            // in whatever session is bound when they do, and a command belongs
+            // to the one it was typed for.
+            const origin = this._currentBind()
+            const bind = this._bind
+            // THE STARTUP THIS LINE WAS TYPED INTO (nocx-evj4b.1.8, P1). A
+            // reference resolves over the wire, and by the time its verdict
+            // lands the startup may have settled — so the decision must
+            // remember what the composer WAS at the Enter, not read what the
+            // session is now. Captured here, synchronously, like the origin.
+            const startupAtEnter = this._bind.phase !== 'live' || this._awaitsFirstPrompt()
             const sync = planSubmitSync(doc)
             if (sync) {
               // ADR-0024 §1 (the projection bead nocx-u7uh.7): the typed-ssh
@@ -3595,81 +4264,24 @@ export class TerminalContent extends BasePaneContent {
               // shell.launcherCommand RPC was deleted with the marker
               // latch (nocx-u7uh.1), so the line goes out unchanged —
               // fail-open — until a rewrite input exists.
-              return this.deferShellSubmissionUntilReady(sync)
+              return this.deferShellSubmissionUntilReady(sync, origin, startupAtEnter)
             }
             return planSubmit(doc, (line) => vault.resolveLine(line)).then((verdict) => {
+              // The verdict resolves in whatever bind is current; this line
+              // belongs to the one it was typed in (review round 10).
+              if (this._bind !== bind) return false
               if (isSubmitFailure(verdict)) {
                 this.reportSubmitFailure(verdict)
                 return false
               }
-              return this.deferShellSubmissionUntilReady(verdict)
+              return this.deferShellSubmissionUntilReady(verdict, origin, startupAtEnter)
             })
           },
-          submit: (doc: string, plan?: SubmitPlan) => {
-            // Routing, ADR-0004 §3: the registry decides where the document
-            // goes. A QUESTION is not a command — the shell orchestration
-            // below (keyboard handoff, ledger record, running block,
-            // lifecycle attempt) belongs to the shell target only. The
-            // agent target owns its whole flow (frame mint, ask, answer
-            // block), so the handoff never runs for it: the grid keeps its
-            // keys, the flow gains no phantom running block, and no
-            // attempt is opened for prose (nocx-x8s2.2).
-            const active = this.inputTargets!.active()
-            // The per-target corpus (nocx-4ff.7): every submission is
-            // recorded under the ACTIVE target's id, so the shell's
-            // commands and the agent's questions never interleave. The
-            // shell's recall reads the store, not this; the agent's (and
-            // any future target's) recall serves from it. The id is the
-            // registry's own — the same seam that routed the submit.
-            this.targetState.record(active.id, {
-              doc,
-              cwd: this._cwd,
-              host: this._host,
-              at: Date.now(),
-            })
-            if (!active.routesToShell) {
-              // The target surfaces its own refusal (onRefusal → the
-              // toast); the rethrow is for programmatic callers, so the
-              // fire-and-forget path swallows it.
-              void active
-                .submit(doc, { targetId: active.id })
-                .then(() => this.clearGrants())
-                .catch(() => {})
-              return
-            }
-            // The atomic handoff transfers input ownership to the grid at
-            // the moment the editor gives it up — not when the running fact
-            // lands (an RPC round trip later). The editor already hid itself
-            // in commit; a grid that is not yet the keyboard's owner drops
-            // keys typed into the gap, so a program waiting on stdin (read,
-            // ssh, less) starves with no editor and no input surface
-            // (nocx-u7uh.23, nocx-yb5y).
-            // _syncLifecycleOwnership reconciles this on every fact.
-            //
-            // Both lines, always in this order and never one without the
-            // other: the keyboard changes hands HERE, and from here until
-            // the command's own bytes have gone out the grid's bytes queue
-            // behind them (holdRawUntilSubmitted). Handing the keyboard over
-            // without the queue is what turned a dropped keystroke into a
-            // reordered one — measured, the letters of the next input
-            // arriving at the pty ahead of the command that was going to
-            // read them.
-            // The ONE shell submit orchestration (submitShellCommand):
-            // the keyboard handoff (a person's submit takes the grid; the
-            // agent's never does — ADR-0020 decision 1), the ledger record
-            // and the lifecycle attempt all run in one place, and this call
-            // differs from the agent's by exactly the author, the handoff
-            // and the byte route (nocx-tjppv). Neither opens a card: the
-            // block is the projection of the runtime's authenticated start
-            // (nocx-2v80t.3.2).
-            this.submitShellCommand({
-              doc,
-              recordLine: plan?.recordLine ?? doc,
-              author: active.author,
-              takeKeys: true,
-              sendLine: (d) => void active.submit(d, { targetId: active.id }),
-            })
-          },
+          submit: (doc: string, plan?: SubmitPlan) => this.submitFromComposer(doc, plan),
+          // The session a submit belongs to, for the editor's in-flight token
+          // (review round 10): a verdict that outlives its bind must not keep
+          // the replacement's first Enter out.
+          submitToken: () => this._bind,
           // A bare newline: the shell gets its keystroke and answers with a
           // fresh prompt. Deliberately not routed through the submit path —
           // no attempt is opened and no ledger record is written, because
@@ -3704,6 +4316,10 @@ export class TerminalContent extends BasePaneContent {
               }
               return true
             }
+            // The held commands go with the interrupt, but the rule lives at
+            // the two places a Ctrl-C really passes — signalActiveCommand for
+            // the signal a running command receives, and onSessionIntent for
+            // the key at a prompt — never here, at a caller.
             // Ctrl-C at a prompt is a key intent to the SHELL — its line
             // editor discards the line and prints a fresh prompt. The runtime
             // owns its encoding. Over a RUNNING command the same key is an
@@ -3810,10 +4426,7 @@ export class TerminalContent extends BasePaneContent {
       // The model chip's two destinations (nocx-rikz5). The endpoints one
       // is the seam a refusal already uses — one owner for "open where an
       // endpoint is fixed", reused rather than duplicated.
-      this.editor.onModelChipClick((page) => {
-        if (page === 'endpoints') this.hooks.onCreateEndpoint?.()
-        else this.hooks.onOpenRoles?.()
-      })
+      this.editor.onModelChipClick(() => this.hooks.onOpenAgentSettings?.())
       // Shell is active at start, so this paints the chip's absence — the
       // state a Run pane is in, and the one the row was built for.
       this.renderTargetChips()
@@ -4173,9 +4786,49 @@ export class TerminalContent extends BasePaneContent {
         // Notifications are not replayed after a socket outage. Refresh every
         // mounted command block from its durable rows so output produced while
         // disconnected is painted even when restorePast has already run.
-        for (const entryId of this.scrollback?.blockManager.storedRowEntryIds() ?? []) {
-          void this._refreshBlockRows(entryId)
+        //
+        // A LARGE BLOCK GIVES ITS BODY BACK FIRST (ADR-y45sp41c). Its reserved
+        // height stays — that is the row count in its metadata — and the
+        // visible page is read next, so the reconnect does not queue five
+        // hundred whole bodies and the person's screen is filled from what is
+        // on it outward. A small block keeps what it has: one page would be
+        // its whole body anyway.
+        const entryIds = [
+          ...new Set([
+            ...(this.scrollback?.blockManager.storedRowEntryIds() ?? []),
+            ...this._blockIndex.keys(),
+            ...this._restoredRows.keys(),
+          ]),
+        ]
+        for (const entryId of entryIds) {
+          const rows = this._storedRowsOf(entryId)
+          if (
+            rows?.rowCount !== undefined &&
+            rows.rowCount > LAZY_BLOCK_ROWS &&
+            // A RUNNING block keeps its body and its reservation. Resetting it
+            // would leave the live painter with no lines, and its reserve:false
+            // body has no spacers to keep the height; the reconnect's
+            // revalidation refreshes what grew (ADR-ywzcpbqe).
+            rows.sealed !== false
+          ) {
+            // A LARGE block gives its body back: the coordinates and the
+            // reserved height stay, and what is on screen is read at the next
+            // step. A short block is one page already and keeps what it has —
+            // blanking five hundred small blocks would be a repaint the
+            // person did not ask for, and it is not what the memory bound
+            // needs.
+            this._paintBlockRows(entryId, { ...rows, lines: [] }, true)
+            continue
+          }
+          if (rows === undefined) {
+            // A block that never read its rows (the outage began while it
+            // was running) has no reservation to paint into. Its durable rows
+            // are what the person is owed, so it is read now.
+            void this._refreshBlockRows(entryId)
+          }
         }
+        void this._revalidateMountedBlockRows(entryIds)
+        this._loadVisibleBlockRows()
       })
       // A returning socket may be a returning BACKEND, whose endpoints and
       // roles are not the ones this pane last read. The report fires once
@@ -4503,7 +5156,8 @@ export class TerminalContent extends BasePaneContent {
       // gesture above. DOM block selection uses the document selectionchange
       // listener installed during mount; the painted grid has no DOM-text owner.
 
-      // Paste on right-click AND middle-click.
+      // Paste on middle-click. (Right-click used to paste too; it does not
+      // any more — nocx-a9x6u — and the chord is where paste lives.)
       const doPaste = async () => {
         try {
           const text = await this.clipboard.readText()
@@ -4522,9 +5176,33 @@ export class TerminalContent extends BasePaneContent {
         }
       }
 
+      // A RIGHT-CLICK IS NOT A PASTE (nocx-a9x6u, owner 2026-11-08). It was
+      // one here, on the whole pane: the clipboard landed in the editor or in
+      // the running program, which is a destructive answer to a gesture people
+      // make while aiming at something else. Paste stays on the chord (and on
+      // the middle button); nothing in the pane pastes on this one.
+      //
+      // ON A BLOCK it opens that block's OWN menu, the one behind its ⋮, at
+      // the pointer — the block decides which rows it offers (`items()` in
+      // scrollback/blocks.ts, which is why this asks the block rather than
+      // listing anything here), so a running block offers Stop and a finished
+      // one offers copy/wrap.
+      //
+      // A FULL-SCREEN PROGRAM THAT REPORTS THE MOUSE KEEPS ITS RIGHT-CLICKS.
+      // The press and release are already on their way to it as pointer
+      // intents (IntentInput, from the grid's own listeners); what the pane
+      // must not do is put a menu over the program's screen. The live region
+      // is a RUNNING BLOCK'S BODY (ADR-0091), so `closest('.cmd-block')` would
+      // claim it — `insideLiveRegion` is the one answer to "is this the
+      // terminal's surface".
       target.addEventListener('contextmenu', (e: MouseEvent) => {
+        // The native menu is never ours, in either case: a WebView's own
+        // Reload/Inspect entries over a terminal are chrome nobody asked for.
         e.preventDefault()
-        void doPaste()
+        if (this.mouseReporting && insideLiveRegion(e.target)) return
+        const block =
+          e.target instanceof Element ? e.target.closest<HTMLElement>('.cmd-block') : null
+        if (block !== null) openBlockMenuAt(block, e.clientX, e.clientY)
       })
 
       target.addEventListener('mousedown', (e: MouseEvent) => {
@@ -4555,6 +5233,7 @@ export class TerminalContent extends BasePaneContent {
       // ── Clickable paths and urls (nocx-8yg.8) ─────────────────────────
       const scrollbackArea = this.scrollback?.scrollbackArea
       if (scrollbackArea) {
+        this._installLazyRows()
         this._detachLinks = attachTerminalLinks(
           scrollbackArea,
           painterSurface,
@@ -4786,113 +5465,138 @@ export class TerminalContent extends BasePaneContent {
   }
 
   /**
-   * Get this pane a shell again, after the one it had was lost.
+   * The head's one action: register the reconnect with the backend.
    *
-   * WHAT THIS IS NOT, and the surface must never imply otherwise: a
-   * resurrection. The old shell is gone and the process it was running may
-   * still be alive on the far host, holding its own file descriptors and its
-   * own cwd. What comes back is a NEW shell at the same endpoint, and the
-   * divider drawn above it says so, because a person who reads their
-   * scrollback as one continuous session will be wrong about which machine
-   * state their earlier commands left behind.
-   *
-   * WHAT SURVIVES: the scrollback, in full, above the divider. It is the work,
-   * and not losing it is the entire reason the tab was never closed. The
-   * terminal grid, the editor and the pane's chrome survive with it — they
-   * belong to the pane, and only what belonged to the session is rebuilt
-   * (_bindSession draws that line).
-   *
-   * ONLY FROM `lost`. A pane whose host is merely unreachable is NOT offered
-   * this and must not take it: the session may still be alive on the far side,
-   * and replacing it would kill work that was never in danger. The guard is
-   * here as well as in the surface, because a surface is a promise and this is
-   * the enforcement.
+   * ONE CALL AND NOTHING RELEASED HERE (review finding C). The backend
+   * validates the epoch and closes the old shell as part of the action; a
+   * renderer that closed first could kill a shell whose reconnect the backend
+   * then refuses. The divider and the new binding wait for the replacement
+   * session on pane.opened, which is also the path an automatic reconnect
+   * takes.
    */
-  async reconnect(): Promise<boolean> {
-    if (this._disposed || this._reconnecting) return false
-    if (!this._sessionLost) return false
-
-    this._reconnecting = true
-    this._publishConnectionCondition()
-    try {
-      // The old session's SUBSCRIPTIONS, which are the only things that leak.
-      // The handle's own callbacks (onData, onExit, …) live on the handle and
-      // die with it; these two are on the shared dispatcher and would go on
-      // delivering facts about a dead session into a live pane.
-      this._lifecycleUnsub?.()
-      this._lifecycleUnsub = null
-      this._historyRecordedUnsub?.()
-      this._historyRecordedUnsub = null
-      this._integrationUnsub?.()
-      this._integrationUnsub = null
-      this._signalUndeliveredUnsub?.()
-      this._signalUndeliveredUnsub = null
-      this._toolSurfaceUnsub?.()
-      this._toolSurfaceUnsub = null
-      this._dropToolSurfaceNotice()
-      this._toolSurface = null
-      this._publishFailureUnsub?.()
-      this._publishFailureUnsub = null
-      this._dropPublishNotice()
-      // The dismissal belonged to the session that is going away: the new one
-      // either copied the bundle or has its own failure to report.
-      this._publishNoticeDismissed = false
-      // The old session's seam reader goes with it: the new bind registers
-      // its own under the new session id, and a stale one would read the
-      // pane's CURRENT model for a session that no longer exists.
-      if (this.session) {
-        paneScreenReaders.delete(this.session.sessionId)
-        // The companion coordinate map closes over the same pane's cell model
-        // and must leave with the screen reader, or every closed session
-        // keeps renderer state reachable from the module-level seam.
-        paneScreenMappings.delete(this.session.sessionId)
+  private async reconnectFromHead(): Promise<boolean> {
+    if (this._disposed) return false
+    if (this._connectionStore.restartEnded()) {
+      // A local pane has no connection observations to drive a persistent
+      // head after reopening. Its temporary ended-session offer is over.
+      if (this.sshOpts === undefined) {
+        this._connectionHead?.dispose()
+        this._connectionHead = null
       }
-      this.session?.close()
-      this.session = null
-
-      // The state that DESCRIBES the shell that is gone. The kernel's domains,
-      // the markers that point into a stream nobody is writing any more.
-      // Left standing, each of them would answer a question about the new
-      // shell with a fact about the old one.
-      this._recoveryAcking = false
-      this._recoveryAckClaim = null
-      this._projections?.reset()
-      this.lifecycle.reset()
-      this._recovery = null
-      this._sessionExited = false
-      this._sessionLost = false
-      this._liveness = null
-
-      // The divider, drawn BEFORE the attempt rather than after it. A person
-      // watching a reconnect should see where the old session ended even if
-      // the new one never arrives — and if it fails, the mark is the honest
-      // record that something was tried here.
+      this._connectionStore.beginOpen()
       this.scrollback?.blockManager.markReconnected()
-
-      const controller = new AbortController()
-      this._reconnectAbort = controller
-      const bound = (await this._bindSession(controller.signal, 'rebind')) === 'bound'
-      if (!bound) {
-        // The attempt failed and the pane goes back to being lost — which is
-        // a state it can be offered a way out of again. Restoring it here
-        // rather than leaving the pane in limbo is what makes a second press
-        // meaningful.
-        this._sessionLost = true
+      try {
+        return (await this._bindSession(new AbortController().signal, 'rebind')) === 'bound'
+      } catch (err) {
+        showToast({ level: 'danger', message: String(err) })
+        log.warn('nocx: opening the ended pane again failed', {
+          pane: this.pane.paneId,
+          error: String(err),
+        })
+        return false
       }
-      return bound
+    }
+    const offer = this._connectionStore.offer()
+    if (offer === null) return false
+    if (!(await this._askBeforeThePressEndsShells(offer))) {
+      // THE PRESS ENDED NOTHING because the person declined the question it
+      // asked or the offer moved on while the dialog was open. No observation
+      // follows a cancelled press, so the button's own pressed state is the
+      // pane's to release — otherwise the one action a lost pane offers would
+      // stay disabled for good.
+      this._connectionHead?.releasePress()
+      return false
+    }
+    try {
+      await this._connectionClient.reconnectPane(this.pane.paneId, offer.connectionEpoch)
+      return true
     } catch (err) {
-      log.warn('nocx: reconnect failed', {
+      // A refusal here is news for the head, not for a toast: the backend's
+      // next observation says what the connection is doing, and the offer
+      // stands again if it still should.
+      log.warn('nocx: the reconnect was not registered', {
+        pane: this.pane.paneId,
         error: err instanceof Error ? err.message : String(err),
       })
-      this._sessionLost = true
       return false
-    } finally {
-      this._reconnecting = false
-      this._reconnectAbort = null
-      clearTimeout(this._autoTimer)
-      this._publishConnectionCondition()
-      this._publishTabMark()
     }
+  }
+
+  /**
+   * The one question a Reconnect press may have to ask (design §5.4).
+   *
+   * A press that would end plain shells takes their work with it, so the number
+   * is said BEFORE the press — unless the head's own line has already named it,
+   * which is what a stopped or stalled connection does (connection-store's
+   * `offerAsksFirst`). `endsShells: 0` ends nothing and is never a question.
+   *
+   * The answer is to the question that was ASKED: an observation that arrives
+   * while the dialog is open can name a different number of shells, and a press
+   * for a count the person never agreed to is not the answer they gave. That is
+   * the same rule the reopen ask follows (`_maybeAskForTheReopensMethod`).
+   */
+  private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
+    if (!this._connectionStore.offerAsksFirst()) return true
+    const proceed = await showConfirm(
+      t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
+        n: offer.endsShells,
+      }),
+      t('connection.reconnect', 'Reconnect'),
+      t('connection.cancel', 'Cancel'),
+    )
+    if (!proceed) return false
+    const standing = this._connectionStore.offer()
+    return (
+      standing !== null &&
+      standing.connectionEpoch === offer.connectionEpoch &&
+      standing.endsShells === offer.endsShells
+    )
+  }
+
+  /**
+   * The head's press, for a caller that holds the pane rather than the screen
+   * (a test, an embedding). It refuses exactly as the button does: no offer
+   * from the backend, no press. The renderer decides nothing here — it asks
+   * the owner and adopts the answer.
+   */
+  async pressReconnect(): Promise<boolean> {
+    return this.reconnectFromHead()
+  }
+
+  /**
+   * Stop listening as the OLD session. It is not closed and its handle is not
+   * released (review finding C): the backend owns when a shell ends, and the
+   * replacement is adopted from pane.opened. What must stop are the
+   * subscriptions on the shared dispatcher, which would otherwise deliver a
+   * dead session's facts into the new pane, and the seam readers keyed by a
+   * session id that will never paint again.
+   */
+  private _detachSessionWiring(): void {
+    this._lifecycleUnsub?.()
+    this._lifecycleUnsub = null
+    this._historyRecordedUnsub?.()
+    this._historyRecordedUnsub = null
+    this._integrationUnsub?.()
+    this._integrationUnsub = null
+    this._signalUndeliveredUnsub?.()
+    this._signalUndeliveredUnsub = null
+    this._toolSurfaceUnsub?.()
+    this._toolSurfaceUnsub = null
+    this._dropToolSurfaceNotice()
+    this._toolSurface = null
+    this._publishFailureUnsub?.()
+    this._publishFailureUnsub = null
+    this._dropPublishNotice()
+    this._publishNoticeDismissed = false
+    if (this._boundSessionId !== null) {
+      paneScreenReaders.delete(this._boundSessionId)
+      paneScreenMappings.delete(this._boundSessionId)
+    }
+    this._recoveryAcking = false
+    this._recoveryAckClaim = null
+    this._projections?.reset()
+    this.lifecycle.reset()
+    this._recovery = null
   }
 
   /**
@@ -4916,9 +5620,8 @@ export class TerminalContent extends BasePaneContent {
    * difference matters: a first bind that is abandoned takes the pane down, a
    * rebind that is abandoned must leave the pane as it was, holding the
    * scrollback the person did not want to lose. A RECOVERY bind is the same
-   * leaving-alone applied to a pane that never held a session — it is the
-   * attach card's retry (retryPendingAdoption), and it draws no reconnection
-   * divider because no connection ended here.
+   * leaving-alone applied to a pane that never held a session; it draws no
+   * reconnection divider because no connection ended here.
    *
    * Returns 'bound' when a session is attached, 'uncertain' when the backend
    * could not say whether this pane's session exists (the pane keeps its
@@ -4928,25 +5631,72 @@ export class TerminalContent extends BasePaneContent {
   private async _bindSession(
     signal: AbortSignal,
     mode: 'first' | 'rebind' | 'recover',
+    /** The open result already registered by the client. */
+    preset?: SessionHandle,
+    /** True when pane.opened re-attached the same running shell (newShell: false). */
+    takenBack = false,
   ): Promise<'bound' | 'uncertain' | 'aborted'> {
+    // A RE-ATTACHED SHELL NEVER EXITED (nocx-oalo1.7.2, design §5.4): it is
+    // still standing in the verified directory it last reported via OSC 7, and
+    // because it is already at its prompt no fresh OSC 7 arrives on reattach.
+    // Carry that verified cwd and title across the rebind; a replacement shell
+    // (takenBack === false) still starts unverified per AD-5.
+    const carriedEnv =
+      takenBack &&
+      preset !== undefined &&
+      this.session?.sessionId === preset.sessionId &&
+      this._cwdVerified &&
+      this._cwd !== ''
+        ? { cwd: this._cwd, cwdVerified: true, programTitle: this.programTitle }
+        : null
     // Bumped for every bind, including this one: the recovery-ack claim
     // further below (_recoveryAckClaim) reads this._bindGeneration directly
     // to tell its own bind apart from a later one. Advancing it here has no
     // local reader any more — the establishment-acknowledgement closures
     // that used to capture it were removed with the mechanism (ADR-0062).
-    ++this._bindGeneration
-    // A bind is a new session (or the same one reattached): the previous
-    // binding's resize receipt will never arrive for anything this pane sends
-    // now, and the input it was holding belongs to a surface whose screen
-    // this bind is about to replace (nocx-1ebrs.10).
-    clearTimeout(this._fence?.deadline)
-    this._fence = null
-    this._switchPresents = false
+    // A NEW BIND IS A NEW OBJECT (review round 9). Everything the submit path
+    // keeps per session — the held queue, the held raw window, the integration
+    // verdict and the startup flags read beside it, the pending attempts, the
+    // queued intents, the release chain — lives in BindState, and this call
+    // REPLACES it. Nothing a previous session left can be read, released or
+    // delivered by this one: the new object starts `opening`, with an UNKNOWN
+    // verdict, and the old object is unreachable. (Rounds 5 and 7 each reset a
+    // field here; the object is why there is nothing left to remember.)
+    this._detachSessionWiring()
+    this._sessionExited = false
+    this._discardQueuedIntents()
+    this._bind = new BindState(this._bind.generation + 1)
+    // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
+    // resolution still pending from the lost session left `_submitInFlight`
+    // true, so the replacement's first Enter was vetoed and nothing retried it.
+    // The token the editor holds for a submit is per bind; the new bind starts
+    // with none.
+    this.editor?.resetSubmitInFlight()
+    // AND THE HELD ROWS COME BACK, BECAUSE THE SCREEN THEY WERE HELD FOR IS
+    // OVER (nocx-djx1u). The running block's body holds
+    // the rows its painted screen has not passed yet, and the count is only
+    // meaningful on the generation that produced it: this bind ends that
+    // generation here, and the body takes every row the record holds rather
+    // than waiting for a frame from a screen that is gone. The generation
+    // itself is what keeps a later delivery from re-taking the hold
+    // (`_rowsTheScreenPassed`), so nothing here has to be remembered as a
+    // released flag (e2e/connection-overlay.spec.ts).
+    this._screenGeneration++
+    this.scrollback?.blockManager.releaseHeldRows()
+    // AND THE FRAME THE PREVIOUS BIND LEFT WAITING. It describes a screen this
+    // pane no longer shows, and a paint of it would be measured against a row
+    // space the new session does not share (see the stored-rows hold below).
+    this._pendingPaint = null
+    if (this._paintFrameHandle !== 0) {
+      cancelAnimationFrame(this._paintFrameHandle)
+      this._paintFrameHandle = 0
+    }
     for (const unsubscribe of this._blockRowsUnsubs) unsubscribe()
     this._blockRowsUnsubs = []
     this._blockRowsInFlight.clear()
     this._blockRowsRefreshPending.clear()
     this._blockRowsFinalPending.clear()
+    this._blockRowsPagePending.clear()
     // The pane's own parts, which this method uses and never creates. A caller
     // that has not built them is a programming error rather than a state to
     // handle: mount() builds them before the first bind, and a rebind only
@@ -4954,7 +5704,7 @@ export class TerminalContent extends BasePaneContent {
     const target = this._paneTarget
     const host = this.host
     if (target === null || host === null || this.editor === null || this.scrollback === null) {
-      return 'aborted'
+      return this._finishBind('aborted')
     }
     const editor = this.editor
     const scrollback = this.scrollback
@@ -5006,6 +5756,9 @@ export class TerminalContent extends BasePaneContent {
       // backend runtime matched this exact episode's private nonce. Apply
       // conventional presentation synchronously before acknowledging.
       if (fact.lifecycle === 'lost' && fact.recovery?.state === 'sighted') void this._ackRecovery()
+      // HELD TYPE-AHEAD WAITS FOR THE SHELL'S OWN PRESENTATION (design §5.8):
+      // prompt_ready sends it to the composer, a native fact to stdin.
+      this._applyTypeAhead(this._connectionCondition)
       // Said out loud, because the kernel refuses a fact in silence and the
       // only other trace is an editor that never appears: a pane whose
       // prompt_ready was dropped and one whose prompt_ready never arrived
@@ -5024,6 +5777,9 @@ export class TerminalContent extends BasePaneContent {
         // clock, because the backend's line for the same fact may be missing
         // from the report entirely.
         attempt: fact.attempt?.id,
+        tn: Math.round(performance.now()),
+        attemptState: fact.attempt?.state,
+        attemptOrigin: fact.attempt?.origin,
         at: new Date().toISOString(),
         from: before.kind,
         to: this.lifecycle.state.kind,
@@ -5069,8 +5825,21 @@ export class TerminalContent extends BasePaneContent {
             ? params.screenAnchor
             : null,
       }
-      if (closed.kept) void this._refreshBlockRows(closed.entryId, true)
-      this.scrollback?.blockManager.blockClosed(closed.entryId, closed.screenAnchor)
+      const close = (): void => {
+        this.scrollback?.blockManager.blockClosed(closed.entryId, closed.screenAnchor)
+      }
+      if (closed.kept) {
+        // THE RUNNING PRESENTATION STAYS UNTIL THE FINAL ROWS ARE IN HAND
+        // (nocx-3wmve). The swap paints the frozen card from the rows the last
+        // OPEN read returned; the sealed read is two round trips behind, so a
+        // command's closing rows — which exist only in the live grid at this
+        // moment — would vanish until it lands, and a reader anchored on one of
+        // them had nothing to restore. Nothing is swapped until the read
+        // answers; then the one held swap runs, whole.
+        void this._refreshBlockRows(closed.entryId, true).then(close, close)
+        return
+      }
+      close()
     }
     const onBlockCleared = (params: unknown): void => {
       // BlockCleared (contracts/block.cleared.schema.json, nocx-2v80t.3.17):
@@ -5097,49 +5866,93 @@ export class TerminalContent extends BasePaneContent {
       this.client.dispatcher.subscribe('block.closed', onBlockClosed),
       this.client.dispatcher.subscribe('block.cleared', onBlockCleared),
       this.client.onBlockOutputStart((anchor) => {
-        this.scrollback?.blockManager.setOutputStartAnchor(anchor.entryId, anchor)
+        // The row this anchor names is an absolute row of the screen the pane
+        // has installed NOW — the generation travels with it, because the
+        // running block's hold is only ever taken against that screen
+        // (nocx-djx1u; see `_rowsTheScreenPassed`).
+        this.scrollback?.blockManager.setOutputStartAnchor(
+          anchor.entryId,
+          anchor,
+          this._screenGeneration,
+        )
+        // AN ANCHOR CAN NAME A FRAME THAT IS ALREADY ON SCREEN (nocx-peg8e.1.1).
+        // A resize publishes its frame and the refreshed anchor in that order,
+        // and while the record still held the pre-resize anchor — another
+        // buffer instance, because a reflow renumbers the rows — that frame
+        // placed nothing. A program that is then waiting sends no further
+        // frame, so without this the running block stays on the row it was
+        // minted on, one row above its own output, and the command's echo stays
+        // inside it. Placing against a PAINTED revision is safe for the reason
+        // `setLiveHeight`'s one door exists: the anchor names the frame the
+        // rows came from, and `acceptOutputStartFrame` refuses any other
+        // identity, so nothing here is measured from a frame nobody saw.
+        // The frame the anchor names may be on screen, or in the batch about
+        // to be painted in this same animation frame. Placing it there is what
+        // the paint will read; arriving between the two used to leave the
+        // placement for a frame that never comes.
+        const named =
+          this._pendingPaint?.revision === anchor.screenRevision
+            ? this._pendingPaint
+            : ((this._cellModel?.current()?.revision === anchor.screenRevision
+                ? this._cellModel?.current()
+                : null) ?? null)
+        if (named !== null) {
+          this.scrollback?.blockManager.acceptOutputStartFrame(named)
+          if (this._lastPaintedRevision === anchor.screenRevision) {
+            this.scrollback?.outputAnchorLanded()
+          }
+        }
         this.scrollback?.outputAnchorChanged()
       }),
     )
     let session: SessionHandle
-    try {
-      session = await this.openSessionWithHostKeyRecovery(signal)
-    } catch (err) {
-      // A PERSON'S CANCEL IS AN END, NOT A FAILURE (ADR-8eej3e66 §8). The
-      // Operations row's Cancel withdraws the open by its request id, and
-      // the dispatcher rejects the call with AbortError — the same
-      // outcome this method already has for a mount nobody wants any
-      // more. A first bind takes the tab with it (the person cancelled
-      // the connection they asked for, so the tab they were waiting on
-      // has nothing left to show), and a rebind or a recovery leaves the
-      // pane exactly as it was.
-      if (err instanceof Error && err.name === 'AbortError') {
-        if (mode === 'first') {
-          editor.dispose()
-          scrollback.dispose()
-          this._readyResolve(false)
-          host.requestClose()
+    if (preset !== undefined) {
+      session = preset
+    } else {
+      try {
+        session = await this.openSessionWithHostKeyRecovery(signal)
+      } catch (err) {
+        // A PERSON'S CANCEL IS AN END, NOT A FAILURE (ADR-8eej3e66 §8). The
+        // Operations row's Cancel withdraws the open by its request id, and
+        // the dispatcher rejects the call with AbortError — the same
+        // outcome this method already has for a mount nobody wants any
+        // more. A first bind takes the tab with it (the person cancelled
+        // the connection they asked for, so the tab they were waiting on
+        // has nothing left to show), and a rebind or a recovery leaves the
+        // pane exactly as it was.
+        if (err instanceof Error && err.name === 'AbortError') {
+          // Recovery keeps the pane, so its caller restores an actionable offer.
+          if (mode === 'recover') throw err
+          if (mode === 'first') {
+            editor.dispose()
+            scrollback.dispose()
+            this._readyResolve(false)
+            host.requestClose()
+          }
+          return this._finishBind('aborted')
         }
-        return 'aborted'
+        if (!(err instanceof LiveSessionUncertainError)) throw err
+        // THE SHELL IS NOT PROVEN GONE, SO NO REPLACEMENT IS OPENED
+        // (nocx-3an1s.1.5). This pane keeps its surface and its scrollback and
+        // offers a retry that re-asks the inventory and the claim. This is not
+        // the SSH connection head's replacement offer. The fallback this replaces
+        // — put a second shell beside every live one on a single transient
+        // failure and exhausted the helper's window budget doing it.
+        log.warn('nocx: this pane\u2019s session could not be established or ruled out', {
+          pane: this.pane.paneId,
+          error: err.message,
+        })
+        this._pendingAdoption = true
+        this._showInventoryOffer(err.message)
+        return this._finishBind('uncertain')
       }
-      if (!(err instanceof LiveSessionUncertainError)) throw err
-      // THE SHELL IS NOT PROVEN GONE, SO NO REPLACEMENT IS OPENED
-      // (nocx-3an1s.1.5). This pane keeps its surface and its scrollback and
-      // offers the SAME retry a failed reattach offers; the retry re-asks the
-      // inventory and the claim. The alternative — the fallback this replaces
-      // — put a second shell beside every live one on a single transient
-      // failure and exhausted the helper's window budget doing it.
-      this._pendingAdoption = true
-      this._applyAttachment({ kind: 'unavailable', message: err.message })
-      log.warn('nocx: this pane\u2019s session could not be established or ruled out', {
-        pane: this.pane.paneId,
-        error: err.message,
-      })
-      return 'uncertain'
     }
 
     if (signal.aborted) {
-      session.close()
+      // A recovered handle still names the saved shell. Leaving the view
+      // detaches it; only an explicit end-session disposal may end its work.
+      if (mode === 'recover' && !this._disposeEndsSession) session.detach()
+      else session.close()
       // A FIRST bind that is aborted takes the pane down with it: nothing
       // has been shown and there is nothing to leave behind. A REBIND that
       // is aborted must leave the pane exactly as it was — its scrollback
@@ -5151,54 +5964,56 @@ export class TerminalContent extends BasePaneContent {
         scrollback.dispose()
         this._readyResolve(false)
       }
-      return 'aborted'
+      return this._finishBind('aborted')
     }
 
-    this._dropRecoveryNotice()
-    this._dropLiveOutputGapNotice()
     // The previous binding's delivery fact is not the new one's: a rebind is a
     // new session whose own publish either landed (nothing to say) or did not
     // (its own notification, on its own id). Left standing, the old card would
     // describe a copy that this open may well have made.
     this._dropPublishNotice()
     this._publishNoticeDismissed = false
-    this._recoveryNoticeDismissedForSession = false
-    this._liveOutputGaps = []
-    this._liveOutputGapAccount = { missing: 0, hostWindow: false, unknownCause: false }
     this.snapshotStore.reset()
     this.session = session
-    // The question that was open is answered; the card's retry no longer has
-    // anything to re-ask (nocx-3an1s.1.5).
     this._pendingAdoption = false
-    this._resetFrameMetadataSession(session.sessionId)
+    this._inventoryOffer?.dispose()
+    this._inventoryOffer = null
+    this._boundSessionId = session.sessionId
+    const sessionBind = this._bind
+    session.onAttachment((attachment) => {
+      if (this._bind !== sessionBind || this.session !== session || this._disposed) return
+      sessionBind.attachmentRevision++
+      if (attachment.kind !== 'attached') return
+      sessionBind.callHeld = false
+      this._releaseDeferredShellSubmissions()
+      void this.drainSessionCallQueue()
+    })
+    // READ THE ACK'S OWN VERDICT THE MOMENT THE SESSION NAMES IT. A store
+    // observation can arrive between here and the integration subscription
+    // below; with the bind's default `false` the gate would read that as a
+    // raw shell and release held type-ahead before the session had a verdict.
+    this._awaitsIntegration = session.awaitsIntegration
+    this._bind.sessionId = session.sessionId
+    this._resetFrameMetadataSession(session.sessionId, true)
     // THE LIVE TIER'S PAGE SEAM (nocx-zg3k3.10.4): the session's
     // historyPage call and its rows carrier, handed to the surface in one
     // bind. A rebind replaces both with the new session's — a new session
     // is a new history space, and the bind forgets the painted past.
     this._liveHistory?.bind(session)
-    // What the reclaim could NOT give back, said where a person will see it
-    // (nocx-fz4qa). The recovered bytes are already queued for the terminal
-    // by the time this handle exists; the hole is the half the terminal
-    // cannot show, because a missing stretch of a byte stream looks exactly
-    // like a session that printed less. Mounted here, with the session,
-    // because that is where the fact arrives and where the pane is known.
-    this._showRecoveryNotice(session, target)
-    session.onOutputGap((gap) => this._showLiveOutputGapNotice(session, gap, target))
-    // AND THE RECORDING KEEPS TALKING AFTER THE RECLAIM (nocx-zg3k3.14.24).
-    // The reclaim read its answer before it attached — while the recorder was
-    // still appending the bytes the helper replayed — so the number that card
-    // states is a fact about an instant that has passed, and it goes on passing
-    // as the retention bound evicts. The handle owns the revised answer; this
-    // rebuilds the card from it, so a person who stays on the pane reads the
-    // number the ledger states. `_showRecoveryNotice` is the same door the
-    // live-gap notice already uses, and it keeps the dismissal sticky: a card
-    // the person closed is not resurrected by a revision.
-    session.onRecoveryChanged(() => this._showRecoveryNotice(session, target))
+    // NOTHING IS ANNOUNCED FOR THE RECLAIM (nocx-ipuy3, the owner's decision
+    // of 2026-11-08). A reclaim used to raise a card above the pane stating
+    // bytes the recording's size limit had dropped — a session-level number
+    // that named no place a person could look at, and that a full-screen
+    // program's redraws kept growing until the card returned every time it
+    // was closed. The missing output a person can READ is now said where it
+    // was cut, in the block's own history (scrollback/block-rows.ts): the
+    // stored rows carry absolute row numbers, so the hole between two kept
+    // rows is the place, and the line at it is the whole statement. Nothing
+    // arrives here for a live gap either: the byte cursor and its
+    // acknowledgement are the ipc layer's, and a loss with no readable rows
+    // behind it — a full-screen program's redraws above all — has nothing
+    // to say in a scrollback.
     session.onProtocolError((message) => showToast({ level: 'danger', message }))
-    session.onAttachment((attachment) => {
-      if (this._disposed || this.session !== session) return
-      this._applyAttachment(attachment)
-    })
     historySubscription.bindSession(session.sessionId)
     lifecycleSubscription.bindSession(session.sessionId)
     // THE PANE IS THE DROP TARGET, and this is where it can say so: the
@@ -5236,7 +6051,7 @@ export class TerminalContent extends BasePaneContent {
     // reason (nocx-4t37.2): the capability control starts from the
     // backend's own resolution, never from a second fetch that could
     // disagree with it.
-    this._policy = session.desiredMode ?? 'auto'
+    this._policy = session.integrationMode ?? 'auto'
     // awaitsIntegration rides the session handle regardless of which ack
     // produced it — the open ack (nocx-ui8q6.6) for a session this pane
     // opened, the attach ack (nocx-ty0hc) for one it reclaimed or reattached
@@ -5297,12 +6112,17 @@ export class TerminalContent extends BasePaneContent {
     // populated by its own reports, exactly as the parent was.
     this.env = new DomainEnvironmentProjection(this.lifecycle, () => this._applyEnvironmentView())
     this.env.seedLane({
-      cwd: session.cwd || '',
-      cwdVerified: false,
+      cwd: carriedEnv?.cwd ?? (session.cwd || ''),
+      cwdVerified: carriedEnv?.cwdVerified ?? false,
       host: this.sshOpts?.host || '',
       user: this.sshOpts?.user ?? '',
       isLocal: !this.sshOpts,
-      programTitle: this.sshOpts?.host || '',
+      // '' — not the host. This field is the PROGRAM's own OSC 0/2 title, and
+      // it used to be seeded with the host as a stand-in for "the tab has a
+      // name"; the tab now names itself (`connectionTitle` below), so the
+      // stand-in only made a stale address outrank the connection's name
+      // (nocx-ouru5.1.2).
+      programTitle: carriedEnv?.programTitle ?? '',
     })
     this.env.attach()
 
@@ -5402,7 +6222,7 @@ export class TerminalContent extends BasePaneContent {
         surface: painterSurface,
         gestureRoot,
         surfaceId: this.pane.paneId,
-        mouseReportingActive: () => this._cellModel?.current()?.state.mouseTracking ?? false,
+        mouseReportingActive: () => this.mouseReporting,
         focusInput: () => this._intentInput?.focus(),
         copy: (text) => {
           if (shouldCopy(text)) {
@@ -5435,54 +6255,13 @@ export class TerminalContent extends BasePaneContent {
           // Latest-value metadata is consumed only with an accepted frame:
           // its title/cwd and cell rows belong to the same backend revision.
           this._resetFrameMetadataSession(session.sessionId)
-          // THE SWITCH'S PRESENTATION STARTS ON THE FRAME, BEFORE IT IS
-          // PAINTED (nocx-1ebrs.10). The flag is set here, synchronously, so
-          // the paint that this handler schedules below already knows the
-          // frame is to be presented on the pane's grid; the GRID itself is
-          // read at paint time, because the fit that matters is the one the
-          // fullscreen layout produces a moment later (_applyBufferKind).
-          if (
-            result.snapshot.state.bufferKind === 'alternate' &&
-            this._bufferType !== 'alternate'
-          ) {
-            this._switchPresents = true
-          }
           this.scrollback?.blockManager.acceptOutputStartFrame(result.snapshot)
           this.scrollback?.outputAnchorChanged()
           this.cols = result.snapshot.geometry.cols
           this.rows = result.snapshot.geometry.rows
           const geometry = result.snapshot.geometry
           this._rememberAcceptedGeometryDpr(geometry)
-          // THE TRANSITION IS OVER WHEN THE PROGRAM AGREES WITH THE PANE. The
-          // padded presentation exists for frames still describing the size
-          // the switch replaced; a frame whose own grid is at least this
-          // pane's fit is the program drawing at the new size, and from there
-          // the frame is the truth again — a program legitimately narrower
-          // than this pane (another window's grid) is not padded a second
-          // time.
-          const fitted = this.lastLocalGridSize
-          if (
-            this._switchPresents &&
-            // …and not on the frame that STARTED the transition: its grid is
-            // the one being replaced, measured against the fit this pane had
-            // before the mode change (192 where the fullscreen pane admits
-            // 199), so comparing the two here would end the presentation on
-            // its own first frame.
-            this._bufferType === 'alternate' &&
-            result.snapshot.state.bufferKind === 'alternate' &&
-            fitted !== null &&
-            geometry.cols >= fitted.cols
-          ) {
-            this._switchPresents = false
-          }
-          // The grid this pane PRESENTS is its own measurement; the one the
-          // frame declares is the program's, and it is applied by a request
-          // that may not have landed yet (nocx-1ebrs.10). The geometry below
-          // stays the FRAME's: what changed on the wire, what the accepted
-          // cell metric is, and what the pane reports all describe the
-          // program's grid, not the rectangle it is shown in.
-          const presented = this._presentedSnapshot(result.snapshot)
-          this._updateGridOwner(presented.geometry)
+          this._updateGridOwner(result.snapshot.geometry)
           const geometryChanged =
             previous === null ||
             previous.geometry.cols !== geometry.cols ||
@@ -5491,7 +6270,19 @@ export class TerminalContent extends BasePaneContent {
             previous.geometry.cellHeightPx !== geometry.cellHeightPx
           if (geometryChanged) {
             this.scrollback?.cellMetricsChanged()
-            this._scheduleResizeReport()
+            // A buffer switch is presentation, not a resize request
+            // (ADR-92zzg2y2). Normal-buffer frames still reassert this
+            // window's measured grid when another client changes it.
+            const metricsChanged =
+              previous === null ||
+              previous.geometry.cellWidthPx !== geometry.cellWidthPx ||
+              previous.geometry.cellHeightPx !== geometry.cellHeightPx
+            const normalGridChanged =
+              previous?.state.bufferKind === 'normal' &&
+              result.snapshot.state.bufferKind === 'normal'
+            if (metricsChanged || normalGridChanged) {
+              this._scheduleResizeReport()
+            }
             // The same screen on a new grid, and the shell's own redraw
             // after SIGWINCH, are not something writing: retake the baseline.
             if (this._screenHandbackSnapshot !== null) {
@@ -5620,6 +6411,17 @@ export class TerminalContent extends BasePaneContent {
       this.hooks.onPaneObservationChange?.(observation.state, observation.children ?? [])
     })
     session.onExit((exit) => {
+      // The handle delivers the backend's session end. The store keeps the
+      // explicit restart verdict separate from connection observations, so
+      // the head can offer ordinary open again without inventing a binding.
+      this._connectionStore.sessionEnded(exit)
+      if (
+        exit.cause === 'backend-restarted' &&
+        this._connectionHead === null &&
+        this._paneTarget !== null
+      ) {
+        this._mountConnectionHead(this._paneTarget)
+      }
       log.info('nocx: session exited', {
         sid: exit.sessionId,
         cause: exit.cause,
@@ -5628,30 +6430,31 @@ export class TerminalContent extends BasePaneContent {
       // The session is gone: an origin naming it would name a machine
       // that no longer exists (B.9). True for a clean exit AND a loss.
       this._sessionExited = true
+      // The screen this session was painting ends with the session, whatever
+      // the cause (nocx-djx1u): the generation moves on, so no later delivery
+      // can hold its rows for a frame that will never arrive.
+      this._screenGeneration++
       this._submittedAwaitingStart = false
-      // Nothing this pane asks for can be applied by a session that has
-      // ended, and the transport answers a resize cancelled by a close with
-      // the same supersession code it answers a newer one — which is not a
-      // reason to hold the person's keys forever. The fence and the switch's
-      // presentation end here (nocx-1ebrs.10).
-      this._switchPresents = false
-      this._closeAlternateScreenFence('closed')
       this._cancelDeferredShellSubmissions()
       this.hooks.onActiveOriginChange?.()
       this._projections?.reset()
       this.lifecycle.reset()
-      if (exit.cause === 'interrupted') {
-        // A loss is not a close (nocx-ictcq): the channel is gone, the
-        // host unreachable, a handshake expired, or a reattach failed —
-        // the work in the tab and the evidence of what happened must
-        // survive. The tab stays in both strips with the scrollback
-        // readable and a warning mark that says what the state is; the
-        // user closes it themselves. `_sessionLost` owns the mark for the
-        // rest of the tab's life, so a late integration fact cannot clear
-        // it (the lost state is terminal for this tab).
-        this._sessionLost = true
-        this._publishConnectionCondition()
-        this._publishTabMark()
+      if (exit.cause === 'interrupted' || exit.cause === 'backend-restarted') {
+        // AND THE HELD ROWS COME BACK (nocx-djx1u). The running block's body
+        // holds the rows its painted screen has not passed; the screen that
+        // was going to pass them is on a channel that just failed, so the body
+        // takes every row the record holds rather than waiting for a frame
+        // that may never come. Measured in e2e/connection-overlay.spec.ts: a
+        // cut mid-command left nine of forty-one rows out of the block for the
+        // rest of it.
+        this.scrollback?.blockManager.releaseHeldRows()
+        // A loss is not a close (nocx-ictcq): the channel is gone, the host
+        // unreachable, a handshake expired, or a reattach failed — the work
+        // in the tab and the evidence of what happened must survive. The tab
+        // stays with its scrollback readable, and WHICH state it is in is the
+        // connection owner's answer: this handler releases what belonged to
+        // the screen and lets the head say why. The renderer no longer owns a
+        // `lost` flag of its own (task 5.5, ADR-ba6xet1b).
         return
       }
       // A clean exit closes the tab exactly as it always did.
@@ -5667,32 +6470,26 @@ export class TerminalContent extends BasePaneContent {
         message: 'This connection has stopped accepting input — keystrokes are being dropped.',
       })
     })
-    session.onLiveness((liveness) => {
-      // The backend has revised what it believes about REACHING this
-      // session's host: it has stopped answering, it is answering late, or
-      // it is answering again. Nothing has ENDED — that is the exit
-      // notification's news and it has its own path above.
-      //
-      // This used to be a toast, twice, and that was the wrong shape: the
-      // product's own words are "a persistent condition ... is not a toast
-      // (a toast fades whether or not the condition has come back)"
-      // (connection-notice.tsx). A condition needs a mark that lasts exactly
-      // as long as the condition, so it is the pane's corner indicator now,
-      // and it clears itself when the host answers again.
-      //
-      // A tab whose session is already lost says nothing here: the loss is
-      // terminal and outranks every reachability statement, including a
-      // stale one that arrived before it died.
-      if (this._sessionLost) return
-      this._liveness = liveness
-      this._publishConnectionCondition()
-    })
     session.onReset(() => {
       reportedBufferKind = null
       this._projections?.reset()
       this.lifecycle.reset()
     })
-    return 'bound'
+    // A LIVE SESSION MEANS THE PANE IS NOT EXITED, whatever an old handle's
+    // late exit said while this bind was wiring. The recovery guard belongs to
+    // the bind that opened it, so the new bind starts with none.
+    this._sessionExited = false
+    this._recoveryAcking = false
+    this._recoveryAckClaim = null
+    // The ownership projection reads the session, so a bind that just put one
+    // in place runs it now: an integrated prompt shows the composer the held
+    // keys belong in.
+    this._syncLifecycleOwnership()
+    // A RAW SHELL HAS NO PROMPT TO WAIT FOR. Held keys go to its stdin now;
+    // an integrated one waits for prompt_ready (the lifecycle handler below
+    // releases them into the composer then).
+    if (!this._bind.awaitsIntegration) this._applyTypeAhead(this._connectionCondition)
+    return this._finishBind('bound')
   }
 
   // ── Live-region sizing ────────────────────────────────────────────────
@@ -5794,8 +6591,14 @@ export class TerminalContent extends BasePaneContent {
 
   /** Live block height starts at the backend's accepted output anchor. The
    *  prompt echo and earlier screen rows are outside the running output. */
-  private liveContentHeight(): number | null {
-    const snapshot = this._cellModel?.current()
+  private liveContentHeight(painted = this._cellModel?.current()): number | null {
+    // THE PAINTED SNAPSHOT, not whatever the model holds now. `_flushPendingPaint`
+    // passes the frame it is about to draw: sizing the box from a NEWER
+    // accepted revision measured rows the painter had not painted, so the box
+    // could shrink or grow one frame away from its own rows — measured on
+    // WebKit in an ssh session, a block that grew by one committed row while
+    // the box lost one, and every visible row moved down 17px.
+    const snapshot = painted
     const metrics = this.liveCellMetrics()
     if (!snapshot || !metrics) return null
     let lastTextRow = -1
@@ -5820,10 +6623,17 @@ export class TerminalContent extends BasePaneContent {
       if (this._disposed || !this._cellModel || !this.scrollback) return
       // Height first, refit second, and the order is the whole point. Reaching
       // the ceiling collapses the editor, which grows the scroller — so the
-      // usable height is only correct AFTER this call. Refitting first meant
-      // the grid stayed at the old size until the next chunk of output arrived,
-      // and `top` refreshes every three seconds: the pane visibly re-laid
-      // itself several seconds after the program started.
+      // usable height is only correct AFTER the box is sized. Refitting first
+      // meant the grid stayed at the old size until the next chunk of output
+      // arrived, and `top` refreshes every three seconds: the pane visibly
+      // re-laid itself several seconds after the program started.
+      //
+      // Sized here too, from the model this pass reads, and again in the paint
+      // batch: both writes are committed by the SAME frame — one in this
+      // callback, one in the painter's — so the box and the rows it shows are
+      // never split across two paints. This is the structural half (a ceiling
+      // reached, a pane that changed shape under a running program); the paint
+      // batch is the half that follows output.
       this.scrollback.setLiveHeight(this.liveContentHeight())
       this.refitIfResized()
     })
@@ -5841,14 +6651,11 @@ export class TerminalContent extends BasePaneContent {
    * criterion's "changes batched into animation frames". The row-level diff
    * inside the painter makes the pass cheap: an unchanged row keeps its DOM.
    *
-   * `snapshot` is the revision the backend accepted and `presented` is that
-   * same revision drawn in this pane's rectangle — the two differ only while
-   * an alternate-screen switch is still being sized (see _presentedSnapshot).
-   * Everything
-   * that asks "what does the screen SAY" (selection, links, the column count
-   * the history pages address) reads the accepted one; only the painter and
-   * the pixel mapping, which answer "where is that on my glass", read the
-   * presented one.
+   * Everything that asks "what does the screen SAY" (selection, links, the
+   * column count the history pages address) reads the accepted revision; the
+   * painter and the pixel mapping answer "where is that on my glass" from the
+   * same one, because the pane's rectangle is the same in every mode
+   * (ADR-92zzg2y2).
    */
   private _paintFrame(snapshot: ScreenSnapshot): void {
     // THE ONE WATCHER FRAMES FLOW THROUGH (nocx-zg3k3.10.4): a column
@@ -5876,58 +6683,141 @@ export class TerminalContent extends BasePaneContent {
     if (this._paintFrameHandle !== 0) return
     this._paintFrameHandle = requestAnimationFrame(() => {
       this._paintFrameHandle = 0
-      const pending = this._pendingPaint
-      this._pendingPaint = null
-      if (pending === null || this._disposed || !this._active) return
-      // THE RECTANGLE IS READ HERE, NOT WHEN THE FRAME ARRIVED. An alternate
-      // switch moves the pane's usable box (the prose gutter goes away), and
-      // that refit lands between accepting the frame and painting it — so a
-      // snapshot padded from the fit known at acceptance would carry the
-      // PREVIOUS layout's width, which is the defect. By the time this runs,
-      // the fit is the one the pane will actually show (nocx-1ebrs.10).
-      this._painter?.apply(this._presentedSnapshot(pending))
-      // A REPAINT CHANGES WHAT THE MEASUREMENT READS (nocx-1ebrs.42). The
-      // output-driven resize path runs its refit in a frame scheduled BEFORE
-      // this one, so a pane whose first accepted frame is also its first
-      // paint — the restored tab — was always measured against rows that did
-      // not exist yet. Re-measure once the rows are up: the fit's own guards
-      // make a rectangle that did not change a no-op, and the rAF dedupe
-      // makes the second schedule free.
-      this.scheduleLiveResize()
+      this._flushPendingPaint()
     })
   }
 
   /**
-   * The accepted frame, as this pane PRESENTS it: on the columns the pane has
-   * measured since an alternate-screen switch, and at the frame's own grid
-   * otherwise (nocx-1ebrs.10).
+   * Paint the frame this pane is holding, now.
    *
-   * The frames in that window are the previous mode's grid — measured, at the
-   * switch: 192 columns with the pane already settled wider, and 70 in a
-   * 1394 px pane — because the program has not yet been told the new size.
-   * Painting that width is what left the strip on the right of a full-screen
-   * program, and it is why the first presented frame's columns are this
-   * pane's and not the previous mode's.
-   *
-   * Only the WIDTH is the pane's. The rows stay the frame's: a shorter or
-   * taller program is a fact about the program, and inventing rows to fill
-   * the box would paint output nobody wrote. The content itself is never
-   * dropped either — padding only ever widens (padSnapshotToColumns), so a
-   * frame from a wider window keeps its cells and is clipped by the box, as
-   * before. Nothing here measures anything: `cols` is the fit's answer, taken
-   * when the fence opened.
+   * The batch's own body, reachable from outside the animation frame it
+   * normally runs in. A running block's body is TWO paints — this grid and
+   * the rows the durable record took (below it, in `.cmd-output`) — and the
+   * rows are fetched after their `block.grew`, so they land in a TASK while
+   * the grid waits for a frame. Whoever paints the rows therefore has to see
+   * the screen they belong to first, or the frame that is shown has the
+   * committed rows painted OVER rows the grid still shows: measured in the
+   * e2e container at apt's pace, every batch left `Get:002, Get:003,
+   * Get:004, Get:001, Get:002…` visible for a frame — the output running
+   * backwards at the joint, which is the twitch the owner reported.
    */
-  private _presentedSnapshot(snapshot: ScreenSnapshot): ScreenSnapshot {
-    if (!this._switchPresents || snapshot.state.bufferKind !== 'alternate') return snapshot
-    // THE PANE'S CURRENT FIT, read now — not a width captured when the switch
-    // was accepted. A captured number was the PREVIOUS layout's: the prose
-    // gutter is still subtracted at that instant and the fullscreen pane
-    // admits more columns than the fit had (192 against 199, measured in the
-    // e2e), so presenting the captured one reproduced the defect the same
-    // frame it was meant to fix.
-    const cols = this.lastLocalGridSize?.cols ?? null
-    if (cols === null) return snapshot
-    return padSnapshotToColumns(snapshot, cols)
+  private _flushPendingPaint(): boolean {
+    const pending = this._pendingPaint
+    this._pendingPaint = null
+    if (pending === null || this._disposed || !this._active) return false
+    this._painter?.apply(pending)
+    this._lastPaintedBaseRow = pending.state.baseRow
+    this._lastPaintedRevision = pending.revision
+    // THE BOX AND THE ROWS IT SHOWS ARE ONE PAINT (owner, 2026-11-08: "the
+    // room for the new rows is made a frame before the rows are drawn"). The
+    // live region's height is derived from the frame being painted — its last
+    // row of text — so it is set here, in the same frame as the painter's
+    // rows, never in a later animation frame of its own. A separate pass grew
+    // the box after the rows had already been painted into it and the scroll
+    // re-pinned to a height the frame before had not had; on a burst of ten
+    // rows that was a step of 170px with the newest rows clipped until it
+    // landed.
+    this.scrollback?.setLiveHeight(
+      this.liveContentHeight(pending),
+      // THE ONE DOOR THAT PAINTED THE ROWS. Every other sizing pass re-applies
+      // this height, so a box can never take a measurement the grid has not
+      // drawn (nocx-4y82c.1.1).
+      true,
+    )
+    this._widenRunningRowsToScreen()
+    // A REPAINT CHANGES WHAT THE MEASUREMENT READS (nocx-1ebrs.42). The
+    // output-driven resize path runs its refit in a frame scheduled BEFORE
+    // this one, so a pane whose first accepted frame is also its first
+    // paint — the restored tab — was always measured against rows that did
+    // not exist yet. Re-measure once the rows are up: the fit's own guards
+    // make a rectangle that did not change a no-op, and the rAF dedupe
+    // makes the second schedule free.
+    this.scheduleLiveResize()
+    return true
+  }
+
+  /**
+   * How many of a running block's stored lines the painted screen has passed
+   * — or null when this pane has no live screen to hold them for.
+   *
+   * The record's index space starts at the block's first output row — the
+   * backend's `block.grew` `From` counts from the same absolute row space
+   * `outputStart` names, which the e2e container confirmed frame by frame —
+   * so the count is the painted screen's base row less that start.
+   *
+   * THE HOLD IS A FUNCTION OF A LIVE SCREEN, NEVER A REMEMBERED NUMBER
+   * (nocx-djx1u). It exists for one situation: the record is written as a row
+   * leaves the emulator's screen, and the frame showing that row gone can
+   * still be in flight, so a burst would otherwise paint its rows twice — in
+   * the body AND in the grid below it (e2e/output-jitter.spec.ts). Its premise
+   * is a screen that is still arriving and will pass those rows; where there
+   * is no such screen the premise is gone and holding is simply loss:
+   * e2e/connection-overlay.spec.ts measured a block keeping the nine rows its
+   * dead screen had passed out of the forty-one the record held, for the rest
+   * of the command. So this answers a count only while
+   *
+   *   - the pane is attached and its session has not ended, and
+   *   - the row space `outputStart` was measured in is the one being painted
+   *     (the block's own screen generation),
+   *
+   * and the position it does have is the block's own row space — a screen the
+   * block opened on has passed no row of it yet, which is a count of zero, not
+   * an absence. A bind installs a fresh screen (a new model, no frame yet) and
+   * a loss ends the old one, each in its own step; both steps also release the
+   * rows already held (`BlockManager.releaseHeldRows`), so the release and the
+   * new state land together. Once a generation has passed, the count cannot
+   * come back for that block: the rows were already painted, and a later
+   * number would only take them away again.
+   */
+  private _rowsTheScreenPassed(rec: BlockRecord | null): number | null {
+    // THE BLOCK'S FIRST OUTPUT ROW, before and after the frame places it. The
+    // anchor's `row` is already absolute in the shared screen coordinate
+    // (screenRowAnchorLocked emits base + cursorRow), so a delivery that lands
+    // before the frame that places the anchor can still be held against the
+    // painted screen (nocx-4y82c.1.1).
+    const start = rec?.outputStart ?? rec?.outputAnchor?.row
+    if (rec === null || start === undefined) return null
+    if (!this._hasUsableSession || this._sessionExited) return null
+    // The generation the anchor ARRIVED in is the one its row belongs to; the
+    // placed frame's generation is the same one once it lands.
+    if ((rec.outputScreen ?? rec.outputAnchorScreen) !== this._screenGeneration) return null
+    const snapshot = this._cellModel?.current()
+    if (snapshot === null || snapshot === undefined) return null
+    // THE PAINTED SCREEN'S ROW, not the model's: a frame can be accepted and
+    // not painted yet, and the body must stop where the grid it is joined to
+    // stops. Falls back to the model only before the first paint.
+    const base = (this._lastPaintedBaseRow ?? snapshot.state.baseRow) - start
+    // THE ROWS THE BOX HIDES AT THE TOP ARE PART OF THE BODY TOO
+    // (ADR-92zzg2y2). The live grid is translated by what its box does not
+    // show; the rows above the box are still screen rows, and the stored body
+    // above the box must paint them or a row that leaves the screen top is
+    // one row lower when it lands in the body than it was in the grid — the
+    // owner's "output moves down" frame. `hiddenScreenRows` is that
+    // translation in whole rows, taken from the frame the grid was painted
+    // from. Before the screen reaches the block's first output row the sum is
+    // negative and zero is the answer: nothing the record holds has left the
+    // screen yet.
+    const hidden = this.scrollback?.hiddenScreenRows ?? 0
+    return Number.isSafeInteger(base) ? Math.max(0, base + hidden) : null
+  }
+
+  /** Paint the running block's held rows as the painted screen passes them —
+   *  the other half of `applyStoredRows`'s `upTo` — and hold the tail. Runs
+   *  in the same frame as the grid's own paint, so the block's body is never
+   *  a screen behind or ahead of the grid it is joined to. An answer of null
+   *  is the release, and it is applied here as well: a repaint that has no
+   *  screen to wait for takes every row the record holds. */
+  private _widenRunningRowsToScreen(): void {
+    const sb = this.scrollback
+    // THE BLOCK THE GRID IS JOINED TO, not the running slot: the logical
+    // freeze clears `runningBlock` while the card is still the running
+    // presentation, and the body's hold must follow the painted screen for
+    // as long as the two are one block (nocx-4y82c.1.1).
+    const rec = sb?.blockManager.liveBlock ?? null
+    if (!sb || rec === null || rec.attemptId === undefined) return
+    const upTo = this._rowsTheScreenPassed(rec)
+    if (!sb.blockManager.holdStoredRows(rec.attemptId, upTo)) return
+    sb.scrollToBottomIfFollowing()
   }
 
   // ── B.5 viewport delivery ─────────────────────────────────────────────
@@ -6092,15 +6982,6 @@ export class TerminalContent extends BasePaneContent {
    * made (nocx-eidfb.3): the schedule is skipped entirely.
    */
   private _scheduleResizeReport(): void {
-    // WHILE THE FENCE IS CLOSED, THE REPORT IS THE FENCE'S (nocx-1ebrs.10).
-    // A grid change during the switch is a new measurement of the pane, not a
-    // settle candidate: it is reported at once, and its receipt is the one
-    // that can open the fence. Leaving it to the timer would send AFTER the
-    // input the fence is holding, which is the order this bead is about.
-    if (this._fence !== null) {
-      this._requestFenceResize()
-      return
-    }
     clearTimeout(this.resizeTimer)
     this.resizeTimer = window.setTimeout(() => {
       // A resize makes the shell redraw its prompt, and that redraw arrives
@@ -6179,13 +7060,11 @@ export class TerminalContent extends BasePaneContent {
     const metrics = this.liveCellMetrics()
     if (!metrics || usable.width <= 0 || usable.height <= 0) return
     const cols = Math.max(1, Math.floor(usable.width / metrics.cellWidth))
-    const rows = Math.max(1, Math.floor(usable.height / metrics.cellHeight))
+    // The height arrives as `rows * cell` from `_gridHeight`, so this is the
+    // same count, not a second division (see `gridRows`).
+    const rows = Math.max(1, gridRows(usable.height, metrics.cellHeight))
+    const previousLocalGrid = this.lastLocalGridSize
     this.lastLocalGridSize = { cols, rows }
-    // A pane that moves DURING an alternate-screen switch is the pane the
-    // frames in the transition are fitted to (nocx-1ebrs.10) — and nothing
-    // has to be copied out of here for that: the presentation reads THIS fit
-    // at paint time, which is why the width it uses is always the current
-    // one and never the one the switch was accepted at.
     const accepted = this._cellModel?.current()?.geometry
     if (accepted && (accepted.cellWidthPx <= 0 || accepted.cellHeightPx <= 0)) {
       this.scrollback?.cellMetricsChanged()
@@ -6194,7 +7073,9 @@ export class TerminalContent extends BasePaneContent {
     const last = this.lastFitGeometry
     const sameViewport =
       last !== null && last.width === usable.width && last.height === usable.height
-    const sameSize = cols === this.cols && rows === this.rows
+    // Accepted frames may belong to another client's grid. Only compare
+    // our measurement with our previous fit, never with that remote grid.
+    const sameSize = previousLocalGrid?.cols === cols && previousLocalGrid.rows === rows
     const report = this._lastReport
     const sameMetric =
       report !== null &&
@@ -6251,23 +7132,26 @@ export class TerminalContent extends BasePaneContent {
    * presentation or DOM seat. Prompt prediction reserves the same header,
    * so submitting cannot resize a program after its bytes are delivered. */
   private _gridHeight(area: HTMLElement | undefined, viewport: ContentViewport): number {
-    const scroller =
-      area && this._areaHeightPx(area) > 0 ? this._areaHeightPx(area) : viewport.height
+    const measured = area !== undefined && this._areaHeightPx(area) > 0
+    const scroller = measured && area !== undefined ? this._areaHeightPx(area) : viewport.height
     const sb = this.scrollback
     if (!sb) return scroller
-    const structured =
-      sb.mode === 'idle' || sb.mode === 'running' || sb.blockManager.runningBlock !== null
-    if (!structured) return scroller
-    // ONE OWNER of the running box. While a command runs, the live region's
-    // cap IS the desired grid height — the box that will display the rows
-    // states how many of them fit, and the fit takes that number rather than
-    // computing a second one from the same pane. The two agree when the pane
-    // is measured in its own fractional pixels (nocx-3an1s.1.4); a second
-    // expression is what let them drift by a fraction and clip the last row.
-    const cap = sb.runningLiveCap
-    if (cap !== null) return Math.max(0, cap)
-    const total = area && this._areaHeightPx(area) > 0 ? this._terminalAreaPx(area) : scroller
-    return Math.max(0, total - sb.runningHeaderHeightPx)
+    // ONE BOX, ONE EXPRESSION, EVERY MODE (ADR-92zzg2y2). The scroller plus
+    // the in-flow composer is the pane the terminal may occupy (the composer is
+    // hidden in the alternate screen and its pixels are back in the scroller,
+    // so the sum is the same on both sides of a switch). The one header a
+    // structured session reserves comes off it — at the prompt too, so a
+    // submit cannot resize the program — and the rows are floored ONCE, in
+    // integers, so the box that is drawn and the grid the pty is told cannot
+    // disagree by a row. No mode branch: a presentation change never changes
+    // this number.
+    const total = Math.max(
+      0,
+      (measured && area !== undefined ? this._terminalAreaPx(area) : scroller) -
+        sb.reservedHeaderHeightPx,
+    )
+    const cell = this.liveCellMetrics()?.cellHeight ?? 0
+    return cell > 0 ? gridRows(total, cell) * cell : total
   }
 
   /**
@@ -6300,6 +7184,53 @@ export class TerminalContent extends BasePaneContent {
     this._measurePromptPrediction(doc)
   }
 
+  /**
+   * The size a submitted command will run at, APPLIED before its bytes go out
+   * (nocx-evj4b.1.9).
+   *
+   * The prompt prediction measures that height at the Enter (nocx-2v80t.3.50),
+   * but its report rides the settle timer: the submit's own attempt round trip
+   * can put the bytes on the wire first. Then the command starts at the
+   * prompt's grid, which is a row or two taller — a full-screen program draws
+   * for it, and the resize that follows scrolls the program's first rows off
+   * the top of the screen. `top`'s summary left the live grid and landed in the
+   * block's body this way, on a loaded runner, in `e2e/top-split.spec.ts`.
+   *
+   * The receipt is SHARED with the debounced report, not re-sent: a size the
+   * backend already applied answers at once, and an identical report still on
+   * its way answers when it lands. Both failures fail OPEN — a command
+   * swallowed because a size could not be confirmed is worse than one that
+   * runs at the size the pty already has.
+   */
+  private async awaitSubmitGeometry(): Promise<void> {
+    const session = this.session
+    if (session === null) return
+    const receipt = session.resizeApplied(this._reportedSize())
+    let stalled: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<void>((resolve) => {
+      stalled = setTimeout(resolve, SUBMIT_GRID_DEADLINE_MS)
+    })
+    try {
+      const outcome = await Promise.race([receipt, deadline])
+      if (outcome !== 'applied') {
+        log.warn(
+          'nocx: the grid a submitted command will run at did not apply; its bytes go out at the pty size',
+          {
+            pane: this.pane.paneId,
+            outcome,
+          },
+        )
+      }
+    } catch (err) {
+      log.warn('nocx: the grid a submitted command will run at could not be confirmed', {
+        pane: this.pane.paneId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      clearTimeout(stalled)
+    }
+  }
+
   /** Refit the pane rectangle once per delivered prompt measurement. Text
    * changes do not change chrome height (ADR-3kqrem7v). */
   private _measurePromptPrediction(text: string): void {
@@ -6314,17 +7245,44 @@ export class TerminalContent extends BasePaneContent {
     this.fitUsableViewport(this.usableViewport(v))
   }
 
+  /**
+   * THE CONTENT BOX THE GRID IS FITTED TO — one expression, every mode
+   * (ADR-92zzg2y2).
+   *
+   * Width: the scroller's content box less the one-cell gutter on each side.
+   * The gutter is read from the stylesheet rather than measured off the live
+   * region: measured, it lags — the running live region lives inside the
+   * block, whose width is written from the scroller's on the next sizing pass,
+   * so a pane that had just changed size was fitted against the OLD box for a
+   * frame, and the size report that followed the real box looked like a resize
+   * caused by whatever landed in between. The scroller's clientWidth is the
+   * pane's own content box and moves with the pane; the gutter is the one
+   * declared number every row of the ledger pays.
+   *
+   * Height: `_gridHeight`, which is the scroller plus the in-flow composer
+   * less the one reserved header, floored to whole rows. The alternate screen
+   * is not an exception: the composer's pixels are back in the scroller there
+   * and the running header is the same one, so both sides of a switch produce
+   * this same number.
+   *
+   * Zero before first layout — the delivered box is the better guess then, and
+   * the next viewport delivery corrects it. Each axis falls back on its own:
+   * jsdom reports 0 for both, a real pane mid-layout can report one.
+   */
   private usableViewport(viewport: ContentViewport): ContentViewport {
+    // The gutter uses the same cell as the fit. Publish the measured metric
+    // before reading it: the controller's constructor runs before this.scrollback
+    // is assigned, so its initial probe cannot yet measure the terminal font.
+    // Waiting for the first frame opens at the UI font's 1ch fallback instead.
+    this.scrollback?.cellMetricsChanged()
     const area = this.scrollback?.scrollbackArea
-    // Zero before first layout — the delivered box is the better guess then,
-    // and the next viewport delivery corrects it. Each axis falls back on its
-    // own: jsdom reports 0 for both, a real pane mid-layout can report one.
-    // The height is `_gridHeight`'s: the running cap, held at the prompt.
-    const height = this._gridHeight(area, viewport)
-    // ADR-3kqrem7v: active rows occupy the pane width in either buffer.
-    // Frozen transcript insets never take columns from the live PTY grid.
     const outer = area && area.clientWidth > 0 ? area.clientWidth : viewport.width
-    const width = Math.max(0, outer)
+    const gutter =
+      area === undefined
+        ? 0
+        : parseFloat(getComputedStyle(area).getPropertyValue('--pane-inline-padding')) || 0
+    const width = Math.max(0, outer - 2 * gutter)
+    const height = this._gridHeight(area, viewport)
     return { ...viewport, width, height }
   }
 
@@ -6675,6 +7633,7 @@ export class TerminalContent extends BasePaneContent {
     const snapshotStore = this.scrollback.snapshotStore
     const paintRows = (el: HTMLElement, entryId: string): HTMLElement => {
       const rows = bodies.get(entryId)?.rows
+      this._registerRestoredBlock(entryId, el, rows)
       if (rows) this.scrollback!.blockManager.paintStoredRows(el, rows)
       return el
     }
@@ -6716,7 +7675,6 @@ export class TerminalContent extends BasePaneContent {
               () => {},
               snapshotStore,
               this.runningActions,
-              this.dumpSource ?? undefined,
             ),
             b.entryId,
           ),
@@ -6743,6 +7701,8 @@ export class TerminalContent extends BasePaneContent {
           {
             ...factsOf(b),
             proseEvicted: restored?.proseEvicted ?? false,
+            model: restored?.runFacts?.model,
+            usage: restored?.runFacts?.usage,
             causes: restored?.caused ?? [],
           },
           snapshot,
@@ -6755,6 +7715,12 @@ export class TerminalContent extends BasePaneContent {
             // body — or, when retention took it, as an empty block: the
             // run's notice is the turn's, said once (proseEvicted above).
             if (cause.kind === 'text') {
+              // THE PERSON'S OWN WORDS: a text child whose source is the person
+              // is the message they sent into the turn, drawn as the same kit
+              // line the live block drew (nocx-a62cl.6.4).
+              if (cause.source === 'user') {
+                return restoredPersonMessage(cause, childBody.get(cause.entryId) ?? null).root
+              }
               return restoredBlock(
                 {
                   ...factsOf(b),
@@ -6777,7 +7743,6 @@ export class TerminalContent extends BasePaneContent {
                 () => {},
                 snapshotStore,
                 this.runningActions,
-                this.dumpSource ?? undefined,
                 // A text child owns its single text/plain artifact; it must
                 // never borrow the enclosing turn's assembled answer.
                 (entryId) => answerTextForEntry(this.client, entryId),
@@ -6817,7 +7782,6 @@ export class TerminalContent extends BasePaneContent {
                 () => {},
                 snapshotStore,
                 this.runningActions,
-                this.dumpSource ?? undefined,
               )
               // A RESTORED CALL EXPANDS THE SAME WAY A LIVE ONE DOES
               // (nocx-hp8p2.13). The result is on the action entry, which is
@@ -6845,13 +7809,11 @@ export class TerminalContent extends BasePaneContent {
                 () => {},
                 snapshotStore,
                 this.runningActions,
-                this.dumpSource ?? undefined,
               ),
               caused.entryId,
             )
           },
           this.runningActions,
-          this.dumpSource ?? undefined,
           (entryId) => answerTextForTurn(this.client, entryId),
         ),
       )
@@ -6863,6 +7825,15 @@ export class TerminalContent extends BasePaneContent {
       previousSession: this.session === null || this.session.recovered === null,
     })
     this._pastRestoring = false
+    this._installLazyRows()
+    // The past is drawn at its reserve height with the ill-fitting pages
+    // empty; the one that is on screen is asked for at the next frame, not at
+    // restore time for every block (ADR-y45sp41c).
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => this._loadVisibleBlockRows())
+    } else {
+      this._loadVisibleBlockRows()
+    }
   }
 
   // ── Capability rail (nocx-4t37.2) ─────────────────────────────────────
@@ -6881,10 +7852,6 @@ export class TerminalContent extends BasePaneContent {
    *  presentation fact — what the user sees. Nothing stream-derived reaches
    *  either axis. */
   private _updateCapability(): void {
-    // The lost state owns the warning mark: a loss is terminal for this tab,
-    // and nothing the integration axis reports afterwards may clear it
-    // (nocx-ictcq). The mark was set by the exit path with its own wording.
-    if (this._sessionLost) return
     const shellState: ShellState = shellStateFromLifecycle(
       this.lifecycle.state,
       this.lifecycle.domainStack,
@@ -6961,6 +7928,7 @@ export class TerminalContent extends BasePaneContent {
     this._updateCapability()
     this._syncIntegrationWaiting()
     this._releaseDeferredShellSubmissions()
+    if (isDegraded(fact)) this._settleDeferredShellSubmissions()
     this._syncLifecycleOwnership()
     if (!isDegraded(fact)) {
       // Recovered, or never failed. The card belongs to the state that
@@ -7039,73 +8007,6 @@ export class TerminalContent extends BasePaneContent {
     return this.hooks.outputRecording ?? RECORDING_UNKNOWN
   }
 
-  /** Keep live transport loss separate from the reclaim's historical loss.
-   *  The live range is subtracted from the historical account before both
-   *  cards are mounted, so overlapping bytes are named exactly once. */
-  private _showLiveOutputGapNotice(
-    session: SessionHandle,
-    gap: SessionOutputGap,
-    target: HTMLElement,
-  ): void {
-    if (this._disposed || this.session !== session) return
-    const uncovered = uncoveredGapRanges(gap, this._liveOutputGaps)
-    if (uncovered.length === 0) return
-    const newGaps = uncovered.map((range) => ({ ...gap, ...range }))
-    const unannouncedBytes = uncovered.reduce((total, range) => total + range.end - range.start, 0)
-    this._liveOutputGaps.push(...newGaps)
-    this._liveOutputGapAccount = {
-      missing: this._liveOutputGapAccount.missing + unannouncedBytes,
-      hostWindow: this._liveOutputGapAccount.hostWindow || gap.reason === 'hostWindow',
-      unknownCause: this._liveOutputGapAccount.unknownCause || gap.reason !== 'hostWindow',
-    }
-    this._showRecoveryNotice(session, target)
-    if (this._liveOutputGapNotice) {
-      this._liveOutputGapNotice.update(this._liveOutputGapAccount)
-    } else {
-      this._liveOutputGapNotice = mountLiveOutputGapNotice(target, this._liveOutputGapAccount, () =>
-        this._dropLiveOutputGapNotice(),
-      )
-      const notice = this._liveOutputGapNotice
-      // Fixed from first mount: a busy stream must still give the space back.
-      this._liveOutputGapNoticeTimer = setTimeout(() => {
-        if (this._liveOutputGapNotice === notice) this._dropLiveOutputGapNotice()
-      }, 8000)
-    }
-    this.scheduleLiveResize()
-  }
-
-  /** Raise the reclaimed-pane card for the historical ranges not already
-   *  named by a live gap card. A fresh session or whole recording mounts none.
-   *
-   *  THE MOUNT IS THE ACCOUNT IT STATES (nocx-zg3k3.14.24). The recording
-   *  revises its answer while a saturated session keeps printing — once per
-   *  chunk — so this is called far more often than the number a person reads
-   *  changes. Rebuilding the card for a revision that states the same thing
-   *  would replace a DOM node, and re-measure the live region, for nothing, so
-   *  an account identical to the one on screen is left alone. The comparison is
-   *  on the derivation the card renders, not on the raw wire numbers, because
-   *  those move on every byte and the card does not. */
-  private _showRecoveryNotice(session: SessionHandle, target: HTMLElement): void {
-    const account = recoveryAccount(session.recovered, this._liveOutputGaps)
-    const signature = account === null ? null : JSON.stringify(account)
-    if (signature === this._recoveryNoticeSignature) return
-    this._dropRecoveryNotice()
-    if (this._recoveryNoticeDismissedForSession) return
-    this._recoveryNoticeDispose = session.recovered
-      ? mountRecoveryNotice(target, {
-          recovery: session.recovered,
-          liveGaps: this._liveOutputGaps,
-          onDismiss: () => this._dismissRecoveryNotice(),
-        })
-      : null
-    this._recoveryNoticeSignature = this._recoveryNoticeDispose ? signature : null
-    // The card takes its height off the top of the pane, so the scroller is
-    // smaller than the grid fitted to it — the same re-measure the
-    // integration card goes through, and for the same reason: the pane's own
-    // box is unchanged, so no viewport observer fires for this.
-    if (this._recoveryNoticeDispose) this.scheduleLiveResize()
-  }
-
   /** Raise the third state's card for a restored page, when it has one
    *  (nocx-k6p18.5).
    *
@@ -7126,8 +8027,8 @@ export class TerminalContent extends BasePaneContent {
       onDismiss: () => this._dropUnreconciledNotice(),
     })
     // The card takes its height off the top of the pane, so the scroller is
-    // smaller than the grid fitted to it — the same re-measure the reclaim
-    // card goes through, and for the same reason.
+    // smaller than the grid fitted to it — the same re-measure the
+    // integration card goes through, and for the same reason.
     if (this._unreconciledNoticeDispose) this.scheduleLiveResize()
   }
 
@@ -7140,35 +8041,6 @@ export class TerminalContent extends BasePaneContent {
     this.scheduleLiveResize()
   }
 
-  /** Remember the user's choice for this reclaim so later gap updates do not
-   *  resurrect the historical card. */
-  private _dismissRecoveryNotice(): void {
-    this._recoveryNoticeDismissedForSession = true
-    this._dropRecoveryNotice()
-  }
-
-  /** Take the reclaim card down and give the pane back to the terminal. The
-   *  account it stated goes with it, so the next raise is compared against
-   *  nothing rather than against a card that is no longer there. */
-  private _dropRecoveryNotice(): void {
-    this._recoveryNoticeSignature = null
-    if (!this._recoveryNoticeDispose) return
-    this._recoveryNoticeDispose()
-    this._recoveryNoticeDispose = null
-    this.scheduleLiveResize()
-  }
-
-  /** Remove presentation only; dismissed and expired bytes stay accounted for. */
-  private _dropLiveOutputGapNotice(): void {
-    clearTimeout(this._liveOutputGapNoticeTimer)
-    this._liveOutputGapNoticeTimer = undefined
-    const notice = this._liveOutputGapNotice
-    this._liveOutputGapNotice = null
-    if (!notice) return
-    notice.dispose()
-    if (!this._disposed) this.scheduleLiveResize()
-  }
-
   /** Take the card down and give the pane back to the terminal. */
   private _dropIntegrationNotice(): void {
     if (!this._noticeDispose) return
@@ -7177,32 +8049,82 @@ export class TerminalContent extends BasePaneContent {
     this.scheduleLiveResize()
   }
 
-  /** Keep a human shell submit in the editor while the shell is still proving
-   *  its integration state. Once a live prompt exists, the normal submit path
+  /** Take a human shell submit while the shell is still proving its
+   *  integration state. Once a live prompt exists, the normal submit path
    *  opens the app-owned attempt before it writes paste+Enter. A settled
-   *  conventional/lost outcome releases the same draft through the ordinary
-   *  raw terminal path instead. */
+   *  conventional/lost outcome releases every held line, in order, through the
+   *  ordinary raw terminal path instead.
+   *
+   *  'held', not a promise over the draft: an Enter is one command. Holding
+   *  the draft across the whole startup interval meant a second Enter was
+   *  swallowed as a duplicate of the first submission still in flight, and the
+   *  third, fourth and fifth became more text in the same draft — so a shell
+   *  that never integrates (a plain sh) ran ONE concatenated line at the
+   *  degrade and never saw the rest (nocx-evj4b.1.6). The line is taken, the
+   *  composer empties, and the next Enter is a new command. */
   private deferShellSubmissionUntilReady(
     plan: SubmitPlan,
-  ): SubmitPlan | Promise<SubmitPlan | false> {
-    if (this._attachment.kind !== 'attached') return Promise.resolve(false)
-    if (this.inputTargets?.active().routesToShell !== true) return plan
+    /** The bind this line was typed for, captured at the Enter (review round
+     *  6). Every path below judges against THIS, never against whatever is
+     *  bound now. */
+    origin: BindIdentity,
+    /** Whether the composer WAS the startup composer at the Enter
+     *  (nocx-evj4b.1.8, P1): a line typed there is not yet the host's, and a
+     *  startup that settles while its reference resolves cannot send it. */
+    startupAtEnter = false,
+  ): SubmitPlan | false | 'held' {
+    if (!this._hasUsableSession) return false
+    const target = this.inputTargets?.active()
+    if (target === undefined || target.routesToShell !== true) return plan
+    // THE BIND MOVED WHILE THE VERDICT WAS IN FLIGHT: the line belongs to the
+    // session that is gone, so the verdict is dropped rather than delivered to
+    // its replacement. Checked first, before the settle answers below, because
+    // those answers are about the session that is bound NOW.
+    if (!this._bindIsCurrent(origin)) return false
+    // THE DRAFT MAY HAVE MOVED WHILE A REFERENCE RESOLVED OVER THE WIRE
+    // (sequence 4), and this is asked BEFORE any queueing decision — the
+    // bind-in-flight branch included (review round 7). A person who pressed
+    // Ctrl-C while the verdict was in flight emptied the editor; the verdict
+    // that lands during a rebind was queued first and only then judged stale,
+    // and the replacement ran a command they had withdrawn. A line whose draft
+    // is no longer the submitted one is their own withdrawal, whatever the
+    // session is doing.
+    if (this.editor !== null && this.editor.getDoc() !== plan.recordLine) return false
+    // A REBIND IS IN FLIGHT (CI run 42658168728). The generation already moved
+    // and the new handle does not exist yet, so writing now would go into the
+    // dead shell the pane is about to replace — the command would be accepted
+    // and produce no block. The line belongs to the session this bind is
+    // producing: hold it, and _finishBind offers it when that session is here.
+    if (this._bind.phase === 'opening') {
+      this._deferredShellSubmissions.push({ plan, target, origin })
+      return 'held'
+    }
+    // THE STARTUP ENDED WITHOUT A PROMPT WHILE THIS LINE RESOLVED (P1). The
+    // line was typed into the startup composer, so no queue ever took it: it
+    // is still the editor's draft. Delivering it now would write into a pty
+    // that no prompt has proved ready (the .1.1 finding) — and the reference
+    // resolution that just finished is not a readiness signal. The veto keeps
+    // the person's text where they left it, reference intact, and the
+    // composer on screen with it.
+    if (
+      startupAtEnter &&
+      !this._awaitsFirstPrompt() &&
+      this.lifecycle.state.kind !== 'prompt_ready'
+    ) {
+      this._keepRestoredShellDraft()
+      return false
+    }
     if (!this._awaitsFirstPrompt()) return plan
-    if (this.lifecycle.state.kind === 'prompt_ready' || isDegraded(this._integration)) return plan
-
-    return new Promise<SubmitPlan | false>((resolve) => {
-      let settled = false
-      const finish = (resume: boolean): void => {
-        if (settled) return
-        settled = true
-        this._deferredShellSubmissionWaiters.delete(finish)
-        resolve(resume ? plan : false)
-      }
-      this._deferredShellSubmissionWaiters.add(finish)
-      // Close the check/register gap if a fact is applied in the same turn
-      // between the guard above and the waiter being installed.
-      this._releaseDeferredShellSubmissions()
-    })
+    if (this.lifecycle.state.kind === 'prompt_ready') return plan
+    // THE QUEUE IS A PROMISE (owner, 2026-11-10; nocx-evj4b.1.8). `held` says
+    // the line will be delivered when the prompt a live domain announces
+    // arrives; the release below keeps that promise and the settle returns it
+    // (into the editor) when the startup ends without one. A session that is
+    // not awaiting a prompt never reaches here: with no integration it sends
+    // through the ordinary path — there is no marker to wait for, and no
+    // composer on screen to queue from.
+    this._deferredShellSubmissions.push({ plan, target, origin })
+    return 'held'
   }
 
   /** The startup interval the composer belongs to: from the session entering
@@ -7233,14 +8155,183 @@ export class TerminalContent extends BasePaneContent {
   }
 
   private _releaseDeferredShellSubmissions(): void {
-    if (this.lifecycle.state.kind !== 'prompt_ready' && !isDegraded(this._integration)) return
-    for (const finish of [...this._deferredShellSubmissionWaiters]) finish(true)
+    // THE CHAIN OWNS THE BIND IT STARTED ON (review round 10). It is the
+    // object, not the accessors: an old chain that resumed after a rebind
+    // would otherwise drain the REPLACEMENT's queue, and its `finally` would
+    // clear the replacement's release flag (P1 of round 10 — reproduced with
+    // the replacement's writes arriving C then B).
+    const bind = this._bind
+    if (bind.releasing) return
+    if (!this._startupCanHold(bind)) return
+    void this._drainDeferredShellSubmissions(bind)
   }
 
-  /** A closed or replaced session cannot authorize a delayed command. Resolve
-   *  false so the editor keeps its draft for the person to decide what to do. */
+  /**
+   * Whether the startup interval that justifies HOLDING a submit is over — or
+   * can never begin.
+   *
+   * Two ways, and the second is the one review round 7 added. A settled
+   * session is one whose prompt arrived (`prompt_ready`) or whose integration
+   * answered (`degraded`). A session that never entered the integration axis
+   * at all — a raw ssh pane, or a local one — is `native` with no fact and
+   * `_awaitsIntegration` false: nothing will EVER settle it, because absence
+   * is how "conventional by design" is expressed (integration/status.ts). A
+   * command held across such a session's rebind was held forever; the bind's
+   * own completion is its release, and this is what says so.
+   */
+  private _startupCanHold(bind: BindState = this._bind): boolean {
+    // AN OPENING BIND RELEASES NOTHING (review round 9). Its object's verdict
+    // is UNKNOWN until the bind produces a session and installs that
+    // session's own flags; the attach callback arrives before those flags are
+    // in, so a check made from there must not read them at all.
+    if (bind.phase !== 'live') return false
+    // THE QUEUE RELEASES AT THE PROMPT AND NOWHERE ELSE (owner, 2026-11-10;
+    // nocx-evj4b.1.8). A `conventional`/`lost` verdict used to release it —
+    // that is how a line reached a far pty that was still cooked, because the
+    // verdict is the launcher's word about the shell, not the shell's own
+    // readiness. A session that will never announce a prompt releases
+    // nothing; what it held goes back to the composer (see
+    // `_settleDeferredShellSubmissions`).
+    return this.lifecycle.state.kind === 'prompt_ready'
+  }
+
+  /** Deliver the held lines ONE AT A TIME, in the order the person made them,
+   *  through the same seam a committed line takes (submitFromComposer).
+   *
+   *  STRICTLY SEQUENTIAL, and that is the fix for the reorder (sequence 2):
+   *  the next line is submitted only once the previous one's delivery has
+   *  RESOLVED — written, or refused and written anyway on its fail-open path.
+   *  Submitting them in parallel let a slow attempt (A) and a refused one (B)
+   *  write in B-then-A order, and the session's intent queue preserves that
+   *  arrival order, so the shell ran the commands backwards. */
+  private async _drainDeferredShellSubmissions(bind: BindState): Promise<void> {
+    bind.releasing = true
+    try {
+      while (bind.held.length > 0) {
+        // The session this chain belongs to is gone: stop, and touch nothing
+        // — not the new bind's queue, not its flag.
+        if (this._bind !== bind) break
+        if (!this._hasUsableSession) break
+        if (!this._startupCanHold(bind)) break
+        // Taken before it is submitted: a cancel that lands during the await
+        // clears whatever is still queued, and this line's own outcome is the
+        // attempt's business (the held window the submit arms).
+        const held = bind.held.shift()!
+        // A line held for a bind that is gone is dropped, never opened against
+        // the one that replaced it (review round 4). The write fences itself
+        // too — a loss inside the attempt round trip is the other half — but a
+        // stale line should not even open a ledger record or an attempt on a
+        // shell nobody typed it for.
+        if (!this._bindIsCurrent(held.origin)) {
+          log.warn('nocx: a held command was dropped — its session is gone', {
+            pane: this.pane.paneId,
+            heldGeneration: held.origin.generation,
+            generation: this._bindGeneration,
+          })
+          continue
+        }
+        let delivered!: () => void
+        const settled = new Promise<void>((resolve) => {
+          delivered = resolve
+        })
+        try {
+          this.submitFromComposer(
+            held.plan.sendLine,
+            held.plan,
+            held.target,
+            delivered,
+            held.origin,
+          )
+        } catch {
+          // A submit that cannot start is not a delivery, and the session it
+          // would have gone to is gone: stop, do not spin.
+          break
+        }
+        await settled
+      }
+    } finally {
+      // THE FLAG BELONGS TO THIS OBJECT, and only this object is cleared: a
+      // chain that outlived its bind must not open the replacement's gate.
+      bind.releasing = false
+    }
+  }
+
+  /** The bind as it is right now: the generation `_bindSession` bumps and the
+   *  session id it bound. Taken at the Enter, to judge every later step of that
+   *  command against the session it was typed for (review round 6). */
+  private _currentBind(): BindIdentity {
+    return { generation: this._bindGeneration, sessionId: this.session?.sessionId ?? '' }
+  }
+
+  /** Whether this is still the session that bind names.
+   *
+   *  THE GENERATION ALONE, and that is a correction CI bought (run 42658168728,
+   *  e2e/ssh-reconnect.spec.ts). `_bindSession` bumps the generation at its
+   *  START and assigns `this.session` much later, after the open answers — and
+   *  the composer stays on screen through the whole rebind, so a person's
+   *  Enter lands in that window and `_currentBind()` read a NEW generation with
+   *  the OLD id. Every later check called that pair stale and dropped a
+   *  command typed after the reconnect: a person who reconnects cannot run
+   *  anything. The id in the struct is the session the bind was for, worth
+   *  naming in a log line, never a comparison key; the generation is the
+   *  bind's identity and it moves on every `_bindSession`, including the
+   *  reattach of the same id under a new incarnation. */
+  private _bindIsCurrent(origin: BindIdentity): boolean {
+    return this._bindGeneration === origin.generation
+  }
+
+  /** End a bind: the composer's submits stop being held for a session that
+   *  is now here, and the ones this bind accepted are offered to it (they go
+   *  out only if it is already at a prompt; otherwise its own settle does).
+   *
+   *  A bind's phase is settled here, so submissions no longer wait for an
+   *  opening that already finished. */
+  private _finishBind<T extends 'bound' | 'uncertain' | 'aborted'>(outcome: T): T {
+    if (this._bind.phase === 'opening') {
+      this._bind.phase = 'live'
+      if (this._startupCanHold()) this._releaseDeferredShellSubmissions()
+      else if (this._bind.integration === null && !this._bind.awaitsIntegration) {
+        // THIS SESSION NEVER ASKED FOR A PROMPT MARK, so none is coming and
+        // the queue's promise cannot be kept.
+        this._settleDeferredShellSubmissions()
+      }
+    }
+    return outcome
+  }
+
+  /** A closed or replaced session cannot authorize a delayed command. The
+   *  lines go with it: there is no shell left to run them, and the pane they
+   *  were typed into is gone. */
   private _cancelDeferredShellSubmissions(): void {
-    for (const finish of [...this._deferredShellSubmissionWaiters]) finish(false)
+    this._bind.held.length = 0
+  }
+
+  /** THE STARTUP ENDED WITHOUT A PROMPT (owner, 2026-11-10; nocx-evj4b.1.8).
+   *
+   *  A line the -775 queue held was held against a promise: the prompt a live
+   *  domain will announce. When the startup settles some other way —
+   *  `conventional`/`lost`, or a bind that never asked for integration — that
+   *  prompt is not coming, and delivering the line would write into a pty
+   *  nobody has proved ready (the far side is still cooked and its startup
+   *  chain can read stdin). The line goes back to the person instead: the
+   *  editor's draft, where they left it. The composer is not forced on screen
+   *  — a conventional pane's input surface is the grid, and the person
+   *  submits there once they see the prompt. */
+  private _settleDeferredShellSubmissions(): void {
+    const held = this._bind.held
+    if (held.length === 0) return
+    // THE PERSON'S OWN TEXT, NEVER THE RESOLVED ONE (nocx-evj4b.1.8, P1). A
+    // place's `sendLine` carries the vault's resolved secret — that is the
+    // line the pty is owed, and the whole reason the plan keeps two. A draft
+    // restored from it put `curl -H "Authorization: Bearer …"` back in front
+    // of the person and, on the next Enter, into ledger history: a secret in
+    // clear, twice. `recordLine` is the text they typed, references intact.
+    const lines = held.map((entry) => entry.plan.recordLine)
+    held.length = 0
+    // AND INTO THE TARGET THAT HELD THEM, through the one restore rule
+    // (P2): the person may have switched to Ask while the shell was starting,
+    // and the line belongs to the shell's draft, never to the question's.
+    this._restoreShellDraft(lines)
   }
 
   /** Show the waiting card and hide the terminal grid for exactly as long as
@@ -7264,6 +8355,69 @@ export class TerminalContent extends BasePaneContent {
    *  on both calls, and this method is never asked to hide anything — the
    *  terminal is live from its first frame, which is what "absence is
    *  conventional by design" requires. */
+  /** The shell target's id — the target whose drafts this pane restores. */
+  private _shellTargetId(): string {
+    return this.shellTarget?.id ?? 'shell'
+  }
+
+  /** WHETHER A RESTORED SHELL DRAFT IS THE TEXT ON SCREEN (nocx-evj4b.1.8,
+   *  P2). One rule, read by the ownership projection: the draft exists (the
+   *  editor's, when the shell is the target shown; the stored draft, when it
+   *  is not), it is not empty, and the shell is the target being shown. Cleared
+   *  by the same read that answers it — a submit or a clear empties the
+   *  editor, and with it the keep. */
+  private _restoredShellDraft(): boolean {
+    const editor = this.editor
+    if (editor === null) return false
+    const id = this._shellTargetId()
+    if (!this._restoredDrafts.has(id)) return false
+    if (this.activeTargetId !== id) return false
+    if (editor.getDoc().trim() === '') {
+      this._restoredDrafts.delete(id)
+      return false
+    }
+    return true
+  }
+
+  /** THE ONE PLACE A HANDED-BACK DRAFT IS RECORDED (nocx-evj4b.1.8, P2).
+   *  Every path that returns a line to the person passes through here, so the
+   *  visibility rule is one rule rather than a fix per path, and the composer
+   *  of the target that owns the draft is shown with it when that target is
+   *  the one on screen. */
+  private _keepRestoredShellDraft(): void {
+    const id = this._shellTargetId()
+    this._restoredDrafts.add(id)
+    if (this.activeTargetId !== id) return
+    const editor = this.editor
+    // A DRAFT THE PERSON CANNOT SEE IS NOT THEIRS. The startup composer hid
+    // when the session settled; the line it now holds is the person's, so the
+    // composer comes back with it — and the projection above keeps it there.
+    if (editor !== null && !editor.isVisible) editor.show({ focus: false })
+  }
+
+  /** HAND A LINE BACK TO THE SHELL DRAFT (nocx-evj4b.1.8). The held lines come
+   *  first, then the draft that is there now — the person may have typed a
+   *  newer line while the startup was settling, and `insertText` at the caret
+   *  put the earlier line into the middle of it ("echo Becho A") or over a
+   *  selection. The document is replaced whole. */
+  private _restoreShellDraft(lines: string[]): void {
+    const id = this._shellTargetId()
+    const editor = this.editor
+    const active = this.activeTargetId === id
+    const current = active ? (editor?.getDoc() ?? '') : (this.targetState.draft(id)?.text ?? '')
+    const next = [...lines, ...(current.trim() === '' ? [] : [current])].join('\n')
+    const stored = this.targetState.draft(id)
+    this.targetState.saveDraft(id, {
+      text: next,
+      from: next.length,
+      to: next.length,
+      scrollTop: stored?.scrollTop ?? 0,
+    })
+    this._keepRestoredShellDraft()
+    if (!active || editor === null) return
+    editor.replaceDoc(next)
+  }
+
   private _syncIntegrationWaiting(): void {
     const waiting = isAwaitingIntegration(this._integration, this._awaitsIntegration)
     if (waiting) {
@@ -7379,8 +8533,8 @@ export class TerminalContent extends BasePaneContent {
     })
   }
 
-  private _resetFrameMetadataSession(sessionId: string): void {
-    if (this._metadataSessionId === sessionId) return
+  private _resetFrameMetadataSession(sessionId: string, force = false): void {
+    if (!force && this._metadataSessionId === sessionId) return
     this._metadataSessionId = sessionId
     this._frameTitle = undefined
     this._frameCwdPath = undefined
@@ -7402,172 +8556,6 @@ export class TerminalContent extends BasePaneContent {
     this.env?.recordCwd(path)
   }
 
-  // ── The alternate-screen size fence (nocx-1ebrs.10) ──────────────────
-  //
-  // WHAT IT IS FOR. A full-screen program learns its grid from TIOCSWINSZ, so
-  // between the mode switch and the pty's application of the pane's size the
-  // program reads and writes at the PREVIOUS mode's width. Measured in the
-  // diagnostic this replaces: the correction landed 87–279 ms after the first
-  // fullscreen frame, the resize request went out 87–234 ms after it and
-  // always AFTER the post-switch text, and the program read keys while its
-  // own `stty` still reported the old width. The person's keys are not the
-  // thing to sacrifice to that round trip, so they wait for it — and only
-  // they: what the program paints is presented at once (see
-  // _presentedSnapshot), because output cannot be recalled and hiding it
-  // would trade a wrong size for a missing screen.
-  //
-  // WHAT IT CANNOT DO, and the PR says so: bytes already written to the pty
-  // are not recalled, so this holds only input produced AFTER the switch. The
-  // backend cannot pick the pane's CSS extent for us either — one ordered
-  // control channel, and AD-6 forbids sniffing the byte stream — so the grid
-  // the fence reports is this window's own measurement, taken here.
-
-  /**
-   * Open the fence: from this instant the person's input is held.
-   *
-   * ARMING AND SENDING ARE TWO STEPS ON PURPOSE (nocx-1ebrs.10). The fence is
-   * armed BEFORE the mode change, because the layout change itself can produce
-   * intents (the surface it seats takes the keyboard, and a focus intent is an
-   * intent like any other) and those belong behind the resize too. The request
-   * goes out AFTER the mode change has refitted, because entering fullscreen
-   * moves the pane's grid and a report taken before it asks the pty for the
-   * previous layout's width — the stale size this bead is about.
-   *
-   * And the arm comes before the send for a second reason: the receipt for the
-   * request that is about to go out must find a fence to open. A fence armed
-   * after its own request is a fence that can miss its own answer.
-   */
-  private _openAlternateScreenFence(): void {
-    if (this._fence !== null) return
-    // Every release below is an answer from a session, so a pane without one
-    // has nothing that could ever open the fence — it would hold the input
-    // for good instead of for a round trip.
-    if (this.session === null) return
-    this._fence = { held: [], generation: 0, newest: 0, sent: null, deadline: undefined }
-    this._switchPresents = true
-  }
-
-  /**
-   * Ask the session for this pane's measured grid, off the settle timer.
-   *
-   * The switch is a known moment, so there is nothing to debounce: the report
-   * is computed now and sent now, and that is what puts the request ahead of
-   * the input the fence is holding (the person's next key). The timer's own
-   * send is cancelled rather than left to duplicate this one — the report
-   * has not changed, and a second identical request would supersede the first
-   * and take the receipt with it.
-   *
-   * Only the NEWEST request may open the fence: an answer to an older one
-   * describes a grid that is no longer the pane's.
-   */
-  private _requestFenceResize(): void {
-    const fence = this._fence
-    const session = this.session
-    if (fence === null || session === null) return
-    const size = this._reportedSize()
-    const sent = fence.sent
-    if (
-      sent !== null &&
-      sent.cols === size.cols &&
-      sent.rows === size.rows &&
-      sent.xpixel === size.xpixel &&
-      sent.ypixel === size.ypixel
-    ) {
-      return
-    }
-    fence.sent = size
-    const generation = ++fence.generation
-    fence.newest = generation
-    clearTimeout(this.resizeTimer)
-    this.resizeTimer = undefined
-    this._armFenceDeadline(fence, generation)
-    const receipt = session.resizeApplied(size)
-    void receipt.then(
-      (outcome) => {
-        if (this._fence !== fence || generation !== fence.newest) return
-        if (outcome === 'applied') this._closeAlternateScreenFence('applied')
-        else if (outcome === 'closed') this._closeAlternateScreenFence('closed')
-        // 'superseded' is neither success nor failure: a NEWER resize owns
-        // the session's pending slot, so the grid this pane asked for is
-        // still on its way. The fence stays closed and the answer that opens
-        // it belongs to that newer request — which is this pane's own next
-        // report whenever the pane moves again. No toast (nothing failed) and
-        // no retry (a retry is how one switch becomes a resize storm).
-      },
-      (err: unknown) => {
-        if (this._fence !== fence || generation !== fence.newest) return
-        // A real failure, or the socket gone under the request. Either way
-        // the pane cannot hold the person's input for a size it will never
-        // learn: log it and let the input through at the size the pty has.
-        log.warn('nocx: the resize at an alternate-screen switch did not apply', {
-          pane: this.pane.paneId,
-          error: err instanceof Error ? err.message : String(err),
-        })
-        this._closeAlternateScreenFence('failed')
-      },
-    )
-  }
-
-  /**
-   * The last-resort release for a request nothing answered
-   * (ALT_SCREEN_RECEIPT_DEADLINE_MS).
-   *
-   * Armed per generation and re-armed by every new request, so it always
-   * measures the wait on the newest one, and it never fires for a fence that
-   * has already been released or replaced. On expiry the fence is released as
-   * `forced`: the held intents are DELIVERED in order, because a key delivered
-   * to a program at the old width is a rendering problem while a key swallowed
-   * forever is lost work — and the release is logged, because an input path
-   * that silently changes its mind is one nobody can investigate later.
-   */
-  private _armFenceDeadline(fence: AlternateScreenFence, generation: number): void {
-    clearTimeout(fence.deadline)
-    fence.deadline = window.setTimeout(() => {
-      fence.deadline = undefined
-      if (this._fence !== fence || generation !== fence.newest) return
-      log.warn('nocx: no resize receipt at an alternate-screen switch — releasing held input', {
-        pane: this.pane.paneId,
-        held: fence.held.length,
-        waitedMs: ALT_SCREEN_RECEIPT_DEADLINE_MS,
-      })
-      this._closeAlternateScreenFence('forced')
-    }, ALT_SCREEN_RECEIPT_DEADLINE_MS)
-  }
-
-  /**
-   * Release the fence and deliver what it held, in the order it was produced.
-   *
-   * `applied`, `forced` and `failed` deliver: the session is alive and the
-   * person's input is owed to it. `failed` and `forced` delivering is
-   * deliberate — the fence exists to keep keys away from a grid that is about
-   * to change, and once the request cannot succeed (or has gone unanswered
-   * for far longer than any observed round trip) there is no change left to
-   * wait for; holding forever would be the deadlock the receipt exists to
-   * prevent. `thaw` (the program left the alternate screen) delivers for the
-   * same reason: the mode the fence was holding for is over. `closed`
-   * delivers nothing — the session this input was meant for no longer exists.
-   *
-   * EXACTLY ONCE, IN ORDER. The queue is detached before the first delivery —
-   * the fence is already gone, so an intent produced while this loop runs (a
-   * key that arrives between two held ones) is queued by the ordinary path
-   * BEHIND them rather than appended to the list being walked, and nothing
-   * here can re-enter with the same object. Delivery goes back through
-   * onSessionIntent, so a held Ctrl-C meets the submit window's own rule
-   * instead of a second copy of it.
-   */
-  private _closeAlternateScreenFence(
-    reason: 'applied' | 'closed' | 'failed' | 'forced' | 'thaw',
-  ): void {
-    const fence = this._fence
-    if (fence === null) return
-    this._fence = null
-    clearTimeout(fence.deadline)
-    fence.deadline = undefined
-    if (reason === 'closed') return
-    const held = fence.held
-    for (const intent of held) this.onSessionIntent(intent)
-  }
-
   /** Apply alternate-screen presentation only from a locally accepted backend
    *  frame. The frame is the same revision the painter shows; no second
    *  authority decides buffer identity. */
@@ -7583,21 +8571,12 @@ export class TerminalContent extends BasePaneContent {
     // ownership. The runtime's frame supplies this state independently.
     this.lifecycle.setBuffer(type)
     if (type === 'alternate') {
-      // ADR-3kqrem7v: switching the presentation does not change desired
-      // geometry. Keep the receipt fence for a REAL pane resize in flight;
-      // an equal applied size reuses its receipt and sends no resize RPC.
-      this._openAlternateScreenFence()
+      // THE SWITCH IS PRESENTATION, NOT GEOMETRY (ADR-92zzg2y2). The fit is the
+      // same box in both modes, so there is no resize to request, nothing to
+      // present on a borrowed grid and nothing to hold the person's input for.
       this.scrollback?.enterFullscreen()
       this.refitIfResized()
-      this._requestFenceResize()
     } else {
-      // Leaving cannot be waited on: the program is not full-screen any more,
-      // so the grid the fence was holding for is no longer the one being
-      // drawn — and a fence with no owner to apply it would hold keys forever.
-      if (thawing) {
-        this._switchPresents = false
-        this._closeAlternateScreenFence('thaw')
-      }
       // A conventional terminal stays unstructured: the scrollback-block
       // model never takes over (ADR-0024 §4). Exit fullscreen before deciding
       // which layout the lifecycle currently owns.
@@ -7818,7 +8797,7 @@ export class TerminalContent extends BasePaneContent {
     this._restoreEditor()
   }
 
-  get policy(): DesiredMode {
+  get policy(): HostMode {
     return this._policy
   }
 
@@ -8215,6 +9194,14 @@ export class TerminalContent extends BasePaneContent {
     return grant === null ? null : { ...grant, state: 'running', automatic: true }
   }
 
+  private async ensureAgentReady(): Promise<boolean> {
+    if (!this.readiness) return false
+    return this.readiness.ensureReady((message) => {
+      showToast({ level: 'warning', message })
+      this.hooks.onOpenAgentSettings?.()
+    })
+  }
+
   /** Summon the editor over a running command, in ask mode (nocx-92gfl).
    *
    *  The accepted backend frame is the one owner of the visible grid. Capture
@@ -8239,6 +9226,7 @@ export class TerminalContent extends BasePaneContent {
     // The accepted frame carries the viewport's absolute base row. Alternate
     // buffers begin at zero; normal-buffer captures keep their shared row anchor.
     try {
+      if (!(await this.ensureAgentReady())) return false
       const frame = await this.captureLiveFrame()
       // The command may have finished, the tab may have closed, or another
       // path may have shown the editor while capture was in flight. All are
@@ -8852,6 +9840,15 @@ export class TerminalContent extends BasePaneContent {
    *  between the gesture and the call. Every other answer is said out loud —
    *  a Stop that quietly did nothing is worse than one that failed. */
   private signalActiveCommand(signal: SessionSignal['signal']): void {
+    // AN INTERRUPT FLUSHES THE HELD COMMANDS (review, round 2). A real tty
+    // discards type-ahead on SIGINT, and this gesture is the person saying
+    // "not that" — so every command still held for this shell goes with it,
+    // whether the gesture came from the block's Stop/Interrupt, the composer,
+    // or the grid's Ctrl-C. It is here, at the one owner of interrupt
+    // SIGNALS, and not at the callers: a caller that forgot it would leave a
+    // withdrawn command runnable at the next prompt (the P1 this fixes).
+    // The raw-key form of the same gesture is owned by onSessionIntent.
+    this._cancelDeferredShellSubmissions()
     const session = this.session
     // A command is running if EITHER owner says so, and the union is the
     // point: the block manager draws the running block, the lifecycle kernel
@@ -8881,7 +9878,7 @@ export class TerminalContent extends BasePaneContent {
     const revertStopRequested = (): void => {
       if (signal === 'stop' && targetBlock) targetBlock.stopRequested = false
     }
-    void this.queueSessionSignal(session, signal).then(
+    void this.sendSessionSignal(session, signal).then(
       (result) => {
         // A SWITCH, AND EXHAUSTIVE ON PURPOSE. The outcome set is closed by
         // the contract and this is the branch the person reads, so a word
@@ -9210,7 +10207,13 @@ export class TerminalContent extends BasePaneContent {
    *  Since nocx-xn63t.6.12 it also carries whether a Ctrl-C arrived in the
    *  window, which cancels the submission rather than flushing the interrupt
    *  behind it (see HeldWindow, and onSessionIntent, which arms this). */
-  private _heldRaw: HeldWindow | null = null
+  private get _heldRaw(): HeldWindow | null {
+    return this._bind.heldRaw
+  }
+
+  private set _heldRaw(window: HeldWindow | null) {
+    this._bind.heldRaw = window
+  }
 
   /** A person's submitted command has been handed to the pty queue and its
    *  running fact has not been applied yet (nocx-atpw5.1.20).
@@ -9226,7 +10229,39 @@ export class TerminalContent extends BasePaneContent {
    *  kept, so the program reading stdin is answered with an empty line. This
    *  is the statement that interval needs, and it is cleared at the fact that
    *  makes the command the running owner. */
-  private _submittedAwaitingStart = false
+  private get _submittedAwaitingStart(): boolean {
+    return this._bind.submittedAwaitingStart
+  }
+
+  private set _submittedAwaitingStart(value: boolean) {
+    this._bind.submittedAwaitingStart = value
+  }
+
+  /** The submitted command's departure (ADR-tqjt5rkk): armed by the person's
+   *  shell submit and settled by the command's completion, by the grace's own
+   *  deadline, by the prompt that follows it, or by the alternate screen.
+   *
+   *  While it is armed the composer's box is DRAWN but owns no keys
+   *  (`editor.isVisible` is false; the grid holds them), so a lifecycle fact
+   *  that reports "not at a prompt" — the running fact, one round trip later —
+   *  must not take the box down on its own.
+   *
+   *  `phase` is which wait is running. `measuring` is the 40 ms from the
+   *  submit on THIS RENDERER'S clock: a command that has not completed by then
+   *  is still running as far as the person can see, and the box leaves. A
+   *  completion that arrives inside it settles the departure on the block's own
+   *  length — `awaiting-prompt` is that completion being quick, with the box
+   *  kept and the prompt mark awaited under the backstop.
+   *
+   *  `attemptId` names the attempt this departure is about, taken from the
+   *  first running fact: the grid owns the keys while the box waits, so a
+   *  command typed there can start and complete inside the same window, and its
+   *  completion decides nothing here. */
+  private _departure: {
+    timer: ReturnType<typeof setTimeout>
+    phase: 'measuring' | 'awaiting-prompt'
+    attemptId: string | null
+  } | null = null
 
   /** The pane's input element (nocx-zg3k3.3.1): a real focusable textarea that
    *  the keyboard, the IME and the focus are read from, and whose position
@@ -9248,20 +10283,35 @@ export class TerminalContent extends BasePaneContent {
    *  whatever the person does next arrives on its own and is delivered on its
    *  own. That was the point of the tail, and it is preserved by construction. */
   private onSessionIntent(intent: SessionIntent): boolean {
-    if (this._attachment.kind !== 'attached') return false
-    if (isAwaitingIntegration(this._integration, this._awaitsIntegration)) return false
-    // THE SWITCH'S FENCE COMES FIRST (nocx-1ebrs.10). Everything the person
-    // produces after an alternate-screen switch waits for the resize receipt,
-    // and it waits in ONE queue so the order they produced survives — a focus
-    // change between two keys included, because the program reads these as a
-    // stream and a reordered one is a different input. Held is not lost: the
-    // receipt, an ordinary error or a close releases the queue (see
-    // _closeAlternateScreenFence), never a timer and never a painted frame.
-    const fence = this._fence
-    if (fence !== null) {
-      fence.held.push(intent)
+    // The GRID's way in, and the one that must survive the refusal below: while
+    // the shell is proving itself this function drops every keystroke, and a
+    // Ctrl-C must still flush what the person typed ahead (see sendIntent for
+    // the same rule at the other entry, and signalActiveCommand for the signal
+    // form).
+    if (intent.kind === 'key' && intent.payload === INTERRUPT_KEY) {
+      this._cancelDeferredShellSubmissions()
+    }
+    // THE SAME GATE AS sendIntent (design §5.8, task 5.1), asked here so a key
+    // pressed before the shell exists is HELD rather than refused by a missing
+    // handle. A dropped connection returns false and the head is the notice.
+    const gate = this._connectionGate()
+    if (gate === 'hold') {
+      this._heldTypeAhead.push(intent)
       return true
     }
+    if (gate === 'drop') return false
+    if (!this._hasUsableSession) return false
+    // A restored startup draft remains the shell input owner until it is
+    // submitted or cleared. A grid click must not bypass that draft.
+    if (
+      this.editor?.isVisible &&
+      this._restoredShellDraft() &&
+      (intent.kind === 'key' || intent.kind === 'text' || intent.kind === 'paste')
+    ) {
+      this.bounceFocusToEditor()
+      return false
+    }
+    if (isAwaitingIntegration(this._integration, this._awaitsIntegration)) return false
     // INPUT ENDS A LIVE SELECTION (nocx-1ebrs.19). A key, committed text or a
     // paste is what makes a full-screen program redraw the screen the person
     // had selected from, so the highlight is over the moment it is SENT —
@@ -9301,16 +10351,38 @@ export class TerminalContent extends BasePaneContent {
     return this.sendIntent(intent)
   }
 
-  /** Hand one intent to the session, which decides what it means.
-   *
-   *  The handle owns the access epoch and re-presents a refusal that wrote
-   *  nothing once (ipc.ts), so an intent that raced a revocation costs a round
-   *  trip rather than a keystroke. A rejection here is the transport itself
-   *  failing — a closed socket, a refused call — and it is logged rather than
-   *  swallowed: a keystroke that reached nobody is a fact the person is owed,
-   *  and printing it to a console would be the silent version of it. */
+  /** Hand one intent to the session in order, or hold/drop it at the
+   *  connection gate. A failed RPC is handled by drainSessionCallQueue. */
   private sendIntent(intent: SessionIntent): boolean {
-    if (this._attachment.kind !== 'attached') return false
+    // AN INTERRUPT FLUSHES THE HELD COMMANDS (review rounds 2 and 9). A real
+    // tty discards type-ahead on SIGINT, and every Ctrl-C the person makes
+    // passes THIS function, whichever surface produced it: the grid's key
+    // arrives through onSessionIntent, the composer's through its cancel
+    // action. The rule is asked FIRST — before the attachment and session
+    // checks — because a reconnect has no session at all, and returning there
+    // left an already-accepted command queued to run in the replacement (the
+    // P1 of review round 9): with no session the key is not sent, but the
+    // queue is still dropped. The SIGNAL form of the gesture (the block's
+    // Stop/Interrupt) is signalActiveCommand's.
+    if (intent.kind === 'key' && intent.payload === INTERRUPT_KEY) {
+      this._cancelDeferredShellSubmissions()
+      // AND IT DOES NOT TRAVEL THROUGH THE QUEUE AT ALL (nocx-evj4b.1.12).
+      // Whatever the queue is doing — a presentation in flight, a retry
+      // waiting, a second intent queued behind the first — the person ending
+      // what is running is sent NOW, and everything they typed before it is
+      // marked cancelled and dropped: type-ahead a tty discards on SIGINT.
+      // Chasing the windows instead (release the wait, hope the next busy
+      // answer ends) left two races, so there is no window left to chase.
+      return this.sendInterrupt(intent)
+    }
+    // THE CONNECTION GATE (task 5.1, design §5.8): a pane sends nothing into a
+    // connection that is not usable. Before the first shell, keys are HELD;
+    // while a person is being asked for something, or after the connection
+    // failed, they are DROPPED and the head is the one notice. The old path
+    // sent them anyway and raised a danger toast per refused keystroke — the
+    // flood the owner saw on 2026-11-13.
+    const gate = this._connectionGate()
+    if (gate === 'drop') return false
     const session = this.session
     if (!session) return false
     const tail = this._sessionCallQueue[this._sessionCallQueue.length - 1]
@@ -9332,45 +10404,150 @@ export class TerminalContent extends BasePaneContent {
     return true
   }
 
-  /** Keep Interrupt behind pointer intents already received by this pane. If
-   *  SIGINT ends the foreground program first, its queued mouse release can
-   *  become input to the shell that resumes. */
-  private queueSessionSignal(
+  /** Send the person's interrupt on its own path, never through the intent
+   *  queue (nocx-evj4b.1.12).
+   *
+   *  Both halves are one act and happen together: every intent queued or in
+   *  flight before this moment is MARKED CANCELLED (the handle's epoch check
+   *  ends it at its next decision, and its next busy answer never retries), and
+   *  the key is presented at once. What is dropped is type-ahead a tty discards
+   *  when SIGINT arrives; what is not dropped is the interrupt, which is why it
+   *  cannot be held behind any wait. */
+  private sendInterrupt(intent: SessionIntent): boolean {
+    this._discardQueuedIntents()
+    const session = this.session
+    if (!this._hasUsableSession || !session) return false
+    session.cancelPendingIntents()
+    void session.intent(intent.kind, intent.payload).catch((err: unknown) => {
+      log.warn('nocx: the interrupt did not reach the session', { error: String(err) })
+    })
+    return true
+  }
+
+  /** Address a signal to the running command on its own path: no queue, and
+   *  every intent queued or in flight before it is cancelled first
+   *  (nocx-evj4b.1.12). The old rule kept an interrupt behind the pointer
+   *  intents already received — and a serial queue with a retry that has no
+   *  attempt bound turned "behind" into "possibly never". A tty discards the
+   *  type-ahead SIGINT finds, and dropping it is the same semantics as the key
+   *  form. */
+  private sendSessionSignal(
     session: SessionHandle,
     signal: SessionSignal['signal'],
   ): Promise<Awaited<ReturnType<SessionHandle['signal']>>> {
-    return new Promise((resolve, reject) => {
-      this._sessionCallQueue.push({ type: 'signal', session, signal, resolve, reject })
-      void this.drainSessionCallQueue()
-    })
+    this._discardQueuedIntents()
+    session.cancelPendingIntents()
+    return session.signal(signal)
+  }
+
+  /** Drop every intent this pane queued but has not presented yet. The one in
+   *  flight is not in the queue — cancelPendingIntents stamps it, and it ends
+   *  when its answer arrives. */
+  private _discardQueuedIntents(): void {
+    this._sessionCallEpoch++
+    this._bind.callHeld = false
+    this._sessionCallQueue.length = 0
+  }
+
+  private _discardFailedSessionInput(refusal?: string): void {
+    this._discardQueuedIntents()
+    // THE HEAD IS THE NOTICE FOR A CONNECTION THAT IS NOT USABLE (task 5.1):
+    // input to a pane the backend has declared gone is gated before it is
+    // sent, and a refusal that still arrives is reported once — not once per
+    // keystroke, which is what buried the window on 2026-11-13.
+    if (this._connectionGate() !== 'send' || this._connectionCondition === 'lost') return
+    if (this._inputRefusalAnnounced) return
+    this._inputRefusalAnnounced = true
+    const message =
+      refusal !== undefined
+        ? t(
+            'terminal.input.refused',
+            'Input was refused ({error}). Remaining queued input was discarded.',
+            { error: refusal },
+          )
+        : t(
+            'terminal.input.uncertain',
+            'Input may not have reached the shell. It will not be sent again. Remaining queued input was discarded; check the shell before submitting another command.',
+          )
+    showToast({ message, level: 'danger' })
   }
 
   private async drainSessionCallQueue(): Promise<void> {
-    if (this._sessionCallSending) return
+    if (this._sessionCallSending || this._bind.callHeld) return
     this._sessionCallSending = true
+    const queue = this._sessionCallQueue
+    const epoch = this._sessionCallEpoch
+    const bind = this._bind
     try {
-      while (this._sessionCallQueue.length > 0) {
-        const call = this._sessionCallQueue.shift()!
-        if (call.type === 'signal') {
-          try {
-            void call.session.signal(call.signal).then(call.resolve, call.reject)
-          } catch (err: unknown) {
-            call.reject(err)
-          }
-          continue
+      while (
+        queue === this._sessionCallQueue &&
+        epoch === this._sessionCallEpoch &&
+        queue.length > 0
+      ) {
+        // A GATE THAT CLOSED WHILE AN ANSWER WAS OUTSTANDING (task 5.1's
+        // ordering defect): the drain must stop here, not present what was
+        // queued behind it.
+        const gate = this._connectionGate()
+        if (gate === 'hold') return
+        if (gate === 'drop') {
+          this._discardQueuedIntents()
+          return
         }
+        const call = queue.shift()!
+        const attachmentRevision = bind.attachmentRevision
         try {
-          await call.session.intent(call.intent.kind, call.intent.payload)
+          const result =
+            call.intent.kind === 'paste' && call.intent.framing === 'bare'
+              ? await call.session.intent(call.intent.kind, call.intent.payload, 'bare')
+              : await call.session.intent(call.intent.kind, call.intent.payload)
+          if (queue !== this._sessionCallQueue || epoch !== this._sessionCallEpoch) return
+          // SessionHandle owns retries. Only execution of its final result
+          // permits dependent input (in particular the submit's Enter).
+          if (result.state !== 'executed') {
+            if (call.intent.kind === 'focus') continue
+            this._discardFailedSessionInput(
+              result.state === 'refused' ? (result.refusal?.cause ?? 'unknown') : undefined,
+            )
+            log.warn('nocx: session input did not execute; queued input discarded', {
+              state: result.state,
+              bytesWritten: result.bytesWritten,
+            })
+            return
+          }
         } catch (err: unknown) {
-          log.warn('nocx: session intent did not reach the session', {
-            kind: call.intent.kind,
-            error: String(err),
-          })
+          // An interrupt or a replacement bind has already discarded this input.
+          if (queue !== this._sessionCallQueue || epoch !== this._sessionCallEpoch) return
+          // Focus reports carry no command content. Losing an earlier report
+          // cannot make a later, still-unsent submit uncertain.
+          if (call.intent.kind === 'focus') {
+            log.warn('nocx: session focus report failed', { error: String(err) })
+            continue
+          }
+          if (err instanceof SessionNotAttachedError) {
+            // This local refusal proves the intent was never dispatched.
+            // Keep its order and wait for this handle's attachment, not for
+            // a transport observation that says nothing about the renderer.
+            queue.unshift(call)
+            bind.callHeld = bind.attachmentRevision === attachmentRevision
+            return
+          }
+          // A lost answer does not prove the bytes were not written. Never
+          // replay it, and never send the Enter left behind by a failed paste.
+          // Discard queued type-ahead too: it depends on an uncertain shell line.
+          this._discardFailedSessionInput(err instanceof RpcError ? err.message : undefined)
+          log.warn('nocx: session input failed; queued input discarded', { error: String(err) })
+          return
         }
       }
     } finally {
       this._sessionCallSending = false
-      if (this._sessionCallQueue.length > 0) void this.drainSessionCallQueue()
+      if (
+        this._sessionCallQueue.length > 0 &&
+        !this._bind.callHeld &&
+        this._connectionGate() === 'send'
+      ) {
+        void this.drainSessionCallQueue()
+      }
     }
   }
 
@@ -9411,11 +10588,77 @@ export class TerminalContent extends BasePaneContent {
 
   private enterNativeMode(): void {
     this.nativeMode = true
+    this._endDeparture()
     this.editor?.hide()
     this.takeKeyboardToGrid()
     this.onSessionIntent({ kind: 'text', payload: NATIVE_RESTORE_COMMAND })
     this.onSessionIntent({ kind: 'key', payload: 'enter' })
     this._updateCapability()
+  }
+
+  /** Arm the submitted command's departure (ADR-tqjt5rkk): the box keeps its
+   *  place until the command reports its own length, the prompt comes back, or
+   *  the bound in `ms` passes.
+   *
+   *  Armed by the person's shell submit — the one action that hands the keys
+   *  over — and never by an assistant submission: that lane opens its attempt
+   *  without a composer to take down, and nothing about it changed. */
+  private _armDeparture(phase: 'measuring' | 'awaiting-prompt', ms: number): void {
+    this._endDeparture()
+    const timer = setTimeout(() => {
+      this._departure = null
+      this._takeComposerDown()
+    }, ms)
+    this._departure = { timer, phase, attemptId: null }
+  }
+
+  /** The wait is over, whichever way it ended: the prompt came back (the box
+   *  kept its place), the command's own length settled it, or something else
+   *  took the box down. */
+  private _endDeparture(): void {
+    if (this._departure === null) return
+    clearTimeout(this._departure.timer)
+    this._departure = null
+  }
+
+  /** THE DEPARTURE ITSELF — the transition the hand-off used to perform at the
+   *  submit. One glided one: the composer's box leaving is what moves the
+   *  scrollback, and the ghost carries its ink out (see CommandEditor.hide). */
+  private _takeComposerDown(): void {
+    const editor = this.editor
+    if (editor === null) return
+    const sb = this.scrollback
+    if (sb) sb.settleAround(() => editor.hide())
+    else editor.hide()
+  }
+
+  /** A completion that arrived INSIDE the grace: the block's own length
+   *  decides (ADR-tqjt5rkk).
+   *
+   *  The length is the block's, `attemptBlockMs` — the interval the attempt's
+   *  two backend timestamps carry, which is also the figure the block's header
+   *  prints, so what the block says and what the composer did cannot disagree.
+   *  A quick block keeps the box where it is and the prompt mark, a few
+   *  milliseconds behind, hands the keyboard back; a block that outlived the
+   *  grace takes the box down now. A completion that carries no timestamps at
+   *  all is treated as long: a composer the product has no evidence to keep
+   *  must not be kept.
+   *
+   *  A completion delivered AFTER the deadline never reaches this decision —
+   *  the grace already took the box down, and the prompt brings it back: the
+   *  accepted cost, stated in the record. */
+  private _settleDeparture(attempt: ExecutionAttempt): void {
+    // The attempt's own length, and the block manager's measurement when the
+    // fact carries no timestamps — the same fallback the header takes, so the
+    // two still read one number.
+    const blockMs =
+      attemptBlockMs(attempt) ?? this.scrollback?.blockManager.elapsedCommandMs() ?? null
+    this._endDeparture()
+    if (blockMs !== null && blockMs < SUBMIT_GRACE_MS) {
+      this._armDeparture('awaiting-prompt', PROMPT_BACKSTOP_MS)
+      return
+    }
+    this._takeComposerDown()
   }
 
   /** The editor owns keys because the lifecycle axis says PromptReady
@@ -9429,7 +10672,10 @@ export class TerminalContent extends BasePaneContent {
   private _syncLifecycleOwnership(): void {
     const editor = this.editor
     if (editor === null) return
-    if (this._attachment.kind !== 'attached') {
+    if (!this._hasUsableSession) {
+      // A box that was waiting for a submitted command's length has nobody
+      // left to wait for: the session it belonged to is gone (ADR-tqjt5rkk).
+      this._endDeparture()
       editor.hide()
       return
     }
@@ -9460,7 +10706,10 @@ export class TerminalContent extends BasePaneContent {
     // (see _awaitsFirstPrompt).
     const startupComposer = this.lifecycle.state.kind === 'native' && this._awaitsFirstPrompt()
     const show =
-      (shouldShowEditor(this.lifecycle.state) || summoned || startupComposer) &&
+      (shouldShowEditor(this.lifecycle.state) ||
+        summoned ||
+        startupComposer ||
+        this._restoredShellDraft()) &&
       (summoned || this.lifecycle.buffer === 'normal') &&
       !this.nativeMode
     // The one case in which an authenticated prompt still shows no editor is
@@ -9473,15 +10722,16 @@ export class TerminalContent extends BasePaneContent {
         nativeMode: this.nativeMode,
       })
     }
-    // The grid's writability follows ownership, not the visibility
-    // transition: the editor hides ITSELF at submit (the atomic handoff),
-    // so by the time the running fact lands `editor.isVisible` is already
-    // false and a transition-gated setReadOnly(false) never runs — the grid
-    // stays read-only, typed input is dropped, and a program waiting on
-    // stdin (read, ssh, less) hangs with no editor and no input surface
-    // (nocx-u7uh.23). The invariant: editor shown ⟺ grid read-only.
+    // A restored draft keeps the composer as the shell input owner. Grid
+    // focus and input honor that same _restoredShellDraft decision.
     const answerInSummon = this._summoned && this._currentSummonedAnswer() !== null
     if (show) {
+      // THE SHELL IS BACK INSIDE THE WAIT (ADR-tqjt5rkk). The box never left
+      // the screen, so there is nothing to restore: calling the departure off
+      // is the whole of it, and the show below only hands the keyboard back.
+      // A visible composer that kept its place must not be faded in — show()
+      // fades only a box that was display:none, so nothing here repaints it.
+      this._endDeparture()
       // The composer is back, so no submitted command can still be waiting
       // for its start: a conventional shell may never publish one, and the
       // next prompt is the end of the interval regardless (nocx-atpw5.1.20).
@@ -9529,13 +10779,40 @@ export class TerminalContent extends BasePaneContent {
       // command, which is space an inline TUI on the normal buffer needs —
       // `top` was drawing four rows fewer than the pane could show, while
       // `htop` on the alternate buffer got the whole pane.
-      // NOT glided, and it is normally a no-op: the editor already left the
-      // layout inside commit's settle, and this call only reconciles. Wrapping
-      // it cost more than it bought — the running fact arrives in a later
-      // task, often while the submit settle is still animating, and `_glide`
-      // cancels in-flight settles before it measures. A no-op mutation would
-      // therefore kill a live animation mid-flight and snap the stack, which
-      // is the jitter it was meant to remove.
+      // NOT glided, and it is normally a no-op: a submitted composer leaves
+      // the layout at its own departure — inside the submit's settle before
+      // ADR-tqjt5rkk, inside the completion's now — and this call only
+      // reconciles. Wrapping it cost more than it bought — the running fact
+      // arrives in a later task, often while a settle is still animating, and
+      // `_glide` cancels in-flight settles before it measures. A no-op
+      // mutation would therefore kill a live animation mid-flight and snap the
+      // stack, which is the jitter it was meant to remove.
+      // THE DEPARTURE OWNS THE BOX WHILE IT WAITS (ADR-tqjt5rkk) — EXCEPT FOR
+      // THE ALTERNATE SCREEN. A fact that says "not at a prompt" is what the
+      // command publishes after the submit, and it is not a reason to take
+      // down a box that already gave up the keys. Two facts do speak: the
+      // command's START, which names the attempt this departure is about, and
+      // its COMPLETION, whose own length the grace is compared against. The
+      // alternate buffer is the third, and it outranks the wait: a full-screen
+      // program owns the whole viewport by the shell's own markers, and an
+      // inert composer left under `vim` would sit on rows the program is
+      // drawing until the grace's deadline took it — so entering it ends the
+      // wait and the box leaves NOW, in this same reconciliation.
+      if (this._departure !== null) {
+        if (this.lifecycle.buffer !== 'alternate') {
+          const state = this.lifecycle.state
+          if (state.kind === 'running') {
+            if (state.attempt.state === 'open') {
+              this._departure.attemptId ??= state.attempt.id
+            } else if (state.attempt.id === this._departure.attemptId) {
+              this._settleDeparture(state.attempt)
+            }
+          }
+          this._updateCapability()
+          return
+        }
+        this._endDeparture()
+      }
       this._setEditorPlacement('inline')
       const keyboardWasInEditor = editor.root.contains(document.activeElement)
       // A KEYSTROKE IS NEVER THE PRICE OF A FLICKER (nocx-atpw5.1.41). A
@@ -9550,7 +10827,8 @@ export class TerminalContent extends BasePaneContent {
       // NO RUNNING BLOCK IS CONSULTED, deliberately: a `running` fact opens
       // its card, so `hasRunningCommand()` is already true by the time this
       // runs, and it was true for the spurious interval too. The line is the
-      // evidence — a submit hides this composer synchronously, so a visible
+      // evidence — a submit empties this composer and gives the keyboard up
+      // synchronously (ADR-tqjt5rkk keeps only the PAINT for the grace), so a
       // composer holding text and the keyboard means nobody submitted.
       const typedLineKept = keyboardWasInEditor && editor.getDoc().length > 0
       if (typedLineKept) {
@@ -9645,9 +10923,14 @@ export class TerminalContent extends BasePaneContent {
     this.grantController?.setBlocks([])
   }
 
-  dispose(): void {
+  dispose(reason?: 'end-session'): void {
     this._disposed = true
+    this._disposeEndsSession = reason === 'end-session'
+    this._endOpeningStatement()
     this._cancelDeferredShellSubmissions()
+    // A departure timer outliving the pane would fire against a disposed
+    // editor.
+    this._endDeparture()
     // The input element goes with the pane (nocx-zg3k3.3.1): it holds the
     // keyboard and a live listener set, and a disposed pane that kept either
     // would take keys for a session it no longer has.
@@ -9658,6 +10941,16 @@ export class TerminalContent extends BasePaneContent {
     this._blockRowsInFlight.clear()
     this._blockRowsRefreshPending.clear()
     this._blockRowsFinalPending.clear()
+    this._restoredRows.clear()
+    this._blockIndex.clear()
+    this._rowReadOrderObserver?.disconnect()
+    this._rowReadOrderObserver = null
+    this._rowReadOrderRoot = null
+    this._rowReadOrder.clear()
+    this._rowReadOrderDirty = true
+    this._blockRowsPagePending.clear()
+    this._lazyScrollUnsub?.()
+    this._lazyScrollUnsub = null
     this._detachLinks?.detach()
     this._detachLinks = null
     this._homeUnsub?.()
@@ -9682,12 +10975,6 @@ export class TerminalContent extends BasePaneContent {
     this._settleTimer = undefined
     clearTimeout(this.resizeTimer)
     this.resizeTimer = undefined
-    // The fence dies with the pane: a receipt arriving after dispose has no
-    // session to deliver to, and the input it held belongs to a surface the
-    // person no longer has. Its last-resort timer dies with it.
-    clearTimeout(this._fence?.deadline)
-    this._fence = null
-    this._switchPresents = false
     // And the prediction's pending frame: a callback landing on a disposed
     // pane would measure nothing that exists (the same rule the paint
     // frame's cancellation below keeps).
@@ -9712,11 +10999,6 @@ export class TerminalContent extends BasePaneContent {
     this._noticeDispose = null
     this._integrationWaitingDispose?.()
     this._integrationWaitingDispose = null
-    this._recoveryNoticeDispose?.()
-    this._recoveryNoticeDispose = null
-    this._dropLiveOutputGapNotice()
-    this._liveOutputGaps = []
-    this._liveOutputGapAccount = { missing: 0, hostWindow: false, unknownCause: false }
     this._unreconciledNoticeDispose?.()
     this._unreconciledNoticeDispose = null
     this._lifecycleChangeUnsub?.()
@@ -9749,12 +11031,19 @@ export class TerminalContent extends BasePaneContent {
       this._copyChordKeydown = null
     }
     this._endSummon(true)
-    this.session?.detach()
+    if (reason === 'end-session') {
+      this.session?.close(() => {
+        showToast({
+          level: 'danger',
+          message: t('session.close.failed', 'Could not end the session — it may still be running'),
+        })
+      })
+    } else this.session?.detach()
     // The pane stops answering the seam with its death: a dead pane's
     // reader has no model worth reading and no session to be found under.
-    if (this.session) {
-      paneScreenReaders.delete(this.session.sessionId)
-      paneScreenMappings.delete(this.session.sessionId)
+    if (this._boundSessionId !== null) {
+      paneScreenReaders.delete(this._boundSessionId)
+      paneScreenMappings.delete(this._boundSessionId)
     }
     this._cellModel = null
     this._releaseHiddenFrames()
@@ -9763,11 +11052,13 @@ export class TerminalContent extends BasePaneContent {
     this._selectionGesture = null
     this._connectionMark?.dispose()
     this._connectionMark = null
-    this._reconnectAbort?.abort()
-    this._offer?.dispose()
-    this._offer = null
-    this._attachOffer?.dispose()
-    this._attachOffer = null
+    this._connectionHead?.dispose()
+    this._connectionHead = null
+    this._inventoryOffer?.dispose()
+    this._inventoryOffer = null
+    this._connectionUnsub()
+    this._connectionStore.dispose()
+    this._openedUnsub()
     // The painter dies before the input layer that sits above it: the
     // batch's pending frame is cancelled (a callback landing on a disposed
     // pane is a leak, not a paint), the fit's probe and font listener leave
@@ -9864,6 +11155,10 @@ export class TerminalContent extends BasePaneContent {
           // Which machine the file lands on, recorded when the transfer
           // starts because the operations list has no tab to ask later.
           machine: o.machine ?? '',
+          // The axis, so a drop on a tab the helper does not serve answers
+          // with the same sentence the head draws and sends nothing
+          // (design §5.10, C25/C26).
+          connection: o.connection,
         }
       },
       services: surface.services,
@@ -9927,6 +11222,134 @@ export class TerminalContent extends BasePaneContent {
     pane.removeAttribute('data-session-id')
   }
 
+  /** The person's shell submit, from the composer or from a line the startup
+   *  composer took while the shell was still proving itself (nocx-evj4b.1.6).
+   *  ONE owner for both: a released line must arrive exactly as a pressed
+   *  Enter's line does — the ledger record, the keyboard handoff, the
+   *  running block and the byte route are the submit's, not the surface's.
+   */
+  /** HOW A COMPOSER SUBMIT IS FRAMED (owner, 2026-11-10; nocx-evj4b.1.2).
+   *
+   *  With shell integration active — the pane's command blocks are the
+   *  transcript — and the shell at its prompt, a submit is NEVER bracketed:
+   *  the editor holds the whole line, so the markers protect nothing, and over
+   *  ssh a mode belief the terminal cannot prove (the far side's own
+   *  `ESC[?2004h` can be consumed before the parser sees it) made one
+   *  session's framing alternate — a far shell without bracketed paste ran
+   *  `\x1b[200~echo …` as text.
+   *
+   *  With no integration, and whenever a program is running inside a block (a
+   *  REPL, `read`, any foreground program), the composer's text goes to THAT
+   *  program, and its own announcement is the answer: the runtime frames by
+   *  the mode the program set at encode time.
+   */
+  private submitPasteFraming(): 'auto' | 'bare' {
+    if (this.hasRunningCommand()) return 'auto'
+    return this.lifecycle.state.kind === 'prompt_ready' ? 'bare' : 'auto'
+  }
+
+  private submitFromComposer(
+    doc: string,
+    plan?: SubmitPlan,
+    /** The target this line was TYPED for. A released held line carries the
+     *  one it was held by, never whatever target is active at release
+     *  (sequence 3); a pressed Enter leaves this out and the registry answers. */
+    typedFor?: InputTarget,
+    /** Called exactly once when this submission has RESOLVED — its bytes
+     *  written, or its write withdrawn. The held queue waits on it so the
+     *  next line cannot overtake this one (sequence 2). */
+    onDelivered?: () => void,
+    /** The bind this line was typed for. A pressed Enter leaves it out and it
+     *  is taken NOW, which is the same instant; a released held line passes
+     *  the one its entry recorded (review round 6). */
+    origin: BindIdentity = this._currentBind(),
+  ): void {
+    // Routing, ADR-0004 §3: the registry decides where the document
+    // goes. A QUESTION is not a command — the shell orchestration
+    // below (keyboard handoff, ledger record, running block,
+    // lifecycle attempt) belongs to the shell target only. The
+    // agent target owns its whole flow (frame mint, ask, answer
+    // block), so the handoff never runs for it: the grid keeps its
+    // keys, the flow gains no phantom running block, and no
+    // attempt is opened for prose (nocx-x8s2.2).
+    const active = typedFor ?? this.inputTargets!.active()
+    // The per-target corpus (nocx-4ff.7): every submission is
+    // recorded under the ACTIVE target's id, so the shell's
+    // commands and the agent's questions never interleave. The
+    // shell's recall reads the store, not this; the agent's (and
+    // any future target's) recall serves from it. The id is the
+    // registry's own — the same seam that routed the submit.
+    this.targetState.record(active.id, {
+      doc,
+      cwd: this._cwd,
+      host: this._host,
+      at: Date.now(),
+    })
+    // THE FRAMING IS THE GESTURE'S ANSWER (owner, 2026-11-10; nocx-evj4b.1.2):
+    // a submit is written after the attempt round trip, and by then the program
+    // it starts may already be running — asking the pane then would read the
+    // new program's state and, with integration live, lose the bare submit the
+    // prompt deserved.
+    const framing = this.submitPasteFraming()
+    if (!active.routesToShell) {
+      // The target surfaces its own refusal (onRefusal → the
+      // toast); the rethrow is for programmatic callers, so the
+      // fire-and-forget path swallows it.
+      // The target takes the marks its own submission carried (a question)
+      // and leaves them when it carried none (a message into the running
+      // turn), so this path never clears a choice the submit did not use.
+      void active
+        .submit(doc, { targetId: active.id })
+        .catch(() => {})
+        .finally(() => onDelivered?.())
+      return
+    }
+    // The atomic handoff transfers input ownership to the grid at
+    // the moment the editor gives it up — not when the running fact
+    // lands (an RPC round trip later). The editor already released the
+    // keys in commit; a grid that is not yet the keyboard's owner
+    // drops keys typed into the gap, so a program waiting on stdin
+    // (read, ssh, less) starves with no editor and no input surface
+    // (nocx-u7uh.23, nocx-yb5y).
+    // _syncLifecycleOwnership reconciles this on every fact.
+    //
+    // THE BOX KEEPS ITS PLACE UNTIL THE COMMAND'S OWN LENGTH SAYS
+    // OTHERWISE (ADR-tqjt5rkk). Armed HERE, on the person's own shell
+    // submit and nowhere else: this is the only call that took the
+    // composer off the screen, and the only one that has a composer to
+    // take down. The bound covers a command that never reports its
+    // completion at all — no attempt, or no prompt — so the box cannot
+    // wait forever on a fact that is not coming.
+    this._armDeparture('measuring', SUBMIT_GRACE_MS)
+    //
+    // Both lines, always in this order and never one without the
+    // other: the keyboard changes hands HERE, and from here until
+    // the command's own bytes have gone out the grid's bytes queue
+    // behind them (holdRawUntilSubmitted). Handing the keyboard over
+    // without the queue is what turned a dropped keystroke into a
+    // reordered one — measured, the letters of the next input
+    // arriving at the pty ahead of the command that was going to
+    // read them.
+    // The ONE shell submit orchestration (submitShellCommand):
+    // the keyboard handoff (a person's submit takes the grid; the
+    // agent's never does — ADR-0020 decision 1), the ledger record
+    // and the lifecycle attempt all run in one place, and this call
+    // differs from the agent's by exactly the author, the handoff
+    // and the byte route (nocx-tjppv). Neither opens a card: the
+    // block is the projection of the runtime's authenticated start
+    // (nocx-2v80t.3.2).
+    this.submitShellCommand({
+      doc,
+      recordLine: plan?.recordLine ?? doc,
+      author: active.author,
+      takeKeys: true,
+      framing,
+      sendLine: (d) => void active.submit(d, { targetId: active.id, framing }),
+      onDelivered,
+      origin,
+    })
+  }
+
   // ── the shell submit orchestration (nocx-tjppv) ────────────────────────
 
   /** The ONE path a command takes to the pty (ADR-0004 §2's atomic handoff,
@@ -9952,6 +11375,9 @@ export class TerminalContent extends BasePaneContent {
     recordLine: string
     author: CommandAuthor
     takeKeys: boolean
+    /** The framing taken at the gesture (nocx-evj4b.1.2); absent lets the
+     *  target's own provider answer. */
+    framing?: 'auto' | 'bare'
     sendLine: (d: string) => void
     /** The broker request that caused this assistant submission. */
     requestId?: string
@@ -9959,11 +11385,53 @@ export class TerminalContent extends BasePaneContent {
      *  is in flight. The write gate is checked after that round trip and
      *  immediately before the bytes are handed to the renderer. */
     beforeWrite?: () => boolean
+    /** Fired exactly once, when the submission has RESOLVED: the bytes are on
+     *  the pane's intent queue, or the write was withdrawn. Every path that
+     *  ends without writing fires it too — the held queue's next line waits on
+     *  it, and a withdrawal must not stall the chain (sequence 2). */
+    onDelivered?: () => void
+    /** The bind this command was typed for (review round 6). Every step below
+     *  — the ledger record, the attempt RPC, the write — is judged against it
+     *  and not against the session bound when the step happens to run. Absent
+     *  means the caller submitted synchronously, so now IS the moment. */
+    origin?: BindIdentity
   }): { ledgerId: number | null; submitId: string | null } {
-    if (this._attachment.kind !== 'attached') {
-      throw new Error('Session is not attached. Retry attachment before submitting a command.')
+    if (!this._hasUsableSession) {
+      throw new Error('This pane has no usable session; the command was not sent.')
     }
     const { doc, recordLine, author, takeKeys, sendLine, beforeWrite } = opts
+    // THE SESSION THIS COMMAND BELONGS TO (review rounds 4 and 6): the bind
+    // captured at the Enter, never the one bound when a step happens to run.
+    // The write happens after the attempt round trip, and the byte route reads
+    // THIS.session when it finally runs — so a session lost and replaced inside
+    // that window would receive a command typed for its predecessor.
+    const origin = opts.origin ?? this._currentBind()
+    // THE BIND THIS SUBMISSION STARTED ON (review round 10): every callback
+    // below — the attempt's settlement, the ledger binding, the write — acts
+    // on THIS object or does nothing at all. The origin names the same bind on
+    // the wire; this is the object itself.
+    const bind = this._bind
+    // ONE delivery fact per submission, however many paths can end it.
+    let delivered = false
+    const settle = (): void => {
+      if (delivered) return
+      delivered = true
+      opts.onDelivered?.()
+    }
+    // THE BIND MOVED BEFORE ANY STEP OF THIS COMMAND COULD RUN (review round
+    // 6). Nothing below belongs to the session that is bound now — not the
+    // prompt prediction, not the keyboard handoff, not the ledger record, not
+    // the attempt — so none of it runs. Settled, so a waiting held queue moves
+    // on rather than stalling behind a command that will never go out.
+    if (!this._bindIsCurrent(origin)) {
+      log.warn('nocx: a submitted command was dropped — its session is gone', {
+        pane: this.pane.paneId,
+        heldGeneration: origin.generation,
+        generation: this._bindGeneration,
+      })
+      settle()
+      return { ledgerId: null, submitId: null }
+    }
     // The pending prompt prediction flushes HERE (nocx-2v80t.3.55): the
     // last moment that is both synchronous with the person's Enter and
     // before any byte of this command can move. The handoff has already
@@ -9989,19 +11457,8 @@ export class TerminalContent extends BasePaneContent {
     // record (CommandLedger.open refuses empty commands) and no block. The
     // shell still gets its newline — a conventional terminal stays
     // conventional.
-    const write = (): void => {
-      // This is deliberately after lifecycle.submitAttempt resolved: the
-      // broker can withdraw the request during that round trip, and a
-      // check at submit entry would miss the only unsafe window.
-      if (beforeWrite && !beforeWrite()) return
-      // Detach the queue BEFORE the command goes out, flush it after.
-      //
-      // Both halves matter and the order is the whole point. Close the held
-      // window before submitting so the command's paste and Enter enter the
-      // session-intent queue first; then replay keys captured during the
-      // attempt RPC. The serial queue keeps those later intents behind the
-      // command, rather than allowing Enter to bypass its paste.
-      const taken = this.takeHeldWindow()
+    /** The command's own bytes, and the held window's keys after them. */
+    const deliverCommand = (taken: HeldWindow | null): void => {
       try {
         // A Ctrl-C that arrived while this submission was in flight
         // (nocx-xn63t.6.12): the line is not to run. Nor is it "run and then
@@ -10038,14 +11495,66 @@ export class TerminalContent extends BasePaneContent {
         if (takeKeys) this._submittedAwaitingStart = true
       } finally {
         // In a `finally`, and fail-open: a write that threw sent nothing,
-        // and holding the keys anyway would swallow them for the rest of
-        // the session. Late at a prompt is a line the user can see and
-        // erase; silently gone is not.
+        // and holding the keys anyway would swallow them for the rest of the
+        // session. Late at a prompt is a line the user can see and erase;
+        // silently gone is not.
         //
         // A cancelled window holds no keys — the interrupt discarded them —
         // so this is empty on the withdrawal path by construction, never by
         // a second rule about which keys a cancelled submission may carry.
         for (const intent of taken?.keys ?? []) this.sendIntent(intent)
+      }
+    }
+    const write = (): void => {
+      let deferred = false
+      try {
+        // A COMMAND HELD FOR A SESSION THAT IS GONE IS DROPPED, never delivered
+        // elsewhere (review rounds 4 and 6). Checked at the write itself,
+        // because the round trip above is exactly the window a loss and
+        // reconnect fit in; the held queue checks it again at release, so a
+        // line that outlived its session is not even opened against the new
+        // one.
+        if (this._bind !== bind || !this._bindIsCurrent(origin)) {
+          log.warn('nocx: a submitted command was dropped — its session is gone', {
+            pane: this.pane.paneId,
+            heldGeneration: origin.generation,
+            generation: this._bindGeneration,
+          })
+          return
+        }
+        // THE GRID THE COMMAND RUNS AT IS APPLIED BEFORE ITS BYTES GO OUT
+        // (nocx-evj4b.1.9). The prompt prediction measures that height at the
+        // Enter, but its report rides the settle timer while the attempt's own
+        // round trip is already in flight. On a slow machine the bytes reached
+        // a pty that was still the prompt's taller grid: the program drew for
+        // the taller screen, and the resize that followed scrolled its first
+        // rows into the block's body — the owner's `top` losing its summary.
+        // Waiting for the receipt here costs one round trip already applied
+        // (the receipt is shared with the debounced report, not re-sent).
+        deferred = true
+        const deliver = (): void => {
+          try {
+            if (this._bind !== bind || !this._bindIsCurrent(origin)) return
+            // The broker can withdraw during either the attempt or geometry
+            // round trip. This gate also marks its write started: run it once,
+            // only when the bytes can actually follow.
+            if (beforeWrite && !beforeWrite()) return
+            // Keep raw input held through the geometry receipt, then detach
+            // immediately before paste/Enter and replay it after the command.
+            deliverCommand(this.takeHeldWindow())
+          } finally {
+            // Written, or withdrawn — either way this submission has RESOLVED,
+            // and whoever is waiting for its delivery may go on.
+            settle()
+          }
+        }
+        void this.awaitSubmitGeometry().then(deliver, deliver)
+      } finally {
+        if (!deferred) {
+          // The early returns above wrote nothing: this submission has
+          // RESOLVED too, and whoever is waiting on it may go on.
+          settle()
+        }
       }
     }
     if (recordLine === '') {
@@ -10124,7 +11633,13 @@ export class TerminalContent extends BasePaneContent {
       })
       .then(
         (attempt) => {
-          if (ledgerId !== null) this.bindHistoryAttempt(attempt.id, ledgerId)
+          // The attempt belongs to the bind this command was typed for (review
+          // round 6). A session replaced during the round trip must not have
+          // its new attempt bound to the old session's ledger record; the
+          // write below is fenced separately, so the bytes stay put either way.
+          if (ledgerId !== null && this._bind === bind && this._bindIsCurrent(origin)) {
+            this.bindHistoryAttempt(attempt.id, ledgerId)
+          }
           write()
         },
         (err: unknown) => {
@@ -10167,6 +11682,14 @@ export class TerminalContent extends BasePaneContent {
       startAnchor ?? undefined,
     )
     this.scrollback.blockManager.bindAttempt(attempt.id)
+    const bound = this.scrollback.blockManager.blockForAttempt(attempt.id)
+    if (bound !== null) this._registerBlock(attempt.id, bound.el, bound)
+    // THE HOLD THE PARKED ROWS CAME WITHOUT (nocx-4y82c.1.1). A stored-rows
+    // response that arrived before this binding was parked without an `upTo`,
+    // and the binding drains it with the whole artifact; sizing the body to the
+    // painted frame in the same task replaces that paint before a frame shows
+    // it, and a quiet command never widens on its own.
+    this._widenRunningRowsToScreen()
     const opened = this.scrollback.blockManager.runningBlock
     if (!opened) return
     // Place the block on the frame it opened on (nocx-zg3k3.32): a command
@@ -10303,6 +11826,419 @@ export class TerminalContent extends BasePaneContent {
     return promise
   }
 
+  /** The rows this entry currently holds, whether it is a live record or a
+   *  restored element. This is the one place the two lives meet for paging. */
+  private _storedRowsOf(entryId: string): StoredBlockRows | undefined {
+    return (
+      this.scrollback?.blockManager.blockForAttempt(entryId)?.storedRows ??
+      this._restoredRows.get(entryId)
+    )
+  }
+
+  /** The mounted element for an entry, live or restored. */
+  private _blockElement(entryId: string): HTMLElement | null {
+    const sb = this.scrollback
+    if (!sb) return null
+    const indexed = this._blockIndex.get(entryId)
+    if (indexed !== undefined) {
+      if (indexed.element.isConnected) return indexed.element
+      this._blockIndex.delete(entryId)
+    }
+    const live = sb.blockManager.blockForAttempt(entryId)
+    if (live) {
+      this._blockIndex.set(entryId, { element: live.el, record: live })
+      return live.el
+    }
+    // Register a block that arrived without its creation door telling us —
+    // a restored element nested under a turn, a record whose element was
+    // replaced by a freeze. The walk is the repair, never the normal lookup.
+    for (const el of sb.scrollbackInner.querySelectorAll<HTMLElement>(
+      '.cmd-block[data-entry-id]',
+    )) {
+      if (el.dataset.entryId === entryId) {
+        this._blockIndex.set(entryId, { element: el })
+        return el
+      }
+    }
+    return null
+  }
+
+  /** Record where a block lives. Called where a block is created (a live
+   *  attempt binding) and where one is restored (top-level or nested). */
+  private _registerBlock(entryId: string, element: HTMLElement, record?: BlockRecord): void {
+    this._blockIndex.set(entryId, { element, record })
+  }
+
+  /** Register a restored block. A rows descriptor is kept even when it is
+   *  EMPTY: an open command with zero rows yet is exactly the one revalidation
+   *  must see grow (ADR-8rt54tx2). */
+  private _registerRestoredBlock(
+    entryId: string,
+    element: HTMLElement,
+    rows?: StoredBlockRows,
+  ): void {
+    this._registerBlock(entryId, element)
+    if (rows !== undefined) this._restoredRows.set(entryId, rows)
+  }
+
+  /** How urgent one entry's read is: what is on screen first (0), then the
+   *  transcript newest to oldest. The queue re-reads this at every decision,
+   *  so a block that scrolls into view outranks one that has not. */
+  private _rowReadPriority(entryId: string): number {
+    const sb = this.scrollback
+    const el = this._blockElement(entryId)
+    if (!sb || !el) return Number.MAX_SAFE_INTEGER
+    const area = sb.scrollbackArea.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
+    if (rect.bottom > area.top && rect.top < area.bottom) return 0
+    const root = sb.scrollbackInner
+    if (this._rowReadOrderRoot !== root) {
+      this._rowReadOrderObserver?.disconnect()
+      this._rowReadOrderRoot = root
+      this._rowReadOrderDirty = true
+      this._rowReadOrderObserver = new MutationObserver(() => {
+        this._rowReadOrder.clear()
+        this._rowReadOrderDirty = true
+      })
+      this._rowReadOrderObserver.observe(root, { childList: true })
+    }
+    // A restore or freeze can ask for priority in the same task as its DOM
+    // change, before the observer's callback has had a chance to run.
+    if (this._rowReadOrderObserver!.takeRecords().length > 0) this._rowReadOrderDirty = true
+    if (this._rowReadOrderDirty) {
+      const blocks = root.querySelectorAll<HTMLElement>(':scope > .cmd-block')
+      this._rowReadOrder.clear()
+      blocks.forEach((block, index) => this._rowReadOrder.set(block, blocks.length - index))
+      this._rowReadOrderDirty = false
+    }
+    return this._rowReadOrder.get(el) ?? Number.MAX_SAFE_INTEGER
+  }
+
+  /** The page a refresh should ask for, or undefined for a block small enough
+   *  to read whole. A grown block asks for its newest rows; the same page
+   *  slides as the command prints, so a 5000-row command never re-reads its
+   *  whole body on every growth notification. */
+  private _refreshWindow(
+    entryId: string,
+    geometry?: StoredBlocksRange,
+  ): { fromRow: number; rowLimit: number } | undefined {
+    const rows = this._storedRowsOf(entryId)
+    const rowCount = geometry?.rowCount ?? rows?.rowCount
+    if (rows === undefined || rowCount === undefined || rowCount <= LAZY_BLOCK_ROWS) {
+      return undefined
+    }
+    const end = geometry?.endRow ?? rows.endRow ?? (rows.lastRow ?? rows.firstRow ?? 0) + 1
+    const retained = retainedOutputRanges({ ...rows, ...geometry })
+    if (rows.lines.length > 0) {
+      // A LIVE block must not skip rows between coalesced growth reads: ask
+      // from the row after the last retained row painted up to the end the
+      // metadata reports NOW. With no fresher geometry, ask to the server's
+      // page limit and let the completion's own demand loop continue.
+      const from = rows.lines[rows.lines.length - 1].from + 1
+      const limit = geometry?.endRow !== undefined ? Math.min(10_000, end - from) : 10_000
+      return { fromRow: from, rowLimit: Math.max(1, limit) }
+    }
+    // No body in hand: the reconnect gave it back, or the restore has not
+    // asked yet. Take the newest page of the LAST retained run — a capped
+    // block's tail run, not the count-derived end of a head-only guess.
+    const lastRange = retained?.[retained.length - 1]
+    const first = Math.max(rows.outputStartRow ?? 0, lastRange?.from ?? rows.firstRow ?? 0)
+    const last = (lastRange?.to ?? end) - 1
+    const from = Math.max(first, last - BLOCK_ROWS_PAGE + 1)
+    return { fromRow: from, rowLimit: Math.max(1, Math.min(BLOCK_ROWS_PAGE, last - from + 1)) }
+  }
+
+  /** Read a refresh with the growth rule: an open large block's page limit
+   *  comes from the end its metadata reports now, never from the cached
+   *  end (ADR-ywzcpbqe). A frozen/small block needs no metadata first. */
+  private async _readBlockRowsForRefresh(
+    entryId: string,
+    current: StoredBlockRows | undefined,
+    known?: BlockRowsMetadata,
+  ): Promise<BlockRowsRead> {
+    let metadata = known
+    // FRESH GEOMETRY BEFORE THE WINDOW (ADR-8rt54tx2). A block cached below
+    // the lazy threshold can cross it while disconnected; deciding from the
+    // cached 100 rows would send a whole-body read past 400. An open block
+    // also needs the end its metadata reports now, not the cached end.
+    if (metadata === undefined && current?.sealed === false) {
+      try {
+        metadata = (await blockRowsMetadataForEntry(this.client, entryId)) ?? undefined
+      } catch (err) {
+        log.warn("nocx: a block's growth geometry could not be read", {
+          entry: entryId,
+          error: String(err),
+        })
+      }
+    }
+    const window = this._refreshWindow(entryId, metadata?.geometry ?? undefined)
+    if (metadata !== undefined) {
+      return blockRowsForEntryWithMetadata(this.client, entryId, metadata, window, () =>
+        this._rowReadPriority(entryId),
+      )
+    }
+    return blockRowsForEntry(this.client, entryId, window, () => this._rowReadPriority(entryId))
+  }
+
+  /** Paint a read into whichever owner holds the block: a BlockRecord when
+   *  the block is live, the element itself when it is restored. */
+  private _paintBlockRows(entryId: string, rows: StoredBlockRows, reset = false): void {
+    const sb = this.scrollback
+    if (!sb || this._disposed) return
+    const rec = sb.blockManager.blockForAttempt(entryId)
+    const marker = rec?.el ?? this._blockElement(entryId)
+    if (marker !== null && marker !== undefined) {
+      // The e2e waits on this: a reconnect's give-back is a state a test can
+      // observe before it measures the reservation it just created.
+      if (reset) marker.dataset.rowsReset = 'true'
+      else delete marker.dataset.rowsReset
+    }
+    if (rec) {
+      sb.settleAround(() => {
+        sb.blockManager.applyStoredRows(entryId, rows, undefined, reset)
+        sb.scrollToBottomIfFollowing()
+      })
+      return
+    }
+    const el = this._blockElement(entryId)
+    if (!el) return
+    this._registerBlock(entryId, el)
+    // EVERY PAINT GOES THROUGH THE ONE SETTLE (ADR-8rt54tx2, #779). A
+    // revalidation landing above a scrolled-up reader must move neither their
+    // row nor their scroll position; the live-record branch has always done
+    // this, and a restored element is content in the same transcript.
+    sb.settleAround(() => {
+      this._restoredRows.set(entryId, rows)
+      sb.blockManager.paintStoredRows(el, rows)
+    })
+  }
+
+  /** Finish only the chain this read still owns. A rebind clears ownership,
+   *  so its old completion can neither paint nor release a newer read. */
+  private _finishBlockRowsRead(
+    entryId: string,
+    read: Promise<void>,
+    kind: 'page' | 'refresh',
+    painted = false,
+  ): void | Promise<void> {
+    if (this._blockRowsInFlight.get(entryId) !== read) return
+    this._blockRowsInFlight.delete(entryId)
+    // Alternate sustained growth with viewport demand. A refresh may yield to
+    // one page, whose completion then carries the queued growth forward.
+    if (
+      kind === 'refresh' &&
+      !this._disposed &&
+      this._active &&
+      this._blockRowsPagePending.delete(entryId)
+    ) {
+      this._loadVisibleBlockRows()
+      const page = this._blockRowsInFlight.get(entryId)
+      if (page) return page
+    }
+    if (this._blockRowsRefreshPending.delete(entryId)) {
+      return this._refreshBlockRows(entryId)
+    }
+    const demanded = this._blockRowsPagePending.delete(entryId)
+    if (!this._disposed && this._active && (painted || demanded)) this._loadVisibleBlockRows()
+  }
+
+  /** Ask for one viewport page through the same per-entry owner as refreshes.
+   *  Different entries still share the connection's priority queue. */
+  private _requestBlockRowsPage(entryId: string, fromRow: number, rowLimit: number): void {
+    if (this._blockRowsInFlight.has(entryId)) {
+      this._blockRowsPagePending.add(entryId)
+      return
+    }
+    let painted = false
+    const tracked = blockRowsForEntry(this.client, entryId, { fromRow, rowLimit }, () =>
+      this._rowReadPriority(entryId),
+    )
+      .then((read) => {
+        if (this._disposed || !this._active || this._blockRowsInFlight.get(entryId) !== tracked)
+          return
+        if (read.kind === 'rows') {
+          this._paintBlockRows(
+            entryId,
+            mergeStoredBlockRows(this._storedRowsOf(entryId), read.rows),
+          )
+          painted = true
+        } else if (read.kind === 'unreadable') {
+          log.warn("nocx: a block's stored rows could not be read", {
+            entry: entryId,
+            reason: read.reason,
+          })
+        }
+      })
+      .finally(() => this._finishBlockRowsRead(entryId, tracked, 'page', painted))
+    this._blockRowsInFlight.set(entryId, tracked)
+  }
+
+  /** The geometry a loaded block claims, comparable with the metadata a
+   *  reconnect reads. A block whose stored rows grew while disconnected has a
+   *  different key even when it is small (ADR-y45sp41c). */
+  private _rowsGeometryKey(rows: StoredBlockRows | undefined): string | null {
+    if (rows === undefined || rows.rowCount === undefined) return null
+    const ranges = (rows.retainedRanges ?? []).map((rr) => `${rr.from}-${rr.to}`).join(',')
+    return [
+      rows.artifactVersion ?? '',
+      rows.firstRow ?? 0,
+      rows.lastRow ?? 0,
+      rows.endRow ?? 0,
+      rows.rowCount,
+      ranges,
+    ].join('|')
+  }
+
+  /** One entry's metadata geometry in the same spelling. */
+  private _rangeGeometryKey(
+    version: string,
+    range: {
+      firstRow: number
+      lastRow: number
+      endRow: number
+      rowCount: number
+      retainedRanges: readonly { from: number; to: number }[]
+    } | null,
+  ): string | null {
+    if (range === null) return null
+    return [
+      version,
+      range.firstRow,
+      range.lastRow,
+      range.endRow,
+      range.rowCount,
+      range.retainedRanges.map((rr) => `${rr.from}-${rr.to}`).join(','),
+    ].join('|')
+  }
+
+  /** Every mounted block is re-validated against its durable metadata after a
+   *  reconnect, small blocks included. Notifications are not replayed, so a
+   *  command that grew while the socket was down would otherwise keep its
+   *  cached rows and look complete (ADR-y45sp41c). Metadata is read one block
+   *  at a time: small answers still must not become five hundred frames. */
+  private async _revalidateMountedBlockRows(entryIds: string[]): Promise<void> {
+    const origin = this._currentBind()
+    const ordered = [...entryIds].sort(
+      (a, b) => this._rowReadPriority(a) - this._rowReadPriority(b),
+    )
+    for (const entryId of ordered) {
+      if (this._disposed || !this._active || !this._bindIsCurrent(origin)) return
+      // A block with no cached rows is already being read by the reconnect's
+      // own refresh; there is no geometry to compare it with.
+      const cached = this._storedRowsOf(entryId)
+      if (cached === undefined) continue
+      let meta
+      try {
+        meta = await blockRowsMetadataForEntry(this.client, entryId)
+      } catch (err) {
+        log.warn("nocx: a block's durable geometry could not be read", {
+          entry: entryId,
+          error: String(err),
+        })
+        continue
+      }
+      if (this._disposed || !this._active || !this._bindIsCurrent(origin)) return
+      if (meta === null) continue
+      const latest = this._storedRowsOf(entryId)
+      const current = this._rowsGeometryKey(latest)
+      const durable = this._rangeGeometryKey(meta.version, meta.geometry)
+      if (current !== durable) {
+        // A concurrent page/refresh may have replaced this metadata's basis.
+        // Re-read instead of giving that newer cache an older geometry hint.
+        void this._refreshBlockRows(entryId, false, latest === cached ? meta : undefined)
+      }
+    }
+  }
+
+  /** Fill what the person can see: a block near the viewport whose page has
+   *  not arrived asks for the rows around the visible line. Every block
+   *  already reserves its height from the metadata, so this paints into space
+   *  that was there before the page was and nothing moves (ADR-y45sp41c). */
+  private _loadVisibleBlockRows(): void {
+    const sb = this.scrollback
+    if (!sb || this._disposed) return
+    const area = sb.scrollbackArea
+    const areaRect = area.getBoundingClientRect()
+    const ids = new Set<string>(this._restoredRows.keys())
+    for (const entryId of this._blockIndex.keys()) ids.add(entryId)
+    for (const block of sb.blockManager.blocks) {
+      if (block.attemptId) ids.add(block.attemptId)
+    }
+    for (const entryId of ids) {
+      const rows = this._storedRowsOf(entryId)
+      if (rows === undefined || rows.rowCount === undefined) continue
+      const retained = retainedOutputRanges(rows)
+      const missing = missingRowRanges(retained, loadedRowRanges(rows.lines))
+      if (missing.length === 0) continue
+      const el = this._blockElement(entryId)
+      if (!el) continue
+      const rect = el.getBoundingClientRect()
+      // One viewport of lookahead: a block the person is about to scroll to
+      // is worth one page, and no block further away competes with the
+      // visible one.
+      const margin = areaRect.height
+      if (rect.bottom < areaRect.top - margin || rect.top > areaRect.bottom + margin) continue
+      // The demand loop must not depend on an element the painter may have
+      // removed (ADR-ywzcpbqe). A block with geometry but no body yet still
+      // has a place in the transcript, and its first page is still missing.
+      const output = el.querySelector<HTMLElement>(':scope > .cmd-output')
+      const stated = Number.parseFloat(getComputedStyle(el).getPropertyValue('--term-cell-height'))
+      const pitch = Number.isFinite(stated) && stated > 0 ? stated : 18
+      const first = retained[0]?.from ?? rows.firstRow ?? 0
+      const last = (retained[retained.length - 1]?.to ?? first + 1) - 1
+      const outRect = output?.getBoundingClientRect() ?? el.getBoundingClientRect()
+      const topOffset = Math.max(0, Math.floor((areaRect.top - outRect.top) / pitch))
+      const bottomOffset = Math.max(0, Math.floor((areaRect.bottom - outRect.top) / pitch))
+      // ONE MAPPING between visual position and stream index, the one the
+      // painter lays rows out with: a compressed cap gap maps to the first
+      // row of the tail, not to its visual offset (ADR-ywzcpbqe).
+      const topRow = streamRowAtVisualOffset(rows, topOffset)
+      const bottomRow = streamRowAtVisualOffset(rows, bottomOffset)
+      const loaded = loadedRowRanges(rows.lines)
+      const visibleMissing = missing.find((range) => range.to > topRow && range.from <= bottomRow)
+      const target = Math.max(first, Math.min(last, topRow))
+      if (
+        visibleMissing !== undefined &&
+        (target < visibleMissing.from || target >= visibleMissing.to)
+      ) {
+        // The top of the viewport is over a loaded row but the missing range
+        // below it is what the person can see; ask at its near edge.
+        const page = nextPageForRows(retained, loaded, visibleMissing.from, BLOCK_ROWS_PAGE)
+        if (page === null) continue
+        this._requestBlockRowsPage(entryId, page.fromRow, page.rowLimit)
+        continue
+      }
+      // WHAT IS MISSING, not what is between the first and last loaded row.
+      const page = nextPageForRows(retained, loaded, target, BLOCK_ROWS_PAGE)
+      if (page === null) continue
+      this._requestBlockRowsPage(entryId, page.fromRow, page.rowLimit)
+    }
+  }
+
+  /** Watch the scroller: the transcript's pages follow the person's
+   *  position, so a page is fetched when its block comes near the viewport
+   *  rather than all of them at reconnect. */
+  private _installLazyRows(): void {
+    const area = this.scrollback?.scrollbackArea
+    if (!area) return
+    this._lazyScrollUnsub?.()
+    const onScroll = (): void => {
+      if (this._lazyScrollRaf !== null) return
+      this._lazyScrollRaf = requestAnimationFrame(() => {
+        this._lazyScrollRaf = null
+        this._loadVisibleBlockRows()
+      })
+    }
+    area.addEventListener('scroll', onScroll, { passive: true })
+    this._lazyScrollUnsub = () => {
+      area.removeEventListener('scroll', onScroll)
+      if (this._lazyScrollRaf !== null) {
+        cancelAnimationFrame(this._lazyScrollRaf)
+        this._lazyScrollRaf = null
+      }
+    }
+  }
+
   /** Fetch one entry's stored rows, paint them, and follow the tail —
    *  everything a block.grew/block.closed notification's delivery does.
    *  Repeated growth notifications share one in-flight read and set one
@@ -10310,10 +12246,22 @@ export class TerminalContent extends BasePaneContent {
    *  `_ensureBlockRows` waits for the whole chain instead of reading
    *  `.cmd-output` before the final stored rows are ready. The pending flag
    *  is state, not a timer, so the last growth cannot be dropped. */
-  private _refreshBlockRows(entryId: string, final = false): Promise<void> {
+  private _refreshBlockRows(
+    entryId: string,
+    final = false,
+    known?: BlockRowsMetadata,
+  ): Promise<void> {
     if (final) {
       const closing = this._blockRowsFinalPending.get(entryId)
-      if (closing) return closing
+      if (closing) {
+        // A SECOND close for one block means its stored rows changed after
+        // the read the first one asked for — a late output start written to
+        // an artifact that was already sealed (nocx-4y82c.1.11). The card
+        // must read again, or it keeps the echo it froze; the read in flight
+        // was asked for before that write.
+        this._blockRowsRefreshPending.add(entryId)
+        return closing
+      }
     }
 
     const active = this._blockRowsInFlight.get(entryId)
@@ -10333,55 +12281,106 @@ export class TerminalContent extends BasePaneContent {
     }
 
     this._blockRowsRefreshPending.delete(entryId)
-    const fetch: Promise<void> = blockRowsForEntry(this.client, entryId).then((read) => {
-      if (this._disposed) return
-      const sb = this.scrollback
-      if (!sb) return
-      // `absent` is the store keeping no rows for this block — nothing to
-      // paint, and nothing wrong. `unreadable` is output that did not reach
-      // the pane, and it is SAID, on the block and in the log, never drawn
-      // as an empty body (nocx-2v80t.3.27). Only the newest read for the
-      // entry may say it: an older fetch failing after a newer one was
-      // dispatched is not the block's current truth.
-      if (read.kind === 'absent') return
-      if (read.kind === 'unreadable') {
-        log.warn("nocx: a block's stored rows could not be read", {
-          entry: entryId,
-          reason: read.reason,
-        })
-        if (
-          this._blockRowsInFlight.get(entryId) === tracked &&
-          !this._blockRowsRefreshPending.has(entryId)
-        ) {
-          sb.blockManager.markRowsUnreadable(entryId, read.reason)
+    const current = this._storedRowsOf(entryId)
+    const fetch: Promise<void> = this._readBlockRowsForRefresh(entryId, current, known).then(
+      (read) => {
+        if (this._disposed || this._blockRowsInFlight.get(entryId) !== tracked) return
+        const sb = this.scrollback
+        if (!sb) return
+        // `absent` is the store keeping no rows for this block — nothing to
+        // paint, and nothing wrong. `unreadable` is output that did not reach
+        // the pane, and it is SAID, on the block and in the log, never drawn
+        // as an empty body (nocx-2v80t.3.27). Only the newest read for the
+        // entry may say it: an older fetch failing after a newer one was
+        // dispatched is not the block's current truth.
+        if (read.kind === 'absent') return
+        if (read.kind === 'unreadable') {
+          log.warn("nocx: a block's stored rows could not be read", {
+            entry: entryId,
+            reason: read.reason,
+          })
+          if (
+            this._blockRowsInFlight.get(entryId) === tracked &&
+            !this._blockRowsRefreshPending.has(entryId)
+          ) {
+            sb.blockManager.markRowsUnreadable(entryId, read.reason)
+          }
+          return
         }
-        return
-      }
-      const rows = read.rows
-      if (!this._active) {
-        sb.blockManager.applyStoredRows(entryId, rows)
-        return
-      }
-      // The rows arrive asynchronously, well after the block that owns
-      // them has already been laid out — a running block's own live
-      // growth is followed inline (controller.ts's own height guard), but
-      // this delivery is a SEPARATE mutation the controller does not see
-      // on its own. Without settling around it, a block that grows once
-      // its stream lands pushes the viewport away from the tail a person
-      // was following, silently (nocx-2v80t.3.19).
-      sb.settleAround(() => {
-        sb.blockManager.applyStoredRows(entryId, rows)
-        sb.scrollToBottomIfFollowing()
-      })
-    })
-    const tracked = fetch.finally(() => {
-      if (this._blockRowsInFlight.get(entryId) !== tracked) return
-      if (this._blockRowsRefreshPending.delete(entryId)) {
-        this._blockRowsInFlight.delete(entryId)
-        return this._refreshBlockRows(entryId)
-      }
-      this._blockRowsInFlight.delete(entryId)
-    })
+        // A paged read is one WINDOW of the block, never the whole body: join
+        // it with what is already painted so a growth notification that names
+        // the newest rows cannot blank the pages above them (ADR-y45sp41c).
+        const rows = mergeStoredBlockRows(this._storedRowsOf(entryId) ?? current, read.rows)
+        // A RESTORED block has no BlockRecord: applyStoredRows would park its
+        // rows in a queue nothing flushes. It lives in _restoredRows and is
+        // painted through the element's own door (ADR-8rt54tx2).
+        if (sb.blockManager.blockForAttempt(entryId) === null && this._restoredRows.has(entryId)) {
+          this._paintBlockRows(entryId, rows)
+          this._loadVisibleBlockRows()
+          return
+        }
+        if (!this._active) {
+          sb.blockManager.applyStoredRows(entryId, rows)
+          return
+        }
+        // The rows arrive asynchronously, well after the block that owns
+        // them has already been laid out — a running block's own live
+        // growth is followed inline (controller.ts's own height guard), but
+        // this delivery is a SEPARATE mutation the controller does not see
+        // on its own. Without holding the tail around it, a block that grows
+        // once its stream lands pushes the viewport away from the tail a
+        // person was following, silently (nocx-2v80t.3.19).
+        //
+        // ONE DOOR, AND NOTHING ANIMATED (owner, 2026-11-08: "like Warp, no
+        // animation"). A running block's rows land above the live end, where
+        // the push down and the scroll that follows cancel for every row on
+        // screen; a frozen block's late rows land above the fold and cost the
+        // person nothing either. Both are applied and the tail re-pinned in one
+        // task, so the frame that paints shows the new rows where they will
+        // stay — ScrollbackController.settleAtTail is the whole rule.
+        //
+        // A running block's rows are also bounded by the screen this pane has
+        // painted: the record is written when a row leaves the emulator's
+        // screen, and the frame showing it gone can still be in flight, so the
+        // delivery may name rows this pane is still painting in the grid below.
+        // The pending frame is painted first and the rows past it are held
+        // (BlockManager.applyStoredRows's `upTo`), which is what keeps the body
+        // one continuous run of rows.
+        // ONE OWNER OF "WHICH BLOCK HOLDS THE GRID" (nocx-4y82c.1.1): liveBlock
+        // — the block the live container is inside — not the running slot. The
+        // logical freeze clears the slot while the card still owns the grid, and
+        // a delivery landing in that window must still be held against the
+        // painted screen (an unbound running block is that same block, before
+        // its attempt is named).
+        const live = sb.blockManager.liveBlock
+        if (live !== null && (live.attemptId === entryId || live.attemptId === undefined)) {
+          // THE HOLD IS THIS DELIVERY'S ANSWER ABOUT THE LIVE SCREEN, asked
+          // after the frame in flight has been painted, and null when there is
+          // no live screen to answer for (`_rowsTheScreenPassed`) — in which
+          // case the body takes every row the record holds, in this same paint.
+          // e2e/connection-overlay.spec.ts: a record delivered across a daemon
+          // cut used to be held against the screen the pane had before it, and
+          // the block kept the eight rows that screen had passed out of
+          // forty-one for the rest of the command.
+          this._flushPendingPaint()
+          const upTo = this._rowsTheScreenPassed(live)
+          sb.settleAround(() => {
+            sb.blockManager.applyStoredRows(entryId, rows, upTo)
+            sb.scrollToBottomIfFollowing()
+          })
+        } else {
+          sb.settleAround(() => {
+            sb.blockManager.applyStoredRows(entryId, rows)
+            sb.scrollToBottomIfFollowing()
+          })
+        }
+        // ONE DEMAND LOOP: a growth read that brought only part of the new
+        // rows does not wait for another notification. The viewport decides
+        // what is still missing (ADR-ywzcpbqe).
+        this._loadVisibleBlockRows()
+      },
+    )
+    const tracked = fetch.finally(() => this._finishBlockRowsRead(entryId, tracked, 'refresh'))
     this._blockRowsInFlight.set(entryId, tracked)
     if (final) {
       this._blockRowsFinalPending.set(entryId, tracked)
@@ -10425,6 +12424,9 @@ export class TerminalContent extends BasePaneContent {
    *  renderer clamps the text to the wire bound and states how much more
    *  the block holds — never a silent truncation. */
   private _onBlockFrozen(rec: BlockRecord): void {
+    // The freeze REPLACED the running element; the index must point at the
+    // new one or it keeps the detached element (and its rows) alive.
+    if (rec.attemptId !== undefined) this._registerBlock(rec.attemptId, rec.el, rec)
     // A newer freeze is a different owner, and it cannot inherit an ask the
     // person made over the previous one.
     this._pendingAutomaticAttachment = null

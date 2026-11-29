@@ -43,6 +43,7 @@ import type { SessionEffect } from './generated/session.effect'
 import {
   BasePaneContent,
   SURFACE_TERMINAL,
+  type ActiveOrigin,
   type ContentDescriptor,
   type PaneHost,
   type ContentViewport,
@@ -313,17 +314,61 @@ describe('PaneManager', () => {
     expect(sshHooks.createBranchSource).toBe(createBranchSource)
   })
 
-  // ── closing detaches the session and activates a neighbour ──────────────
-  it('detaches the session when the active tab is closed', async () => {
+  // ── closing ends the session and activates a neighbour ──────────────
+  it('ends the session when the active tab is closed', async () => {
     const { client, manager } = await mountPaneManager()
 
     const session = client._sessions[0]
     manager.closeActivePane()
 
-    // Closing level-1 chrome drops only this attachment. The helper process
-    // remains in its inventory for a later reattach.
-    expect(session.detach).toHaveBeenCalled()
-    expect(session.close).not.toHaveBeenCalled()
+    expect(session.close).toHaveBeenCalledOnce()
+    expect(session.detach).not.toHaveBeenCalled()
+  })
+
+  it('closes an idle SSH tab immediately without confirmation or a remote acknowledgement', async () => {
+    const { client, manager, bar } = await mountPaneManager()
+    const content = manager.activeTerminalContent()!
+    vi.spyOn(content, 'liveWork').mockReturnValue({ command: null, host: 'user@host' })
+    client._sessions[0].close.mockImplementation(() => {})
+
+    manager.closeActivePane()
+
+    expect(showConfirmMock).not.toHaveBeenCalled()
+    expect(bar.querySelectorAll('.nocx-tab')).toHaveLength(0)
+    expect(client._sessions[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('shows a failed termination instead of claiming the session ended', async () => {
+    const { client, manager } = await mountPaneManager()
+    client._sessions[0].close.mockImplementation((failed?: (error: unknown) => void) => {
+      failed?.(new Error('hangup failed'))
+    })
+    manager.closeActivePane()
+    expect(showToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'danger',
+        message: expect.stringContaining('may still be running') as string,
+      }),
+    )
+  })
+
+  it('disposal releases the attachment without ending the session', async () => {
+    const { client, manager } = await mountPaneManager()
+    manager.activeTerminalContent()?.dispose()
+    expect(client._sessions[0].detach).toHaveBeenCalledOnce()
+    expect(client._sessions[0].close).not.toHaveBeenCalled()
+  })
+
+  it('asks before ending a running command and cancelling keeps it alive', async () => {
+    showConfirmMock.mockResolvedValue(false)
+    const { client, manager } = await mountPaneManager()
+    const content = manager.activeTerminalContent()!
+    vi.spyOn(content, 'liveWork').mockReturnValue({ command: 'sleep 100000', host: null })
+    manager.closeActivePane()
+    await vi.waitFor(() => expect(showConfirmMock).toHaveBeenCalled())
+    expect(String(showConfirmMock.mock.calls[0][0])).toContain('sleep 100000')
+    expect(client._sessions[0].close).not.toHaveBeenCalled()
+    expect(client._sessions[0].detach).not.toHaveBeenCalled()
   })
 
   it('activates a neighbour tab when the active tab is closed', async () => {
@@ -401,6 +446,31 @@ describe('PaneManager', () => {
     expect(rows.panes).toHaveLength(1)
   })
 
+  // nocx-v408b. THE REPLACEMENT IS THE TAB IN FRONT, and that is not a
+  // detail of how it is drawn: `.pane` is `visibility: hidden` until it is the
+  // active one (styles/base.css), so a replacement the renderer adopts without
+  // activating is a tab whose pane shows nothing at all — no prompt, no
+  // composer, nothing to type into.
+  it('makes the replacement tab the one in front, so its pane is visible (nocx-v408b)', async () => {
+    const { client, manager, bar, panes } = await mountPaneManager()
+
+    manager.closeActivePane()
+    await vi.waitFor(() => {
+      expect(bar.querySelectorAll('.nocx-tab').length).toBe(1)
+      expect(client.openSession).toHaveBeenCalledTimes(2)
+    })
+
+    // The strip says it is the tab in front…
+    expect(bar.querySelectorAll('.nocx-tab')[0].getAttribute('aria-selected')).toBe('true')
+    // …the window agrees, and that is what makes the pane the visible one…
+    const paneElements = panes.querySelectorAll<HTMLElement>('.pane')
+    expect(paneElements).toHaveLength(1)
+    expect(paneElements[0].classList.contains('active')).toBe(true)
+    expect(manager.activePaneElement()).toBe(paneElements[0])
+    // …and the replacement mounted the editor a command is typed into.
+    expect(paneElements[0].querySelector('.nocx-editor-input')).not.toBeNull()
+  })
+
   // ── a session's name to a person (nocx-vnzek) ─────────────────────────
 
   it('names a session with the same words the tab strip shows, and nothing for one it does not hold', async () => {
@@ -417,6 +487,23 @@ describe('PaneManager', () => {
     // A session no pane holds cannot be named — and the id is not a
     // fallback, because the id is what this exists to keep off the screen.
     expect(manager.sessionDisplayName('mock-sid-does-not-exist')).toBeNull()
+  })
+
+  // ── what a saved connection is called (nocx-ouru5.1.2) ────────────────
+  it('names an SSH tab after the saved connection, with its host beside it', async () => {
+    const { manager, bar } = await mountPaneManager()
+
+    manager.newSSHPane('ssh:test:1', 'host.example.com', 'dev', undefined, 'Production')
+    await vi.waitFor(() => expect(bar.querySelectorAll('.nocx-tab').length).toBe(2))
+    const titled = (): (string | null)[] =>
+      [...bar.querySelectorAll('.nocx-tab-title')].map((t) => t.textContent ?? null)
+    // The name first, the host beside it: the owner saw the bare IP.
+    await vi.waitFor(() => expect(titled()[1]).toBe('Production · host.example.com'))
+
+    // A connection with no name keeps the host alone.
+    manager.newSSHPane('ssh:test:2', 'plain.example.com')
+    await vi.waitFor(() => expect(bar.querySelectorAll('.nocx-tab').length).toBe(3))
+    await vi.waitFor(() => expect(titled()[2]).toBe('plain.example.com'))
   })
 
   // ── where a session IS, in words (nocx-njn8s) ─────────────────────────
@@ -982,7 +1069,7 @@ describe('PaneManager', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true }))
 
     // The attachment dies with the chrome, while the helper session survives.
-    expect(session.detach).toHaveBeenCalled()
+    expect(session.close).toHaveBeenCalled()
     // The strip is never left empty, but the tab that fills it is the
     // backend's replacement and lands a round trip later.
     await vi.waitFor(() => {
@@ -1090,7 +1177,7 @@ describe('PaneManager', () => {
     tabButtons[0].dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }))
 
     // Check it was closed
-    expect(session0.detach).toHaveBeenCalled()
+    expect(session0.close).toHaveBeenCalled()
     expect(bar.querySelectorAll('.nocx-tab').length).toBe(1)
   })
 
@@ -1117,9 +1204,7 @@ describe('PaneManager', () => {
     await vi.waitFor(() => {
       expect(client.notifyPaneClosed).toHaveBeenCalledWith(first)
     })
-    // The same close-tab gesture also drops only the local attachment; the
-    // layout close below is durable-container bookkeeping, not session end.
-    expect(client._sessions[0].detach).toHaveBeenCalled()
+    expect(client._sessions[0].close).toHaveBeenCalledOnce()
     expect(client.notifyPaneClosed).not.toHaveBeenCalledWith(second)
 
     // Close the remaining tab: its own id is announced, and the replacement
@@ -1369,24 +1454,11 @@ describe('PaneManager', () => {
     expect(cb.writeText).toHaveBeenCalledWith('osc52 payload')
   })
 
-  it('pastes on right-click (contextmenu event)', async () => {
-    const cb = makeClipboard({
-      readText: vi.fn().mockResolvedValue('right-click text'),
-    })
-    const { bar, client } = await mountPaneManager(undefined, cb)
-
-    await Promise.resolve()
-    const session = client._sessions[0]
-    if (!session) throw new Error('session not opened')
-
-    const pane = bar.parentElement!.querySelector('.pane.active')!
-    pane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
-
-    await vi.waitFor(() => {
-      expect(cb.readText).toHaveBeenCalled()
-    })
-    await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', 'right-click text'))
-  })
+  // A RIGHT-CLICK IS NOT A PASTE any more (nocx-a9x6u): the gesture was taken
+  // off the whole pane, and the pane's own handler is asserted where it lives —
+  // terminal-content.test.ts, "a right-click in the terminal is not a paste".
+  // The paste path that remains is the middle button, and the two tests below
+  // are about its multi-line confirmation.
 
   it('pastes on middle-click', async () => {
     const cb = makeClipboard({
@@ -1425,7 +1497,7 @@ describe('PaneManager', () => {
     // Default _bufferType is 'normal'.
     confirm.mockResolvedValueOnce(false)
     const pane = bar.parentElement!.querySelector('.pane.active')!
-    pane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    pane.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }))
 
     await vi.waitFor(() => {
       expect(cb.readText).toHaveBeenCalled()
@@ -1435,7 +1507,7 @@ describe('PaneManager', () => {
 
     // Now confirm.
     confirm.mockResolvedValueOnce(true)
-    pane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    pane.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }))
     await vi.waitFor(() => {
       expect(session.intent).toHaveBeenCalledWith('paste', 'line1\nline2')
     })
@@ -1458,7 +1530,7 @@ describe('PaneManager', () => {
     fireFrameMetadata(client._sessions[0], 1, { bufferKind: 'alternate' })
 
     const pane = bar.parentElement!.querySelector('.pane.active')!
-    pane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    pane.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }))
 
     await vi.waitFor(() => {
       expect(cb.readText).toHaveBeenCalled()
@@ -2687,7 +2759,7 @@ describe('closing a tab that opened other tabs', () => {
     clickClose(bar, 0)
 
     await vi.waitFor(() => {
-      expect(opened[0].detach).toHaveBeenCalled()
+      expect(opened[0].close).toHaveBeenCalled()
     })
     expect(opened[1].detach).not.toHaveBeenCalled()
     expect(bar.querySelectorAll('.nocx-tab').length).toBe(1)
@@ -2704,7 +2776,7 @@ describe('closing a tab that opened other tabs', () => {
     clickClose(bar, 1)
 
     await vi.waitFor(() => {
-      expect(opened[1].detach).toHaveBeenCalled()
+      expect(opened[1].close).toHaveBeenCalled()
     })
     expect(showConfirmMock).not.toHaveBeenCalled()
   })
@@ -2820,8 +2892,8 @@ describe('closing a workspace names what is live before anything dies (nocx-isop
 
     await manager.closeWorkspace('ansible-rollout', members)
 
-    expect(client._sessions[1].detach).toHaveBeenCalled()
-    expect(client._sessions[2].detach).toHaveBeenCalled()
+    expect(client._sessions[1].close).toHaveBeenCalled()
+    expect(client._sessions[2].close).toHaveBeenCalled()
     // The tab in another workspace is untouched — the close takes the
     // workspace's members and never a neighbour's.
     expect(client._sessions[0].detach).not.toHaveBeenCalled()
@@ -3042,7 +3114,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId: sessionIDs[index],
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3167,7 +3239,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId,
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3219,7 +3291,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId: '4123456789abcdef0011223344556677',
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3308,6 +3380,108 @@ describe('anyLocalSession — a live answer, never a latch', () => {
     })
 
     expect(manager.anyLocalSession()).toBeNull()
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A frozen origin rides the LIVE connection (ALX-1793 round 1, B1)
+//
+// A viewer tab (and a Git diff tab) answers the origin it was opened from:
+// `cwdFollow: false` and no `connection`, because a snapshot must not go
+// stale. Every origin consumer gates on `helperGate`, which reads a missing
+// observation as `starting` — so taken at face value, activating the viewer of
+// a SERVING SSH file looked like a connection whose helper had never reported,
+// and the Files panel closed the binding the viewer was reading through.
+// The pane manager answers with the terminal's live axis instead.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('activeOrigin — a frozen origin carries the live connection', () => {
+  /** A viewer's answer: the machine, frozen, and no connection of its own. */
+  class FrozenOriginContent extends BasePaneContent {
+    constructor(private readonly frozen: Omit<ActiveOrigin, 'paneId'>) {
+      super()
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    async mount(_target: HTMLElement, _host: PaneHost, _signal: AbortSignal): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    dispose(): void {}
+    activeOrigin(): Omit<ActiveOrigin, 'paneId'> {
+      return this.frozen
+    }
+  }
+
+  function observation(
+    paneId: string,
+    helper: import('./generated/pane.connection').PaneConnection['helper'],
+    epoch: number,
+  ): import('./generated/pane.connection').PaneConnection {
+    return {
+      paneId,
+      connectionId: 'conn-1',
+      connectionEpoch: epoch,
+      generation: 1,
+      instanceId: 'test-instance',
+      helper,
+      transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+      attempt: { shown: 'none', candidate: 'none', reason: '' },
+      observedAt: new Date().toISOString(),
+    }
+  }
+
+  it('answers the terminal’s axis for the viewer of its file, and follows a pause', async () => {
+    const { client, manager } = await mountPaneManager()
+    manager.newSSHPane('ssh:test:1', 'host.example.com')
+    await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
+
+    const terminal = manager.activeTerminalContent()
+    expect(terminal).not.toBeNull()
+    const sessionId = terminal!.activeOrigin()!.sessionId
+    const backendPane = terminal!.backendPaneId
+    client._firePaneConnection(observation(backendPane, { state: 'serving', action: 'none' }, 1))
+    await vi.waitFor(() => {
+      expect(manager.activeOrigin()?.connection?.helper.state).toBe('serving')
+    })
+
+    // The viewer tab: same session, frozen origin, no connection of its own.
+    manager.openPane(
+      new FrozenOriginContent({
+        sessionId,
+        kind: 'ssh',
+        cwd: '/home/dev',
+        cwdVerified: true,
+        cwdFollow: false,
+        host: 'host.example.com',
+      }),
+      {
+        surfaceType: 'file.viewer' as unknown as SurfaceType,
+        singletonKey: null,
+        restoreDescriptor: null,
+        supportsAttention: false,
+        defaultTitle: 'File',
+      },
+    )
+
+    expect(manager.activeOrigin()?.cwdFollow).toBe(false)
+    expect(manager.activeOrigin()?.connection?.helper.state).toBe('serving')
+
+    // A break of the terminal's connection is visible FROM THE VIEWER: the
+    // axis is read live, never copied into the snapshot.
+    client._firePaneConnection(
+      observation(backendPane, { state: 'paused', reason: 'connection', action: 'none' }, 2),
+    )
+    await vi.waitFor(() => {
+      expect(manager.activeOrigin()?.connection?.helper.state).toBe('paused')
+    })
+  })
+
+  it('leaves a pane that answers for itself alone', async () => {
+    const { manager } = await mountPaneManager()
+    // A local terminal answers `connection: null` itself: the manager adds
+    // nothing and rewrites nothing.
+    const origin = manager.activeOrigin()
+    expect(origin?.kind).toBe('local')
+    expect(origin?.connection).toBeNull()
   })
 })
 
@@ -3628,6 +3802,8 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     pinned: false,
     layout: 'row',
     seenAt: null,
+    panelView: '',
+    panelCollapsed: false,
     ...over,
   })
 
@@ -3801,7 +3977,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3942,7 +4118,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3987,12 +4163,14 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
         expect(workerSession.onExit.mock.calls.length).toBe(1)
       })
 
-      // The worker's turn ends and its session is lost, which is the state the
-      // person was looking at: the tab stayed, with the card over its pane.
+      // The worker's turn ends and its session is lost, which is the state
+      // the person was looking at: the tab stays, and the connection's own
+      // head (not a renderer card) is where a loss is drawn.
       fireLostSession(workerSession)
       await vi.waitFor(() => {
-        expect(document.querySelector('.nocx-reconnect-offer')).not.toBeNull()
+        expect(stripPaneIDs(bar).length).toBe(before + 1)
       })
+      expect(document.querySelector('.nocx-reconnect-offer')).toBeNull()
 
       // THE CLOSE ITSELF: workers.close wrote the tab out of the content store
       // and told this window — the frame the backend sends, on the socket this
@@ -4057,7 +4235,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },

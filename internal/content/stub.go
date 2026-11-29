@@ -63,15 +63,6 @@ func (s *Stub) APIRuns() APIRunRepository {
 	return &apiRunStub{log: s.log}
 }
 
-// SkillChecks returns a stub skill-check repository. A store that is not
-// there has no check for anybody — Get says so without an error, which is
-// the same true-sentence-not-a-failure stance Reconcile's empty Pending set
-// takes for a store that never opened.
-func (s *Stub) SkillChecks() SkillCheckRepository {
-	s.log.Info("content stub: SkillChecks called (no-op)")
-	return &skillCheckStub{log: s.log}
-}
-
 // SessionOutput returns a stub recorder. It is what the terminal runs with
 // when the content key could not be read: history.status already says the
 // store is not running, and the stance below says the consequence a detached
@@ -179,30 +170,6 @@ func (s *apiRunStub) Delete(_ context.Context, id int64) error {
 
 var _ APIRunRepository = (*apiRunStub)(nil)
 
-type skillCheckStub struct {
-	log log.Logger
-}
-
-var _ SkillCheckRepository = (*skillCheckStub)(nil)
-
-func (s *skillCheckStub) Put(_ context.Context, check SkillCheck) error {
-	s.log.Info("content stub: SkillCheckRepository.Put", "name", check.Name)
-	return ErrNotImplemented
-}
-
-// Get answers found=false with a nil error: with no store there is no
-// check, and "nobody has checked this" is true of every name, not a
-// failure the caller must special-case away from a broken store.
-func (s *skillCheckStub) Get(_ context.Context, name string) (SkillCheck, bool, error) {
-	s.log.Info("content stub: SkillCheckRepository.Get", "name", name)
-	return SkillCheck{}, false, nil
-}
-
-func (s *skillCheckStub) Delete(_ context.Context, name string) error {
-	s.log.Info("content stub: SkillCheckRepository.Delete", "name", name)
-	return ErrNotImplemented
-}
-
 // workerCheckoutStub implements WorkerCheckoutRepository for the stub.
 type workerCheckoutStub struct {
 	log log.Logger
@@ -267,6 +234,14 @@ func (s *Stub) Close() error {
 var _ LedgerRepository = (*ledgerStub)(nil)
 
 // ledgerStub implements LedgerRepository for the stub.
+func (s *ledgerStub) PinConversationModel(context.Context, string, string, string) error {
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) ConversationModel(context.Context, string, string) (string, error) {
+	return "", ErrNotImplemented
+}
+
 type ledgerStub struct {
 	log log.Logger
 }
@@ -281,6 +256,16 @@ func (s *ledgerStub) ApplyLifecycleFrame(ctx context.Context, sessionID string, 
 	// The frame is the kernel's as well as the store's: it is applied, and
 	// with no store there is nothing to record and nothing that can fail.
 	return apply(ctx)
+}
+
+func (s *ledgerStub) SessionRoute(_ context.Context, sessionID string) (*SessionRoute, bool, error) {
+	s.log.Info("content stub: LedgerRepository.SessionRoute", "id", sessionID)
+	return nil, false, nil
+}
+
+func (s *ledgerStub) LifecycleCursor(ctx context.Context, sessionID string) (uint64, bool, error) {
+	s.log.Info("content stub: LedgerRepository.LifecycleCursor", "id", sessionID)
+	return 0, false, nil
 }
 
 func (s *ledgerStub) LifecycleReconciled(ctx context.Context, sessionID string) error {
@@ -403,6 +388,12 @@ func (s *ledgerStub) RecordBlockRowsFence(_ context.Context, in RecordBlockRowsF
 	return ErrNotImplemented
 }
 
+func (s *ledgerStub) RecordBlockRowsOutputStart(_ context.Context, in RecordBlockRowsOutputStart) error {
+	s.log.Info("content stub: LedgerRepository.RecordBlockRowsOutputStart",
+		"entry", in.EntryID, "artifact", in.ArtifactID, "row", in.Row)
+	return ErrNotImplemented
+}
+
 func (s *ledgerStub) OpenBlockRowsForSession(_ context.Context, sessionID string) (OpenBlockRowsEntry, error) {
 	s.log.Info("content stub: LedgerRepository.OpenBlockRowsForSession", "session", sessionID)
 	// No database behind the stub holds an open block, so the honest
@@ -424,6 +415,11 @@ func (s *ledgerStub) AppendChunk(_ context.Context, artifactID string, seq int, 
 
 func (s *ledgerStub) Artifact(_ context.Context, id string) (*Artifact, error) {
 	s.log.Info("content stub: LedgerRepository.Artifact", "id", id)
+	return nil, ErrNotImplemented
+}
+
+func (s *ledgerStub) ArtifactRange(_ context.Context, id string, fromRow uint64, rowLimit int) (*ArtifactRange, error) {
+	s.log.Info("content stub: LedgerRepository.ArtifactRange", "id", id, "fromRow", fromRow, "rowLimit", rowLimit)
 	return nil, ErrNotImplemented
 }
 
@@ -457,14 +453,19 @@ func (s *ledgerStub) OpenProse(_ context.Context, turnID string, runID int64) (P
 	return ProseBlock{}, ErrNotImplemented
 }
 
-func (s *ledgerStub) PriorTurns(_ context.Context, paneID, beforeEntryID string) ([]PriorTurn, error) {
-	s.log.Info("content stub: LedgerRepository.PriorTurns", "pane", paneID, "before", beforeEntryID)
-	return nil, ErrNotImplemented
-}
-
 func (s *ledgerStub) SealProse(_ context.Context, entryID string) error {
 	s.log.Info("content stub: LedgerRepository.SealProse", "entry", entryID)
 	return ErrNotImplemented
+}
+
+func (s *ledgerStub) SteerTarget(_ context.Context, runID int64) (SteerTarget, error) {
+	s.log.Info("content stub: LedgerRepository.SteerTarget", "run", runID)
+	return SteerTarget{}, ErrNotImplemented
+}
+
+func (s *ledgerStub) SubmitSteer(_ context.Context, turnID string, runID int64, text string) (ProseBlock, error) {
+	s.log.Info("content stub: LedgerRepository.SubmitSteer", "turn", turnID, "run", runID, "chars", len(text))
+	return ProseBlock{}, ErrNotImplemented
 }
 
 func (s *ledgerStub) SubmitAgentAsk(_ context.Context, in AgentAsk) (AgentAskResult, error) {
@@ -559,6 +560,11 @@ func (s *layoutStub) RecolourTab(_ context.Context, id string, _ *string) (Tab, 
 
 func (s *layoutStub) PinTab(_ context.Context, id string, pinned bool) (Tab, error) {
 	s.log.Info("content stub: LayoutRepository.PinTab", "id", id, "pinned", pinned)
+	return Tab{}, ErrNotImplemented
+}
+
+func (s *layoutStub) SetTabPanel(_ context.Context, id, view string, collapsed bool) (Tab, error) {
+	s.log.Info("content stub: LayoutRepository.SetTabPanel", "id", id, "view", view, "collapsed", collapsed)
 	return Tab{}, ErrNotImplemented
 }
 

@@ -137,14 +137,18 @@ type SSHSpawnRequest struct {
 	// which key the caller expects. See proto.SSHSpawnParams.
 	AcceptOnTrust      bool
 	HostKeyFingerprint string
+	// Reconnect asks the spawner to close the destination's existing
+	// connection before it opens the shell (design §5.3: "Reconnect closes the
+	// socket first"). A stalled connection is still pooled, so without this the
+	// shell joins it and parks behind the dead flow.
+	Reconnect bool
 	// Shell is the far shell the launcher is built for.
 	Shell proto.SSHShellKind
-	// Mode is the caller's integration intent, carried through UNINTERPRETED.
-	// The gate that decides whether a mode integrates is
-	// profile.DesiredMode.DeliversScripts() and it has one owner: the spawner
-	// asks it, in the build-tagged file, because internal/profile is reachable
-	// only from a tagged helper and a second copy of the predicate here would
-	// be a second answer to one question (AD-8).
+	// Mode is the integration method the HOST keeps, carried through
+	// UNINTERPRETED. The gate that decides whether a mode integrates is
+	// hostmode.Mode.DeliversScripts() and it has one owner: the spawner asks
+	// it, in the build-tagged file, and a second copy of the predicate here
+	// would be a second answer to one question (AD-8).
 	Mode proto.SSHMode
 	// AgentToolEndpoint is THIS request's own tool endpoint on the helper's
 	// machine: what every connection arriving on the far-side tool socket is
@@ -178,13 +182,15 @@ type SSHSpawnRequest struct {
 	// refused by name, or answered with a session whose lifecycle window does
 	// not exist and whose `adopt-lifecycle` is therefore null.
 	Lifecycle *proto.LifecycleLaunch
-	// KeepaliveInterval and KeepaliveCountMax arm this session's own prober,
-	// on exactly the terms ssh.ConnectConfig's fields already state for the
-	// coordinator's non-helper dials — zero disables it. They travel per
-	// request because the helper now holds the connection (ADR-0057) and has
-	// no profile of its own to read an interval from (nocx-y6fh7 item 6).
+	// KeepaliveInterval is how often the connection this session rides should
+	// be probed, on exactly the terms ssh.ConnectConfig's field already states
+	// for the coordinator's non-helper dials — zero means the connection
+	// manager's own default, never "no probing": since nocx-oalo1.4.3 the
+	// connection's ONE prober is the supervisor's, and a profile's silence has
+	// no say in whether a connection is watched. It travels per request
+	// because the helper holds the connection (ADR-0057) and has no profile of
+	// its own to read an interval from (nocx-y6fh7 item 6).
 	KeepaliveInterval time.Duration
-	KeepaliveCountMax int
 	// OnLiveness is called every time this session's prober learns something
 	// about the far end's reachability, for as long as the channel is open:
 	// whether it answered this round, and the round trip when it did (zero
@@ -348,7 +354,8 @@ type attachment struct {
 
 // hostSession is one PTY and everything the helper knows about it.
 type hostSession struct {
-	lifecycleWin *window
+	terminationMu sync.Mutex
+	lifecycleWin  *window
 	// lifecycleLaunch is the coordinator-minted identity this session's
 	// shell was started with, kept so a REPLACING coordinator can take the
 	// domain over instead of dropping every frame the shell sends
@@ -367,10 +374,34 @@ type hostSession struct {
 	// asked to honour it, not to publish it.
 	key              string
 	startedAt        time.Time
+	idleTTL          time.Duration
+	unattachedAt     time.Time // guarded by mu; reset only when last attachment leaves
+	expiring         bool      // guarded by mu; fences attach against expiry selection
 	launch           proto.LaunchRecord
 	proc             Process
 	lifecycleCounted bool // guarded by Service.mu; true while the row keeps the daemon alive
-	win              *window
+	// delivered, answers and withdrawn decide who may end a spawn's session,
+	// and all three are guarded by Service.mu because all three are decided in
+	// the critical sections that resolve, hand over and report the session's
+	// idempotency claim (nocx-ouru5.1.5; nocx-ouru5.1.9 for the counting).
+	//
+	//   - answers counts the answers that name this session and have not been
+	//     reported yet: the spawn that made it, plus every retry the claim has
+	//     handed it to. Ownership is a fact about the SET — a retry is given the
+	//     id before its own answer is written, so that answer may still be the
+	//     one that reaches somebody.
+	//   - delivered is true once one of those answers was written to a caller
+	//     that was still there. From then on the session is that caller's, and
+	//     no later answer's failure may end it.
+	//   - withdrawn is true once the last answer has been reported as reaching
+	//     nobody and the spawn that made the session has decided to end it. It
+	//     stops the claim from handing out a session that is about to be removed.
+	//
+	// delivered and withdrawn are never both true.
+	delivered bool
+	answers   int
+	withdrawn bool
+	win       *window
 	// runtime is this session's ONE terminal-state owner (ADR-0066): the
 	// emulator, the modes the program set, the committed geometry and the
 	// answers to the program's own questions. It is created in spawn before
@@ -594,14 +625,14 @@ func (s *hostSession) watchExit(now func() time.Time, notify func(proto.SessionE
 			status.Signal = sig.Signal()
 		}
 		// WHY this process ended, when code/signal alone read identically for
-		// two different facts (nocx-y6fh7 item 6, round 3): a keepalive
-		// prober giving up on an ssh session's own connection wraps its
-		// WaitErr in a type naming the cause (sshsvc.keepaliveLostError),
-		// probed here the SAME optional-interface way as ExitCode/Signal —
-		// this file has no build tag and must never import the ssh-tagged
-		// package that defines it. Everything else, including a local
-		// process's ordinary end and the far side hanging up with no
-		// status at all, answers no cause and Cause stays empty.
+		// two different facts: a shell whose streaming channel ended because
+		// the CONNECTION under it ended wraps its WaitErr in a type naming the
+		// cause (sshsvc.linkLostError), probed here the SAME
+		// optional-interface way as ExitCode/Signal — this file has no build
+		// tag and must never import the ssh-tagged package that defines it.
+		// Everything else, including a local process's ordinary end and the
+		// far side hanging up with no status at all, answers no cause and
+		// Cause stays empty.
 		var causer interface{ ExitCause() string }
 		if errors.As(err, &causer) {
 			status.Cause = proto.SessionExitCause(causer.ExitCause())
@@ -699,7 +730,7 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 	ctx, stop := context.WithCancel(context.Background())
 
 	s.mu.Lock()
-	if s.stopped {
+	if s.stopped || s.expiring {
 		s.mu.Unlock()
 		stop()
 		return proto.AttachResult{}, ErrNoSuchSession
@@ -1173,6 +1204,9 @@ func (s *hostSession) detach(sink Sink, att proto.AttachmentID) (bool, bool) {
 		return false, false
 	}
 	delete(s.attachments, att)
+	if len(s.attachments) == 0 {
+		s.unattachedAt = s.now()
+	}
 	released := false
 	if s.writerAtt == att && s.writer != nil {
 		s.writer = nil
@@ -1233,6 +1267,7 @@ func (s *hostSession) stopSubscriber(sub *subscriber) {
 // A nil sink releases everything, which is only shutdown (stop).
 func (s *hostSession) releaseConnection(sink Sink) {
 	s.mu.Lock()
+	hadAttachments := len(s.attachments) > 0
 	subs := make([]*subscriber, 0, len(s.subs))
 	for id, sub := range s.subs {
 		if sink != nil && sub.sink != sink {
@@ -1249,6 +1284,9 @@ func (s *hostSession) releaseConnection(sink Sink) {
 		if gone[att.subscriber] {
 			delete(s.attachments, id)
 		}
+	}
+	if hadAttachments && len(s.attachments) == 0 {
+		s.unattachedAt = s.now()
 	}
 	if s.writer != nil && gone[*s.writer] {
 		s.writer = nil
@@ -1312,7 +1350,7 @@ func (s *hostSession) write(sink Sink, f proto.SessionFrame) error {
 	return res.Err
 }
 
-func (s *hostSession) writeLifecycle(sink Sink, f proto.SessionFrame) error {
+func (s *hostSession) writeLifecycle(ctx context.Context, sink Sink, f proto.SessionFrame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sub, ok := s.subs[proto.SubscriberID(proto.SessionHex(f.Subscriber))]
@@ -1327,7 +1365,10 @@ func (s *hostSession) writeLifecycle(sink Sink, f proto.SessionFrame) error {
 	if carrier == nil {
 		return ErrNotAttached
 	}
-	_, err := carrier.Write(f.Payload)
+	n, err := carrier.Write(f.Payload)
+	nocxlog.From(ctx).Debug("lifecycle: helper carrier write completed",
+		"session", s.id.Session, "subscriber", sub.id,
+		"bytes", n, "requested_bytes", len(f.Payload), "error", err)
 	return err
 }
 

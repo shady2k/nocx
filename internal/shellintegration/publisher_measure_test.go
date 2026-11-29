@@ -286,9 +286,81 @@ import (
 // moved by the same three lines (the trap body sets it, the check reads it,
 // the exec refuses on it); `nocx.posix` publishes the same bytes, because its
 // wrapper has no resolution window to interrupt.
+//
+// The zsh end-of-run hook measured 93166 bytes (+217), still 63 calls
+// (nocx-ouru5.1.1): the zsh tier's fence moved into a hook of its own, forced
+// to the front of precmd_functions so it is written before any precmd hook the
+// user registered — which is what makes a shell's own title land after the
+// fence and survive. One script moved and the +217 is CODE (the new function
+// and the registration that puts it first); comments never reach these bytes,
+// because the published scripts are stripped at embed time (scripts.go). The
+// call count is unchanged because the same files are created and written as
+// before.
+//
+// The snapshot job's terminal handback measured 93216 bytes (+50), still 63
+// calls (nocx-evj4b.1.5): both script tiers' background snapshot job now gives
+// the terminal up before it runs — the bash tier's subshell takes `</dev/null`
+// and a subshell-level `2>/dev/null` (22 bytes), the zsh tier's function takes
+// `</dev/null >/dev/null 2>&1` (28 bytes). A job that inherits the pty keeps
+// the session's pty alive after the shell exits, and sshd ends a pty session by
+// draining that pty. The call count is unchanged: no file is added, removed or
+// written a second time.
+//
+// The interrupt's second witness measured 93780 bytes (+614), still 63 calls
+// (nocx-ouru5.1.11): a cancel window's wait no longer trusts the INT trap to
+// have run. The trap is deferred while a foreground child runs and CI saw its
+// own run lost outright (`bash: interrupt trap: line 2: unexpected EOF while
+// looking for matching `)'`), after which the open-question wait — which has no
+// deadline — never ended and the pane sat inside the wrapper with `^C` echoed
+// and nothing else. The wait's children report the interrupt themselves: a
+// child killed by SIGINT is 130, recorded by `__nocx_agent_note_int` after
+// every `sleep 1`, after the probe, and after the frame read. One helper, three
+// call sites and the flag that scopes them, in `nocx.bash` only — the zsh tier
+// polls with the `zselect` builtin and starts no child to read a death from,
+// and `nocx.posix` has no launch window at all.
+//
+// 2026-11-16, fourteenth move (nocx-a62cl.6.5): 93,830 -> 93,951, **+121**, and
+// `nocx.bash` again — the handshake wait is bounded by elapsed seconds instead
+// of ten rounds of a forked `sleep`, and the length prefix of an incoming
+// frame is read by one helper (`od -N4`) instead of a `dd | od | tr` pipeline.
+// The zsh and posix tiers still read a frame the way they did: neither is the
+// local pane's tier, and neither starts a child to poll. The 63-call maximum is
+// unchanged.
+//
+// 2026-11-16, fifteenth move (nocx-a62cl.6.5): 93,951 -> 93,965, **+14**, the
+// length prefix goes back to `dd bs=1 count=4 | od`: `od -N4` reads its input
+// through stdio, so on a socket it took the frame's body with its header and
+// ci-mac's nested bash child never sent prompt_ready. The elapsed-time wait
+// stays; the comment that says why dd is longer than the one it replaces.
+//
+// 2026-11-20, sixteenth move (nocx-pd55v): 93,965 -> 94,363, **+398**, and both
+// `nocx.bash` (41,930 -> 42,129) and `nocx.zsh` (34,460 -> 34,659) — the branch
+// that cancels an admitted enrolment withdraws the interval the admitted
+// enrolment opened. It is 199 bytes per script, which is what the comment
+// stripper leaves of the withdrawal: the `if (( __rc == 0 ))`, the withdrawal
+// frame, the read of its answer and the `fi`. The other half of the fix — the
+// check of the interrupt recorded while the resolution's answer was read — is in
+// the launch-setup block, and a published script never carries that block's
+// local form, so no published tier pays for it. The same fix moved the script
+// version 71 -> 72, which is a same-width token: the measured bytes are the same
+// on the 72 tree, and the bump is what makes them ARRIVE at a host whose agent
+// set did not change (nocx-pd55v, TestEnsureInstalledRemote_UpgradesAHostHoldingThePreviousScriptVersion).
+// No file is added, removed or written twice: the 63-call maximum is unchanged.
+//
+// 2026-11-20, seventeenth move (nocx-pd55v): 94,363 -> 94,147, **-216**, and
+// both `nocx.bash` (42,129 -> 42,021) and `nocx.zsh` (34,659 -> 34,551) — the
+// delivered branch above called two helpers that PUBLICATION strips, so the
+// branch that reaches a host printed `command not found` into the person's
+// remote shell on the one path it exists for. The teardown those helpers
+// perform is the resolution's — a published wrapper has no ticket to release
+// and no launch state to clear — so it is now a statement marker like the
+// setup block's, and a published script carries no call at all: three lines
+// removed per script, 108 bytes each. The local pane's bytes are unchanged,
+// which is what a marker that renders the same statement both ways buys. No
+// file is added, removed or written twice: the 63-call maximum is unchanged.
 const (
 	measuredMaxPublishCalls = 63
-	measuredMaxPublishBytes = 92949
+	measuredMaxPublishBytes = 94147
 
 	// measuredMaxBoundedResidue is the same figure for the worst attempt
 	// that is still inside the residue bounds the design asks P3 to enforce

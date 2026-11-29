@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -30,9 +32,11 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/vault"
 	gossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // fakeSecrets is the stanced resolver this file hands the handlers: one method,
@@ -77,8 +81,8 @@ type reverseFixture struct {
 
 func newReverseFixture(t *testing.T, material map[credential.SecretID][]byte) *reverseFixture {
 	t.Helper()
-	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
-	client, err := ssh.NewReal(log.NewSlogAdapter(nil), ssh.WithKnownHostsFile(knownHosts))
+	storagetest.SetHome(t, t.TempDir())
+	client, err := ssh.NewReal(log.NewSlogAdapter(nil))
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
 	}
@@ -559,6 +563,58 @@ func TestTheHostKeyHandlersRefuseWhatTheyCannotJudge(t *testing.T) {
 		if code := reverseRefusalCode(t, err); code != proto.ErrCodeBadParams {
 			t.Errorf("%s: code = %q, want %q", tc.name, code, proto.ErrCodeBadParams)
 		}
+	}
+}
+
+func TestTheHostKeyHandlerRefusesAStoreThatDoesNotParse(t *testing.T) {
+	f := newReverseFixture(t, nil)
+	key := newTestHostKey(t)
+
+	// A RECORDED, VALID KEY FOR THIS HOST AND A MALFORMED LINE ELSEWHERE. The
+	// record means the old read path answered `unknown` for a key it could
+	// not compare — first contact for a host that had contact — and the
+	// malformed line means nobody can say what the file records.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("home: %v", err)
+	}
+	store := filepath.Join(home, ".ssh", "known_hosts")
+	if mkdirErr := os.MkdirAll(filepath.Dir(store), 0o700); mkdirErr != nil {
+		t.Fatalf("prepare store dir: %v", mkdirErr)
+	}
+	if writeErr := os.WriteFile(store, []byte(
+		knownhosts.Line([]string{f.host}, key)+"\n"+
+			"db.example.com ssh-ed25519 not-base64!!\n"), 0o600); writeErr != nil {
+		t.Fatalf("write %s: %v", store, writeErr)
+	}
+
+	_, err = f.handlers.verifyHostKey(context.Background(), params(t, proto.VerifyHostKeyParams{
+		Host: f.host, Algorithm: key.Type(), Key: key.Marshal(),
+	}))
+	if err == nil {
+		t.Fatal("an unreadable store produced a host-key verdict")
+	}
+	if code := reverseRefusalCode(t, err); code != proto.ErrCodeKnownHostsInvalid {
+		t.Fatalf("code = %q, want %q", code, proto.ErrCodeKnownHostsInvalid)
+	}
+	var refusal *proto.Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("not a refusal: %v", err)
+	}
+	var details proto.KnownHostsFailure
+	if decodeErr := json.Unmarshal(refusal.Details, &details); decodeErr != nil {
+		t.Fatalf("details: %v", decodeErr)
+	}
+	if details.Path != store {
+		t.Errorf("details name %q, want %q", details.Path, store)
+	}
+	if details.Line != 2 {
+		t.Errorf("details name line %d, want 2 (the malformed line)", details.Line)
+	}
+	// The sentence is what a person reads when nothing else is shown, so it
+	// has to name the file and the line too.
+	if !strings.Contains(refusal.Message, store) || !strings.Contains(refusal.Message, ":2") {
+		t.Errorf("refusal message %q does not name %s:2", refusal.Message, store)
 	}
 }
 

@@ -191,6 +191,44 @@ __nocx_lc_resolve_probe() {
     return 1
 }
 
+# THE INTERRUPT HAS A SECOND WITNESS, and it does not depend on any trap
+# (nocx-ouru5.1.11). It lives here, above the first wait that calls it,
+# because a shell can wait while it is still sourcing this file (the grant a
+# nested activation reads is one) and a call to a function defined further
+# down is a `command not found` in the pane.
+#
+# A cancel window's wait is a loop of short blocking children — the `sleep 1`
+# between probes, the `dd` that reads a frame — and the window's INT trap arms
+# for exactly that time. That trap is the first witness, and it is not a
+# promise. bash runs a trap for a foreground child only once that child exits,
+# and CI captured the case where the trap's own run was LOST outright: the pane
+# printed
+#
+#   bash: interrupt trap: line 2: unexpected EOF while looking for matching `)'
+#
+# and went on waiting — `^C` echoed, then nothing — for as long as the test
+# watched: ten rounds of the loop with the cancel fact still unset. The
+# open-question wait has no deadline by design, so nothing else could end it:
+# the launch the person cancelled sat inside the wrapper for ever.
+#
+# The second witness is the wait child itself. bash reports a child killed by
+# SIGINT as 130 (131 for SIGQUIT), and the shell observes that status whether
+# or not any trap ever ran. Recording it makes the cancel independent of the
+# trap's fate, which is where it belonged: the interrupt did reach the pane,
+# and the pane must say so.
+__nocx_agent_note_int() {
+    case "${1:-0}" in
+        130|131) : ;;
+        *) return 0 ;;
+    esac
+    # Only a window reads a child's death as this cancel: outside one, a Ctrl+C
+    # at the prompt is the prompt's business.
+    (( ${__nocx_agent_cancel_armed:-0} )) || return 0
+    __nocx_agent_cancelled=1
+    __nocx_agent_launch_cancelled=1
+    return 0
+}
+
 # Succeeds iff a byte is available on the channel right now. Consumes
 # nothing, blocks never — both arms are non-blocking by construction.
 #
@@ -232,26 +270,44 @@ __nocx_lc_probe_readable() {
 
 # Wait for the transport to become readable, bounded by the handshake
 # timeout, consuming nothing. bash's `read` cannot hold NUL bytes, so the
-# binary length prefix must be read by dd|od instead. The sleep loop is the
-# bound, and a closed channel fails on the first probe instead of waiting it
-# out (fail-open, decision 3).
+# binary length prefix must be read by dd|od instead. A closed channel fails on
+# the first probe instead of waiting it out (fail-open, decision 3).
+#
+# THE BOUND IS ELAPSED TIME, AND THE POLL IS A SLICE, because the answer here
+# is what the pane's whole startup waits on. It used to be ten rounds of
+# `sleep 1`, which is a bound in FORKS rather than seconds: `sleep` is not a
+# builtin, so a loaded machine makes a round cost more than the second it
+# asks for (the same defect __nocx_prompt_command's snapshot grace was fixed
+# for), a round whose `sleep` cannot fork burns the whole budget in
+# microseconds, and the pane cannot notice its accept before the next
+# round — measured here: an accept written 1.5 s after hello was picked up
+# at 2.03 s, so half a second of the startup was spent asleep with the frame
+# already waiting. The slice is 50 ms where a live kernel answers (the first
+# second of the wait) and 250 ms after that, so a late frame is noticed within
+# a quarter second and a dead channel still costs a few dozen forks and not two
+# hundred (nocx-a62cl.6.5).
 __nocx_lc_wait_readable() {
     # $1 = timeout in seconds (defaults to the handshake timeout). The
     # refresh poll passes a short bound: the prompt is the user's critical
     # path, and a partial or stalled frame must never hold it.
-    #
-    # The loop probes at the TOP of every round, so it runs once more AFTER
-    # the last sleep: a frame that arrived during the sleep is seen, and a
-    # 1-second bound is one sleep plus the probes around it — not a probe,
-    # a sleep, and a premature give-up.
-    local __t="${1:-$__nocx_lc_timeout_s}" __round=0
+    local __t="${1:-$__nocx_lc_timeout_s}" __deadline __fine __probe_rc __slice=0.05
+    # $SECONDS is bash's own integer counter — no fork to read the clock, and
+    # present in every bash this script parses on (3.2 included).
+    __deadline=$(( SECONDS + __t ))
+    __fine=$(( SECONDS + 1 ))
     while :; do
-        if __nocx_lc_probe_readable; then
+        __probe_rc=0
+        __nocx_lc_probe_readable || __probe_rc=$?
+        if (( __probe_rc == 0 )); then
             return 0 # data is available; the caller reads it
         fi
-        (( __round >= __t )) && return 1 # the bound expired: fail open
-        sleep 1
-        __round=$(( __round + 1 ))
+        # A probe interrupted by the interrupt reports 130 too: the window's
+        # second witness, recorded before any sleep is even started.
+        __nocx_agent_note_int "$__probe_rc"
+        (( SECONDS < __deadline )) || return 1 # the bound expired: fail open
+        (( SECONDS < __fine )) || __slice=0.25
+        sleep "$__slice"
+        __nocx_agent_note_int $?
     done
 }
 
@@ -262,12 +318,23 @@ __nocx_lc_wait_readable() {
 __nocx_lc_read_frame() {
     local __hdr __len LC_ALL=C __t="${1:-}"
     __nocx_lc_wait_readable "${__t:-$__nocx_lc_timeout_s}" || return 1
-    __hdr="$(dd bs=1 count=4 2>/dev/null <&"$__nocx_lc_fd" | od -An -tx1 | tr -d ' \n')"
+    # `dd bs=1 count=4` and not `od -N4`: od reads its input through stdio,
+    # so on a socket it takes a whole buffer — the frame's body with its
+    # header — and -N only limits what it prints. The body is then gone and
+    # the read below finds nothing (macOS ci-mac, a nested bash child under
+    # fish: hello sent, prompt_ready never). dd with a one-byte block reads
+    # exactly the four bytes and leaves the body on the channel
+    # (nocx-a62cl.6.5).
+    __hdr="$(dd bs=1 count=4 2>/dev/null <&"$__nocx_lc_fd" | od -An -tx1)"
+    __hdr="${__hdr//[[:space:]]/}"
     [[ "$__hdr" =~ ^[0-9a-f]{8}$ ]] || return 1
     __len=$(( 16#$__hdr ))
     (( __len > 0 && __len <= __nocx_lc_max_frame )) || return 1
     __nocx_lc_wait_readable "${__t:-$__nocx_lc_timeout_s}" || return 1
     __nocx_lc_frame="$(dd bs=1 count="$__len" 2>/dev/null <&"$__nocx_lc_fd")"
+    # A frame whose bytes stopped short because dd died of the interrupt is the
+    # interrupt, not a dead channel (nocx-ouru5.1.11): a window records it.
+    __nocx_agent_note_int $?
     (( ${#__nocx_lc_frame} == __len )) || return 1
     return 0
 }
@@ -689,6 +756,9 @@ __nocx_agent_n=0
 __nocx_agent_enrolled=0
 __nocx_agent_pending=0
 __nocx_agent_cancelled=0
+# 1 while a cancel window's trap is armed: what lets __nocx_agent_note_int read
+# a wait child's death as that window's cancel, and nothing else's.
+__nocx_agent_cancel_armed=0
 __nocx_agent_rid=
 __nocx_agent_reason=
 __nocx_agent_helper_path="${NOCX_AGENT_HELPER_PATH:-nocx-helper}"
@@ -724,6 +794,7 @@ __nocx_lc_read_agent_answer() {
         [[ "$__wait" == wait ]] && (( __nocx_agent_cancelled )) && return 130
         if ! __nocx_lc_probe_readable; then
             sleep 1
+            __nocx_agent_note_int $?
             __t=$(( __t + 1 ))
             continue
         fi
@@ -930,7 +1001,7 @@ __nocx_agent_restore_traps() {
 # The INT trap that was there before is put back, and __nocx_agent_cancelled is
 # cleared, whichever way the wait ends.
 __nocx_agent_cancel_on_int() {
-    local __old_int __rc __monitor=0
+    local __old_int __rc __monitor=0 __armed_outer="${__nocx_agent_cancel_armed:-0}"
     __old_int="$(trap -p INT 2>/dev/null)" || __old_int=
     __nocx_agent_cancelled=0
     [[ $- == *m* ]] && __monitor=1
@@ -940,8 +1011,12 @@ __nocx_agent_cancel_on_int() {
     # an interrupt that lands between two windows still cancels the launch
     # instead of being forgotten by the next arm.
     trap '__nocx_agent_cancelled=1; __nocx_agent_launch_cancelled=1' INT
+    # From here to the restore, a wait child's death of SIGINT IS this cancel
+    # (__nocx_agent_note_int): the trap is not the only door.
+    __nocx_agent_cancel_armed=1
     "$@"
     __rc=$?
+    __nocx_agent_cancel_armed="$__armed_outer"
     trap - INT
     (( __monitor )) && set -m
     [[ -z "$__old_int" ]] || eval "$__old_int"
@@ -1113,6 +1188,7 @@ __nocx_agent_launch_read_answer() {
         (( __nocx_agent_cancelled )) && return 130
         if ! __nocx_agent_launch_readable; then
             sleep 1
+            __nocx_agent_note_int $?
             __t=$(( __t + 1 ))
             continue
         fi
@@ -1342,8 +1418,21 @@ __nocx_agent_run() {
     # is the same gesture in the same second.
     if (( __nocx_agent_launch_cancelled )); then
         builtin printf '\nnocx: cancelled — %s was not started\n' "$__agent" >&2
-        __nocx_agent_launch_cancel
-        __nocx_agent_launch_clear
+        # The teardown is LOCAL: a published wrapper has no ticket to release
+        # and no launch state to clear, and the helpers that do it are not in
+        # its bytes (agents.go, nocx-pd55v).
+        # @NOCX_AGENT_LAUNCH_CANCEL@
+        # AN ACCEPTED ENROLMENT OPENED AN INTERVAL AND NOBODY WILL RUN IN IT
+        # (nocx-pd55v). The withdrawal usually happens at the far end of the
+        # agent's life, and this branch is the one return that skips that end:
+        # the backend still reads the interval as "an agent is running in this
+        # pane" until the session's output ends. Only an rc of 0 means the
+        # enrolment was admitted; a refusal opened nothing to close.
+        if (( __rc == 0 )); then
+            __nocx_lc_send agent_withdraw ',"request":"'"$__nocx_agent_rid"'"' || true
+            __nocx_lc_read_agent_answer "$__nocx_agent_rid" || true
+        fi
+        # @NOCX_AGENT_LAUNCH_CLEAR@
         return 130
     fi
     __rid="$__nocx_agent_rid"
@@ -1400,7 +1489,7 @@ __nocx_agent_run() {
         __nocx_agent_cleanup
         __nocx_agent_restore_traps
     fi
-    __nocx_agent_launch_clear
+    # @NOCX_AGENT_LAUNCH_CLEAR@
     return $__rc
 }
 
@@ -2555,9 +2644,22 @@ __nocx_snapshot_emit() {
 # that has already been announced. See the latch's own comment for what the
 # second hello cost.
 if (( __nocx_snapshot_announce )); then
+    # IT GIVES THE TERMINAL BACK BEFORE IT RUNS (nocx-evj4b.1.5). A background
+    # job inherits the shell's descriptors, and the pty is three of them: a job
+    # that is still holding it when the shell exits keeps the SESSION alive,
+    # because sshd ends a pty session by draining that pty — `exit` returns the
+    # shell and not the session, the tab hangs, and a closed window leaves a
+    # session behind on the machine. That is the class ci-mac met as a stand
+    # waiting 20 s for a session to end after `exit` (PR #752); which process
+    # held the pty there is not something this box can settle, and it does not
+    # need to be settled to fix the only process nocx itself leaves behind: no
+    # background work of ours should own a descriptor of the person's terminal.
+    # `</dev/null` plus the subshell-level stderr keep every one of them out,
+    # and the job writes its snapshot to a file and reads nothing, which is
+    # what makes both redirections exact rather than merely harmless.
     ( compgen -abkA function 2>/dev/null | LC_ALL=C sort -u | __nocx_snapshot_build \
         >| "$__nocx_snap_staging" 2>/dev/null \
-        && mv -f "$__nocx_snap_staging" "$__nocx_snap_file" ) &
+        && mv -f "$__nocx_snap_staging" "$__nocx_snap_file" ) </dev/null 2>/dev/null &
     __nocx_snap_job=$!
     # Record the job's identity for the EXIT trap (PID + start time), then
     # disown: without disown, bash prints "[N]+ Done ( compgen ... )" — the

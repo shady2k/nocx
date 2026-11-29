@@ -39,7 +39,8 @@ func kernelFor(t *testing.T, grant content.Grant, ledger AttemptLedger) *effectK
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	k, err := newEffectKernel(nil, grant, reg, ledger, nil, &fakeKnownMaterial{}, "run-1", "", 1, "turn-entry", nil, Attachments{}, nil, nil)
+	k, err := newEffectKernel(nil, grant, reg, ledger, nil, &fakeKnownMaterial{}, "run-1", "", 1, "turn-entry", nil, Attachments{}, nil,
+		toolSeams{files: newLocalFileSource(t)})
 	if err != nil {
 		t.Fatalf("newEffectKernel: %v", err)
 	}
@@ -160,7 +161,7 @@ func TestDeclaredResourceOutsideARowScopeIsAQuestionAndOutsideTheFenceIsARefusal
 
 	// Inside the selector: nothing fell outside, so the row's own permit stands.
 	inside := []agenttools.ResourceRef{{Kind: content.ResourcePath, ID: filepath.Join(selector, "a.txt")}}
-	if outcome, reason, _, _ := kernel.decideInvocationWithReason(tool, inside, true, parsed); outcome != policyPermit || reason != "" {
+	if outcome, reason, _ := kernel.decideInvocationWithReason(tool, inside, true, parsed); outcome != policyPermit || reason != "" {
 		t.Errorf("a declared resource inside the selector gave outcome=%v reason=%q, want permit", outcome, reason)
 	}
 
@@ -168,7 +169,7 @@ func TestDeclaredResourceOutsideARowScopeIsAQuestionAndOutsideTheFenceIsARefusal
 	// person can widen the selector, so refusing would withhold the only
 	// answer that helps.
 	editable := []agenttools.ResourceRef{{Kind: content.ResourcePath, ID: filepath.Join(root, "lib", "b.txt")}}
-	if outcome, reason, _, _ := kernel.decideInvocationWithReason(tool, editable, true, parsed); outcome != policyAsk || reason != "" {
+	if outcome, reason, _ := kernel.decideInvocationWithReason(tool, editable, true, parsed); outcome != policyAsk || reason != "" {
 		t.Errorf("a declared resource outside the editable row scope gave outcome=%v reason=%q, want ask with no refusal reason",
 			outcome, reason)
 	}
@@ -176,7 +177,7 @@ func TestDeclaredResourceOutsideARowScopeIsAQuestionAndOutsideTheFenceIsARefusal
 	// Outside the fence: a refusal, and RefusedOutOfScope is its sentence.
 	// No answer a person could give makes this call executable.
 	fenced := []agenttools.ResourceRef{{Kind: content.ResourcePath, ID: "/etc/hosts"}}
-	if outcome, reason, _, _ := kernel.decideInvocationWithReason(tool, fenced, true, parsed); outcome != policyRefuse || reason != RefusedOutOfScope {
+	if outcome, reason, _ := kernel.decideInvocationWithReason(tool, fenced, true, parsed); outcome != policyRefuse || reason != RefusedOutOfScope {
 		t.Errorf("a declared resource outside the run fence gave outcome=%v reason=%q, want refuse/%s",
 			outcome, reason, RefusedOutOfScope)
 	}
@@ -264,13 +265,13 @@ func TestAPolicyAskDoesNotBecomeAFilesystemRead(t *testing.T) {
 	// run fence, so the selector is the only thing excluding it and a person
 	// could widen it.
 	refs := []agenttools.ResourceRef{{Kind: content.ResourcePath, ID: target}}
-	outcome, reason, _, _ := kernel.decideInvocationWithReason(decl, refs, true, content.Invocation{Parsed: true})
+	outcome, reason, _ := kernel.decideInvocationWithReason(decl, refs, true, content.Invocation{Parsed: true})
 	if outcome != policyAsk || reason != "" {
 		t.Fatalf("policy on %q gave outcome=%v reason=%q, want ask", target, outcome, reason)
 	}
 
 	// And the capability minted from that very grant still refuses it.
-	capability, err := decl.Narrow(grant, refs, agenttools.RunContext{})
+	capability, err := decl.Narrow(grant, refs, localRunContext(t))
 	if err != nil {
 		t.Fatalf("narrow files.read: %v", err)
 	}
@@ -278,17 +279,17 @@ func TestAPolicyAskDoesNotBecomeAFilesystemRead(t *testing.T) {
 	if !ok {
 		t.Fatalf("files.read narrowed to %T, not *filesystem.ScopedReader", capability)
 	}
-	if _, readErr := reader.Read(context.Background(), target, 1<<20); !errors.Is(readErr, filesystem.ErrOutOfScope) {
+	if _, readErr := reader.ReadSnapshot(context.Background(), target, 1<<20); !errors.Is(readErr, filesystem.ErrOutOfScope) {
 		t.Fatalf("the asked-about path read back with error %v, want ErrOutOfScope — a policy ask is not a widening", readErr)
 	}
 
 	// The symlink escape: spelled inside the scope, canonically outside it.
 	// The policy predicate lets it through, and the capability does not.
 	escapeRefs := []agenttools.ResourceRef{{Kind: content.ResourcePath, ID: escape}}
-	if outcome, _, _, _ := kernel.decideInvocationWithReason(decl, escapeRefs, true, content.Invocation{Parsed: true}); outcome != policyPermit {
+	if outcome, _, _ := kernel.decideInvocationWithReason(decl, escapeRefs, true, content.Invocation{Parsed: true}); outcome != policyPermit {
 		t.Fatalf("policy on the symlink %q gave outcome=%v; the lexical predicate cannot see the escape and must permit it here", escape, outcome)
 	}
-	escapeCapability, err := decl.Narrow(grant, escapeRefs, agenttools.RunContext{})
+	escapeCapability, err := decl.Narrow(grant, escapeRefs, localRunContext(t))
 	if err != nil {
 		t.Fatalf("narrow files.read for the symlink: %v", err)
 	}
@@ -296,7 +297,7 @@ func TestAPolicyAskDoesNotBecomeAFilesystemRead(t *testing.T) {
 	if !ok {
 		t.Fatalf("files.read narrowed to %T, not *filesystem.ScopedReader", escapeCapability)
 	}
-	if _, readErr := escapeReader.Read(context.Background(), escape, 1<<20); !errors.Is(readErr, filesystem.ErrOutOfScope) {
+	if _, readErr := escapeReader.ReadSnapshot(context.Background(), escape, 1<<20); !errors.Is(readErr, filesystem.ErrOutOfScope) {
 		t.Fatalf("the symlink escape read back with error %v, want ErrOutOfScope — the capability is the enforcement", readErr)
 	}
 }

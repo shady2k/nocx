@@ -376,3 +376,54 @@ func TestAdoptDomainWithEpisodePreservesRecoveryIdentity(t *testing.T) {
 		t.Fatalf("adopted lane = %+v, err=%v", st, err)
 	}
 }
+
+func TestAdoptDomainRebindsLostDomainInSameProcess(t *testing.T) {
+	const lane LaneID = "lane-reattach"
+	k := New(Options{})
+	if bindErr := k.BindTransport("T1", &fakePort{}); bindErr != nil {
+		t.Fatal(bindErr)
+	}
+	h, err := k.RequestDomain(lane, nil, "T1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lostErr := k.TransportLost("T1"); lostErr != nil {
+		t.Fatalf("TransportLost(T1): %v", lostErr)
+	}
+	if bindErr := k.BindTransport("T2", &fakePort{}); bindErr != nil {
+		t.Fatal(bindErr)
+	}
+
+	// A mismatched identity must still be refused even when the record is lost.
+	wrongCap := h.Capability
+	wrongCap[0] ^= 0xff
+	if _, mismatchErr := k.AdoptDomainWithEpisode(lane, h.Domain, h.Epoch, wrongCap, h.Recovery, h.RecoveryEpisodeID, "T2"); !errors.Is(mismatchErr, ErrDomainExists) {
+		t.Fatalf("mismatched capability re-adopt = %v, want ErrDomainExists", mismatchErr)
+	}
+
+	got, adoptErr := k.AdoptDomainWithEpisode(lane, h.Domain, h.Epoch, h.Capability, h.Recovery, h.RecoveryEpisodeID, "T2")
+	if adoptErr != nil {
+		t.Fatalf("same-process re-adopt after TransportLost: %v", adoptErr)
+	}
+	if got.Domain != h.Domain || got.Epoch != h.Epoch || got.RecoveryEpisodeID != h.RecoveryEpisodeID {
+		t.Fatalf("re-adopted handle = %+v, want domain=%s epoch=%d episode=%s", got, h.Domain, h.Epoch, h.RecoveryEpisodeID)
+	}
+	st, stateErr := k.State(lane)
+	if stateErr != nil || st.Lifecycle != LifecyclePromptReady || st.Domain != h.Domain {
+		t.Fatalf("lane after re-adopt = %+v, err=%v, want prompt_ready on %s", st, stateErr, h.Domain)
+	}
+
+	// Rebinding must have moved the transport index from T1 to T2.
+	if lossErr := k.TransportLost("T1"); lossErr != nil {
+		t.Fatalf("repeat TransportLost(T1): %v", lossErr)
+	}
+	if stAfterT1, errT1 := k.State(lane); errT1 != nil || stAfterT1.Lifecycle != LifecyclePromptReady {
+		t.Fatalf("old transport T1 affected rebound domain: %+v, err=%v", stAfterT1, errT1)
+	}
+	if lossErr := k.TransportLost("T2"); lossErr != nil {
+		t.Fatalf("TransportLost(T2): %v", lossErr)
+	}
+	if stAfterT2, errT2 := k.State(lane); errT2 != nil || stAfterT2.Lifecycle != LifecycleLost {
+		t.Fatalf("new transport T2 loss did not mark rebound domain lost: %+v, err=%v", stAfterT2, errT2)
+	}
+}

@@ -7,26 +7,43 @@ import type { CommandSnapshotStore } from '../command-snapshot'
 import type { BlockOutputStart } from '../generated/block.outputStart'
 import type { ScreenSnapshot } from '../cell-model'
 import type { BlockClosed } from '../generated/block.closed'
-import { paintUnreadableRows, type StoredBlockRows } from './block-rows'
+import { loadedRowRanges, paintUnreadableRows, type StoredBlockRows } from './block-rows'
 import { wordRangeIn } from '../word-selection'
 import { insideLiveRegion } from '../live-region'
 import { createSecretChipUnresolved } from '../ui/secret-chip'
 import type { AgentRunToolCall } from '../generated/agent.runToolCall'
 import { createDisclosure, type Disclosure } from '../ui/disclosure'
 import { BlockNotice, type BlockNoticeState } from '../ui/block-notice'
-import type { Drive } from '../generated/agent.dump'
+import { PersonMessage, type PersonMessageState } from '../ui/person-message'
 import { reasoningStartsExpanded } from '../reasoning-expanded'
 import { showToast } from '../ui/toast'
 import { findReferences } from '../secret-reference'
 import { commandFragment } from '../command-text'
 import { KIND_LABELS, type SecretKind } from '../secret-kind'
 import type { ExecutionAttempt } from '../lifecycle/state'
+
+/** The block's own elapsed time, in milliseconds, from the backend's duration
+ *  or its timestamps when no duration was recorded (ADR-tqjt5rkk) — the interval
+ *  the header prints and the figure the composer's departure is decided on.
+ *
+ *  NOT the renderer's clock: a completion reaches the renderer well after the
+ *  command ended, so `performance.now()` between two facts measures the wire,
+ *  not the command. These timestamps land where the command ran.
+ *
+ *  Null when either is missing: a fact or a restored record that cannot say how
+ *  long the command ran prints no duration, and the composer treats it as long
+ *  (a composer the product has no evidence to keep must not be kept). */
+export function attemptBlockMs(attempt: ExecutionAttempt): number | null {
+  if (attempt.durationMs !== undefined) return attempt.durationMs
+  if (attempt.startedAt === undefined || attempt.completedAt === undefined) return null
+  const ms = Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)
+  return Number.isFinite(ms) ? ms : null
+}
 import type { CommandAuthor } from '../command-ledger'
 import { createAnswerBody, type AnswerBody } from './answer-body'
 import { toolCallTitle } from './tool-call-title'
 import { paintShellInto } from './shell-paint'
-import { mountDumpPanel } from '../ui/dump-panel'
-import { codeBlockCopyWords, dumpLabels, secretChipTitles } from '../i18n/kit-labels'
+import { personMessageLabels, secretChipTitles } from '../i18n/kit-labels'
 import { decorateLinks } from '../terminal-links/decorate'
 import { cwdLabel } from '../cwd-label'
 import { createBadge } from '../ui/badge-element'
@@ -48,7 +65,6 @@ import {
   ArrowDownUpIcon,
   ChevronRightIcon,
   CopyIcon,
-  FileIcon,
   iconElement,
   MoreIcon,
   PinIcon,
@@ -61,6 +77,8 @@ import {
   type PromptContextFacts,
 } from '../ui/prompt-context'
 import { t } from '../i18n/locale-model'
+import { formatElapsed } from './elapsed'
+import { appendAgentFacts, type AgentUsage } from './agent-facts'
 // ── Clipboard helper ────────────────────────────────────────────────────────
 
 async function copyToClipboardImpl(text: string): Promise<void> {
@@ -117,19 +135,13 @@ export function copyToClipboard(text: string): Promise<void> {
 // pane has let go of (`settleWithoutBackend` — the session that would say
 // it is gone).
 
-/** Upper bound on remembered block.closed notifications for blocks whose
- *  completion has not arrived yet (`_closedEarly`). Ordinarily one is
- *  consumed within a frame; the bound only keeps a notification for a
- *  block this pane never completes from being held forever. */
-const MAX_CLOSED_EARLY = 8
-
 /** Upper bound on rows held for an entry whose block has not bound yet
  *  (`_pendingStoredRows`). A block.grew/closed notification can arrive
  *  before `bindAttempt` names the block it belongs to, and the pending
  *  entry is ordinarily drained the moment binding happens — but binding
  *  never happens for an attempt whose running fact is refused, lost, or
  *  never reaches this pane, and nothing else ever visits the entry to
- *  remove it. A small ring, for the same reason as `_closedEarly`: a
+ *  remove it. A small ring bounds these unbound row pages: a
  *  session has few blocks racing their own binding at once, so bounding it
  *  costs nothing a real session would notice and stops an unbound entry
  *  from being held forever. */
@@ -462,9 +474,8 @@ export interface AnswerBlockHandle {
    *  A call that opened a block draws NO child of its own — the block the
    *  command opened is the account of it, and it takes the next seat.
    *
-   *  Idempotent per `callId`: the backend announces a call once per
-   *  EXECUTION, and an approved egress resume puts the same call through
-   *  the pipeline a second time. One call, one child. */
+   *  Idempotent per action entry. An approved egress resume can announce
+   *  another execution of the same action. */
   toolCall(this: void, call: AnswerToolCall): void
   /** Append one chunk of the model's thinking (agent.runReasoning) — into
    *  its own collapsed note, never into the answer text (nocx-s92so). The
@@ -481,6 +492,18 @@ export interface AnswerBlockHandle {
    *  The notice is handed back so the caller can restate it in place when
    *  an action changes what it says. */
   notice(this: void, state: BlockNoticeState): BlockNotice
+  /** Draw a message the PERSON sent while this turn was being written, in the
+   *  seat it was sent at — one turn, one block (ADR-anntnxdj decision 4). The
+   *  run of prose in flight is ended first, so the model's next words open a
+   *  new run BELOW it rather than continuing one above it and reading as
+   *  though they came first.
+   *
+   *  Only a message the run ACCEPTED is drawn: the surface calls this after the
+   *  backend answered, and `state` says what became of it — into this turn, or
+   *  kept to be asked once it ends (ADR-anntnxdj decision 4). A kept message is
+   *  drawn here too, marked, because this is where the person sent it; its
+   *  question opens a block of its own later. */
+  steer(this: void, text: string, state?: PersonMessageState): PersonMessage
   /** Close the block: success, failure with a renderable reason, or the
    *  distinct cancelled outcome shown as "stopped". */
   close(
@@ -488,6 +511,7 @@ export interface AnswerBlockHandle {
     status: 'success' | 'failure' | 'cancelled',
     error?: string,
     model?: string,
+    usage?: AgentUsage,
   ): void
 }
 
@@ -661,6 +685,8 @@ export interface BlockRecord {
   author: CommandAuthor
   /** Duration in ms: C marker to D marker. */
   durationMs: number | null
+  /** Local fallback clock for this card, independent of a later live owner. */
+  startedAt?: number
   exitCode: number | null
   /** Presentation state. 'entered' = frozen on environment entry (N6):
    *  neither success nor failure, no exit code — the block the ssh command
@@ -712,6 +738,12 @@ export interface BlockRecord {
   /** Rows read from the backend's block artifact. They are a paint source,
    *  never a second client-side store of command output. */
   storedRows?: StoredBlockRows
+  /** How many of `storedRows` the RUNNING block's body may paint: the rows
+   *  whose screen row the painted grid has passed (see
+   *  `BlockManager.holdStoredRows`). Undefined on a block that is not
+   *  running, which paints all of them — and undefined again the moment the
+   *  screen it was taken from is over. */
+  storedUpTo?: number
   /** Why the latest read of this block's stored rows failed, when it did
    *  (nocx-2v80t.3.27) — the store could not be asked, or the artifact did
    *  not parse. Set by `markRowsUnreadable`, cleared by the next read that
@@ -740,12 +772,25 @@ export interface BlockRecord {
    *  is the record of that; a shell-originated block opens after its echo
    *  and defaults to `startLine`. */
   outputStart?: number
+  /** The pane's installed-screen generation that supplied `outputStart`
+   *  (terminal-content's `_screenGeneration`). The row above is an absolute
+   *  row of THAT screen's coordinate, so a hold measured against another one
+   *  holds nothing real: a bind installs a fresh screen and a loss ends this
+   *  one, and either makes the number stale (nocx-djx1u). */
+  outputScreen?: number
+  /** The generation the pane reported WITH the anchor; `outputStart` is only
+   *  ever stamped from it, so a frame arriving after the screen's life ended
+   *  cannot re-place the block in the new screen's row space. */
+  outputAnchorScreen?: number
   /** Backend-owned screen anchor; cursor position is never a substitute. */
   outputAnchor?: BlockOutputStart
+  /** The block's first output row in the ordered rows stream — the
+   *  coordinate a stored row's `from` uses. The body's hold is mapped
+   *  through it, so a record whose head is lost or late still stops where
+   *  the painted screen stops (nocx-4y82c.1.10). */
+  outputStreamStart?: number
   /** Offset from the accepted frame base row when its identity matches the anchor. */
   outputAnchorOffset?: number
-  /** Observed input-span text immediately before the accepted output anchor. */
-  outputAnchorText?: string
   /** Rows of the latest accepted frame above `startLine`, while no output
    *  anchor has placed the block (nocx-zg3k3.32). Nothing clears the
    *  terminal between commands, so until the backend's anchor lands those
@@ -776,49 +821,20 @@ function div(className: string, ...children: (string | HTMLElement)[]): HTMLElem
   return el
 }
 
-// ── Duration formatters ────────────────────────────────────────────────────
-
-/**
- * The elapsed time of a command that is still running (spec 2026-09-15
- * §1.7): one decimal below a minute — `Running · 12.4s`, ticking at
- * `--ticker: 100ms` (BlockManager._startTicker) rather than the whole-second
- * cadence the mockup's number could not otherwise show. A minute or more
- * keeps the coarser `Nm Ns` shape: a decimal digit on a multi-minute figure
- * would read as false precision for a wait that long.
- *
- * Never called below `DURATION_FLOOR_MS`: `_startTicker` shows bare
- * "Running" instead until then (round 3) — this function has no `<0.1s`
- * branch of its own because that state is the ABSENCE of a duration meta
- * (and its separator) entirely, not a string this formatter could return.
- */
-function formatRunningDuration(ms: number): string {
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  const min = Math.floor(ms / 60000)
-  const sec = Math.floor((ms % 60000) / 1000)
-  return `${min}m ${sec}s`
-}
+// ── Duration ───────────────────────────────────────────────────────────────
 
 /** Below this, `Running · 0.0s` and a finished `0.0s` both read as "took no
  *  time" or "the timer is broken" rather than as an honest measurement
- *  (spec 2026-09-15 §1.7 round 3) — the mockup pass's own tenths precision
- *  cannot represent anything smaller. Shared by `formatDuration`'s `<0.1s`
- *  branch below and `BlockManager._startTicker`'s running-header threshold,
- *  so the two readings of "not enough time has passed to say a number"
- *  cannot drift to different figures. */
+ *  (spec 2026-09-15 §1.7 round 3). It is `_startTicker`'s running-header
+ *  threshold: below it there is no duration meta and no separator at all,
+ *  which is the absence of a figure rather than a string the formatter could
+ *  return. The FIGURES themselves are `formatElapsed`'s (./elapsed), one
+ *  wording for a running and a finished block — "167m 36s" was the second
+ *  wording's own answer to a long run (nocx-ouru5.1.7). */
 const DURATION_FLOOR_MS = 100
 
-/** Finished durations use milliseconds below a second, then tenths of seconds.
- * The exact millisecond value remains available in the title. */
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
-  const min = Math.floor(ms / 60000)
-  const sec = ((ms % 60000) / 1000).toFixed(0)
-  return `${min}m ${sec}s`
-}
-
-/** The exact figure `formatDuration`'s tenths rounds away — a hover/title
- *  value only, never the header's own text (spec 2026-09-15 §1.7). */
+/** The exact figure the header's tenths rounds away — a hover/title value
+ *  only, never the header's own text (spec 2026-09-15 §1.7). */
 function formatDurationTitle(ms: number): string {
   return `${ms.toFixed(0)}ms`
 }
@@ -826,8 +842,9 @@ function formatDurationTitle(ms: number): string {
 // ── The header's right-hand group and the block's outcome: one owner ───────
 
 /** THE duration fact, for every kind and both states that show one. The TEXT
- *  is the caller's: a running command's ticks (formatRunningDuration) or a
- *  finished one's tenths (formatDuration, nocx-hoeq3, spec 2026-09-15 §1.7).
+ *  is the caller's, and both callers ask the SAME formatter (formatElapsed):
+ *  a running block's tenth-second ticks and a finished block's one figure are
+ *  one wording (nocx-ouru5.1.7, cf. nocx-hoeq3, spec 2026-09-15 §1.7).
  *  `titleMs`, when given, is the precise figure the tenths display rounds
  *  away — a finished duration's own; a running duration re-derives its
  *  title from the live clock instead (BlockManager._startTicker) and passes
@@ -890,7 +907,7 @@ export function settleBlockOutcome(
   const chips: Element[] = []
   for (const slot of rules.chips) {
     if (slot === 'duration') {
-      if (durationMs !== null) chips.push(durationMeta(formatDuration(durationMs), durationMs))
+      if (durationMs !== null) chips.push(durationMeta(formatElapsed(durationMs), durationMs))
       continue
     }
     const spec = rules.terminal(outcome)
@@ -1179,11 +1196,16 @@ export function blockOutputText(blockEl: HTMLElement | null): string {
     blockEl.querySelector<HTMLElement>('.cmd-output') ??
     blockEl.querySelector<HTMLElement>('[data-output-incomplete]')
   if (!outputEl) return ''
-  const lines = outputEl.querySelectorAll(OUTPUT_ROW_SELECTOR)
+  // THE CUT'S SENTENCE IS OURS, NOT THE COMMAND'S (nocx-ipuy3). It marks a
+  // stretch the store no longer holds, so it is a row of the block as a
+  // person reads it and NOT a line the program printed: a copy is the
+  // program's output, and storedBlockRowsText — the same read off the model —
+  // has no such line either.
+  const lines = Array.from(outputEl.querySelectorAll(OUTPUT_ROW_SELECTOR)).filter(
+    (line) => !line.classList.contains('cmd-output-gap'),
+  )
   if (lines.length === 0) return outputEl.textContent ?? ''
-  return Array.from(lines)
-    .map((line) => line.textContent ?? '')
-    .join('\n')
+  return lines.map((line) => line.textContent ?? '').join('\n')
 }
 
 /** The block's command as text, for a human label naming the block (the
@@ -1225,9 +1247,6 @@ function placeHeaderChip(right: Element, chip: Element): void {
  *  socket, and the one that does is wired at the composition root. */
 export type AnswerTextSource = (entryId: string) => Promise<string | null>
 
-/** Fetches the recorded provider drives for one finished answer turn. */
-export type DumpSource = (entryId: string) => Promise<{ request: Drive[]; response: Drive[] }>
-
 /** What a RUNNING block's ⋮ menu can do about the command in it, beyond
  *  copying its text (nocx-92gfl, nocx-23rph).
  *
@@ -1257,6 +1276,11 @@ export interface RunningBlockActions {
 
 const overflowMenuClosers = new WeakMap<HTMLElement, () => void>()
 
+/** Each block's menu, reachable at a point — the pane's right-click door
+ *  (nocx-a9x6u). Registered where the ⋮ and the rows are built, so the two
+ *  doors can never name two lists. */
+const blockMenuOpeners = new WeakMap<HTMLElement, (x: number, y: number) => void>()
+
 /**
  * Build the block's "⋮" (nocx-9bpeq.5): a kit IconButton whose click mounts
  * the kit ContextMenu as a render island — created on open, disposed on
@@ -1271,7 +1295,6 @@ function buildOverflowMenu(
   blockEl: HTMLElement,
   command: string,
   answerText?: AnswerTextSource,
-  dump?: DumpSource,
   running?: RunningBlockActions,
 ): HTMLElement {
   /** Disposes the open menu's Solid root, or null while closed. The menu is a
@@ -1354,36 +1377,6 @@ function buildOverflowMenu(
 
   function items(): ContextMenuItem[] {
     const list: ContextMenuItem[] = []
-    const answerSettled =
-      dump !== undefined &&
-      isAnswer() &&
-      blockEl.dataset.turnState !== undefined &&
-      blockEl.dataset.turnState !== '' &&
-      blockEl.dataset.turnState !== 'waiting'
-    if (answerSettled) {
-      list.push({
-        id: 'dump',
-        label: 'Show dump',
-        icon: FileIcon,
-        busyLabel: 'Loading…',
-        onSelect: async () => {
-          const entryId = blockEl.dataset.entryId
-          if (!dump || !entryId) return
-          try {
-            const result = await dump(entryId)
-            const host = document.createElement('div')
-            document.body.appendChild(host)
-            mountDumpPanel(host, {
-              dump: result,
-              copy: { ...codeBlockCopyWords(), write: copyToClipboard },
-              labels: dumpLabels(),
-            })
-          } catch {
-            showToast({ level: 'danger', message: 'Could not load the model dump' })
-          }
-        },
-      })
-    }
     if (running?.toggleGrant && (running.grantsAvailable?.() ?? true)) {
       list.push({
         id: 'grant',
@@ -1468,19 +1461,33 @@ function buildOverflowMenu(
     return list
   }
 
-  function openMenu(): void {
-    // Right-aligned to the button, below it: the kit turns `align: 'end'` into
-    // `x - width` and clamps through menu-geometry.ts (nocx-vnirv.2).
-    const rect = btn.getBoundingClientRect()
+  /** Show this block's menu at a point in viewport pixels.
+   *
+   *  TWO DOORS, ONE MENU (nocx-a9x6u). The ⋮ opens it hanging from its own
+   *  right edge (`align: 'end'`); a right-click on the block opens it AT THE
+   *  POINTER (`align: 'start'`, no anchor). Both reach `items()` above, the
+   *  one place the rows are decided — a second list built for the pointer
+   *  would agree with this one everywhere anyone looked and disagree about
+   *  Stop or the grant the first time a block was running.
+   *
+   *  Re-opened rather than toggled: a second right-click is a new question
+   *  about a new place, not a request to put the first answer away. */
+  function showMenu(point: {
+    x: number
+    y: number
+    align: 'start' | 'end'
+    anchor?: HTMLElement
+  }): void {
+    closeMenu()
     const host = document.createElement('div')
     dispose = render(
       () =>
         createComponent(ContextMenu, {
           open: true,
-          align: 'end',
-          anchor: btn,
-          x: rect.right,
-          y: rect.bottom + 2,
+          align: point.align,
+          anchor: point.anchor,
+          x: point.x,
+          y: point.y,
           items: items(),
           onClose: closeMenu,
           'data-testid': 'block-actions-menu',
@@ -1489,7 +1496,30 @@ function buildOverflowMenu(
     )
   }
 
+  function openMenu(): void {
+    // Right-aligned to the button, below it: the kit turns `align: 'end'` into
+    // `x - width` and clamps through menu-geometry.ts (nocx-vnirv.2).
+    const rect = btn.getBoundingClientRect()
+    showMenu({ x: rect.right, y: rect.bottom + 2, align: 'end', anchor: btn })
+  }
+
+  // The block's own menu, openable from outside this closure: the pane's
+  // right-click handler asks the BLOCK which rows it offers rather than
+  // deciding any itself (nocx-a9x6u).
+  blockMenuOpeners.set(blockEl, (x, y) => showMenu({ x, y, align: 'start' }))
+
   return btn
+}
+
+/** The block's menu at a point, for the gesture the block itself does not
+ *  receive — a right-click handled by the pane. Answers whether the block has
+ *  a menu at all: a kind with no header draws no ⋮ (BlockKind.noHeader), and
+ *  a right-click there does nothing of its own. */
+export function openBlockMenuAt(blockEl: HTMLElement, x: number, y: number): boolean {
+  const open = blockMenuOpeners.get(blockEl)
+  if (open === undefined) return false
+  open(x, y)
+  return true
 }
 
 // ── Selection helpers ──────────────────────────────────────────────────────
@@ -1645,7 +1675,6 @@ export function createCommandBlock(
   /** Durable ledger identity, when this block already has one. Renderer
    *  selection ids remain internal and never cross this DOM seam. */
   entryId?: string,
-  dump?: DumpSource,
   /** Command output is painted later from backend-owned stored rows. */
 ): HTMLElement {
   const wrapper = document.createElement('div')
@@ -1701,7 +1730,7 @@ export function createCommandBlock(
     // Overflow menu (P2-9) — always the LAST element of the header-right
     // group (owner directive: ⋮ never shifts position). It reads the block's
     // copyable text from the BLOCK, at click time (nocx-ex636).
-    const overflow = buildOverflowMenu(wrapper, command, answerText, dump, menuActions)
+    const overflow = buildOverflowMenu(wrapper, command, answerText, menuActions)
     const right = header.querySelector('.cmd-header-right')
     if (right) right.appendChild(overflow)
     wrapper.appendChild(header)
@@ -1897,7 +1926,7 @@ export function createRunningBlock(
   // Overflow menu — copying the command, plus what can be done ABOUT the
   // command while it is still running (nocx-92gfl, nocx-23rph).
   // Always the LAST element of header-right (owner directive).
-  const overflow = buildOverflowMenu(wrapper, command, undefined, undefined, running)
+  const overflow = buildOverflowMenu(wrapper, command, undefined, running)
   if (right) right.appendChild(overflow)
 
   wrapper.appendChild(header)
@@ -1935,6 +1964,11 @@ export function freezeBlock(
   author: CommandAuthor = 'shell',
   menuActions?: RunningBlockActions,
   entryId?: string,
+  /** Runs on the frozen element while it is BUILT and still OFF the document,
+   *  before it replaces the running one (nocx-3wmve). The one caller paints
+   *  the rows the block already shows into it, so the transcript never has a
+   *  frame — nor a layout — where the body of the block being read is gone. */
+  beforeSwap?: (el: HTMLElement) => void,
 ): HTMLElement {
   const newEl = createCommandBlock(
     'command',
@@ -1953,8 +1987,8 @@ export function freezeBlock(
     undefined,
     menuActions,
     entryId,
-    undefined,
   )
+  beforeSwap?.(newEl)
   if (el.parentNode) {
     el.parentNode.replaceChild(newEl, el)
   }
@@ -2027,8 +2061,29 @@ export interface BlockManagerOpts {
    *  backend's block.closed). Fires after afterVisualFreeze, so a waiter that sets
    *  that slot and an observer here never race. */
   onBlockFrozen?: (rec: BlockRecord) => void
+  /** Fired with the elements this manager actually removed from the DOM
+   *  (clearAll, an erase boundary). The caller's entry-id index drops those
+   *  elements; an index that outlives them keeps their rows alive. */
+  onBlocksRemoved?: (elements: readonly HTMLElement[]) => void
+  /** Takes back a header the alternate-screen seat borrowed, through the
+   *  party that bought it (nocx-evj4b.1.9). While a program owns the pane the
+   *  running header is seated out of its block and the CONTROLLER holds that
+   *  reference; a block displaced in that state must not reparent the node
+   *  behind its back, or the controller keeps pointing at it and the next
+   *  fullscreen exit prepends it into whichever block is running then. Absent
+   *  in a bare-bones embedding: nothing was ever seated, and the manager
+   *  prepends nothing. */
+  reclaimSeatedHeader?: () => void
+
   /** Paints rows read from the backend's block artifact. */
-  paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows) => void
+  paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows, reserve?: boolean) => void
+  /** Runs a mutation that changes the transcript's shape — the freeze swaps a
+   *  block's whole element — and leaves a reader who has scrolled away exactly
+   *  where they were (nocx-3wmve). The scroller and the reader's place are the
+   *  controller's, so this manager asks rather than reaching for
+   *  `scrollTop` itself. Absent in a bare-bones embedding, and then nothing
+   *  is held (there is no reader to keep). */
+  holdReaderPlace?: (mutate: () => void) => void
   /** What a session is called TO A PERSON, for a tool block whose call named
    *  one (nocx-vnzek). The manager holds no pane list, so the caller that
    *  does supplies the tab strip's own derivation
@@ -2042,8 +2097,6 @@ export interface BlockManagerOpts {
    *  embedding, and then copying an answer refuses rather than falling back
    *  to the painted text. */
   answerText?: AnswerTextSource
-  /** Fetches the recorded provider drives for a finished answer turn. */
-  dump?: DumpSource
   /** Reads back what a tool call returned (nocx-hp8p2.13). The manager holds
    *  no socket, so the caller that does supplies the reader. Absent in a
    *  bare-bones embedding, and then a call draws NO expansion at all — an
@@ -2093,6 +2146,7 @@ export class BlockManager {
   private _nextId = 1
   private _now: () => number
   private _onBlockFrozen?: (rec: BlockRecord) => void
+  private _onBlocksRemoved?: (elements: readonly HTMLElement[]) => void
   private _scrollbackInner: HTMLElement
   private _liveContainer: HTMLElement
   private _runningBlock: BlockRecord | null = null
@@ -2101,7 +2155,9 @@ export class BlockManager {
   private _selectedBlockId: number | null = null
   private _snapshotStore: CommandSnapshotStore
   private _onDeferredFreeze?: (rec: BlockRecord) => void
-  private _paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows) => void
+  private _paintStoredRows?: (block: HTMLElement, rows: StoredBlockRows, reserve?: boolean) => void
+  private _holdReaderPlace?: (mutate: () => void) => void
+  private _reclaimSeatedHeader?: () => void
   private _visible = true
   /** Hidden paints belong to their DOM owner, not a second block registry.
    *  Removed/replaced owners can be collected without draining a strong queue. */
@@ -2109,23 +2165,18 @@ export class BlockManager {
     HTMLElement,
     { rows?: StoredBlockRows; unreadable?: boolean }
   >()
-  private _pendingStoredRows = new Map<string, StoredBlockRows>()
-  /** The highest row cursor `applyStoredRows` has accepted per entry — the
-   *  last stored line's `from` (block.grew.schema.json: absolute row index,
-   *  strictly increasing across deliveries, and never lower after a close,
-   *  which appends the closing rows before sealing). terminal-content.ts
-   *  refetches the WHOLE artifact on every block.grew/block.closed and two
-   *  in-flight fetches for one entry can resolve out of order; this is what
-   *  keeps the later-dispatched-but-earlier-resolving one from being
-   *  overwritten by a smaller delivery that was merely read first. */
-  private _storedRowsCursor = new Map<string, number>()
+  /** Rows parked for an entry the binding has not named yet, with the hold
+   *  the delivery carried. The hold is computed from the painted frame at
+   *  delivery time and must survive the parking: draining it without the
+   *  hold paints the whole artifact, and a quiet command never widens it
+   *  (nocx-4y82c.1.1). */
+  private _pendingStoredRows = new Map<string, { rows: StoredBlockRows; upTo?: number | null }>()
   /** The tab strip's answer to "what is this session called to a person",
    *  handed to every tool block this manager draws (nocx-vnzek). */
   private _sessionName?: (sessionId: string) => string | null
   /** Reader for an answer's durable text — handed to the copy menu of every
    *  answer block this manager frames (nocx-v13pd). */
   private _answerText?: AnswerTextSource
-  private _dump?: DumpSource
   /** Reads back what a tool call returned — see BlockManagerOpts. */
   private _toolResult?: ToolResultSource
   private _runningActions?: RunningBlockActions
@@ -2166,7 +2217,8 @@ export class BlockManager {
   >()
   /** block.closed notifications that arrived BEFORE their completion — the
    *  two cross the socket in either order. Consumed by the completion that
-   *  names the entry; bounded by MAX_CLOSED_EARLY. */
+   *  names the entry, or cleared when the session ends or scrollback clears.
+   *  Burst size cannot retire an entry whose completion is still in flight. */
   private _closedEarly = new Map<string, BlockScreenAnchor | null | undefined>()
   /** WHERE THE NEXT BLOCK THIS MANAGER OPENS BELONGS (ADR-0040).
    *
@@ -2189,10 +2241,12 @@ export class BlockManager {
     this._snapshotStore = opts.snapshotStore
     this._onDeferredFreeze = opts.onDeferredFreeze
     this._onBlockFrozen = opts.onBlockFrozen
+    this._onBlocksRemoved = opts.onBlocksRemoved
     this._paintStoredRows = opts.paintStoredRows
+    this._holdReaderPlace = opts.holdReaderPlace
+    this._reclaimSeatedHeader = opts.reclaimSeatedHeader
     this._sessionName = opts.sessionName
     this._answerText = opts.answerText
-    this._dump = opts.dump
     this._toolResult = opts.toolResult
     this._runningActions = opts.runningActions
     this._ownsAppVisibility = opts.appVisibility === undefined
@@ -2228,15 +2282,20 @@ export class BlockManager {
    *  never carries the leading rule, whether it is the stack's child or a
    *  running block's body (ADR-3kqrem7v), and a block nested inside a turn is not
    *  a TOP-LEVEL entry at all. */
+  private _firstEntry: HTMLElement | null = null
+
   private _refreshFirstEntry(): void {
-    const first = this._scrollbackInner.querySelector<HTMLElement>(
-      ':scope > .cmd-block, :scope > .scrollback-restore-boundary',
-    )
-    for (const marked of this._scrollbackInner.querySelectorAll<HTMLElement>(
-      ':scope > [data-first-entry]',
-    )) {
-      if (marked !== first) delete marked.dataset.firstEntry
+    let first = this._scrollbackInner.firstElementChild as HTMLElement | null
+    while (
+      first &&
+      !first.classList.contains('cmd-block') &&
+      !first.classList.contains('scrollback-restore-boundary')
+    ) {
+      first = first.nextElementSibling as HTMLElement | null
     }
+    if (this._firstEntry === first) return
+    if (this._firstEntry) delete this._firstEntry.dataset.firstEntry
+    this._firstEntry = first
     if (first) first.dataset.firstEntry = 'true'
   }
 
@@ -2510,7 +2569,10 @@ export class BlockManager {
     const boundary = document.createElement('div')
     boundary.className = 'scrollback-restore-boundary'
     boundary.dataset.reconnectBoundary = 'true'
-    boundary.textContent = t('scrollback.newShell', 'New shell — the one above is gone')
+    boundary.textContent = t(
+      'scrollback.newShell',
+      'New shell — what the old shell started may still be running',
+    )
     this._own(boundary, null)
   }
 
@@ -2549,6 +2611,15 @@ export class BlockManager {
 
   get cmdStartTime(): number | null {
     return this._cmdStartTime
+  }
+
+  /** How long the running command has been running on this manager's own
+   *  clock. It drives the header's running ticker, and it is the fallback a
+   *  freeze with no attempt to ask uses; the FINISHED figure is the attempt's
+   *  own (`attemptBlockMs`), never this one (ADR-tqjt5rkk). Null when no
+   *  command is running. */
+  elapsedCommandMs(): number | null {
+    return this._cmdStartTime === null ? null : this._now() - this._cmdStartTime
   }
 
   /** The currently selected block id, or null (P1-8). */
@@ -2622,39 +2693,59 @@ export class BlockManager {
     this._attemptId = attemptId
     if (this._runningBlock) {
       this._runningBlock.attemptId = attemptId
-      const anchor = this._pendingOutputAnchors.get(attemptId)
-      if (anchor) {
+      const parked = this._pendingOutputAnchors.get(attemptId)
+      if (parked) {
         this._pendingOutputAnchors.delete(attemptId)
-        this.setOutputStartAnchor(attemptId, anchor)
+        this.setOutputStartAnchor(attemptId, parked.anchor, parked.screen)
       }
       this._runningBlock.el.dataset.entryId = attemptId
       const pending = this._pendingStoredRows.get(attemptId)
       if (pending) {
-        this._runningBlock.storedRows = pending
         this._pendingStoredRows.delete(attemptId)
-        this.paintStoredRows(this._runningBlock.el, pending)
+        this._runningBlock.storedRows = pending.rows
+        // THE HOLD THE PARKED RESPONSE CARRIED (nocx-4y82c.1.1). It was
+        // computed from the painted frame before the binding existed; dropping
+        // it here drained the whole artifact over rows the grid still showed,
+        // and a quiet command kept the overlap until its next frame.
+        if (pending.upTo === null) this._runningBlock.storedUpTo = undefined
+        else if (pending.upTo !== undefined) this._runningBlock.storedUpTo = pending.upTo
+        const painted = this._paintedLines(this._runningBlock)
+        if (painted !== null) this.paintStoredRows(this._runningBlock.el, painted)
       }
     }
   }
 
-  /** Attach a backend screen anchor, parking it if lifecycle binding has not arrived yet. */
-  setOutputStartAnchor(entryId: string, anchor: BlockOutputStart): void {
+  /** Attach a backend screen anchor, parking it if lifecycle binding has not
+   *  arrived yet.
+   *
+   *  `screen` is the pane's installed-screen generation at the moment the
+   *  anchor arrived, and it is recorded with the anchor rather than with the
+   *  frame that later supplies the row: the anchor names an absolute row of
+   *  THAT screen, and a hold measured against a later one would be a claim
+   *  about a row space the block's rows were never written in (nocx-djx1u). */
+  setOutputStartAnchor(entryId: string, anchor: BlockOutputStart, screen: number): void {
     const rec = this.blockForAttempt(entryId)
     if (!rec) {
       if (this._pendingOutputAnchors.size >= MAX_PENDING_STORED_ROWS) {
         const first = this._pendingOutputAnchors.keys().next().value
         if (first !== undefined) this._pendingOutputAnchors.delete(first)
       }
-      this._pendingOutputAnchors.set(entryId, anchor)
+      this._pendingOutputAnchors.set(entryId, { anchor, screen })
       return
     }
     rec.outputAnchor = Object.freeze({ ...anchor })
+    rec.outputAnchorScreen = screen
     rec.outputStart = undefined
+    rec.outputStreamStart = anchor.fromRow
+    rec.outputScreen = undefined
     rec.outputAnchorOffset = undefined
-    rec.outputAnchorText = undefined
   }
 
-  /** Consume only a frame accepted by the pane CellModel and matching every anchor identity field. */
+  /** Consume only a frame accepted by the pane CellModel at or beyond the
+   *  anchor revision and in its buffer instance. Resizing does not renumber
+   *  absolute rows. The row it supplies belongs to the screen the
+   *  anchor came from (`outputAnchorScreen`), which is what the running
+   *  block's hold is taken against (nocx-djx1u). */
   acceptOutputStartFrame(snapshot: ScreenSnapshot): void {
     for (const rec of this._blocks) {
       if (rec === this._runningBlock) this._acceptStartFrame(rec, snapshot)
@@ -2670,29 +2761,24 @@ export class BlockManager {
         anchor.bufferKind !== 'normal'
       )
         continue
-      // A frame of another SIZE still is (nocx-zg3k3.32). The anchor is an
-      // absolute row of the shared screen coordinate, and a pane that gets
-      // shorter pushes the top of the screen into history, moving the base
-      // over that row: refusing the frame left the shift at its old value,
-      // and the block hid its own output. A width change reflows wrapped
-      // rows and can renumber them, so there the row is the best estimate
-      // rather than exact. Once the block is placed only the offset follows
-      // it — the echo text keeps its last reading, so a transient width
-      // (WebKit's scrollbar flash during a resize, nocx-zg3k3.30) cannot
-      // release the shift through the echo check. A block not yet placed
-      // takes the estimate whole: its echo check still guards it.
-      if (snapshot.geometry.cols !== anchor.cols && rec.outputAnchorOffset !== undefined) {
-        const index = anchor.row - snapshot.state.baseRow
-        rec.outputAnchorOffset = Math.max(0, Math.min(index, snapshot.geometry.rows - 1))
-        continue
-      }
+      // THE TWO NUMBERS, AND WHAT EACH ONE MEANS (nocx-4y82c.1.10). `row` is
+      // the block's first output row in the SHARED SCREEN coordinate and is
+      // ALREADY ABSOLUTE: the backend's screenRowAnchorLocked emits
+      // `Row = base + cursorRow` (internal/sessionruntime/screen_capture.go),
+      // and a frame's `state.baseRow` is that same coordinate. So the echo
+      // shift — the row's position on the screen now — is `row - baseRow`,
+      // and the hold — the rows the screen has passed since that first output
+      // row — is `baseRow - row`. `fromRow` is the same row in a DIFFERENT
+      // coordinate: the ordered rows stream, the index a stored row's `from`
+      // carries, so it is what the body's slice maps through and it is never
+      // added to `row`.
       rec.outputStart = anchor.row
-      const index = anchor.row - snapshot.state.baseRow
+      rec.outputScreen = rec.outputAnchorScreen
+      const index = rec.outputStart - snapshot.state.baseRow
       if (index <= 0) {
         // The anchor names the first output row. Its preceding echo row is
         // already above the visible screen (or absent), so there is no shift.
         rec.outputAnchorOffset = 0
-        rec.outputAnchorText = ''
         continue
       }
       if (index >= snapshot.geometry.rows) {
@@ -2706,39 +2792,9 @@ export class BlockManager {
         // once the base moved past that row it read as "no shift", which
         // painted the previous command's output into the running block.
         rec.outputAnchorOffset = snapshot.geometry.rows
-        rec.outputAnchorText = undefined
         continue
       }
-      const echoRow = snapshot.rowAt(index - 1)
-      if (!echoRow) continue
       rec.outputAnchorOffset = index
-      // Only the current live owner consumes this text. A frozen card's
-      // anchor coordinates still follow the accepted frame above.
-      if (rec !== this._runningBlock) continue
-      const command = rec.command.trim()
-      let remainingLines = 1
-      for (let i = 0; i < command.length; i++) {
-        if (command.charCodeAt(i) === 10) remainingLines++
-      }
-      let firstRow = index - 1
-      while (firstRow > 0) {
-        const previous = snapshot.rowAt(firstRow - 1)
-        if (!previous) break
-        if (!previous.wrap && --remainingLines === 0) break
-        firstRow--
-      }
-      // Preserve whitespace at soft-wrap joints. Per-row trimming would
-      // change the command; hard input lines retain their actual newline.
-      const parts: string[] = []
-      for (let i = firstRow; i < index; i++) {
-        // The backwards walk checked every row in this contiguous span.
-        const row = snapshot.rowAt(i)!
-        for (const cell of row.cells) {
-          if (cell.hasText) parts.push(cell.grapheme)
-        }
-        if (i < index - 1 && !row.wrap) parts.push('\n')
-      }
-      rec.outputAnchorText = parts.join('').trimEnd()
     }
   }
 
@@ -2760,6 +2816,22 @@ export class BlockManager {
     }
     const index = rec.startLine - snapshot.state.baseRow
     rec.startOffset = index <= 0 ? 0 : Math.min(index, snapshot.geometry.rows - 1)
+  }
+
+  /** The block whose body is still joined to the live grid: the one that
+   *  holds `_liveContainer` as its child. It is the running block until the
+   *  visual freeze moves the region out, and it stays this block across the
+   *  LOGICAL freeze — the step that clears `runningBlock` while the card is
+   *  still the running presentation and the grid below still shows the
+   *  command's screen. The body's hold is needed for exactly as long as the
+   *  two are joined (nocx-4y82c.1.1). */
+  get liveBlock(): BlockRecord | null {
+    const host = this._liveContainer.parentElement
+    if (host !== null) {
+      const joined = this._blocks.find((b) => b.el === host)
+      if (joined !== undefined) return joined
+    }
+    return this._runningBlock
   }
 
   /** The block bound to an attempt id — running or frozen. */
@@ -2800,19 +2872,71 @@ export class BlockManager {
       return
     }
     this._deferredStoredPaint.delete(block)
-    this._paintStoredRows?.(block, rows)
+    // EVERY DOOR RESPECTS THE HOLD (nocx-4y82c.1.1). The rows this door is
+    // handed are the whole artifact; a running block may paint only the part
+    // the painted screen has passed, whichever caller arrived here — a
+    // binding that drained rows stashed before it, a hidden pane flushing
+    // what it deferred, or a delivery. Measured: a late binding painted the
+    // full 208 rows while the hold said 207, and the body showed the two rows
+    // the grid still had.
+    const painted = this._paintableRows(block, rows)
+    const live = this._liveContainer.parentElement === block
+    this._paintStoredRows?.(block, painted, live ? false : undefined)
     this._keepLiveBodyLast(block)
   }
 
   /** Apply the latest durable rows to the matching block — unless a
    *  response already applied (or pending) covers MORE of the stream, in
-   *  which case this one arrived late and is dropped. */
-  applyStoredRows(entryId: string, rows: StoredBlockRows): void {
-    const cursor = rows.lines.length > 0 ? rows.lines[rows.lines.length - 1].from : -1
-    const seen = this._storedRowsCursor.get(entryId) ?? -1
-    if (cursor < seen) return
-    this._storedRowsCursor.set(entryId, cursor)
+   *  which case this one arrived late and is dropped.
+   *
+   *  `upTo` bounds what the RUNNING block paints: the number of leading
+   *  lines whose screen row the painted grid has already passed. The record
+   *  is written when a row leaves the emulator's screen, and the frame that
+   *  shows it gone reaches this client later — measured in the e2e container
+   *  at apt's pace, a delivery led the painted screen by up to four rows on
+   *  every batch. Painting the whole delivery put those rows in the body
+   *  AND in the live grid below it: `Get:002, Get:003, Get:004, Get:001,
+   *  Get:002…` on screen for a frame, the output running backwards at the
+   *  joint. The rows are held, not dropped: `holdStoredRows` paints them as
+   *  the screen catches up, so the body is one continuous run of rows in
+   *  every frame.
+   *
+   *  `upTo` is the caller's live-screen answer (`terminal-content`'s
+   *  `_rowsTheScreenPassed`), and null is the caller saying there is no such
+   *  screen any more: the body then takes every row the record holds, and the
+   *  hold is forgotten rather than kept for a frame that will not come
+   *  (nocx-djx1u). The count is the painted screen's own, so it may also
+   *  FALL: a pane that GROWS pulls rows back out of history onto the top of
+   *  the screen, and the body must stop painting them again or the joint
+   *  shows the same line twice (nocx-4y82c.1.1). */
+  applyStoredRows(
+    entryId: string,
+    rows: StoredBlockRows,
+    upTo?: number | null,
+    reset = false,
+  ): void {
+    // `reset` is the reconnect's deliberate give-back (ADR-y45sp41c): the block
+    // keeps its coordinates and height and drops its rows so the visible page
+    // can be read first. It is not an older read, so nothing rejects it.
     const rec = this.blockForAttempt(entryId)
+    const previous = rec?.storedRows ?? this._pendingStoredRows.get(entryId)?.rows
+    const sameArtifact =
+      previous?.artifactVersion !== undefined && previous.artifactVersion === rows.artifactVersion
+    const previousStart = previous?.outputStartRow ?? 0
+    const outputStart = rows.outputStartRow ?? 0
+    if (!reset && sameArtifact && outputStart < previousStart) return
+    // Loaded lines are a cache, not a revision (ADR-40d9xt5n): retention can
+    // remove the last loaded row while the durable span stays put or grows, so
+    // a smaller cache at an unchanged end is accepted. TerminalContent orders
+    // one entry's reads (pages and refreshes share a chain, ADR-y45sp41c §3);
+    // within one artifact the durable end is the remaining freshness check,
+    // and a replaced artifact is accepted whatever its span, because its rows
+    // share no index with the cache it replaces.
+    const end = rows.endRow
+    const previousEnd = previous?.endRow
+    const behind =
+      sameArtifact && end !== undefined && previousEnd !== undefined && end < previousEnd
+    if (!reset && behind) return
     if (!rec) {
       // A NEW entry may push the ring past its bound; re-setting one
       // already held must not — it stays at its original age.
@@ -2823,12 +2947,129 @@ export class BlockManager {
         const oldest = this._pendingStoredRows.keys().next().value
         if (oldest !== undefined) this._pendingStoredRows.delete(oldest)
       }
-      this._pendingStoredRows.set(entryId, rows)
+      this._pendingStoredRows.set(entryId, { rows, upTo })
       return
     }
     rec.storedRows = rows
     rec.rowsUnreadable = undefined
-    this.paintStoredRows(rec.el, rows)
+    // THE COUNT FOLLOWS THE SCREEN, BOTH WAYS. It used to only ever widen,
+    // because a delivery that leads the painted frame must not un-paint rows
+    // the frame still shows — but the screen itself can move the other way:
+    // a pane that grows pulls rows back out of history onto its top, the
+    // painted screen has passed two fewer rows, and a bound that refused to
+    // fall kept the body painting them while the grid showed them again
+    // (measured on webkit under load: `GET-207, GET-208` in the body and the
+    // same two rows at the top of the grid, nocx-4y82c.1.1). The caller is
+    // what makes the smaller count safe: it is offered only from the painted
+    // screen, and the paint's own diff removes what the slice omits.
+    if (upTo === null) rec.storedUpTo = undefined
+    else if (upTo !== undefined) rec.storedUpTo = upTo
+    const painted = this._paintedLines(rec)
+    if (painted !== null) this.paintStoredRows(rec.el, painted)
+  }
+
+  /** The rows one paint may show, for the block it is painting: the whole
+   *  artifact for every block but the running one, which stops where the
+   *  painted screen has stopped. The one place the hold is applied, so a door
+   *  that was handed the full rows cannot paint them. */
+  private _paintableRows(block: HTMLElement, rows: StoredBlockRows): StoredBlockRows {
+    const rec = this._blocks.find((b) => b.el === block)
+    const live = this._liveContainer.parentElement === block
+    if (rec === undefined || rec.storedUpTo === undefined) return rows
+    if (!live) return rows
+    return this._heldRows(rows, rec.storedUpTo, rec.outputStreamStart ?? 0)
+  }
+
+  /** The rows a hold allows, selected BY THEIR OWN `from` — never by array
+   *  length. `from` counts from the block's first output row, so a record
+   *  whose head was lost starts later than the hold assumes, and a CAPPED
+   *  artifact keeps a head and a tail with a gap between them
+   *  (`from: [0, 1, 900, 901]`): slicing the array by the hold paints the
+   *  tail rows a grown pane pulled back onto the grid, duplicating them above
+   *  it (nocx-4y82c.1.1). The body may paint exactly the lines whose `from`
+   *  is below the boundary the painted screen names.
+   */
+  private _heldRows(rows: StoredBlockRows, limit: number, streamStart = 0): StoredBlockRows {
+    const boundary = streamStart + Math.max(0, limit)
+    const lines = rows.lines.filter((line) => line.from >= streamStart && line.from < boundary)
+    if (lines.length === rows.lines.length) return rows
+    // A HELD BODY RESERVES ONLY WHAT IT MAY PAINT (ADR-y45sp41c). The
+    // coordinates describe the whole artifact, but the rows past the hold are
+    // waiting for the screen — reserving their height here would grow the
+    // block before its rows arrive, which is the "room first, rows later"
+    // frame e2e/output-jitter.spec.ts exists to catch. The hold's rows are
+    // painted, and the block grows with them, exactly as it did before pages.
+    return {
+      ...rows,
+      lines,
+      firstRow: lines[0]?.from ?? rows.firstRow,
+      lastRow: lines[lines.length - 1]?.from ?? rows.lastRow,
+      endRow: (lines[lines.length - 1]?.from ?? rows.firstRow ?? 0) + 1,
+      rowCount: lines.length,
+      retainedRanges: loadedRowRanges(lines),
+      reserve: false,
+    }
+  }
+
+  /** The part of a block's stored rows its body may paint: all of them,
+   *  except the running block's, which stops where the painted screen has
+   *  stopped (`applyStoredRows`'s `upTo`). */
+  private _paintedLines(rec: BlockRecord): StoredBlockRows | null {
+    const rows = rec.storedRows
+    if (rows === undefined) return null
+    const limit = rec.el === this._liveContainer.parentElement ? rec.storedUpTo : undefined
+    if (limit === undefined) return rows
+    return this._heldRows(rows, limit, rec.outputStreamStart ?? 0)
+  }
+
+  /** Release every held row: paint the running block's body whole.
+   *
+   *  The hold is a bet about a screen THIS pane is still painting, and the bet
+   *  is lost in the step that ends that screen — a cut, a rebind, an
+   *  attachment that falls away. The pane calls this there (with the news that
+   *  the count it offers from now on belongs to no screen in hand:
+   *  terminal-content's `_rowsTheScreenPassed`), and the rows it was holding
+   *  back for a frame that will not come are painted in this same step. Held
+   *  rows are only ever held against a screen that is still arriving; when it
+   *  stops, the transcript keeps the output (e2e/connection-overlay.spec.ts
+   *  measured nine of forty-one rows kept for the rest of a command). */
+  releaseHeldRows(): void {
+    const rec = this.liveBlock
+    if (rec === null || rec.storedUpTo === undefined) return
+    rec.storedUpTo = undefined
+    const painted = this._paintedLines(rec)
+    if (painted !== null) this.paintStoredRows(rec.el, painted)
+  }
+
+  /** Take the running block's body to where the painted screen has now
+   *  reached — the other half of `applyStoredRows`'s hold, and the same
+   *  answer: a count while the screen that supplied the block's row space is
+   *  the live one, null when it is over. Null is the RELEASE, applied here in
+   *  the paint that follows it, so the rows come back in the same frame the
+   *  screen's generation ends (nocx-djx1u). Answers whether anything was
+   *  painted, so the caller holds the tail in the same task. A no-op for a
+   *  block that is not running: a frozen body has no live grid to stay
+   *  disjoint from.
+   *
+   *  THE COUNT IS SET, NOT MERGED. This is the painted screen's own answer,
+   *  so a smaller one is the screen taking rows back onto its top (a pane
+   *  that grew) and the body must stop painting them; a merge that only ever
+   *  widened left the same two lines in both bodies for a frame
+   *  (nocx-4y82c.1.1). */
+  holdStoredRows(entryId: string, upTo: number | null): boolean {
+    const rec = this.blockForAttempt(entryId)
+    if (rec === null || rec.el !== this._liveContainer.parentElement) return false
+    if (rec.storedRows === undefined) return false
+    if (upTo === null) {
+      if (rec.storedUpTo === undefined) return false
+      rec.storedUpTo = undefined
+    } else {
+      if (upTo === rec.storedUpTo) return false
+      rec.storedUpTo = upTo
+    }
+    const painted = this._paintedLines(rec)
+    if (painted !== null) this.paintStoredRows(rec.el, painted)
+    return true
   }
 
   /** The latest read of an entry's stored rows FAILED (nocx-2v80t.3.27):
@@ -2888,7 +3129,10 @@ export class BlockManager {
    */
   /** Where this session is — `user@host`, or empty for a local shell. */
   private _location = ''
-  private readonly _pendingOutputAnchors = new Map<string, BlockOutputStart>()
+  private readonly _pendingOutputAnchors = new Map<
+    string,
+    { anchor: BlockOutputStart; screen: number }
+  >()
 
   setLocation(location: string): void {
     this._location = location
@@ -2904,8 +3148,12 @@ export class BlockManager {
     author: CommandAuthor = 'shell',
     startAnchor?: BlockScreenAnchor,
   ): BlockRecord {
+    // A new authenticated start takes the live seat, never the previous
+    // attempt's outcome. That card waits for its own backend terminal fact.
     if (this._runningBlock) {
-      this._finalizeRunningUnsafe()
+      this._reclaimSeatedHeader?.()
+      this._stopTicker()
+      this._clearCommandIndicator()
     }
 
     const id = this._nextId++
@@ -2946,6 +3194,7 @@ export class BlockManager {
       cwd,
       author,
       durationMs: null,
+      startedAt: this._cmdStartTime,
       exitCode: null,
       status: 'running',
       header: el.querySelector<HTMLElement>(':scope > .cmd-header') ?? undefined,
@@ -3011,7 +3260,7 @@ export class BlockManager {
       const elapsed = this._now() - started
       if (elapsed < DURATION_FLOOR_MS) return
       if (meta) {
-        updateMeta(meta, [formatRunningDuration(elapsed)], {
+        updateMeta(meta, [formatElapsed(elapsed)], {
           tone: 'muted',
           column: 'duration',
           size: 'terminal',
@@ -3020,7 +3269,7 @@ export class BlockManager {
       }
       const before = right.querySelector('[data-block-control], [data-block-actions]')
       right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
-      meta = durationMeta(formatRunningDuration(elapsed))
+      meta = durationMeta(formatElapsed(elapsed))
       right.insertBefore(meta, before)
     }
     // A hidden tab gains nothing from repainting ten times a second — this
@@ -3122,22 +3371,43 @@ export class BlockManager {
    *  alone; the running slot is freed and the ticker stops. The DOM is
    *  untouched: which rows belong to the block is the VISUAL freeze's
    *  question, and it waits for the backend's block.closed — nothing else
-   *  (nocx-2v80t.3.27). */
+   *  (nocx-2v80t.3.27).
+   *
+   *  `blockMs` is the length the attempt itself reports (ADR-tqjt5rkk): the
+   *  interval its two backend timestamps carry, printed by this block's header
+   *  and compared by the composer's decision, so the figure a person reads and
+   *  the figure the product acted on are one number. A freeze with no attempt
+   *  to ask — an abandoned entry, a session that left — falls back to this
+   *  manager's own clock, and an attempt whose fact carries no timestamps
+   *  reports null, which the header prints as no duration at all. */
   private _logicalFreeze(
     rec: BlockRecord,
     exitCode: number | null,
     status: FrozenStatus,
+    blockMs?: number | null,
   ): FrozenStatus {
-    this._stopTicker()
-    // The running command's stand-in stands down with the command itself:
-    // a terminal freeze is a close, and no dots may type a command that
-    // will not write any more (nocx-vnirv.1).
-    this._clearCommandIndicator()
-    rec.durationMs = this._cmdStartTime !== null ? this._now() - this._cmdStartTime : null
-    this._cmdStartTime = null
+    if (rec === this._runningBlock) {
+      this._stopTicker()
+      this._clearCommandIndicator()
+      this._cmdStartTime = null
+      this._runningBlock = null
+      this._attemptId = null
+    }
+    rec.durationMs =
+      blockMs === undefined
+        ? rec.startedAt === undefined
+          ? null
+          : this._now() - rec.startedAt
+        : blockMs
     rec.exitCode = exitCode
     rec.status = status
-    this._runningBlock = null
+    // THE HOLD OUTLIVES THE LOGICAL FREEZE (nocx-4y82c.1.1). The card is
+    // still the running presentation and the live grid is still under it until
+    // the VISUAL freeze moves the region out, so an outstanding artifact
+    // response landing in that window must still stop where the grid stops —
+    // clearing it here painted the whole artifact over rows the screen still
+    // showed, duplicating them until block.closed. `_freezeCard` ends the hold
+    // when the grid leaves the block.
     return status
   }
 
@@ -3152,42 +3422,74 @@ export class BlockManager {
     location = this._location,
   ): void {
     rec.endLine = endLine
-    // THE REGION LEAVES BEFORE THE ELEMENT DOES. `freezeBlock` builds a frozen
-    // element and swaps it in, and a child of the element it replaces would
-    // leave the document with it — the terminal would vanish at the freeze
-    // (ADR-3kqrem7v). The region goes back to the stack, right after the block it
-    // has just stopped being the body of.
-    this.releaseLiveRegion()
+    // EVERY DOM CHANGE OF THE FREEZE IS INSIDE THE ONE HELD MUTATION
+    // (nocx-3wmve). The region leaving its block, the borrowed header going
+    // back, the element swap and the body's paint are one change to the
+    // transcript, and a reader scrolled into the output must not feel any of
+    // them. They used to be split: `releaseLiveRegion()` ran BEFORE the hold, so
+    // a nested command's live region moving out of its turn displaced the prose
+    // the person was reading with the anchor taken afterwards — the one shape
+    // the wrapper exists to stop.
+    const swap = (): void => {
+      // The region leaves before the element does: `freezeBlock` builds a frozen
+      // element and swaps it in, and a child of the element it replaces would
+      // leave the document with it — the terminal would vanish at the freeze
+      // (ADR-3kqrem7v). The region goes back to the stack, right after the block
+      // it has just stopped being the body of.
+      //
+      // AND ONLY IF IT IS THIS BLOCK'S (nocx-3wmve). The freeze now waits for
+      // its sealed rows, and by the time they land another command may own the
+      // live region: releasing it here would detach THAT block's grid — its
+      // later rows bypass the hold and duplicate, and its own freeze would find
+      // nothing to release.
+      if (this._liveContainer.parentElement === rec.el) this.releaseLiveRegion()
+      // THE HOLD ENDS WHERE THE GRID LEAVES THE BLOCK (nocx-4y82c.1.1): the
+      // frozen card has no live screen under it, so it takes every row the
+      // record holds. Inside the mutation, because it decides what the swap
+      // paints.
+      rec.storedUpTo = undefined
+      // block.closed can finish independently of controller reconciliation.
+      // Reclaim its borrowed header before replacing the old block so no
+      // running chrome survives outside the frozen record (ADR-3kqrem7v).
+      if (rec.header && rec.header.parentElement !== rec.el) rec.el.prepend(rec.header)
+      rec.header = undefined
+      const newEl = freezeBlock(
+        rec.el,
+        rec.id,
+        rec.command,
+        rec.cwd,
+        location,
+        '',
+        rec.durationMs ?? 0,
+        rec.exitCode,
+        this._getContainer,
+        (bid, sel) => {
+          if (sel) this._onBlockSelected(bid)
+          else this._onBlockDeselected(bid)
+        },
+        this._snapshotStore,
+        status,
+        rec.author,
+        this._runningActions,
+        rec.attemptId,
+        // THE CARD IS BUILT WHOLE, BEFORE IT IS SWAPPED IN. The rows the
+        // running block showed are the record's own (`rec.storedRows` — the
+        // same backend rows, not the input buffer), and painting them into the
+        // new element while it is still off the document means no layout can
+        // ever see this block bodyless. Measured in the replay: built empty,
+        // the clamp that followed the swap took a reader's scrollTop from 5956
+        // to 2672 and left their row FAST-194 replaced by FAST-001.
+        (el) => {
+          if (rec.storedRows) this.paintStoredRows(el, rec.storedRows)
+        },
+      )
 
-    // block.closed can finish independently of controller reconciliation.
-    // Reclaim its borrowed header before replacing the old block so no
-    // running chrome survives outside the frozen record (ADR-3kqrem7v).
-    if (rec.header && rec.header.parentElement !== rec.el) rec.el.prepend(rec.header)
-    rec.header = undefined
-    const newEl = freezeBlock(
-      rec.el,
-      rec.id,
-      rec.command,
-      rec.cwd,
-      location,
-      '',
-      rec.durationMs ?? 0,
-      rec.exitCode,
-      this._getContainer,
-      (bid, sel) => {
-        if (sel) this._onBlockSelected(bid)
-        else this._onBlockDeselected(bid)
-      },
-      this._snapshotStore,
-      status,
-      rec.author,
-      this._runningActions,
-      rec.attemptId,
-    )
-
-    this._reown(rec.el, newEl)
-    rec.el = newEl
-    if (rec.storedRows) this.paintStoredRows(newEl, rec.storedRows)
+      this._reown(rec.el, newEl)
+      rec.el = newEl
+      if (rec.storedRows) this.paintStoredRows(newEl, rec.storedRows)
+    }
+    if (this._holdReaderPlace) this._holdReaderPlace(swap)
+    else swap()
     if (rec.rowsUnreadable !== undefined && rec.attemptId) {
       this.markRowsUnreadable(rec.attemptId, rec.rowsUnreadable)
     }
@@ -3223,39 +3525,51 @@ export class BlockManager {
    *  coordinator and ends in block.closed (nocx-2v80t.3.29). */
   freezeFromAttempt(attempt: ExecutionAttempt, endLine: number): BlockRecord | null {
     if (attempt.state !== 'completed') return null
-    if (this._attemptId !== attempt.id) return null
+    const rec = this.blockForAttempt(attempt.id)
+    if (!rec || rec.status !== 'running') return null
+    const { code, status } = this._completedStatus(attempt, rec.stopRequested)
+
+    // LOGICAL freeze — the authenticated event alone flips the block's
+    // status, exit code and duration and frees the running slot.
+    // The length the block reports is the attempt's own when its fact carries
+    // both timestamps; a fact that cannot say (a replayed or foreign attempt)
+    // keeps what this manager measured, which is what it always printed.
+    const terminal = this._logicalFreeze(rec, code, status, attemptBlockMs(attempt) ?? undefined)
+    return this._closeOnBackend(rec, endLine, terminal) ? rec : null
+  }
+
+  /** What a COMPLETED attempt paints — the exit code, and the status its
+   *  header carries. One owner for the rule, because the running block and a
+   *  displaced one are the same question (nocx-evj4b.1.9).
+   *
+   *  A nonzero exit is a failure UNLESS the block was sent a stop request
+   *  through nocx (nocx-9bpeq.19): the backend's own completion fact never
+   *  says why the process died — SIGINT's 130 and the escalation ladder's own
+   *  143/137 read exactly like a program's own failure otherwise.
+   *
+   *  THE BACKEND'S OWN SETTLEMENT OUTRANKS THE PANE'S GESTURE (nocx-zas0d,
+   *  review of 6830b43d, major 2). `stopRequested` is the pane's evidence that
+   *  a person asked and the backend ACCEPTED — and for a Stop that arrived
+   *  before the shell's start, acceptance is not delivery. The attempt's
+   *  `signalDelivery` is the backend saying what actually happened, carried
+   *  on the lifecycle fact so it survives a dropped frame and a reconnect: a
+   *  notification a reconnect could lose must not be the only thing keeping a
+   *  command that ran to its own end from being painted as one the person
+   *  stopped. Absent (no Stop was ever accepted for this attempt) is the case
+   *  where the pane's own mark is the whole evidence. */
+  private _completedStatus(
+    attempt: ExecutionAttempt,
+    stopRequested: boolean,
+  ): { code: number | null; status: 'success' | 'failure' | 'cancelled' } {
     const code = attempt.exitCode ?? null
-    const rec = this._runningBlock
-    if (!rec) return null
-    // A nonzero exit is a failure UNLESS this block was sent a stop request
-    // through nocx (nocx-9bpeq.19): the backend's own completion fact never
-    // says why the process died — SIGINT's 130 and the escalation ladder's
-    // own 143/137 read exactly like a program's own failure otherwise.
-    //
-    // THE BACKEND'S OWN SETTLEMENT OUTRANKS THE PANE'S GESTURE (nocx-zas0d,
-    // review of 6830b43d, major 2). `stopRequested` is the pane's evidence that
-    // a person asked and the backend ACCEPTED — and for a Stop that arrived
-    // before the shell's start, acceptance is not delivery. The attempt's
-    // `signalDelivery` is the backend saying what actually happened, carried on
-    // the lifecycle fact so it survives a dropped frame and a reconnect: a
-    // notification a reconnect could lose must not be the only thing keeping a
-    // command that ran to its own end from being painted as one the person
-    // stopped. Absent (no Stop was ever accepted for this attempt) is the case
-    // where the pane's own mark is the whole evidence.
     const stopped =
       attempt.signalDelivery === 'delivered'
         ? true
         : attempt.signalDelivery === 'undelivered'
           ? false
-          : rec.stopRequested
+          : stopRequested
     const status = code === 0 ? 'success' : stopped ? 'cancelled' : 'failure'
-
-    // LOGICAL freeze — the authenticated event alone flips the block's
-    // status, exit code and duration and frees the running slot.
-    const terminal = this._logicalFreeze(rec, code, status)
-    this._attemptId = null
-
-    return this._closeOnBackend(rec, endLine, terminal) ? rec : null
+    return { code, status }
   }
 
   /** The backend said this entry's block is closed (block.closed): its rows
@@ -3282,10 +3596,6 @@ export class BlockManager {
     }
     const rec = this.blockForAttempt(entryId)
     if (rec !== null && rec.status !== 'running') return
-    if (!this._closedEarly.has(entryId) && this._closedEarly.size >= MAX_CLOSED_EARLY) {
-      const oldest = this._closedEarly.keys().next().value
-      if (oldest !== undefined) this._closedEarly.delete(oldest)
-    }
     this._closedEarly.set(entryId, screenAnchor)
   }
 
@@ -3302,14 +3612,12 @@ export class BlockManager {
     sessionGone = false,
   ): BlockRecord | null {
     if (attempt.state !== 'unknown') return null
-    if (this._attemptId !== attempt.id) return null
-    const rec = this._runningBlock
-    if (!rec) return null
+    const rec = this.blockForAttempt(attempt.id)
+    if (!rec || rec.status !== 'running') return null
     // No interaction with the blocks awaiting their close: those belong to
     // older, already logically frozen blocks, never to the running block
     // being abandoned.
     const status = this._logicalFreeze(rec, null, 'unknown')
-    this._attemptId = null
     if (sessionGone) {
       this._freezeCard(rec, endLine, status)
       return rec
@@ -3390,7 +3698,6 @@ export class BlockManager {
       this._answerText,
       running,
       undefined,
-      this._dump,
     )
     // WHERE THE TURN'S CHILDREN GO. Its own element, under the header, so the
     // children are addressable as a list and the header stays exactly one
@@ -3535,15 +3842,15 @@ export class BlockManager {
       id,
       el,
       toolCall(call: AnswerToolCall): void {
-        // The dedupe exists for ONE case: an approved egress resume puts the
-        // same call through the pipeline a second time, and the backend
-        // announces the same callId again. An EMPTY callId is not an
-        // identity — a provider that omits the id is not malformed, and two
-        // distinct id-less calls must not merge because their empty keys
-        // collide (w-call-id-order). So the key is only consulted when there
-        // is one.
-        if (call.callId !== '' && seenCalls.has(call.callId)) return
-        if (call.callId !== '') seenCalls.add(call.callId)
+        // An egress resume keeps the same action entry. Separate actions can
+        // carry the same model ID. Embeddings without an entry use the model
+        // ID when available.
+        const actionEntryId = call.actionEntryId
+        const callKey = actionEntryId
+          ? `entry:${actionEntryId}`
+          : call.callId && `call:${call.callId}`
+        if (callKey && seenCalls.has(callKey)) return
+        if (callKey) seenCalls.add(callKey)
         // The run of prose above ends here whatever the call turns out to be:
         // the backend sealed its `text` block when this call arrived, and the
         // next delta names the next one.
@@ -3599,7 +3906,6 @@ export class BlockManager {
         // where something can actually read the record, and it reads
         // nothing until a person opens it: a turn of ten calls would
         // otherwise fetch ten bodies nobody asked to see.
-        const actionEntryId = call.actionEntryId
         if (actionEntryId !== undefined && actionEntryId !== '' && toolResult) {
           cel.appendChild(toolCallExpansion(actionEntryId, call.args ?? {}, toolResult))
         }
@@ -3619,6 +3925,16 @@ export class BlockManager {
         // decides — so the stand-in returns to the tail, where the next
         // thing written will land.
         showTyping()
+        return drawn
+      },
+      steer(text: string, state: PersonMessageState = 'steered'): PersonMessage {
+        endProse()
+        const drawn = new PersonMessage(text, personMessageLabels(), state)
+        if (text !== '') {
+          children.appendChild(drawn.root)
+          own(drawn.root)
+          showTyping()
+        }
         return drawn
       },
       reasoning(text: string): void {
@@ -3650,7 +3966,12 @@ export class BlockManager {
         proseBody(blockId).append(text)
         showTyping()
       },
-      close(status: 'success' | 'failure' | 'cancelled', error?: string, model?: string): void {
+      close(
+        status: 'success' | 'failure' | 'cancelled',
+        error?: string,
+        model?: string,
+        usage?: AgentUsage,
+      ): void {
         el.dataset.turnState = status
         el.dispatchEvent(new Event('nocx:block-settled'))
         stopWaiting()
@@ -3669,12 +3990,7 @@ export class BlockManager {
         // look it up. The value is the ask result's pinned model — this run's
         // fact, never a re-derivation. Last among the children, because it is
         // a caption on the whole turn rather than a piece of it.
-        if (status === 'success' && model) {
-          const note = document.createElement('div')
-          note.className = 'cmd-answer-provenance'
-          note.textContent = t('scrollback.answeredBy', 'answered by {model}', { model })
-          children.appendChild(note)
-        }
+        appendAgentFacts(children, status === 'success' ? model : undefined, usage)
         if (error) {
           const note = document.createElement('div')
           note.className = 'cmd-answer-error'
@@ -3700,15 +4016,17 @@ export class BlockManager {
     this._closedEarly.clear()
     this._pendingStoredRows.clear()
     this._pendingOutputAnchors.clear()
-    this._storedRowsCursor.clear()
     this._deferredStoredPaint = new WeakMap()
     this._clearCommandIndicator()
     // ONE list, because there is one owner: whatever this manager put in
     // the container comes out, whether it was a live block, an answer or a
     // restored one under its boundary (nocx-0zb1m).
+    const removed = [...this._owned]
     for (const rec of this._blocks) rec.header?.remove()
-    for (const el of this._owned) el.remove()
+    for (const el of removed) el.remove()
     this._owned.clear()
+    this._refreshFirstEntry()
+    this._onBlocksRemoved?.(removed)
     this._blocks = []
     this._answerBlocks = []
     this._runningBlock = null
@@ -3766,17 +4084,18 @@ export class BlockManager {
     for (const id of [...this._pendingStoredRows.keys()]) {
       if (id !== keepEntryId) this._pendingStoredRows.delete(id)
     }
-    for (const id of [...this._storedRowsCursor.keys()]) {
-      if (id !== keepEntryId) this._storedRowsCursor.delete(id)
-    }
     for (const rec of this._blocks) {
       if (rec.el !== keep) rec.header?.remove()
     }
+    const removed: HTMLElement[] = []
     for (const el of [...this._owned]) {
       if (el === keep) continue
       el.remove()
       this._owned.delete(el)
+      removed.push(el)
     }
+    this._refreshFirstEntry()
+    this._onBlocksRemoved?.(removed)
     this._blocks = this._blocks.filter((b) => b.el === keep)
     this._answerBlocks = this._answerBlocks.filter((b) => b.el === keep)
     if (!keepingRunning) {
@@ -3790,20 +4109,6 @@ export class BlockManager {
         this._answerBlocks.some((b) => b.id === this._selectedBlockId)
       if (!stillThere) this._selectedBlockId = null
     }
-  }
-
-  private _finalizeRunningUnsafe(): void {
-    // Note: a block awaiting its block.closed is an ALREADY logically frozen
-    // one, never the running block this finalizes — its close settles it
-    // independently, guarded by the running slot.
-    this._stopTicker()
-    this._clearCommandIndicator()
-    if (!this._runningBlock) return
-    this._runningBlock.status = 'failure'
-    this._runningBlock.exitCode = null
-    this._runningBlock = null
-    this._cmdStartTime = null
-    this._attemptId = null
   }
 
   dispose(): void {

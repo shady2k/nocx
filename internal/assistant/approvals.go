@@ -5,23 +5,21 @@ package assistant
 // the canonical arguments — so approving one thing never authorises a changed
 // thing. The approved call runs as its own SUBSEQUENT attempt of the
 // proposal's own entry (ADR-0020 decision 4: a retry after approval is an
-// execution of the same intent, never a new intent), and the store is what
-// carries the yes across the checkpoint, because the checkpoint itself is
-// process-lifetime state (ADR-0028 decision: checkpoints are not records).
-// Process-lifetime like the checkpoint: approval does not survive a restart,
-// which is already what the recovery rule says.
+// execution of the same intent, never a new intent).
 //
-// The store also carries the egress gate's retained result (design §7.1 —
-// "send it as it is"): the withheld bytes of the finding that suspended the
-// run, keyed by the same proposal. A resume that re-ran the tool would repeat
-// the effect, so the gate retains the exact result the person was shown and
-// the approved resume sends THAT, never a newly produced one.
+// It is process-lifetime state: approval does not survive a restart, which is
+// already what the recovery rule says. Since a call now BLOCKS on the answer
+// (ADR-anntnxdj §3), the store is also how the guards that run after the answer
+// learn what the person decided — the wait is on the call's own stack, so there
+// is no suspension for the decision to cross.
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/filesystem"
 )
 
 // FileVersionBindingState says whether a proposal names files whose versions
@@ -61,9 +59,23 @@ type Approval struct {
 	// FileVersionState distinguishes an explicit no-file proposal from a
 	// file-bearing proposal whose identities were never captured.
 	FileVersionState FileVersionBindingState
-	// FileVersions are the exact path versions the proposal is allowed to
-	// read or execute. They are carriers, not part of the proposal key.
+	// FileVersions are the PANE's versions of the paths the proposal may read
+	// or execute — the evidence the question binds, read through the run's
+	// own file binding. They are carriers, not part of the proposal key.
 	FileVersions []FileVersion
+	// FileVersionFailure is why that evidence could not be captured, when it
+	// could not be. It is a carrier like FileVersions, and it exists because
+	// the answer that follows the question must name the cause the person and
+	// the model can act on: a file over the read ceiling, a path the provider
+	// refuses, a host the helper cannot reach. Without it the refusal read
+	// "file version binding is missing", which names nothing.
+	//
+	// Its TEXT is the pane's lexical vocabulary and never the provider's: a
+	// capture or verification failure is classified (fileversion.go) so a
+	// canonical path outside the approved area — one a symlink inside it named
+	// — cannot be disclosed to the model. The typed cause stays wrapped for the
+	// guards that classify on it.
+	FileVersionFailure error
 	// ExpansionValues are the expression→value pairs the person was SHOWN
 	// beside the verbatim command (nocx-4h0m7.5). They are a carrier, never
 	// part of the key, and they are what the re-read immediately before
@@ -95,6 +107,7 @@ type approvalEntry struct {
 	commandInvocation bool
 	fileVersionState  FileVersionBindingState
 	fileVersions      []FileVersion
+	fileVersionErr    error
 	expansionValues   []ExpansionValue
 	outOfScope        *OutOfScopeFact
 }
@@ -127,18 +140,9 @@ type declinedEntry struct {
 	fileVersions      []FileVersion
 }
 
-// retainedValue is the withheld result of an egress finding (design §7.1):
-// the exact bytes — or the exact error string — the person was shown, never a
-// re-run's freshly produced ones.
-type retainedValue struct {
-	out      string
-	wasError bool
-}
-
 // ApprovalStore keeps the pending requests (what the human is being asked),
-// the approvals (what the human said yes to), the declined proposals (what
-// the human said no to) and the retained egress results (what was withheld
-// pending the decision). All keyed by the exact proposal.
+// the approvals (what the human said yes to) and the declined proposals (what
+// the human said no to). All keyed by the exact proposal.
 // wideningKey is what the widening bound counts: one RUN, one effect row, one
 // resource. Not the proposal key — two different calls naming the same
 // out-of-scope resource are one question to a person, and asking it twice is
@@ -196,7 +200,6 @@ type ApprovalStore struct {
 	approved map[approvalKey]approvalEntry
 	declined map[approvalKey]declinedEntry
 	pending  map[approvalKey]approvalEntry
-	retained map[approvalKey]retainedValue
 
 	wideningAsked    map[wideningKey]bool
 	wideningDeclined map[wideningKey]bool
@@ -213,7 +216,6 @@ func NewApprovalStore() *ApprovalStore {
 		approved: make(map[approvalKey]approvalEntry),
 		declined: make(map[approvalKey]declinedEntry),
 		pending:  make(map[approvalKey]approvalEntry),
-		retained: make(map[approvalKey]retainedValue),
 
 		wideningAsked:    make(map[wideningKey]bool),
 		wideningDeclined: make(map[wideningKey]bool),
@@ -287,6 +289,7 @@ func (s *ApprovalStore) Request(ap Approval) {
 		commandInvocation: ap.CommandInvocation || (ap.Invocation.Parsed && ap.Invocation.Commands != nil),
 		fileVersionState:  ap.FileVersionState,
 		fileVersions:      cloneFileVersions(ap.FileVersions),
+		fileVersionErr:    ap.FileVersionFailure,
 		expansionValues:   cloneExpansionValues(ap.ExpansionValues),
 		outOfScope:        ap.OutOfScope,
 	}
@@ -325,6 +328,7 @@ func (s *ApprovalStore) Approve(ap Approval) bool {
 		commandInvocation: cur.commandInvocation,
 		fileVersionState:  cur.fileVersionState,
 		fileVersions:      cloneFileVersions(cur.fileVersions),
+		fileVersionErr:    cur.fileVersionErr,
 		// The values the PERSON was shown, from the pending record. The
 		// wire's approve carries none of them, and taking them from the
 		// answer would let a changed question re-authorise itself.
@@ -398,13 +402,24 @@ func (s *ApprovalStore) ApprovedFileVersions(ap Approval) ([]FileVersion, bool) 
 }
 
 // VerifyApprovedFileVersions checks all approved paths immediately before
-// dispatch. The first failure names the file whose approval is no longer
-// valid; no caller should execute the tool after a non-nil error.
-func (s *ApprovalStore) VerifyApprovedFileVersions(ap Approval) error {
+// dispatch, through the run's own pane binding. The first failure names the
+// file whose approval is no longer valid; no caller should execute the tool
+// after a non-nil error.
+//
+// A missing binding is a failure, not a skip: a captured approval with no
+// source to re-read it through cannot prove the bytes are the ones the person
+// saw, and "could not check" must never read as "unchanged".
+//
+// When the capture itself failed, the error it failed WITH is what comes back,
+// so the refusal after the answer names the cause a person and a model can act
+// on — a file over the read ceiling, a host the helper cannot reach — rather
+// than the bare fact that nothing was recorded.
+func (s *ApprovalStore) VerifyApprovedFileVersions(ctx context.Context, source filesystem.HandleSource, ap Approval) error {
 	s.mu.Lock()
 	entry, ok := s.approved[keyOf(ap)]
 	state := entry.fileVersionState
 	versions := cloneFileVersions(entry.fileVersions)
+	captureFailure := entry.fileVersionErr
 	s.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("approval: proposal is not approved")
@@ -417,10 +432,13 @@ func (s *ApprovalStore) VerifyApprovedFileVersions(ap Approval) error {
 			return fmt.Errorf("approval: file version binding is marked captured but contains no versions")
 		}
 	default:
+		if captureFailure != nil {
+			return fmt.Errorf("approval: the file version this approval binds could not be read: %w", captureFailure)
+		}
 		return fmt.Errorf("approval: file version binding is missing")
 	}
 	for _, version := range versions {
-		if err := VerifyFileVersion(version); err != nil {
+		if err := VerifyFileVersion(ctx, source, version); err != nil {
 			return err
 		}
 	}
@@ -496,6 +514,23 @@ func (s *ApprovalStore) DeclinedEffect(runID string, effect content.Effect) (Dec
 		}
 	}
 	return "", false
+}
+
+// Withdraw drops a question nobody answered: the ask's declared limit passed,
+// the call was cancelled, or the connection that asked is gone
+// (nocx-a62cl.3.1). It records NO decision — the person gave none — so the
+// proposal is neither approved nor declined, and a later agent.approve for it
+// is honestly refused as "nothing pending" rather than reading as a no the
+// person never said. It returns false when the proposal was not pending, which
+// is the race with an answer that already settled it.
+func (s *ApprovalStore) Withdraw(ap Approval) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pending[keyOf(ap)]; !ok {
+		return false
+	}
+	delete(s.pending, keyOf(ap))
+	return true
 }
 
 // IsPending reports whether the human is CURRENTLY being asked about this
@@ -685,36 +720,6 @@ func sameInvocation(a, b content.Invocation) bool {
 		}
 	}
 	return true
-}
-
-// Retain holds the withheld result of an egress finding (design §7.1) so the
-// approved resume can send the EXACT bytes the person was shown — a resume
-// that re-ran the tool would repeat the effect and could produce a different
-// result than the one approved. The result is bounded by the ingest bound
-// (maxToolResultBytes); it is process-lifetime, like every other piece of the
-// approval machinery, and dies with the restart.
-func (s *ApprovalStore) Retain(ap Approval, out string, wasError bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.retained[keyOf(ap)] = retainedValue{out: out, wasError: wasError}
-}
-
-// RetainedResult returns the withheld result of an egress finding for the
-// exact proposal, when one is retained. The approved resume returns it
-// instead of re-running the tool.
-func (s *ApprovalStore) RetainedResult(ap Approval) (string, bool, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v, ok := s.retained[keyOf(ap)]
-	return v.out, v.wasError, ok
-}
-
-// ClearRetained drops the retained result: the approved resume has sent it,
-// or the run has terminalized — the bytes are no longer needed.
-func (s *ApprovalStore) ClearRetained(ap Approval) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.retained, keyOf(ap))
 }
 
 // keyOf is the binding and ONLY the binding: EntryID and Effect are carriers

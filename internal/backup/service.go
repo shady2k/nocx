@@ -17,7 +17,6 @@ import (
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/settings"
-	"github.com/shady2k/nocx/internal/skill"
 	"github.com/shady2k/nocx/internal/snippet"
 	"github.com/shady2k/nocx/internal/storage"
 )
@@ -31,7 +30,6 @@ type Service struct {
 	doc         storage.DocumentStore
 	snippets    SnippetStore // nil → the backup has no snippets section
 	notes       NoteStore    // nil → the backup has no notes section
-	skills      SkillStore   // nil → the backup has no skills section
 	// recoveryBudget bounds the rollback of a committed restore. Stage 7 of
 	// ADR-8eej3e66 enforces the catalogue's `recovery` bound for
 	// backup.restore, and the default is READ from the declaration rather
@@ -50,7 +48,6 @@ func NewService(
 	doc storage.DocumentStore,
 	snippets SnippetStore,
 	notes NoteStore,
-	skills SkillStore,
 ) *Service {
 	return &Service{
 		connections:    connections,
@@ -58,7 +55,6 @@ func NewService(
 		doc:            doc,
 		snippets:       snippets,
 		notes:          notes,
-		skills:         skills,
 		recoveryBudget: declaredRestoreRecoveryBudget(),
 	}
 }
@@ -172,7 +168,6 @@ type CreateSummary struct {
 	Groups                         int `json:"groups"`
 	Snippets                       int `json:"snippets"`
 	Notes                          int `json:"notes"`
-	Skills                         int `json:"skills"`
 	CredentialBindingsRemoved      int `json:"credentialBindingsRemoved"`
 	GroupCredentialBindingsRemoved int `json:"groupCredentialBindingsRemoved"`
 	GroupDefaultKeysOmitted        int `json:"groupDefaultKeysOmitted"`
@@ -187,7 +182,6 @@ type RestorePreview struct {
 	Connections                    ConnectionsPreview `json:"connections"`
 	Groups                         GroupsPreview      `json:"groups"`
 	Snippets                       SnippetsPreview    `json:"snippets"`
-	Skills                         SkillsPreview      `json:"skills"`
 	Notes                          NotesPreview       `json:"notes"`
 	ConnectionsRequiringCredential []ProfileRef       `json:"connectionsRequiringCredential"`
 	Omissions                      RestoreOmissions   `json:"omissions"`
@@ -200,11 +194,6 @@ type SnippetsPreview struct {
 
 // NotesPreview carries the note count the preview reports.
 type NotesPreview struct {
-	Included int `json:"included"`
-}
-
-// SkillsPreview carries the skill-tree count the preview reports.
-type SkillsPreview struct {
 	Included int `json:"included"`
 }
 
@@ -247,7 +236,6 @@ type RestoreOmissions struct {
 // RestoreResult is the JSON-RPC result for backup.restore.
 type RestoreResult struct {
 	Strategy                       RestoreStrategy `json:"strategy"`
-	Skills                         int             `json:"skills"`
 	SettingsChanged                int             `json:"settingsChanged"`
 	SettingsReset                  int             `json:"settingsReset"`
 	ConnectionsAdded               int             `json:"connectionsAdded"`
@@ -272,17 +260,6 @@ func (s *Service) loadNotes() ([]note.Note, error) {
 	return s.notes.LoadAllNotes()
 }
 
-func (s *Service) loadSkills() (*skill.Snapshot, error) {
-	if s.skills == nil {
-		return nil, nil
-	}
-	snapshot, err := s.skills.Snapshot()
-	if err != nil {
-		return nil, err
-	}
-	return &snapshot, nil
-}
-
 // ── Create ────────────────────────────────────────────────────────────────
 
 // Create builds a backup document from the current live state.
@@ -300,12 +277,8 @@ func (s *Service) Create() (*CreateResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load notes: %w", err)
 	}
-	skills, err := s.loadSkills()
-	if err != nil {
-		return nil, fmt.Errorf("load skills: %w", err)
-	}
 
-	doc, summary := buildDocument(snap, overrides, snips, notes, skills)
+	doc, summary := buildDocument(snap, overrides, snips, notes)
 	doc.CreatedAt = time.Now().UTC()
 
 	raw, err := json.MarshalIndent(doc, "", "  ")
@@ -348,14 +321,10 @@ func (s *Service) Preview(contents string, strategy RestoreStrategy) (*RestorePr
 
 	preview := computePreview(doc, snap, overrides, strategy, omissions)
 	preview.Strategy = strategy
-	skills, err := s.loadSkills()
-	if err != nil {
-		return nil, fmt.Errorf("load skills: %w", err)
-	}
 
 	preview.CreatedAt = doc.CreatedAt.UTC().Format(time.RFC3339)
 
-	token := computePreviewToken(contents, strategy, snap, overrides, skills)
+	token := computePreviewToken(contents, strategy, snap, overrides)
 	preview.PreviewToken = token
 
 	return preview, nil
@@ -387,12 +356,8 @@ func (s *Service) Restore(contents string, strategy RestoreStrategy, previewToke
 	if err != nil {
 		return nil, fmt.Errorf("load notes: %w", err)
 	}
-	beforeSkills, err := s.loadSkills()
-	if err != nil {
-		return nil, fmt.Errorf("load skills: %w", err)
-	}
 
-	expectedToken := computePreviewToken(contents, strategy, snap, overrides, beforeSkills)
+	expectedToken := computePreviewToken(contents, strategy, snap, overrides)
 	if previewToken != expectedToken {
 		return nil, fmt.Errorf("%w: preview is stale", ErrInvalidDocument)
 	}
@@ -412,16 +377,12 @@ func (s *Service) Restore(contents string, strategy RestoreStrategy, previewToke
 	if writeNotes && s.notes == nil {
 		return nil, fmt.Errorf("restore: backup carries notes but no notes store is wired")
 	}
-	if doc.Skills != nil && s.skills == nil {
-		return nil, fmt.Errorf("restore: backup carries skills but no skill store is wired")
-	}
-
 	beforeSnap := snap
 	beforeOverrides := overrides
 	beforeSnippets := toBackupSnippets(beforeSnips)
 	beforeNotes := toBackupNotes(beforeNotesLib)
 
-	if jerr := writeJournal(s.doc, "prepared", &beforeSnap, &beforeOverrides, beforeSnippets, beforeNotes, beforeSkills); jerr != nil {
+	if jerr := writeJournal(s.doc, "prepared", &beforeSnap, &beforeOverrides, beforeSnippets, beforeNotes); jerr != nil {
 		return nil, fmt.Errorf("journal prepared: %w", jerr)
 	}
 
@@ -465,19 +426,7 @@ func (s *Service) Restore(contents string, strategy RestoreStrategy, previewToke
 		}
 	}
 
-	// The skills write is inside the prepared/committed interval. Its
-	// previous snapshot is journalled before the first rename; a failure
-	// after any rename is rolled back by Recover before the error returns.
-	if doc.Skills != nil {
-		if serr := s.skills.RestoreSnapshot(*doc.Skills); serr != nil {
-			if recErr := s.rollback(); recErr != nil {
-				return nil, fmt.Errorf("replace skills: %w; recovery failed: %w", serr, recErr)
-			}
-			return nil, fmt.Errorf("replace skills: %w", serr)
-		}
-		result.Skills = doc.Skills.TreeCount()
-	}
-	if werr := writeJournal(s.doc, "committed", &beforeSnap, &beforeOverrides, beforeSnippets, beforeNotes, beforeSkills); werr != nil {
+	if werr := writeJournal(s.doc, "committed", &beforeSnap, &beforeOverrides, beforeSnippets, beforeNotes); werr != nil {
 		if recErr := s.rollback(); recErr != nil {
 			return nil, fmt.Errorf("journal committed: %w; recovery failed: %w", werr, recErr)
 		}
@@ -524,11 +473,6 @@ func (s *Service) Recover() error {
 				return fmt.Errorf("%w: rollback notes: %w", ErrRecoveryRequired, err)
 			}
 		}
-		if js.skills != nil && s.skills != nil {
-			if err := s.skills.RestoreSnapshot(*js.skills); err != nil {
-				return fmt.Errorf("%w: rollback skills: %w", ErrRecoveryRequired, err)
-			}
-		}
 		cleanupJournal(s.doc)
 		s.settings.Publish(pn)
 		return nil
@@ -542,7 +486,7 @@ func (s *Service) Recover() error {
 
 // ── Internal: document building ──────────────────────────────────────────
 
-func buildDocument(snap profile.ConnectionSnapshot, overrides map[string]any, snips []snippet.Snippet, notes []note.Note, skills *skill.Snapshot) (Document, CreateSummary) {
+func buildDocument(snap profile.ConnectionSnapshot, overrides map[string]any, snips []snippet.Snippet, notes []note.Note) (Document, CreateSummary) {
 	doc := Document{
 		Format:  Format,
 		Version: Version,
@@ -560,10 +504,6 @@ func buildDocument(snap profile.ConnectionSnapshot, overrides map[string]any, sn
 		Groups:      len(snap.Groups),
 		Snippets:    len(snips),
 		Notes:       len(notes),
-	}
-	if skills != nil {
-		doc.Skills = skills
-		sum.Skills = skills.TreeCount()
 	}
 	// An empty library is omitted entirely (the omitempty on Document
 	// Snippets): a backup without the key predates the section, and restore
@@ -750,11 +690,9 @@ func profileToBackup(p profile.SSHProfile) BackupProfile {
 		Auth:              authVal(p.Options.Auth),
 		KeyPath:           strVal(p.Options.KeyPath),
 		KeepaliveInterval: intVal(p.Options.KeepaliveInterval),
-		KeepaliveCountMax: intVal(p.Options.KeepaliveCountMax),
 		ReadyTimeout:      intVal(p.Options.ReadyTimeout),
 		JumpHost:          strVal(p.Options.JumpHost),
 		AgentForward:      boolVal(p.Options.AgentForward),
-		DesiredMode:       desiredVal(p.Options.DesiredMode),
 		HelperConsent:     consentVal(p.Options.HelperConsent),
 		PortDiscovery:     discoveryVal(p.Options.PortDiscovery),
 		CanBeJumpServer:   boolVal(p.Options.CanBeJumpServer),
@@ -822,13 +760,6 @@ func authVal(p *profile.AuthMode) profile.AuthMode {
 	return *p
 }
 
-func desiredVal(p *profile.DesiredMode) profile.DesiredMode {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
 func consentVal(p *profile.HelperConsent) profile.HelperConsent {
 	if p == nil {
 		return ""
@@ -865,13 +796,6 @@ func optBool(v bool) *bool {
 }
 
 func optAuth(v profile.AuthMode) *profile.AuthMode {
-	if v == "" {
-		return nil
-	}
-	return &v
-}
-
-func optDesired(v profile.DesiredMode) *profile.DesiredMode {
 	if v == "" {
 		return nil
 	}
@@ -945,11 +869,9 @@ func groupToBackup(g profile.ProfileGroup) (BackupGroup, int) {
 			User:              strVal(d.User),
 			Auth:              authVal(d.Auth),
 			KeepaliveInterval: intVal(d.KeepaliveInterval),
-			KeepaliveCountMax: intVal(d.KeepaliveCountMax),
 			ReadyTimeout:      intVal(d.ReadyTimeout),
 			JumpHost:          strVal(d.JumpHost),
 			AgentForward:      boolVal(d.AgentForward),
-			DesiredMode:       desiredVal(d.DesiredMode),
 			PortDiscovery:     discoveryVal(d.PortDiscovery),
 		}
 
@@ -1050,9 +972,6 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 		if p.Options.KeepaliveInterval < 0 {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative keepaliveInterval", ErrInvalidDocument, p.ID)
 		}
-		if p.Options.KeepaliveCountMax < 0 {
-			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative keepaliveCountMax", ErrInvalidDocument, p.ID)
-		}
 		if p.Options.ReadyTimeout < 0 {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative readyTimeout", ErrInvalidDocument, p.ID)
 		}
@@ -1088,9 +1007,6 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 			}
 			if o.KeepaliveInterval < 0 {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default keepaliveInterval", ErrInvalidDocument, g.ID)
-			}
-			if o.KeepaliveCountMax < 0 {
-				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default keepaliveCountMax", ErrInvalidDocument, g.ID)
 			}
 			if o.ReadyTimeout < 0 {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default readyTimeout", ErrInvalidDocument, g.ID)
@@ -1279,14 +1195,13 @@ func valuesEqual(a, b any) bool {
 
 // ── Internal: preview token ──────────────────────────────────────────────
 
-func computePreviewToken(contents string, strategy RestoreStrategy, snap profile.ConnectionSnapshot, overrides map[string]any, skills *skill.Snapshot) string {
+func computePreviewToken(contents string, strategy RestoreStrategy, snap profile.ConnectionSnapshot, overrides map[string]any) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d:", len(contents))
 	h.Write([]byte(contents))
 	_, _ = fmt.Fprintf(h, ":%s:", strategy)
 	canonicalize(h, snap)
 	canonicalize(h, overrides)
-	canonicalize(h, skills)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
@@ -1308,9 +1223,6 @@ func computePreview(doc Document, snap profile.ConnectionSnapshot, overrides map
 	p.Connections.Included = len(doc.Connections.Profiles)
 	p.Groups.Included = len(doc.Connections.Groups)
 	p.Snippets.Included = len(doc.Snippets)
-	if doc.Skills != nil {
-		p.Skills.Included = doc.Skills.TreeCount()
-	}
 	// What a person reads before deciding to restore over what they have.
 	p.Notes.Included = len(doc.Notes)
 
@@ -1603,11 +1515,9 @@ func backupToProfile(bp BackupProfile) profile.SSHProfile {
 			Auth:                 optAuth(bp.Options.Auth),
 			KeyPath:              optStr(bp.Options.KeyPath),
 			KeepaliveInterval:    optInt(bp.Options.KeepaliveInterval),
-			KeepaliveCountMax:    optInt(bp.Options.KeepaliveCountMax),
 			ReadyTimeout:         optInt(bp.Options.ReadyTimeout),
 			JumpHost:             optStr(bp.Options.JumpHost),
 			AgentForward:         optBool(bp.Options.AgentForward),
-			DesiredMode:          optDesired(bp.Options.DesiredMode),
 			HelperConsent:        optConsent(bp.Options.HelperConsent),
 			PortDiscovery:        optDiscovery(bp.Options.PortDiscovery),
 			Forwards:             optForwards(bp.Options.Forwards),
@@ -1633,11 +1543,9 @@ func backupToGroup(bg BackupGroup) profile.ProfileGroup {
 		g.Defaults.User = optStr(o.User)
 		g.Defaults.Auth = optAuth(o.Auth)
 		g.Defaults.KeepaliveInterval = optInt(o.KeepaliveInterval)
-		g.Defaults.KeepaliveCountMax = optInt(o.KeepaliveCountMax)
 		g.Defaults.ReadyTimeout = optInt(o.ReadyTimeout)
 		g.Defaults.JumpHost = optStr(o.JumpHost)
 		g.Defaults.AgentForward = optBool(o.AgentForward)
-		g.Defaults.DesiredMode = optDesired(o.DesiredMode)
 		g.Defaults.PortDiscovery = optDiscovery(o.PortDiscovery)
 	}
 	return g
@@ -1662,10 +1570,8 @@ func mergeProfile(bp BackupProfile, cp profile.SSHProfile) profile.SSHProfile {
 	mp.Options.KeyPath = optStr(bp.Options.KeyPath)
 	mp.Options.Auth = optAuth(bp.Options.Auth)
 	mp.Options.KeepaliveInterval = optInt(bp.Options.KeepaliveInterval)
-	mp.Options.KeepaliveCountMax = optInt(bp.Options.KeepaliveCountMax)
 	mp.Options.ReadyTimeout = optInt(bp.Options.ReadyTimeout)
 	mp.Options.JumpHost = optStr(bp.Options.JumpHost)
-	mp.Options.DesiredMode = optDesired(bp.Options.DesiredMode)
 	mp.Options.HelperConsent = optConsent(bp.Options.HelperConsent)
 	mp.Options.PortDiscovery = optDiscovery(bp.Options.PortDiscovery)
 	mp.Options.Forwards = optForwards(bp.Options.Forwards)
@@ -1715,11 +1621,9 @@ func mergeGroup(bg BackupGroup, cg profile.ProfileGroup) profile.ProfileGroup {
 		mg.Defaults.User = optStr(o.User)
 		mg.Defaults.Auth = optAuth(o.Auth)
 		mg.Defaults.KeepaliveInterval = optInt(o.KeepaliveInterval)
-		mg.Defaults.KeepaliveCountMax = optInt(o.KeepaliveCountMax)
 		mg.Defaults.ReadyTimeout = optInt(o.ReadyTimeout)
 		mg.Defaults.JumpHost = optStr(o.JumpHost)
 		mg.Defaults.AgentForward = optBool(o.AgentForward)
-		mg.Defaults.DesiredMode = optDesired(o.DesiredMode)
 		mg.Defaults.PortDiscovery = optDiscovery(o.PortDiscovery)
 	} else if mg.Defaults != nil {
 		cp := *mg.Defaults
@@ -1746,11 +1650,9 @@ func profileEqual(bp BackupProfile, cp profile.SSHProfile) bool {
 		bp.Options.User != strVal(cp.Options.User) || bp.Options.Auth != authVal(cp.Options.Auth) ||
 		bp.Options.KeyPath != strVal(cp.Options.KeyPath) ||
 		bp.Options.KeepaliveInterval != intVal(cp.Options.KeepaliveInterval) ||
-		bp.Options.KeepaliveCountMax != intVal(cp.Options.KeepaliveCountMax) ||
 		bp.Options.ReadyTimeout != intVal(cp.Options.ReadyTimeout) ||
 		bp.Options.JumpHost != strVal(cp.Options.JumpHost) ||
 		bp.Options.AgentForward != boolVal(cp.Options.AgentForward) ||
-		bp.Options.DesiredMode != desiredVal(cp.Options.DesiredMode) ||
 		bp.Options.HelperConsent != consentVal(cp.Options.HelperConsent) ||
 		bp.Options.PortDiscovery != discoveryVal(cp.Options.PortDiscovery) ||
 		bp.Options.CanBeJumpServer != boolVal(cp.Options.CanBeJumpServer) ||
@@ -1810,9 +1712,6 @@ func backupSSHToSafeMap(o BackupSSHOptions) map[string]any {
 	if o.KeepaliveInterval != 0 {
 		m["keepaliveInterval"] = o.KeepaliveInterval
 	}
-	if o.KeepaliveCountMax != 0 {
-		m["keepaliveCountMax"] = o.KeepaliveCountMax
-	}
 	if o.ReadyTimeout != 0 {
 		m["readyTimeout"] = o.ReadyTimeout
 	}
@@ -1821,9 +1720,6 @@ func backupSSHToSafeMap(o BackupSSHOptions) map[string]any {
 	}
 	if o.AgentForward {
 		m["agentForward"] = true
-	}
-	if o.DesiredMode != "" {
-		m["desiredMode"] = string(o.DesiredMode)
 	}
 	if o.PortDiscovery != "" {
 		m["portDiscovery"] = string(o.PortDiscovery)
@@ -1845,14 +1741,8 @@ func sparseDefaultsToSafeMap(d *profile.ProfileDefaults) map[string]any {
 	if d.KeepaliveInterval != nil {
 		m["keepaliveInterval"] = *d.KeepaliveInterval
 	}
-	if d.KeepaliveCountMax != nil {
-		m["keepaliveCountMax"] = *d.KeepaliveCountMax
-	}
 	if d.ReadyTimeout != nil {
 		m["readyTimeout"] = *d.ReadyTimeout
-	}
-	if d.DesiredMode != nil {
-		m["desiredMode"] = string(*d.DesiredMode)
 	}
 	if d.PortDiscovery != nil {
 		m["portDiscovery"] = string(*d.PortDiscovery)

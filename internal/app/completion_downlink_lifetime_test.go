@@ -307,7 +307,7 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheSSHRoute(t *testi
 	spawner := &lifecycleSpawner{}
 	svc := helperWithIntegratedShells(t, spawner)
 	rec := &recordingCompletions{Service: svc, arrived: make(chan struct{}, 16)}
-	provider := &fakeLaneProvider{peer: sharedRecordingPeer(t, svc, rec)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedRecordingPeer(t, svc, rec)}
 
 	first := newIntegratedCoordinator(t, provider)
 	binding := openHostedFixture(t, first.coordinator, "pane-1")
@@ -427,11 +427,11 @@ func TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime(t *testing.T) {
 	spawner := &lifecycleSpawner{}
 	svc := helperWithIntegratedShells(t, spawner)
 	rec := &recordingCompletions{Service: svc, arrived: make(chan struct{}, 16)}
-	provider := &fakeLaneProvider{peer: sharedRecordingPeer(t, svc, rec)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedRecordingPeer(t, svc, rec)}
 
 	source := stubArtifacts(t)
-	store, installs := testConsentStores(t)
-	_, reg := helperGitFactory(provider, source, store, installs, discardLogger(t))
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), nil)
 	pub := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
@@ -444,7 +444,7 @@ func TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime(t *testing.T) {
 	opened, selected, err := reg.OpenHosted(openCtx, session.Config{
 		Kind: session.KindRemote, Host: "host.example", Cwd: t.TempDir(),
 		PaneID: "pane-far-1", ProfileID: "profile-1",
-		Remote: &ssh.ConnectConfig{User: "u", DesiredMode: "helper"},
+		Remote: &ssh.ConnectConfig{User: "u", IntegrationMode: "helper"},
 	}, "")
 	if err != nil {
 		t.Fatalf("opening a far-helper pane through the shipped opener: %v", err)

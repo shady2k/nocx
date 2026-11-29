@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -50,6 +50,36 @@ const appName = "nocx"
 // has not: never a hang, always an answer (design §4).
 const launchTimeout = 45 * time.Second
 
+func desktopAssetOptions() application.AssetOptions {
+	return application.AssetOptions{
+		// The bundled handler also serves /wails/runtime.js.
+		Handler: application.BundledAssetFileServer(assets),
+		Middleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Wails probes for an optional script at startup and loads it
+				// only when the response advertises JavaScript.
+				if r.Method == http.MethodHead && r.URL.Path == "/wails/custom.js" {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				// `frame-ancestors` is the one CSP directive a document may not
+				// deliver from a <meta> element (CSP Level 3 §2.3.1): a browser or
+				// WebView ignores it there, and WebKit reports the refusal as a
+				// console error on every load (nocx-ifn4a). A response header is
+				// where it belongs, so the policy finally applies instead of being
+				// dropped — and only the app document carries it, because every
+				// other response is not a page that can be framed. The rest of the
+				// policy stays in frontend/index.html's <meta>.
+				if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+					w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+				}
+				next.ServeHTTP(w, r)
+			})
+		},
+	}
+}
+
 func main() {
 	// THE WINDOW'S OWN LOG HAS A FILE, BEFORE ANYTHING WRITES A LINE
 	// (nocx-vh2hr.1.12). This process runs the update, and an app opened from
@@ -71,7 +101,7 @@ func main() {
 	// the installed build. Read before every other mode so it can never open
 	// one.
 	if pid, installPath, waiter := relaunchRequest(os.Args[1:]); waiter {
-		if err := runRelaunchWaiter(pid, installPath, logger, syscall.Exec); err != nil {
+		if err := runRelaunchWaiter(runtime.GOOS, pid, installPath, logger, syscall.Exec); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -109,11 +139,7 @@ func main() {
 	shell := application.New(application.Options{
 		Name:        appName,
 		Description: "A local-first, Warp-style terminal",
-		Assets: application.AssetOptions{
-			// Bundled, not plain: it serves /wails/runtime.js, which the v3
-			// frontend runtime's HTTP transport fetches for every call.
-			Handler: application.BundledAssetFileServer(assets),
-		},
+		Assets:      desktopAssetOptions(),
 		Services: []application.Service{
 			application.NewService(&desktopIdentityService{}),
 			application.NewService(wailsApp),
@@ -462,20 +488,21 @@ func (w *WailsApp) RestartWindow() error {
 }
 
 // startInstalledApplication starts the bundle or AppImage exchanged by the
-// updater. macOS waits for Launch Services to accept the `open` request, whose
-// `-n` is what makes the launch a NEW instance while this one is still alive.
+// updater, through the waiter that owns WHEN the start happens.
 //
-// LINUX STARTS A WAITER, NOT THE BUILD (nocx-vh2hr.1.13). This platform loads
-// a window's webview on activation, so a build started while this window still
-// owns the GTK application id can be handed that activation and never paint —
-// services and coordinator running, renderer absent, and therefore no
-// ReportHealthy ever, which is an update that never finalises (nocx-vh2hr.1.8).
-// The waiter waits for THIS PROCESS to be gone and then execs the build.
+// BOTH PLATFORMS START A WAITER, NOT THE BUILD (nocx-vh2hr.1.13,
+// nocx-vh2hr.1.24). macOS used to run `/usr/bin/open -n` from this very
+// process: `-n` starts a NEW instance while this one is still alive, and the
+// Dock kept a second tile for it after this window quit. Once this process is
+// gone the waiter opens the bundle WITHOUT `-n`, so Launch Services starts the
+// one instance and the Dock ties it to the bundle's tile (relaunch.go). On
+// Linux the waiter execs the AppImage, because this platform loads a window's
+// webview on activation — a build started while this window still owns the GTK
+// application id can be handed that activation and never paint, services and
+// coordinator running, renderer absent, and therefore no ReportHealthy ever,
+// which is an update that never finalises (nocx-vh2hr.1.8).
 func startInstalledApplication(installPath string) error {
-	if runtime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/open", "-n", installPath).Run()
-	}
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return fmt.Errorf("restart after update is not supported on %s", runtime.GOOS)
 	}
 	self, err := os.Executable()

@@ -36,6 +36,8 @@ const artifactChunkSize = 64 << 10
 // 32 hex chars from crypto/rand, the same shape as session.NewID. The
 // frame id and its artifact id are minted here, never supplied by the
 // renderer.
+const agentLane = "agent"
+
 func mintID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -652,6 +654,23 @@ func (s *sqliteContent) FinishAgentRun(ctx context.Context, runID int64, in Fini
 		if err != nil {
 			return err
 		}
+		if in.Model != "" || in.Usage != nil {
+			var facts map[string]any
+			if err := json.Unmarshal([]byte(payload), &facts); err != nil {
+				return err
+			}
+			if in.Model != "" {
+				facts["model"] = in.Model
+			}
+			if in.Usage != nil {
+				facts["usage"] = in.Usage
+			}
+			encoded, err := json.Marshal(facts)
+			if err != nil {
+				return err
+			}
+			payload = string(encoded)
+		}
 		if in.Error != "" {
 			var m map[string]any
 			if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
@@ -871,6 +890,129 @@ func (s *sqliteContent) OpenProse(ctx context.Context, turnID string, runID int6
 			 encoding, gaps, payload)
 			VALUES (?, ?, NULL, 'text/plain', 'open', 0, 'none', 1, 'utf-8', '[]', '{}')`,
 			artifactID, entryID); err != nil {
+			return err
+		}
+		if err = txEnd.commit(); err != nil {
+			return err
+		}
+		out = ProseBlock{EntryID: entryID, ArtifactID: artifactID}
+		return nil
+	})
+	return out, err
+}
+
+// SteerTarget names the conversation a run belongs to and whether it has closed
+// (nocx-a62cl.6.1). It reads the run's own row joined to its turn: the session
+// the ask named, and the state the run reached. A run that is not an agent run
+// is ErrNoSuchRun, because nothing about a message can be said of it.
+func (s *sqliteContent) SteerTarget(ctx context.Context, runID int64) (SteerTarget, error) {
+	var sessionID sql.NullString
+	var state sql.NullString
+	var lane sql.NullString
+	err := s.conn(ctx).QueryRowContext(ctx,
+		`SELECT e.session_id, x.state, x.lane FROM executions x JOIN entries e ON e.id = x.entry_id WHERE x.id = ?`,
+		runID).Scan(&sessionID, &state, &lane)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SteerTarget{}, ErrNoSuchRun
+	}
+	if err != nil {
+		return SteerTarget{}, err
+	}
+	if lane.String != agentLane {
+		return SteerTarget{}, ErrNoSuchRun
+	}
+	return SteerTarget{SessionID: sessionID.String, Terminal: RunState(state.String).IsTerminal()}, nil
+}
+
+// SubmitSteer writes one person's message into a turn's order (nocx-a62cl.6.4):
+// the `text` child that draws it and its words as that child's body, in ONE
+// commit — the same reasoning as OpenProse, from the same seat rule, differing
+// only in who spoke (`source` = the person) and in the body being complete.
+//
+// It takes the same boundary the answer's runs do: the caller seals the prose
+// that was streaming before it, because a message cuts the answer where the
+// person sent it, and the next delta opens the next run. That is the caller's
+// fact, not this method's, for the reason OpenProse's boundary is the caller's.
+func (s *sqliteContent) SubmitSteer(ctx context.Context, turnID string, runID int64, text string) (ProseBlock, error) {
+	if turnID == "" {
+		return ProseBlock{}, errors.New("content: submit steer: turn id is required — a message is somebody's")
+	}
+	if runID <= 0 {
+		return ProseBlock{}, errors.New("content: submit steer: run id is required — a message belongs to the turn's run")
+	}
+	facts, factsErr := json.Marshal(ProseFacts{RunID: runID})
+	if factsErr != nil {
+		return ProseBlock{}, factsErr
+	}
+	var out ProseBlock
+	err := s.run(ctx, func(ctx context.Context) error {
+		tx, txEnd, err := s.beginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+		if err != nil {
+			return err
+		}
+		defer txEnd.rollback()
+
+		var client, envID, cwd string
+		err = tx.QueryRowContext(ctx,
+			`SELECT client, environment_id, cwd FROM entries WHERE id = ?`, turnID).
+			Scan(&client, &envID, &cwd)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("content: submit steer under %s: %w", turnID, ErrNoSuchEntry)
+		}
+		if err != nil {
+			return err
+		}
+		var lane sql.NullString
+		err = tx.QueryRowContext(ctx,
+			`SELECT lane FROM executions WHERE id = ? AND entry_id = ?`, runID, turnID).Scan(&lane)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("content: submit steer under %s: run %d is not a run of that turn: %w",
+				turnID, runID, ErrNoSuchRun)
+		}
+		if err != nil {
+			return err
+		}
+		if lane.String != agentLane {
+			return fmt.Errorf("content: submit steer under %s: execution %d is not an agent run: %w",
+				turnID, runID, ErrNoSuchRun)
+		}
+
+		var highest sql.NullInt64
+		if err = tx.QueryRowContext(ctx,
+			`SELECT MAX(pos) FROM entries WHERE parent_id = ?`, turnID).Scan(&highest); err != nil {
+			return err
+		}
+		pos := 0
+		if highest.Valid {
+			pos = int(highest.Int64) + 1
+		}
+		var seq int64
+		if seqErr := tx.QueryRowContext(ctx,
+			`UPDATE ledger_sequence SET next = next + 1 WHERE id = 1 RETURNING next`).Scan(&seq); seqErr != nil {
+			return fmt.Errorf("content: submit steer: assign ingest_seq: %w", seqErr)
+		}
+
+		entryID := mintID()
+		// The same shape a run of prose has, and the clause of its CHECK that
+		// says so: inside a block, seated, no intent, born closed and
+		// successful. What differs is the SOURCE — the row is the person's.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO entries
+			(id, ingest_seq, client, digest, environment_id, parent_id, pos, cwd, kind, source, intent,
+			 phase, status, submitted_at, sensitivity, payload)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'text', 'user', '', 'closed', 'success', ?, 'normal', ?)`,
+			entryID, seq, client, proseDigest(turnID, pos), envID, turnID, pos, cwd,
+			time.Now().UnixMilli(), string(facts)); err != nil {
+			return err
+		}
+		artifactID := mintID()
+		if _, err = tx.ExecContext(ctx, `INSERT INTO artifacts
+			(id, entry_id, execution_id, media_type, state, byte_len, capture_method, capture_version,
+			 encoding, gaps, payload)
+			VALUES (?, ?, NULL, 'text/plain', 'sealed', ?, 'none', 1, 'utf-8', '[]', '{}')`,
+			artifactID, entryID, len([]byte(text))); err != nil {
+			return err
+		}
+		if err = appendChunkAt(ctx, tx, artifactID, 1, []byte(text)); err != nil {
 			return err
 		}
 		if err = txEnd.commit(); err != nil {

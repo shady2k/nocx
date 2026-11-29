@@ -1,6 +1,7 @@
+import { t } from './i18n/locale-model'
 import { decodeFrame, encodeFrame, isSessionID, MSG_TYPE_METADATA } from './frame'
 import type { DecodedFrame } from './frame'
-import { Dispatcher, RpcError, type CallOptions } from './dispatcher'
+import { Dispatcher, RpcError, type CallOptions, type PendingCallView } from './dispatcher'
 import type { AttachResult } from './generated/attach'
 import type { Exit } from './generated/exit'
 import type { Open } from './generated/open'
@@ -15,14 +16,19 @@ export interface SessionSize {
 import type { Gap as RecoveryGap, SessionRecoveryStatus } from './generated/session.recoveryStatus'
 import type { SessionOutputGap as SessionOutputGapNotification } from './generated/session.outputGap'
 import type { SessionRecoveryChanged } from './generated/session.recoveryChanged'
-// The stretch nothing kept is spelled once, in recovery-account.ts, where the
-// account that renders it is derived. Imported here because this file is what
-// mints the derived range at a reclaim (reclaimSession), and one spelling of
-// the word is the whole point (nocx-fz4qa).
-import { UNRECORDED } from './recovery-account'
+/** The gap reason for a stretch that neither the recording nor the ring
+ *  holds. The renderer DERIVES this one because only it can: `produced`
+ *  belongs to session.output and `replayFrom` to sessions.live, and neither
+ *  owner can see the other's number. Minted here, at the one place that
+ *  holds both (reclaimSession), and carried to the wire's readers as the
+ *  range's reason. The backend mints the same word for a range nobody
+ *  recorded on its side (internal/content's GapReasonUnrecorded,
+ *  nocx-k6p18.2): one fact — nobody has these bytes — arrived at from two
+ *  directions, and one fact told to a person in two vocabularies is the
+ *  defect. Keep them equal. */
+const UNRECORDED = 'unrecorded'
 
 import type { SessionDisplaced } from './generated/session.displaced'
-import type { SessionLiveness } from './generated/session.liveness'
 import type { SessionFrame } from './generated/session.frame'
 import type { SessionEffect } from './generated/session.effect'
 import { isValidCommandSnapshotNames } from './command-snapshot'
@@ -33,6 +39,7 @@ import type { SessionIntentResult } from './generated/session.intent'
 import type { SessionObservationChanged } from './generated/session.observationChanged'
 import type { SessionIntegrationChanged } from './generated/session.integrationChanged'
 import { log } from './log'
+import { isEndedAfterRestart, isForeignBinding } from './connection/session-claim'
 
 /** Refusals whose answer cannot change for this incarnation of the session: a
  *  second attempt costs a round trip and is refused for the same reason. Every
@@ -45,6 +52,30 @@ const RETRY_HOPELESS_REFUSALS = new Set([
   'forged',
   'token_spent',
 ])
+
+/** ONLY BACKPRESSURE IS WORTH WAITING FOR, AND ONLY BACKPRESSURE MAY WAIT
+ *  WITHOUT A BOUND (nocx-evj4b.1.12). The two causes here are the helper
+ *  saying "not now" about its own capacity: `busy` is a full intent queue, and
+ *  `commit_deadline` is one presentation whose transport budget ran out while
+ *  it waited. Both change their answer on their own, no byte was written, and
+ *  the person's keystroke is still theirs to make — presenting it again is the
+ *  first write, not a second one. There is no attempt bound: the wait doubles
+ *  from 8 ms to 250 ms, so a backpressured session costs a handful of round
+ *  trips a second, and what ends it is the session's own life (a closed socket
+ *  rejects the next presentation) or the person's interrupt (cancelPendingIntents).
+ *
+ *  EVERY OTHER CAUSE ENDS THE WAIT AT ONCE, and says so in the log. The
+ *  generic `refused` — the closed set's catch-all for an error the helper has
+ *  no sentinel for — and any cause this layer does not know are not evidence
+ *  that the cause will change; retrying them is what turned one undeliverable
+ *  event (a mouse motion the program's modes do not report, answered
+ *  ErrUnsupported and mapped to `refused`) into a queue that never moved again,
+ *  with every later key and the person's Ctrl-C behind it. The fix for that
+ *  class is upstream (the helper reports such an event as executed with no
+ *  bytes), but the renderer must not be able to livelock on the next one. */
+const RETRY_BACKPRESSURE_CAUSES = new Set(['busy', 'commit_deadline'])
+const RETRY_BACKPRESSURE_FIRST_MS = 8
+const RETRY_BACKPRESSURE_MAX_MS = 250
 import { isDriverState, isPaneProgress, readPaneChildren } from './pane-observation'
 import type { SessionSignal } from './generated/session.signal'
 import type { SecretsPaneClosed } from './generated/secrets.paneClosed'
@@ -64,12 +95,12 @@ const maxRememberedOutputGaps = 128
  *  channel lost mid-session. The session.integrationChanged notification
  *  answers it as a state instead; two answers would be the defect AD-8
  *  names. */
-type OpenResult = {
+export type OpenResult = {
   sessionId?: string
   instanceId?: string
   sessionEpoch?: number
   cwd?: string
-  desiredMode?: Open['desiredMode']
+  integrationMode?: Open['integrationMode']
   /** The workspace the backend RESOLVED for this session (nocx-fraus). It is
    *  derived, never sent: the renderer names a pane and the backend walks
    *  pane -> tab -> workspace itself, so this ack is the only place the
@@ -119,37 +150,6 @@ function intentPayload(text: string): string {
   return btoa(binary)
 }
 
-/** The claim refusals that mean the BINDING is wrong rather than the session
- *  being gone (nocx-xn63t.6.33). One vocabulary, declared by the backend
- *  (refuseClaim, internal/transport/ws_reclaim.go) and read here by the
- *  `data.reason` discriminator it exists for — never by matching the message,
- *  which is prose and may be reworded. "unknown-session" is deliberately NOT
- *  here: that one says this backend holds no such session, and there is no
- *  other incarnation of it to claim. */
-const FOREIGN_BINDING_REFUSALS = new Set(['foreign-instance', 'foreign-incarnation'])
-
-/** Only a typed claim verdict establishes absence; transport and replay
- * failures say nothing about whether the helper's shell still exists. */
-function claimRefusalReason(err: unknown): string | undefined {
-  if (!(err instanceof RpcError) || err.code !== -32602) return undefined
-  const data = err.data
-  if (typeof data !== 'object' || data === null || !('reason' in data)) return undefined
-  return typeof data.reason === 'string' ? data.reason : undefined
-}
-
-/** Whether a failed claim is the backend's authoritative answer that it holds
- *  no such session (nocx-3an1s.1.5). This is the ONE reading of that verdict:
- *  the reconnect pass, the reclaim of a live entry and the pane's recovery all
- *  ask here rather than deciding for themselves.
- *
- *  Everything else — a saturated control plane, a dropped socket, a refused
- *  replay — is a question that was not answered. It is uncertainty, and a
- *  caller that reads uncertainty as absence opens a second shell over a
- *  process that is still running. */
-export function isProvenSessionAbsence(err: unknown): boolean {
-  return claimRefusalReason(err) === 'unknown-session'
-}
-
 /** The kinds of input a person produces, as the wire spells them
  *  (contracts/session.intent.params.schema.json's `kind`). It is the whole of
  *  sessionruntime's intent vocabulary and not the printable subset of it: a
@@ -158,6 +158,14 @@ export function isProvenSessionAbsence(err: unknown): boolean {
  *  follows from the kind — a key name with modifiers, committed text, a paste
  *  body, a mouse event in cells, or "in"/"out". */
 export type SessionIntentKind = 'key' | 'text' | 'paste' | 'mouse' | 'focus'
+
+/**
+ * Told a session's own `open` call the moment the dispatcher announces it, so
+ * the pane that asked can name WHAT it is waiting on and offer to withdraw it
+ * (nocx-q9od5). The view carries the call's id and its cancel — the same two
+ * things the Operations row gets, from the same announce.
+ */
+export type OpenWatch = (call: PendingCallView) => void
 
 export interface OpenAnchor {
   /**
@@ -174,6 +182,20 @@ export interface OpenAnchor {
    * blank.
    */
   paneId?: string
+  /**
+   * Where the pane's program must START, when the caller knows it.
+   *
+   * A tab the person opened names none: its shell starts wherever an
+   * unconfigured local shell starts, and the directory it lands in is the
+   * shell's to report a round trip later. A DUPLICATE names one
+   * (nocx-ouru5.1.4): it copies a pane that is already standing in a
+   * directory, and a copy elsewhere would not be a copy. The value is the
+   * source pane's OWN verified report — the renderer owns no directory it did
+   * not receive (AD-5) — and it is a LOCAL fact: a far login shell cannot be
+   * moved, so the validator refuses a cwd on an ssh open rather than letting
+   * one travel where nothing acts on it.
+   */
+  cwd?: string
 }
 
 /** The paneId as the wire wants it: the key, or no key at all. One helper for
@@ -181,6 +203,13 @@ export interface OpenAnchor {
  *  and three copies of `...(x ? {paneId: x} : {})` would be three. */
 function paneParam(anchor: OpenAnchor): { paneId?: string } {
   return anchor.paneId ? { paneId: anchor.paneId } : {}
+}
+
+/** The starting directory as the wire wants it, on the same rule: absent and
+ *  empty are one answer, and it is the one every opener sent before this
+ *  existed. */
+function cwdParam(anchor: OpenAnchor): { cwd?: string } {
+  return anchor.cwd ? { cwd: anchor.cwd } : {}
 }
 
 // Ack throttle: at most one ack per session per ~100 ms. Per-frame acks on
@@ -327,22 +356,10 @@ interface SessionState {
   // state the number the reclaim happened to catch.
   recoveryChangedCallback: ((revision: SessionRecoveryChanged) => void) | null
   recoveryRevision: SessionRecoveryChanged | null
-  // Fires when the backend revises what it believes about REACHING this
-  // session: alive, or unknown when the host has stopped answering and
-  // nothing has ended (contracts/session.liveness.schema.json). The
-  // terminal half of that vocabulary never arrives here — a session that
-  // ended is the exit notification's news.
-  livenessCallback: ((liveness: SessionLiveness) => void) | null
   // What an ENROLLED agent pane's screen is currently inviting, as the
   // agent's driver classified it in the backend (nocx-szb40.3). Null for
   // every pane nobody enrolled, which is almost all of them.
   observationCallback: ((observation: SessionObservationChanged) => void) | null
-
-  // The livenessEpoch of the last observation applied to this session. An
-  // observation whose epoch is not GREATER describes an older moment,
-  // whatever order it arrived in, and is dropped — the receiving half of
-  // the rule the backend's record keeps (nocx-iarf9).
-  livenessEpoch: number
 }
 
 // Per-session ack throttle state, tracked outside SessionState so the timer
@@ -350,6 +367,14 @@ interface SessionState {
 interface AckThrottle {
   timer: ReturnType<typeof setTimeout> | null
   pendingOffset: number
+}
+
+/** Local input refusal, before any frame was sent. Safe to hold until attached. */
+export class SessionNotAttachedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SessionNotAttachedError'
+  }
 }
 
 export class SessionHandle {
@@ -361,17 +386,31 @@ export class SessionHandle {
    *  second field nobody assigns. */
   recovered: SessionRecovery | null
 
+  /** The epoch every presentation is stamped with (nocx-evj4b.1.12).
+   *  cancelPendingIntents bumps it, and an intent presented under an older
+   *  epoch ends at its next decision: no retry, whatever the answer. That is
+   *  type-ahead a tty discards on SIGINT, and it is a COMPARISON rather than a
+   *  one-shot hook, so it cannot miss the moment between an answer arriving and
+   *  a retry being decided — the race a release-the-wait hook had. */
+  private intentEpoch = 0
+
+  /** The wait a backpressure retry is holding right now, if any
+   *  (nocx-evj4b.1.12). One per handle because at most one intent per handle is
+   *  being presented: the queue that awaits it is serial. See
+   *  cancelPendingIntents. */
+  private retryHold: { release: () => void } | null = null
+
   constructor(
     private client: WSClient,
     readonly sessionId: string,
     /** Where the shell started, ~-abbreviated. Names the tab until a program
      *  sets a title; does not follow `cd` (that needs OSC 7, nocx-5mn.2). */
     readonly cwd: string,
-    /** The resolved destination mode the backend stamped at open
-     *  (nocx-mlm7): the connection-scope default the tab's capability
+    /** The integration method the HOST keeps (ADR-727g63tr decision 1), as the
+     *  backend resolved it for this open: the value the tab's capability
      *  control starts from. Never proof integration succeeded — the reason
      *  field and the arrival of markers confirm or downgrade it. */
-    readonly desiredMode: Open['desiredMode'] = 'script',
+    readonly integrationMode: Open['integrationMode'] = 'auto',
     /** The session that opened this one, as the backend ADMITTED it, or null
      *  for a root session (nocx-9hu9d). The full identity, never a bare id:
      *  an id alone re-resolves to whatever holds it now.
@@ -480,8 +519,8 @@ export class SessionHandle {
     return this.client.signalSession(this.sessionId, signal)
   }
 
-  close(): void {
-    this.client.closeSession(this.sessionId)
+  close(onError?: (error: unknown) => void): void {
+    this.client.closeSession(this.sessionId, onError)
   }
 
   detach(): void {
@@ -490,11 +529,6 @@ export class SessionHandle {
 
   onAttachment(cb: (attachment: SessionAttachment) => void): void {
     this.client.onSessionAttachment(this.sessionId, cb)
-  }
-
-  /** Explicitly retry the existing session, never open a replacement shell. */
-  retryAttach(): Promise<boolean> {
-    return this.client.retrySessionAttach(this.sessionId)
   }
 
   onExit(cb: (exit: Exit) => void): void {
@@ -507,15 +541,31 @@ export class SessionHandle {
     this.client.onSessionReset(this.sessionId, cb)
   }
 
-  /** Registers the visible live-stream notice for an output gap. */
+  /** Observes a live output gap the transport reported, in stream order.
+   *
+   *  NOTHING PAINTS IT ANY MORE (nocx-ipuy3, the owner's decision of
+   *  2026-11-08): the card that stated these bytes was removed, and what a
+   *  person can READ is stated at a cut in the block's own stored rows
+   *  (scrollback/block-rows.ts). The gap is still this layer's fact — it
+   *  moves the byte cursor and is acknowledged here, and one that does not
+   *  meet the cursor stops the session — so the handle still carries it for
+   *  whoever observes the stream, the ipc tests among them. */
   onOutputGap(cb: (gap: SessionOutputGapNotification) => void): void {
     this.client.onSessionOutputGap(this.sessionId, cb)
   }
 
   /** Registers for the recording's own revisions of what this session no
    *  longer holds (nocx-zg3k3.14.24). The callback carries nothing: this handle
-   *  is where the fact lives, so a surface re-reads `recovered` — the same
+   *  is where the fact lives, so an observer re-reads `recovered` — the same
    *  field it read when the pane mounted, now stating what the ledger states.
+   *
+   *  NOTHING SUBSCRIBES TODAY (nocx-ipuy3, the owner's decision of
+   *  2026-11-08): the card that stated this number was removed, and the
+   *  replacement names a cut in the block's rows, which is the store's own
+   *  fact and needs no revision pushed to it. The handle keeps the revision
+   *  so `recovered` never goes stale for the reader that states it next —
+   *  the reclaim read its answer before it attached, while the recorder was
+   *  still catching up.
    *
    *  The latest revision is delivered at registration as well as on arrival
    *  (WSClient.onSessionRecoveryChanged), because a revision that landed
@@ -531,10 +581,9 @@ export class SessionHandle {
   /** Compose one revision with what only this handle could derive. The ledger
    *  owns its gaps; this handle owns the stretch nothing kept, and dropping it
    *  because the ledger has nothing to say about it would shrink the account
-   *  the card states. Null `recovered` — a handle that opened rather than
-   *  reclaimed — learns nothing from a revision: it has no card to correct, and
-   *  giving it one would raise a notice about a session that never lost
-   *  anything. */
+   *  `recovered` states. Null `recovered` — a handle that opened rather than
+   *  reclaimed — learns nothing from a revision: it recovered nothing, and
+   *  giving it a record would claim a session that never lost anything. */
   private applyRecoveryRevision(revision: SessionRecoveryChanged): void {
     if (this.recovered === null) return
     this.recovered = {
@@ -568,10 +617,6 @@ export class SessionHandle {
    *  every call as news. */
   onObservation(cb: (observation: SessionObservationChanged) => void): void {
     this.client.onSessionObservation(this.sessionId, cb)
-  }
-
-  onLiveness(cb: (liveness: SessionLiveness) => void): void {
-    this.client.onSessionLiveness(this.sessionId, cb)
   }
 
   /** Registers a callback for the session's screen plane: one parsed
@@ -611,9 +656,17 @@ export class SessionHandle {
    *  from a keystroke lost forever into a round trip — and it is safe for
    *  exactly the reason the refusal is: nothing was written, so the second
    *  attempt is the first write. A partial write (bytesWritten > 0) is never
-   *  re-presented, because that one did reach the program. */
-  intent(kind: SessionIntentKind, payload: string): Promise<SessionIntentResult> {
-    return this._intent(kind, payload, true)
+   *  re-presented, because that one did reach the program.
+   *
+   *  A RE-PRESENTATION KEEPS THE FRAMING IT WAS FIRST PRESENTED WITH
+   *  (nocx-evj4b.1.2). `framing` is the caller's statement about THIS paste —
+   *  "never bracket it" for a composer submit behind a live integration — and
+   *  it is a property of the intent, not of the attempt: the revocation path
+   *  and the backpressure path both carry it into the presentation that
+   *  actually writes. A retry that dropped it would deliver the same
+   *  keystrokes under a different encoding than the one the surface chose. */
+  intent(kind: SessionIntentKind, payload: string, framing?: 'bare'): Promise<SessionIntentResult> {
+    return this._intent(kind, payload, true, framing)
   }
 
   /** The wire's own encoding of one intent payload, in the one place that
@@ -636,6 +689,9 @@ export class SessionHandle {
     kind: SessionIntentKind,
     payload: string,
     mayRepresent: boolean,
+    framing?: 'bare',
+    attempt = 1,
+    epoch = this.intentEpoch,
   ): Promise<SessionIntentResult> {
     const presented = this.accessEpoch
     const result = await this.client.sessionIntent(
@@ -643,9 +699,19 @@ export class SessionHandle {
       presented,
       kind,
       intentPayload(payload),
+      framing,
     )
     if (typeof result.accessEpoch === 'number' && result.accessEpoch > 0) {
       this.accessEpoch = result.accessEpoch
+    }
+    // THE INTERRUPT CANCELLED WHAT CAME BEFORE IT (nocx-evj4b.1.12). This is
+    // checked where the ANSWER arrives, not only where a retry waits: a
+    // presentation in flight when the person pressed Ctrl-C answers `busy`
+    // later, and with a one-shot release-the-wait hook that busy answer went
+    // straight into another retry, with the interrupt behind it again. Nothing
+    // after this point re-presents or re-seats a cancelled intent.
+    if (epoch < this.intentEpoch) {
+      return result
     }
     if (
       mayRepresent &&
@@ -654,36 +720,96 @@ export class SessionHandle {
       result.bytesWritten === 0 &&
       this.accessEpoch !== presented
     ) {
-      return this._intent(kind, payload, false)
+      return this._intent(kind, payload, false, framing)
     }
-    // THE SAME RULE, FOR EVERY OTHER REFUSAL THAT WROTE NOTHING
-    // (nocx-atpw5.1.38). The wire's contract is that `refused` wrote nothing
+    // A REFUSAL THAT WROTE NOTHING, AND THE CAUSE IT NAMED (nocx-atpw5.1.38,
+    // nocx-evj4b.1.12). The wire's contract is that `refused` wrote nothing
     // (design §6.5), so a refusal is the intent still being the person's to
-    // make; presenting it once more is a round trip, not a keystroke lost. The
-    // causes that cannot change their answer for this incarnation are left
-    // alone — a second attempt there costs a round trip and buys nothing — and
+    // make — for the causes that will change their answer on their own. Those
+    // are backpressure and nothing else (`busy`, `commit_deadline`): they are
+    // waited out with no attempt bound. Everything else — the helper's
+    // catch-all `refused`, a cause this layer does not know, a cause that
+    // cannot change for this incarnation — ends the wait at once and is logged
+    // with the cause, so the next failure block says which event reached a
+    // person's key rather than showing a queue that never moved.
     // access_revoked keeps its own rule above, which is about re-seating the
     // epoch rather than retrying.
-    //
-    // WHAT THIS DOES NOT DO. It does not say why the session refused. A run of
-    // `refused` answers with the closed set's own catch-all cause ("refused",
-    // an error the helper has no sentinel for) was observed in a loaded
-    // chromium run's failure context, and the keystrokes were simply dropped;
-    // the cause is a helper-side fact this layer cannot name. The warning below
-    // is that fact reaching a log, so the next failure block says which cause
-    // reached a person's key rather than printing nothing.
-    if (mayRepresent && result.state === 'refused' && result.bytesWritten === 0) {
+    if (result.state === 'refused' && result.bytesWritten === 0) {
       const cause = result.refusal?.cause ?? 'unknown'
-      if (cause !== 'access_revoked' && !RETRY_HOPELESS_REFUSALS.has(cause)) {
-        log.warn('nocx: a keystroke was refused with nothing written; presenting it once more', {
+      if (RETRY_BACKPRESSURE_CAUSES.has(cause)) {
+        if (attempt === 1) {
+          log.warn('nocx: a keystroke was refused while the session is backpressured; waiting', {
+            sid: this.sessionId,
+            kind,
+            cause,
+          })
+        }
+        const wait = Math.min(
+          RETRY_BACKPRESSURE_FIRST_MS * 2 ** (attempt - 1),
+          RETRY_BACKPRESSURE_MAX_MS,
+        )
+        if (await this._holdForRetry(wait)) {
+          // THE PERSON'S INTERRUPT ENDED THE WAIT (nocx-evj4b.1.12). The
+          // keystroke is not re-presented: it is the type-ahead a tty discards
+          // when SIGINT arrives, and this keystroke never left the renderer.
+          log.warn('nocx: a backpressured keystroke was abandoned for the interrupt behind it', {
+            sid: this.sessionId,
+            kind,
+            cause,
+            attempts: attempt,
+          })
+          return result
+        }
+        if (epoch !== this.intentEpoch) return result
+        // THE SAME FRAMING, ON EVERY PRESENTATION (nocx-evj4b.1.2): the wait
+        // is about WHEN the intent is presented, never about HOW.
+        return this._intent(kind, payload, false, framing, attempt + 1, epoch)
+      }
+      if (cause !== 'access_revoked') {
+        log.warn('nocx: a keystroke was refused with nothing written and is not retried', {
           sid: this.sessionId,
           kind,
           cause,
+          hopeless: RETRY_HOPELESS_REFUSALS.has(cause),
         })
-        return this._intent(kind, payload, false)
       }
     }
     return result
+  }
+
+  /** Mark every intent presented before this moment as cancelled, so it ends at
+   *  its next decision and is never re-presented (nocx-evj4b.1.12).
+   *
+   *  AN INTERRUPT IS NOT ONE MORE KEYSTROKE. It does not travel through the
+   *  pane's queue at all (TerminalContent sends it on its own path), and the
+   *  input before it is type-ahead a tty discards when SIGINT arrives: the
+   *  person asked for the line to end, not to be completed. Dropping it is the
+   *  right semantics, and it is also the only shape that has no race — every
+   *  intent carries the epoch it was presented under, checks it when the answer
+   *  arrives and before every retry, and a stale epoch ends the call. There is
+   *  no window between "the answer is in" and "retry or stop" for an interrupt
+   *  to fall into. */
+  cancelPendingIntents(): void {
+    this.intentEpoch += 1
+    this.retryHold?.release()
+  }
+
+  /** Wait out one backpressure retry, or until cancelPendingIntents releases
+   *  it. True means the wait was released: the caller must NOT re-present. */
+  private _holdForRetry(ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        this.retryHold = null
+        resolve(false)
+      }, ms)
+      this.retryHold = {
+        release: () => {
+          clearTimeout(timer)
+          this.retryHold = null
+          resolve(true)
+        },
+      }
+    })
   }
 
   /** Registers a callback for one live-history page's rows: the parsed
@@ -697,6 +823,11 @@ export class SessionHandle {
 
 export class WSClient {
   private sessions = new Map<string, SessionState>()
+  /** The backend instance this client currently knows, learned from the
+   *  session acks it has taken and cleared when the socket is replaced. It is
+   *  the identity pane.connection observations are compared against; nothing
+   *  is pinned from an observation itself. */
+  private backendInstance: string | null = null
   // Ack throttle: one per session.
   private acks = new Map<string, AckThrottle>()
   // Reattach-outcome subscribers (nocx-gbhwh): the notice consumes the
@@ -793,6 +924,12 @@ export class WSClient {
       for (const state of this.sessions.values()) {
         this._setAttachment(state, { kind: 'attaching' })
       }
+    })
+    this.dispatcher.onConnectionStateChange((state) => {
+      // A REPLACED BACKEND MAY HAVE A NEW INSTANCE. Until an ack names it,
+      // the client knows none, and the connection store accepts the first
+      // observation instead of refusing it against the old instance's id.
+      if (state.kind !== 'online') this.backendInstance = null
     })
 
     // Handle server-initiated exit notifications. The cause is the closed
@@ -922,22 +1059,49 @@ export class WSClient {
       if (typeof instanceId !== 'string' || typeof sessionEpoch !== 'number') {
         return
       }
-      const isExited = raw.cause === 'exited' && Number.isInteger(raw.status)
-      // A loss never carries a status; an exited event missing its status is
-      // malformed and reads as a loss too (the schema's exited branch
-      // requires it).
-      const exit: Exit = isExited
-        ? {
-            sessionId: sid,
-            cause: 'exited',
-            status: raw.status as number,
-            instanceId,
-            sessionEpoch,
-          }
-        : { sessionId: sid, cause: 'interrupted', instanceId, sessionEpoch }
+      // A DELAYED END OF A PREVIOUS INCARNATION IS NOT THIS SESSION'S
+      // (nocx-3oupk, AD-7). The epoch is the backend's own word for which
+      // session object died, and a re-attachment gives the same id a new one:
+      // the old shell's exit can arrive AFTER the pane has taken its shell
+      // back, and applying it would re-block a session that is alive and
+      // typing. Refused here, once, for every consumer.
+      if (
+        state !== undefined &&
+        ((typeof raw.instanceId === 'string' && raw.instanceId !== state.instanceId) ||
+          (typeof raw.sessionEpoch === 'number' && raw.sessionEpoch !== state.sessionEpoch))
+      ) {
+        log.debug('nocx: dropped a delayed exit from another incarnation', {
+          sessionId: sid,
+          staleEpoch: raw.sessionEpoch,
+          currentEpoch: state.sessionEpoch,
+        })
+        return
+      }
+      // THE CAUSE IS THE BACKEND'S WORD, DELIVERED AS IT ARRIVED (design
+      // §5.6: "exit keeps ownership of 'this session ended'"). The renderer
+      // used to MINT `interrupted` for every cause it did not recognise —
+      // which made a malformed notification a loss nobody observed and made
+      // the renderer a second owner of a connection fact (ADR-ba6xet1b). A
+      // shape the contract does not admit is dropped here instead.
+      const cause = raw.cause
+      const wellFormed =
+        cause === 'exited'
+          ? Number.isInteger(raw.status)
+          : (cause === 'interrupted' || cause === 'backend-restarted') && !('status' in raw)
+      if (!wellFormed) return
+      const exit = { ...raw, sessionId: sid, instanceId, sessionEpoch } as unknown as Exit
       this._flushAck(sid)
+      if (cause === 'interrupted' && state) {
+        // A lost helper channel does not prove the shell ended. Retain its
+        // identity for the next backend claim, but never its input access.
+        state.protocolBlocked = true
+        this._setAttachment(state, {
+          kind: 'unavailable',
+          message: t('connection.sessionInterrupted', 'The session connection was interrupted.'),
+        })
+      }
       state?.exitCallback?.(exit)
-      this.sessions.delete(sid)
+      if (cause !== 'interrupted') this.sessions.delete(sid)
     })
 
     // The backend revised what it believes about reaching a session
@@ -1115,49 +1279,6 @@ export class WSClient {
       state.integrationChangedCallback?.(fact)
     })
 
-    this.dispatcher.subscribe('session.liveness', (params: unknown) => {
-      if (!params || typeof params !== 'object') return
-      const raw = params as Record<string, unknown>
-      const sid = raw.sessionId
-      if (typeof sid !== 'string') return
-      const state = this.sessions.get(sid)
-      if (!state) return
-      if (raw.instanceId !== state.instanceId || raw.sessionEpoch !== state.sessionEpoch) return
-      const epoch = raw.livenessEpoch
-      if (typeof epoch !== 'number' || epoch <= state.livenessEpoch) return
-      const value = raw.liveness
-      if (value !== 'alive' && value !== 'unknown') return
-      const observedAt = raw.observedAt
-      if (typeof observedAt !== 'string') return
-      // The MEASUREMENT travels with the belief, and both halves of it.
-      //
-      // This rebuilds the fact rather than passing the payload on — the
-      // identity fields are taken from the session's own record, not from the
-      // wire — and that is exactly how these two came to be dropped: they are
-      // the only fields with no local counterpart to copy from, so a
-      // reconstruction written field by field simply never named them. The
-      // renderer then saw slow === undefined for every host and drew nothing,
-      // however slow the link got (nocx-y3i0s).
-      //
-      // Absent stays absent. The contract says absent and zero are one
-      // statement — "nothing was measured" — so a host that never answered
-      // must not arrive looking like one that answered instantly, and a
-      // default of 0 or false here would be exactly that lie.
-      const roundTripMs = typeof raw.roundTripMs === 'number' ? raw.roundTripMs : undefined
-      const slow = typeof raw.slow === 'boolean' ? raw.slow : undefined
-      state.livenessEpoch = epoch
-      state.livenessCallback?.({
-        sessionId: sid,
-        instanceId: state.instanceId,
-        sessionEpoch: state.sessionEpoch,
-        liveness: value,
-        livenessEpoch: epoch,
-        observedAt,
-        ...(roundTripMs !== undefined ? { roundTripMs } : {}),
-        ...(slow !== undefined ? { slow } : {}),
-      })
-    })
-
     // Another client took a session this one was holding (D8). The take has
     // already happened on the backend — no output is coming and no input will
     // be accepted — so this is not a request to give it up, it is the news
@@ -1292,6 +1413,7 @@ export class WSClient {
   // document is handed over as parsed, refusals and all.
   private _routeScreenFrame(frame: DecodedFrame): void {
     const state = this.sessions.get(frame.sessionId)
+    if (state?.protocolBlocked) return
     if (!state) {
       log.debug('nocx: screen frame dropped: unknown session', {
         sessionId: frame.sessionId,
@@ -1374,63 +1496,65 @@ export class WSClient {
   // never established a lifecycle channel and could never show a block. The
   // renderer still wires the editor BEFORE this call, so no invisible
   // prompt gap can occur (nocx-4ff.10).
-  openSession(size: SessionSize, anchor: OpenAnchor = {}): Promise<SessionHandle> {
+  openSession(
+    size: SessionSize,
+    anchor: OpenAnchor = {},
+    watch?: OpenWatch,
+  ): Promise<SessionHandle> {
     return this.dispatcher
-      .call<OpenResult>('open', {
-        ...size,
-        ...paneParam(anchor),
-      })
+      .call<OpenResult>(
+        'open',
+        {
+          ...size,
+          ...paneParam(anchor),
+          // ONLY the local opener carries a starting directory, and the two ssh
+          // openers below deliberately do not: a far login shell starts where
+          // that host says, so a cwd here would be a value nothing acts on —
+          // the wire refuses it outright rather than letting it travel.
+          ...cwdParam(anchor),
+        },
+        undefined,
+        { announced: watch },
+      )
       .then((result) => this._registerHandle(result, size))
   }
 
-  // openSSHSession opens an SSH session via a profile ID. The backend
-  // resolves host, auth and jump host from the profile store.
-  // Passwords are never sent over the wire.
-  openSSHSession(
-    size: SessionSize,
-    profileId: string,
-    anchor: OpenAnchor = {},
-  ): Promise<SessionHandle> {
-    return this.dispatcher
-      .call<OpenResult>('open', {
-        ...size,
-        kind: 'ssh',
-        profileId,
-        ...paneParam(anchor),
-      })
-      .then((result) => this._registerHandle(result, size))
+  /**
+   * Take an `open` result or `pane.opened` notification into this client and answer the
+   * handle for its session.
+   *
+   * IT IS NOT AN OPEN. The connection owner (`frontend/src/connection/`) makes
+   * the call and hands the ack here; this method only mints the client-side
+   * record every session has and returns the handle that record is reached
+   * through. Opening lives there because ADR-ba6xet1b makes the renderer's
+   * connection module the one place that may ask for a shell.
+   */
+  adoptOpen(
+    result: OpenResult,
+    reported: SessionSize,
+    /** What a `pane.opened` says beyond the ack (design §5.4, AD-9). A
+     *  re-attachment keeps the session id and so lands on the record this
+     *  client already holds; these two tell that record how to come back. */
+    reopened: { takenBack?: boolean; replayFrom?: number } = {},
+  ): SessionHandle {
+    return this._registerHandle(result, reported, reopened)
   }
 
-  // openSSHSessionByHost opens a direct SSH session by hostname/alias,
-  // resolved through ~/.ssh/config on the backend. No saved profile needed.
-  //
-  // desiredMode is the connect-time ask's one-shot answer for THIS session
-  // (ADR-0069): a hand-typed connection has no saved profile to write the
-  // choice onto, so a retry after the ask carries it here instead. Absent on
-  // an ordinary open.
-  openSSHSessionByHost(
-    size: SessionSize,
-    host: string,
-    user?: string,
-    anchor: OpenAnchor = {},
-    desiredMode?: string,
-  ): Promise<SessionHandle> {
-    return this.dispatcher
-      .call<OpenResult>('open', {
-        ...size,
-        kind: 'ssh',
-        host,
-        user,
-        ...(desiredMode ? { desiredMode } : {}),
-        ...paneParam(anchor),
-      })
-      .then((result) => this._registerHandle(result, size))
+  /** The backend instance this client currently knows, or null before an ack
+   *  names one (and after a socket replacement). The connection store compares
+   *  pane.connection against this. */
+  backendInstanceId(): string | null {
+    return this.backendInstance
   }
 
   /** The open ack's wire shape (contracts/open.schema.json). Every open —
    *  local, profile SSH, direct-host SSH — carries the resolved launch
    *  policy and the refusal reason alongside the id and cwd. */
-  private _registerHandle(result: OpenResult, reported: SessionSize): SessionHandle {
+  private _registerHandle(
+    result: OpenResult,
+    reported: SessionSize,
+    reopened: { takenBack?: boolean; replayFrom?: number } = {},
+  ): SessionHandle {
     const sid = result?.sessionId
     if (!sid || !isSessionID(sid)) {
       throw new Error(`nocx: invalid session-id from server: ${sid}`)
@@ -1442,12 +1566,18 @@ export class WSClient {
     if (typeof instanceId !== 'string' || typeof sessionEpoch !== 'number') {
       throw new Error(`nocx: invalid session identity from server: ${sid}`)
     }
-    this._registerSession(sid, { instanceId, sessionEpoch }, 0, reported)
+    this._registerSession(
+      sid,
+      { instanceId, sessionEpoch },
+      reopened.replayFrom ?? 0,
+      reported,
+      reopened.takenBack === true,
+    )
     return new SessionHandle(
       this,
       sid,
       result?.cwd ?? '',
-      result?.desiredMode ?? 'script',
+      result?.integrationMode ?? 'auto',
       result?.parent ?? null,
       result?.workspaceId ?? '',
       null,
@@ -1466,7 +1596,40 @@ export class WSClient {
     identity: { instanceId: string; sessionEpoch: number },
     offset: number,
     reported: SessionSize | null = null,
+    takenBack = false,
   ): void {
+    this.backendInstance = identity.instanceId
+    // Re-registration updates identity in place without discarding callbacks
+    // or facts already received by this incarnation.
+    const existing = this.sessions.get(sessionId)
+    if (existing) {
+      if (existing.sessionEpoch !== identity.sessionEpoch) {
+        existing.integrationFact = null
+        existing.recoveryRevision = null
+      }
+      existing.instanceId = identity.instanceId
+      existing.sessionEpoch = identity.sessionEpoch
+      existing.offset = offset
+      existing.reported = reported
+      if (takenBack) {
+        // THE SAME SHELL CAME BACK, SO THE RECORD COMES BACK WITH IT
+        // (design §5.4, C16). An interrupted session's record is left
+        // BLOCKED on purpose: a lost channel proves nothing about the shell,
+        // so no screen frame and no keystroke may touch it until a backend
+        // says the shell is there again. A re-attachment is that answer — the
+        // same host session, a new epoch — and the two locks the interrupt
+        // set are exactly what has to be lifted, or the pane stays a
+        // read-only grey rectangle over a live shell (the field report this
+        // row of the review came from). A REPLACEMENT is a different session
+        // id and never reaches here, so nothing about the divider changes.
+        existing.protocolBlocked = false
+        // A failed attach attempt belonged to the incarnation that died;
+        // reusing its promise would make the rebind wait on nothing.
+        existing.attachAttempt = null
+        this._setAttachment(existing, { kind: 'attached' })
+      }
+      return
+    }
     this.sessions.set(sessionId, {
       offset,
       reported,
@@ -1492,9 +1655,7 @@ export class WSClient {
       integrationFact: null,
       recoveryChangedCallback: null,
       recoveryRevision: null,
-      livenessCallback: null,
       observationCallback: null,
-      livenessEpoch: 0,
       instanceId: identity.instanceId,
       sessionEpoch: identity.sessionEpoch,
     })
@@ -1507,20 +1668,6 @@ export class WSClient {
     if (!state) return
     state.attachmentCallback = cb
     cb(state.attachment)
-  }
-
-  async retrySessionAttach(sessionId: string): Promise<boolean> {
-    const state = this.sessions.get(sessionId)
-    if (!state) return false
-    if (state.attachment.kind === 'attached') return true
-    if (state.attachAttempt) return (await state.attachAttempt) === 'resumed'
-    const outcome = await this._reattachSession(sessionId, state)
-    // The same consumers refresh durable history/readiness after either an
-    // explicit same-session retry or a socket-driven attach pass.
-    for (const handler of this.reconnectResultHandlers) {
-      handler({ resumed: outcome === 'resumed' ? 1 : 0, lost: outcome === 'lost' ? 1 : 0 })
-    }
-    return outcome === 'resumed'
   }
 
   private _setAttachment(state: SessionState, attachment: SessionAttachment): void {
@@ -1541,11 +1688,22 @@ export class WSClient {
         return 'resumed'
       })
       .catch((err: unknown) => {
-        const reason = claimRefusalReason(err)
-        if (reason && FOREIGN_BINDING_REFUSALS.has(reason)) {
-          return this._reclaimReAdopted(sessionId, state)
+        // A foreign binding is not a loss: the same session can be claimed
+        // again under the live incarnation (nocx-xn63t.6.33). The verdict is
+        // the connection owner's reading (src/connection/session-claim.ts),
+        // never a message match here.
+        if (isEndedAfterRestart(err)) {
+          state.exitCallback?.({
+            sessionId,
+            instanceId: state.instanceId,
+            sessionEpoch: state.sessionEpoch,
+            cause: 'backend-restarted',
+          })
+          this.sessions.delete(sessionId)
+          return 'lost'
         }
-        return this._attachFailed(sessionId, state, err)
+        if (isForeignBinding(err)) return this._reclaimReAdopted(sessionId, state)
+        return this._attachUnavailable(sessionId, state, err)
       })
       .then((outcome) => {
         state.attachAttempt = null
@@ -1554,27 +1712,6 @@ export class WSClient {
       })
     state.attachAttempt = attempt
     return attempt
-  }
-
-  /** An authoritative absence keeps the pane's history, but ends this binding. */
-  private _loseSession(sessionId: string, state: SessionState): 'lost' {
-    state.exitCallback?.({
-      sessionId,
-      cause: 'interrupted',
-      instanceId: state.instanceId,
-      sessionEpoch: state.sessionEpoch,
-    })
-    this.sessions.delete(sessionId)
-    return 'lost'
-  }
-
-  private _attachFailed(
-    sessionId: string,
-    state: SessionState,
-    err: unknown,
-  ): 'lost' | 'unavailable' {
-    if (isProvenSessionAbsence(err)) return this._loseSession(sessionId, state)
-    return this._attachUnavailable(sessionId, state, err)
   }
 
   private _attachUnavailable(sessionId: string, state: SessionState, err: unknown): 'unavailable' {
@@ -1608,7 +1745,17 @@ export class WSClient {
     } catch (err) {
       return this._attachUnavailable(sessionId, state, err)
     }
-    if (!entry) return this._loseSession(sessionId, state)
+    if (!entry) {
+      // The live list is authoritative that this session is not running.
+      // The EXIT is still the connection manager's to report (design §5.6),
+      // so nothing is minted here; the binding stays unavailable and the pane
+      // draws whatever pane.connection says.
+      return this._attachUnavailable(
+        sessionId,
+        state,
+        new Error('the backend lists no session under this id'),
+      )
+    }
     const identity = { instanceId: entry.instanceId, sessionEpoch: entry.sessionEpoch }
     try {
       const result = await this._sendAttach(sessionId, entry.replayFrom, identity, state.reported)
@@ -1619,7 +1766,7 @@ export class WSClient {
       if (result.reset) state.resetCallback?.()
       return 'resumed'
     } catch (err) {
-      return this._attachFailed(sessionId, state, err)
+      return this._attachUnavailable(sessionId, state, err)
     }
   }
 
@@ -1811,7 +1958,8 @@ export class WSClient {
   sendToSession(sessionId: string, data: string): void {
     const ws = this.dispatcher.socket
     if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (!this.sessions.has(sessionId)) return
+    const state = this.sessions.get(sessionId)
+    if (!state || state.protocolBlocked) return
     const error = this._sessionInputError(sessionId)
     if (error) throw error
     const payload = new TextEncoder().encode(data)
@@ -1857,7 +2005,8 @@ export class WSClient {
     const closed = (): boolean =>
       this.dispatcher.socket !== ws ||
       ws.readyState !== WebSocket.OPEN ||
-      this.sessions.get(sessionId) !== state
+      this.sessions.get(sessionId) !== state ||
+      state.protocolBlocked
     state.reported = { ...size }
     const report: ResizeReport = {
       socket: ws,
@@ -1904,7 +2053,9 @@ export class WSClient {
   private _sessionInputError(sessionId: string): Error | null {
     const state = this.sessions.get(sessionId)
     if (!state || state.attachment.kind === 'attached') return null
-    return new Error('Session is not attached. Retry the existing session before sending input.')
+    return new SessionNotAttachedError(
+      'Session is not attached. Retry the existing session before sending input.',
+    )
   }
 
   /** Sends a control-plane session intent for the pane's renderer. Payload is
@@ -1914,6 +2065,7 @@ export class WSClient {
     accessEpoch: number | null,
     kind: SessionIntentKind,
     payload: string,
+    framing?: 'bare',
   ): Promise<SessionIntentResult> {
     const error = this._sessionInputError(sessionId)
     if (error) return Promise.reject(error)
@@ -1925,6 +2077,7 @@ export class WSClient {
       sessionId,
       kind,
       payload,
+      ...(framing !== undefined ? { framing } : {}),
       ...(accessEpoch !== null && accessEpoch > 0 ? { accessEpoch } : {}),
     })
   }
@@ -1961,10 +2114,16 @@ export class WSClient {
     this.sessions.delete(sessionId)
   }
 
-  closeSession(sessionId: string): void {
+  closeSession(sessionId: string, onError?: (error: unknown) => void): void {
+    const failed = (error: unknown): void => {
+      log.error('nocx: the session could not be ended', { sessionId, error: String(error) })
+      onError?.(error)
+    }
     const ws = this.dispatcher.socket
     if (ws && ws.readyState === WebSocket.OPEN) {
-      void this.dispatcher.call('close', { sessionId }).catch(() => {})
+      void this.dispatcher.call('close', { sessionId }).catch(failed)
+    } else {
+      failed(new Error('The connection is unavailable'))
     }
     this._flushAck(sessionId)
     this.sessions.delete(sessionId)
@@ -2061,11 +2220,38 @@ export class WSClient {
     if (state) state.observationCallback = cb
   }
 
-  onSessionLiveness(sessionId: string, cb: (liveness: SessionLiveness) => void): void {
-    const state = this.sessions.get(sessionId)
-    if (state) {
-      state.livenessCallback = cb
-    }
+  /** Observe the work the backend reports INSIDE a person's call
+   *  (operation.row), with the call's own identity resolved — the id the
+   *  dispatcher announced, which is what a surface waiting on that call knows
+   *  it by (nocx-q9od5). A frame whose request id names no live call of this
+   *  renderer's is dropped: there is no call here for it to be about.
+   *  Returns an unsubscribe. */
+  onOperationRow(
+    cb: (row: {
+      callID: number
+      title: string
+      done: number
+      total: number
+      machine: string
+    }) => void,
+  ): () => void {
+    return this.dispatcher.subscribe('operation.row', (params: unknown) => {
+      if (!params || typeof params !== 'object') return
+      const raw = params as Record<string, unknown>
+      const requestId = raw.requestId
+      if (typeof requestId !== 'number' && typeof requestId !== 'string') return
+      if (typeof raw.title !== 'string' || raw.title === '') return
+      if (typeof raw.done !== 'number' || typeof raw.total !== 'number') return
+      const callID = this.dispatcher.callIDForRequest(requestId)
+      if (callID === null) return
+      cb({
+        callID,
+        title: raw.title,
+        done: raw.done,
+        total: raw.total,
+        machine: typeof raw.machine === 'string' ? raw.machine : '',
+      })
+    })
   }
 
   /** Report how many sessions resumed and how many are authoritatively absent.

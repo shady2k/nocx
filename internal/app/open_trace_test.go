@@ -25,11 +25,11 @@ import (
 	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -64,7 +64,7 @@ func (o registryOpener) OpenHosted(ctx context.Context, cfg session.Config, clai
 type traceResolver struct{ host string }
 
 func (r traceResolver) Resolve(string) (string, *ssh.ConnectConfig, error) {
-	return r.host, &ssh.ConnectConfig{User: "tester", DesiredMode: string(profile.DesiredHelper)}, nil
+	return r.host, &ssh.ConnectConfig{User: "tester", IntegrationMode: string(hostmode.Helper)}, nil
 }
 
 type traceProvider struct{}
@@ -85,9 +85,9 @@ func TestAFarOpenThatNeverAnswersNamesItsStageAndWhoClosedIt(t *testing.T) {
 		Log:        sl,
 	})
 	t.Cleanup(svc.Close)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc), home: t.TempDir()}
-	store, installs := testConsentStores(t)
-	_, reg := helperGitFactory(provider, stubArtifacts(t), store, installs, sl)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc), home: t.TempDir()}
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, sl)
 	endStandOnCleanup(t, provider, reg)
 	// AFTER endStandOnCleanup, so it runs FIRST (LIFO): the blocked far spawn
 	// must be released before the stand waits for its helper peer to end.

@@ -35,11 +35,6 @@
     },
     {
       "kind": "exports",
-      "file": "src/ports-client.ts",
-      "symbol": "PortsClient"
-    },
-    {
-      "kind": "exports",
       "file": "src/recall.ts",
       "symbol": "isRecallShortcut"
     },
@@ -92,11 +87,6 @@
       "kind": "exports",
       "file": "src/shell-highlight.ts",
       "symbol": "verdictForCommand"
-    },
-    {
-      "kind": "exports",
-      "file": "src/ssh-transition.ts",
-      "symbol": "isSshPlan"
     },
     {
       "kind": "exports",
@@ -465,6 +455,11 @@
     },
     {
       "kind": "types",
+      "file": "src/generated/tabs.setPanel.ts",
+      "symbol": "Tab"
+    },
+    {
+      "kind": "types",
       "file": "src/generated/workers.tabCreated.ts",
       "symbol": "Pane"
     },
@@ -502,11 +497,6 @@
       "kind": "types",
       "file": "src/generated/workspaces.reorder.ts",
       "symbol": "Workspace"
-    },
-    {
-      "kind": "types",
-      "file": "src/input-target.ts",
-      "symbol": "SubmitContext"
     },
     {
       "kind": "types",
@@ -560,11 +550,6 @@
     },
     {
       "kind": "types",
-      "file": "src/quick-connect-assembly.ts",
-      "symbol": "HostAliasRow"
-    },
-    {
-      "kind": "types",
       "file": "src/quick-connect.tsx",
       "symbol": "DrillChoice"
     },
@@ -612,16 +597,6 @@
       "kind": "types",
       "file": "src/shell-highlight.ts",
       "symbol": "CommandVerdict"
-    },
-    {
-      "kind": "types",
-      "file": "src/ssh-transition.ts",
-      "symbol": "SshOption"
-    },
-    {
-      "kind": "types",
-      "file": "src/ssh-transition.ts",
-      "symbol": "SshRefusal"
     },
     {
       "kind": "types",

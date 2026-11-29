@@ -44,9 +44,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import path from 'node:path'
 
 import { dropFileOnActivePane } from './drop-gesture'
-import { appReadyForInput, test, expect } from './harness'
+import { appReadyForInput, test, expect, showSidebarView } from './harness'
 import { readStand } from './stand'
-import { rpc, startSshd, type SshdFixture } from './sshd-fixture'
+import {
+  hostKeyFingerprint,
+  recordHostMethod,
+  rpc,
+  startSshd,
+  type SshdFixture,
+} from './sshd-fixture'
 
 const FILES_PANEL = '[data-testid="files-panel"]'
 const TREE_ROW = '.ui-tree-row'
@@ -83,8 +89,13 @@ test('a file dropped on an SSH tab arrives on the far host', async ({ page }) =>
     // Seed the connection the way Settings would. The name is unique per run:
     // the stand's document store persists across runs in this home, and a
     // stale profile would dial a dead fixture. This spec's subject is
-    // upload, not the connect-time ask (ADR-0069) — desiredMode is declared
-    // explicitly as script so the connection is never asked.
+    // upload, not the connect-time ask (ADR-0069) — the method is recorded for
+    // the HOST so the connection is never asked (ADR-727g63tr decision 1).
+    //
+    // `helper`, not `script` (nocx-oalo1.12.8): Files reaches an SSH host only
+    // through the far helper, so this is the path a person's upload actually
+    // takes. Recording `script` would exercise a road the product no longer
+    // has.
     const profileName = `e2e-upload-${Date.now()}`
     const created = await rpc<{ id: string }>(page, stand, 'profiles.create', {
       type: 'ssh',
@@ -94,10 +105,10 @@ test('a file dropped on an SSH tab arrives on the far host', async ({ page }) =>
         port: fixture.port,
         user: 'e2e',
         keyPath: fixture.userKey,
-        desiredMode: 'script',
       },
     })
     profileId = created.id
+    await recordHostMethod(page, stand, hostKeyFingerprint(fixture.knownHosts), 'helper')
 
     // Open it the way a person does: quick connect finds the saved profile and
     // Enter opens it (a file-based key needs no vault preflight).
@@ -131,11 +142,15 @@ test('a file dropped on an SSH tab arrives on the far host', async ({ page }) =>
       timeout: 90_000,
     })
 
-    // The Files panel is open on Files from cold start; it rescopes to the SSH
-    // session, roots at `/`, and REVEALS the tab's cwd — which is what puts
-    // the destination directory's rows on screen for the assertion below.
-    // `data-selected` is the reveal's own account of having landed, and it is
-    // only set for a cwd the frontend VERIFIED.
+    // THE PANEL IS THE TAB'S (ADR-x7cvh8e1). Cold start opened Files on the
+    // window's first tab, but the quick connect above put a NEW tab in front —
+    // one that has never opened a panel, so its rail is collapsed and Files is
+    // not on screen. A person opens it on the tab they are now in; opened, it
+    // rescopes to the SSH session, roots at `/`, and REVEALS the tab's cwd —
+    // which is what puts the destination directory's rows on screen for the
+    // assertion below. `data-selected` is the reveal's own account of having
+    // landed, and it is only set for a cwd the frontend VERIFIED.
+    await showSidebarView(page, 'files')
     const panel = page.locator(FILES_PANEL)
     await expect(panel).toBeVisible({ timeout: 15_000 })
     await expect(panel).toHaveAttribute('data-root', '/', { timeout: 30_000 })

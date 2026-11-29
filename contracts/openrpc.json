@@ -754,134 +754,6 @@
       }
     },
     {
-      "name": "agent.dump",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/agent.dump.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "agent.dump",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "session",
-                "name": "",
-                "mode": "key"
-              },
-              {
-                "kind": "store",
-                "name": "content",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "session",
-              "content",
-              "model",
-              "config"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a model stream has no explicit bound today; the probe has its own 30 s context"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "same-key",
-        "waiting": "Reading the agent run",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "session",
-            "name": "",
-            "mode": "key"
-          },
-          {
-            "kind": "store",
-            "name": "content",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "session",
-          "content",
-          "model",
-          "config"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "agent.dumpResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/agent.dump.schema.json"
-        }
-      }
-    },
-    {
       "name": "agent.emitting",
       "params": [
         {
@@ -1858,6 +1730,127 @@
       }
     },
     {
+      "name": "agent.steer",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/agent.steer.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "agent.steer",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "session",
+                "name": "",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "session",
+              "model"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 300000,
+          "basis": "read",
+          "note": "read: the message waits for the agent's own acceptance; the run's bound governs how long a turn may answer"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Handing your message to the agent",
+        "row": "never",
+        "expired": "outcome-unknown",
+        "resources": [
+          {
+            "kind": "session",
+            "name": "",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "session",
+          "model"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "agent.steerResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/agent.steer.schema.json"
+        }
+      }
+    },
+    {
       "name": "agent.type",
       "params": [
         {
@@ -2227,6 +2220,210 @@
         "name": "agentAccess.listResult",
         "schema": {
           "$ref": "https://nocx.local/contracts/agentAccess.list.schema.json"
+        }
+      }
+    },
+    {
+      "name": "agentRecords.catalogue",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/agentRecords.catalogue.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "agentRecords.catalogue",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [],
+            "dependencies": [
+              "config",
+              "filesystem"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 35000,
+          "basis": "read",
+          "note": "read: connector catalogue pass bounded at 30 s, including login shell, readiness and model subprocesses"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "same-key",
+        "waiting": "Reading your agents' models",
+        "row": "past-wait",
+        "expired": "retry-read",
+        "resources": [],
+        "dependencies": [
+          "config",
+          "filesystem"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "agentRecords.catalogueResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/agentRecords.catalogue.schema.json"
+        }
+      }
+    },
+    {
+      "name": "agentRecords.detect",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/agentRecords.detect.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "agentRecords.detect",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [],
+            "dependencies": [
+              "config",
+              "filesystem"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "read: five version probes and one readiness probe, each bounded at 2 s, and one login shell bounded at 5 s"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "same-key",
+        "waiting": "Finding your agents",
+        "row": "past-wait",
+        "expired": "retry-read",
+        "resources": [],
+        "dependencies": [
+          "config",
+          "filesystem"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "agentRecords.detectResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/agentRecords.detect.schema.json"
         }
       }
     },
@@ -5435,7 +5632,7 @@
           "kind": "deadline",
           "millis": 600000,
           "basis": "read",
-          "note": "re-read at stage 7 and now enforced: Recover is at most six atomic document writes (connections, settings, snippets, notes, skills, journal), so the envelope is generous; the operation enforces it and a test reaches the expiry with a short budget"
+          "note": "re-read at stage 7 and now enforced: Recover is at most five atomic document writes (connections, settings, snippets, notes, journal), so the envelope is generous; the operation enforces it and a test reaches the expiry with a short budget"
         },
         "merge": "none",
         "waiting": "Restoring your settings",
@@ -5816,6 +6013,236 @@
       "x-nocx-noResultSchema": true
     },
     {
+      "name": "connection.helperRefresh",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/connection.helperRefresh.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "connection.helperRefresh",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "session",
+                "name": "",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "session",
+              "helper",
+              "ssh"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 5000,
+          "basis": "read",
+          "note": "read: validates the pane's own refresh offer and wakes the far helper's redial; the dial and its hello continue on pane.connection after the RPC answers"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Refreshing the helper connection",
+        "row": "never",
+        "expired": "not-started",
+        "resources": [
+          {
+            "kind": "session",
+            "name": "",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "session",
+          "helper",
+          "ssh"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "connection.helperRefreshResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/connection.helperRefresh.schema.json"
+        }
+      }
+    },
+    {
+      "name": "connections.hostMode",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/connections.hostMode.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "connections.hostMode",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "store",
+                "name": "config",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "config",
+              "ssh"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "read: the profile is resolved through ~/.ssh/config twice (the connection's own authorized endpoint and the known_hosts storage identity), each bounded by the config resolver's subprocess timeout, plus one known_hosts read"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Reading the host's integration method",
+        "row": "never",
+        "expired": "not-started",
+        "resources": [
+          {
+            "kind": "store",
+            "name": "config",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "config",
+          "ssh"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "connections.hostModeResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/connections.hostMode.schema.json"
+        }
+      }
+    },
+    {
       "name": "connections.passwordResolved",
       "params": [
         {
@@ -5925,6 +6352,127 @@
         "preempts": []
       },
       "x-nocx-noResultSchema": true
+    },
+    {
+      "name": "connections.setHostMode",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/connections.setHostMode.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "connections.setHostMode",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "store",
+                "name": "config",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "config",
+              "ssh"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "read: one profile resolution and one known_hosts read, then one atomic document write per known key"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Saving the host's integration method",
+        "row": "never",
+        "expired": "outcome-unknown",
+        "resources": [
+          {
+            "kind": "store",
+            "name": "config",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "config",
+          "ssh"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "connections.setHostModeResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/connections.setHostMode.schema.json"
+        }
+      }
     },
     {
       "name": "connections.setIntegrationMethod",
@@ -6739,597 +7287,6 @@
       }
     },
     {
-      "name": "endpoints.create",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/endpoints.create.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "endpoints.create",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: endpoint store write plus vault material; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "none",
-        "waiting": "Saving your endpoints",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "endpoints.createResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/endpoints.create.schema.json"
-        }
-      }
-    },
-    {
-      "name": "endpoints.delete",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/endpoints.delete.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "endpoints.delete",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: endpoint store write plus vault material; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "none",
-        "waiting": "Saving your endpoints",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "endpoints.deleteResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/endpoints.delete.schema.json"
-        }
-      }
-    },
-    {
-      "name": "endpoints.list",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/endpoints.list.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "endpoints.list",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: endpoint store write plus vault material; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "same-key",
-        "waiting": "Saving your endpoints",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "endpoints.listResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/endpoints.list.schema.json"
-        }
-      }
-    },
-    {
-      "name": "endpoints.probe",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/endpoints.probe.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "endpoints.probe",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: endpoint store write plus vault material; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "same-key",
-        "waiting": "Checking the model endpoint",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "endpoints.probeResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/endpoints.probe.schema.json"
-        }
-      }
-    },
-    {
-      "name": "endpoints.update",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/endpoints.update.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "endpoints.update",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: endpoint store write plus vault material; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "none",
-        "waiting": "Saving your endpoints",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "endpoints.updateResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/endpoints.update.schema.json"
-        }
-      }
-    },
-    {
       "name": "files.close",
       "params": [
         {
@@ -7769,7 +7726,7 @@
         "max": {
           "millis": 30000,
           "basis": "read",
-          "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+          "note": "read: the declared 30 s work bound is applied by filesWorkContext in internal/transport/ws_files.go; the local provider also caps listing at 10 s"
         },
         "silence": {
           "kind": "none",
@@ -7892,7 +7849,7 @@
         "max": {
           "millis": 300000,
           "basis": "read",
-          "note": "read: an open builds a provider, and on a helper-hosted session that may install the helper (600 s budget, internal.helper.install); 300 s is the declared envelope"
+          "note": "read: an open registers a provider and resolves its root within the declared 300 s work bound; a starting far-helper decision is awaited within that context"
         },
         "silence": {
           "kind": "none",
@@ -8008,7 +7965,7 @@
         "max": {
           "millis": 30000,
           "basis": "read",
-          "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+          "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
         },
         "silence": {
           "kind": "none",
@@ -8247,7 +8204,7 @@
         "max": {
           "millis": 30000,
           "basis": "read",
-          "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+          "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
         },
         "silence": {
           "kind": "none",
@@ -8732,7 +8689,7 @@
         "max": {
           "millis": 30000,
           "basis": "read",
-          "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+          "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound to establishing the watch"
         },
         "silence": {
           "kind": "none",
@@ -11611,6 +11568,13 @@
           "x-nocx-errorSchema": {
             "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
           }
+        },
+        {
+          "code": -32014,
+          "message": "The stored rows are busy; retry",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/row.readDeferred.schema.json"
+          }
         }
       ],
       "x-nocx-agent-disposition": "operation-owned",
@@ -14067,6 +14031,133 @@
         "name": "operation.outcomeResult",
         "schema": {
           "$ref": "https://nocx.local/contracts/operation.outcome.schema.json"
+        }
+      }
+    },
+    {
+      "name": "pane.reconnect",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/pane.reconnect.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "pane.reconnect",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "session",
+                "name": "",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "session",
+              "helper",
+              "ssh",
+              "config",
+              "vault"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 10000,
+          "basis": "read",
+          "note": "read: validates and registers the reconnect; supervisor attempts and pane adoption continue on pane.connection after the RPC answers"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "deadline",
+          "millis": 10000,
+          "basis": "read",
+          "note": "read: a reconnect that produced no shell must release the session it retired, like the open's own rollback"
+        },
+        "merge": "none",
+        "waiting": "Reconnecting your pane",
+        "row": "past-wait",
+        "expired": "outcome-unknown",
+        "resources": [
+          {
+            "kind": "session",
+            "name": "",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "session",
+          "helper",
+          "ssh",
+          "config",
+          "vault"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "pane.reconnectResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/pane.reconnect.schema.json"
         }
       }
     },
@@ -17169,120 +17260,6 @@
           "$ref": "https://nocx.local/contracts/roles.list.schema.json"
         }
       }
-    },
-    {
-      "name": "roles.setDefault",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/roles.setDefault.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "roles.setDefault",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: role assignment write in the config store; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Saving the model roles",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config"
-        ],
-        "preempts": []
-      },
-      "x-nocx-noResultSchema": true
     },
     {
       "name": "rpc.cancel",
@@ -20676,1208 +20653,6 @@
       }
     },
     {
-      "name": "skills.approve",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.approve.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.approve",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.approveResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.approve.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.audit",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.audit.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.audit",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 600000,
-          "basis": "read",
-          "note": "read: an audit asks a model; present behaviour has none"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound for a model-backed audit; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Asking the model to audit this skill",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.auditResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.audit.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.check",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.check.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.check",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: parses one skill file; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "same-key",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.checkResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.check.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.file",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.file.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.file",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "same-key",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.fileResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.file.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.files",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.files.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.files",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "same-key",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.filesResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.files.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.list",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.list.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.list",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "same-key",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "retry-read",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.listResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.list.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.remove",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.remove.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.remove",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.removeResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.remove.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.scan",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.scan.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.scan",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound for a directory walk; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Scanning your skills",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.scanResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.scan.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.setEnabled",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.setEnabled.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.setEnabled",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.setEnabledResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.setEnabled.schema.json"
-        }
-      }
-    },
-    {
-      "name": "skills.setPin",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/skills.setPin.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "skills.setPin",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "filesystem",
-              "model"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 300000,
-          "basis": "read",
-          "note": "read: a skill scan walks directories; no explicit bound today"
-        },
-        "silence": {
-          "kind": "deadline",
-          "millis": 60000,
-          "basis": "read",
-          "note": "declared progress bound; present behaviour has none"
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "merge": "none",
-        "waiting": "Reading your skills",
-        "row": "past-wait",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "filesystem",
-          "model"
-        ],
-        "preempts": []
-      },
-      "result": {
-        "name": "skills.setPinResult",
-        "schema": {
-          "$ref": "https://nocx.local/contracts/skills.setPin.schema.json"
-        }
-      }
-    },
-    {
       "name": "snippets.create",
       "params": [
         {
@@ -23374,6 +22149,125 @@
       }
     },
     {
+      "name": "tabs.setPanel",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/tabs.setPanel.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "tabs.setPanel",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "collection",
+                "name": "workspace-layout",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "content"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "read: layout document write; no explicit bound today"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Changing the tab layout",
+        "row": "past-wait",
+        "expired": "outcome-unknown",
+        "resources": [
+          {
+            "kind": "collection",
+            "name": "workspace-layout",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "content"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "tabs.setPanelResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/tabs.setPanel.schema.json"
+        }
+      }
+    },
+    {
       "name": "transport.credit",
       "params": [
         {
@@ -23570,6 +22464,106 @@
         "name": "transport.pingResult",
         "schema": {
           "$ref": "https://nocx.local/contracts/transport.ping.schema.json"
+        }
+      }
+    },
+    {
+      "name": "tunnel.list",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/tunnel.list.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "tunnel.list",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [],
+            "dependencies": [
+              "server"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 10000,
+          "basis": "read",
+          "note": "read: snapshot the coordinator's forwarding ledger"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "same-key",
+        "waiting": "Reading the forwards",
+        "row": "past-wait",
+        "expired": "retry-read",
+        "resources": [],
+        "dependencies": [
+          "server"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "tunnel.listResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/tunnel.list.schema.json"
         }
       }
     },
@@ -26975,6 +25969,9 @@
       "$ref": "https://nocx.local/contracts/agent.approvalRequested.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/agent.approvalRetired.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/agent.approve.schema.json"
     },
     {
@@ -26985,9 +25982,6 @@
     },
     {
       "$ref": "https://nocx.local/contracts/agent.cancel.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/agent.dump.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/agent.emitting.schema.json"
@@ -27020,6 +26014,9 @@
       "$ref": "https://nocx.local/contracts/agent.status.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/agent.steer.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/agent.type.schema.json"
     },
     {
@@ -27027,6 +26024,12 @@
     },
     {
       "$ref": "https://nocx.local/contracts/agentAccess.list.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/agentRecords.catalogue.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/agentRecords.detect.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/agentRecords.list.schema.json"
@@ -27128,10 +26131,19 @@
       "$ref": "https://nocx.local/contracts/checkouts.status.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/connection.helperRefresh.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/connections.hostMode.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/connections.passwordRequest.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/connections.probe.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/connections.setHostMode.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/connections.setIntegrationMethod.schema.json"
@@ -27147,21 +26159,6 @@
     },
     {
       "$ref": "https://nocx.local/contracts/dialog.openFileForUpload.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/endpoints.create.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/endpoints.delete.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/endpoints.list.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/endpoints.probe.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/endpoints.update.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/exit.schema.json"
@@ -27386,6 +26383,15 @@
       "$ref": "https://nocx.local/contracts/operation.rowDone.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/pane.connection.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/pane.opened.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/pane.reconnect.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/panes.close.schema.json"
     },
     {
@@ -27416,6 +26422,9 @@
       "$ref": "https://nocx.local/contracts/policy.setRule.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/ports.error.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/ports.pause.schema.json"
     },
     {
@@ -27435,6 +26444,9 @@
     },
     {
       "$ref": "https://nocx.local/contracts/roles.list.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/row.readDeferred.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/secrets.captureDismiss.schema.json"
@@ -27480,9 +26492,6 @@
     },
     {
       "$ref": "https://nocx.local/contracts/session.intent.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/session.liveness.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/session.observationChanged.schema.json"
@@ -27542,36 +26551,6 @@
       "$ref": "https://nocx.local/contracts/shell.openUrl.schema.json"
     },
     {
-      "$ref": "https://nocx.local/contracts/skills.approve.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.audit.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.check.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.file.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.files.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.list.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.remove.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.scan.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.setEnabled.schema.json"
-    },
-    {
-      "$ref": "https://nocx.local/contracts/skills.setPin.schema.json"
-    },
-    {
       "$ref": "https://nocx.local/contracts/snippets.create.schema.json"
     },
     {
@@ -27605,10 +26584,19 @@
       "$ref": "https://nocx.local/contracts/tabs.reorder.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/tabs.setPanel.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/transport.credit.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/transport.ping.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/tunnel.error.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/tunnel.list.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/tunnel.open.schema.json"

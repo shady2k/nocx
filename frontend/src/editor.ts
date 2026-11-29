@@ -1,7 +1,9 @@
 // Passive DOM command editor (ADR-0004 §3, ADR-0010). Holds text + selection
 // only; a registered action decides where a submit goes. Keyboard routing
-// to/from the PTY is by FOCUS: while shown the editor captures keys; while
-// hidden the terminal input surface has focus and key intents flow to the session.
+// to/from the PTY is by FOCUS: while the editor owns the keyboard it captures
+// keys; once it has given them up — which a submit does at once, ADR-tqjt5rkk —
+// the terminal input surface has focus and key intents flow to the session.
+// The box may still be DRAWN for the submit grace while it owns nothing.
 //
 // The input surface is a CodeMirror 6 EditorView mounted inside the
 // `.nocx-editor` card (ADR-0010 §1), which since the mockup pass
@@ -135,11 +137,24 @@ export interface EditorActions {
    * Optional async planning seam, run BEFORE the atomic handoff. The host
    * resolves references (vault.resolveLine) and vetoes masked history rows
    * here: return a plan to submit the RESOLVED line while recording the
-   * reference-intact one, or false to keep the draft (the host has already
-   * reported why). While the verdict is in flight a second Enter is swallowed
-   * and an edit to the draft drops the stale plan.
+   * reference-intact one, false to keep the draft (the host has already
+   * reported why), or 'held' when the host has TAKEN the line and will
+   * deliver it later (nocx-evj4b.1.6: a submit held while an ssh session
+   * proves its shell's integration). 'held' empties the draft — the line left
+   * the person's hands — so the next Enter is a second command rather than
+   * more of the first. While a plan's verdict is in flight a second Enter is
+   * swallowed and an edit to the draft drops the stale plan.
    */
-  beforeSubmit?: (doc: string) => SubmitPlan | Promise<SubmitPlan | false> | false
+  beforeSubmit?: (doc: string) => SubmitPlan | Promise<SubmitPlan | false | 'held'> | false | 'held'
+  /**
+   * The session this editor's submissions belong to, asked at each Enter
+   * (review round 10). The host answers the pane's current bind, and a
+   * submission in flight remembers the answer: a verdict that lands after the
+   * session changed belongs to the session that is gone, and it may neither
+   * clear nor keep the NEXT session's in-flight state. `resetSubmitInFlight`
+   * is the other half — the host calls it when a bind starts.
+   */
+  submitToken?: () => unknown
   /** Fired when the user types `@` at a WORD START — the reference picker's
    *  trigger (the owner's decision). `triggerPos` is the caret position the
    *  '@' lands at: the picker's replacement range starts there. The '@'
@@ -160,15 +175,16 @@ export interface EditorActions {
    */
   onSave?: (shift: boolean) => boolean
   /**
-   * Whether a commit performs the SHELL handoff (ADR-0004 §2 step 1: hide
-   * the DOM editor before anything is sent). The target declares what it
-   * is (routesToShell) and the composition root wires this accessor to
-   * InputTargetRegistry.active() — one authority reads it, never a mode
-   * boolean, never a per-call parameter. Absent (or true): the editor's
-   * original contract, every submit is a shell submit and hides. The
-   * agent target's question is not a handoff — nothing is pasted into a
-   * pty, the grid is not given the keys, and the editor stays on screen
-   * for the next question (nocx-wmy4).
+   * Whether a commit performs the SHELL handoff (ADR-0004 §2 step 1, as
+   * ADR-tqjt5rkk amends it: the DOM editor gives up the KEYBOARD before
+   * anything is sent, and its paint waits for the submit grace). The target
+   * declares what it is (routesToShell) and the composition root wires this
+   * accessor to InputTargetRegistry.active() — one authority reads it, never
+   * a mode boolean, never a per-call parameter. Absent (or true): the
+   * editor's original contract, every submit is a shell submit and is handed
+   * off. The agent target's question is not a handoff — nothing is pasted
+   * into a pty, the grid is not given the keys, and the editor stays on
+   * screen for the next question (nocx-wmy4).
    */
   handoffToShell?: () => boolean
   /** Wrap a transition that changes the editor's own box, so the host can
@@ -231,21 +247,26 @@ export class CommandEditor {
    *  reachable by keyboard, and `recoveryChip` above is the precedent.
    *  Hidden until setModelChip is called with a state, so the row's height
    *  never moves (nocx-6c546). */
-  private modelEndpointChip: HTMLButtonElement
+  private modelAgentChip: HTMLButtonElement
   private modelChip: HTMLButtonElement
   /** Where each chip goes when clicked. STORED rather than captured in a
    *  closure: the chips' meaning changes with every state while the
    *  listeners are permanent. Re-adding a listener per state change is how
    *  one click ends up firing three times. */
   private _modelChipTargets: {
-    endpoint: 'endpoints' | 'roles' | null
-    model: 'endpoints' | 'roles' | null
-  } = { endpoint: null, model: null }
-  private _onModelChipClick: ((page: 'endpoints' | 'roles') => void) | null = null
+    agent: 'agent-installed' | null
+    model: 'agent-installed' | null
+  } = { agent: null, model: null }
+  private _onModelChipClick: ((page: 'agent-installed') => void) | null = null
   /** Where the pending command would land: the SAME string the block header
    *  shows (routed from locationLine, never derived a second way). Empty
    *  for a local session, where the absence of a chip is the information. */
   private _location = ''
+  /** What the person called the saved connection behind `_location`, or ''
+   *  (nocx-ouru5.1.2). Set with the location, because the two are one fact
+   *  about one place — a name without a host would name a connection the
+   *  command is not going to. */
+  private _locationName = ''
 
   /** The row count (capped at MAX_ROWS) the host was last told about. */
   private _lastRowCount = 1
@@ -403,19 +424,19 @@ export class CommandEditor {
     // Hidden until setModelChip is called with a state, so the row never
     // grows on its own; the row's height is fixed regardless (nocx-6c546,
     // nocx-i4h04).
-    this.modelEndpointChip = createButton({
+    this.modelAgentChip = createButton({
       label: '',
       variant: 'ghost',
       size: 'sm',
       truncate: true,
       mono: true,
       onClick: () => {
-        const page = this._modelChipTargets.endpoint
+        const page = this._modelChipTargets.agent
         if (page) this._onModelChipClick?.(page)
       },
     })
-    this.modelEndpointChip.dataset.control = 'model-endpoint'
-    this.modelEndpointChip.style.display = 'none'
+    this.modelAgentChip.dataset.control = 'model-agent'
+    this.modelAgentChip.style.display = 'none'
 
     this.modelChip = createButton({
       label: '',
@@ -444,7 +465,7 @@ export class CommandEditor {
     this.grantChip.dataset.control = 'grant'
     this.grantChip.style.display = 'none'
 
-    this.controls.append(this.recoveryChip, this.modelEndpointChip, this.modelChip, this.grantChip)
+    this.controls.append(this.recoveryChip, this.modelAgentChip, this.modelChip, this.grantChip)
     this.chrome.append(this.context, this.controls)
 
     // The kit card + field (ui/composer-frame.ts, spec §4): the outer inset
@@ -676,35 +697,35 @@ export class CommandEditor {
   /** Where a model chip's click goes. Installed once by the host; the
    *  chips themselves carry no destination — they read the slot the last
    *  setModelChip wrote. */
-  onModelChipClick(handler: (page: 'endpoints' | 'roles') => void): void {
+  onModelChipClick(handler: (page: 'agent-installed') => void): void {
     this._onModelChipClick = handler
   }
 
   /**
    * The model chip's ONE writer (nocx-rikz5). Null hides both of ITS chips —
-   * the endpoint and the model — which is the state a Run target is in, where
+   * the agent and the model — which is the state a Run target is in, where
    * no model answers anything and a chip claiming one would be decoration.
    * The grant chip beside them is not this writer's: GrantController owns its
    * visibility (nocx-a7mw7.5), and naming it here again would be the second
    * owner that rule removed.
    */
   setModelChip(state: ModelChipState | null): void {
-    this._modelChipTargets = { endpoint: null, model: null }
+    this._modelChipTargets = { agent: null, model: null }
     if (state === null) {
-      this.modelEndpointChip.style.display = 'none'
+      this.modelAgentChip.style.display = 'none'
       this.modelChip.style.display = 'none'
       return
     }
     if (state.kind === 'ready') {
-      this._modelChipTargets = { endpoint: 'endpoints', model: 'roles' }
-      this.modelEndpointChip.disabled = false
-      this.modelEndpointChip.style.display = ''
-      this.modelEndpointChip.textContent = state.endpoint
-      this.modelEndpointChip.title = state.endpoint
-      this.modelEndpointChip.setAttribute(
+      this._modelChipTargets = { agent: 'agent-installed', model: 'agent-installed' }
+      this.modelAgentChip.disabled = false
+      this.modelAgentChip.style.display = ''
+      this.modelAgentChip.textContent = state.agentId
+      this.modelAgentChip.title = state.agentId
+      this.modelAgentChip.setAttribute(
         'aria-label',
-        t('editor.chip.endpoint', 'Answers with {endpoint}. Open Endpoints.', {
-          endpoint: state.endpoint,
+        t('editor.chip.agent', 'Answers with {agent}. Open agent settings.', {
+          agent: state.agentId,
         }),
       )
       // The id is long and must not wrap: a wrapped chip is the layout
@@ -717,7 +738,7 @@ export class CommandEditor {
       this.modelChip.title = state.model
       this.modelChip.setAttribute(
         'aria-label',
-        t('editor.chip.model', 'Answers with the model {model}. Open Roles.', {
+        t('editor.chip.agentModel', 'Answers with the model {model}. Open agent settings.', {
           model: state.model,
         }),
       )
@@ -729,8 +750,8 @@ export class CommandEditor {
     // being unreadable. `disabled` is reset on the way OUT of that state
     // too (the ready branch above) — a chip that stayed dead after the
     // store came back would be the same defect with a longer fuse.
-    this._modelChipTargets = { endpoint: null, model: state.page }
-    this.modelEndpointChip.style.display = 'none'
+    this._modelChipTargets = { agent: null, model: state.page }
+    this.modelAgentChip.style.display = 'none'
     this.modelChip.disabled = state.page === null
     this.modelChip.style.display = ''
     this.modelChip.textContent = state.text
@@ -773,9 +794,16 @@ export class CommandEditor {
    * a second way (two derivations of "which host" are how they start
    * disagreeing). Empty for a local session: no host, and the absence is
    * the information.
+   *
+   * `name` is the saved connection's own name, when the pane was opened from
+   * one (nocx-ouru5.1.2): the line reads "Production · dev@host : ~", the name
+   * first because it is what the person chose, the host beside it because it
+   * is where Enter goes. It is an argument rather than a second setter so the
+   * two halves of one fact cannot be set apart.
    */
-  setLocation(location: string): void {
+  setLocation(location: string, name = ''): void {
     this._location = location
+    this._locationName = location === '' ? '' : name
     this.renderContext()
   }
 
@@ -801,6 +829,7 @@ export class CommandEditor {
   private renderContext(): void {
     const facts: PromptContextFacts = { path: cwdLabel(this._cwd, this._home) }
     if (this._location) {
+      if (this._locationName !== '') facts.name = this._locationName
       facts.host = this._location
       facts.hostStrong = true
     }
@@ -843,10 +872,20 @@ export class CommandEditor {
     this.clearDoc()
   }
 
-  /** True while a beforeSubmit verdict is in flight: a second Enter in that
-   *  window must not start a second resolve (each would commit a duplicate
-   *  ledger record on success). Cleared when the verdict lands. */
-  private _submitInFlight = false
+  /** The token of the submit whose beforeSubmit verdict is in flight: a
+   *  second Enter in that window must not start a second resolve (each would
+   *  commit a duplicate ledger record on success), and a verdict that lands
+   *  after the SESSION changed must not clear a newer submit's token (review
+   *  round 10 — the bind boundary calls resetSubmitInFlight). */
+  private _submitToken: object | null = null
+
+  /** The session this editor submits into has changed: whatever verdict is
+   *  still in flight belongs to the old one and must not keep the new
+   *  session's first Enter out (review round 10, P2). Its own callback will
+   *  find its token gone and touch nothing. */
+  resetSubmitInFlight(): void {
+    this._submitToken = null
+  }
 
   /** Submit the current document, then hide and clear (ADR-0004 §2). Also
    *  the overlay's execution path: RecallOverlay calls this so Enter in the
@@ -891,11 +930,11 @@ export class CommandEditor {
       this.commit(doc)
       return
     }
-    if (this._submitInFlight) {
+    if (this._submitToken !== null) {
       this.noteSubmit('vetoed', doc)
       return
     }
-    let result: SubmitPlan | Promise<SubmitPlan | false> | false
+    let result: SubmitPlan | Promise<SubmitPlan | false | 'held'> | false | 'held'
     try {
       result = hook(doc)
     } catch {
@@ -907,14 +946,31 @@ export class CommandEditor {
       this.noteSubmit('vetoed', doc)
       return
     }
+    if (result === 'held') {
+      // The host has the line and will deliver it when the session can take
+      // it. The draft goes with it: an Enter is a command, and a person who
+      // presses Enter five times during startup has made five commands, not
+      // one draft with four stray newlines swallowed out of it.
+      this.clearDoc()
+      this.noteSubmit('held', doc)
+      return
+    }
     if (typeof (result as Promise<SubmitPlan | false>).then === 'function') {
       // The verdict is in flight (a line with references resolves over the
       // wire). A second Enter is swallowed; an edit to the draft drops the
       // stale plan — the user's new text is the draft.
-      this._submitInFlight = true
-      void Promise.resolve(result as Promise<SubmitPlan | false>)
+      const token = { bind: this.actions.submitToken?.() ?? null }
+      this._submitToken = token
+      void Promise.resolve(result as Promise<SubmitPlan | false | 'held'>)
         .then(
           (plan) => {
+            if (plan === 'held') {
+              // The host took the RESOLVED line for a later delivery. Only the
+              // line it took leaves; a person's newer text is their draft.
+              if (this.view.state.doc.toString() === doc) this.clearDoc()
+              this.noteSubmit('held', doc)
+              return
+            }
             if (plan !== false && this.view.state.doc.toString() === doc) {
               this.noteSubmit('command', doc)
               this.commit(plan.sendLine, plan)
@@ -931,7 +987,9 @@ export class CommandEditor {
           // Fail-open: the draft stays.
         })
         .finally(() => {
-          this._submitInFlight = false
+          // ONLY THIS SUBMISSION'S TOKEN: a verdict that outlived its session
+          // must not unblock (or re-block) the replacement's first Enter.
+          if (this._submitToken === token) this._submitToken = null
         })
       return
     }
@@ -952,26 +1010,32 @@ export class CommandEditor {
    *  before it stays on screen and nothing else happens. The failure context
    *  this suite prints carries the console, so this one line is what tells the
    *  next red run whether the Enter met an empty document (`empty`), was
-   *  declined before any state moved (`vetoed`), or produced a command that
+   *  declined before any state moved (`vetoed`), was taken by the host for a
+   *  later delivery (`held`), or produced a command that
    *  then went missing further down (`command`). The count is the whole of
    *  what is knowable here and the whole of what may be written down: what a
    *  person typed is theirs, and AGENTS.md keeps it out of logs. */
-  private noteSubmit(path: 'command' | 'empty' | 'vetoed', doc: string): void {
+  private noteSubmit(path: 'command' | 'empty' | 'vetoed' | 'held', doc: string): void {
     log.info('nocx: submit', { path, chars: doc.length })
   }
 
-  /** The atomic handoff (ADR-0004 §2): clear + release input BEFORE sending,
-   *  so the committed command is painted once by the shell, not echoed twice.
+  /** The atomic handoff (ADR-0004 §2, as ADR-tqjt5rkk amends its step 1):
+   *  release the keyboard BEFORE sending, so the committed command is painted
+   *  once by the shell, not echoed twice, and no keystroke lands in a draft
+   *  that is already on its way to the pty.
    *  `plan` is present only after a beforeSubmit planner succeeded:
    *  the resolved sendLine goes to the PTY, the reference-intact recordLine
    *  to the ledger.
    *
-   *  The hide is the handoff's step 1 and belongs to it alone: a commit
-   *  whose destination is not the shell (the agent target — routesToShell
-   *  false, read through the handoffToShell seam) hides nothing, because
-   *  there is nothing to hand off — the question stays in the editor for
-   *  the next one (nocx-wmy4). The clear is unconditional: a submitted
-   *  question, like a submitted command, leaves the editor empty. */
+   *  What the step does NOT do any more is take the box off the screen: the
+   *  hand-off gives up ownership here, and what is SHOWN waits for the submit
+   *  grace the host runs (ADR-tqjt5rkk), so a command that comes back inside
+   *  it never flickers the composer. A commit whose destination is not the
+   *  shell (the agent target — routesToShell false, read through the
+   *  handoffToShell seam) is not a hand-off at all: nothing is released and
+   *  the question stays in the editor for the next one (nocx-wmy4). The clear
+   *  is unconditional: a submitted question, like a submitted command, leaves
+   *  the editor empty. */
   private commit(sendLine: string, plan?: SubmitPlan): void {
     // The plan is present only after a beforeSubmit planner succeeded; the
     // plain path keeps the exact one-argument call (no resolution happened,
@@ -981,21 +1045,23 @@ export class CommandEditor {
       else this.actions.submit(sendLine)
     }
     if (this.actions.handoffToShell?.() ?? true) {
-      // ONE TRANSITION, ONE SETTLE. Emptying the draft, giving up the
-      // composer's box and opening the running block all move the scrollback,
-      // they all run in this task with no paint between them, and to a person
-      // they are a single movement: the block takes the composer's place. Each
+      // ONE TRANSITION, ONE SETTLE. Emptying the draft and opening the running
+      // block both move the scrollback, they all run in this task with no
+      // paint between them, so to a person they are a single movement. Each
       // used to be animated separately, and the block's own glide then
       // cancelled the composer's mid-flight — which is what the jitter was.
+      // The box's own departure is no longer part of this transition: it
+      // happens at the grace's deadline, or not at all, and the host settles
+      // it there (ADR-tqjt5rkk). Absent a host that can settle, the mutations
+      // simply happen.
       //
-      // The handoff is unchanged and still atomic: hide() runs before
-      // submit(), so the grid is writable before a byte can flow
-      // (nocx-u7uh.23). What the wrapper adds is only how the displacement is
-      // PAINTED. Absent a host that can settle, the mutations simply happen.
+      // The handoff is still atomic where it matters: releaseInput() runs
+      // before submit(), so the grid is writable and no keystroke can reach
+      // the draft before a byte can flow (nocx-u7uh.23).
       const settle = this.actions.settleAround ?? ((m: () => void) => m())
       settle(() => {
         this.clearDoc()
-        this.hide()
+        this.releaseInput()
         submit()
       })
       return
@@ -1463,6 +1529,24 @@ export class CommandEditor {
     return spans.some((s) => s.to > s.from)
   }
   /**
+   * Give the keyboard up and keep the box on screen (ADR-tqjt5rkk).
+   *
+   * ADR-0004 §2 step 1 hid the DOM editor before sending anything, and what
+   * the hand-off needs from that step is OWNERSHIP: once the line is out, no
+   * keystroke may reach the draft and no character of it may be painted twice.
+   * So the box stops being an input surface here — blurred, `inert`, and no
+   * longer `isVisible`, which is the one meaning that word has ever carried —
+   * while its paint waits for the submit grace the host runs. `inert` is the
+   * containment: a click during the wait cannot put the caret back into a
+   * draft that is already on its way to the pty (nocx-j9v81).
+   */
+  private releaseInput(): void {
+    this._inputActive = false
+    this.view.contentDOM.blur()
+    this.root.setAttribute('inert', '')
+  }
+
+  /**
    * Remove the composer from presentation entirely — its box with it.
    *
    * The one way the composer leaves, and it leaves whole. It used to have a
@@ -1473,9 +1557,10 @@ export class CommandEditor {
    * on the normal buffer four rows of pane while `htop` on the alternate
    * buffer got all of them (nocx-g6hnk, reversing part of nocx-i4h04).
    *
-   * The caller that changes layout owns the settle — see `commit`, where
-   * emptying the draft, this call and opening the block are one glided
-   * transition.
+   * The caller that changes layout owns the settle. After a submit that
+   * caller is the host's submit grace (ADR-tqjt5rkk): the box leaves at its
+   * deadline, inside the host's own settle, and only when the shell was not
+   * back at its prompt inside the grace.
    */
   hide(): void {
     this._inputActive = false
@@ -1491,6 +1576,13 @@ export class CommandEditor {
     this.root.style.display = 'none'
   }
 
+  /** Whether the box OWNS THE KEYBOARD, which is not the same question as
+   *  whether it is on screen: a submit gives the keyboard up at once and the
+   *  box may stay drawn for the submit grace (ADR-tqjt5rkk), so a drawn box
+   *  that has already handed the keys over answers false here. Every routing
+   *  decision that asks "does the composer get this key" reads this, and must
+   *  go on doing so — asking `display` instead is what would type the next
+   *  command into a program that is already listening. */
   get isVisible(): boolean {
     return (
       this._inputActive &&

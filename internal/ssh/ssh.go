@@ -7,23 +7,8 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/credential"
-	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/profile"
 	gossh "golang.org/x/crypto/ssh"
 )
-
-type Channel interface {
-	io.ReadWriteCloser
-	Resize(ctx context.Context, cols, rows, xpixel, ypixel uint16) error
-	// Done returns a channel closed when the remote shell exits or the
-	// underlying connection is lost — the Disconnected signal from AD-7.
-	Done() <-chan struct{}
-	// ShellIntegrationReason reports why shell integration did not happen
-	// for this channel (nocx-r52q). ReasonNone means integration succeeded
-	// or was never attempted — a plain shell is the default. The transport
-	// carries this value to the UI; it must never be log-only.
-	ShellIntegrationReason() RefusalReason
-}
 
 // RemoteInstaller puts the shell integration bundle on a remote host and
 // takes it away again. Defined here (not in shellintegration) to avoid a
@@ -59,18 +44,6 @@ type RemoteInstaller interface {
 	// EnsureInstalledRemote publishes the bundle into the remote account's
 	// home, as the far side reports it.
 	EnsureInstalledRemote(ctx context.Context, host string, opts ...ConnectOption) error
-}
-
-// modeAllowsIntegration reports whether the resolved destination mode
-// (nocx-mlm7) permits open-time integration. The rule lives on the axis
-// itself (profile.DesiredMode.DeliversScripts) because it had a second
-// reader in internal/transport that spelled it differently; this is the
-// same question, asked of the one thing that owns it (AD-8).
-//
-// The mode arrives here as a string because ConnectConfig carries it as
-// one, stamped by the profile resolver.
-func modeAllowsIntegration(mode string) bool {
-	return profile.DesiredMode(mode).DeliversScripts()
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +111,9 @@ var ErrCommandTooLong = errors.New("ssh: the remote command is longer than the b
 type RefusalReason string
 
 const (
-	ReasonNone                   RefusalReason = ""
+	ReasonNone RefusalReason = ""
+	// No authenticated host identity was available to authorise delivery.
+	ReasonHostKeyUnconfirmed     RefusalReason = "host-key-unconfirmed"
 	ReasonUnsupportedShell       RefusalReason = "unsupported-shell"
 	ReasonUnsupportedFishStartup RefusalReason = "unsupported-fish-startup"
 	ReasonNoSecureTemp           RefusalReason = "no-secure-temp"
@@ -463,24 +438,18 @@ type RemoteLauncher interface {
 	Prepare(shell ShellKind, opts LaunchOptions) (digest string, run BootstrapRun, gate BootstrapGate, ok bool)
 }
 
-type SSH interface {
-	Connect(ctx context.Context, host string, opts ...ConnectOption) (Channel, error)
-	Close() error
-}
-
 type ConnectOption func(*ConnectConfig)
 
 type ConnectConfig struct {
-	User         string
-	Port         int
-	KeyFile      string
-	UseAgent     bool
-	Cols         uint16
-	Rows         uint16
-	XPixel       uint16
-	YPixel       uint16
-	AuthMethods  []gossh.AuthMethod
-	KeyExchanges []string
+	// HostKeyFingerprint pins each acquired connection to the host identity
+	// approved for this operation, including reuse of a warm pooled connection.
+	HostKeyFingerprint string
+	User               string
+	Port               int
+	KeyFile            string
+	UseAgent           bool
+	AuthMethods        []gossh.AuthMethod
+	KeyExchanges       []string
 	// RemoteInstaller publishes the integration bundle on the far host, over
 	// the transport the carrier owns: this machine's helper since
 	// nocx-50w7p.15, which opens an sftp channel on the destination's pooled
@@ -506,16 +475,18 @@ type ConnectConfig struct {
 	// prompt. Nil means no channel.
 	RemoteLifecycle RemoteLifecycle
 
-	// DesiredMode is the resolved destination mode (auto|raw|script|helper,
-	// nocx-mlm7) stamped by the profile resolver. It is the open-time gate,
-	// read through profile.DesiredMode.DeliversScripts: auto (the default —
-	// ADR-0033), script, and empty (the direct-host default) publish the
-	// bundle and integrate; raw publishes nothing and opens a plain shell;
-	// helper does not integrate either, which is nocx-7k8ma. The transport
-	// also carries it verbatim to the open ack so the renderer sees the
-	// AXIS value — every mode must stay distinguishable from every other
-	// even where two of them gate integration the same way.
-	DesiredMode string
+	// IntegrationMode is the mode the HOST keeps (auto|raw|script|helper,
+	// ADR-727g63tr decision 1), stamped by the open path after a dial has seen
+	// the host key. It is the open-time gate, read through
+	// hostmode.Mode.DeliversScripts: auto (the default — ADR-0033), script, and
+	// empty (a local session, and the direct-host value before a dial answers)
+	// publish the bundle and integrate; raw publishes nothing and opens a plain
+	// shell; helper integrates too — the tiers are additive (§5.2). The
+	// transport also carries it verbatim to the open ack so the renderer sees
+	// the AXIS value — every mode must stay distinguishable from every other
+	// even where two of them gate integration the same way. A saved connection
+	// has no copy of it (ADR-727g63tr).
+	IntegrationMode string
 
 	// SessionID is the backend-assigned session ID (AD-7) for the session
 	// this connection serves. The launcher embeds it as NOCX_SESSION_ID;
@@ -541,8 +512,8 @@ type ConnectConfig struct {
 	// JumpHost is the first hop's hostname or IP. When JumpConfig is also set
 	// (set by the resolver for multi-hop), JumpConfig carries the full
 	// recursive hop configuration and this flat field is the first hop's host.
-	// For backward compatibility, both fields are populated: acquireJumpHost
-	// prefers JumpConfig when non-nil.
+	// Both shapes are populated: jumpConnectConfig reads JumpConfig when it
+	// is non-nil and falls back to these flat fields for a single hop.
 	JumpHost string
 	// JumpPort is the port of the first jump server (0 means use default 22).
 	JumpPort int
@@ -555,9 +526,9 @@ type ConnectConfig struct {
 	// multi-hop routes. When the resolver builds the config for a target
 	// accessed through a chain of bastions, JumpConfig is the recursive
 	// ConnectConfig of the first hop, which itself may have JumpConfig set
-	// for the next hop, and so on. This is nil for direct connections.
-	// acquireJumpHost reads this field preferentially; the flat Jump* fields
-	// are populated as well for backward compatibility.
+	// for the next hop, and so on. This is nil for direct connections. The
+	// resolver reads this field preferentially; the flat Jump* fields are
+	// populated for the one-hop case.
 	JumpConfig *ConnectConfig
 
 	// AuthorizedEndpoint carries the endpoint identity that a linked credential
@@ -620,24 +591,14 @@ type ConnectConfig struct {
 	// passphrase in the SecretStore.
 	JumpPassphraseSecretID credential.SecretID
 
-	// KeepaliveInterval controls how often the SSH keepalive probe
-	// ("keepalive@openssh.com") is sent on the connection. Zero disables
-	// keepalive. The profile stores this value in milliseconds; callers
-	// convert to a time.Duration before setting this field.
+	// KeepaliveInterval is the cadence the profile asks the connection's ONE
+	// prober to use, as milliseconds the profile stored and a Duration here.
+	// Zero means "no opinion", never "do not probe": the prober belongs to the
+	// helper's connection supervisor, and zero selects its own default
+	// (design §5.3 — a zero never means do not probe). The helper reads it to
+	// build spawn-ssh's keepaliveIntervalMs; no coordinator-side dial uses it,
+	// because a prober here would be a second one.
 	KeepaliveInterval time.Duration
-
-	// KeepaliveCountMax is the number of consecutive keepalive failures
-	// before the connection is considered dead and closed. Only meaningful
-	// when KeepaliveInterval > 0. Zero or negative means a single failure
-	// closes the connection.
-	KeepaliveCountMax int
-
-	// Liveness receives what the keepalive prober learns about the far end
-	// (nocx-iarf9): a probe that failed while retries remain, and the probe
-	// that answers again afterwards. Nil disables the reporting without
-	// changing anything else the prober does. Only meaningful when
-	// KeepaliveInterval > 0 — with no prober there is nothing observing.
-	Liveness LivenessObserver
 
 	// ReadyTimeout is the maximum time to wait for the SSH TCP dial and
 	// handshake to complete. Zero means use the default of 30 seconds.
@@ -652,6 +613,12 @@ type ConnectConfig struct {
 	// CredentialID identifies which credential this config was resolved from.
 	// Used by revocation to scope session matching by credential.
 	CredentialID string
+}
+
+// WithHostKeyPin requires the acquired connection to carry this host key.
+// An empty fingerprint leaves the operation unpinned.
+func WithHostKeyPin(fingerprint string) ConnectOption {
+	return func(c *ConnectConfig) { c.HostKeyFingerprint = fingerprint }
 }
 
 func WithUser(user string) ConnectOption {
@@ -673,33 +640,12 @@ func WithAgent() ConnectOption {
 	return func(c *ConnectConfig) { c.UseAgent = true }
 }
 
-// WithPTYSize sets the initial PTY dimensions for the shell channel.
-// Per AD-1/AD-7 the channel is created at this size, never spawned-then-resized.
-func WithPTYSize(cols, rows, xpixel, ypixel uint16) ConnectOption {
-	return func(c *ConnectConfig) {
-		c.Cols = cols
-		c.Rows = rows
-		c.XPixel = xpixel
-		c.YPixel = ypixel
-	}
-}
-
-// WithKeepalive sets the keepalive interval and consecutive-failure limit.
-// A zero interval disables keepalive. Negative countMax means a single
-// failure closes the connection.
-func WithKeepalive(interval time.Duration, countMax int) ConnectOption {
-	return func(c *ConnectConfig) {
-		c.KeepaliveInterval = interval
-		c.KeepaliveCountMax = countMax
-	}
-}
-
-// WithLivenessObserver routes the keepalive prober's findings to obs
-// (nocx-iarf9). The session registry sets this on every remote open, so a host
-// that stops answering marks its sessions unknown instead of leaving them
-// looking alive until the connection finally dies.
-func WithLivenessObserver(obs LivenessObserver) ConnectOption {
-	return func(c *ConnectConfig) { c.Liveness = obs }
+// WithKeepalive carries the profile's cadence onto the config, where the
+// helper reads it for the connection's one prober (KeepaliveInterval's own
+// note). A zero means no opinion and is carried as such rather than skipped:
+// the prober's default is the policy's to apply, not this option's.
+func WithKeepalive(interval time.Duration) ConnectOption {
+	return func(c *ConnectConfig) { c.KeepaliveInterval = interval }
 }
 
 // WithTimeout sets the connect timeout for the TCP dial and SSH handshake.
@@ -725,12 +671,6 @@ func WithAgentForward() ConnectOption {
 	return func(c *ConnectConfig) { c.AgentForward = true }
 }
 
-// WithAuthMethods injects explicit ssh.AuthMethod values, bypassing the
-// default key-discovery logic. Used primarily in tests.
-func WithAuthMethods(auths []gossh.AuthMethod) ConnectOption {
-	return func(c *ConnectConfig) { c.AuthMethods = auths }
-}
-
 // WithRemoteLauncher injects the launcher that builds the start command for
 // an integrated remote shell (nocx-xs1d). When it declines, openShell falls
 // back to a plain shell and the refusal reason is surfaced on the channel.
@@ -738,24 +678,12 @@ func WithRemoteLauncher(l RemoteLauncher) ConnectOption {
 	return func(c *ConnectConfig) { c.RemoteLauncher = l }
 }
 
-// WithSessionID binds the backend-assigned session ID (AD-7) to the
-// connection; the launcher embeds it as NOCX_SESSION_ID.
-func WithSessionID(id string) ConnectOption {
-	return func(c *ConnectConfig) { c.SessionID = id }
-}
-
-// WithDesiredMode sets the resolved destination mode (raw|script|helper,
-// nocx-mlm7), the open-time gate shellStartCommand consults: script (or
-// empty — the pre-mode default) publishes and integrates; raw and helper
-// open a plain shell and publish nothing.
-func WithDesiredMode(mode string) ConnectOption {
-	return func(c *ConnectConfig) { c.DesiredMode = mode }
-}
-
-// WithEnhanced requests the marker-only prompt mode (ADR-0006) for the
-// remote shell.
-func WithEnhanced() ConnectOption {
-	return func(c *ConnectConfig) { c.Enhanced = true }
+// WithIntegrationMode sets the mode the HOST keeps (ADR-727g63tr decision 1),
+// the open-time gate the spawn consults: script (or empty) publishes and
+// integrates, helper integrates too, and raw alone opens a plain shell and
+// writes nothing.
+func WithIntegrationMode(mode string) ConnectOption {
+	return func(c *ConnectConfig) { c.IntegrationMode = mode }
 }
 
 // WithShell pins the far shell the launcher must target, winning over the
@@ -894,70 +822,9 @@ func WithJumpAuthorizedEndpoint(endpoint string) ConnectOption {
 // WithJumpConfig forwards the full recursive jump host configuration. The
 // resolver builds JumpConfig with the bastion's own Secrets, SecretID,
 // PassphraseSecretID, KeyFile, AuthMode and nested JumpConfig for the next
-// hop. Without this option the session→ssh seam drops it, and
-// acquireJumpHost falls back to flat fields that lack KeySecretID and
-// PasswordRequester — producing an empty auth chain and "attempted methods
-// [none]" (nocx-8b1v).
+// hop. Without this option the session→ssh seam drops it, and a route
+// resolves from flat fields that lack KeySecretID and PasswordRequester —
+// producing an empty auth chain and "attempted methods [none]" (nocx-8b1v).
 func WithJumpConfig(jump *ConnectConfig) ConnectOption {
 	return func(c *ConnectConfig) { c.JumpConfig = jump }
-}
-
-type Stub struct {
-	log log.Logger
-}
-
-func NewStub(logger log.Logger) *Stub {
-	return &Stub{log: logger}
-}
-
-func (s *Stub) Connect(ctx context.Context, host string, opts ...ConnectOption) (Channel, error) {
-	s.log.Info("ssh stub: Connect called (not implemented)", "host", host)
-	return NewStubChannel(s.log), nil
-}
-
-func (s *Stub) Close() error {
-	s.log.Debug("ssh stub: Close called")
-	return nil
-}
-
-type StubChannel struct {
-	log  log.Logger
-	done chan struct{}
-}
-
-func NewStubChannel(logger log.Logger) *StubChannel {
-	return &StubChannel{log: logger, done: make(chan struct{})}
-}
-
-func (c *StubChannel) Read(p []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func (c *StubChannel) Write(p []byte) (int, error) {
-	return len(p), nil
-}
-
-func (c *StubChannel) Close() error {
-	c.onceClose()
-	return nil
-}
-
-func (c *StubChannel) onceClose() {
-	select {
-	case <-c.done:
-	default:
-		close(c.done)
-	}
-}
-
-func (c *StubChannel) Done() <-chan struct{} {
-	return c.done
-}
-
-func (c *StubChannel) Resize(_ context.Context, cols, rows, xpixel, ypixel uint16) error {
-	return nil
-}
-
-func (c *StubChannel) ShellIntegrationReason() RefusalReason {
-	return ReasonNone
 }

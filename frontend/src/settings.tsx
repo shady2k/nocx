@@ -25,19 +25,16 @@ import {
 import { createStore } from 'solid-js/store'
 import { ConnectionsView } from './connections'
 import { SecretsSection } from './secrets'
-import { EndpointsSection } from './endpoints-section'
 import { SnippetsSection } from './snippets/snippets-settings'
-import { SkillsSection } from './skills-section'
 import { UpdatesSection } from './updates-section'
-import type { SkillsStore } from './skills-store'
 import { reconcileRailPages, type SettingsPage } from './settings-rail-pages'
 import type { SnippetsStore } from './snippets/snippets-store'
-import { RolesSection } from './roles-section'
 import { AssistantPermissionsSection } from './assistant-permissions-section'
 import type { PolicyClient } from './policy-client'
 import { AgentAccessSection } from './agent-access-section'
 import type { AgentAccessClient } from './agent-access-client'
 import { AgentRecordsSection } from './agent-records-section'
+import { AgentInstalledSection } from './agent-installed-section'
 import type { AgentRecordsClient } from './agent-records-client'
 import { AgentEmittingSection } from './agent-emitting-section'
 import { AgentCalibrationSection } from './agent-calibration-section'
@@ -48,7 +45,7 @@ import type { CalibrationClient } from './calibration-client'
 import type { TypingClient } from './typing-client'
 import type { FootprintClient } from './footprint-client'
 import type { AgentClient } from './agent'
-import type { EndpointClient } from './endpoints'
+import type { RolesClient } from './roles-client'
 import type { ProfileClient, SSHProfile } from './profiles'
 import type { DialogClient } from './dialog-client'
 import { SettingsObserver } from './settings-observer'
@@ -126,11 +123,9 @@ const INSTRUCTIONS_SECTION = 'Instructions'
  *  make every future section-level fact a schema change. */
 const HISTORY_SECTION = 'History'
 const PETS_SECTION = 'Pets'
-/** The section `skills.enabled` is declared in, which the Skills page owns. */
 /** The section `worktrees.idleDays` is declared in (internal/settings),
  *  whose control the sweep's degrade contradicts. */
 const WORKTREES_SECTION = 'Worktrees'
-const SKILLS_SECTION = 'Skills'
 const UPDATES_SECTION = 'Updates'
 
 /** The clipboard an embedding without one hands the About page. It refuses
@@ -186,6 +181,12 @@ export interface SettingsComponentHandle {
    */
   newConnection(): void
   /**
+   * Show the Connections page with a SAVED connection's editor open on the
+   * host-integration field — the far helper axis's `host-settings` action
+   * (ADR-727g63tr decision 2, nocx-oalo1.6.3).
+   */
+  editConnection(profileId: string): void
+  /**
    * Show the Secrets page with the add dialog open — the prompt's '@'
    * picker offering to create a secret when the one you want is not there,
    * or a value field whose lock offers to store what it is holding.
@@ -194,11 +195,6 @@ export interface SettingsComponentHandle {
    * and the form opens on an empty value field exactly as before.
    */
   newSecret(name?: string, value?: string): void
-  /**
-   * Show the Endpoints page with the editor open on a blank endpoint — the
-   * ask surface's repair for "no endpoint configured".
-   */
-  newEndpoint(): void
   /**
    * Show a component page by its registry id, with nothing else asked for —
    * the general form of the three above, for a surface that only wants the
@@ -218,23 +214,21 @@ export interface SettingsComponentProps {
   vaultController?: import('./vault').VaultController
   vaultClient?: import('./vault-client').VaultClient
   /** The one secret picker source (nocx-3o0ed.4) — the panel behind every
-   *  value field's lock, on this pane's Connections and Endpoints pages as
+   *  value field's lock, on this pane's Connections page as
    *  much as in the API workbench. */
   secretSource?: import('./ui/secret-picker').SecretPickerSource
   dialogClient?: DialogClient
   /** Remote footprint (nocx-mlm7 P10) for the Connections page. Absent in
    *  the dev-web harness; the section then renders nothing. */
   footprintClient?: FootprintClient
-  endpointsClient?: EndpointClient
+  rolesClient?: RolesClient
   /** The assistant's control-plane client (nocx-edio). Absent in the
-   *  dev-web harness; the endpoints section then shows no status line. */
+   *  dev-web harness; agent status is then unavailable. */
   agentClient?: AgentClient
   /** The snippet library (nocx-gjnr) — the SAME store the palette reads, so
    *  a snippet saved here is in the next fire without a notification on the
    *  wire (design §6). Absent in an embedding with no snippets service. */
   snippetsStore?: SnippetsStore
-  /** The discovered skill library and person-controlled enablement state. */
-  skillsStore?: SkillsStore
   /** Whether durable command history is actually running (nocx-rtg0.15).
    *  The History section's five controls all describe a store, so when
    *  there is no store the section has to say so where the user is looking
@@ -308,8 +302,13 @@ export function SettingsComponent(props: SettingsComponentProps) {
   // boolean would need a reset that both sides have to remember to do. Zero
   // means "nobody asked", which is what a normally-opened Settings tab reads.
   const [newConnectionRequest, setNewConnectionRequest] = createSignal(0)
+  // The same counter shape, carrying the profile the axis named: a request
+  // made before the Settings tab mounted must survive until it does.
+  const [editConnectionRequest, setEditConnectionRequest] = createSignal<{
+    id: string
+    seq: number
+  } | null>(null)
   const [newSecretRequest, setNewSecretRequest] = createSignal(0)
-  const [newEndpointRequest, setNewEndpointRequest] = createSignal(0)
   const [newSecretName, setNewSecretName] = createSignal('')
   const [newSecretValue, setNewSecretValue] = createSignal('')
   const [sectionFilter, setSectionFilter] = createSignal<string | null>(null)
@@ -581,6 +580,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
           footprintClient={props.footprintClient}
           onConnect={props.onConnect}
           newProfileRequest={newConnectionRequest()}
+          editProfileRequest={editConnectionRequest()}
           onNavigateToSecrets={() => setActiveComponentPage('secrets')}
         />
       ),
@@ -639,38 +639,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
         </Show>
       ),
     }
-    const endpointsPage: SettingsPage = {
-      kind: 'component',
-      id: 'endpoints',
-      title: t('settings.fallback.endpoints.title', 'Endpoints'),
-      groupId: 'assistant',
-      scrollMode: 'contained',
-      // Registered unconditionally for the same reason vaultPage is: a
-      // surface that appears only once some other state exists is how a
-      // feature ships unreachable. The guard is the client being absent.
-      renderContent: () => (
-        <Show
-          when={props.endpointsClient}
-          fallback={
-            <PageSection title={t('settings.fallback.endpoints.title', 'Endpoints')}>
-              {t(
-                'settings.fallback.endpoints.body',
-                'AI endpoints are not available in this window.',
-              )}
-            </PageSection>
-          }
-        >
-          <EndpointsSection
-            client={props.endpointsClient!}
-            agentClient={props.agentClient}
-            vaultController={props.vaultController}
-            vaultClient={props.vaultClient}
-            secretSource={props.secretSource}
-            addEndpointRequest={newEndpointRequest()}
-          />
-        </Show>
-      ),
-    }
     const snippetsPage: SettingsPage = {
       kind: 'component',
       id: 'snippets',
@@ -694,57 +662,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
         </Show>
       ),
     }
-    // ASSISTANT, not Application: a skill is something the assistant reads
-    // and acts on, so it belongs beside Roles and Agent policy rather than
-    // beside Backup and Clipboard. And it OWNS its section: `skills.enabled`
-    // is declared in Go under section "Skills" (internal/settings), which
-    // would otherwise mint a second rail row of the same name holding one
-    // switch — see settings-rail-pages.ts. Owning it puts the switch above
-    // the list it governs, which is the only place it means anything.
-    const skillsPage: SettingsPage = {
-      kind: 'component',
-      id: 'skills',
-      title: t('settings.fallback.skills.title', 'Skills'),
-      groupId: 'assistant',
-      scrollMode: 'page',
-      ownsSection: SKILLS_SECTION,
-      renderContent: () => (
-        <Show
-          when={props.skillsStore}
-          fallback={
-            <PageSection title={t('settings.fallback.skills.title', 'Skills')}>
-              {t('settings.fallback.skills.body', 'Skills are not available in this window.')}
-            </PageSection>
-          }
-        >
-          <SkillsSection store={props.skillsStore!} />
-        </Show>
-      ),
-    }
-
-    const rolesPage: SettingsPage = {
-      kind: 'component',
-      id: 'roles',
-      title: t('settings.fallback.roles.title', 'Roles'),
-      groupId: 'assistant',
-      scrollMode: 'page',
-      // Registered unconditionally for the same reason endpointsPage is: a
-      // surface that appears only once some other state exists is how a
-      // feature ships unreachable. The guard is the client being absent.
-      renderContent: () => (
-        <Show
-          when={props.endpointsClient}
-          fallback={
-            <PageSection title={t('settings.fallback.roles.title', 'Roles')}>
-              {t('settings.fallback.roles.body', 'Model roles are not available in this window.')}
-            </PageSection>
-          }
-        >
-          <RolesSection client={props.endpointsClient} />
-        </Show>
-      ),
-    }
-
     const policyPage: SettingsPage = {
       kind: 'component',
       id: 'policy',
@@ -823,6 +740,39 @@ export function SettingsComponent(props: SettingsComponentProps) {
           }
         >
           <AgentRecordsSection client={props.agentRecordsClient!} />
+        </Show>
+      ),
+    }
+
+    // WHICH AGENTS ARE ON THIS COMPUTER (nocx-a62cl.12.2), directly after the
+    // launch records: that page says how nocx starts an agent and what it
+    // resumes under, this one says whether the agent is here at all, and a
+    // person repairing "it is not installed" is reading the two together. It
+    // is a page of its own rather than a block on the records page because 4b
+    // makes it the assistant's entry — the place a person is sent when no
+    // agent can answer (ADR-anntnxdj decision 6).
+    const agentInstalledPage: SettingsPage = {
+      kind: 'component',
+      id: 'agent-installed',
+      title: t('settings.fallback.installed.title', 'Agents on this computer'),
+      groupId: 'assistant',
+      scrollMode: 'page',
+      renderContent: () => (
+        <Show
+          when={props.agentRecordsClient}
+          fallback={
+            <PageSection title={t('settings.fallback.installed.title', 'Agents on this computer')}>
+              {t(
+                'settings.fallback.installed.body',
+                'Which agents are on this computer is not available in this window.',
+              )}
+            </PageSection>
+          }
+        >
+          <AgentInstalledSection
+            client={props.agentRecordsClient!}
+            rolesClient={props.rolesClient}
+          />
         </Show>
       ),
     }
@@ -919,8 +869,8 @@ export function SettingsComponent(props: SettingsComponentProps) {
 
     // The Updates page OWNS its section: `update.channel` is declared in Go
     // under section "Updates" (internal/settings), which would otherwise
-    // mint a rail row of its own holding one select — the same duplicate the
-    // Skills page refuses. Owning it puts the channel select above what the
+    // mint a rail row of its own holding one select. Owning it puts the
+    // channel select above what the
     // page adds on top: the Linux install-only fact the declaration cannot
     // know (nocx-1ebrs.35.1).
     const updatesPage: SettingsPage = {
@@ -971,21 +921,17 @@ export function SettingsComponent(props: SettingsComponentProps) {
       backupPage,
       vaultPage,
       secretsPage,
-      endpointsPage,
       snippetsPage,
-      rolesPage,
       policyPage,
       // Beside the permissions page because both are about what may act, and
       // after it because the assistant is ours and these are the programs a
       // person brought (nocx-6jbad).
       agentAccessPage,
       agentRecordsPage,
+      agentInstalledPage,
       emittingPage,
       rulesPage,
       calibrationPage,
-      // Last in Assistant, after the two pages that decide what the assistant
-      // may do at all: a skill is what it does once that is settled.
-      skillsPage,
       aboutPage,
     ])
   })
@@ -1329,6 +1275,14 @@ export function SettingsComponent(props: SettingsComponentProps) {
       setActiveComponentPage('connections')
       setNewConnectionRequest((n) => n + 1)
     },
+    editConnection(profileId: string): void {
+      // Same filter clearing as newConnection: the page must be among the
+      // ones the rail offers when the request lands.
+      setSearchQuery('')
+      setSectionFilter(null)
+      setActiveComponentPage('connections')
+      setEditConnectionRequest((prev) => ({ id: profileId, seq: (prev?.seq ?? 0) + 1 }))
+    },
     newSecret(name?: string, value?: string): void {
       // Same reason as newConnection: an active search hides the page the
       // request is addressed to.
@@ -1343,14 +1297,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
       // person's secret must not appear in this person's form.
       setNewSecretValue(value ?? '')
       setNewSecretRequest((n) => n + 1)
-    },
-    newEndpoint(): void {
-      // Same reason as newConnection: an active search hides the page the
-      // request is addressed to.
-      setSearchQuery('')
-      setSectionFilter(null)
-      setActiveComponentPage('endpoints')
-      setNewEndpointRequest((n) => n + 1)
     },
     openPage(id: string): void {
       // Same reason as newConnection: an active search or section filter
@@ -1883,8 +1829,8 @@ export function SettingsComponent(props: SettingsComponentProps) {
               {/* The section this page OWNS, above the content it governs.
                   A component page with settings of its own used to have two
                   choices, and both were wrong: leave the declarations to mint
-                  a rail row of their own — which is the duplicate Skills row
-                  this fixed — or stop declaring them and lose search, the
+                  a rail row of their own, or stop declaring them and lose
+                  search, the
                   modified dot and backup with them. Owning the section keeps
                   the declaration exactly where it was and moves only where it
                   renders. Same SettingRow as the generated body, so a switch

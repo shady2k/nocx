@@ -17,11 +17,18 @@ import (
 // session and grant are already bound by the caller adapter; method params
 // cannot add authority to either one.
 type ToolInvocation struct {
-	Context    context.Context
-	Method     string
-	RunContext agenttools.RunContext
-	Grant      content.Grant
-	RawParams  json.RawMessage
+	// Dispatcher selects the admitted run's own authority pipeline.
+	Dispatcher ToolDispatcher
+	// Terminal is shared by cancellation, attempt recording and delivery.
+	Terminal         *CallTerminal
+	orderReservation *turnReservation
+	// AgentCallKey identifies one published harness start within the turn.
+	AgentCallKey string
+	Context      context.Context
+	Method       string
+	RunContext   agenttools.RunContext
+	Grant        content.Grant
+	RawParams    json.RawMessage
 }
 
 // ToolDispatcher is the common operation used by the in-process assistant and
@@ -29,6 +36,12 @@ type ToolInvocation struct {
 // validation, resource, capability, executor and result-contract pipeline.
 type ToolDispatcher interface {
 	Dispatch(ToolInvocation) (string, error)
+}
+
+// ToolRequestReserver reserves a call's position before asynchronous dispatch.
+// The carrier releases the reservation after dispatch, including on cancellation.
+type ToolRequestReserver interface {
+	ReserveInvocation(ToolInvocation) (ToolInvocation, func())
 }
 
 // ToolCatalogue projects the executable declarations admitted by a grant.
@@ -50,6 +63,33 @@ var (
 	ErrInvalidResult = errors.New("assistant dispatch: invalid result")
 )
 
+// ResultContractError says a tool's output does not match the result contract
+// it declared. Its message names the tool and NOTHING ELSE: the schema
+// library's diagnostic quotes the offending property names and the decoder
+// quotes the bytes it could not read, and both are the result's own content —
+// which may be material a screen exists to withhold. Detail carries the
+// diagnostic for the log; it never reaches a model or a person.
+//
+// It is the failure the coordinator's note on nocx-a62cl.3.3 asks for: a
+// result that fails its contract is still bytes that would have left, so the
+// screens see it first, and what is reported when they pass says nothing the
+// screens withheld.
+type ResultContractError struct {
+	Tool string
+	// Detail is the schema library's or the decoder's own diagnostic, for the
+	// log. It quotes the result's content, which is why it is a separate
+	// field and never part of the message.
+	Detail error
+}
+
+func (e *ResultContractError) Error() string {
+	return fmt.Sprintf("agent tool %q returned a result its own contract does not allow", e.Tool)
+}
+
+// Unwrap keeps errors.Is(err, ErrInvalidResult) true for every caller that
+// classified the failure by the sentinel.
+func (e *ResultContractError) Unwrap() error { return ErrInvalidResult }
+
 // DispatchRefusalError preserves the method and refusal answer when a model
 // adapter aborts before execution. Callers can classify it without parsing the
 // rendered reason text.
@@ -65,19 +105,19 @@ func (e *DispatchRefusalError) Error() string {
 
 func (e *DispatchRefusalError) Unwrap() error { return e.Cause }
 
-func dispatchAbortedError(invocation ToolInvocation, result *modelResult) error {
+func dispatchAbortedError(invocation ToolInvocation, result *modelResult, causes ...error) error {
 	reason := ""
 	if result != nil {
 		reason = result.text
 	}
-	return &DispatchRefusalError{Method: invocation.Method, Reason: reason}
+	return &DispatchRefusalError{Method: invocation.Method, Reason: reason, Cause: errors.Join(causes...)}
 }
 
-type (
-	dispatchExecutor  func(context.Context, agenttools.Tool, agenttools.Capability, []byte) (string, error)
-	dispatchTransform func(*preparedInvocation) error
-	dispatchGate      func(*preparedInvocation) (bool, *modelResult, error)
-)
+// dispatchExecutor runs one narrowed call. It receives the Call as well as the
+// declaration, because a caller's own runtime announces what is about to run
+// (the kernel's visible tool call) and must announce the same immutable facts
+// every point decided on.
+type dispatchExecutor func(context.Context, Call, agenttools.Tool, agenttools.Capability, []byte) (string, error)
 
 type preparedInvocation struct {
 	request             ToolInvocation
@@ -99,7 +139,11 @@ type dispatchOutcome struct {
 	prepared *preparedInvocation
 	output   string
 	runErr   error
-	aborted  *modelResult
+	// resultErr is the executor's output failing its own declared contract.
+	// It is RECORDED rather than returned from executePrepared so the
+	// pipeline can show the bytes to the screens first: an invalid result is
+	// still bytes that would have left, and its diagnostic quotes them.
+	resultErr error
 }
 
 type dispatchOperation struct {
@@ -108,6 +152,7 @@ type dispatchOperation struct {
 	results    map[string]*jsonschema.Schema
 	executor   dispatchExecutor
 	allowed    map[string]struct{}
+	chain      AuthorityChain
 }
 
 func compileDispatchSchemas(registry agenttools.Registry) (map[string]*jsonschema.Schema, map[string]*jsonschema.Schema, error) {
@@ -155,7 +200,18 @@ func NewToolDispatcher(registry agenttools.Registry, workerStore WorkerRecord, e
 		validators: validators,
 		results:    results,
 		allowed:    allowed,
-		executor: func(ctx context.Context, decl agenttools.Tool, cap agenttools.Capability, raw []byte) (string, error) {
+		chain: AuthorityChain{
+			PreCalls: []PreCall{
+				// A call whose context had already ended when it arrived is
+				// refused here, with the context's own error as its cause: a
+				// cancelled call must answer as cancelled, not as a policy no.
+				endedContext{},
+				endpointEffectPolicy{},
+			},
+			Guards: []Guard{endpointEffectGate{}},
+			// No Approver: a pane caller's Ask is an unanswered refusal.
+		},
+		executor: func(ctx context.Context, _ Call, decl agenttools.Tool, cap agenttools.Capability, raw []byte) (string, error) {
 			return runDeclaredTool(ctx, decl, cap, raw, toolSeams{
 				sessions:          readSources.Sessions,
 				screenCapture:     readSources.ScreenCapture,
@@ -166,12 +222,27 @@ func NewToolDispatcher(registry agenttools.Registry, workerStore WorkerRecord, e
 	}, nil
 }
 
+// endedContext refuses a call whose context has already ended. The pipeline
+// leaves such a call to its caller (a caller may still need its outcome
+// recorded), so a chain that wants it refused — every chain whose caller is
+// not recording an outcome — states that here. The context's own error travels
+// as the denial's cause, so the caller still classifies the answer as a
+// cancellation rather than as a policy refusal.
+type endedContext struct{}
+
+func (endedContext) Decide(ctx context.Context, _ Call) Decision {
+	if err := ctx.Err(); err != nil {
+		return Deny{Reason: fmt.Sprintf("the call was cancelled before any policy decided it: %v", err), Cause: err}
+	}
+	return Allow{}
+}
+
 // orchestrationMethodNames describes the current worker/orchestration
 // surface, not a general authority allowlist. Applying the reachability gate
-// to every tool was measured to make 11 existing tests fail: git.status and
-// skill mutations deliberately record the execution attempt before
-// capability refusal so the refusal stays auditable, while these methods
-// have no such requirement today. The general case remains undecided; this
+// to every tool was measured to make 11 existing tests fail: git.status
+// deliberately records the execution attempt before capability refusal so
+// the refusal stays auditable, while these methods have no such requirement
+// today. The general case remains undecided; this
 // list must not become a second effect/name policy.
 //
 // Renamed from workerMethodNames (nocx-6q1uh.8, design §4.1): session.read
@@ -234,54 +305,81 @@ func isOrchestrationMethod(name string) bool {
 }
 
 func (d *dispatchOperation) Dispatch(invocation ToolInvocation) (string, error) {
-	outcome, err := d.dispatch(invocation, nil, d.endpointEffectGate, nil, nil)
+	pipeline, err := NewPipeline(d, d.chain)
 	if err != nil {
 		return "", err
 	}
-	if outcome.aborted != nil {
-		return "", dispatchAbortedError(invocation, outcome.aborted)
+	output, err := pipeline.Dispatch(invocation, 0, "")
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return output, err
 	}
-	if outcome.runErr != nil {
-		return "", outcome.runErr
+	var refusal *PipelineRefusal
+	if errors.As(err, &refusal) {
+		return "", dispatchAbortedError(invocation, &modelResult{text: refusal.Reason}, refusal)
 	}
-	return outcome.output, nil
+	return output, err
 }
 
-// endpointEffectGate is the tool endpoint's half of the per-call effect
-// question. The kernel's own dispatcher answers it through the verdict
-// machinery, where an ask can become a question to a person; this dispatcher
-// serves the product's minted coordinators, whose grants decide permit or
-// refuse and carry no ask machinery at all — so a row the grant refuses
-// refuses the call here, before any capability is constructed and before any
-// side effect exists. The relation's own question applies (ADR-0053 as
-// amended): one refusal refuses a conjunction whole, because there is nothing
-// to move to execution, while an alternative set survives on any row that is
-// not refused — its offer-time answer carried to execution. The declared set
-// stands when the declaration derives no per-call shape.
-func (d *dispatchOperation) endpointEffectGate(prepared *preparedInvocation) (bool, *modelResult, error) {
-	effects := prepared.invocationEffects
+// endpointEffectRows is the call's effect reading, shared by the policy point
+// and its grant guard: one derivation, read by both, so the question and the
+// refusal cannot disagree about which rows the call reaches.
+type endpointEffectRows struct {
+	method                  string
+	effects, refused, asked []content.Effect
+	stops                   bool
+}
+
+func endpointRows(call Call) endpointEffectRows {
+	decl := call.Declaration()
+	effects := call.InvocationEffects()
 	if effects == nil {
-		effects = prepared.decl.Declaration.Effect
+		effects = decl.Declaration.Effect
 	}
-	if len(effects) == 0 {
-		return true, nil, nil
-	}
-	refused := make([]content.Effect, 0, len(effects))
+	rows := endpointEffectRows{method: decl.Name, effects: append([]content.Effect(nil), effects...)}
+	policy := call.Grant().Policy
 	for _, effect := range effects {
-		if prepared.request.Grant.Policy.DecisionFor(effect) == content.DecisionRefuse {
-			refused = append(refused, effect)
+		switch policy.DecisionFor(effect) {
+		case content.DecisionRefuse:
+			rows.refused = append(rows.refused, effect)
+		case content.DecisionAsk:
+			rows.asked = append(rows.asked, effect)
 		}
 	}
-	if len(refused) == 0 {
-		return true, nil, nil
+	if decl.EffectRelation == agenttools.EffectsConjunctive {
+		rows.stops = len(rows.refused) > 0
+	} else {
+		rows.stops = len(effects) > 0 && len(rows.refused) == len(effects)
+		if len(rows.refused)+len(rows.asked) < len(effects) {
+			rows.asked = nil // a permitted alternative needs no answer
+		}
 	}
-	if prepared.decl.EffectRelation != agenttools.EffectsConjunctive && len(refused) < len(effects) {
-		return true, nil, nil
+	return rows
+}
+
+// endpointEffectPolicy asks about the rows the grant asks about; refusals
+// belong to the Guard, questions to the Approver.
+type endpointEffectPolicy struct{}
+
+func (endpointEffectPolicy) Decide(_ context.Context, call Call) Decision {
+	rows := endpointRows(call)
+	if rows.stops || len(rows.asked) == 0 {
+		return Allow{}
 	}
-	return false, &modelResult{
-		text: fmt.Sprintf("%s reaches %s on this call, and this run's grant refuses %s — the call is refused before anything runs.",
-			prepared.decl.Name, effectNames(effects), effectNames(refused)),
-	}, nil
+	return Ask{Reason: fmt.Sprintf("%s reaches %s on this call, and this run's grant asks about %s",
+		rows.method, effectNames(rows.effects), effectNames(rows.asked))}
+}
+
+// endpointEffectGate can only refuse. A conjunction stops on any refused row;
+// alternatives stop only when every row is refused. It cannot approve an Ask.
+type endpointEffectGate struct{}
+
+func (endpointEffectGate) Refuse(_ context.Context, call Call) (string, bool) {
+	rows := endpointRows(call)
+	if !rows.stops {
+		return "", false
+	}
+	return fmt.Sprintf("%s reaches %s on this call, and this run's grant refuses %s — the call is refused before anything runs.",
+		rows.method, effectNames(rows.effects), effectNames(rows.refused)), true
 }
 
 // effectNames renders an effect set for a refusal sentence: the row ids are
@@ -355,48 +453,49 @@ func (d *dispatchOperation) acceptsMethod(name string, grant content.Grant) bool
 	return d.methodAllowed(name) && d.reachableForGrant(name, grant)
 }
 
-func (d *dispatchOperation) dispatch(invocation ToolInvocation, transform dispatchTransform, gate dispatchGate, beforeExecute func(*preparedInvocation, agenttools.Capability) error, executor dispatchExecutor) (dispatchOutcome, error) {
-	prepared, err := d.prepare(invocation, transform)
-	if err != nil {
-		return dispatchOutcome{}, err
-	}
-	if gate != nil {
-		continueExecution, result, gateErr := gate(&prepared)
-		if gateErr != nil {
-			return dispatchOutcome{}, gateErr
-		}
-		if !continueExecution {
-			return dispatchOutcome{prepared: &prepared, aborted: result}, nil
-		}
-	}
+// executePrepared narrows the declaration to the capability this exact call may
+// hold and runs the tool exactly once. It is the half of every call that happens
+// after every policy decision, and the authority pipeline (pipeline.go) is its
+// only caller, so what "the tool runs once" means and how its result is checked
+// against its own contract are decided in one place.
+func (d *dispatchOperation) executePrepared(prepared *preparedInvocation, call Call, beforeExecute func(*preparedInvocation, agenttools.Capability) error, executor dispatchExecutor) (dispatchOutcome, error) {
+	outcome := dispatchOutcome{prepared: prepared}
 	if prepared.decl.Narrow == nil {
-		return dispatchOutcome{prepared: &prepared}, fmt.Errorf("%w: %q has no capability constructor", ErrUnreachableMethod, prepared.decl.Name)
+		return outcome, fmt.Errorf("%w: %q has no capability constructor", ErrUnreachableMethod, prepared.decl.Name)
 	}
 	capability, err := prepared.decl.Narrow(prepared.request.Grant, prepared.resources, prepared.request.RunContext)
 	if err != nil {
-		return dispatchOutcome{prepared: &prepared}, fmt.Errorf("tool %q: construct capability: %w", prepared.decl.Name, err)
+		return outcome, fmt.Errorf("tool %q: construct capability: %w", prepared.decl.Name, err)
 	}
 	if beforeExecute != nil {
-		if err := beforeExecute(&prepared, capability); err != nil {
-			return dispatchOutcome{prepared: &prepared}, err
+		if err := beforeExecute(prepared, capability); err != nil {
+			return outcome, err
 		}
 	}
 	if executor == nil {
 		executor = d.executor
 	}
 	if executor == nil {
-		return dispatchOutcome{prepared: &prepared}, errors.New("assistant dispatch: no executor wired")
+		return outcome, errors.New("assistant dispatch: no executor wired")
 	}
-	output, runErr := executor(prepared.request.Context, prepared.decl, capability, prepared.request.RawParams)
+	output, runErr := executor(prepared.request.Context, call, prepared.decl, capability, prepared.request.RawParams)
+	outcome.output, outcome.runErr = output, runErr
 	if runErr == nil {
-		if err := validateToolResult(d.results, prepared.decl.Name, output); err != nil {
-			return dispatchOutcome{prepared: &prepared}, err
-		}
+		// Recorded, not returned: the pipeline screens the bytes before this
+		// failure is reported (see dispatchOutcome.resultErr).
+		outcome.resultErr = validateToolResult(d.results, prepared.decl.Name, output)
 	}
-	return dispatchOutcome{prepared: &prepared, output: output, runErr: runErr}, nil
+	return outcome, nil
 }
 
-func (d *dispatchOperation) prepare(invocation ToolInvocation, transform dispatchTransform) (preparedInvocation, error) {
+// prepare resolves and validates a call's declaration, arguments and resources,
+// and derives the facts every point reads. Command classification is one of
+// those facts: which effect a command-carrying declaration actually reaches is
+// a pure function of the validated command, so it is derived here, once,
+// before any policy looks at it — exactly as the resources are. A point that
+// reads the classified effect is the policy point, and it reads the same
+// derivation every later point and guard reads.
+func (d *dispatchOperation) prepare(invocation ToolInvocation) (preparedInvocation, error) {
 	decl, ok := d.registry.Lookup(invocation.Method)
 	if !ok {
 		return preparedInvocation{}, fmt.Errorf("%w: %q", ErrUnknownMethod, invocation.Method)
@@ -412,10 +511,11 @@ func (d *dispatchOperation) prepare(invocation ToolInvocation, transform dispatc
 		return preparedInvocation{}, fmt.Errorf("%w: tool %q: %v", ErrInvalidParams, decl.Name, err)
 	}
 	prepared := preparedInvocation{request: invocation, decl: decl, args: args}
-	if transform != nil {
-		if transformErr := transform(&prepared); transformErr != nil {
-			return preparedInvocation{}, transformErr
-		}
+	prepared.decl, prepared.invocation = classifyCall(prepared.decl, prepared.args)
+	if prepared.decl.CommandArg == "" {
+		// A declaration that names no command has nothing to parse, and its
+		// policy is its declared rows rather than an unreadable command.
+		prepared.invocation.Parsed = true
 	}
 	// The per-call shape (ADR-0053 as amended): arguments may raise a call
 	// past the declared reading — workers.spawn's worktree ask reaches
@@ -440,8 +540,8 @@ func (d *dispatchOperation) prepare(invocation ToolInvocation, transform dispatc
 	// The external worker adapter and in-process worker calls require the
 	// declaration projection here. Non-worker model calls intentionally keep
 	// their historical attempt-before-capability behavior (notably
-	// git.status and skill mutations), so this shared operation only applies
-	// the reachability gate to the worker surface in this refactor.
+	// git.status), so this shared operation only applies the reachability
+	// gate to the worker surface in this refactor.
 	if !d.reachableForGrant(prepared.decl.Name, invocation.Grant) {
 		return preparedInvocation{}, fmt.Errorf("%w: %q", ErrUnreachableMethod, prepared.decl.Name)
 	}
@@ -487,10 +587,10 @@ func validateToolResult(results map[string]*jsonschema.Schema, tool, output stri
 	decoder := json.NewDecoder(strings.NewReader(output))
 	decoder.UseNumber()
 	if err := decoder.Decode(&document); err != nil {
-		return fmt.Errorf("%w: agent tool %q returned something that is not JSON: %v", ErrInvalidResult, tool, err)
+		return &ResultContractError{Tool: tool, Detail: fmt.Errorf("the result is not JSON: %w", err)}
 	}
 	if err := validator.Validate(document); err != nil {
-		return fmt.Errorf("%w: agent tool %q returned a result its own contract does not allow: %v", ErrInvalidResult, tool, err)
+		return &ResultContractError{Tool: tool, Detail: err}
 	}
 	return nil
 }

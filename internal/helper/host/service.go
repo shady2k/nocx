@@ -21,6 +21,16 @@ type Service interface {
 	Call(ctx context.Context, op string, params json.RawMessage) (any, error)
 }
 
+// ConnectionObserver releases connection-scoped resources after serving ends.
+type ConnectionObserver interface{ ConnectionClosed(*Host) }
+
+// PanelWork is an optional capability a Service implements to learn that a
+// connection has asked for work no spawn explains: a `git` or `fs` request,
+// which is what a pane's panel does on the connection its tab holds. The
+// daemon's connected-idle bound asks whether a client is still on its way to a
+// spawn, and such a client has answered for itself (nocx-oalo1.12.5).
+type PanelWork interface{ ConnectionPanelWork(*Host) }
+
 // CancelPolicy is an optional capability a Service implements to declare
 // operations that REFUSE cancellation (D11): a cancel naming one is
 // answered with ErrCodeCancelRefused and the operation runs to completion,
@@ -55,6 +65,27 @@ type ChannelDataPlane interface {
 	ChannelData(context.Context, proto.ChannelFrame)
 }
 
+// AnswerDelivery is what became of the answer ResponseWritten follows: whether
+// the caller that asked for it was still there when the frame was written.
+//
+// IT IS ONE DECISION, MADE IN ONE PLACE (nocx-ouru5.1.5, review round 2). A
+// TypeCancel is read on this host's read loop while the request's own goroutine
+// is answering, so "the caller withdrew" and "an answer is going out" can be
+// seen in either order — and a service that decided from its request context
+// BEFORE the write decided too early: a withdrawal landing in the gap between
+// that decision and the frame left a session nobody had been told about and
+// nobody could release. The host therefore arbitrates the two under the
+// request's own mutex at the instant the answer is written, and this value is
+// the arbitration's result. Withdrawn means the frame reached NOBODY — the
+// caller had already given up before it went out, or the WRITE ITSELF FAILED
+// (nocx-ouru5.1.9: a frame the transport refused reached nobody just as surely
+// as one addressed to a caller who had gone) — so what the answer carries is
+// nobody's; false means the answer went out first, and a caller may be holding
+// it.
+type AnswerDelivery struct {
+	Withdrawn bool
+}
+
 // ResponseObserver is the optional capability a Service implements to be told
 // that the response to one of its calls is already on the wire.
 //
@@ -74,8 +105,16 @@ type ChannelDataPlane interface {
 type ResponseObserver interface {
 	// ResponseWritten is called once per SUCCESSFUL call, after its response
 	// frame has been written. result is what Call returned, so a service
-	// holding several deferred starts can tell which one this was.
-	ResponseWritten(ctx context.Context, op string, result any)
+	// holding several deferred starts can tell which one this was, and
+	// delivery is whether anybody was still waiting for it.
+	ResponseWritten(ctx context.Context, op string, result any, delivery AnswerDelivery)
+}
+
+// RefusalObserver lets a service release resources after answering a failed
+// call. RefusalWritten runs after the host has attempted to write the refusal,
+// including when the transport has already closed.
+type RefusalObserver interface {
+	RefusalWritten(ctx context.Context, op string, err error)
 }
 
 // RefusalCoder is an optional capability a Service implements to give its

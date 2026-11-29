@@ -128,7 +128,7 @@ func (s *stubSecretStore) Get(ctx context.Context, id credential.SecretID) (cred
 }
 
 func (s *stubSecretStore) Resolve(ctx context.Context, id credential.SecretID, why credential.Stance) (credential.Secret, error) {
-	return credential.NewResolver(s, nil, nil).Resolve(ctx, id, why)
+	return credential.NewResolver(s, nil).Resolve(ctx, id, why)
 }
 
 func (s *stubSecretStore) Delete(ctx context.Context, id credential.SecretID) error {
@@ -678,50 +678,27 @@ func TestResolver_KeySecretBinding(t *testing.T) {
 	}
 }
 
-// TestResolver_ModeFromEffectiveProfile: the effective desiredMode field
-// (profile > group > global > default) is stamped verbatim onto the
-// ConnectConfig (nocx-mlm7) — the ssh layer gates open-time integration on
-// it directly (auto and script integrate at startup; raw opens a plain
-// shell) and the open ack reports the same AXIS value, which must keep every
-// mode distinguishable from every other. One row per mode, plus the unset
-// default, which is auto and NOT script: silence is not an answer
-// (ADR-0033). The LaunchPolicy translation is retired: the resolver stamps
-// the mode, and nothing else.
-func TestResolver_ModeFromEffectiveProfile(t *testing.T) {
-	cases := []struct {
-		name     string
-		mode     *profile.DesiredMode
-		wantMode string
-	}{
-		{name: "unset defaults to auto — silence, not an answer", wantMode: "auto"},
-		{name: "auto", mode: profile.Ptr(profile.DesiredAuto), wantMode: "auto"},
-		{name: "script", mode: profile.Ptr(profile.DesiredScript), wantMode: "script"},
-		{name: "raw", mode: profile.Ptr(profile.DesiredRaw), wantMode: "raw"},
-		{name: "helper", mode: profile.Ptr(profile.DesiredHelper), wantMode: "helper"},
+// TestResolver_StampsNoIntegrationMode: the integration method is the HOST's
+// (ADR-727g63tr decision 1), keyed by a host-key fingerprint that exists only
+// after a dial has seen a key. The resolver builds a connection before any dial,
+// so it has no answer to stamp — and a resolver that stamped one would be a
+// second answer for a fact it cannot name. The open path fills the field from
+// the record once the probe reports the fingerprint.
+func TestResolver_StampsNoIntegrationMode(t *testing.T) {
+	ps := newStubProfileStore()
+	ss := newStubSecretStore()
+	_ = ps.SaveProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: "profile:si:1", Name: "si-test"},
+		Options: profile.StoredSSHProfileOptions{Host: "si.example.com", User: profile.Ptr("deploy")},
+	})
+
+	r := NewResolver(ps, ps, ss)
+	_, cfg, err := r.Resolve("profile:si:1")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ps := newStubProfileStore()
-			ss := newStubSecretStore()
-
-			_ = ps.SaveProfile(profile.SSHProfile{
-				Base: profile.Base{ID: "profile:si:1", Name: "si-test"},
-				Options: profile.StoredSSHProfileOptions{
-					Host:        "si.example.com",
-					User:        profile.Ptr("deploy"),
-					DesiredMode: tc.mode,
-				},
-			})
-
-			r := NewResolver(ps, ps, ss)
-			_, cfg, err := r.Resolve("profile:si:1")
-			if err != nil {
-				t.Fatalf("Resolve: %v", err)
-			}
-			if got := cfg.DesiredMode; got != tc.wantMode {
-				t.Errorf("DesiredMode = %q, want %q", got, tc.wantMode)
-			}
-		})
+	if cfg.IntegrationMode != "" {
+		t.Errorf("IntegrationMode = %q, want empty: the resolver names no host key, so it cannot answer for one", cfg.IntegrationMode)
 	}
 }
 
@@ -778,13 +755,16 @@ func (*recordingRemoteInstaller) UninstallRemote(context.Context, *gossh.Client)
 	return nil, nil, nil
 }
 
-// TestResolver_KeepaliveDefaultsWhenTheProfileNamesNone pins the mechanism
-// that is now the only thing able to end a session whose transport died in
-// silence (nocx-o2le). A write into such a connection never returns and never
-// errors; the session's write queue can report that it is stuck but cannot
-// close it. If a profile that sets no keepalive resolves to no keepalive, that
-// tab hangs until the user kills it.
-func TestResolver_KeepaliveDefaultsWhenTheProfileNamesNone(t *testing.T) {
+// TestResolver_KeepaliveIsUnsetWhenTheProfileNamesNone pins the handover of
+// the default. A profile with no interval states NO OPINION — zero — and the
+// connection manager's prober answers with its own default (15 s, design
+// §5.3). A number substituted here would be a second default that the helper
+// could not tell from a person's, and it would silently outrank the policy's.
+//
+// What the test still guards is the defect it was written for (nocx-o2le): a
+// profile that sets no keepalive must not resolve to "never probe". Zero
+// means the manager's default, and the manager never reads zero as "off".
+func TestResolver_KeepaliveIsUnsetWhenTheProfileNamesNone(t *testing.T) {
 	ps := newStubProfileStore()
 	ss := newStubSecretStore()
 
@@ -802,12 +782,9 @@ func TestResolver_KeepaliveDefaultsWhenTheProfileNamesNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if cfg.KeepaliveInterval != defaultKeepaliveInterval {
-		t.Errorf("KeepaliveInterval = %v, want %v — a profile with no keepalive would never notice a dead transport",
-			cfg.KeepaliveInterval, defaultKeepaliveInterval)
-	}
-	if cfg.KeepaliveCountMax != defaultKeepaliveCountMax {
-		t.Errorf("KeepaliveCountMax = %d, want %d", cfg.KeepaliveCountMax, defaultKeepaliveCountMax)
+	if cfg.KeepaliveInterval != 0 {
+		t.Errorf("KeepaliveInterval = %v, want 0 (no opinion) — the connection manager's default is the only one",
+			cfg.KeepaliveInterval)
 	}
 }
 
@@ -824,7 +801,6 @@ func TestResolver_KeepaliveFromTheProfileWins(t *testing.T) {
 			Port:              profile.Ptr(22),
 			User:              profile.Ptr("admin"),
 			KeepaliveInterval: profile.Ptr(5000),
-			KeepaliveCountMax: profile.Ptr(9),
 		},
 	})
 
@@ -835,8 +811,5 @@ func TestResolver_KeepaliveFromTheProfileWins(t *testing.T) {
 	}
 	if cfg.KeepaliveInterval != 5*time.Second {
 		t.Errorf("KeepaliveInterval = %v, want 5s (the profile's 5000ms)", cfg.KeepaliveInterval)
-	}
-	if cfg.KeepaliveCountMax != 9 {
-		t.Errorf("KeepaliveCountMax = %d, want 9", cfg.KeepaliveCountMax)
 	}
 }

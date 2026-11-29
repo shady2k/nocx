@@ -6,9 +6,11 @@ package client_test
 // a shared shape is the half of a wire change that cannot be added politely:
 // both ends are `additionalProperties: false`, so a peer that does not know the
 // field does not ignore it, and a peer that knows it cannot tell an older
-// answer from a malformed one. `proto.Version` therefore moved to 23, and this
-// file is the evidence that the numbers on either side of this one refuse each
-// other rather than decode a shape they do not know.
+// answer from a malformed one. `proto.Version` therefore moves with every such
+// change — it is 30 now, for the connection table and the link generation each
+// connection observation carries (nocx-oalo1.6.2) — and this file is the
+// evidence that the numbers on either side of a bump refuse each other rather
+// than decode a shape they do not know.
 //
 // The two peers below are deliberately NOT the same as this build's: one speaks
 // the previous generation's number, and one is this build's real host fed the
@@ -33,9 +35,15 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 )
 
-// previousGeneration is the protocol version this bump fences off. It is a
-// literal because that is the fact being asserted.
-const previousGeneration = "22"
+// previousGeneration is the protocol version this bump fences off — the one
+// immediately before it, which is the pair a person meets: a helper installed
+// before this app. It is a literal because that is the fact being asserted.
+const previousGeneration = "29"
+
+// olderProtocolGeneration is a generation several bumps back, kept as a
+// literal for the same reason: the fence must not depend on the distance
+// between the two numbers.
+const olderProtocolGeneration = "26"
 
 // previousHelperPeer answers a hello the way a helper SPEAKING version does: it
 // compares what arrived with its own number, and where the two disagree it
@@ -80,36 +88,41 @@ func previousHelperPeer(version string, received chan<- string) func(io.Reader, 
 	}
 }
 
-// TestA23CoordinatorAndA22HelperRefuseEachOtherAtHello is the direction a
-// person meets first: the coordinator is this build's, and the helper on the
-// host is a generation behind. The helper says nothing on stdout and exits 42;
-// the coordinator answers ErrVersionMismatch, which is a state the product
-// renders ("this machine's helper is older than this app") rather than a
-// generic launch failure.
-func TestA23CoordinatorAndA22HelperRefuseEachOtherAtHello(t *testing.T) {
-	received := make(chan string, 1)
-	conn := newFakeConn(previousHelperPeer(previousGeneration, received))
+// TestThisBuildsCoordinatorAndThePreviousHelperRefuseEachOtherAtHello is the
+// direction a person meets first: the coordinator is this build's (30), and
+// the helper on the host is the previous generation (29). The helper says
+// nothing on stdout and exits 42; the coordinator answers ErrVersionMismatch,
+// which is a state the product renders ("this machine's helper is older than
+// this app") rather than a generic launch failure. The OLDER generation is
+// run through the same assertion: the fence must not depend on the distance.
+func TestThisBuildsCoordinatorAndThePreviousHelperRefuseEachOtherAtHello(t *testing.T) {
+	for _, version := range []string{previousGeneration, olderProtocolGeneration} {
+		t.Run(version, func(t *testing.T) {
+			received := make(chan string, 1)
+			conn := newFakeConn(previousHelperPeer(version, received))
 
-	_, err := client.Dial(context.Background(), client.Config{
-		Exec: conn, Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: time.Second,
-	})
-	if !errors.Is(err, client.ErrVersionMismatch) {
-		t.Fatalf("dialling a %s helper answered %v, want ErrVersionMismatch", previousGeneration, err)
-	}
-	if got := <-received; got != proto.Version {
-		t.Fatalf("the %s helper read hello version %q, want %q — the coordinator must say which protocol it speaks",
-			previousGeneration, got, proto.Version)
+			_, err := client.Dial(context.Background(), client.Config{
+				Exec: conn, Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: time.Second,
+			})
+			if !errors.Is(err, client.ErrVersionMismatch) {
+				t.Fatalf("dialling a %s helper answered %v, want ErrVersionMismatch", version, err)
+			}
+			if got := <-received; got != proto.Version {
+				t.Fatalf("the %s helper read hello version %q, want %q — the coordinator must say which protocol it speaks",
+					version, got, proto.Version)
+			}
+		})
 	}
 }
 
-// TestA22CoordinatorAndThisBuildsHelperRefuseEachOtherAtHello is the reverse
+// TestAPreviousCoordinatorAndThisBuildsHelperRefuseEachOtherAtHello is the reverse
 // pair, and it drives the REAL host: the hello is the one a
 // previous-generation coordinator sends, written by hand because the client is
 // this build's and sends this build's number. The helper refuses it and writes
 // NOTHING to stdout — the sentinel is written only after the version check
 // passes (D5) — so a coordinator cannot read a sentinel and believe it found a
 // helper it agrees with.
-func TestA22CoordinatorAndThisBuildsHelperRefuseEachOtherAtHello(t *testing.T) {
+func TestThePreviousCoordinatorAndThisBuildsHelperRefuseEachOtherAtHello(t *testing.T) {
 	hello := proto.Hello{Version: previousGeneration, Nonce: "n", Corr: "c"}
 	raw, err := json.Marshal(hello)
 	if err != nil {
@@ -134,14 +147,14 @@ func TestA22CoordinatorAndThisBuildsHelperRefuseEachOtherAtHello(t *testing.T) {
 	}
 }
 
-// TestA23CoordinatorRefusesAHelloOKThatNamesAnotherGeneration closes the third
+// TestThisBuildsCoordinatorRefusesAHelloOKThatNamesAnotherGeneration closes the third
 // corner. The coordinator's own handshake has two version-bearing halves and
 // both are checked: the SENTINEL line spells the protocol version, so a helper
 // of another generation never matches it and is classified by its exit status
 // (the case above), and the hello-ok ECHO names the version too — a peer that
 // printed this build's sentinel and then answered with another generation's
 // number is refused rather than believed.
-func TestA23CoordinatorRefusesAHelloOKThatNamesAnotherGeneration(t *testing.T) {
+func TestThisBuildsCoordinatorRefusesAHelloOKThatNamesAnotherGeneration(t *testing.T) {
 	conn := newFakeConn(func(in io.Reader, out io.Writer) int {
 		answered := false
 		dec := proto.NewDecoder(func(ty proto.FrameType, _, _ uint32, payload []byte) {

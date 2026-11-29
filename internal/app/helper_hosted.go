@@ -107,7 +107,8 @@ type hostedSpawn struct {
 	cursors lifecycleCursorStore
 	// stopping is the coordinator's stopping signal. Nil never stops.
 	stopping *atomic.Bool
-	log      *slog.Logger
+
+	log *slog.Logger
 }
 
 // hostedSpawnResult is what the three acts produced, as facts rather than as a
@@ -115,9 +116,10 @@ type hostedSpawn struct {
 // transport.HostedSessionOpen from these plus what only it knows — the host,
 // the account, the generation, the route back.
 type hostedSpawnResult struct {
-	Session       session.Session
-	Entry         helperclient.SessionEntry
-	LifecycleLane lifecycle.LaneID
+	BindingGeneration uint64
+	Session           session.Session
+	Entry             helperclient.SessionEntry
+	LifecycleLane     lifecycle.LaneID
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter
@@ -135,6 +137,10 @@ type hostedSpawnResult struct {
 	// this is the departure.
 	DetachLifecycle    func()
 	ObserveOutputHoles func(func(lost uint64, reason string))
+	// ConnectionID names the SSH connection this remote pane's shell rides
+	// (design §5.6), so the adoption can be addressed to the connection it
+	// belongs to. Empty for every local pane: it rides no connection.
+	ConnectionID string
 	// PublishFailure is why this pane's integration bundle did not reach the
 	// host, when it did not (nocx-1kejz.4). EMPTY for a pane nothing was
 	// published for and for one whose copy landed.
@@ -145,6 +151,8 @@ type hostedSpawnResult struct {
 	// ADR-0004). The result is therefore the only place the fact can be
 	// carried to the party that tells the person.
 	PublishFailure shellintegration.PublishFailureReason
+	// IntegrationReason is a coordinator-side refusal before delivery.
+	IntegrationReason ssh.RefusalReason
 }
 
 // spawnFunc is the ONE act that differs between the panes this opener hosts:
@@ -328,7 +336,24 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	endSpawn(err)
 	if err != nil {
 		abortLifecycleNow("open-rollback:attach")
-		_ = h.client.CloseSession(ctx, entry.HostSessionID)
+		// THE SESSION THIS SPAWN MADE HAS NO OTHER NAME, AND THE HELPER IS
+		// ANSWERING. A cancelled open is the ordinary case here (shutdown, a
+		// closed pane, a lost renderer), so the close must not inherit that
+		// cancellation. Neither may a CALLER's deadline skip it: this helper is
+		// on this machine and is answering, and a delivered spawn answer
+		// assigned this coordinator both the id and the duty to close it
+		// (ADR-02kc8c1j). Reading DeadlineExceeded as "the helper did not
+		// answer" is the far route's rule and stays there, where a helper that
+		// never answered the attach will not answer the close. The close is
+		// bounded by the existing answer budget, and a refused one is reported
+		// rather than swallowed.
+		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+		cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+		cancelRollback()
+		if cerr != nil {
+			log.From(ctx).Warn("local pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
+				"session", entry.HostSessionID.Session, "error", cerr)
+		}
 		return hostedSpawnResult{}, err
 	}
 	if cursor != nil {
@@ -339,24 +364,6 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	// pass between attachment and the adapter's transition to hello time.
 	if lifecycleAdapter != nil && cfg.Kind == session.KindRemote {
 		attached.OnFirstOutput(lifecycleAdapter.ObserveShellOutput)
-	}
-
-	// THE HELPER'S OWN KEEPALIVE PROBER, RELAYED (nocx-y6fh7 item 6). A local
-	// pane has no far end to probe (cfg.Host is empty, by the same rule
-	// readopt's own comment states — a local carrier reports no destination),
-	// so the wire notification never arrives for one and this is a no-op
-	// registration rather than a local/remote branch to keep in step by
-	// hand. ObserveHost is the SAME producer the coordinator's own
-	// non-helper dials have always fed (hostLivenessObserver); a helper's
-	// notification is just a second producer for the one function that
-	// decides what either means.
-	if cfg.Host != "" {
-		attached.OnLiveness(func(responsive bool, roundTripMS int64) {
-			h.registry.ObserveHost(cfg.Host, ssh.Reachability{
-				Responsive: responsive,
-				RoundTrip:  time.Duration(roundTripMS) * time.Millisecond,
-			})
-		})
 	}
 
 	// THE SCREEN DRAIN'S PUBLISH (nocx-zg3k3.2.2): every full snapshot the
@@ -392,7 +399,13 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		stopBlockRows()
 		_ = attached.Close()
 		abortLifecycleNow("open-rollback:adopt")
-		_ = h.client.CloseSession(ctx, entry.HostSessionID)
+		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+		cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+		cancelRollback()
+		if cerr != nil {
+			log.From(ctx).Warn("local pane: the unaccepted session could not be closed after a failed adoption",
+				"session", entry.HostSessionID.Session, "error", cerr)
+		}
 		return hostedSpawnResult{}, err
 	}
 	bindBlockEndToSession(sess, attached, h.blockRows, session.ID(entry.HostSessionID.Session), stopBlockRows)

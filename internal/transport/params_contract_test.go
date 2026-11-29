@@ -172,7 +172,20 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"connections.setIntegrationMethod": {
 			[]byte(`{"fingerprint":"SHA256:abc","method":"raw"}`),
-			[]byte(`{"fingerprint":"SHA256:abc","host":"host.example.com:22","profileId":"ssh-1","method":"helper"}`),
+			[]byte(`{"fingerprint":"SHA256:abc","host":"host.example.com:22","method":"helper"}`),
+		},
+		// The connection editor's read and write of the host's integration
+		// method (ADR-727g63tr decision 1). Auto is a valid WRITE because it
+		// means "ask me again" — the absence of a record, not a fourth value —
+		// and it is the whole answer a read can give for a host whose key
+		// nobody has trusted.
+		"connections.hostMode": {
+			[]byte(`{"profileId":"ssh-1"}`),
+		},
+		"connections.setHostMode": {
+			[]byte(`{"profileId":"ssh-1","mode":"auto"}`),
+			[]byte(`{"profileId":"ssh-1","mode":"raw"}`),
+			[]byte(`{"profileId":"ssh-1","mode":"helper"}`),
 		},
 		"dialog.openDirectory": {
 			[]byte(`{}`),
@@ -182,21 +195,6 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"dialog.openFileForUpload": {
 			[]byte(`{}`),
-		},
-		"endpoints.create": {
-			[]byte(`{"name":"Local","baseUrl":"https://example.com/v1","schema":"openai-compatible","models":[{"name":"model"}]}`),
-		},
-		"endpoints.delete": {
-			[]byte(`{"id":"endpoint:test:1"}`),
-		},
-		"endpoints.list": {
-			[]byte(`{}`),
-		},
-		"endpoints.probe": {
-			[]byte(`{"baseUrl":"https://example.com/v1","model":"model"}`),
-		},
-		"endpoints.update": {
-			[]byte(`{"id":"endpoint:test:1","name":"Local","baseUrl":"https://example.com/v1","schema":"openai-compatible","models":[{"name":"model"}]}`),
 		},
 		"fs.complete": {
 			[]byte(`{"text":"/tmp","cwd":"/"}`),
@@ -303,16 +301,16 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"command":"sort -o /tmp/out /tmp/in"}`),
 		},
 		"ports.pause": {
-			[]byte(`{"profileId":"profile-1","paused":false,"visible":true}`),
+			[]byte(`{"paneId":"pane-1","paused":false}`),
 		},
 		"ports.sample": {
-			[]byte(`{"profileId":"profile-1"}`),
+			[]byte(`{"paneId":"pane-1"}`),
 		},
 		"ports.status": {
-			[]byte(`{"profileId":"profile-1"}`),
+			[]byte(`{"paneId":"pane-1"}`),
 		},
 		"ports.visible": {
-			[]byte(`{"profileId":"profile-1","paused":false,"visible":true}`),
+			[]byte(`{"paneId":"pane-1","visible":true}`),
 		},
 		"profiles.create": {
 			[]byte(`{"name":"profile","type":"ssh","options":{"host":"host.example.com"}}`),
@@ -346,13 +344,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"id":"profile:test:1","name":"profile","type":"ssh","options":{"host":"host.example.com"}}`),
 		},
 		"roles.assign": {
-			[]byte(`{"role":"answering"}`),
+			[]byte(`{"agentId":"pi","role":"answering","model":null}`),
 		},
 		"roles.list": {
-			[]byte(`{}`),
-		},
-		"roles.setDefault": {
-			[]byte(`{"endpointId":"","model":""}`),
+			[]byte(`{"agentId":"pi"}`),
 		},
 		"session.signal": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","signal":"interrupt"}`),
@@ -380,36 +375,6 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"settings.set": {
 			[]byte(`{"key":"clipboard.osc52Suppressed","value":true}`),
-		},
-		"skills.audit": {
-			[]byte(`{"name":"deploy"}`),
-		},
-		"skills.check": {
-			[]byte(`{"name":"deploy"}`),
-		},
-		"skills.file": {
-			[]byte(`{"name":"deploy","path":"references/hosts.md"}`),
-		},
-		"skills.files": {
-			[]byte(`{"name":"deploy"}`),
-		},
-		"skills.scan": {
-			[]byte(`{"name":"deploy"}`),
-		},
-		"skills.list": {
-			[]byte(`{}`),
-		},
-		"skills.remove": {
-			[]byte(`{"name":"deploy"}`),
-		},
-		"skills.setEnabled": {
-			[]byte(`{"name":"deploy","enabled":true}`),
-		},
-		"skills.setPin": {
-			[]byte(`{"name":"deploy","pin":"keepEnabled","on":true}`),
-		},
-		"skills.approve": {
-			[]byte(`{"name":"deploy"}`),
 		},
 		"shell.commandNames": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef"}`),
@@ -441,6 +406,7 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"transport.ping": {
 			[]byte(`{}`),
 		},
+		"tunnel.list": {[]byte(`{}`)},
 		"tunnel.open": {
 			[]byte(`{"profileId":"profile-1","destination":"example.com:22"}`),
 		},
@@ -451,7 +417,11 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{}`),
 		},
 		"uistate.set": {
-			[]byte(`{"sidebar":{"activeViewId":"home","width":240},"activeTab":"tab-1"}`),
+			[]byte(`{"sidebar":{"width":240},"activeTab":"tab-1"}`),
+			// The panel's view and collapse are the TAB's (ADR-x7cvh8e1):
+			// the document carries the width, and a sidebar with no width is
+			// still an ordinary document (the backend clamps 0 to the default).
+			[]byte(`{"sidebar":{},"activeTab":""}`),
 		},
 		"uistate.window.get": {
 			[]byte(`{}`),
@@ -469,9 +439,6 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"agent.cancel": {
 			[]byte(`{"runId":1}`),
-		},
-		"agent.dump": {
-			[]byte(`{"entryId":"entry-1"}`),
 		},
 		"agent.laneInteractivity": {
 			[]byte(`{"sessionId":"session-1","bufferKind":"normal"}`),
@@ -748,6 +715,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"tabs.pin": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004"}`),
 		},
+		"tabs.setPanel": {
+			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports","collapsed":false}`),
+			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"","collapsed":true}`),
+		},
 		"tabs.reorder": {
 			[]byte(`{"workspaceId":"workspace:default","ids":["0198f2b0-0000-7000-8000-00000000c004"]}`),
 		},
@@ -762,6 +733,20 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"panes.setCwd": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c006","cwd":"/tmp"}`),
+		},
+		// A press names the pane and the observation that offered the button
+		// (nocx-oalo1.5.4). Both are required: a press with no epoch is about
+		// a state nobody named, and the epoch is minted from 1.
+		"pane.reconnect": {
+			[]byte(`{"paneId":"pane-1","connectionEpoch":1}`),
+			[]byte(`{"paneId":"pane-1","connectionEpoch":9007199254740993}`),
+		},
+		// The far helper's refresh press names the same two facts: the pane
+		// whose observation offered it and that observation's epoch
+		// (ADR-727g63tr decision 2).
+		"connection.helperRefresh": {
+			[]byte(`{"paneId":"pane-1","connectionEpoch":1}`),
+			[]byte(`{"paneId":"pane-1","connectionEpoch":9007199254740993}`),
 		},
 		"panes.close": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c006"}`),
@@ -818,6 +803,18 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"agentRecords.list": {
 			[]byte(`{}`),
 		},
+		// Detection takes one optional flag: absent means the cached pass,
+		// true asks the login shell again.
+		"agentRecords.detect": {
+			[]byte(`{}`),
+			[]byte(`{"refresh":false}`),
+			[]byte(`{"refresh":true}`),
+		},
+		"agentRecords.catalogue": {
+			[]byte(`{}`),
+			[]byte(`{"refresh":false}`),
+			[]byte(`{"refresh":true}`),
+		},
 		"agentRecords.save": {
 			[]byte(`{"id":"custom-agent","displayName":"Custom agent","command":"/usr/bin/env","args":["--flag"],"icon":"sparkles","colour":"#ffffff","disabled":false,"env":["MODE=dev"],"resume":{"sessionIdArgs":[],"resumeIdArgs":[],"resumeCwdArgs":[]}}`),
 		},
@@ -856,6 +853,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"agent.rules": {
 			[]byte(`{}`),
 		},
+		// A message into the turn that is already running: the run it belongs
+		// to and the words, and nothing else — the message reaches an agent
+		// that already holds the conversation.
+		"agent.steer": {
+			[]byte(`{"runId":7,"text":"also check the second log"}`),
+		},
 		"agent.rules.set": {
 			[]byte(`{"agent":"claude","document":"{\"agent\":\"claude\",\"anchors\":[],\"branches\":[],\"default\":\"unknown\"}"}`),
 		},
@@ -885,8 +888,29 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			continue
 		}
 		schema := loadSchema(t, name)
-		probes := invalid
+		probes := append([][]byte{}, invalid...)
+		// A field the contract REFUSES, or one it REQUIRES, must be judged the
+		// same way by the decoder: a schema that promised a shape no build
+		// accepts (or one that accepted a shape the schema forbids) is the
+		// defect these probes exist to catch (codex P2 rounds 2 and 3).
+		probes = append(probes, map[string][][]byte{
+			// uistate.set carries the panel's WIDTH and nothing else
+			// (ADR-x7cvh8e1): the old window-wide pair is refused.
+			"uistate.set": {
+				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":""}`),
+				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":""}`),
+			},
+			// tabs.setPanel's two values are REQUIRED, not defaulted: a missing
+			// `view` decodes as "" and would erase the tab's remembered panel,
+			// and a missing `collapsed` would expand a collapsed one.
+			"tabs.setPanel": {
+				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
+				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
+			},
+		}[method]...)
 		switch method {
+		case "ports.status", "ports.sample", "ports.pause", "ports.visible":
+			probes = append(probes, []byte(`{"profileId":"profile-1"}`))
 		case "secrets.detect", "vault.resolveLine":
 			// These methods intentionally accept an empty object and use a
 			// tolerant decoder for optional input; malformed JSON values
@@ -990,6 +1014,9 @@ func TestProfileDomainParamsSchemasMatchRuntimeBounds(t *testing.T) {
 	}
 	overID := idAtLimit + "x"
 	overName := nameAtLimit + "n"
+	const paneIDLimit = 128
+	paneIDAtLimit := strings.Repeat("p", paneIDLimit)
+	overPaneID := paneIDAtLimit + "p"
 
 	profileParams := func(id, name, group string) map[string]any {
 		return map[string]any{
@@ -999,12 +1026,6 @@ func TestProfileDomainParamsSchemasMatchRuntimeBounds(t *testing.T) {
 	}
 	groupParams := func(id, name, parent string) map[string]any {
 		return map[string]any{"id": id, "name": name, "parentGroupId": parent}
-	}
-	endpointParams := func(name string) map[string]any {
-		return map[string]any{
-			"name": name, "baseUrl": "https://example.com/v1",
-			"models": []map[string]any{{"name": "model"}},
-		}
 	}
 	cases := []struct {
 		method string
@@ -1030,21 +1051,17 @@ func TestProfileDomainParamsSchemasMatchRuntimeBounds(t *testing.T) {
 		{"groups.impact/name", map[string]any{"group": groupParams(idAtLimit, nameAtLimit, idAtLimit)}, map[string]any{"group": groupParams(idAtLimit, overName, idAtLimit)}},
 		{"groups.impact/parent", map[string]any{"group": groupParams(idAtLimit, nameAtLimit, idAtLimit)}, map[string]any{"group": groupParams(idAtLimit, nameAtLimit, overID)}},
 		{"groups.impact/delete", map[string]any{"deleteGroupId": idAtLimit}, map[string]any{"deleteGroupId": overID}},
-		{"endpoints.create/name", endpointParams(nameAtLimit), endpointParams(overName)},
-		{"endpoints.update/id", map[string]any{"id": idAtLimit, "name": nameAtLimit, "baseUrl": "https://example.com/v1", "models": []map[string]any{{"name": "model"}}}, map[string]any{"id": overID, "name": nameAtLimit, "baseUrl": "https://example.com/v1", "models": []map[string]any{{"name": "model"}}}},
-		{"endpoints.update/name", map[string]any{"id": idAtLimit, "name": nameAtLimit, "baseUrl": "https://example.com/v1", "models": []map[string]any{{"name": "model"}}}, map[string]any{"id": idAtLimit, "name": overName, "baseUrl": "https://example.com/v1", "models": []map[string]any{{"name": "model"}}}},
-		{"endpoints.probe/name", map[string]any{"name": nameAtLimit, "baseUrl": "https://example.com/v1", "model": "model"}, map[string]any{"name": overName, "baseUrl": "https://example.com/v1", "model": "model"}},
 		{"profiles.moveImpact/profileId", map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": idAtLimit}, map[string]any{"profileIds": []string{overID}, "targetGroupId": idAtLimit}},
 		{"profiles.moveImpact/targetGroupId", map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": idAtLimit}, map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": overID}},
+		{"ports.status/paneId", map[string]any{"paneId": paneIDAtLimit}, map[string]any{"paneId": overPaneID}},
+		{"ports.sample/paneId", map[string]any{"paneId": paneIDAtLimit}, map[string]any{"paneId": overPaneID}},
+		{"ports.pause/paneId", map[string]any{"paneId": paneIDAtLimit, "paused": true}, map[string]any{"paneId": overPaneID, "paused": true}},
+		{"ports.visible/paneId", map[string]any{"paneId": paneIDAtLimit, "visible": true}, map[string]any{"paneId": overPaneID, "visible": true}},
 		// The seam methods that take a profile id. They validate through
 		// validateProfileID, so they are bounded by the same domain ceiling
 		// the mint guarantees — and their contracts said 256 and 512 until
 		// nocx-ms4xq, which is a length a renderer built to the contract
 		// would have been answered -32602 for.
-		{"ports.status/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
-		{"ports.sample/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
-		{"ports.pause/profileId", map[string]any{"profileId": idAtLimit, "paused": true}, map[string]any{"profileId": overID, "paused": true}},
-		{"ports.visible/profileId", map[string]any{"profileId": idAtLimit, "visible": true}, map[string]any{"profileId": overID, "visible": true}},
 		{"connections.test/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
 		{"tunnel.open/profileId", map[string]any{"profileId": idAtLimit, "destination": "example.com:22"}, map[string]any{"profileId": overID, "destination": "example.com:22"}},
 		{"shell.footprint.uninstall/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},

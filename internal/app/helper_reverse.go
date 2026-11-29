@@ -489,8 +489,9 @@ func (h *helperReverse) verifyHostKey(_ context.Context, raw json.RawMessage) (a
 
 	err = h.client.CheckHostKey(storageAddr, p.Key)
 	var (
-		unknown *ssh.ErrUnknownHostKey
-		changed *ssh.ErrHostKeyMismatch
+		unknown       *ssh.ErrUnknownHostKey
+		changed       *ssh.ErrHostKeyMismatch
+		knownHostsBad *ssh.ErrKnownHostsParse
 	)
 	switch {
 	case err == nil:
@@ -518,6 +519,24 @@ func (h *helperReverse) verifyHostKey(_ context.Context, raw json.RawMessage) (a
 			Fingerprint: changed.Fingerprint,
 			Expected:    changed.Expected,
 		}, nil
+	case errors.As(err, &knownHostsBad):
+		// NEITHER VERDICT IS TRUE HERE. The store cannot be read, so there is
+		// no record to compare against and no first contact to offer: a
+		// verdict would tell the helper to raise a sheet whose answer writes
+		// into the file that cannot be read. The refusal carries the file and
+		// the line so the helper can rebuild the typed error and fail closed.
+		details, marshalErr := json.Marshal(proto.KnownHostsFailure{
+			Path: knownHostsBad.Path,
+			Line: knownHostsBad.Line,
+		})
+		if marshalErr != nil {
+			return nil, fmt.Errorf("known_hosts failure details: %w", marshalErr)
+		}
+		return nil, &proto.Refusal{
+			Code:    proto.ErrCodeKnownHostsInvalid,
+			Message: knownHostsBad.Error(),
+			Details: details,
+		}
 	}
 	return nil, fmt.Errorf("host key: %w", err)
 }

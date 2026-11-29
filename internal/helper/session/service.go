@@ -66,6 +66,7 @@ var (
 	ErrBudget        = errors.New("session: the helper's aggregate window budget is exhausted")
 	ErrSpawn         = errors.New("session: the shell could not be started")
 	ErrSignal        = errors.New("session: signal is invalid or unavailable")
+	ErrBadIdleDays   = errors.New("session: idle days must be at least zero")
 	ErrBadKey        = errors.New("session: the idempotency key is longer than the protocol allows")
 	// ErrReplay is a capture the helper will not feed to an emulator: a
 	// geometry it refuses to allocate, marks it cannot honour, or a chunk the
@@ -135,24 +136,10 @@ type Limits struct {
 	// before it is refused (nocx-isjh4, owner decision 2026-09-15,
 	// amendment 4).
 	BudgetBytes int64
-	// UnclaimedSessionTTL bounds how long an exited session may sit unclaimed
-	// before the helper closes it on its own, budget released, key claim
-	// released — through the same closer eviction and closeSession use. It
-	// exists because one abandoned exited session would otherwise pin its
-	// window budget indefinitely (nocx-isjh4, owner amendment 2026-09-15).
-	//
-	// IT DOES NOT MAKE THE PROCESS EXIT, and nothing else does either — checked
-	// rather than assumed (nocx-isjh4, coordinator review 2026-09-15):
-	// cmd/nocx-helper's serve() runs endpoint.Serve's accept loop until its ctx
-	// is cancelled (SIGINT/SIGTERM) or a fatal bind/accept error, with no read
-	// of the session count anywhere in that loop. So a generation with zero
-	// sessions is memory this closer bounds, not a process anything here
-	// reaps; the process's own lifetime is an external decision (whatever
-	// started it, or a person) both before and after this bead. Compared
-	// against the Service's clock seam (s.now); the SCHEDULE that evaluates it
-	// is a real-time ticker (SweepInterval below) rather than the injectable
-	// clock, because D5 forbids the helper deciding anything about a block's
-	// result, not running a timer — see SweepInterval's own doc.
+	// UnclaimedSessionTTL is the fallback unattached lifetime when spawn carries
+	// no SessionIdleDays. Production uses three days (ADR-v7xk8mq8); tests may
+	// shorten the interval through this existing clock seam. It applies to
+	// live and exited records alike, from spawn or last attachment release.
 	UnclaimedSessionTTL time.Duration
 	// DefaultRowBufferBytes, MinRowBufferBytes and MaxRowBufferBytes are
 	// the row buffer's bounds (nocx-2v80t.3.38): what a spawn naming none
@@ -164,10 +151,8 @@ type Limits struct {
 	MaxRowBufferBytes     int64
 }
 
-// unclaimedSessionTTLDefault is D-amendment 3's number: a session nobody has
-// claimed within a day of its shell exiting is not going to be, and is closed
-// so its budget and the helper's own liveness are not spent on it forever.
-const unclaimedSessionTTLDefault = 24 * time.Hour
+// unclaimedSessionTTLDefault is the three-day absence policy (ADR-v7xk8mq8).
+const unclaimedSessionTTLDefault = 3 * 24 * time.Hour
 
 // DefaultLimits are D8's numbers: a 4 MiB default raised from the coordinator
 // ring's shipped 256 KiB, a floor four times the credit limit, a ceiling that
@@ -300,7 +285,7 @@ type Options struct {
 }
 
 // defaultSweepInterval is how often production runs the scheduled sweep. It
-// is independent of UnclaimedSessionTTL (default 24h): running far more
+// is independent of UnclaimedSessionTTL (default 3 days): running far more
 // often than sessions actually expire costs one cheap map walk apiece, and
 // running less often would let an orphaned session's memory and the
 // process's own liveness (see Service.Close's doc on why the helper cares)
@@ -449,6 +434,26 @@ func (s *Service) sweepLoop(interval time.Duration) {
 	}
 }
 
+// Admit reserves the daemon's right to keep serving until the returned release
+// is called. It is the same reservation a spawn takes, because it answers the
+// same question — "is work in progress that the daemon must not be retired
+// under" — and the fs service takes it for the life of every open write
+// session so the last hosted session's drain waits for a commit or an abort
+// (nocx-oalo1.12.5).
+func (s *Service) Admit() (func(), error) { return s.lifecycle.admit() }
+
+// ConnectionPanelWork is the host.PanelWork capability: this connection has
+// asked `git` or `fs` for something, so it is not a client on its way to a
+// spawn and ConnectedIdleGrace has nothing left to ask about it
+// (nocx-oalo1.12.5).
+func (s *Service) ConnectionPanelWork(*host.Host) { s.lifecycle.panelWorking() }
+
+// panelWorkedSink is the optional extra a connection may implement: its own
+// record of having asked for panel work (host.Host.PanelWorked). It is asked
+// at release rather than remembered here, because the connection is the thing
+// that asked and a second record of it would be a copy that could drift.
+type panelWorkedSink interface{ PanelWorked() bool }
+
 // Bind adds sink to the connections this service speaks on and returns the
 // release that ends it. Releasing drops every attachment made ON THAT
 // CONNECTION — an attachment IS a connection and its lease (D2) — and touches
@@ -486,7 +491,15 @@ func (s *Service) Bind(sink Sink) (release func()) {
 			for _, hs := range live {
 				hs.releaseConnection(sink)
 			}
-			s.lifecycle.clientReleased()
+			// The connection's own errand decides what happens to the bound: a
+			// panel client that asked git or fs is armed again only now, and a
+			// client that asked nothing is the abandoned coordinator the bound
+			// exists for (nocx-oalo1.12.5, nocx-398ca).
+			worked := false
+			if panel, ok := sink.(panelWorkedSink); ok {
+				worked = panel.PanelWorked()
+			}
+			s.lifecycle.clientReleased(worked)
 		})
 	}
 }
@@ -659,11 +672,11 @@ func (s *Service) Refusal(err error) (string, json.RawMessage) {
 	}
 	switch {
 	case errors.Is(err, ErrDraining):
-		return "draining", nil
+		return proto.ErrCodeDraining, nil
 	case errors.Is(err, ErrNoSuchSession):
 		return proto.ErrCodeNoSuchSession, nil
 	case errors.Is(err, ErrNotAttached), errors.Is(err, ErrBadSubscriber),
-		errors.Is(err, ErrAckAhead), errors.Is(err, ErrAckBehind), errors.Is(err, ErrBadKey):
+		errors.Is(err, ErrAckAhead), errors.Is(err, ErrAckBehind), errors.Is(err, ErrBadKey), errors.Is(err, ErrBadIdleDays):
 		return proto.ErrCodeBadParams, nil
 	case errors.Is(err, ErrNoWriter), errors.Is(err, ErrNotTheWriter), errors.Is(err, ErrStaleLease):
 		return proto.ErrCodeWriteRefused, nil
@@ -979,6 +992,9 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 		"cwd", p.Cwd, "cols", p.Cols, "rows", p.Rows,
 		"workspace", p.Workspace, "lifecycle_requested", p.Lifecycle != nil)
 	defer func() { end(err) }()
+	if p.SessionIdleDays != nil && *p.SessionIdleDays < 0 {
+		return proto.SpawnResult{}, ErrBadIdleDays
+	}
 	if len(p.IdempotencyKey) > proto.MaxIdempotencyKey {
 		return proto.SpawnResult{}, fmt.Errorf("%w: %d characters, the limit is %d",
 			ErrBadKey, len(p.IdempotencyKey), proto.MaxIdempotencyKey)
@@ -1100,7 +1116,7 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 	}, spawnShape{
 		sessionID: proto.SessionHex(raw), raw: raw, workspace: p.Workspace, key: p.IdempotencyKey,
 		cols: cols, rows: rows, xpixel: p.XPixel, ypixel: p.YPixel, bound: bound, reserved: reserved,
-		rowBuffer: rowBuffer, scrollback: scrollbackOf(p.ScrollbackLines), lifecycle: p.Lifecycle,
+		idleDays: p.SessionIdleDays, rowBuffer: rowBuffer, scrollback: scrollbackOf(p.ScrollbackLines), lifecycle: p.Lifecycle,
 	}, lg, &spawned)
 }
 
@@ -1131,7 +1147,7 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 
 	ctx, lg, end := nocxlog.Start(ctx, nocxlog.NewSlogAdapter(s.log), "helper.session.spawn-ssh",
 		"host", p.Destination.Host, "port", p.Destination.Port, "user", p.Destination.User,
-		"cols", p.Cols, "rows", p.Rows, "mode", p.DesiredMode, "lifecycle_requested", p.Lifecycle != nil)
+		"cols", p.Cols, "rows", p.Rows, "mode", p.IntegrationMode, "lifecycle_requested", p.Lifecycle != nil)
 	defer func() { end(err) }()
 
 	// THE BUILD, FIRST, because it decides whether the rest of this function
@@ -1146,6 +1162,9 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 		// `err` is the one its deferred end() reports, and a shadowed error
 		// there is a failure whose cause and whose report can disagree.
 		return proto.SpawnResult{}, verr
+	}
+	if p.SessionIdleDays != nil && *p.SessionIdleDays < 0 {
+		return proto.SpawnResult{}, ErrBadIdleDays
 	}
 	if len(p.IdempotencyKey) > proto.MaxIdempotencyKey {
 		return proto.SpawnResult{}, fmt.Errorf("%w: %d characters, the limit is %d",
@@ -1219,10 +1238,11 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 	proc, err := s.sshSpawner.SpawnSSH(ctx, SSHSpawnRequest{
 		SessionID:          proto.SessionHex(raw),
 		Destination:        p.Destination,
+		Reconnect:          p.Reconnect,
 		AcceptOnTrust:      p.AcceptOnTrust,
 		HostKeyFingerprint: p.HostKeyFingerprint,
 		Shell:              p.Shell,
-		Mode:               p.DesiredMode,
+		Mode:               p.IntegrationMode,
 		// The pane's bearer, on the same terms as the endpoint above: a fact
 		// about THIS request (nocx-50w7p.16).
 		AgentToolToken: p.AgentToolToken,
@@ -1246,7 +1266,6 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 		// carries it from there. This sink is for the non-terminal half —
 		// the far end answering late or not yet — which has no exit to ride.
 		KeepaliveInterval: time.Duration(p.KeepaliveIntervalMS) * time.Millisecond,
-		KeepaliveCountMax: p.KeepaliveCountMax,
 		OnLiveness: func(responsive bool, roundTrip time.Duration) {
 			s.notifyLiveness(hostID, responsive, roundTrip)
 		},
@@ -1288,7 +1307,7 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 	}, spawnShape{
 		sessionID: proto.SessionHex(raw), raw: raw, workspace: p.Workspace, key: p.IdempotencyKey,
 		cols: cols, rows: rows, xpixel: p.XPixel, ypixel: p.YPixel, bound: bound, reserved: reserved,
-		rowBuffer: rowBuffer, scrollback: scrollbackOf(p.ScrollbackLines), lifecycle: p.Lifecycle,
+		idleDays: p.SessionIdleDays, rowBuffer: rowBuffer, scrollback: scrollbackOf(p.ScrollbackLines), lifecycle: p.Lifecycle,
 	}, lg, &spawned)
 }
 
@@ -1404,6 +1423,7 @@ func (s *Service) fitRowBufferLocked(reserved, want int64) (int64, bool) {
 // reserved, and the lifecycle request (which decides whether a second window is
 // reserved for the descriptor channel).
 type spawnShape struct {
+	idleDays  *int
 	sessionID string
 	// raw is the same id in the data plane's spelling. It travels BESIDE the
 	// hex rather than being derived from it in finishSpawn, because the bytes
@@ -1549,6 +1569,8 @@ func (s *Service) finishSpawn(claim *keyClaim, proc Process, launch proto.Launch
 		workspace:       shape.workspace,
 		key:             shape.key,
 		startedAt:       s.now(),
+		unattachedAt:    s.now(),
+		idleTTL:         sessionIdleTTL(shape.idleDays, s.limits.UnclaimedSessionTTL),
 		proc:            proc,
 		win:             win,
 		runtime:         rt,
@@ -1570,6 +1592,10 @@ func (s *Service) finishSpawn(claim *keyClaim, proc Process, launch proto.Launch
 		rowWake:         make(chan struct{}, 1),
 		rowsDone:        make(chan struct{}),
 		rowBufferBytes:  shape.rowBuffer,
+		// THIS SPAWN OWES AN ANSWER that will name the session, and it is the
+		// first of them: a retry handed the session adds its own before it can
+		// answer (nocx-ouru5.1.9).
+		answers: 1,
 	}
 	hs.scrollback.Store(shape.scrollback)
 	// The book's tokens report themselves under this session's id — minted
@@ -1607,6 +1633,86 @@ func (s *Service) finishSpawn(claim *keyClaim, proc Process, launch proto.Launch
 	return proto.SpawnResult{Entry: hs.entry(s.inspector)}, nil
 }
 
+// noteSpawnAnswer records what became of ONE answer that carried a session's id,
+// and ends the session when that was the last answer and none of them reached
+// anybody (nocx-ouru5.1.5, GitHub #689; nocx-ouru5.1.9 for the set).
+//
+// THE CASE, IN FULL. The person withdraws a slow open — the Operations row's
+// Cancel is an `rpc.cancel`, the renderer going away or the tab being closed is
+// the same event one layer down, and a far route's answer bound is the third —
+// and the withdrawal reaches this daemon as a cancelled request. A fork is not
+// recallable: by the time anybody knows, the shell exists and this service has
+// registered it, with its output window, row buffer and lifecycle window
+// reserved. The sweep cannot retire it either, because that sweep closes EXITED
+// sessions and an interactive shell at a prompt never exits; and nothing can
+// close it by name, because the only place its name exists is an answer nobody
+// read.
+//
+// WHY IT IS THE HELPER'S TO DO, and not the coordinator's. The coordinator
+// cannot: in exactly this case it never learned the session id. The helper is
+// the only party that both made the session and knows what became of the answer
+// — and it learns that from the host, at the one instant the question can be
+// answered (Host's AnswerDelivery: the caller had gone, or the frame could not
+// be written at all).
+//
+// OWNERSHIP IS DECIDED ONCE, OVER THE WHOLE SET OF ANSWERS. A session's id can
+// be in more than one answer at a time: the spawn that made it, and every retry
+// the idempotency claim handed it to before that answer was written
+// (nocx-ouru5.1.9 — a hand-over is an answer still to come, not a delivery). So
+// this counts rather than guesses:
+//
+//   - each answer takes one off `answers` as it is reported;
+//   - an answer that REACHED somebody sets `delivered`, which is final: the id
+//     is that caller's and no later failure may end the session;
+//   - the session is ended only when the LAST answer has been reported and none
+//     of them reached anybody.
+//
+// AND THE KEY IS HELD CLOSED UNTIL THE SHELL IS GONE. The claim is marked
+// closing under this lock, so no retry can take it, and `closed` is closed only
+// after removeSession has stopped the process — a retry that was waiting then
+// forks beside nothing rather than beside a shell that is still running.
+func (s *Service) noteSpawnAnswer(id proto.HostSessionID, delivery host.AnswerDelivery) {
+	s.mu.Lock()
+	hs, live := s.sessions[id.Session]
+	if !live || hs.id.Generation != id.Generation {
+		// Already gone: its budget is back and there is nothing to release.
+		s.mu.Unlock()
+		return
+	}
+	if hs.answers > 0 {
+		hs.answers--
+	}
+	if !delivery.Withdrawn {
+		// SOMEBODY WAS TOLD. Whatever becomes of the other answers naming this
+		// session, the id is out and the session is theirs.
+		hs.delivered = true
+		s.mu.Unlock()
+		return
+	}
+	if hs.delivered || hs.withdrawn || hs.answers > 0 {
+		// Somebody holds it, this decision is already taken, or another answer
+		// naming it is still to be written and may yet be read.
+		s.mu.Unlock()
+		return
+	}
+	hs.withdrawn = true
+	var claim *keyClaim
+	if hs.key != "" {
+		if held, ok := s.keys[hs.key]; ok && held.session == hs.id.Session {
+			held.closing = true
+			claim = held
+		}
+	}
+	s.mu.Unlock()
+	s.log.Info("helper: every answer naming a session reached nobody; ending it",
+		"session", hs.id.Session)
+	s.lifecycle.fireDrained(s.removeSession(hs, "spawn-abandoned"))
+	if claim != nil {
+		// THE KEY IS FREE ONLY NOW: removeSession has stopped the process.
+		close(claim.closed)
+	}
+}
+
 // keyClaim is one live idempotency claim (L7). It is a pointer held by the
 // spawn that took it, so a claim that has been replaced in the map — released
 // and re-taken by a later spawn — can never be resolved or released by the
@@ -1622,6 +1728,13 @@ type keyClaim struct {
 	// session is the row this claim resolved onto, set under s.mu exactly
 	// once. Empty means the claim is still in flight.
 	session string
+	// closing is true once the spawn that owns this claim has decided to end
+	// the session it names, and closed is closed when that session's process is
+	// GONE. A retry that finds closing set waits for closed instead of forking
+	// (nocx-ouru5.1.9): the key must not be free while the shell it named is
+	// still running, or one key would briefly have two live shells.
+	closing bool
+	closed  chan struct{}
 }
 
 // claimKey takes the caller's idempotency claim, or answers with the session
@@ -1650,13 +1763,13 @@ func (s *Service) claimKey(ctx context.Context, key string) (claim *keyClaim, ex
 	if key == "" {
 		// No claim was minted, so there is nothing to hold and nothing to
 		// promise: two keyless spawns are two sessions, as they always were.
-		return &keyClaim{done: make(chan struct{})}, nil, nil
+		return &keyClaim{done: make(chan struct{}), closed: make(chan struct{})}, nil, nil
 	}
 	for {
 		s.mu.Lock()
 		held, ok := s.keys[key]
 		if !ok {
-			c := &keyClaim{key: key, done: make(chan struct{})}
+			c := &keyClaim{key: key, done: make(chan struct{}), closed: make(chan struct{})}
 			s.keys[key] = c
 			s.mu.Unlock()
 			return c, nil, nil
@@ -1665,14 +1778,36 @@ func (s *Service) claimKey(ctx context.Context, key string) (claim *keyClaim, ex
 			// Resolved. The invariant that both maps are written under this
 			// one mutex is what makes the lookup total rather than hopeful.
 			hs, live := s.sessions[held.session]
-			s.mu.Unlock()
-			if live {
+			// A HAND-OVER IS AN ANSWER STILL TO BE WRITTEN, not a delivery
+			// (nocx-ouru5.1.9). The retry is about to be given the id, but until
+			// its own answer is on the wire somebody has still not been told —
+			// so the session owes one more answer, and it is the set of them
+			// that decides whether the session may end.
+			if live && !hs.withdrawn && !held.closing {
+				hs.answers++
+				s.mu.Unlock()
 				return nil, hs, nil
 			}
-			// Unreachable while the invariant holds; treated as a released
-			// claim rather than trusted, because a claim pointing at nothing
-			// must never be an answer.
-			s.mu.Lock()
+			if held.closing {
+				// THE SHELL IS STILL GOING, so the key is not free yet. Waiting
+				// here — outside the lock — is what keeps one key from having
+				// two live shells: the retry forks only once the process this
+				// claim named has ended (nocx-ouru5.1.9).
+				closed := held.closed
+				s.mu.Unlock()
+				select {
+				case <-closed:
+				case <-ctx.Done():
+					return nil, nil, ctx.Err()
+				}
+				continue
+			}
+			// A CLAIM THAT NAMES A SESSION NOBODY MAY HAVE IS A CLAIM ON
+			// NOTHING: the row is gone, or the spawn that made it has decided to
+			// end it because its own answer reached nobody. Answering with it
+			// would hand a caller a shell that is about to die, so the claim is
+			// released and the caller forks its own — which is also what the
+			// arm below does for a claim pointing at no row at all.
 			if s.keys[key] == held {
 				delete(s.keys, key)
 			}
@@ -1731,7 +1866,8 @@ func (s *Service) closeSession(p proto.CloseSessionParams) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.removeSession(hs, "close-session"), nil
+	drained := s.removeSession(hs, "close-session")
+	return drained, hs.owner.terminationError()
 }
 
 // removeSession is the one closer behind closeSession, the unclaimed-session
@@ -1743,7 +1879,7 @@ func (s *Service) closeSession(p proto.CloseSessionParams) (bool, error) {
 // exactly closeSession's own contract, restated here as the single
 // implementation.
 //
-// reason names WHICH of the three callers reached this session — logged
+// reason names WHICH of the four callers reached this session — logged
 // rather than left implicit, because the coordinator's own "session closed"
 // line is deliberately the SAME phrase for its own two verbs (Reg.Close and
 // Reg.EndSession, session.go's own comment), so this is the one place a
@@ -1754,14 +1890,30 @@ func (s *Service) closeSession(p proto.CloseSessionParams) (bool, error) {
 // every proto.OpCloseSession caller collapses to this one reason on this
 // side of the wire, because the helper cannot see which of them asked);
 // "unclaimed-ttl" and "budget-pressure" are this helper's own housekeeping,
-// never a coordinator's doing.
+// never a coordinator's doing; and "spawn-abandoned" is a spawn whose answer
+// had nobody left to reach it — the caller withdrew, or its transport died,
+// while the shell was being made, so the id minted here was never delivered
+// and no later party could ever name the session (answerSpawn,
+// nocx-ouru5.1.5).
 //
 // It returns whether the removal ended the daemon's last session; the caller
 // fires the drain, because only the caller knows whether an answer is still
 // owed to somebody first.
 func (s *Service) removeSession(hs *hostSession, reason string) bool {
+	hs.terminationMu.Lock()
+	defer hs.terminationMu.Unlock()
 	s.log.Info("helper: ending a host session", "session", hs.id.Session, "reason", reason)
+	hs.mu.Lock()
+	alreadyStopped := hs.stopped
+	hs.mu.Unlock()
+	if alreadyStopped && hs.owner.terminationError() != nil {
+		hs.owner.retryTermination()
+	}
 	hs.stop()
+	if err := hs.owner.terminationError(); err != nil {
+		s.log.Warn("helper: session termination failed; retaining record", "session", hs.id.Session, "reason", reason, "err", err)
+		return false
+	}
 
 	s.mu.Lock()
 	removed := false
@@ -1783,39 +1935,37 @@ func (s *Service) removeSession(hs *hostSession, reason string) bool {
 	return shouldDrain
 }
 
-// sweepExpired closes every exited, unattached session whose exit is at
-// least UnclaimedSessionTTL old (nocx-isjh4, owner amendment 3). D5 forbids
-// the helper deciding anything about a block's result, not running a timer
-// (coordinator review, 2026-09-15) — so what "the timer" measures is still
-// only this comparison against s.now(), but WHEN it is evaluated is now
-// twofold: on sweepLoop's own real-time schedule (SweepInterval, started
-// with the Service and stopped by Close) so an unclaimed session is bounded
-// even on a helper nobody ever calls again, and lazily on the two paths a
-// caller can still change something through: the inventory read, and before
-// a spawn's own budget check (which is also evictForBudget's first move, so
-// a spawn that fits once TTL'd sessions are gone never reaches
-// eviction-under-pressure at all). NOT WindowBytesInUse: it has no
-// production caller and exists to observe the budget, so it must not be the
-// thing that changes it — see its own doc.
-//
-// A LIVE shell is never touched: exitInfo reports exited=false for one, and
-// this never calls removeSession for it. Neither is an exited session a
-// coordinator still holds an attachment on — it may be mid-read of the
-// result it came back for, which is exactly the case D5's surviving half
-// exists to protect.
+// sessionIdleTTL resolves the spawn setting without overflowing a duration.
+func sessionIdleTTL(days *int, fallback time.Duration) time.Duration {
+	if days == nil {
+		return fallback
+	}
+	if *days <= 0 {
+		return 0
+	}
+	const day = 24 * time.Hour
+	if uint64(*days) > uint64((1<<63-1)/day) {
+		return time.Duration(1<<63 - 1)
+	}
+	return time.Duration(*days) * day
+}
+
+// sweepExpired uses the same scheduled and lazy entry points for live and
+// exited sessions. Only a real attachment protects a session (ADR-v7xk8mq8).
 func (s *Service) sweepExpired() {
 	now := s.now()
-	ttl := s.limits.UnclaimedSessionTTL
 	s.mu.Lock()
 	candidates := s.live()
 	s.mu.Unlock()
 	for _, hs := range candidates {
-		exited, at, attached := hs.exitInfo()
-		if !exited || attached {
-			continue
+		hs.mu.Lock()
+		due := len(hs.attachments) == 0 && hs.idleTTL > 0 && now.Sub(hs.unattachedAt) >= hs.idleTTL
+		if due {
+			hs.expiring = true
 		}
-		if now.Sub(at) >= ttl {
-			s.lifecycle.fireDrained(s.removeSession(hs, "unclaimed-ttl"))
+		hs.mu.Unlock()
+		if due {
+			s.lifecycle.fireDrained(s.removeSession(hs, "unattached-ttl"))
 		}
 	}
 }
@@ -2030,6 +2180,27 @@ func (s *Service) notifyExit(e proto.SessionExit) {
 	}
 }
 
+// roundTripMillis states an answered probe's round trip in the unit the wire
+// carries, and NEVER as the zero that means "nothing measured one".
+//
+// proto.SessionLiveness.RoundTripMS is whole milliseconds and reads zero as
+// "unresponsive, or a first round with nothing yet to measure", and the
+// coordinator's session.applyObservation keeps the PREVIOUS measurement when
+// it reads zero — an unanswered probe says nothing about how fast the host
+// answers, so a slow grade must outlive it. Both are right, and together they
+// make a truncated measurement poisonous: a loopback probe answers in a few
+// hundred microseconds, truncates to zero, and the 800 ms that once made the
+// host slow stands for as long as the host answers quickly. The grade then
+// never leaves slow (measured: e2e/ssh-reconnect.spec.ts:312 watched a link
+// answer again for a minute and stay marked slow). An answer shorter than the
+// wire's unit is reported as that unit rather than as no answer.
+func roundTripMillis(d time.Duration) int64 {
+	if ms := d.Milliseconds(); ms > 0 {
+		return ms
+	}
+	return 1
+}
+
 // notifyLiveness tells every bound connection what an ssh session's own
 // keepalive prober just learned about the far end (nocx-y6fh7 item 6). It is
 // notifyExit's sibling and shares its whole argument: a coordinator watching
@@ -2046,7 +2217,7 @@ func (s *Service) notifyLiveness(id proto.HostSessionID, responsive bool, roundT
 	s.mu.Unlock()
 	live := proto.SessionLiveness{Session: id, Responsive: responsive}
 	if responsive && roundTrip > 0 {
-		live.RoundTripMS = roundTrip.Milliseconds()
+		live.RoundTripMS = roundTripMillis(roundTrip)
 	}
 	for _, sink := range sinks {
 		if err := sink.SendNotification(proto.Notification{
@@ -2092,7 +2263,7 @@ func (s *Service) LifecycleData(ctx context.Context, f proto.SessionFrame) {
 		return
 	}
 	sink, _ := host.ConnectionFrom(ctx).(Sink)
-	if err := hs.writeLifecycle(sink, f); err != nil {
+	if err := hs.writeLifecycle(ctx, sink, f); err != nil {
 		s.log.Warn("lifecycle write refused", "session", hex, "subscriber", proto.SessionHex(f.Subscriber),
 			"bytes", len(f.Payload), "err", err)
 	}
@@ -2284,11 +2455,22 @@ type closedSession struct {
 // pane waited for a reply that the closed socket had swallowed. Admission is
 // already shut when the handler returns (markSessionEnded), so deferring the
 // drain to here opens no window in which a spawn could be acknowledged.
-func (s *Service) ResponseWritten(_ context.Context, op string, result any) {
-	if op != proto.OpCloseSession {
-		return
-	}
-	if closed, ok := result.(closedSession); ok {
-		s.lifecycle.fireDrained(closed.drains)
+func (s *Service) ResponseWritten(_ context.Context, op string, result any, delivery host.AnswerDelivery) {
+	switch op {
+	case proto.OpCloseSession:
+		if closed, ok := result.(closedSession); ok {
+			s.lifecycle.fireDrained(closed.drains)
+		}
+	case proto.OpSpawn, proto.OpSpawnSSH:
+		// THE ANSWER CARRIED THIS SESSION'S ONLY NAME (nocx-ouru5.1.5). If its
+		// caller had already withdrawn when the frame was written, the name
+		// reached nobody and the session can never be closed by anybody else;
+		// releaseUnheardSpawn ends it, unless a retry was handed it first.
+		if !delivery.Withdrawn {
+			return
+		}
+		if spawned, ok := result.(proto.SpawnResult); ok {
+			s.noteSpawnAnswer(spawned.Entry.Session, delivery)
+		}
 	}
 }

@@ -30,7 +30,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/agenttools"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/hashline"
 )
 
 // mutationFence mints the state every test here is about: a run whose write
@@ -85,16 +84,15 @@ type watchedCalls struct {
 // middlewareWatchingCalls is middlewareFor with the onCall seam wired, which
 // the shared helper passes nil for. It is here rather than beside that helper
 // because only these tests assert on it.
-func middlewareWatchingCalls(t *testing.T, grant content.Grant, ledger AttemptLedger, approvals *ApprovalStore, watch *watchedCalls) *policyMiddleware {
+func middlewareWatchingCalls(t *testing.T, grant content.Grant, ledger AttemptLedger, approvals *ApprovalStore, watch *watchedCalls) *kernelFixture {
 	t.Helper()
 	reg := realRegistry(t)
-	mw, err := newPolicyMiddleware(nil, grant, reg, ledger, approvals, &fakeKnownMaterial{}, "run-1", "", 1, "", nil, Attachments{}, nil,
-		func(c ToolCall) error {
-			watch.seen = append(watch.seen, c)
-			return nil
-		})
+	mw, err := newKernelFixture(nil, grant, reg, ledger, approvals, &fakeKnownMaterial{}, "run-1", "", 1, "", nil, Attachments{}, func(c ToolCall) error {
+		watch.seen = append(watch.seen, c)
+		return nil
+	}, toolSeams{files: newLocalFileSource(t)})
 	if err != nil {
-		t.Fatalf("newPolicyMiddleware: %v", err)
+		t.Fatalf("newKernelFixture: %v", err)
 	}
 	return mw
 }
@@ -148,12 +146,8 @@ func assertThePersonSaw(t *testing.T, tool string, watch *watchedCalls, ledger *
 // it are untouched.
 func TestFilesEdit_AFenceRefusalAnswersInOurWordsNotTheFilesystems(t *testing.T) {
 	grant, fence, link, beyond, target := mutationFence(t)
-	snapshot, err := hashline.Read(target, testResultMaxBytes())
-	if err != nil {
-		t.Fatalf("hashline.Read(target): %v", err)
-	}
 	args := string(mustJSON(t, map[string]string{
-		"path": link, "revision": snapshot.Revision, "patch": "PUT 1.=1:\n+changed",
+		"path": link, "revision": revisionOf(t, target, testResultMaxBytes()), "patch": "PUT 1.=1:\n+changed",
 	}))
 
 	ledger := &fakeLedger{}
@@ -286,11 +280,11 @@ func TestExecuteFilesMutations_HandTheCapabilityRefusalToTheKernelSeam(t *testin
 			if !ok {
 				t.Fatalf("%s not registered", tc.tool)
 			}
-			refs, err := decl.ResolveResources(map[string]any{"path": tc.path}, agenttools.RunContext{})
+			refs, err := decl.ResolveResources(map[string]any{"path": tc.path}, localRunContext(t))
 			if err != nil {
 				t.Fatalf("ResolveResources: %v", err)
 			}
-			capability, err := decl.Narrow(grant, refs, agenttools.RunContext{})
+			capability, err := decl.Narrow(grant, refs, localRunContext(t))
 			if err != nil {
 				t.Fatalf("Narrow: %v", err)
 			}
@@ -298,7 +292,7 @@ func TestExecuteFilesMutations_HandTheCapabilityRefusalToTheKernelSeam(t *testin
 			if execErr == nil {
 				t.Fatalf("%s answered its own scope refusal with %q — the fault-or-answer decision belongs to the kernel seam, not the tool", tc.tool, out)
 			}
-			if !capabilityRefusal(execErr) {
+			if reason, _ := capabilityRefusal(execErr); reason != RefusedOutOfScope {
 				t.Fatalf("%s returned %v, which the kernel's one predicate does not recognise as a capability refusal", tc.tool, execErr)
 			}
 			if out != "" {

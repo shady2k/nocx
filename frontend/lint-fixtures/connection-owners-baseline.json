@@ -1,0 +1,152 @@
+{
+  "//": [
+    "DO NOT EDIT MANUALLY except for a new entry's reason. Regenerate with",
+    "`node lint-fixtures/update-connection-owners-baseline.mjs`.",
+    "",
+    "Every entry is a renderer site that decides a fact about an SSH connection: it",
+    "matches an error message or a refusal reason string, subscribes to a connection",
+    "notification, opens or reconnects a session, or mints a lost session. ADR-ba6xet1b",
+    "says one owner exists — the backend connection manager behind the Carrier",
+    "interface — and the stages of nocx-oalo1 remove these. The list may only SHRINK;",
+    "the updater refuses growth without --allow-growth, and an entry with no reason",
+    "fails the check.",
+    "",
+    "Keyed on rule + file + the enclosing function or method (symbol, `<module>` at the",
+    "top level) + the resolved member or literal (target), with an OCCURRENCE COUNT. Never",
+    "a line number, so an unrelated edit above a baselined site does not make this file",
+    "churn. The count is the exemption: a key allows exactly N occurrences, so a second",
+    "`subscribe('exit', …)` under an old key is growth and fails. A site that is",
+    "reformatted costs nothing; a site that moves to another function is a new key and its",
+    "reason has to be carried over by hand."
+  ],
+  "violations": [
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/api/folder-view.tsx",
+      "symbol": "readDescription",
+      "target": "includes:\"folder variables file is malformed\"",
+      "count": 1,
+      "reason": "the API view picks a sentence by matching a backend refusal's prose. Not a connection fact and no nocx-oalo1 stage reads this file; it leaves when the API view's refusals are typed on the result"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/api/malformed-reason.ts",
+      "symbol": "malformedReason",
+      "target": "===:\"not a regular file; symlinks are not followed\"",
+      "count": 1,
+      "reason": "translates a refusal that is already a person's sentence, passed through the wire. Prose by necessity until the decoder's answer is typed; not connection code"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/api/malformed-reason.ts",
+      "symbol": "malformedReason",
+      "target": "===:\"trailing content after the JSON document\"",
+      "count": 1,
+      "reason": "the second already-a-sentence refusal this translator passes through unchanged. Same owner as the 'not a regular file' entry"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/api/malformed-reason.ts",
+      "symbol": "malformedReason",
+      "target": "===:\"unexpected end of JSON input\"",
+      "count": 1,
+      "reason": "recognises Go's json decoder sentence, which reaches the renderer as text. An external decoder has no reason channel to type, so this is prose by necessity; not connection code"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/backup-restore-section.tsx",
+      "symbol": "handleRestore",
+      "target": "includes:\"preview is stale\"",
+      "count": 1,
+      "reason": "the backup panel recognises a stale preview by its sentence. Leaves when that refusal carries a typed reason; not connection code"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/connections.tsx",
+      "symbol": "saveGroup",
+      "target": "===:\"invalid-key\"",
+      "count": 1,
+      "reason": "the connection editor decides which field to mark by reading a refusal off the error's payload. The code is declared, but it is still read from the failure channel; a typed result would say which field. Leaves with the connections editor's refusals"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/connections.tsx",
+      "symbol": "saveProfile",
+      "target": "===:\"invalid-key\"",
+      "count": 1,
+      "reason": "the connection editor decides which field to mark by reading a refusal off the error's payload. The code is declared, but it is still read from the failure channel; a typed result would say which field. Leaves with the connections editor's refusals"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/dispatcher.ts",
+      "symbol": "Dispatcher.errorFor",
+      "target": "===:\"vault-operation-cancelled\"",
+      "count": 1,
+      "reason": "the second vault refusal the RPC layer reads off the error to decide what a caller sees. Same owner as Dispatcher.retrySealed"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/dispatcher.ts",
+      "symbol": "Dispatcher.retrySealed",
+      "target": "!==:\"vault-sealed\"",
+      "count": 1,
+      "reason": "the RPC layer maps the vault's sealed refusal to an outcome of its own by reading err.data.reason. Vault work replaces these with the refusal's own type"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/key-material-input.tsx",
+      "symbol": "save",
+      "target": "===:\"invalid-key-passphrase\"",
+      "count": 1,
+      "reason": "the key editor marks the passphrase field by reading the RPC refusal off the error. Leaves when the key check answers a typed verdict; not connection code"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/profiles.ts",
+      "symbol": "ProfileClient.importSSHConfig",
+      "target": "includes:\"profile already exists\"",
+      "count": 1,
+      "reason": "the profile save decides 'already exists' by matching the backend's sentence. Leaves when the save answers a typed refusal; not connection code"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/update-degrade.ts",
+      "symbol": "shouldAnnounceUpdateStateFailure.<anonymous>",
+      "target": "includes:phrase",
+      "count": 1,
+      "reason": "the updater recognises the reasons a build has no updater at all by matching a list of phrases from the backend. The build's own answer, not a connection fact"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/update-failure.ts",
+      "symbol": "updateFailureMessage.<anonymous>",
+      "target": "includes:message",
+      "count": 1,
+      "reason": "the updater classifies a failed update by the updater's own text, which includes the external CLI's stderr. An external tool has no reason channel to type"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/vault.tsx",
+      "symbol": "attempt.<anonymous>",
+      "target": "===:\"vault-changed\"",
+      "count": 1,
+      "reason": "the vault save reads the RPC refusal off err.data to decide whether to retry once. Leaves when the vault operation answers a typed outcome"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/vault.tsx",
+      "symbol": "attempt.<anonymous>",
+      "target": "===:\"vault-sealed\"",
+      "count": 1,
+      "reason": "the vault save decides to re-unseal by reading the refusal off the error. One owner with the other vault-refusal reads in this file"
+    },
+    {
+      "rule": "nocx/no-error-text-match",
+      "file": "frontend/src/vault.tsx",
+      "symbol": "attempt.<anonymous>",
+      "target": "===:\"vault-uninitialized\"",
+      "count": 1,
+      "reason": "the vault save decides to set the vault up by reading the refusal off the error. Same owner"
+    }
+  ]
+}

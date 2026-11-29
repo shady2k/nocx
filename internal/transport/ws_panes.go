@@ -42,6 +42,15 @@ type paneAdmissions interface {
 	SessionEnded(sessionID string)
 }
 
+// paneAdmissionsTransportLoss is an optional capability of paneAdmissions for
+// sessions that ended due to transport loss rather than shell exit or explicit
+// close (nocx-oalo1.7.2, C16). Admissions, tokens and dead sockets still end,
+// while the far-helper carrier stays registered so a reconnect can ask the
+// helper whether the shell is still running.
+type paneAdmissionsTransportLoss interface {
+	SessionTransportLost(sessionID string)
+}
+
 // WithPaneAdmissions attaches the end of the admission interval.
 //
 // When it is not wired, a session's end closes the observation and the frame
@@ -77,6 +86,24 @@ func (s *WSServer) unwatchPane(sid session.ID) {
 	}
 	if s.paneAdmissions != nil {
 		s.paneAdmissions.SessionEnded(string(sid))
+	}
+}
+
+// unwatchPaneTransportLost closes the observation and admissions of a session
+// whose transport dropped while its far-helper shell may still be running.
+func (s *WSServer) unwatchPaneTransportLost(sid session.ID) {
+	if s.paneObserver != nil {
+		s.paneObserver.Unwatch(string(sid))
+	}
+	if s.paneScreens != nil {
+		s.paneScreens.Withdraw(string(sid))
+	}
+	if s.paneAdmissions != nil {
+		if lost, ok := s.paneAdmissions.(paneAdmissionsTransportLoss); ok {
+			lost.SessionTransportLost(string(sid))
+		} else {
+			s.paneAdmissions.SessionEnded(string(sid))
+		}
 	}
 }
 

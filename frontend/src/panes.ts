@@ -21,7 +21,8 @@
 // position, pinned, layout, workspace_id, seen-mark, and no "active".
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { isProvenSessionAbsence, type SessionHandle, type WSClient } from './ipc'
+import { type SessionHandle, type WSClient } from './ipc'
+import { isProvenSessionAbsence } from './connection/session-claim'
 import type { SessionEntry } from './generated/sessions.inventory'
 import type { LiveSession } from './generated/sessions.live'
 import { detectAgentStatus, type AgentStatus } from './agent-status'
@@ -33,7 +34,7 @@ import {
   type DriverState,
   type PaneChild,
 } from './pane-observation'
-import type { ConnectionCondition } from './connection-condition'
+import { connectionObserves, type ConnectionCondition } from './connection-condition'
 import { startWakeReporter, type WakeObservation } from './wake-report'
 import { WorkFinishedWatch } from './pane-work-finished'
 import { type ClipboardAccess, type ClipboardGate } from './clipboard'
@@ -41,6 +42,7 @@ import type { ClipboardBanner } from './banner'
 import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
 import { resolveSshProfileOverlay } from './quick-connect-assembly'
+import { connectionLabel } from './connection-label'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
 import { showToast } from './ui/toast'
@@ -69,7 +71,7 @@ import { uuidv7 } from './layout/uuid7'
 import { restoreOnStartup } from './restore-setting'
 import type { Pane as PaneRow, Workspace as WorkspaceRow } from './generated/layout.read'
 import { leftRunningMessage, liveDescendants, type LineageNode } from './lineage'
-import { closingWorkspaceMessage, type WorkspaceMember } from './live-work'
+import { closingTabMessage, closingWorkspaceMessage, type WorkspaceMember } from './live-work'
 import { log } from './log'
 import { t, tPlural } from './i18n/locale-model'
 import type { TabStrip } from './tab-strip'
@@ -88,9 +90,9 @@ import {
   TerminalContent,
   type HostKeyErrorEvidence,
   type HelperConsentAskEvidence,
+  type HelperConsentAnswer,
   type PaneIdentity,
 } from './terminal-content'
-import type { IntegrationMethod } from './host-key-dialog'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource } from './where/branch-source'
 import type { OutputRecordingSource } from './integration/status'
@@ -179,6 +181,9 @@ export class Pane implements PaneHost {
   private _subtitle = ''
   private _adoptable = false
   private _onAdopt: (() => void) | null = null
+  /** Whether the chain holds a row for this pane, which is what its menu's
+   *  Duplicate acts on (setDuplicable). */
+  private _duplicable = false
   private _warning = false
   private _warningLabel = ''
   private _disposed = false
@@ -306,20 +311,19 @@ export class Pane implements PaneHost {
    *  work-finished watcher's edge is a claim about the title and must stay
    *  one (its trust class is `heuristic` for that reason). */
   get agentStatus(): PaneActivity | null {
-    return paneIndicator(this._observation, this._agentStatus, this.hostObserved)?.activity ?? null
-  }
-
-  /** Whether observations about this pane are still ARRIVING. A slow host is
-   *  observed — its bytes are late, not absent — so only the two conditions
-   *  that stop the stream count. */
-  private get hostObserved(): boolean {
-    return this._connection !== 'unreachable' && this._connection !== 'lost'
+    return (
+      paneIndicator(this._observation, this._agentStatus, connectionObserves(this._connection))
+        ?.activity ?? null
+    )
   }
 
   /** How strong the evidence behind agentStatus is. `title` is the weaker row
    *  of the provenance table: it may light an indicator and decides nothing. */
   get agentSource(): PaneActivitySource | null {
-    return paneIndicator(this._observation, this._agentStatus, this.hostObserved)?.source ?? null
+    return (
+      paneIndicator(this._observation, this._agentStatus, connectionObserves(this._connection))
+        ?.source ?? null
+    )
   }
 
   get tooltip(): string {
@@ -380,6 +384,24 @@ export class Pane implements PaneHost {
 
   get onAdopt(): (() => void) | null {
     return this._onAdopt
+  }
+
+  /**
+   * Whether this row's menu offers Duplicate (nocx-ouru5.1.4): pushed in by
+   * PaneManager from whether the chain holds a row for this pane, for the same
+   * reason the decoration and the strip placement are — a Pane asks nobody
+   * anything, and "is there something to copy" is a question only the model
+   * that holds the chain can answer.
+   */
+  setDuplicable(duplicable: boolean): void {
+    if (this._disposed) return
+    if (duplicable === this._duplicable) return
+    this._duplicable = duplicable
+    this.onDisplayChange?.()
+  }
+
+  get duplicable(): boolean {
+    return this._duplicable
   }
 
   /** Mark the pane as saveable or not, with the save action. */
@@ -563,7 +585,7 @@ export class Pane implements PaneHost {
     this.content.focus()
   }
 
-  close(): void {
+  close(reason?: 'end-session'): void {
     this._disposed = true
     // Cancel three of §3.4's four: the tab is going, so whatever it was
     // about to say about itself is no longer true. The other three cancels
@@ -572,7 +594,7 @@ export class Pane implements PaneHost {
     this._mountAbort.abort()
     this._viewportObserver?.disconnect()
     this._viewportObserver = null
-    this.content.dispose()
+    this.content.dispose(reason)
   }
   // ── Internals ─────────────────────────────────────────────────────────
 
@@ -705,11 +727,7 @@ function insertionIndex(from: number, to: number, before: boolean): number {
  * The route identity of this machine, the one backend a tab can be on today.
  *
  * The same vocabulary internal/commandnames.LocalRoute uses, and the same
- * string the notify feed stamps into every occurrence's backendId. It is
- * spelled here rather than imported from ports-client's LOCAL_TARGET_ID
- * because that constant answers a different question — which target the
- * ports methods scope to — and one of the two will change when the helper
- * lands.
+ * string the notify feed stamps into every occurrence's backendId.
  *
  * Exported because the composition root needs it too: a session.focus push
  * carries a session id and nothing else (nocx-jiwq.1), so the backend id it
@@ -717,6 +735,41 @@ function insertionIndex(from: number, to: number, before: boolean): number {
  * that call site would be a second answer to which machine a tab is on.
  */
 export const LOCAL_BACKEND_ID = 'local'
+
+/**
+ * The sidebar panel a tab remembers (ADR-x7cvh8e1, `nocx-ouru5.1.18`): the
+ * view it shows ("" for none) and whether its rail is collapsed.
+ *
+ * The panel is the TAB's, not the window's, so switching tabs restores the
+ * panel each one left behind. Only WHICH view is remembered — never the state
+ * inside it, which belongs to the view.
+ */
+export interface TabPanel {
+  readonly view: string
+  readonly collapsed: boolean
+}
+
+/**
+ * WHERE A TAB THE PERSON POINTED AT GOES (nocx-ouru5.1.4).
+ *
+ * A create's ordinary seat is "beside the tab in front, in the workspace the
+ * window shows" and needs no saying. A duplicate's seat is a row the person
+ * chose, which may be in another workspace, and it carries the directory the
+ * new shell starts in — read from the source pane's own verified report, so
+ * the new tab is in the same place rather than merely beside the old one.
+ */
+interface TabSeat {
+  /** The container the tab is minted into — the source's, never the
+   *  window's: in the vertical strip every workspace is on screen, and a
+   *  duplicate that landed in the front workspace would be a copy of a tab
+   *  that is somewhere else. */
+  readonly workspaceId: string
+  /** The tab this one is seated immediately after. */
+  readonly afterTabId: string
+  /** Where the new pane's shell starts. Empty means the registry's default,
+   *  which is all a create knows before its shell says otherwise. */
+  readonly cwd: string
+}
 
 export class PaneManager {
   private readonly panes: Pane[] = []
@@ -773,6 +826,39 @@ export class PaneManager {
    *  "this create has not landed yet" and from a view pane that was never in
    *  the chain at all. */
   private readonly registered = new Set<string>()
+  /**
+   * THE TAB THIS WINDOW ASKED FOR, for a create whose answer has not come back
+   * (nocx-ouru5.1.3).
+   *
+   * A pane's row reaches the cache one round trip after the tab is minted, and
+   * the seat of the NEXT create is "immediately after the tab in front". Two
+   * creates in the same turn — a second Cmd+T before the first answer — would
+   * otherwise resolve that seat through the cache, find nothing, and seat the
+   * second tab at the head of the strip. The renderer knows what it asked for,
+   * so it remembers it here: the tab id `openTab` minted for a pane, dropped
+   * as soon as the chain answers (the cache outranks it from then on, because
+   * a pane can be MOVED to another tab).
+   */
+  private readonly tabIdOfCreatedPane = new Map<string, string>()
+
+  /** Panels this window has chosen and the tab's row has not confirmed yet
+   *  (ADR-x7cvh8e1). See `setActiveTabPanel`: a write is a round trip and a
+   *  person can switch tabs inside it.
+   *
+   *  Each entry carries the SEQUENCE of the write that put it there, so a
+   *  completion or a refusal clears only its own entry: two choices on one
+   *  tab before the first answer lands must leave the SECOND one pending,
+   *  or the first answer would undo a click the person just made. */
+  private readonly unconfirmedPanels = new Map<string, { panel: TabPanel; seq: number }>()
+  /** Panel choices whose tab row does not exist yet — a create is in flight.
+   *  The tab shows the choice now (through `unconfirmedPanels`); the WRITE
+   *  waits for the row, and `flushPanelsAwaitingRow` sends it when the chain
+   *  carries it. Keyed by tab id, which the renderer minted. */
+  private readonly panelsAwaitingRow = new Map<string, { panel: TabPanel; seq: number }>()
+  /** One counter for every panel write, so a completion knows which entry is
+   *  its own. Monotonic for the window's lifetime; it never wraps in any
+   *  reachable number of clicks. */
+  private panelWriteSeq = 0
   /**
    * THE SAVED CONNECTIONS, read once before the chain is drawn.
    *
@@ -879,14 +965,15 @@ export class PaneManager {
    *  retries the same open. */
   onHostKeyError?: (evidence: HostKeyErrorEvidence, signal: AbortSignal) => Promise<boolean>
   /** Called when an SSH connection needs a person's choice of integration
-   *  method for this destination before it may proceed (ADR-0069's
-   *  connect-time ask). Resolves with the chosen method once it was
-   *  written; the content then retries the same open. null means declined
-   *  or cancelled. */
+   *  method for this HOST before it may proceed (ADR-0069's connect-time ask;
+   *  the mode is the host's since ADR-727g63tr decision 1). Resolves with the
+   *  chosen method — plus a sentence when the backend could not remember it —
+   *  and the content then retries the same open, putting the sentence in the
+   *  pane's head. null means declined or cancelled. */
   onHelperConsentAsk?: (
     ask: HelperConsentAskEvidence,
     signal: AbortSignal,
-  ) => Promise<IntegrationMethod | null>
+  ) => Promise<HelperConsentAnswer | null>
   /** The strip's "show all workspaces" button was pressed. Wired by main.tsx
    *  to the overview controller's `open` — the surface's lifetime belongs to
    *  the composition root, and a PaneManager that owned an overlay would be
@@ -900,28 +987,39 @@ export class PaneManager {
   /** The prompt picker's "Add a secret…" row — opens Settings → Secrets
    *  with the add dialog up. */
   onCreateSecret?: (name: string) => void
-  /** A question refused for want of an endpoint — opens Settings →
-   *  Endpoints with the editor up on a blank one, so the refusal carries
-   *  its repair. */
-  onCreateEndpoint?: () => void
-  /** The composer's model chip, clicked on the model — opens Settings →
-   *  Roles, where the model that answers is chosen (nocx-rikz5). Relayed
-   *  beside onCreateEndpoint, which the chip's other destination reuses. */
-  onOpenRoles?: () => void
+  /** Open Settings → Agents, where the answering model is chosen. */
+  onOpenAgentSettings?: () => void
   /** The approval receipt's second action: open Settings → Assistant
    *  permissions,
-   *  where standing answers are managed (nocx-2019q). Beside onOpenRoles for
-   *  the same reason it is beside onCreateEndpoint — a line on screen names
+   *  where standing answers are managed (nocx-2019q). Beside onOpenAgentSettings for
    *  the one page that governs what it is about — and wired by main.tsx. */
   onManagePermissions?: () => void
+  /** Open the saved connection's editor on its host-integration field — the
+   *  far helper axis's `host-settings` action (ADR-727g63tr decision 2).
+   *  Wired by main.tsx to the Settings tab's connection editor. */
+  onOpenHostSettings?: (profileId: string) => void
   /** Called when the user performs a UI action that should reset the
    *  vault idle timer. Wired by main.tsx to vaultClient.activity(). */
   onActivity?: () => void
   /** Called when the active pane changes — the seam for chrome that must
    *  re-scope to the tab in front. The sidebar's ports view follows the
    *  active pane through this (nocx-wzc4.7); wired by main.tsx to a Solid
-   *  signal. */
+   *  signal.
+   *
+   *  It fires AFTER the pane's content has started, because the content is
+   *  what answers "which machine/ports/origin is this". Chrome that follows
+   *  the TAB and not its content — the panel (ADR-x7cvh8e1) — must not wait
+   *  for a connection, so it uses `onActiveTabChange` below. */
   onActivePaneChange?: () => void
+  /** Called the moment a tab comes to the FRONT: `activePane` and the strip
+   *  have moved, and `pane.start()` has not been awaited yet.
+   *
+   *  The panel belongs to the tab, and a person who switches to a tab that
+   *  is still connecting is already in that tab: applying its panel here is
+   *  what stops the previous tab's panel staying on screen (and a
+   *  Ctrl/Cmd+B during the connect writing the old view onto the new tab).
+   *  Wired by main.tsx. */
+  onActiveTabChange?: () => void
   /** Listeners for `onPanesChanged` — see the method for why this is a
    *  subscription and not a single slot like the callbacks above. */
   private readonly paneSetListeners = new Set<() => void>()
@@ -999,6 +1097,12 @@ export class PaneManager {
     // remembering to re-render — which is how two of them end up disagreeing
     // about what "after a close" looks like.
     this.layout.onChange(() => this.renderFromLayout())
+
+    // PANEL CHOICES WAITING FOR THEIR TAB'S ROW (see setActiveTabPanel). A
+    // create's answer arrives as a layout change, and this is where a write
+    // that had nowhere to go yet is sent. One subscription for the window's
+    // lifetime; the map is empty except while a create is in flight.
+    this.layout.onChange(() => this.flushPanelsAwaitingRow())
 
     // A session this window was holding has been taken by another client
     // (nocx-oevq4, the nocx-server design D8). The pane is still on the strip
@@ -1126,14 +1230,14 @@ export class PaneManager {
    *
    *  `initialPaneReady` resolves only from terminal content — a non-terminal
    *  first tab must not be able to report the app healthy. */
-  openInitialPane(): Promise<void> {
+  openInitialPane(initialPanel?: TabPanel): Promise<void> {
     if (this._initialPaneReady) {
       throw new Error('openInitialPane called twice; the composition root calls it exactly once')
     }
     // The promise is assigned SYNCHRONOUSLY even though the work is not: the
     // composition root reads `initialPaneReady` in the same turn it calls
     // this, and that contract predates the read this now waits on.
-    this._initialPaneReady = this.boot()
+    this._initialPaneReady = this.boot(initialPanel)
     return this._initialPaneReady
   }
 
@@ -1157,7 +1261,7 @@ export class PaneManager {
    * that is gone is made again, which is not a resurrection and never looks
    * like one.
    */
-  private async boot(): Promise<void> {
+  private async boot(initialPanel?: TabPanel): Promise<void> {
     this.tabStrip.mount(this.hostFor(this.tabStrip))
     // A CLEAN START, when the person asked for one (nocx-yejir). The chain is
     // still READ — a tab opened in this session must be recorded, or the
@@ -1179,7 +1283,7 @@ export class PaneManager {
     // than the one that was asked for.
     if (!restoreOnStartup()) {
       await this.readLayoutWithoutAdopting()
-      const fresh = this.newPane()
+      const fresh = this.createInitialPane(initialPanel)
       await this.activate(fresh)
       const content = fresh.content
       if (!(content instanceof TerminalContent)) throw new Error('initial pane is not a terminal')
@@ -1210,7 +1314,17 @@ export class PaneManager {
     // (nocx-l21ib), so a pane a person had in front can legitimately be gone
     // by the next launch, and the window still has to open on something.
     const remembered = this.uiState.state.activeTab
-    const front = this.panes.find((p) => p.wireId === remembered) ?? this.panes[0] ?? this.newPane()
+    const front =
+      this.panes.find((p) => p.wireId === remembered) ??
+      this.panes[0] ??
+      this.createInitialPane(initialPanel)
+    const tabId = this.tabIdOfPane(front)
+    const tab = tabId ? this.layout.tab(tabId) : undefined
+    // Empty/expanded is an unchosen row (including a backend replacement).
+    // Empty/collapsed is an explicit no-panel choice and must survive boot.
+    if (initialPanel && tab?.panelView === '' && !tab.panelCollapsed) {
+      this.setPanePanel(front, initialPanel)
+    }
     await this.activate(front)
     const content = front.content
     if (!(content instanceof TerminalContent)) {
@@ -1600,6 +1714,19 @@ export class PaneManager {
   // ── Tab creation ──────────────────────────────────────────────────────
 
   /**
+   * The tab a pane is in, as far as this window can know it: the chain's
+   * answer when the chain has answered, and otherwise the tab this window
+   * minted for that pane a moment ago and is still waiting to hear about.
+   *
+   * THE ORDER IS DELIBERATE. The cache is asked first because it is the
+   * backend's own account and a pane can be moved between tabs (panes.move);
+   * the renderer's note is only ever a STAND-IN for a create still in flight.
+   */
+  private tabIdOfPane(pane: Pane): string | undefined {
+    return this.layout.tabOf(pane.wireId)?.id ?? this.tabIdOfCreatedPane.get(pane.wireId)
+  }
+
+  /**
    * The pane's one identity, and the row that goes with it.
    *
    * The id is minted HERE and the object is created THERE, which is §7's
@@ -1618,7 +1745,15 @@ export class PaneManager {
    * never appears (nocx-rtg0.29). Returning the id alone is what made that
    * race impossible to close at the call site.
    */
-  private mintPane(kind: 'local' | 'ssh', endpoint: string | null): PaneIdentity {
+  private mintPane(
+    kind: 'local' | 'ssh',
+    endpoint: string | null,
+    /** Where this tab goes, when the answer is not "beside whichever tab is
+     *  in front, in the workspace the window shows" — which is the ordinary
+     *  case and the only one a create had before nocx-ouru5.1.4's Duplicate
+     *  asked for a tab beside a row the person POINTED AT. */
+    seat?: TabSeat,
+  ): PaneIdentity {
     // No store is a DEGRADE, not a refusal: the id is minted and simply
     // names no row, which `registered: false` states rather than leaving the
     // caller to infer it from a promise that never settles.
@@ -1629,10 +1764,20 @@ export class PaneManager {
     // person was working. The default is where it goes when that is where
     // they are.
     const opened = this.layout.openTab(
-      { kind, endpoint, cwd: '' },
-      this.currentWorkspaceId(),
-      this.activePane ? this.layout.tabOf(this.activePane.wireId)?.id : undefined,
+      // THE ROW'S cwd is where the shell is asked to start, and empty is the
+      // ordinary answer: a tab the person opened has no directory yet — the
+      // shell reports one a round trip later. A duplicate KNOWS the
+      // directory (it is the source pane's own verified report), so it says
+      // so here, which is also what lets the new shell start there.
+      { kind, endpoint, cwd: seat?.cwd ?? '' },
+      seat?.workspaceId ?? this.currentWorkspaceId(),
+      seat?.afterTabId ?? (this.activePane ? this.tabIdOfPane(this.activePane) : undefined),
     )
+    // WHAT THIS CREATE ASKED FOR, recorded before the answer exists: the seat
+    // of the NEXT create is this tab, and a create asked for in the same turn
+    // — a second Cmd+T before the first answer arrives — has no row in the
+    // cache to name it by (nocx-ouru5.1.3).
+    this.tabIdOfCreatedPane.set(opened.paneId, opened.tabId)
     // ONE handler with both arms, not a .then() and a .catch(): two handlers
     // on the same promise leave the first one's rejection unhandled, which
     // surfaces as a process-level unhandled rejection rather than as the
@@ -1644,9 +1789,35 @@ export class PaneManager {
     const registered = opened.created.then(
       () => {
         this.registered.add(opened.paneId)
+        // The chain has the row now, so the renderer's own note of "the tab I
+        // asked for" has done its job and must not outlive it: a pane can be
+        // MOVED to another tab (panes.move), and a stale answer here would
+        // outvote the chain's.
+        this.tabIdOfCreatedPane.delete(opened.paneId)
+        // AND THEN ASK FOR THE STRIP, because a create seats the tab beside
+        // its anchor by RENUMBERING the strip, and its answer carries only
+        // the row it minted (nocx-ouru5.1.3). The neighbours' new positions
+        // are the backend's to state, so the order is READ rather than
+        // derived — the same rule the worker's own tab follows when it
+        // arrives over workers.tabCreated.
+        //
+        // Folding the one row and sorting by the positions the cache still
+        // holds compared the new tab's fresh position with a neighbour's
+        // stale one; the tie broke by array order, and with the first of five
+        // tabs active the new tab landed third instead of second.
+        //
+        // NOT AWAITED: the session opens on the create's own answer, and
+        // holding the shell behind a round trip only the chrome needs would
+        // put that round trip in the person's way. A failed read is not a
+        // failed tab — readLayout reports it, and the strip keeps the order it
+        // drew.
+        void this.readLayout()
         return true
       },
       (err: unknown) => {
+        this.tabIdOfCreatedPane.delete(opened.paneId)
+        this.unconfirmedPanels.delete(opened.tabId)
+        this.panelsAwaitingRow.delete(opened.tabId)
         const message = err instanceof Error ? err.message : String(err)
         log.error('nocx: the backend refused a new tab', { error: message })
         showToast({ level: 'danger', message: `Could not open a tab: ${message}` })
@@ -1655,7 +1826,7 @@ export class PaneManager {
         return false
       },
     )
-    return { paneId: opened.paneId, registered }
+    return { paneId: opened.paneId, registered, startCwd: seat?.cwd }
   }
 
   /** The panes' view of the recording fact, resolved at READ time rather
@@ -1671,6 +1842,13 @@ export class PaneManager {
       outputRecording: () => this.outputRecording?.outputRecording() ?? 'unknown',
       subscribe: (listener) => this.outputRecording?.subscribe(listener) ?? (() => {}),
     }
+  }
+
+  /** A fresh startup tab receives the supplied default before activation. */
+  private createInitialPane(panel?: TabPanel): Pane {
+    const pane = this.buildLocalPane(this.mintPane('local', null), false)
+    if (panel) this.setPanePanel(pane, panel)
+    return pane
   }
 
   /** Create a new local terminal pane and activate it: mint the identity,
@@ -1722,9 +1900,9 @@ export class PaneManager {
         onSnippetChord: this.onSnippetChord,
         snippets: this.snippets,
         onSnippetAccepted: this.onSnippetAccepted,
-        onCreateEndpoint: this.onCreateEndpoint,
-        onOpenRoles: this.onOpenRoles,
+        onOpenAgentSettings: this.onOpenAgentSettings,
         onManagePermissions: this.onManagePermissions,
+        onOpenHostSettings: this.onOpenHostSettings,
         onProgramTitleChange: (programTitle) => paneRef.current?.updateProgramTitle(programTitle),
         onPaneObservationChange: (state, children) =>
           paneRef.current?.updatePaneObservation(state, children),
@@ -1764,15 +1942,83 @@ export class PaneManager {
   }
 
   /** Open a connection the user just asked for: mint the identity, ask the
-   *  backend for the tab, and put the chrome up in the same turn. */
-  newSSHPane(profileId: string, host: string, user?: string, port?: number, title?: string): Pane {
-    log.info('nocx: newSSHPane called', { profileId, host, user, port, title })
+   *  backend for the tab, and put the chrome up in the same turn.
+   *
+   *  `name` is the saved connection's own display name, when the row that
+   *  opened this pane has one (nocx-ouru5.1.2): the tab and the composer say
+   *  "Production · dev@host" instead of the bare address. Absent for a
+   *  hand-typed host and for a connection nobody named — both keep the host
+   *  alone, which is what they had. */
+  newSSHPane(profileId: string, host: string, user?: string, port?: number, name?: string): Pane {
+    log.info('nocx: newSSHPane called', { profileId, host, user, port, name })
     // The endpoint is the canonical user@host:port the pane applies at,
     // which is what §5 stores on an ssh pane — and what a restore reconnects
     // through, since the chain has no column for the profile a pane was
     // opened from (see reopenSSH).
     const identity = this.mintPane('ssh', endpointOf(host, user, port))
-    return this.buildSSHPane(identity, { profileId, host, user, port }, title || host)
+    return this.buildSSHPane(
+      identity,
+      { profileId, host, user, port, name },
+      connectionLabel(name, host),
+    )
+  }
+
+  /**
+   * DUPLICATE — a NEW tab beside the row the menu was opened on
+   * (nocx-ouru5.1.4): the same directory for a local tab, the same
+   * connection for an ssh one.
+   *
+   * A NEW SESSION, NEVER A MIRROR. Two tabs on one live session would share
+   * one screen, one prompt and one set of keystrokes, which is a split view
+   * and not a copy; the ticket says so, and the shape below is the same one
+   * every other "open this again" path uses — mint an identity, seat the tab,
+   * build the chrome, open a session.
+   *
+   * WHAT IS COPIED IS THE CHAIN'S ANSWER, never the chrome's: the source
+   * pane's ROW says which kind it is, the directory its shell last verified
+   * (osc 7, AD-5) and the endpoint it applies at. A pane with no row is not
+   * offered the action at all (Pane.setDuplicable), and a row that somehow
+   * arrives without a pane is a no-op rather than an error — the person asked
+   * to copy something that has just gone.
+   */
+  private duplicatePane(paneId: number): void {
+    if (!this.layoutAvailable) return
+    const pane = this.panes.find((candidate) => candidate.id === paneId)
+    if (!pane) return
+    const tab = this.layout.tabOf(pane.wireId)
+    if (!tab) return
+    // A tab holds one pane today (a share below 1 arrives with the split,
+    // nocx-8m2x6), so "the pane this row is" is the first of them and there
+    // is no second to ask about.
+    const source = this.layout.panesOf(tab.id)[0]
+    if (!source) return
+    const seat: TabSeat = { workspaceId: tab.workspaceId, afterTabId: tab.id, cwd: source.cwd }
+    if (source.kind === 'ssh') {
+      // HOW THIS PANE WAS OPENED, from the pane itself: its own constructor
+      // arguments are the one record of the saved connection, because the
+      // chain stores where a pane applies and not which profile it came from.
+      // Reading the ENDPOINT back instead would lose the port and the
+      // credentials — a duplicate that dialled the default ssh port of the
+      // same host is a different service, not a copy.
+      const content = pane.content
+      const ssh = content instanceof TerminalContent ? content.sshOptions() : null
+      if (ssh === null || ssh.host === '') {
+        log.warn('nocx: an ssh tab was asked to duplicate with nothing to connect to', {
+          pane: source.id,
+        })
+        return
+      }
+      // NO cwd: a far login shell starts where that host says, and the wire
+      // refuses one on an ssh open for exactly this reason.
+      const identity = this.mintPane('ssh', source.endpoint, {
+        ...seat,
+        cwd: '',
+      })
+      this.buildSSHPane(identity, ssh, ssh.host)
+      return
+    }
+    log.info('nocx: duplicating a tab', { pane: source.id, kind: source.kind, cwd: source.cwd })
+    this.buildLocalPane(this.mintPane('local', null, seat))
   }
 
   /** The chrome and content of an SSH pane with a given identity — one
@@ -1781,7 +2027,7 @@ export class PaneManager {
    *  than "a local pane" may (see buildLocalPane). */
   private buildSSHPane(
     identity: PaneIdentity,
-    sshOpts: { profileId: string; host: string; user?: string; port?: number },
+    sshOpts: { profileId: string; host: string; user?: string; port?: number; name?: string },
     title: string,
     activateNow = true,
     /** As buildLocalPane's: the claim that takes back a connection the
@@ -1835,9 +2081,9 @@ export class PaneManager {
         onSnippetChord: this.onSnippetChord,
         snippets: this.snippets,
         onSnippetAccepted: this.onSnippetAccepted,
-        onCreateEndpoint: this.onCreateEndpoint,
-        onOpenRoles: this.onOpenRoles,
+        onOpenAgentSettings: this.onOpenAgentSettings,
         onManagePermissions: this.onManagePermissions,
+        onOpenHostSettings: this.onOpenHostSettings,
       },
     )
     const descriptor: ContentDescriptor = {
@@ -1995,6 +2241,11 @@ export class PaneManager {
     }
     this.attachDisplayChange(pane)
     this.tabStrip.addPane(pane)
+    // Later renderer-created tabs choose no panel, including SSH and duplicates.
+    // Startup builds without activation and supplies its own default instead.
+    if (activateNow && this.tabIdOfCreatedPane.has(wireId)) {
+      this.setPanePanel(pane, { view: '', collapsed: true })
+    }
     if (activateNow) {
       void this.activate(pane)
     } else {
@@ -2016,6 +2267,7 @@ export class PaneManager {
     old.onRename = null
     old.onRecolour = null
     old.onPin = null
+    old.onDuplicate = null
     old.onSwitchWorkspace = null
     old.onNewWorkspace = null
     old.onOpenOverview = null
@@ -2081,6 +2333,10 @@ export class PaneManager {
     strip.onRename = (id) => void this.renameTab(id)
     strip.onRecolour = (id, colour) => void this.recolourTab(id, colour)
     strip.onPin = (id, pinned) => void this.pinTab(id, pinned)
+    // THE MENU'S DUPLICATE (nocx-ouru5.1.4). The strip names the row; what a
+    // copy of that pane is — its directory, its connection, the workspace it
+    // goes in — is this model's, because it is the one holding the chain.
+    strip.onDuplicate = (id) => this.duplicatePane(id)
     strip.onSwitchWorkspace = (workspaceId) => this.switchWorkspace(workspaceId)
     strip.onNewWorkspace = () => void this.newWorkspace()
     // Set by the composition root, which owns the overview's lifetime — the
@@ -2286,8 +2542,12 @@ export class PaneManager {
     if (this.panes.indexOf(pane) === -1) return
 
     const descendants = this.liveDescendantsOf(pane)
-    if (descendants.length > 0) {
-      const proceed = await showConfirm(leftRunningMessage(descendants), 'Close tab', 'Cancel')
+    const workMessage = closingTabMessage(this.liveWorkOf(pane))
+    const message = [workMessage, descendants.length > 0 ? leftRunningMessage(descendants) : null]
+      .filter(Boolean)
+      .join(' ')
+    if (message) {
+      const proceed = await showConfirm(message, 'Close tab', 'Cancel')
       if (!proceed) return
       // The world moved while the modal was open: this pane may already be
       // gone, and closing it twice would take a tab that has since been
@@ -2419,12 +2679,17 @@ export class PaneManager {
     // handler must reach the chrome, and the chrome cannot be built until
     // the readiness it waits on exists.
     const paneRef = { current: undefined as Pane | undefined }
+    this.tabIdOfCreatedPane.set(made.paneId, made.tabId)
     const registered = made.created.then(
       () => {
         this.registered.add(made.paneId)
+        this.tabIdOfCreatedPane.delete(made.paneId)
         return true
       },
       (err: unknown) => {
+        this.tabIdOfCreatedPane.delete(made.paneId)
+        this.unconfirmedPanels.delete(made.tabId)
+        this.panelsAwaitingRow.delete(made.tabId)
         const message = err instanceof Error ? err.message : String(err)
         log.error('nocx: the backend refused a workspace', { error: message })
         showToast({ level: 'danger', message: `Could not create the workspace: ${message}` })
@@ -2606,17 +2871,19 @@ export class PaneManager {
     const wasActive = pane === this.activePane
     this.removeFromRecent(pane.id)
 
-    pane.close()
+    pane.close('end-session')
     pane.pane.remove()
     this.tabStrip.removePane(pane.id)
     this.panes.splice(index, 1)
     this.panesChanged()
+    // NO TAB IS IN FRONT once the front one has gone, until one is activated.
+    // Left pointing at the removed pane the field is a fact about nothing,
+    // and the replacement the backend mints cannot be told apart from a tab
+    // this window is merely drawing (nocx-v408b).
+    if (wasActive) this.activePane = null
 
     if (this.layoutAvailable && this.layout.tabOf(pane.wireId)) {
-      void this.ask(
-        () => this.layout.closePane(pane.wireId).then(() => undefined),
-        'Could not close the tab',
-      )
+      void this.ask(() => this.closeThroughChain(pane.wireId), 'Could not close the tab')
     } else if (this.panes.length === 0) {
       // No chain to ask, so the old rule stands: the window is never empty.
       this.newPane()
@@ -2629,6 +2896,31 @@ export class PaneManager {
         void this.activate(mruPane)
       }
     }
+  }
+
+  /**
+   * Close a pane through the chain, and put the window's tab in front when
+   * the close minted the replacement (nocx-v408b).
+   *
+   * THE REPLACEMENT IS ADOPTED, NOT ACTIVATED, and that is right for a
+   * restored window: adoption draws what the backend already holds, and which
+   * tab was in front is boot's to decide (renderFromLayout, "NOT ACTIVATED").
+   * A replacement minted by THIS close is a different fact — the window has
+   * just lost the tab it was showing, and the tab the store put in its place
+   * is the only one there is. Left unactivated it is drawn and never shown:
+   * `.pane` is `visibility: hidden` until it is the active one
+   * (styles/base.css), which is a tab with no prompt and nothing to type
+   * into.
+   *
+   * The id is the one this close SENT, so nothing is guessed: the store uses
+   * it in the same transaction only when the close would otherwise leave the
+   * application with no tab, and a close that leaves tabs behind finds no
+   * pane under that id.
+   */
+  private async closeThroughChain(wireId: string): Promise<void> {
+    const replacement = await this.layout.closePane(wireId)
+    const front = this.panes.find((candidate) => candidate.wireId === replacement.paneId)
+    if (front) await this.activate(front)
   }
 
   /** Activate a pane: show its pane, mount content, focus. */
@@ -2662,6 +2954,10 @@ export class PaneManager {
 
     this.removeFromRecent(pane.id)
     this.tabStrip.setActive(pane.id)
+    // THE TAB IS IN FRONT NOW, before its content has started: chrome that
+    // follows the tab (the panel) must not wait for a connection, or the
+    // previous tab's panel stays on screen while this one connects.
+    this.onActiveTabChange?.()
     // Remember it, so the next launch opens here. Recorded BEFORE the content
     // is started and awaited: what was in front is true from the moment the
     // tab comes forward, and a start that never finishes must not be able to
@@ -2869,12 +3165,24 @@ export class PaneManager {
     return this.activePane?.pane ?? null
   }
 
-  /** The ports.* target the ACTIVE tab scopes to (nocx-wzc4.8): the
-   *  reserved "local" for a local shell, the saved-profile id for a
-   *  saved-profile SSH tab, null otherwise (alias tab, Settings, …): the
-   *  ports entry points are no-ops then. */
+  /** The backend pane id of the active terminal used by ports.*. */
   portsTargetId(): string | null {
     return this.activeTerminalContent()?.portsTargetId ?? null
+  }
+
+  /** Find a live SSH pane that can supply listeners for a profile's forward action. */
+  portsPaneForProfile(profileId: string): string | null {
+    for (const { content } of this.panes) {
+      if (
+        content instanceof TerminalContent &&
+        content.savedProfileId() === profileId &&
+        content.activeOrigin()?.kind === 'ssh' &&
+        content.portsTargetId !== null
+      ) {
+        return content.portsTargetId
+      }
+    }
+    return null
   }
 
   /** When portsTargetId is null because the pane walked into an environment
@@ -2894,7 +3202,42 @@ export class PaneManager {
   activeOrigin(): ActiveOrigin | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
-    return pane && origin ? { paneId: pane.id, ...origin } : null
+    if (!pane || !origin) return null
+    return { paneId: pane.id, ...this.withLiveConnection(origin) }
+  }
+
+  /** The CONNECTION a frozen origin rides, read from the terminal tab it was
+   *  opened from (ALX-1793 round 1, B1).
+   *
+   *  A viewer tab (and a diff tab) answers with the origin it was opened from:
+   *  `cwdFollow: false`, and no `connection` at all — deliberately, because
+   *  this object is a snapshot and a copied connection would go stale. But
+   *  every consumer of an origin gates on `helperGate`, which reads a missing
+   *  observation as `starting` (ADR-ba6xet1b). Taken at face value that made
+   *  activating the viewer of a SERVING SSH file look like a connection whose
+   *  helper had not reported: the Files panel held its scope, released the
+   *  binding the viewer was reading through, and the viewer died with "Source
+   *  unavailable" — on a host that was answering.
+   *
+   *  The answer is the LIVE terminal of the same session, read at call time and
+   *  never copied into the snapshot: the pane that has the connection is the
+   *  authority on its axis, and reading it here is what keeps a pause that
+   *  happens while the person is looking at the file from being invisible. A
+   *  session whose terminal tab is gone has no connection to report, and the
+   *  frozen origin is returned as it came.
+   *
+   *  A PANE with an opinion is left alone: `connection !== undefined` means
+   *  the content answered for itself (a terminal always does, even with
+   *  null), and `cwdFollow` true means a live terminal, never a snapshot. */
+  private withLiveConnection(origin: Omit<ActiveOrigin, 'paneId'>): Omit<ActiveOrigin, 'paneId'> {
+    if (origin.cwdFollow || origin.connection !== undefined) return origin
+    const connection = this.terminalContentForSession(origin.sessionId)?.activeOrigin?.()
+      ?.connection
+    // Nothing to add where the live tab has no connection either: the frozen
+    // origin stays exactly as its content answered it, which is also what
+    // every test and the viewer's own identity compare against.
+    if (connection === undefined || connection === null) return origin
+    return { ...origin, connection }
   }
 
   /** The session id of SOME open local pane, or null.
@@ -2927,6 +3270,105 @@ export class PaneManager {
    *  Null when no tab is active yet. */
   activeSurfaceType(): SurfaceType | null {
     return this.activePane?.descriptor.surfaceType ?? null
+  }
+
+  /**
+   * The panel the ACTIVE tab remembers (ADR-x7cvh8e1, `nocx-ouru5.1.18`): the sidebar view
+   * it shows and whether its rail is collapsed. Null when the pane is in no
+   * chain — Settings and the file viewer are view panes — because there is
+   * no row to hold a panel and nothing to remember.
+   *
+   * Read from the chain, never from a copy: the panel is the tab's, so the
+   * row IS the answer, exactly as it is for the tab's colour. The one
+   * exception is a panel this window has just chosen and the row has not
+   * confirmed yet — see `unconfirmedPanels`.
+   */
+  activeTabPanel(): TabPanel | null {
+    const pane = this.activePane
+    if (!pane) return null
+    const tabId = this.tabIdOfPane(pane)
+    if (!tabId) return null
+    const pending = this.unconfirmedPanels.get(tabId)
+    if (pending) return pending.panel
+    const tab = this.layout.tab(tabId)
+    if (!tab) {
+      // THE ROW IS STILL BEING WRITTEN: this is a create in flight, not a pane
+      // in no chain (that has no tab id at all — `tabIdOfPane` answered with
+      // the id the renderer minted). The tab has no panel yet, and the panel
+      // must not go on showing the previous tab's while it connects.
+      return { view: '', collapsed: false }
+    }
+    return { view: tab.panelView, collapsed: tab.panelCollapsed }
+  }
+
+  /**
+   * Record a panel against the tab in front (ADR-x7cvh8e1, `nocx-ouru5.1.18`).
+   *
+   * Fire-and-forget, and silent on failure, like every other fact the app
+   * writes without being asked: nothing on screen promises it landed, and a
+   * failed write costs the next visit its panel, never this one. A pane in
+   * no chain (Settings) has no row to write, which is the same no-op.
+   */
+  setActiveTabPanel(panel: TabPanel): void {
+    const pane = this.activePane
+    if (pane) this.setPanePanel(pane, panel)
+  }
+
+  private setPanePanel(pane: Pane, panel: TabPanel): void {
+    const tabId = this.tabIdOfPane(pane)
+    if (!tabId) return
+    // THE WRITE IS A ROUND TRIP, and a person can switch away and back inside
+    // it. Until the chain confirms, the panel they chose is what the tab
+    // shows — otherwise the row as it was a moment ago would undo a click the
+    // person just made. The entry is dropped as soon as the answer agrees
+    // (the store folds it in from the answer), and on a refusal, so it is a
+    // log of unconfirmed writes rather than a second copy of the state.
+    const seq = ++this.panelWriteSeq
+    this.unconfirmedPanels.set(tabId, { panel, seq })
+    // A CHOICE MADE BEFORE THE ROW EXISTS IS KEPT, NOT DROPPED. A tab that
+    // was just opened has an id but no row yet (its create is in flight), and
+    // a Ctrl/Cmd+B in that window is still the person's choice for THAT tab.
+    // The write goes out when the chain carries the row.
+    if (!this.layout.tab(tabId)) {
+      this.panelsAwaitingRow.set(tabId, { panel, seq })
+      return
+    }
+    this.sendPanelWrite(tabId, panel, seq)
+  }
+
+  /** Send one panel write and clear its pending entry when the answer agrees
+   *  (or the write is refused) — but only while that write still owns it. */
+  private sendPanelWrite(tabId: string, panel: TabPanel, seq: number): void {
+    const stillMine = (): boolean => this.unconfirmedPanels.get(tabId)?.seq === seq
+    void this.layout
+      .setTabPanel(tabId, panel.view, panel.collapsed)
+      .then(() => {
+        // A NEWER write owns the entry now: its answer decides, not this one.
+        if (!stillMine()) return
+        const stored = this.layout.tab(tabId)
+        if (
+          stored &&
+          stored.panelView === panel.view &&
+          stored.panelCollapsed === panel.collapsed
+        ) {
+          this.unconfirmedPanels.delete(tabId)
+        }
+      })
+      .catch(() => {
+        if (stillMine()) this.unconfirmedPanels.delete(tabId)
+      })
+  }
+
+  /** Send the panel choices whose tab row has just arrived. Called from the
+   *  chain's own change notification, so the write leaves only once the row
+   *  it names exists. */
+  private flushPanelsAwaitingRow(): void {
+    if (this.panelsAwaitingRow.size === 0) return
+    for (const [tabId, entry] of [...this.panelsAwaitingRow]) {
+      if (!this.layout.tab(tabId)) continue
+      this.panelsAwaitingRow.delete(tabId)
+      this.sendPanelWrite(tabId, entry.panel, entry.seq)
+    }
   }
 
   /**
@@ -3101,13 +3543,19 @@ export class PaneManager {
       ? resolveSshProfileOverlay(this.savedProfiles, { host: dest.host, user: dest.user })
       : null
     const profileId = overlay?.identity === endpoint ? overlay.profileId : ''
+    // The row names no profile, so the saved connection is found by its
+    // endpoint above — and its NAME comes from that same match, because a
+    // reopened tab is the same tab it was before the restart (nocx-ouru5.1.2).
+    const profileName =
+      profileId === '' ? undefined : this.savedProfiles.find((p) => p.id === profileId)?.name
     log.info('nocx: reopening a stored connection', { pane: row.id, endpoint, profileId })
     const pane = this.buildSSHPane(
       { paneId: row.id, registered: Promise.resolve(true) },
-      { profileId, host: dest.host, user: dest.user, port: dest.port },
-      // The tab is named after the endpoint until the session names it,
-      // exactly as a connection opened by hand is named after its host.
-      dest.host || endpoint,
+      { profileId, host: dest.host, user: dest.user, port: dest.port, name: profileName },
+      // The tab is named after the endpoint when the host cannot be read,
+      // and after the connection's name beside its host otherwise — exactly
+      // as a connection opened by hand is named.
+      connectionLabel(profileName, dest.host) || endpoint,
       false,
       // A CONNECTION THE COORDINATOR STILL HOLDS IS TAKEN BACK, not made a
       // second time. Without this the reconnect below would open another
@@ -3250,8 +3698,16 @@ export class PaneManager {
     // A pane the chain does not hold yet carries no placement at all: no
     // group, no indent. It is on screen because the person opened it, and
     // nothing in the backend has an opinion about where it sits.
+    const fromChainSet = new Set(fromChain)
     for (const pane of this.panes) {
-      if (!fromChain.includes(pane)) pane.setStripPlacement({ groupKey: '', depth: 0 })
+      if (!fromChainSet.has(pane)) pane.setStripPlacement({ groupKey: '', depth: 0 })
+      // AND WHETHER THERE IS ANYTHING TO COPY (nocx-ouru5.1.4): a pane the
+      // chain holds has a directory, a connection and a row the backend can
+      // seat a copy beside; a surface the window draws without storing it has
+      // none of the three, so its menu offers no Duplicate. Read here rather
+      // than at the menu because the answer is the chain's, and this is the
+      // one place the chain is mapped onto the rows.
+      pane.setDuplicable(fromChainSet.has(pane))
     }
     // A VIEW PANE BELONGS TO THE UNGROUPED RUN, and to its own place within
     // it. Opening Settings used to put it wherever it was created — the end

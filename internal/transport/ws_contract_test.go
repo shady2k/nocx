@@ -33,6 +33,7 @@ import (
 	"github.com/shady2k/nocx/internal/git"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/helper/consent"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclechannel"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
@@ -1529,41 +1530,70 @@ func TestConnectionsTrustHostKey_OverTheWireConformsToContract(t *testing.T) {
 
 func TestConnectionsSetIntegrationMethod_DTOConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "connections.setIntegrationMethod.schema.json")
-	for _, tc := range []integrationMethodResult{
-		{Fingerprint: "SHA256:abc", Method: "raw"},
-		{Fingerprint: "SHA256:abc", Method: "script", ProfileID: "ssh-1"},
-		{Fingerprint: "SHA256:abc", Method: "helper", ProfileID: "ssh-1"},
-	} {
-		raw, err := json.Marshal(tc)
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
+	for _, method := range []string{"raw", "script", "helper"} {
+		for _, saved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/saved=%t", method, saved), func(t *testing.T) {
+				dto := integrationMethodResult{
+					Fingerprint:        "SHA256:abc",
+					Method:             method,
+					HostRecordSaved:    saved,
+					HelperConsentSaved: method == "helper",
+				}
+				raw, err := json.Marshal(dto)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+				validateJSON(t, schema, raw, "connections.setIntegrationMethod DTO")
+			})
 		}
-		validateJSON(t, schema, raw, "connections.setIntegrationMethod result ("+tc.Method+")")
 	}
 }
 
 func TestConnectionsSetIntegrationMethod_OverTheWireConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "connections.setIntegrationMethod.schema.json")
-	granter := &fakeHelperConsentGranter{}
-	srv := startIntegrationMethodServer(t, granter, nil)
-	conn := connectWS(t, srv)
-	defer conn.Close() //nolint:errcheck
+	for _, saved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("saved=%t", saved), func(t *testing.T) {
+			modes := newHostModeStore(t)
+			if !saved {
+				modes = hostmode.NewStore(log.NewSlogAdapter(nil), refusingDocumentStore{}, "host-modes.json")
+			}
+			srv, _ := startIntegrationMethodServerWithStore(t, &fakeHelperConsentGranter{}, nil, modes)
+			conn := connectWS(t, srv)
+			defer conn.Close() //nolint:errcheck
 
-	resp := jsonrpcCall(t, conn, "connections.setIntegrationMethod", map[string]any{
-		"fingerprint": "SHA256:abc",
-		"method":      "helper",
-	})
-	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct{}       `json:"error,omitempty"`
+			resp := jsonrpcCall(t, conn, "connections.setIntegrationMethod", map[string]any{
+				"fingerprint": "SHA256:abc",
+				"method":      "helper",
+			})
+			var envelope struct {
+				Result json.RawMessage `json:"result"`
+				Error  *struct{}       `json:"error,omitempty"`
+			}
+			if err := json.Unmarshal(resp, &envelope); err != nil {
+				t.Fatalf("unmarshal envelope: %v", err)
+			}
+			if envelope.Error != nil {
+				t.Fatalf("unexpected RPC error: %s", resp)
+			}
+			validateJSON(t, schema, envelope.Result, "connections.setIntegrationMethod result over the wire")
+			var result struct {
+				HostRecordSaved    *bool `json:"hostRecordSaved"`
+				HelperConsentSaved *bool `json:"helperConsentSaved"`
+			}
+			if err := json.Unmarshal(envelope.Result, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.HelperConsentSaved == nil || !*result.HelperConsentSaved {
+				t.Fatalf("want helperConsentSaved=true: %s", resp)
+			}
+			if result.HostRecordSaved == nil || *result.HostRecordSaved != saved {
+				t.Fatalf("want hostRecordSaved=%t: %s", saved, resp)
+			}
+			if mode, ok := modes.Lookup("SHA256:abc"); !ok || mode != hostmode.Helper {
+				t.Fatalf("host record = %q/%v, want helper kept for this run", mode, ok)
+			}
+		})
 	}
-	if err := json.Unmarshal(resp, &envelope); err != nil {
-		t.Fatalf("unmarshal envelope: %v", err)
-	}
-	if envelope.Error != nil {
-		t.Fatalf("unexpected RPC error: %s", resp)
-	}
-	validateJSON(t, schema, envelope.Result, "connections.setIntegrationMethod result over the wire")
 }
 
 // ── the connect-time helper ask (ADR-0068) ──────────────────────────────
@@ -1595,7 +1625,7 @@ func TestOpenHelperConsentAsk_HelperOnly_OverTheWireConformsToContract(t *testin
 	reg := newRegWithStub(logger)
 	ws := NewWSServer(logger, reg,
 		WithHelperSessionOpener(&consentAskHelperOpener{
-			err: NewHelperConsentNeeded("host.example.com:22", "SHA256:trusted", nil),
+			err: NewHelperConsentNeeded("ssh:test:1", "host.example.com:22", "SHA256:trusted", nil),
 		}),
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -1638,6 +1668,11 @@ func TestOpenHelperConsentAsk_HelperOnly_OverTheWireConformsToContract(t *testin
 	if !data.HelperAsk || data.Fingerprint != "SHA256:trusted" || data.HostKey != nil {
 		t.Errorf("data = %+v, want helperAsk with the trusted fingerprint and no hostKey", data)
 	}
+	// The connection the open named rides the ask, so the dialog can say where
+	// the answer can be changed later without guessing from renderer state.
+	if data.ProfileID != "ssh:test:1" {
+		t.Errorf("profileId = %q, want the connection the open named", data.ProfileID)
+	}
 }
 
 // TestOpenHelperConsentAsk_WithHostKey_OverTheWireConformsToContract: the
@@ -1657,7 +1692,7 @@ func TestOpenHelperConsentAsk_WithHostKey_OverTheWireConformsToContract(t *testi
 	}
 	ws := NewWSServer(logger, reg,
 		WithHelperSessionOpener(&consentAskHelperOpener{
-			err: NewHelperConsentNeeded("host.example.com:22", "SHA256:offered", cause),
+			err: NewHelperConsentNeeded("ssh:test:1", "host.example.com:22", "SHA256:offered", cause),
 		}),
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -2153,9 +2188,9 @@ func TestVaultResolveLine_OverTheWireConformsToContract(t *testing.T) {
 // failures that matter most arrive after it. session.integrationChanged owns
 // that question now, and additionalProperties:false is what makes the
 // removal real rather than a comment — a handler that still sent the field
-// would fail here. desiredMode (the resolved destination mode, nocx-mlm7) is
-// present for every session, including local ones — a renderer that
-// defaulted a missing field to "script" would show a raw tab as silently
+// would fail here. integrationMode (the mode the HOST keeps, ADR-727g63tr
+// decision 1) is present for every session, including local ones — a renderer
+// that defaulted a missing field to "script" would show a raw tab as silently
 // integrated. Each of the three mode values must marshal; the schema pins
 // the enum. instanceId + sessionEpoch (nocx-3oupk) name the incarnation
 // and are present on every ack, so the renderer always learns the identity
@@ -2169,13 +2204,13 @@ func TestOpen_DTOConformsToContract(t *testing.T) {
 		"helper": "helper",
 	} {
 		raw, err := json.Marshal(openResult{
-			SessionID:     "0123456789abcdef0123456789abcdef",
-			InstanceID:    "fedcba9876543210fedcba9876543210",
-			SessionEpoch:  1,
-			WorkspaceID:   string(workspace.Default),
-			Cwd:           "~/work",
-			DesiredMode:   mode,
-			EffectiveSize: sizeResultOf(session.Size{Cols: 132, Rows: 43}),
+			SessionID:       "0123456789abcdef0123456789abcdef",
+			InstanceID:      "fedcba9876543210fedcba9876543210",
+			SessionEpoch:    1,
+			WorkspaceID:     string(workspace.Default),
+			Cwd:             "~/work",
+			IntegrationMode: mode,
+			EffectiveSize:   sizeResultOf(session.Size{Cols: 132, Rows: 43}),
 		})
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
@@ -2188,13 +2223,13 @@ func TestOpen_DTOConformsToContract(t *testing.T) {
 	// and the schema's minimum:1 is what makes "never zero" a check rather
 	// than a sentence in a description.
 	noClient, err := json.Marshal(openResult{
-		SessionID:     "0123456789abcdef0123456789abcdef",
-		InstanceID:    "fedcba9876543210fedcba9876543210",
-		SessionEpoch:  1,
-		WorkspaceID:   string(workspace.Default),
-		Cwd:           "~/work",
-		DesiredMode:   "script",
-		EffectiveSize: sizeResultOf(session.DefaultSize()),
+		SessionID:       "0123456789abcdef0123456789abcdef",
+		InstanceID:      "fedcba9876543210fedcba9876543210",
+		SessionEpoch:    1,
+		WorkspaceID:     string(workspace.Default),
+		Cwd:             "~/work",
+		IntegrationMode: "script",
+		EffectiveSize:   sizeResultOf(session.DefaultSize()),
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -2205,12 +2240,12 @@ func TestOpen_DTOConformsToContract(t *testing.T) {
 	// with no size is what the client owning it degraded to, and the
 	// contract has to refuse it rather than carry 0x0 to a renderer.
 	sizeless, err := json.Marshal(openResult{
-		SessionID:    "0123456789abcdef0123456789abcdef",
-		InstanceID:   "fedcba9876543210fedcba9876543210",
-		SessionEpoch: 1,
-		WorkspaceID:  string(workspace.Default),
-		Cwd:          "~/work",
-		DesiredMode:  "script",
+		SessionID:       "0123456789abcdef0123456789abcdef",
+		InstanceID:      "fedcba9876543210fedcba9876543210",
+		SessionEpoch:    1,
+		WorkspaceID:     string(workspace.Default),
+		Cwd:             "~/work",
+		IntegrationMode: "script",
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -2227,7 +2262,7 @@ func TestOpen_DTOConformsToContract(t *testing.T) {
 		"instanceId":             "fedcba9876543210fedcba9876543210",
 		"sessionEpoch":           1,
 		"cwd":                    "~/work",
-		"desiredMode":            "script",
+		"integrationMode":        "script",
 		"effectiveSize":          map[string]any{"cols": 80, "rows": 24, "xpixel": 0, "ypixel": 0},
 		"shellIntegrationReason": "no-secure-temp",
 	})
@@ -2263,31 +2298,6 @@ func (r *openProfileResolver) Resolve(_ string) (string, *ssh.ConnectConfig, err
 	return r.host, &ssh.ConnectConfig{User: "test"}, nil
 }
 
-// openSSHFactory is a session.SSHFactory that records the ConnectOptions the
-// registry built and returns a channel carrying a scripted refusal reason.
-type openSSHFactory struct {
-	channel ssh.Channel
-	host    string
-	opts    []ssh.ConnectOption
-}
-
-func (f *openSSHFactory) Connect(_ context.Context, host string, opts ...ssh.ConnectOption) (ssh.Channel, error) {
-	f.host = host
-	f.opts = append([]ssh.ConnectOption{}, opts...)
-	return f.channel, nil
-}
-
-// reasonChannel overrides the stub channel's reason so the wire actually
-// carries a non-empty refusal.
-type reasonChannel struct {
-	*ssh.StubChannel
-	reason ssh.RefusalReason
-}
-
-func (c *reasonChannel) ShellIntegrationReason() ssh.RefusalReason {
-	return c.reason
-}
-
 // The real method through the real socket: an SSH open with the launcher
 // wired, validated against the schema and asserted to carry the reason the
 // channel reports. Nothing here names a field, so nothing here can omit one;
@@ -2299,14 +2309,14 @@ func TestOpen_OverTheWireConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "open.schema.json")
 
 	reg := session.New(log.NewSlogAdapter(nil), &stubPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(nil))})
-	factory := &openSSHFactory{
-		channel: &reasonChannel{StubChannel: ssh.NewStubChannel(log.NewSlogAdapter(nil)), reason: ssh.ReasonNoSecureTemp},
-	}
-	reg = reg.WithSSHFactory(factory)
+	var handed session.Config
+	opener := stubHelper(reg)
+	opener.channel = func() session.Channel { return newScriptedReason(ssh.ReasonNoSecureTemp) }
+	opener.onOpen = func(cfg session.Config) { handed = cfg }
 
 	ws := NewWSServer(
 		log.NewSlogAdapter(nil), reg,
-		sshHelperOpt(reg),
+		WithHelperSessionOpener(opener),
 		WithProfileResolver(&openProfileResolver{host: "host.example.com"}),
 		WithRemoteLauncher(&fakeRemoteLauncher{}),
 	)
@@ -2338,7 +2348,7 @@ func TestOpen_OverTheWireConformsToContract(t *testing.T) {
 	validateJSON(t, schema, envelope.Result, "open result (real socket)")
 	var got struct {
 		SessionID         string     `json:"sessionId"`
-		DesiredMode       string     `json:"desiredMode"`
+		IntegrationMode   string     `json:"integrationMode"`
 		EffectiveSize     sizeResult `json:"effectiveSize"`
 		AwaitsIntegration bool       `json:"awaitsIntegration"`
 	}
@@ -2396,34 +2406,20 @@ func TestOpen_OverTheWireConformsToContract(t *testing.T) {
 	if status.Shell != string(ssh.ShellAuto) {
 		t.Errorf("shell = %q, want %q for an unpinned remote", status.Shell, ssh.ShellAuto)
 	}
-	// The resolver stamped no mode (openProfileResolver builds a bare
-	// config), so the ack must report the default. A direct-host or
-	// profile-less open is unanswered in exactly the sense a profile that
-	// resolves to nothing is, so it reports the SAME value — read from the
-	// cascade rather than spelled again here, which is what stops this
-	// assertion from drifting away from the resolver the way the ack's own
-	// literal did (ADR-0033).
-	if want := string(profile.DefaultDesiredMode()); got.DesiredMode != want {
-		t.Errorf("desiredMode = %q, want %q (default when the resolver stamps none)", got.DesiredMode, want)
+	// The resolver names no host key, so it stamps no mode
+	// (ADR-727g63tr decision 1), and the ack must report auto — "not yet
+	// answered" (ADR-0033). A direct-host or profile-less open is unanswered
+	// in the same sense, and there is no second default to drift from.
+	if got.IntegrationMode != "auto" {
+		t.Errorf("integrationMode = %q, want auto (nothing answered for this host)", got.IntegrationMode)
 	}
 
 	// The launcher the transport option attached must have reached the
-	// registry's ConnectOptions — the exact chain that was dead before.
-	cfg := &ssh.ConnectConfig{}
-	for _, o := range factory.opts {
-		o(cfg)
-	}
-	if cfg.RemoteLauncher == nil {
-		t.Error("WithRemoteLauncher did not reach the ConnectConfig: RemoteLauncher is nil in the options the SSH factory received")
-	}
-	// And the size the SSH CHANNEL was opened at is the session's, not the
-	// renderer's copy: the transport no longer writes the params onto the
-	// ConnectConfig, so the only way this size can be here is the registry
-	// putting it there (AD-1 — the channel is created at its final size,
-	// never spawned-then-resized).
-	opened := sizeResult{Cols: cfg.Cols, Rows: cfg.Rows, XPixel: cfg.XPixel, YPixel: cfg.YPixel}
-	if want := sizeResultOf(sess.EffectiveSize()); opened != want {
-		t.Errorf("ssh channel opened at %+v, want the session's effective size %+v", opened, want)
+	// config the helper is handed — the exact chain that was dead before, and
+	// the only place a launcher can be built now that the coordinator dials
+	// nothing.
+	if handed.Remote == nil || handed.Remote.RemoteLauncher == nil {
+		t.Error("WithRemoteLauncher did not reach the ConnectConfig the helper was handed: RemoteLauncher is nil")
 	}
 }
 
@@ -2987,7 +2983,11 @@ func TestVaultUnlockRequest_OverTheWireConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "vault.unlockRequest.schema.json")
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithVaultLifecycle(newFakeVaultLifecycle()))
-	ctx := context.Background()
+	// CANCELLABLE, AND CANCELLED (nocx-ouru5.1.16): this test reads the
+	// notification and never answers the ask, so the goroutine below would
+	// wait on it for the rest of the package's run.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -4772,11 +4772,6 @@ func TestGitOpen_OverTheWireConformsToContract_SSHHelper(t *testing.T) {
 	commitSchema := loadSchema(t, "git.commit.schema.json")
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
-	reg.WithSSHFactory(&stubSSHFactory{
-		connectFn: func(_ context.Context, _ string, _ ...ssh.ConnectOption) (ssh.Channel, error) {
-			return ssh.NewStubChannel(logger), nil
-		},
-	})
 	helper := newStubGitFactory()
 	ws := NewWSServer(logger, reg,
 		sshHelperOpt(reg),
@@ -6018,8 +6013,7 @@ func TestAgentAsk_DTOConformsToContract(t *testing.T) {
 
 func TestAgentAsk_OverTheWireConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "agent.ask.schema.json")
-	h := newAskHarness(t, &scriptedAssistantClient{deltas: []string{"hi"}})
-	h.createEndpoint()
+	h := newAskHarness(t, answerScript("hi"))
 	conn := h.conn
 	sid := openLocalSession(t, conn)
 
@@ -6187,8 +6181,7 @@ func TestAgentRunNotifications_OverTheWireConformToContract(t *testing.T) {
 	deltaSchema := loadSchema(t, "agent.runDelta.schema.json")
 	stateSchema := loadSchema(t, "agent.runState.schema.json")
 
-	h := newAskHarness(t, &scriptedAssistantClient{deltas: []string{"hello", "world"}})
-	h.createEndpoint()
+	h := newAskHarness(t, answerScript("hello", "world"))
 	conn := h.conn
 	sid := openLocalSession(t, conn)
 	_, errObj := askOverWire(t, conn, map[string]any{
@@ -6754,7 +6747,8 @@ func TestLedgerReads_DTOsConformToContract(t *testing.T) {
 	effect := "observe"
 	getCases := map[string]ledgerGetResponse{
 		"populated": {
-			Entry: entry,
+			RunFacts: &ledgerRunFactsWire{Model: "actual-model", Usage: &content.RunUsage{Input: 123, Output: 45, CacheRead: 67, CacheWrite: 8}},
+			Entry:    entry,
 			Edges: []ledgerEdgeWire{{
 				From: entry.ID, To: running.ID, Rel: "rerun-of",
 				Payload: json.RawMessage(`{"note":"anything"}`),
@@ -8051,6 +8045,7 @@ func TestSessionIntegrationChanged_BootstrapOutcomesAreReadableOffTheWire(t *tes
 		{"exec refused, the channel alive", ssh.ReasonExecRefused},
 		{"exec accepted and substituted", ssh.ReasonExecSubstituted},
 		{"the SFTP subsystem refused", ssh.ReasonPublishUnavailable},
+		{"the authenticated host key was unavailable", ssh.ReasonHostKeyUnconfirmed},
 		{"the lifecycle channel refused", ssh.ReasonChannelUnavailable},
 		{"an open channel severed mid-frame", ssh.ReasonBootstrapInterrupted},
 		// The bootstrap's own closed set. The first is the one the brief

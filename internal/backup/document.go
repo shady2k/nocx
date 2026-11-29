@@ -7,7 +7,6 @@ import (
 	"github.com/shady2k/nocx/internal/note"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/settings"
-	"github.com/shady2k/nocx/internal/skill"
 	"github.com/shady2k/nocx/internal/snippet"
 )
 
@@ -80,14 +79,6 @@ type NoteStore interface {
 	ReplaceNotes([]note.Note) error
 }
 
-// SkillStore reads and replaces the authored, managed and installed skill
-// trees together with the skills.json enablement document. Builtin skills are
-// embedded in the binary and never belong to a backup.
-type SkillStore interface {
-	Snapshot() (skill.Snapshot, error)
-	RestoreSnapshot(skill.Snapshot) error
-}
-
 // ── Document envelope ────────────────────────────────────────────────────
 
 // Document is the on-disk/wire shape of a nocx backup file.
@@ -104,12 +95,6 @@ type Document struct {
 	// Notes is the notes library at backup time, oldest first. Absent for a
 	// backup written before this section existed, with the same rule.
 	Notes []BackupNote `json:"notes,omitempty"`
-	// Skills is the authored, managed and installed skill library. Absent for
-	// a backup written before this section existed; restore leaves the current
-	// library alone in that case, and the same holds one level down for a
-	// backup written before installed skills travelled — an absent `installed`
-	// decodes as nil and restore writes nothing into that root.
-	Skills *skill.Snapshot `json:"skills,omitempty"`
 }
 
 // BackupNote is the wire shape of one note. The title is deliberately
@@ -156,21 +141,28 @@ type BackupProfile struct {
 // BackupSSHOptions mirrors the current presence-aware SSH options without
 // credential references or secret material.
 type BackupSSHOptions struct {
-	Host              string                    `json:"host,omitempty"`
-	Port              int                       `json:"port,omitempty"`
-	User              string                    `json:"user,omitempty"`
-	Auth              profile.AuthMode          `json:"auth,omitempty"`
-	KeyPath           string                    `json:"keyPath,omitempty"`
-	KeepaliveInterval int                       `json:"keepaliveInterval,omitempty"`
-	KeepaliveCountMax int                       `json:"keepaliveCountMax,omitempty"`
-	ReadyTimeout      int                       `json:"readyTimeout,omitempty"`
-	JumpHost          string                    `json:"jumpHost,omitempty"`
-	AgentForward      bool                      `json:"agentForward,omitempty"`
-	DesiredMode       profile.DesiredMode       `json:"desiredMode,omitempty"`
-	HelperConsent     profile.HelperConsent     `json:"helperConsent,omitempty"`
-	PortDiscovery     profile.PortDiscoveryMode `json:"portDiscovery,omitempty"`
-	Forwards          []profile.ForwardSpec     `json:"forwards,omitempty"`
-	CanBeJumpServer   bool                      `json:"canBeJumpServer,omitempty"`
+	Host              string           `json:"host,omitempty"`
+	Port              int              `json:"port,omitempty"`
+	User              string           `json:"user,omitempty"`
+	Auth              profile.AuthMode `json:"auth,omitempty"`
+	KeyPath           string           `json:"keyPath,omitempty"`
+	KeepaliveInterval int              `json:"keepaliveInterval,omitempty"`
+	ReadyTimeout      int              `json:"readyTimeout,omitempty"`
+	JumpHost          string           `json:"jumpHost,omitempty"`
+	AgentForward      bool             `json:"agentForward,omitempty"`
+	// LegacyMode is READ AND NOTHING ELSE: a backup written before the
+	// integration method became the HOST's (ADR-727g63tr decision 1) carries
+	// `desiredMode` on a connection's options, and a restore has nowhere to put
+	// it — the host record is keyed by a fingerprint a backup does not carry.
+	// The field exists so that document still parses (the decoder refuses
+	// unknown fields, and "your old backup is invalid" is a worse answer than
+	// dropping a value nothing reads). It is never written back: omitempty
+	// drops an empty value, and nothing ever sets it.
+	LegacyMode      string                    `json:"desiredMode,omitempty"`
+	HelperConsent   profile.HelperConsent     `json:"helperConsent,omitempty"`
+	PortDiscovery   profile.PortDiscoveryMode `json:"portDiscovery,omitempty"`
+	Forwards        []profile.ForwardSpec     `json:"forwards,omitempty"`
+	CanBeJumpServer bool                      `json:"canBeJumpServer,omitempty"`
 }
 
 // ── Group DTO ─────────────────────────────────────────────────────────────

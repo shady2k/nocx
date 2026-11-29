@@ -3,6 +3,8 @@ package remoteprobe
 import (
 	_ "embed"
 	"fmt"
+	"path"
+	"strings"
 )
 
 // # The probes, one family at a time
@@ -11,13 +13,6 @@ import (
 // answers it is here, fixed, and carries no caller-supplied shell text — what a
 // caller supplies arrives as an ARGUMENT to a fixed script (the completion
 // probe) or is not supplied at all.
-
-// Sentinel is the fixed framing marker the port probes print first and last. A
-// sample without it is rejected WHOLE: a forced command, a login banner or a
-// policy wrapper can prepend text, and we never scan arbitrary stdout for
-// plausible-looking port numbers. Versioned — bump it when the probe protocol
-// changes, so an old parser rejects new output instead of misreading it.
-const Sentinel = "NOCX-PD/1"
 
 // UnameCommand answers the platform probe (D20): the kernel and machine in one
 // line, which the caller maps onto Go's GOOS/GOARCH vocabulary.
@@ -47,57 +42,6 @@ const HomeFallbackCommand = "cd ~ && pwd"
 // exists to prevent. An implementation trims each answer; an empty result from
 // the last command means the question could not be answered.
 var HomeCommands = []string{HomeCommand, HomeFallbackCommand}
-
-// PortProbe names one rung of the port-discovery ladder. The spellings are
-// internal/discovery's own, because the name is what a person sees reported as
-// "which dialect produced this sample".
-type PortProbe string
-
-const (
-	// PortSS is `ss -H -lntp`, the modern default.
-	PortSS PortProbe = "ss"
-	// PortNetstat is `netstat -lntp`, whose flags are verified by the run
-	// itself rather than hoped for.
-	PortNetstat PortProbe = "netstat"
-	// PortBusyboxNetstat is `netstat -ltn`: busybox's, without -p, so process
-	// evidence is unsupported rather than absent.
-	PortBusyboxNetstat PortProbe = "busybox-netstat"
-	// PortLsof is `lsof -nP -iTCP -sTCP:LISTEN`, which exits 1 when nothing
-	// matches — a valid empty sample rather than a failure.
-	PortLsof PortProbe = "lsof"
-	// PortSockstat is the BSD fallback.
-	PortSockstat PortProbe = "sockstat"
-)
-
-// portCommands is the ladder, in selection order, each with the command that
-// runs it. It is a TABLE and not a switch so that "which probes exist" has one
-// spelling that both the helper's params validation and the caller's ladder
-// read.
-//
-// It is PRIVATE, and that is the invariant rather than tidiness: an exported
-// slice is a closed set any caller could edit at runtime, and this one carries
-// the members the helper's `sample-ports` op validates against. The exported
-// surface is the lookup below, which cannot be rewritten from outside.
-var portCommands = []struct {
-	Probe   PortProbe
-	Command string
-}{
-	{PortSS, sentinelPrintf(`LC_ALL=C ss -H -lntp`)},
-	{PortNetstat, sentinelPrintf(`netstat -lntp`)},
-	{PortBusyboxNetstat, sentinelPrintf(`netstat -ltn`)},
-	{PortLsof, sentinelPrintf(`lsof -nP -iTCP -sTCP:LISTEN`)},
-	{PortSockstat, sentinelPrintf(`sockstat -4 -l`)},
-}
-
-// PortCommand answers the fixed command for one port probe.
-func PortCommand(p PortProbe) (string, bool) {
-	for _, e := range portCommands {
-		if e.Probe == p {
-			return e.Command, true
-		}
-	}
-	return "", false
-}
 
 // CommandNamesPhase names which half of the PATH enumeration to run. They are
 // two commands and not one with a flag: the cheap half runs once per session to
@@ -247,6 +191,60 @@ func CompletionCommand(cwd, line string, pos, limit int, nonce string) string {
 		"NOCXEOF_"+nonce,
 		completionScript,
 	)
+}
+
+// InflateCommand composes the one command that decompresses a file on the far
+// host, in place (nocx-evj4b.1.3).
+//
+// gzip IS THE CHOICE because it is what a host is overwhelmingly likely to have
+// — GNU gzip, BSD gzip, busybox's applet and macOS's own all accept `-d --` —
+// and because `-d` writes the file ITSELF: there is no shell redirection, so no
+// `sh` is required, and the decompressed bytes never travel back over the link
+// (the reason a "read stdout and write it over SFTP" shape was rejected: on a
+// remote host that reads 15.3 MB over the link and writes it back).
+//
+// The path is the caller's, and it is QUOTED here for the reason
+// CompletionCommand's arguments are: it is data, and it cannot become shell
+// syntax. An unusable path answers "" and the caller does not run it.
+//
+// A HOST WITHOUT gzip IS NOT AN ERROR THIS COMMAND CAN HIDE: the remote shell
+// answers 127, the caller sees a non-zero status, and the install falls back to
+// sending the decompressed artifact — the plain upload that was the only path
+// before this existed. Nothing about an install may REQUIRE a tool.
+// InflateAvailableCommand asks whether the host can decompress at all: `command
+// -v gzip` exits 0 when it can and 1 when it cannot.
+//
+// IT IS ASKED BEFORE THE UPLOAD, and that ordering is the whole point of a
+// separate question: learning that gzip is absent AFTER sending the compressed
+// bytes would pay both uploads — ~6 MB and then 19 MB — where the plain upload
+// alone is 19 MB. One command costs a round trip and saves a wasted transfer on
+// exactly the hosts that fall back (nocx-evj4b.1.3).
+const InflateAvailableCommand = "command -v gzip"
+
+// InflateCommand is the availability probe spelled as the one command above when
+// p is empty: one op, one question either way.
+func InflateProbe() string { return InflateAvailableCommand }
+
+func InflateCommand(p string) string {
+	if !UsableInflatePath(p) {
+		return ""
+	}
+	return "gzip -d -- " + ShellQuote(p)
+}
+
+// UsableInflatePath reports whether a path may be handed to InflateCommand: an
+// absolute, clean path to a `.gz` file, with no character that has to be trusted
+// to a remote shell even after quoting. It is conservative on purpose — the
+// caller derives the path from the install directory's own layout
+// (deploy's temp name), so nothing legitimate is excluded.
+func UsableInflatePath(p string) bool {
+	if len(p) < 4 || !strings.HasSuffix(p, ".gz") || !strings.HasPrefix(p, "/") {
+		return false
+	}
+	if path.Clean(p) != p {
+		return false
+	}
+	return !strings.ContainsAny(p, "\x00\n\r")
 }
 
 // CompletionStart and CompletionEnd spell the markers the completion script

@@ -15,6 +15,8 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { decideIntegrationMethod } from './integration-method-decision'
+import { HelperConsentAskQueue } from './host-key-controller'
 // node builtins are untyped here (@types/node is not installed), so the
 // imports sit behind @ts-expect-error and the calls behind a contained
 // no-unsafe disable — the same trade theme-catalogue.test.ts makes at file
@@ -31,12 +33,19 @@ const FRAME_STYLE_ENTRY = resolve(srcDir, 'frame/display.css')
 // header's grid lives here now, not in styles/surfaces/command-block.css —
 // see the "SSH block header" describe block below.
 const COMMAND_BLOCK_FRAME_STYLE_ENTRY = resolve(srcDir, 'styles/components/command-block-frame.css')
+const COMMAND_BLOCK_SURFACE_STYLE_ENTRY = resolve(srcDir, 'styles/surfaces/command-block.css')
 const COMPOSER_STYLE = resolve(srcDir, 'styles/surfaces/composer.css')
 
-import type { PaneIdentity, PaneScreenReading } from './terminal-content'
+import type {
+  HelperConsentAnswer,
+  HelperConsentAskEvidence,
+  PaneIdentity,
+  PaneScreenReading,
+} from './terminal-content'
 import { notifyAiConfigChanged } from './ai-config'
 import type { SessionEffect } from './generated/session.effect'
 import type { Row, SessionFrame } from './generated/session.frame'
+import type { LedgerBlockRowsLine } from './generated/ledger.blockRows'
 import { frameOf, styleOf, wireRowOf, type CellSpec } from './painter/fixtures'
 import type { CellPainter } from './painter/painter'
 import type { CellModel, ScreenSnapshot } from './cell-model'
@@ -74,30 +83,42 @@ import {
 import type { ConnectionCondition } from './connection-condition'
 import {
   LiveSessionUncertainError,
+  PROMPT_BACKSTOP_MS,
+  SUBMIT_GRACE_MS,
   TerminalContent,
   type SnippetFire,
   type TerminalContentHooks,
 } from './terminal-content'
-import { LOCAL_TARGET_ID } from './ports-client'
 import { Pane } from './panes'
 import { SURFACE_TERMINAL, type ContentViewport } from './pane-content'
 import { LifecycleKernel, shouldShowEditor } from './lifecycle/state'
 import { ProfileClient, type SSHProfile } from './profiles'
 import { Dispatcher, RpcError } from './dispatcher'
 import { fixedEndpoint } from './endpoint'
-import type { SessionHandle, SessionRecovery, SessionSize, WSClient } from './ipc'
+import {
+  SessionNotAttachedError,
+  type SessionHandle,
+  type SessionRecovery,
+  type WSClient,
+} from './ipc'
+import type { SessionIntent } from './intent-input'
 import type { SessionIntentResult } from './generated/session.intent'
 import type { SessionSignal } from './generated/session.signal'
 import {
+  openBlockMenuAt,
   blockOutputText,
   createCommandBlock,
   type BlockRecord,
   type RunningBlockActions,
 } from './scrollback/blocks'
-import { storedBlockRowsForSelection } from './scrollback/block-rows'
+import {
+  parseStoredBlockRows,
+  storedBlockRowsForSelection,
+  type StoredBlockRows,
+} from './scrollback/block-rows'
 import type { AgentRunCompletion } from './run-command'
 import { CommandSnapshotStore } from './command-snapshot'
-import type { ActionFacts, DesiredMode } from './capability'
+import type { ActionFacts, HostMode } from './capability'
 import type * as Capability from './capability'
 import type { ScrollbackController } from './scrollback/controller'
 import { pushOverlay, popOverlay } from './ui/overlay/stack'
@@ -386,6 +407,67 @@ async function mountTerminal(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Driving a pane's connection the way the backend does (task 5.5)
+//
+// The store is a real one subscribed to the fixture dispatcher, so these push
+// a real pane.connection document through the real fold. Nothing here reaches
+// into the pane's private state: a test says what the backend observed and the
+// pane reacts as it would in a window.
+
+const CONNECTION_INSTANCE = 'test-instance'
+const connectionEpochs = new Map<string, number>()
+
+function paneIdOf(content: TerminalContent): string {
+  return (content as unknown as { pane: { paneId: string } }).pane.paneId
+}
+
+function publishConnection(
+  client: ClientFake,
+  content: TerminalContent,
+  over: Partial<import('./generated/pane.connection').PaneConnection> = {},
+): void {
+  const paneId = paneIdOf(content)
+  const epoch = (connectionEpochs.get(paneId) ?? 0) + 1
+  connectionEpochs.set(paneId, epoch)
+  const session = (content as unknown as { session: { sessionId: string } | null }).session
+  client._firePaneConnection({
+    paneId,
+    connectionId: 'conn-1',
+    connectionEpoch: epoch,
+    generation: 1,
+    instanceId: CONNECTION_INSTANCE,
+    ...(session !== null ? { sessionId: session.sessionId } : {}),
+    helper: { state: 'serving', action: 'none' },
+    transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+    attempt: { shown: 'none', candidate: 'none', reason: '' },
+    observedAt: new Date().toISOString(),
+    ...over,
+  })
+}
+
+/** The backend's answer that this connection is not usable, with the one
+ *  action it offers. */
+function publishLost(client: ClientFake, content: TerminalContent, endsShells = 1): void {
+  publishConnection(client, content, {
+    transport: { state: 'failed', cause: 'auth-rejected', stateMs: 0 },
+    reconnect: { endsShells },
+  })
+}
+
+function publishStalled(client: ClientFake, content: TerminalContent, endsShells = 1): void {
+  publishConnection(client, content, {
+    transport: { state: 'stalled', stateMs: 45_000, plainShells: endsShells },
+    reconnect: { endsShells },
+  })
+}
+
+function publishConnected(client: ClientFake, content: TerminalContent): void {
+  publishConnection(client, content, {
+    transport: { state: 'connected', stateMs: 1000, plainShells: 1 },
+  })
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Geometry handoff and PTY resize policy (nocx-cwnz0)
 // ═══════════════════════════════════════════════════════════════════════════
 // Two fit drivers share one geometry decision: the presentation delivery
@@ -504,6 +586,76 @@ describe('TerminalContent geometry follows accepted painter frames', () => {
       })
     } finally {
       teardown()
+      rectSpy.mockRestore()
+      style.remove()
+    }
+  })
+
+  it('keeps the opening columns through first output (nocx-evj4b.1.15)', async () => {
+    const style = document.createElement('style')
+    style.textContent = '.cell-metric-probe { line-height: 17px; }'
+    document.head.append(style)
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('cell-metric-probe')) {
+          return { width: 64 * 7, height: 17 } as DOMRect
+        }
+        return Element.prototype.getBoundingClientRect.call(this)
+      })
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('scrollback-area') ? 974 : 0
+      })
+    // jsdom cannot resolve CSS custom properties. Model the stylesheet's
+    // one-cell gutter: the UI font's 1ch fallback is not the terminal cell.
+    const computed = window.getComputedStyle.bind(window)
+    const computedSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+      const result = computed(el)
+      if (!el.classList.contains('scrollback-area')) return result
+      const get = result.getPropertyValue.bind(result)
+      result.getPropertyValue = (name) =>
+        name === '--pane-inline-padding'
+          ? el.closest<HTMLElement>('.pane')?.style.getPropertyValue('--term-cell-width') || '1ch'
+          : get(name)
+      return result
+    })
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        attachToDocument: true,
+        viewportBeforeMount: { width: 996, height: 800 },
+      },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const opening = client.openSession.mock.calls[0][0]
+      expect(opening.cols).toBe(137)
+      const session = sessionOf(content)
+      session.fireScreenFrame(
+        screenFrame(
+          1,
+          Array.from({ length: SCREEN_ROWS }, () => 'x'.repeat(137)),
+          {
+            cols: opening.cols,
+            rows: opening.rows,
+            cellWidthPx: 7,
+            cellHeightPx: 17,
+          },
+        ),
+      )
+      await vi.waitFor(() => expect(paneScreen()?.revision).toBe(1))
+      content.viewportChanged({ width: 996, height: 800 })
+      expect(
+        (content as unknown as { _reportedSize(): { cols: number } })._reportedSize().cols,
+      ).toBe(opening.cols)
+    } finally {
+      teardown()
+      computedSpy.mockRestore()
+      widthSpy.mockRestore()
       rectSpy.mockRestore()
       style.remove()
     }
@@ -780,7 +932,6 @@ describe('SSH open host-key recovery', () => {
           ...routeEvidence,
           storedFingerprint: undefined,
           changed: false,
-          profileId: 'ssh:test:1',
         },
         expect.any(AbortSignal),
       )
@@ -832,11 +983,14 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
             host: 'db.example.com:22',
             fingerprint: 'SHA256:trusted',
             helperAsk: true,
+            // The ask names the connection it belongs to, so the dialog can
+            // say where the answer can be changed later (frame 7).
+            profileId: 'ssh:test:1',
           },
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('script')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'script' })
     const onHostKeyError = vi.fn()
     const client = makeClient({ openSSHSession })
 
@@ -853,8 +1007,8 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         {
           host: 'db.example.com:22',
           fingerprint: 'SHA256:trusted',
-          hostKey: null,
           profileId: 'ssh:test:1',
+          hostKey: null,
         },
         expect.any(AbortSignal),
       )
@@ -891,7 +1045,7 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('helper')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'helper' })
     const onHostKeyError = vi.fn()
     const client = makeClient({ openSSHSession })
 
@@ -916,9 +1070,7 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
             storedFingerprint: undefined,
             key: 'a2V5',
             changed: false,
-            profileId: 'ssh:test:1',
           },
-          profileId: 'ssh:test:1',
         },
         expect.any(AbortSignal),
       )
@@ -966,11 +1118,79 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
     }
   })
 
-  // A hand-typed ssh with no saved connection has nowhere to keep the
-  // answer — connections.setIntegrationMethod writes nothing for it to
-  // persist — so the retry itself must carry the chosen method, for this
-  // session alone (ADR-0069's own words).
-  it('a hand-typed connection with no saved profile carries the chosen method on the retried open', async () => {
+  // ASSERTION 4's VISIBLE HALF (ADR-727g63tr decision 1). The host's record
+  // could not be written: the backend kept the answer for this run and said so,
+  // the renderer's answer carries that sentence, and the pane's head is where a
+  // statement about a host belongs — a toast fades whether or not the fact
+  // still holds, and a silent failure is the soft degrade AGENTS.md forbids.
+  for (const { hostRecordSaved, method } of [
+    { hostRecordSaved: false, method: 'script' as const },
+    { hostRecordSaved: true, method: 'script' as const },
+    { hostRecordSaved: false, method: 'helper' as const },
+  ]) {
+    it(`uses the decision result in the head and reopens without another ask (method=${method}, saved=${hostRecordSaved})`, async () => {
+      const openSSHSession = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new RpcError('method required', -32603, {
+            host: 'db.example.com:22',
+            fingerprint: 'SHA256:trusted',
+            helperAsk: true,
+          }),
+        )
+        .mockImplementation(() => Promise.resolve(makeSession()))
+      const setIntegrationMethod = vi.fn().mockResolvedValue({
+        fingerprint: 'SHA256:trusted',
+        method,
+        hostRecordSaved,
+        helperConsentSaved: method === 'helper',
+      })
+      const queue = new HelperConsentAskQueue((request) => {
+        if (request)
+          void decideIntegrationMethod(request, method, {
+            helperConsentAsks: queue,
+            profileClient: { setIntegrationMethod },
+            setHelperConsentAskBusy: vi.fn(),
+            showToast: vi.fn(),
+          })
+      })
+      const onHelperConsentAsk = vi.fn((evidence: HelperConsentAskEvidence, signal: AbortSignal) =>
+        queue.request(evidence, signal),
+      )
+      const client = makeClient({ openSSHSession })
+      const options = {
+        ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
+        hooks: { onHelperConsentAsk },
+      }
+      const first = await mountTerminal(makeClipboard(), options, client)
+      try {
+        expect(openSSHSession).toHaveBeenCalledTimes(2)
+        const note =
+          method === 'helper'
+            ? `The helper method is in force for this host, but the host’s method was not saved. Permission to deploy the helper was saved and can be reused after a restart without asking again.`
+            : `The method is in force for this host, but the host’s method was not saved. After a restart, nocx will use the previously saved method (or Auto if none) and any permission already saved for this machine.`
+        if (hostRecordSaved) expect(first.tab.pane.textContent).not.toContain(note)
+        else await vi.waitFor(() => expect(first.tab.pane.textContent).toContain(note))
+        const second = await mountTerminal(makeClipboard(), options, client)
+        try {
+          expect(openSSHSession).toHaveBeenCalledTimes(3)
+          expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+          expect(setIntegrationMethod).toHaveBeenCalledTimes(1)
+        } finally {
+          second.teardown()
+        }
+      } finally {
+        first.teardown()
+      }
+    })
+  }
+
+  // THE RETRY CARRIES NO METHOD (ADR-727g63tr decision 1). The answer was
+  // recorded for the HOST by the fingerprint the ask named, so the second open
+  // reads the same record the first would have — there is no per-connection or
+  // per-open copy left to carry, and a parameter that carried one would be a
+  // second place the choice lives.
+  it('a hand-typed connection retries the same open, with the host record holding the answer', async () => {
     const openSSHSessionByHost = vi
       .fn()
       .mockRejectedValueOnce(
@@ -985,7 +1205,7 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('script')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'script' })
     const client = makeClient({ openSSHSessionByHost })
 
     const { teardown } = await mountTerminal(
@@ -998,10 +1218,9 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
     )
     try {
       expect(openSSHSessionByHost).toHaveBeenCalledTimes(2)
-      // First attempt: no override, since nothing has been answered yet.
-      expect(openSSHSessionByHost.mock.calls[0][4]).toBeUndefined()
-      // Retry: the method just chosen rides this open alone.
-      expect(openSSHSessionByHost.mock.calls[1][4]).toBe('script')
+      expect(openSSHSessionByHost.mock.calls[1][0]).toEqual(openSSHSessionByHost.mock.calls[0][0])
+      expect(openSSHSessionByHost.mock.calls[1][1]).toBe('db.example.com')
+      expect(JSON.stringify(openSSHSessionByHost.mock.calls[1][0])).not.toContain('desiredMode')
     } finally {
       teardown()
     }
@@ -1598,25 +1817,143 @@ describe('the terminal keyboard sends physical key intents', () => {
 })
 
 describe('clipboard paste into the live terminal uses session intents', () => {
-  it.each([
-    ['right-click', 'contextmenu', undefined],
-    ['middle-click', 'mousedown', 1],
-  ])('%s queues one paste intent instead of using xterm', async (_name, eventType, button) => {
+  it('middle-click queues one paste intent instead of using xterm', async () => {
     const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
     const { content, teardown } = await mountTerminal(clipboard)
     try {
       const session = sessionOf(content)
       const target = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
       target.dispatchEvent(
-        eventType === 'contextmenu'
-          ? new MouseEvent(eventType, { bubbles: true, cancelable: true })
-          : new MouseEvent(eventType, { bubbles: true, cancelable: true, button }),
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 }),
       )
       await vi.waitFor(() => expect(clipboard.readText).toHaveBeenCalledOnce())
       await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', 'clipboard text'))
       expect(session.send).not.toHaveBeenCalled()
     } finally {
       teardown()
+    }
+  })
+})
+
+// nocx-a9x6u, owner 2026-11-08: «уберем вставку по клику правой кнопкой мыши».
+// The pane pasted its clipboard on every right-click — into the editor or into
+// the running program — and a person right-clicking a block got their clipboard
+// in the command they were about to run.
+describe('a right-click in the terminal is not a paste', () => {
+  it('pastes nothing at the pane, and queues no intent', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
+    const { content, teardown } = await mountTerminal(clipboard)
+    try {
+      const session = sessionOf(content)
+      const target = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const event = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 40,
+        clientY: 20,
+      })
+      target.dispatchEvent(event)
+      expect(event.defaultPrevented, 'the WebView menu is not ours either').toBe(true)
+      // Nothing was read, so nothing could have been pasted: a read is the
+      // first thing the old handler did.
+      expect(clipboard.readText).not.toHaveBeenCalled()
+      expect(session.intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('the menu a right-click opens keeps the keyboard once the gesture ends', async () => {
+    // Found by the e2e, not by this file: a right-click opens the menu
+    // BETWEEN the press and its release, so the pane's focus bounce — armed
+    // by the press — fired at the release and took the keyboard out of the
+    // row the menu had just focused. The menu was visible and dead: Escape
+    // and the arrows reached the composer instead (nocx-a9x6u). A menu row is
+    // an owner the gesture chose, like the ⋮ it duplicates.
+    const mounted = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    try {
+      const ed = mounted.ed
+      mounted.content.setVisible(true)
+      ed.show()
+      // The bounce only runs while the editor is up; without this premise the
+      // assertion below would hold on a product where the bounce never ran.
+      expect(ed.isVisible).toBe(true)
+      const scrollback = scrollbackFor(mounted.content)
+      const block = createCommandBlock(
+        'command',
+        1,
+        'echo menu-focus',
+        '~',
+        '',
+        '<span class="term-line">menu-focus-output</span>',
+        10,
+        0,
+        'success',
+        () => scrollback.scrollbackInner,
+        () => {},
+        new CommandSnapshotStore(),
+        'shell',
+      )
+      scrollback.scrollbackInner.appendChild(block)
+
+      expect(openBlockMenuAt(block, 120, 40)).toBe(true)
+      const row = document.querySelector<HTMLElement>(
+        '[data-testid="block-actions-menu"] [role="menuitem"]',
+      )
+      expect(row).not.toBeNull()
+      expect(document.activeElement).toBe(row)
+
+      // The bounce runs on a focusin inside the pane, whoever the keyboard is
+      // on; with a menu open that keyboard is the menu's.
+      scrollback.scrollbackInner.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      expect(document.activeElement).toBe(row)
+    } finally {
+      mounted.teardown()
+    }
+  })
+
+  it('on a block it opens that block’s own menu at the pointer, and still pastes nothing', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
+    const mounted = await mountTerminal(clipboard)
+    try {
+      const session = sessionOf(mounted.content)
+      mounted.content.setVisible(true)
+      const scrollback = scrollbackFor(mounted.content)
+      const block = createCommandBlock(
+        'command',
+        1,
+        'echo right-click',
+        '~',
+        '',
+        '<span class="term-line">right-click-output</span>',
+        10,
+        0,
+        'success',
+        () => scrollback.scrollbackInner,
+        () => {},
+        new CommandSnapshotStore(),
+        'shell',
+      )
+      scrollback.scrollbackInner.appendChild(block)
+      block.querySelector('.term-line')!.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 40,
+        }),
+      )
+
+      const menu = document.querySelector<HTMLElement>('[data-testid="block-actions-menu"]')
+      expect(menu, 'the block’s ⋮ menu, opened by the pointer').not.toBeNull()
+      const rows = [...menu!.querySelectorAll<HTMLElement>('.ui-context-menu__item')].map(
+        (row) => row.dataset.itemId,
+      )
+      expect(rows).toEqual(['copy-command', 'copy-output', 'copy-all', 'wrap'])
+      expect(clipboard.readText).not.toHaveBeenCalled()
+      expect(session.intent).not.toHaveBeenCalled()
+    } finally {
+      mounted.teardown()
     }
   })
 })
@@ -2498,10 +2835,10 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
   /** A client whose SSH open session carries the given destination mode.
    *  The refusal reason no longer rides the ack (nocx-dvql) — it arrives on
    *  session.integrationChanged, which the integration tests drive. */
-  const clientWithPolicy = (desiredMode: DesiredMode): ClientFake => {
+  const clientWithPolicy = (integrationMode: HostMode): ClientFake => {
     const client = makeClient({
       openSSHSession: vi.fn(() => {
-        const s = makeSession({ desiredMode })
+        const s = makeSession({ integrationMode })
         client._sessions.push(s)
         return Promise.resolve(s)
       }),
@@ -2664,9 +3001,9 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
 
-      // Enter during startup keeps the draft intact; neither a paste nor a
-      // newline may reach the shell before prompt_ready.
-      expect(view.state.doc.toString()).toBe('sleep 20')
+      // Enter during startup takes the line out of the composer and holds it;
+      // neither a paste nor a newline may reach the shell before prompt_ready.
+      expect(view.state.doc.toString()).toBe('')
       expect(session.intent).not.toHaveBeenCalled()
       expect(session.send).not.toHaveBeenCalled()
       expect(client.dispatcher.call).not.toHaveBeenCalled()
@@ -2674,7 +3011,7 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       await vi.waitFor(() =>
         expect(session.intent.mock.calls).toEqual([
-          ['paste', 'sleep 20'],
+          ['paste', 'sleep 20', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -2717,6 +3054,1845 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  // nocx-evj4b.1.6, AS AMENDED BY THE OWNER (2026-11-10; nocx-evj4b.1.8): a
+  // plain sh never reaches prompt_ready, so the startup composer's submits are
+  // held against a prompt that will never come. Every Enter there is still its
+  // own command — the draft empties for each — but the lines are NOT written
+  // into a pty nobody proved ready; they come back to the composer, in order,
+  // and the person submits them at the prompt they can see.
+  it('every submit held during startup comes back to the composer when the shell settles conventional', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      client.dispatcher.call.mockClear()
+
+      const lines = Array.from({ length: 5 }, (_, i) => `echo probe-${i}`)
+      for (const line of lines) {
+        editor.insertText(line)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        // Taken, not vetoed: the line left the composer for the host's queue,
+        // so the next Enter is a new command rather than the same draft again.
+        expect(view.state.doc.toString()).toBe('')
+      }
+      // Nothing may reach the pty while the shell is still proving itself.
+      expect(session.intent).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      // THE QUEUE'S PROMISE CANNOT BE KEPT: no prompt is coming, so nothing
+      // is written; the five lines are the person's draft again.
+      await vi.waitFor(() => expect(editor.getDoc()).toBe(lines.join('\n')))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each(['before-settlement', 'after-settlement'] as const)(
+    'submits the restored startup draft exactly once with attachment %s',
+    async (attachmentOrder) => {
+      const session = makeSession({ awaitsIntegration: true })
+      const client = makeClient()
+      client.openSession.mockResolvedValue(session)
+      const fireIntegration = integrationHandler(client, session)
+      const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const line = 'echo after-the-prompt'
+      try {
+        content.setVisible(true)
+        fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+        ed.insertText(line)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        expect(ed.getDoc()).toBe('')
+        expect(session.intent).not.toHaveBeenCalled()
+        if (attachmentOrder === 'before-settlement') session.fireAttachment({ kind: 'attached' })
+        fireIntegration({
+          sessionId: session.sessionId,
+          status: 'conventional',
+          reason: 'unsupported-shell',
+          shell: '/bin/sh',
+        })
+        if (attachmentOrder === 'after-settlement') session.fireAttachment({ kind: 'attached' })
+        expect(ed.getDoc()).toBe(line)
+        expect(ed.isVisible).toBe(true)
+        expect(session.intent).not.toHaveBeenCalled()
+
+        // Invariant: one submitted draft produces one paste and one Enter,
+        // regardless of attachment/startup release ordering. The draft is
+        // already here; typing it again would submit a different, doubled line.
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        await vi.waitFor(() =>
+          expect(session.intent.mock.calls).toEqual([
+            ['paste', line],
+            ['key', 'enter'],
+          ]),
+        )
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it.each([
+    ['attachment', 'geometry', 'startup'],
+    ['attachment', 'startup', 'geometry'],
+    ['geometry', 'attachment', 'startup'],
+    ['geometry', 'startup', 'attachment'],
+    ['startup', 'attachment', 'geometry'],
+    ['startup', 'geometry', 'attachment'],
+  ])('writes one startup submit once in release order %s, %s, %s', async (...order) => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    let applyGeometry!: () => void
+    const geometry = new Promise<'applied'>((resolve) => {
+      applyGeometry = () => resolve('applied')
+    })
+    session.resizeApplied.mockReturnValue(geometry)
+    const line = 'echo exactly once'
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    try {
+      content.setVisible(true)
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      holdOne(ed, view, line)
+      expect(session.intent).not.toHaveBeenCalled()
+      for (const event of order) {
+        if (event === 'attachment') session.fireAttachment({ kind: 'attached' })
+        if (event === 'geometry') applyGeometry()
+        if (event === 'startup') {
+          lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+        }
+        await Promise.resolve()
+      }
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls).toEqual([
+          ['paste', line, 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      // Repeated attachment/prompt facts must not present the line again.
+      session.fireAttachment({ kind: 'attached' })
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await Promise.resolve()
+      expect(session.intent).toHaveBeenCalledTimes(2)
+    } finally {
+      applyGeometry()
+      teardown()
+    }
+  })
+
+  /** Type one line into the composer and press Enter; the line leaves for the
+   *  host's queue, so the draft must be empty afterwards. */
+  const holdOne = (editor: CommandEditor, view: EditorView, line: string): void => {
+    editor.insertText(line)
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+    expect(view.state.doc.toString()).toBe('')
+  }
+
+  /** The dispatcher's lifecycle.submitAttempt seam, programmed per call: the
+   *  release has to survive one attempt landing late while the next is refused
+   *  (sequence 2 of the review). */
+  function attemptScript(
+    client: ClientFake,
+    answers: Array<() => Promise<unknown>>,
+  ): { calls: () => number } {
+    let n = 0
+    const previous = client.dispatcher.call.getMockImplementation()
+    client.dispatcher.call.mockImplementation((method: string, params?: unknown) => {
+      if (method !== 'lifecycle.submitAttempt') {
+        // EVERYTHING ELSE STAYS THE FIXTURE'S ANSWER. The connection owner's
+        // `pane.reconnect` and `open` travel this seam too (task 5.5), and a
+        // script for one method must not become a refusal of the other.
+        return previous
+          ? previous(method, params)
+          : Promise.reject(new RpcError('no store wired (fake)', -32601))
+      }
+      const answer = answers[Math.min(n, answers.length - 1)]
+      n += 1
+      return answer()
+    })
+    return { calls: () => n }
+  }
+
+  // REVIEW FINDING 1 (P1): a Ctrl-C while startup is held must take the held
+  // commands with it. The cancel handler sent the key but left the queue, so
+  // the line the person withdrew ran anyway when the session settled.
+  it('a cancel while startup is held drops every held command (sequence 1)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'echo one')
+      holdOne(editor, view, 'echo two')
+      expect(session.intent).not.toHaveBeenCalled()
+
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+      // The key still reaches the shell — the person interrupted it — and the
+      // commands held for that shell are withdrawn with the same gesture.
+      expect(session.intent.mock.calls).toEqual([['key', 'Ctrl+c']])
+
+      session.intent.mockClear()
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(session.intent).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a submit at an integrated prompt is never bracketed pasted (nocx-evj4b.1.2)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    attemptScript(client, [
+      () =>
+        Promise.resolve({
+          id: 'att-1',
+          domain: 'd1',
+          state: 'open',
+          command: 'echo hi',
+          cwd: '',
+          host: '',
+          origin: 'app',
+          startedAt: '2026-08-08T12:00:00Z',
+        }),
+    ])
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'integrated', shell: '/bin/bash' })
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      session.intent.mockClear()
+      holdOne(editor, view, 'echo hi')
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] === 'paste')).toEqual([
+          ['paste', 'echo hi', 'bare'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it("a submit to a program inside a block is framed by that program's own mode (nocx-evj4b.1.2)", async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'integrated', shell: '/bin/bash' })
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-prog', state: 'open', origin: 'shell', command: 'python3', cwd: '' },
+      })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'print(1)')
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] === 'paste')).toEqual([
+          ['paste', 'print(1)'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // THE QUEUE IS A PROMISE (owner, 2026-11-10; nocx-evj4b.1.8). A line held
+  // against the prompt a live domain will announce is not delivered when the
+  // startup settles some other way — the far pty is still cooked and its
+  // startup chain can read stdin. It goes back to the person's draft.
+  it('returns a held line to the composer when the startup settles conventional (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'echo kept')
+      expect(session.intent).not.toHaveBeenCalled()
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(editor.getDoc(), "the line the queue could not deliver is the person's draft").toBe(
+        'echo kept',
+      )
+      expect(session.intent).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('restores the reference-intact line, never the resolved secret (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return Promise.resolve({
+          line: 'curl -H "Authorization: Bearer s3cr3t"',
+          refs: [{ name: 'token', resolved: true }],
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      editor.insertText('curl {{secret:token}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      expect(view.state.doc.toString()).toBe('')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      // THE PERSON'S OWN TEXT. The resolved line is the pty's, never the
+      // draft's: 'curl {{secret:token}}' must come back with the reference
+      // intact, not with the token in clear.
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('curl {{secret:token}}'))
+      expect(editor.getDoc()).not.toContain('s3cr3t')
+
+      // AND A RESUBMIT RECORDS THE SAME TEXT, never the secret.
+      const attempts: unknown[] = []
+      client.dispatcher.call.mockImplementation((method: string, params: unknown) => {
+        if (method !== 'lifecycle.submitAttempt') {
+          return Promise.reject(new Error('no store wired (fake)'))
+        }
+        attempts.push(params)
+        return Promise.resolve({
+          id: 'att-1',
+          domain: 'd1',
+          state: 'open',
+          command: '',
+          cwd: '',
+          host: '',
+          origin: 'app',
+          startedAt: '2026-08-08T12:00:00Z',
+        })
+      })
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() => expect(attempts).toHaveLength(1))
+      expect((attempts[0] as { command?: string }).command).toBe('curl {{secret:token}}')
+      expect(JSON.stringify(attempts[0])).not.toContain('s3cr3t')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a submit whose secret resolves after the startup settled stays in the composer (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'curl -H "Authorization: Bearer s3cr3t"',
+          refs: [{ name: 'token', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      editor.insertText('curl {{secret:token}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // The verdict is in flight and the startup settles without a prompt.
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      releaseResolve()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+
+      // THE PERSON'S TEXT, STILL THEIRS: the verdict that resolved after the
+      // startup ended is not a licence to write into a pty nobody proved.
+      expect(editor.getDoc()).toBe('curl {{secret:token}}')
+      expect(editor.getDoc()).not.toContain('s3cr3t')
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a vetoed reference draft is visible even when focus has moved (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'curl -H "Authorization: Bearer s3cr3t"',
+          refs: [{ name: 'token', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      editor.insertText('curl {{secret:token}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // FOCUS MOVES WHILE THE VERDICT IS IN FLIGHT — the window this rule is
+      // for: the line is the person's, but the keyboard is not in the editor.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      releaseResolve()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+
+      expect(editor.getDoc()).toBe('curl {{secret:token}}')
+      expect(editor.isVisible, 'the vetoed line is on screen, not in a hidden draft').toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a shell draft restored while Ask was active is visible once the shell is shown (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    const inputTargets = (content as unknown as { inputTargets: { setActive(id: string): void } })
+      .inputTargets
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      holdOne(editor, view, 'echo shell-line')
+      inputTargets.setActive('agent')
+      editor.insertText('what did that print?')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(editor.getDoc()).toBe('what did that print?')
+
+      // BACK TO THE SHELL: the draft is loaded AND the composer comes back
+      // with it. One rule, whichever path restored the draft.
+      inputTargets.setActive('shell')
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo shell-line'))
+      expect(editor.isVisible, 'the restored shell draft is on screen').toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a live-grid click cannot bypass the restored composer with raw typing', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      holdOne(editor, view, 'echo restored')
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo restored'))
+      expect(editor.isVisible).toBe(true)
+      session.intent.mockClear()
+
+      const live = tab.pane.querySelector<HTMLElement>('.terminal-live-container')!
+      expect(live).not.toBeNull()
+      live.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
+      live.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }))
+      live.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, bubbles: true }))
+      // jsdom has no native character insertion. Deliver the input event only
+      // to the textarea if the real pointer route actually gave it focus.
+      const holder = document.activeElement as HTMLElement
+      holder.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', bubbles: true, cancelable: true }),
+      )
+      if (holder instanceof HTMLTextAreaElement) {
+        holder.value = 'x'
+        holder.dispatchEvent(
+          new InputEvent('input', { data: 'x', inputType: 'insertText', bubbles: true }),
+        )
+      }
+      // Wait for the input queue to finish before making a negative assertion.
+      await vi.waitFor(() =>
+        expect((content as unknown as { _sessionCallSending: boolean })._sessionCallSending).toBe(
+          false,
+        ),
+      )
+      expect(editor.getDoc()).toBe('echo restored')
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(view.contentDOM.contains(document.activeElement)).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a restored draft keeps the composer on screen until it is submitted or cleared (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      holdOne(editor, view, 'echo stays')
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/bash',
+      })
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo stays'))
+      // THE PROJECTION THAT HID THE COMPOSER IS THE ONE THAT MUST KEEP IT: a
+      // draft restored without focus was hidden in the same update, and the
+      // person's line vanished into an invisible box.
+      expect(editor.isVisible, 'the restored draft is on screen').toBe(true)
+
+      // A later non-ready fact does not take it away either.
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/bash',
+      })
+      await Promise.resolve()
+      expect(editor.isVisible).toBe(true)
+
+      // The person's own submit empties the draft, and the composer's keep
+      // ends with it.
+      editor.clear()
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/bash',
+      })
+      await Promise.resolve()
+      expect(editor.isVisible).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('restores the held lines ahead of a newer draft, as one draft (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      holdOne(editor, view, 'echo A')
+      // A NEWER DRAFT, typed while the startup was still settling.
+      editor.insertText('echo B')
+      expect(editor.getDoc()).toBe('echo B')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo A\necho B'))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('restores a held shell line into the shell draft, not the question being typed (nocx-evj4b.1.8)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    const inputTargets = (content as unknown as { inputTargets: { setActive(id: string): void } })
+      .inputTargets
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      holdOne(editor, view, 'echo A')
+      // The person reached for the assistant while the shell was starting.
+      inputTargets.setActive('agent')
+      editor.insertText('what did that print?')
+      expect(editor.getDoc()).toBe('what did that print?')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      // The question's draft is untouched: the shell's line is not a question.
+      expect(editor.getDoc()).toBe('what did that print?')
+
+      inputTargets.setActive('shell')
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo A'))
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW FINDING 2 (P1): the release started both submissions at once. A's
+  // attempt opened and waited; B's was refused because the lane was running,
+  // and the refusal wrote B immediately — ahead of A, which then wrote second.
+  // The next held command must not be submitted until the previous one's
+  // delivery has resolved.
+  it('the release submits the next held command only after the previous delivery resolved (sequence 2)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'echo A')
+      holdOne(editor, view, 'echo B')
+
+      const script = attemptScript(client, [
+        () => aAttempt,
+        () => Promise.reject(new Error('the lane is already running')),
+      ])
+
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+      // A's delivery has not resolved, so B has not even been asked for.
+      expect(session.intent).not.toHaveBeenCalled()
+
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'echo A',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo A', 'bare'],
+          ['key', 'enter'],
+          ['paste', 'echo B', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(script.calls()).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW FINDING 3 (P2), AS AMENDED BY THE OWNER (2026-11-10;
+  // nocx-evj4b.1.8): a shell command held during startup is not delivered when
+  // the startup settles conventional — it comes back to the composer — and it
+  // still never becomes an assistant question just because the person opened
+  // Ask meanwhile.
+  it('a held command comes back to the composer, never to another target (sequence 3)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      client.dispatcher.call.mockClear()
+      holdOne(editor, view, 'echo for-the-shell')
+      // The person reaches for the assistant while the shell is still proving
+      // itself.
+      ;(
+        content as unknown as { inputTargets: { setActive(id: string): void } }
+      ).inputTargets.setActive('agent')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      // THE SHELL'S LINE IS NOT A QUESTION (nocx-evj4b.1.8): with Ask active
+      // it goes into the SHELL's draft, not into the editor showing Ask. The
+      // comment's own claim — that a shell command never becomes a question —
+      // is now true of the draft as well as of the wire.
+      const inputTargets = (content as unknown as { inputTargets: { setActive(id: string): void } })
+        .inputTargets
+      inputTargets.setActive('shell')
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo for-the-shell'))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      // and nothing became a question for the assistant
+      expect(client.dispatcher.call.mock.calls.filter((c) => String(c[0]) === 'agent.ask')).toEqual(
+        [],
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW FINDING 4 (P2): a line carrying a reference resolves over the wire,
+  // and the host queued the resolved original at the moment the verdict
+  // arrived — even when the person had edited the draft while it resolved. The
+  // stale command then ran at the settle.
+  it('an edit during reference resolution keeps the command out of the queue (sequence 4)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'echo resolved',
+          refs: [{ name: 'x', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      editor.insertText('echo {{secret:x}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // The verdict is in flight; the person's newer text is the draft.
+      editor.insertText(' !')
+      expect(editor.getDoc()).toBe('echo {{secret:x}} !')
+      releaseResolve()
+      // Drain the verdict chain (vault promise -> planSubmit -> the host's
+      // decision): microtasks only, no I/O, so a handful of awaits settles it.
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+      expect(client.call).toHaveBeenCalledWith('vault.resolveLine', {
+        line: 'echo {{secret:x}}',
+      })
+      expect(editor.getDoc()).toBe('echo {{secret:x}} !')
+
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(session.intent).not.toHaveBeenCalled()
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 2, FINDING 1 (P1): the interrupt that arrives while a
+  // released command is still being delivered. The first held line is out or
+  // on its way, the second is still queued; Ctrl-C from the GRID is not the
+  // composer's cancel, so the queue was left alone and the withdrawn line ran
+  // at the next prompt. A real tty flushes type-ahead on SIGINT; so must every
+  // interrupt of the pane.
+  it('a grid Ctrl-C drops the commands still held behind a delivery (sequence 6)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'sleep 60')
+      holdOne(editor, view, 'echo unwanted')
+      const script = attemptScript(client, [() => aAttempt])
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+      // A is opening its attempt; B has not been submitted — the queue still
+      // holds it, which is the state the interrupt must flush.
+      expect(session.intent).not.toHaveBeenCalled()
+
+      // The GRID's Ctrl-C: a key intent, not the composer's cancel.
+      typeIntoPane(content, '\x03')
+
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'sleep 60',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] === 'paste')).toEqual([
+          ['paste', 'sleep 60', 'bare'],
+        ]),
+      )
+      // The next prompt releases nothing: the withdrawn line went with the
+      // keystroke.
+      session.intent.mockClear()
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd2', epoch: 2 })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(session.intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // The same rule for the SIGNAL form of the gesture — the block's Stop or
+  // Interrupt, which never passes through the composer. One owner
+  // (signalActiveCommand) drops the queue whatever else the signal does.
+  it('a block Stop drops the commands still held behind a delivery (sequence 7)', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'sleep 60')
+      holdOne(editor, view, 'echo unwanted')
+      const script = attemptScript(client, [() => aAttempt])
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+
+      ;(content as unknown as { signalActiveCommand(s: string): void }).signalActiveCommand('stop')
+
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'sleep 60',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] === 'paste')).toEqual([
+          ['paste', 'sleep 60', 'bare'],
+        ]),
+      )
+      session.intent.mockClear()
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd2', epoch: 2 })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(session.intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 4, FINDING 1 (P1): a command whose write is still in flight
+  // when its session is lost must never land in the socket's replacement. The
+  // write happens after the attempt round trip, and .sendIntent uses
+  // THIS.session — the new one — so an unfenced write reconnects a command into
+  // a shell nobody typed it for.
+  it('a local pane shows the ordinary open offer only after an interrupted session is confirmed ended by restart', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        ((fact: import('./generated/exit').Exit) => void) | undefined
+      expect(exit).toBeDefined()
+      const identity = {
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+      }
+      const head = () =>
+        (content as unknown as { _connectionHead: { element: HTMLElement } | null })._connectionHead
+      expect(head()).toBeNull()
+      exit!({ ...identity, cause: 'interrupted' })
+      expect(head()).toBeNull()
+      expect(await content.pressReconnect()).toBe(false)
+      exit!({ ...identity, cause: 'backend-restarted' })
+      await vi.waitFor(() => expect(head()?.element.textContent).toContain('Reconnect'))
+      expect(tab.pane.firstChild).toBe(head()?.element)
+      const before = client.dispatcher.call.mock.calls.length
+      const openedBefore = client.openSession.mock.calls.length
+      expect(await content.pressReconnect()).toBe(true)
+      expect(head()).toBeNull()
+      expect(client.openSession).toHaveBeenCalledTimes(openedBefore + 1)
+      expect(client._sessions[client._sessions.length - 1]?.sessionId).not.toBe(session.sessionId)
+      const calls = client.dispatcher.call.mock.calls.slice(before)
+      expect(calls.some(([method]) => method === 'pane.reconnect')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each([
+    { profileId: 'saved-route', host: 'example.test' },
+    { profileId: '', host: 'unsaved.example' },
+  ])('a backend restart end opens again through its persisted route $host', async (route) => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: route,
+      },
+      client,
+    )
+    try {
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        ((fact: import('./generated/exit').Exit) => void) | undefined
+      expect(exit).toBeDefined()
+      expect(await content.pressReconnect()).toBe(false)
+      exit!({
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+        cause: 'backend-restarted',
+      })
+      await vi.waitFor(() =>
+        expect(
+          (content as unknown as { _connectionHead: { element: HTMLElement } })._connectionHead
+            .element.textContent,
+        ).toContain('Reconnect'),
+      )
+      const before = client.dispatcher.call.mock.calls.length
+      expect(await content.pressReconnect()).toBe(true)
+      const calls = client.dispatcher.call.mock.calls.slice(before)
+      expect(calls.some(([method]) => method === 'pane.reconnect')).toBe(false)
+      expect(calls).toEqual(
+        expect.arrayContaining([
+          expect.arrayContaining([
+            'open',
+            expect.objectContaining(
+              route.profileId
+                ? { kind: 'ssh', profileId: route.profileId }
+                : { kind: 'ssh', host: route.host },
+            ),
+          ]),
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a released command whose session is replaced before its write is dropped (sequence 8)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const fireIntegration = integrationHandler(client, session)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      session.intent.mockClear()
+      session.send.mockClear()
+      holdOne(editor, view, 'echo for-the-old-shell')
+      const script = attemptScript(client, [() => aAttempt])
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+
+      // The session is lost and the pane reconnects to a REPLACEMENT.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      expect(onExit).toBeDefined()
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      const replacement = client._sessions[client._sessions.length - 1]
+      expect(replacement.sessionId).not.toBe(session.sessionId)
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+
+      // The attempt the OLD session opened settles now. Its write must not go
+      // anywhere: the command was held for a session that is gone.
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'echo for-the-old-shell',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replacement.intent).not.toHaveBeenCalled()
+      expect(replacement.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 5, FINDING 1 (P1): the input state a lost session left behind.
+  // A released command's write is fenced now, but the window it armed
+  // (`_heldRaw`) outlives it: keys typed into the grid while the write was
+  // pending stay held, and the NEXT submit — in the replacement session —
+  // takes that window and flushes the dead session's keystrokes into the new
+  // shell. A cancelled window would instead suppress the new submit. The
+  // class: every piece of per-session input state is reset at the bind
+  // boundary.
+  it('state held for a lost session is not replayed into its replacement (sequence 9)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const fireIntegration = integrationHandler(client, session)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      // INTEGRATED, then the prompt: the grid is live from here (while
+      // `starting` it refuses every key, which is not the state under test).
+      fireIntegration({ sessionId: session.sessionId, status: 'integrated', shell: '/bin/bash' })
+      session.intent.mockClear()
+      holdOne(editor, view, 'echo A')
+      const script = attemptScript(client, [() => aAttempt])
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+
+      // A's bytes are still on their way, so the pane holds what the person
+      // types next for AFTER them.
+      typeIntoPane(content, 'x', 'y')
+      expect(session.intent).not.toHaveBeenCalled()
+
+      // The session is lost and the pane reconnects to a REPLACEMENT.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      const replacement = client._sessions[client._sessions.length - 1]
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+
+      // The old attempt settles: its write is dropped (round 4), and the
+      // window it armed must go with the session that armed it.
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'echo A',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replacement.intent).not.toHaveBeenCalled()
+
+      // The person submits again, in the replacement — a fresh session, still
+      // proving itself, so this one is held the same way A was. Nothing from
+      // the dead session may ride along when it is released.
+      editor.insertText('echo B')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toHaveLength(2),
+      )
+      // The command's own bytes are out; anything the dead session held would
+      // be flushed behind them here, or would have been consumed by this
+      // submit's window instead.
+      await Promise.resolve()
+      await Promise.resolve()
+      const intents = replacement.intent.mock.calls
+        .filter((call) => call[0] !== 'focus')
+        .map((call) => call[1])
+      expect(intents, 'the replacement must receive only the new command and its Enter').toEqual([
+        'echo B',
+        'enter',
+      ])
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 6, FINDING 1 (P1): the bind is captured at ENTER, not after
+  // the verdict resolves. A reference line resolves over the wire; if the
+  // session is lost and the pane reconnects inside that round trip, the queue
+  // entry took the REPLACEMENT's identity and the command ran in a shell it
+  // was never typed for.
+  it('a reference line submitted in one session is not run in its replacement (sequence 10)', async () => {
+    const client = makeClient()
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'echo secret-value',
+          refs: [{ name: 'x', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const fireIntegration = integrationHandler(client, session)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      fireIntegration({ sessionId: session.sessionId, status: 'integrated', shell: '/bin/bash' })
+      session.intent.mockClear()
+      editor.insertText('echo {{secret:x}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+
+      // The verdict is in flight; the session is lost and the pane reconnects.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      const replacement = client._sessions[client._sessions.length - 1]
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+
+      // The resolution lands NOW — after the bind moved. The line belonged to
+      // the session that is gone, so nothing may be queued for, or run in,
+      // the replacement.
+      releaseResolve()
+      for (let i = 0; i < 12; i++) await Promise.resolve()
+      integrationHandler(client)({
+        sessionId: replacement.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replacement.intent).not.toHaveBeenCalled()
+      expect(replacement.send).not.toHaveBeenCalled()
+
+      // And the replacement still takes its own commands. (The withdrawn
+      // line's draft is still the person's — a veto never clears it — so the
+      // test clears it before typing, exactly as a person would.)
+      editor.clear()
+      editor.insertText('echo B')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(
+          replacement.intent.mock.calls.filter((call) => call[0] !== 'focus').length,
+        ).toBeGreaterThanOrEqual(2),
+      )
+      const intents = replacement.intent.mock.calls
+        .filter((call) => call[0] !== 'focus')
+        .map((call) => call[1])
+      expect(intents).toEqual(['echo B', 'enter'])
+    } finally {
+      teardown()
+    }
+  })
+
+  // CI run 42658168728, e2e/ssh-reconnect.spec.ts, AS AMENDED BY THE OWNER
+  // (2026-11-10; nocx-evj4b.1.8): the editor is on screen THROUGH the rebind,
+  // so a submit can land after `_bindGeneration` moved and before
+  // `this.session` became the new one. The line belongs to the session the
+  // rebind produces — and because that session announces nothing yet, the line
+  // waits, then comes back to the composer when the startup settles without a
+  // prompt. It never runs in the session that is gone.
+  it('a command typed while the rebind is in flight waits for the new session, then returns (sequence 11)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let openNew!: () => void
+    const newOpen = new Promise<void>((resolve) => {
+      openNew = resolve
+    })
+    try {
+      // The session is lost, and the reconnect's open is still in flight.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      const replacement = makeSession({ awaitsIntegration: true })
+      client.openSession.mockImplementation(async () => {
+        await newOpen
+        client._sessions.push(replacement)
+        return replacement
+      })
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
+
+      // The person types into the composer that never left the screen. This is
+      // after the generation moved and before the new handle exists.
+      editor.insertText('echo after-the-reconnect')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+
+      replacement.intent.mockClear()
+      openNew()
+      expect(await reopening).toBe(true)
+      expect(replacement.sessionId).not.toBe(session.sessionId)
+
+      // The new shell settles conventional: no prompt is coming, so the line
+      // is not written into it — it is the person's draft again.
+      integrationHandler(client)({
+        sessionId: replacement.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo after-the-reconnect'))
+      expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(replacement.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 7, FINDING 1 (P1): a reference command CANCELLED during a
+  // reconnect still ran in the replacement. The verdict resolves while the bind
+  // is in flight; the stale-draft check (the person's Ctrl-C emptied the
+  // editor) sat BELOW the bind-in-flight branch, so the withdrawn line was
+  // queued and the new shell ran it.
+  it('a reference command cancelled during a reconnect is not run in its replacement (sequence 12)', async () => {
+    const client = makeClient()
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'echo secret-value',
+          refs: [{ name: 'x', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let openNew!: () => void
+    const newOpen = new Promise<void>((resolve) => {
+      openNew = resolve
+    })
+    try {
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      const defaultOpen = client.openSession.getMockImplementation()
+      client.openSession.mockImplementation(async (size, anchor) => {
+        await newOpen
+        return defaultOpen!(size, anchor)
+      })
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
+
+      // A reference line typed while the rebind is in flight, then withdrawn.
+      editor.insertText('echo {{secret:x}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+      expect(editor.getDoc()).toBe('')
+
+      // Resolution lands while the bind is still in flight.
+      releaseResolve()
+      for (let i = 0; i < 12; i++) await Promise.resolve()
+
+      openNew()
+      expect(await reopening).toBe(true)
+      const replacement = client._sessions[client._sessions.length - 1]
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+      integrationHandler(client)({
+        sessionId: replacement.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replacement.intent).not.toHaveBeenCalled()
+      expect(replacement.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 7, FINDING 2 (P2), AS AMENDED BY THE OWNER (2026-11-10;
+  // nocx-evj4b.1.8): a raw session never enters the integration axis, so no
+  // prompt mark will ever prove the shell ready — and a line held across its
+  // rebind is therefore never delivered early. It comes back to the composer,
+  // where the person left it; their next submit is the one that runs.
+  it('a plain command typed during a raw session’s reconnect comes back to the composer (sequence 13)', async () => {
+    const client = makeClient()
+    const session = makeSession({ awaitsIntegration: false })
+    client.openSSHSession.mockResolvedValue(session)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
+    content.setVisible(true)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let openNew!: () => void
+    const newOpen = new Promise<void>((resolve) => {
+      openNew = resolve
+    })
+    try {
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      const next = makeSession({ awaitsIntegration: false })
+      client.openSession.mockImplementation(async () => {
+        await newOpen
+        client._sessions.push(next)
+        return next
+      })
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
+
+      // Typed while the rebind is in flight, into a session that will never
+      // report a prompt: no integration verdict is coming.
+      editor.insertText('echo raw-after-reconnect')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+
+      next.intent.mockClear()
+      next.send.mockClear()
+      openNew()
+      expect(await reopening).toBe(true)
+      // Nothing was written into a shell nobody has proved ready.
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo raw-after-reconnect'))
+      expect(next.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 9, FINDING 1 (P1): an ACCEPTED command still queued when the
+  // person presses Ctrl-C during a pending reconnect. `reconnect` clears
+  // `this.session`, and sendIntent returned on that before it dropped the held
+  // queue — the command was already accepted (the draft empty), so nothing
+  // else could withdraw it, and the replacement ran it.
+  it('a cancel during a reconnect drops a command already held for it (sequence 14)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let openNew!: () => void
+    const newOpen = new Promise<void>((resolve) => {
+      openNew = resolve
+    })
+    try {
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      const replacement = makeSession({ awaitsIntegration: false })
+      client.openSession.mockImplementation(async () => {
+        await newOpen
+        client._sessions.push(replacement)
+        return replacement
+      })
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
+
+      // NOTHING IS ACCEPTED WHILE THE CONNECTION IS NOT USABLE (task 5.1):
+      // the line stays in the composer, so there is no held command for the
+      // replacement to run even after a later Ctrl-C.
+      editor.insertText('echo cancelled-during-reconnect')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      expect(editor.getDoc()).toBe('echo cancelled-during-reconnect')
+
+      // And withdrawn with the same keystroke every other cancel uses.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+      openNew()
+      expect(await reopening).toBe(true)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replacement.intent).not.toHaveBeenCalled()
+      expect(replacement.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 9, FINDING 2 (P2): the replacement's startup gating read the
+  // PREVIOUS session's integration verdict. A conventional session's verdict
+  // was still in `_integration` while the replacement was opening, so the held
+  // command was released at bind completion — before the replacement had said
+  // anything — and, with the lifecycle still native, ran with no app-owned
+  // attempt. A new bind starts with an UNKNOWN verdict.
+  it('a command held across a reconnect waits for the NEW session’s verdict (sequence 15)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    const fireIntegration = integrationHandler(client, session)
+    let openNew!: () => void
+    const newOpen = new Promise<void>((resolve) => {
+      openNew = resolve
+    })
+    try {
+      // The session that is about to be lost has ANSWERED: conventional.
+      fireIntegration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      const replacement = makeSession({ awaitsIntegration: true })
+      client.openSession.mockImplementation(async () => {
+        await newOpen
+        client._sessions.push(replacement)
+        return replacement
+      })
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
+
+      editor.insertText('echo waits-for-the-new-verdict')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+
+      replacement.intent.mockClear()
+      replacement.send.mockClear()
+      openNew()
+      expect(await reopening).toBe(true)
+      await Promise.resolve()
+      await Promise.resolve()
+      // The replacement has said nothing yet. The old verdict must not stand
+      // in for its own, so the command is still held.
+      expect(replacement.intent).not.toHaveBeenCalled()
+
+      // The replacement answers in its own time — and the answer is that no
+      // prompt is coming, so the line returns to the composer instead of being
+      // written into a shell nobody proved ready.
+      integrationHandler(client)({
+        sessionId: replacement.sessionId,
+        status: 'conventional',
+        reason: 'unsupported-shell',
+        shell: '/bin/sh',
+      })
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo waits-for-the-new-verdict'))
+      expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 10, FINDING 1 (P1): an OLD release chain must not resume into
+  // the replacement's queue. Hold A, start releasing it with its attempt RPC
+  // pending, reconnect, then hold B and C for the replacement. Its release
+  // starts B; when A settles the old loop resumed through the accessors — now
+  // pointing at the NEW bind — and submitted C while B was still pending, so
+  // C's fail-open write could precede B's. The loop must capture the bind it
+  // started on and stop when the current one is no longer that object.
+  it('a release chain from the lost bind never submits into its replacement (sequence 16)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const fireIntegration = integrationHandler(client, session)
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    let releaseA!: (attempt: unknown) => void
+    const aAttempt = new Promise((resolve) => {
+      releaseA = resolve
+    })
+    try {
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      fireIntegration({ sessionId: session.sessionId, status: 'integrated', shell: '/bin/bash' })
+      session.intent.mockClear()
+      holdOne(editor, view, 'echo A')
+      const script = attemptScript(client, [() => aAttempt])
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      await vi.waitFor(() => expect(script.calls()).toBe(1))
+
+      // The session is lost and the pane reconnects while A's attempt is open.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      const replacement = makeSession({ awaitsIntegration: true })
+      client.openSession.mockResolvedValue(replacement)
+      client._sessions.push(replacement)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      replacement.intent.mockClear()
+
+      // The replacement takes two more lines, which its own settle releases.
+      holdOne(editor, view, 'echo B')
+      holdOne(editor, view, 'echo C')
+      let releaseB!: (attempt: unknown) => void
+      const bAttempt = new Promise((resolve) => {
+        releaseB = resolve
+      })
+      const bScript = attemptScript(client, [() => bAttempt, () => Promise.resolve({})])
+      // The replacement reaches its prompt, so its submits open app-owned
+      // attempts — the step this sequence gates. The pane re-subscribed on the
+      // rebind, so the fact goes through the LATEST subscription.
+      replacement.fireIntegrationChanged({
+        sessionId: replacement.sessionId,
+        instanceId: 'instance-1',
+        sessionEpoch: 1,
+        status: 'integrated',
+        shell: '/bin/bash',
+      })
+      const lifecycleHandlers = client.dispatcher.subscribe.mock.calls.filter(
+        (call: unknown[]) => call[0] === 'lifecycle.changed',
+      )
+      ;(lifecycleHandlers[lifecycleHandlers.length - 1][1] as (p: unknown) => void)({
+        sessionId: replacement.sessionId,
+        lane: 'lane-2',
+        lifecycle: 'prompt_ready',
+        domain: 'd2',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(bScript.calls()).toBe(1))
+      // B is opening its attempt; C must still be queued behind it.
+      expect(replacement.intent).not.toHaveBeenCalled()
+
+      // A's attempt settles NOW. The old chain must not touch the new bind.
+      releaseA({
+        id: 'att-A',
+        domain: 'd1',
+        state: 'open',
+        command: 'echo A',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(
+        replacement.intent.mock.calls.filter((call) => call[0] !== 'focus'),
+        'the lost bind’s release chain submitted into the replacement',
+      ).toEqual([])
+      expect(bScript.calls(), 'a second submission was started out of order').toBe(1)
+
+      // B settles, and only then does C go.
+      releaseB({
+        id: 'att-B',
+        domain: 'd2',
+        state: 'open',
+        command: 'echo B',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+      await vi.waitFor(() =>
+        expect(
+          replacement.intent.mock.calls.filter((call) => call[0] !== 'focus').length,
+        ).toBeGreaterThanOrEqual(4),
+      )
+      expect(
+        replacement.intent.mock.calls.filter((call) => call[0] !== 'focus').map((call) => call[1]),
+      ).toEqual(['echo B', 'enter', 'echo C', 'enter'])
+    } finally {
+      teardown()
+    }
+  })
+
+  // REVIEW ROUND 10, FINDING 2 (P2): the editor's in-flight submit is per-bind
+  // state too. A reference resolution still pending when the session is lost
+  // left `_submitInFlight` true in the surviving editor, so the REPLACEMENT's
+  // first Enter was vetoed before it reached the new bind — and nothing retried
+  // it. The bind boundary invalidates it, and a stale callback cannot clear a
+  // newer submission's token.
+  it('a pending resolution from the lost bind does not veto the replacement’s Enter (sequence 17)', async () => {
+    const client = makeClient()
+    let releaseResolve!: () => void
+    const resolved = new Promise<void>((resolve) => {
+      releaseResolve = resolve
+    })
+    client.call.mockImplementation((method: string) => {
+      if (method === 'vault.resolveLine') {
+        return resolved.then(() => ({
+          line: 'echo secret-value',
+          refs: [{ name: 'x', resolved: true }],
+        }))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    content.setVisible(true)
+    const session = client._sessions[0]
+    const editor = editorOf(content)
+    const view = editorViewOf(editor)
+    try {
+      editor.insertText('echo {{secret:x}}')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // The verdict is in flight, and the session goes away inside it.
+      const onExit = session.onExit.mock.calls[0]?.[0] as
+        ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+      onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      const replacement = makeSession({ awaitsIntegration: false })
+      client.openSession.mockResolvedValue(replacement)
+      client._sessions.push(replacement)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      replacement.intent.mockClear()
+
+      // The person's next command, in the replacement, before the old
+      // resolution lands.
+      editor.clear()
+      editor.insertText('echo after-reconnect')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() => expect(replacement.intent).toHaveBeenCalled())
+      expect(
+        replacement.intent.mock.calls.filter((call) => call[0] !== 'focus').map((call) => call[1]),
+      ).toEqual(['echo after-reconnect', 'enter'])
+
+      // And the old verdict landing afterwards changes nothing.
+      releaseResolve()
+      for (let i = 0; i < 12; i++) await Promise.resolve()
+      expect(
+        replacement.intent.mock.calls.filter((call) => call[0] !== 'focus').map((call) => call[1]),
+      ).toEqual(['echo after-reconnect', 'enter'])
+    } finally {
+      teardown()
+    }
+  })
+
   // nocx-xn63t.6.27, CI run 38577867125: a command typed into the startup
   // composer of a reconnected ssh session reached the shell as
   // `echo after-the-reconnec`. The integration status reaches `integrated` a
@@ -2753,15 +4929,21 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       session.send.mockClear()
       client.dispatcher.call.mockClear()
 
-      // The next key the person types lands in the draft they are typing.
+      // The next key the person types lands in the composer they are typing
+      // into — not <body>.
       expect(editor.isVisible).toBe(true)
       expect(editorHasFocus()).toBe(true)
       editor.insertText('t')
       view.contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      // Enter before the prompt is held exactly as it is while `starting`.
-      expect(view.state.doc.toString()).toBe('echo after-the-reconnect')
+      // Enter before the prompt is held exactly as it is while `starting`:
+      // the whole line — the `t` the person typed into the composer included
+      // — is taken for the host's queue, and the draft empties (an Enter is a
+      // command: nocx-evj4b.1.6). What xn63t.6.27 asserts survives: the
+      // composer kept the keyboard across integrated-before-prompt_ready, so
+      // no keystroke went to <body>.
+      expect(view.state.doc.toString()).toBe('')
       expect(session.intent).not.toHaveBeenCalled()
 
       lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
@@ -2770,7 +4952,7 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       // the whole command, then Enter.
       await vi.waitFor(() =>
         expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
-          ['paste', 'echo after-the-reconnect'],
+          ['paste', 'echo after-the-reconnect', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -2782,7 +4964,7 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
-  it('releases a held shell submit as a conventional write when startup settles degraded', async () => {
+  it('returns a held shell submit to the composer when startup settles degraded', async () => {
     const session = makeSession({ awaitsIntegration: true })
     const client = makeClient()
     client.openSession.mockResolvedValue(session)
@@ -2801,7 +4983,7 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       view.contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      expect(view.state.doc.toString()).toBe('echo conventional')
+      expect(view.state.doc.toString()).toBe('')
       expect(session.intent).not.toHaveBeenCalled()
 
       fireIntegration({
@@ -2810,12 +4992,10 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         reason: 'unsupported-shell',
         shell: '/bin/bash',
       })
-      await vi.waitFor(() =>
-        expect(session.intent.mock.calls).toEqual([
-          ['paste', 'echo conventional'],
-          ['key', 'enter'],
-        ]),
-      )
+      // NOTHING IS WRITTEN: the verdict is the launcher's word about the
+      // shell, not the shell's own readiness (nocx-evj4b.1.8).
+      await vi.waitFor(() => expect(editor.getDoc()).toBe('echo conventional'))
+      expect(session.intent.mock.calls).toEqual([])
       expect(
         client.dispatcher.call.mock.calls.some((call) => call[0] === 'lifecycle.submitAttempt'),
       ).toBe(false)
@@ -3409,6 +5589,253 @@ describe('the lifecycle fact wires editor ownership (ADR-0024 §6)', () => {
   })
 })
 
+describe('a submitted command leaves the composer only when it outlives the grace (ADR-tqjt5rkk, nocx-j9v81)', () => {
+  /** Type a command and press Enter — a person's submit, through the same
+   *  keystroke the two hand-off tests above use. */
+  function submitCommand(view: EditorView, text: string): void {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+  }
+
+  /** The running fact the runtime publishes a round trip after the submit. */
+  function started(client: ClientFake, id = 'att-1') {
+    return {
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: {
+        id,
+        state: 'open',
+        origin: 'app',
+        submitId: submitToken(client),
+        command: 'true',
+        startedAt: STARTED_AT,
+      },
+    } as const
+  }
+
+  /** The completion of `started`'s attempt, carrying a block that ran for
+   *  `blockMs` — the two BACKEND timestamps, which is the length the block
+   *  prints and the length the decision reads. */
+  function completed(blockMs: number, id = 'att-1') {
+    const completedAt = new Date(Date.parse(STARTED_AT) + blockMs).toISOString()
+    return {
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: {
+        id,
+        state: 'completed',
+        exitCode: 0,
+        fence: 'a'.repeat(64),
+        startedAt: STARTED_AT,
+        completedAt,
+      },
+    } as const
+  }
+
+  const STARTED_AT = '2026-11-08T12:00:00.000Z'
+  const PROMPT = { lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 } as const
+
+  /** A pane at an authenticated prompt with its composer owning the keys, and
+   *  the fake timers the grace's clock IS: `vi.advanceTimersByTime` is the
+   *  renderer's own time passing, which is what the deadline is measured on. */
+  async function atPrompt() {
+    const client = makeClient()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    /* eslint-disable @typescript-eslint/unbound-method */
+    const protoScrollTo = Element.prototype.scrollTo
+    /* eslint-enable @typescript-eslint/unbound-method */
+    Element.prototype.scrollTo = () => {}
+    const mounted = await mountTerminal(makeClipboard(), { attachToDocument: true }, client)
+    const handler = lifecycleHandler(client)
+    handler(PROMPT)
+    return {
+      ...mounted,
+      client,
+      handler,
+      restore: () => {
+        Element.prototype.scrollTo = protoScrollTo
+        mounted.teardown()
+        vi.useRealTimers()
+      },
+    }
+  }
+
+  // THE DECISION AT ITS BOUNDARY: a completion that arrives INSIDE the grace
+  // decides on the block's own length. The owner's 40 ms is the threshold and
+  // it is not the machine's to move.
+  it("the owner's grace is 40 ms", () => {
+    expect(SUBMIT_GRACE_MS).toBe(40)
+  })
+
+  it.each([
+    { blockMs: SUBMIT_GRACE_MS - 1, stays: true },
+    { blockMs: SUBMIT_GRACE_MS, stays: false },
+    { blockMs: SUBMIT_GRACE_MS + 1, stays: false },
+  ])(
+    'a block of $blockMs ms decides the composer by its own length (kept: $stays)',
+    async ({ blockMs, stays }) => {
+      const { ed, view, client, handler, restore } = await atPrompt()
+      try {
+        expect(ed.isVisible).toBe(true)
+        submitCommand(view, 'true')
+        // Drawn and owning nothing: the keys went to the grid at the submit,
+        // and `inert` is what keeps a click from putting the caret back into
+        // the draft on its way to the pty.
+        expect(ed.root.style.display).toBe('')
+        expect(ed.root.hasAttribute('inert')).toBe(true)
+        expect(ed.isVisible).toBe(false)
+
+        handler(started(client))
+        // One millisecond short of the deadline the box is still there — the
+        // completion is what decides, not the clock.
+        vi.advanceTimersByTime(SUBMIT_GRACE_MS - 1)
+        expect(ed.root.style.display).toBe('')
+
+        handler(completed(blockMs))
+        expect(ed.root.style.display).toBe(stays ? '' : 'none')
+
+        // And the prompt mark hands the keyboard back either way — a kept box
+        // never left, and a departed one returns.
+        handler(PROMPT)
+        expect(ed.isVisible).toBe(true)
+        expect(ed.root.style.display).toBe('')
+        expect(ed.root.hasAttribute('inert')).toBe(false)
+        expect(ed.root.contains(document.activeElement)).toBe(true)
+      } finally {
+        restore()
+      }
+    },
+  )
+
+  it('the grace wins over a completion that arrives too late, and the prompt brings the box back', async () => {
+    // THE READ'S SEQUENCE, and the price the record accepts: a 20 ms command
+    // whose completion reaches the renderer after the grace. The deadline
+    // cannot know, so the box leaves at 40 ms and the prompt brings it back —
+    // one blink. On the owner's machine the local delay is a few milliseconds
+    // and this cannot happen; in a loaded container it can, and that is the
+    // container's cost.
+    const { ed, view, client, handler, restore } = await atPrompt()
+    try {
+      submitCommand(view, 'true')
+      handler(started(client))
+      vi.advanceTimersByTime(SUBMIT_GRACE_MS - 1)
+      expect(ed.root.style.display).toBe('')
+      vi.advanceTimersByTime(1)
+      expect(ed.root.style.display).toBe('none')
+      expect(ed.isVisible).toBe(false)
+
+      // The completion arrives late and finds the box already gone: it settles
+      // nothing, and the prompt is what returns the keyboard.
+      handler(completed(20))
+      expect(ed.root.style.display).toBe('none')
+      handler(PROMPT)
+      expect(ed.isVisible).toBe(true)
+      expect(ed.root.style.display).toBe('')
+    } finally {
+      restore()
+    }
+  })
+
+  it('a command still running at the grace takes the box down, and the prompt brings it back', async () => {
+    const { ed, view, client, handler, restore } = await atPrompt()
+    try {
+      submitCommand(view, 'sleep 1000')
+      handler(started(client))
+      vi.advanceTimersByTime(SUBMIT_GRACE_MS - 1)
+      expect(ed.root.style.display).toBe('')
+      // A command with no completion 40 ms in is still running as far as the
+      // person can see: the box gives it the space. This is what a long
+      // command costs — nothing waits beyond the grace.
+      vi.advanceTimersByTime(1)
+      expect(ed.root.style.display).toBe('none')
+      handler(completed(1000))
+      handler(PROMPT)
+      expect(ed.isVisible).toBe(true)
+      expect(ed.root.style.display).toBe('')
+    } finally {
+      restore()
+    }
+  })
+
+  it('entering the alternate screen settles the departure at once', async () => {
+    // `vim`, submitted and entering the alternate screen inside the grace: the
+    // full-screen program owns the viewport, so an inert composer must not sit
+    // under it for the rest of the grace.
+    const { content, ed, view, client, handler, restore } = await atPrompt()
+    try {
+      submitCommand(view, 'vim')
+      handler(started(client))
+      expect(ed.root.style.display).toBe('')
+
+      fireBufferState(sessionOf(content), 'alternate', 20)
+      expect(ed.root.style.display).toBe('none')
+      expect(ed.isVisible).toBe(false)
+
+      // No grace is left running to take it down a second time.
+      vi.advanceTimersByTime(SUBMIT_GRACE_MS * 4)
+      expect(ed.root.style.display).toBe('none')
+    } finally {
+      restore()
+    }
+  })
+
+  it('a kept quick command whose prompt never arrives is bounded too', async () => {
+    const { ed, view, client, handler, restore } = await atPrompt()
+    try {
+      submitCommand(view, 'true')
+      handler(started(client))
+      handler(completed(SUBMIT_GRACE_MS - 1))
+      // The box kept its place; the prompt mark is what would end the wait, and
+      // a lost one must not leave an inert composer on the screen.
+      vi.advanceTimersByTime(PROMPT_BACKSTOP_MS - 1)
+      expect(ed.root.style.display).toBe('')
+      vi.advanceTimersByTime(1)
+      expect(ed.root.style.display).toBe('none')
+    } finally {
+      restore()
+    }
+  })
+
+  it("another command's completion decides nothing about this box", async () => {
+    // The grid owns the keys while the box waits, so a command typed there can
+    // start and complete inside the same window. Its completion is not this
+    // submit's, and a departure must not be settled by it.
+    const { ed, view, client, handler, restore } = await atPrompt()
+    try {
+      submitCommand(view, 'true')
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 3,
+        attempt: {
+          id: 'att-somebody-else',
+          state: 'completed',
+          origin: 'shell',
+          command: 'ls',
+          exitCode: 0,
+          fence: 'b'.repeat(64),
+          startedAt: '2026-11-08T12:00:00.000Z',
+          completedAt: '2026-11-08T12:00:09.000Z',
+        },
+      })
+      expect(ed.root.style.display).toBe('')
+      // …and its own block's quick completion, when it comes, settles it.
+      handler(started(client))
+      handler(completed(SUBMIT_GRACE_MS - 1))
+      expect(ed.root.style.display).toBe('')
+    } finally {
+      restore()
+    }
+  })
+})
+
 describe('the restoration episode (ADR-0024 decision 8)', () => {
   const LOST_WITH_RECOVERY = {
     lane: 'lane-1',
@@ -3496,8 +5923,13 @@ describe('the restoration episode (ADR-0024 decision 8)', () => {
       resolve: (value: unknown) => void
       reject: (reason?: unknown) => void
     }> = []
-    client.dispatcher.call.mockImplementation((method: string) => {
-      if (method !== 'lifecycle.recoverAck') return Promise.resolve({})
+    const previousCall = client.dispatcher.call.getMockImplementation()
+    client.dispatcher.call.mockImplementation((method: string, params?: unknown) => {
+      // The connection owner's calls travel this seam too (task 5.5): a
+      // script for one method must not answer every other with `{}`.
+      if (method !== 'lifecycle.recoverAck') {
+        return previousCall ? previousCall(method, params) : Promise.resolve({})
+      }
       let resolve!: (value: unknown) => void
       let reject!: (reason?: unknown) => void
       const promise = new Promise<unknown>((release, fail) => {
@@ -3528,7 +5960,14 @@ describe('the restoration episode (ADR-0024 decision 8)', () => {
       expect(onExit).toBeDefined()
       if (!onExit) throw new Error('the first session did not register an exit handler')
       onExit({ sessionId: first.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      await vi.waitFor(() => expect(subscriptions().length).toBe(2))
+      await vi.waitFor(() =>
+        expect((content as unknown as { session: { sessionId: string } }).session.sessionId).toBe(
+          client._sessions[1].sessionId,
+        ),
+      )
 
       const second = client._sessions[1]
       const secondHandler = subscriptions()[1]?.[1] as (params: unknown) => void
@@ -3714,6 +6153,59 @@ describe('the SSH block header keeps its where-meta left and the right group rig
     expect(header).toMatch(/display\s*:\s*grid/)
     expect(metaRow).not.toMatch(/justify-content\s*:\s*(space-between|space-around|space-evenly)/)
     expect(right).toMatch(/grid-column\s*:\s*2/)
+  })
+})
+
+// A TALL BLOCK'S HEADER IS PINNED AT THE TOP OF THE PANE (nocx-4y82c.1.3).
+// jsdom lays nothing out, so what this can hold is the two stylesheet facts the
+// e2e measures in a browser: the ledger's own header is the sticky thing (the
+// block's own node, not a copy), and it paints on the pane's ground so the rows
+// scrolling under it cannot show through. The selector is asserted exactly
+// because both halves are the point: only a block seated directly in the
+// transcript pins — a child of a turn must not add a second pinned header — and
+// the alternate-screen seat (a direct child of the stack) is not a block.
+describe('a tall block keeps its own header at the top of the pane (nocx-4y82c.1.3)', () => {
+  it("pins the block's own header with sticky positioning, only for a ledger-level block", () => {
+    const css = stripComments(readFileSync(COMMAND_BLOCK_SURFACE_STYLE_ENTRY, 'utf8'))
+    const body =
+      css.match(/\.scrollback-inner\s*>\s*\.cmd-block\s*>\s*\.cmd-header\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(body, 'the ledger-level header rule exists').not.toBe('')
+    expect(body).toMatch(/position\s*:\s*sticky/)
+    expect(body).toMatch(/(^|;)\s*top\s*:\s*0/)
+  })
+
+  it('paints the ground only on the header that can pin, never on a nested one', () => {
+    // THE OPAQUE GROUND BELONGS TO THE PINNABLE SEAT (nocx-4y82c.1.3, P2). A
+    // nested block's header never leaves its turn's flow, so an opaque ground
+    // there masks the turn's own selection/hover tint as a rectangle per child
+    // header. Only the ledger-level header can find rows underneath it, and
+    // only it paints one.
+    const frame = stripComments(readFileSync(COMMAND_BLOCK_FRAME_STYLE_ENTRY, 'utf8'))
+    const base = stripComments(extractRuleBlock(frame, 'cmd-header') ?? '')
+    expect(base).not.toBe('')
+    expect(base, 'the base header paints no background').not.toMatch(/(^|;)\s*background/)
+    const seat =
+      frame.match(/\.scrollback-inner\s*>\s*\.cmd-block\s*>\s*\.cmd-header\s*\{([^}]*)\}/s)?.[1] ??
+      ''
+    expect(seat, 'the ledger-level header paints one').toMatch(/--cmd-block-ground/)
+    expect(seat).toMatch(/var\(--terminal-background\)/)
+  })
+
+  it('unpins a header too tall to be a compact part of the view', () => {
+    // THE BOUND IS THE VIEW, NOT THE HEADER (nocx-4y82c.1.3, P2). A multiline
+    // command can wrap its own header past the scrollport; pinned whole and
+    // opaque it hides every row. The stylesheet's answer is the position rule
+    // this test names, and the controller sets the attribute from the header's
+    // measured share of the scroller. Position only: the header's box is
+    // untouched, so no row moves when it stops pinning.
+    const css = stripComments(readFileSync(COMMAND_BLOCK_SURFACE_STYLE_ENTRY, 'utf8'))
+    const body =
+      css.match(
+        /\.scrollback-inner\s*>\s*\.cmd-block\s*>\s*\.cmd-header\[data-pinnable='false'\]\s*\{([^}]*)\}/,
+      )?.[1] ?? ''
+    expect(body, 'the tall-header rule exists').not.toBe('')
+    expect(body).toMatch(/position\s*:\s*relative/)
+    expect(body).toMatch(/(^|;)\s*top\s*:\s*auto/)
   })
 })
 
@@ -4019,6 +6511,150 @@ describe('activeOrigin (B.9) — the machine the tab speaks for', () => {
       teardown()
     }
   })
+
+  it('S8: a quality sample with the same axis does not wake the origin surfaces', async () => {
+    // ADR-727g63tr: the axis is a fact of the CONNECTION, published on the
+    // observation. The origin carries the member verbatim so a panel can
+    // gate on it; it never derives a state of its own.
+    const onActiveOriginChange = vi.fn()
+    const client = makeClient()
+    const session = makeSession()
+    client.openSSHSessionByHost.mockResolvedValue(session)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01' }, hooks: { onActiveOriginChange } },
+      client,
+    )
+    try {
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(1)
+      expect(content.activeOrigin()?.connection ?? null).toBeNull()
+
+      publishConnection(client, content, {
+        helper: { state: 'starting', action: 'none' },
+      })
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(2)
+      const starting = content.activeOrigin()?.connection
+      expect(starting?.helper).toEqual({ state: 'starting', action: 'none' })
+      expect(starting?.paneId).toBe(paneIdOf(content))
+
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+      })
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(3)
+      expect(content.activeOrigin()?.connection?.helper).toEqual({
+        state: 'unavailable',
+        reason: 'helper-lost',
+        action: 'refresh',
+      })
+
+      // THE EPOCH IS THE PRESS'S, NOT THE SNAPSHOT'S (ALX-1019). A quality
+      // sample publishes a new observation — a new connectionEpoch — without
+      // moving the axis. The press reads the live epoch from the pane's
+      // ConnectionStore at the moment of the press, so the origin snapshot
+      // carries no copy and the surfaces that follow the origin are not
+      // woken for a change none of them can act on.
+      const epoch = connectionEpochs.get(paneIdOf(content)) ?? 0
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+        transport: { state: 'connected', stateMs: 200, plainShells: 1 },
+      })
+      expect(connectionEpochs.get(paneIdOf(content))).toBeGreaterThan(epoch)
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(3)
+      expect(content.activeOrigin()?.connection).not.toHaveProperty('connectionEpoch')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('S10: the head and the one press method redial with the live observation epoch', async () => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSSHSessionByHost.mockResolvedValue(session)
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+      })
+      // The quality sample the Git panel used to wake for: same axis, new
+      // epoch. Both presses below must carry the NEW one.
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+      })
+      const liveEpoch = connectionEpochs.get(paneIdOf(content)) ?? 0
+      const presses = () =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'connection.helperRefresh')
+
+      const head = tab.pane.querySelector<HTMLButtonElement>(
+        '[data-testid="connection-head"] .ui-button',
+      )
+      expect(head?.textContent).toBe('Refresh')
+      head!.click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: liveEpoch,
+      })
+
+      // The Git panel presses through the same method; this is that method
+      // (the panel's prop call is covered in git-view.test.tsx).
+      content.pressHelperRefresh()
+      await vi.waitFor(() => expect(presses()).toHaveLength(2))
+      expect(presses()[1]?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: liveEpoch,
+      })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a local tab has no connection axis', async () => {
+    const client = makeClient()
+    client.openSession.mockResolvedValue(makeSession())
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      expect(content.activeOrigin()?.connection ?? null).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('answers the saved-profile question once, with Quick Connect’s empty id spelled as none', async () => {
+    // main.tsx's Quick Connect calls newSSHPane('', …): the tab has no saved
+    // connection. Ports still has the backend pane id.
+    const adhocClient = makeClient()
+    adhocClient.openSSHSessionByHost.mockResolvedValue(makeSession())
+    const adhoc = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01' } },
+      adhocClient,
+    )
+    try {
+      expect(adhoc.content.savedProfileId()).toBeNull()
+      expect(adhoc.content.portsTargetId).toBe(adhoc.content.backendPaneId)
+    } finally {
+      adhoc.teardown()
+    }
+
+    const savedClient = makeClient()
+    savedClient.openSSHSessionByHost.mockResolvedValue(makeSession())
+    const saved = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'profile-1', host: 'srv-01' } },
+      savedClient,
+    )
+    try {
+      expect(saved.content.savedProfileId()).toBe('profile-1')
+      expect(saved.content.portsTargetId).toBe(saved.content.backendPaneId)
+    } finally {
+      saved.teardown()
+    }
+  })
 })
 
 describe("the pane's where-facts, fed from fake sources (nocx-9bpeq.16)", () => {
@@ -4187,6 +6823,47 @@ describe("the pane's where-facts, fed from fake sources (nocx-9bpeq.16)", () => 
       await Promise.resolve()
       fireFrameMetadata(sessionOf(content), 3, { cwd: { host: '', path: '/home/nocx/two' } })
       expect(sessionHome.ensureCalls).toHaveLength(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('asks for the home again when the helper starts serving, so the prompt line shortens without a `cd` (m3)', async () => {
+    // On an SSH tab the first home ask is spent while the helper is still
+    // starting, and the source answers "not known" without opening anything
+    // (design §5.10, C25). Nothing else would ask again until the shell
+    // reported a NEW directory, so a person sitting at their prompt kept
+    // reading the absolute path on a host that had been answering for
+    // minutes. The axis becoming `serving` is that trigger.
+    const client = makeClient()
+    const sessionHome = makeFakeSessionHome()
+    sessionHome.failNext = 1
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { sessionHome } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      fireFrameMetadata(sessionOf(content), 1, { cwd: { host: '', path: '/home/nocx/project' } })
+      expect(sessionHome.ensureCalls).toHaveLength(1)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // The helper starts serving: nobody pressed anything, and the home is
+      // now readable instead of refused.
+      publishConnection(client, content)
+      expect(sessionHome.ensureCalls).toHaveLength(2)
+      expect(sessionHome.ensureCalls[1]).toMatchObject({ cwd: '/home/nocx/project' })
+
+      // A later observation of the same axis is not a new reason to ask.
+      publishConnection(client, content)
+      expect(sessionHome.ensureCalls).toHaveLength(2)
+
+      // And once it lands, the `~` arrives on its own.
+      sessionHome.resolveHome(sessionOf(content).sessionId, '/home/nocx')
+      await Promise.resolve()
+      expect(partText(editorOf(content).root, 'path')).toBe('~/project')
     } finally {
       teardown()
     }
@@ -4461,7 +7138,11 @@ describe('an interrupted session is marked, never destroyed (nocx-ictcq)', () =>
     const closeRequested = vi.fn()
     tab.onCloseRequested = closeRequested
     try {
+      publishConnected(client, content)
       exitCbOf(session)({ sessionId: session.sessionId, cause: 'interrupted' })
+      // The connection's verdict is the backend's next observation, never the
+      // exit's (review finding A).
+      publishLost(client, content)
 
       // Not closed: the tab and its scrollback survive.
       expect(closeRequested).not.toHaveBeenCalled()
@@ -4502,13 +7183,15 @@ describe('an interrupted session is marked, never destroyed (nocx-ictcq)', () =>
     const client = makeClient()
     client.openSession.mockResolvedValue(session)
     const fireIntegration = integrationHandler(client, session)
-    const { teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { hooks: { onWarningChange: (w, l) => warnings.push([w, l]) } },
       client,
     )
     try {
+      publishConnected(client, content)
       exitCbOf(session)({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
       const markedAt = warnings.length
 
       // A recovered-looking fact ("integrated", no reason) arriving late:
@@ -4540,7 +7223,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
     const client = makeClient()
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -4557,7 +7240,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       // seeded from the session facts; its destination is deliberately not
       // the child's.)
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       // The parent suspends as the child establishes (protocol §9: the
       // kernel rejects a second prompt_ready without a native between).
       handler({ lane: 'lane-1', lifecycle: 'native' })
@@ -4611,7 +7294,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       handler({ lane: 'lane-1', lifecycle: 'native' })
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       expect(onPortsTargetChange).toHaveBeenCalledTimes(2)
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -4626,14 +7309,14 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       client,
     )
     try {
-      expect(content.portsTargetId).toBe('ct-pihole')
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
       // Even once the session's own root domain is live — whose host IS the
       // profile host — the pane is still on the machine the profile owns.
       // Host presence alone must not void the scope.
       const handler = factHandler(client)
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(content.portsTargetId).toBe('ct-pihole')
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -5003,6 +7686,923 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  describe('page and refresh reads share the current pane (nocx-4y82c.1.24)', () => {
+    const entryId = 'ordering-command'
+    const artifactId = 'ordering-artifact'
+    type Snapshot = {
+      label: string
+      endRow: number
+      retainedRanges: Array<{ from: number; to: number }>
+    }
+    const original: Snapshot = {
+      label: 'before-cap',
+      endRow: 1000,
+      retainedRanges: [{ from: 0, to: 1000 }],
+    }
+    const capped: Snapshot = {
+      label: 'after-cap',
+      endRow: 1001,
+      retainedRanges: [
+        { from: 0, to: 10 },
+        { from: 900, to: 1001 },
+      ],
+    }
+    const geometry = (snapshot: Snapshot) => ({
+      firstRow: snapshot.retainedRanges[0].from,
+      lastRow: snapshot.endRow - 1,
+      endRow: snapshot.endRow,
+      rowCount: snapshot.retainedRanges.reduce((count, range) => count + range.to - range.from, 0),
+      retainedRanges: snapshot.retainedRanges,
+    })
+    const line = (snapshot: Snapshot, from: number): LedgerBlockRowsLine => ({
+      from,
+      row: wireRowOf([[`${snapshot.label}-${from}`, 1, true]] as CellSpec[]),
+    })
+    const stored = (snapshot: Snapshot, indices: number[]): StoredBlockRows => ({
+      ...geometry(snapshot),
+      lines: indices.map((from) => line(snapshot, from)),
+      artifactVersion: artifactId,
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+      sealed: false,
+    })
+
+    async function mountReadOrdering(holdEveryRead = false) {
+      const client = makeClient()
+      let durable = original
+      let durableArtifactId = artifactId
+      let release: (() => void) | undefined
+      let holdNext = true
+      client.call.mockImplementation((method: string, raw?: unknown) => {
+        if (method === 'ledger.get') {
+          return Promise.resolve({
+            entry: {},
+            edges: [],
+            artifacts: [
+              {
+                id: durableArtifactId,
+                mediaType: 'application/x-nocx-rows',
+                state: 'open',
+                payload: geometry(durable),
+              },
+            ],
+          })
+        }
+        if (method !== 'ledger.artifact') {
+          return Promise.reject(new Error('no store wired (fake)'))
+        }
+        // Capture the store at request time, not when the delayed reply is
+        // released. A later cap cannot retroactively change this old reply.
+        const snapshot = durable
+        const params = raw as { fromRow?: number; rowLimit?: number }
+        const from = params.fromRow ?? 0
+        const to = from + (params.rowLimit ?? snapshot.endRow)
+        const indices = snapshot.retainedRanges.flatMap((range) => {
+          const start = Math.max(from, range.from)
+          const end = Math.min(to, range.to)
+          return Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i)
+        })
+        const body = indices.map((index) => JSON.stringify(line(snapshot, index))).join('\n')
+        const response = {
+          id: durableArtifactId,
+          mediaType: 'application/x-nocx-rows',
+          body,
+          truncated: null,
+          byteLen: body.length,
+          ...geometry(snapshot),
+          rangeStart: from,
+          rangeCount: indices.length,
+          hasMoreBefore: from > 0,
+          hasMoreAfter: to < snapshot.endRow,
+        }
+        if (!holdNext && !holdEveryRead) return Promise.resolve(response)
+        holdNext = false
+        return new Promise((resolve) => {
+          release = () => resolve(response)
+        })
+      })
+      const mounted = await mountTerminal(makeClipboard(), { attachToDocument: true }, client)
+      const { content } = mounted
+      content.setVisible(true)
+      // Let the show-triggered demand run before installing the fixture. The
+      // tests below choose the first request with a scroll or a block event.
+      await flushDisplayFrame()
+      const sb = scrollbackFor(content)
+      vi.spyOn(sb.scrollbackArea, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 800, 180),
+      )
+      // The established restore seam installs fixture data; all read demand
+      // below goes through public scroll, block.grew and reconnect events.
+      const terminal = content as unknown as {
+        _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      }
+      const install = (rows: StoredBlockRows): HTMLElement => {
+        const block = document.createElement('article')
+        block.className = 'cmd-block'
+        block.dataset.entryId = entryId
+        vi.spyOn(block, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 18000))
+        sb.restorePast([block])
+        terminal._registerRestoredBlock(entryId, block, rows)
+        sb.blockManager.paintStoredRows(block, rows)
+        return block
+      }
+      const block = install(stored(original, [999]))
+      const scroll = async (): Promise<void> => {
+        sb.scrollbackArea.dispatchEvent(new Event('scroll'))
+        await flushDisplayFrame()
+      }
+      const grow = (): void => {
+        const handler = client.dispatcher.subscribe.mock.calls.find(
+          ([method]) => method === 'block.grew',
+        )?.[1] as ((params: unknown) => void) | undefined
+        if (!handler) throw new Error('the pane did not subscribe to block.grew')
+        handler({ entryId })
+      }
+      return {
+        ...mounted,
+        client,
+        block,
+        install,
+        scroll,
+        grow,
+        setDurable: (snapshot: Snapshot, version = artifactId): void => {
+          durable = snapshot
+          durableArtifactId = version
+        },
+        waitForRead: async (): Promise<void> => {
+          await vi.waitFor(() => expect(release).toBeDefined())
+        },
+        release: (): void => {
+          const finish = release
+          release = undefined
+          finish?.()
+        },
+      }
+    }
+
+    it('a page requested before a cap refresh cannot restore evicted rows or older geometry', async () => {
+      const pane = await mountReadOrdering()
+      try {
+        await pane.scroll()
+        await pane.waitForRead()
+        pane.setDurable(capped)
+        pane.grow()
+        // Both a serialized refresh and an already-started refresh may settle
+        // safely; do not require the newer response to overtake the old page.
+        await flushDisplayFrame()
+        pane.release()
+        await vi.waitFor(() => expect(pane.block.textContent).toContain('after-cap-1000'))
+        await flushDisplayFrame()
+
+        const selected = storedBlockRowsForSelection(pane.block, artifactId)
+        expect(selected?.retainedRanges).toEqual([
+          { from: 0, to: 10 },
+          { from: 900, to: 1001 },
+        ])
+        expect(selected?.endRow).toBe(1001)
+        expect(selected?.rowCount).toBe(111)
+        expect(selected?.lines.map((row) => row.from)).toEqual([
+          ...Array.from({ length: 10 }, (_, i) => i),
+          ...Array.from({ length: 101 }, (_, i) => 900 + i),
+        ])
+        expect(pane.block.textContent).not.toContain('before-cap-')
+        expect(pane.block.querySelectorAll('.term-grid-row')).toHaveLength(111)
+      } finally {
+        pane.release()
+        pane.teardown()
+      }
+    })
+
+    it('page demand during a refresh eventually paints unloaded retained viewport rows without another scroll', async () => {
+      const pane = await mountReadOrdering()
+      try {
+        pane.setDurable({
+          label: 'grown',
+          endRow: 1001,
+          retainedRanges: [{ from: 0, to: 1001 }],
+        })
+        pane.grow()
+        await pane.waitForRead()
+        // The refresh asks for the new tail. The person is reading the head,
+        // whose page demand must survive that outstanding tail read.
+        await pane.scroll()
+        pane.release()
+        await vi.waitFor(() => {
+          expect(pane.block.textContent).toContain('grown-0')
+          expect(pane.block.textContent).toContain('grown-1000')
+        })
+        const selected = storedBlockRowsForSelection(pane.block, artifactId)
+        expect(selected?.lines.some((row) => row.from === 0)).toBe(true)
+        expect(selected?.lines.some((row) => row.from === 1000)).toBe(true)
+        expect(selected?.endRow).toBe(1001)
+        expect(selected?.retainedRanges).toEqual([{ from: 0, to: 1001 }])
+      } finally {
+        pane.release()
+        pane.teardown()
+      }
+    })
+
+    it('loads retained viewport rows between sustained growth reads without starving the tail', async () => {
+      const pane = await mountReadOrdering(true)
+      const advance = (endRow: number): void => {
+        pane.setDurable({
+          label: 'growing',
+          endRow,
+          retainedRanges: [{ from: 0, to: endRow }],
+        })
+        pane.grow()
+      }
+      try {
+        advance(1001)
+        await pane.waitForRead()
+        await pane.scroll()
+        advance(1002)
+        pane.release()
+        await pane.waitForRead()
+        // Another growth arrives before every reply. The pending head page
+        // must get a turn rather than wait for output to become quiet.
+        advance(1003)
+        pane.release()
+        await pane.waitForRead()
+        await vi.waitFor(() => expect(pane.block.textContent).toContain('growing-0'))
+        // Serving that page must preserve the queued growth as well.
+        pane.release()
+        await vi.waitFor(() => expect(pane.block.textContent).toContain('growing-1002'))
+        expect(storedBlockRowsForSelection(pane.block, artifactId)?.endRow).toBe(1003)
+      } finally {
+        pane.teardown()
+        pane.release()
+      }
+    })
+
+    it('reconnect replaces cached rows when the artifact changes without changing its geometry', async () => {
+      const pane = await mountReadOrdering()
+      try {
+        const small: Snapshot = {
+          label: 'cached-artifact',
+          endRow: 1,
+          retainedRanges: [{ from: 0, to: 1 }],
+        }
+        pane.block.remove()
+        const block = pane.install(stored(small, [0]))
+        expect(block.textContent).toContain('cached-artifact-0')
+        // Every retained row is already loaded, so scrolling cannot discover
+        // this replacement. Reconnect must compare the artifact identity too.
+        pane.setDurable({ ...small, label: 'replacement-artifact' }, 'replacement-artifact')
+        pane.client._fireReconnect()
+        await pane.waitForRead()
+        pane.release()
+        await vi.waitFor(() => expect(block.textContent).toContain('replacement-artifact-0'))
+
+        expect(block.textContent).not.toContain('cached-artifact-0')
+        expect(storedBlockRowsForSelection(block, artifactId)).toBeNull()
+        const selected = storedBlockRowsForSelection(block, 'replacement-artifact')
+        expect(selected?.artifactVersion).toBe('replacement-artifact')
+        expect(selected?.lines.map((row) => row.from)).toEqual([0])
+        expect(selected?.rowCount).toBe(1)
+        expect(selected?.endRow).toBe(1)
+        expect(selected?.retainedRanges).toEqual([{ from: 0, to: 1 }])
+      } finally {
+        pane.release()
+        pane.teardown()
+      }
+    })
+
+    it.each(['page', 'refresh'] as const)(
+      'a %s response from the previous bind cannot change the replacement pane',
+      async (readKind) => {
+        const pane = await mountReadOrdering()
+        try {
+          pane.setDurable({
+            label: 'before-cap',
+            endRow: 1001,
+            retainedRanges: [{ from: 0, to: 1001 }],
+          })
+          if (readKind === 'page') await pane.scroll()
+          else pane.grow()
+          await pane.waitForRead()
+          const session = sessionOf(pane.content)
+          const onExit = session.onExit.mock.calls[0]?.[0] as
+            ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
+          if (!onExit) throw new Error('the session did not register an exit handler')
+          onExit({ sessionId: session.sessionId, cause: 'interrupted' })
+          publishLost(pane.client, pane.content)
+          expect(await pane.content.pressReconnect()).toBe(true)
+          const replacementRows = stored(
+            {
+              label: 'replacement',
+              endRow: 1,
+              retainedRanges: [{ from: 0, to: 1 }],
+            },
+            [0],
+          )
+          pane.block.remove()
+          const replacement = pane.install(replacementRows)
+          pane.release()
+          await flushDisplayFrame()
+
+          expect(replacement.textContent).toContain('replacement-0')
+          expect(replacement.textContent).not.toContain('before-cap-')
+          expect(storedBlockRowsForSelection(replacement, artifactId)).toEqual(replacementRows)
+          expect(replacement.querySelectorAll('.term-grid-row')).toHaveLength(1)
+        } finally {
+          pane.release()
+          pane.teardown()
+        }
+      },
+    )
+
+    it.each(['page', 'refresh'] as const)(
+      'disposing the pane prevents its pending %s response from painting',
+      async (readKind) => {
+        const pane = await mountReadOrdering()
+        let disposed = false
+        try {
+          pane.setDurable({
+            label: 'before-cap',
+            endRow: 1001,
+            retainedRanges: [{ from: 0, to: 1001 }],
+          })
+          if (readKind === 'page') await pane.scroll()
+          else pane.grow()
+          await pane.waitForRead()
+          pane.teardown()
+          disposed = true
+          const before = pane.block.textContent
+          const selected = storedBlockRowsForSelection(pane.block, artifactId)
+          pane.release()
+          await flushDisplayFrame()
+          expect(pane.block.textContent).toBe(before)
+          expect(storedBlockRowsForSelection(pane.block, artifactId)).toEqual(selected)
+          expect(pane.block.isConnected).toBe(false)
+        } finally {
+          pane.release()
+          if (!disposed) pane.teardown()
+        }
+      },
+    )
+  })
+
+  it('asks a growth read up to the end the metadata reports now, not the cached end', async () => {
+    const client = makeClient()
+    const oldRows = Array.from({ length: 500 }, (_, i) =>
+      JSON.stringify({ from: i, row: wireRowOf([[`old-${i}`, 1, true]] as CellSpec[]) }),
+    )
+    const newRows = Array.from({ length: 500 }, (_, i) =>
+      JSON.stringify({
+        from: 500 + i,
+        row: wireRowOf([[`new-${500 + i}`, 1, true]] as CellSpec[]),
+      }),
+    )
+    const artifactParams: Array<{ fromRow?: number; rowLimit?: number }> = []
+    client.call.mockImplementation((method: string, params: unknown) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [
+            {
+              id: 'art-rows',
+              mediaType: 'application/x-nocx-rows',
+              payload: { rowCount: 1000, endRow: 1000, retainedRanges: [{ from: 0, to: 1000 }] },
+            },
+          ],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        artifactParams.push(params as { fromRow?: number; rowLimit?: number })
+        return Promise.resolve({
+          id: 'art-rows',
+          mediaType: 'application/x-nocx-rows',
+          body: `${newRows.join('\n')}\n`,
+          truncated: null,
+          byteLen: 1,
+          firstRow: 0,
+          lastRow: 999,
+          endRow: 1000,
+          rowCount: 1000,
+          retainedRanges: [{ from: 0, to: 1000 }],
+          rangeStart: 500,
+          rangeCount: 500,
+          hasMoreBefore: true,
+          hasMoreAfter: false,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-1',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      withScrollback.scrollback.blockManager.applyStoredRows('att-1', {
+        lines: oldRows.map((body) => {
+          const parsed = JSON.parse(body) as { from: number; row: LedgerBlockRowsLine['row'] }
+          return { from: parsed.from, row: parsed.row }
+        }),
+        artifactVersion: 'art-rows',
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        firstRow: 0,
+        lastRow: 499,
+        endRow: 500,
+        rowCount: 500,
+        retainedRanges: [{ from: 0, to: 500 }],
+        sealed: false,
+      })
+      const refresh = (
+        content as unknown as { _refreshBlockRows(id: string): Promise<void> }
+      )._refreshBlockRows('att-1')
+      await refresh
+      expect(artifactParams).toHaveLength(1)
+      expect(artifactParams[0].fromRow).toBe(500)
+      expect(artifactParams[0].rowLimit).toBe(500)
+    } finally {
+      teardown()
+    }
+  })
+
+  it("keeps a running block's body and reservation across a reconnect", async () => {
+    const client = makeClient()
+    const artifactCalls: unknown[] = []
+    client.call.mockImplementation((method: string) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [
+            {
+              id: 'art-rows',
+              mediaType: 'application/x-nocx-rows',
+              payload: { rowCount: 500, endRow: 500, retainedRanges: [{ from: 0, to: 500 }] },
+            },
+          ],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        artifactCalls.push({})
+        return Promise.reject(new Error('a running block must keep its body'))
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-1',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      const lines = Array.from({ length: 500 }, (_, i) => ({
+        from: i,
+        row: wireRowOf([[`row-${i}`, 1, true]] as CellSpec[]),
+      }))
+      withScrollback.scrollback.blockManager.applyStoredRows('att-1', {
+        lines,
+        artifactVersion: 'art-rows',
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        firstRow: 0,
+        lastRow: 499,
+        endRow: 500,
+        rowCount: 500,
+        retainedRanges: [{ from: 0, to: 500 }],
+        sealed: false,
+      })
+      const before = withScrollback.scrollback.scrollbackInner.querySelector('.cmd-output')
+      expect(before?.querySelectorAll('.term-grid-row')).toHaveLength(500)
+
+      client._fireReconnect()
+      await vi.waitFor(() => {
+        expect(
+          withScrollback.scrollback.scrollbackInner
+            .querySelector('.cmd-block')
+            ?.getAttribute('data-rows-reset'),
+        ).not.toBe('true')
+      })
+      const after = withScrollback.scrollback.scrollbackInner.querySelector('.cmd-output')
+      expect(after).not.toBeNull()
+      expect(after?.querySelectorAll('.term-grid-row')).toHaveLength(500)
+      expect(artifactCalls).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('reuses transcript order across row-read decisions while following visible blocks and replacements', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), {
+      attachToDocument: true,
+    })
+    const terminal = content as unknown as {
+      scrollback: ScrollbackController
+      _registerRestoredBlock(id: string, el: HTMLElement): void
+      _rowReadPriority(id: string): number
+    }
+    const sb = terminal.scrollback
+    const blocks = Array.from({ length: 48 }, (_, index) => {
+      const el = document.createElement('article')
+      el.className = 'cmd-block'
+      el.dataset.entryId = `priority-${index}`
+      terminal._registerRestoredBlock(el.dataset.entryId, el)
+      return el
+    })
+    let visible: HTMLElement | null = null
+    const setRect = (el: HTMLElement) => {
+      el.getBoundingClientRect = () =>
+        ({ top: el === visible ? 20 : -40, bottom: el === visible ? 40 : -20 }) as DOMRect
+    }
+    blocks.forEach(setRect)
+    sb.scrollbackArea.getBoundingClientRect = () => ({ top: 0, bottom: 100 }) as DOMRect
+    const scans = vi.spyOn(sb.scrollbackInner, 'querySelectorAll')
+    const decide = () => blocks.map((el) => terminal._rowReadPriority(el.dataset.entryId!))
+    try {
+      // Restore is the real controller path; priorities are the callbacks the
+      // terminal supplies to the connection's row-read queue.
+      sb.restorePast(blocks)
+      for (let round = 0; round < 4; round++) {
+        const priorities = decide()
+        for (let i = 1; i < priorities.length; i++) {
+          expect(priorities[i]).toBeLessThan(priorities[i - 1])
+        }
+      }
+      visible = blocks[3]
+      expect(decide()[3]).toBe(0)
+      visible = blocks[8]
+      expect(decide()[8]).toBe(0)
+      expect(decide()[3]).toBeGreaterThan(0)
+      visible = null
+
+      // Freeze replaces a command's element at the same seat. Removal and
+      // an older restore change the seats synchronously, before observers run.
+      const replacement = blocks[20].cloneNode() as HTMLElement
+      blocks[20].replaceWith(replacement)
+      blocks[20] = replacement
+      setRect(replacement)
+      terminal._registerRestoredBlock(replacement.dataset.entryId!, replacement)
+      expect(decide()[20]).toBeLessThan(decide()[19])
+      blocks[47].remove()
+      expect(terminal._rowReadPriority('priority-47')).toBe(Number.MAX_SAFE_INTEGER)
+      const older = document.createElement('article')
+      older.className = 'cmd-block'
+      older.dataset.entryId = 'priority-older'
+      setRect(older)
+      terminal._registerRestoredBlock('priority-older', older)
+      sb.restorePast([older])
+      expect(terminal._rowReadPriority('priority-older')).toBeGreaterThan(decide()[0])
+      for (let round = 0; round < 4; round++) decide()
+
+      // One transcript-order rebuild per structural change is enough, not
+      // one complete DOM walk per priority evaluation (hundreds above).
+      const orderScans = scans.mock.calls.filter(([selector]) => selector === ':scope > .cmd-block')
+      expect(orderScans.length).toBeLessThanOrEqual(4)
+    } finally {
+      scans.mockRestore()
+      teardown()
+    }
+  })
+
+  it('does not request excluded echo rows after all command output is loaded', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const terminal = content as unknown as {
+      scrollback: ScrollbackController
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _requestBlockRowsPage(id: string, from: number, limit: number): void
+    }
+    try {
+      const rows = parseStoredBlockRows(
+        [0, 1, 2, 3]
+          .map((from) => JSON.stringify({ from, row: { text: `row-${from}` } }))
+          .join('\n'),
+        {
+          truncated: null,
+          state: 'sealed',
+          payload: { outputStartRow: 2, retainedRanges: [{ from: 0, to: 4 }] },
+        },
+        'echo-artifact',
+      )
+      const block = document.createElement('article')
+      block.className = 'cmd-block'
+      block.dataset.entryId = 'echo-command'
+      terminal.scrollback.restorePast([block])
+      terminal._registerRestoredBlock('echo-command', block, rows)
+      const requests = vi.spyOn(terminal, '_requestBlockRowsPage').mockImplementation(() => {})
+      terminal._loadVisibleBlockRows()
+      expect(rows.lines.map((line) => line.from)).toEqual([2, 3])
+      expect(requests).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('registers a restored open block whose rows are still empty', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      const el = document.createElement('article')
+      el.className = 'cmd-block'
+      el.dataset.entryId = 'empty-open'
+      const emptyRows = {
+        lines: [],
+        artifactVersion: 'art-empty',
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        firstRow: 0,
+        lastRow: 0,
+        endRow: 0,
+        rowCount: 0,
+        retainedRanges: [],
+        sealed: false,
+      } as StoredBlockRows
+      ;(
+        content as unknown as {
+          _registerRestoredBlock(id: string, el: HTMLElement, rows?: StoredBlockRows): void
+          _restoredRows: Map<string, StoredBlockRows>
+        }
+      )._registerRestoredBlock('empty-open', el, emptyRows)
+      expect(
+        (content as unknown as { _restoredRows: Map<string, StoredBlockRows> })._restoredRows.has(
+          'empty-open',
+        ),
+      ).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('finds a restored command nested inside a turn through the block index', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const sb = (content as unknown as { scrollback: ScrollbackController }).scrollback
+    try {
+      const turn = document.createElement('div')
+      turn.className = 'cmd-block'
+      turn.dataset.entryId = 'turn-1'
+      const children = document.createElement('div')
+      children.className = 'cmd-children'
+      const nested = document.createElement('article')
+      nested.className = 'cmd-block'
+      nested.dataset.entryId = 'nested-command'
+      children.appendChild(nested)
+      turn.appendChild(children)
+      sb.scrollbackInner.appendChild(turn)
+
+      const found = (
+        content as unknown as { _blockElement(entryId: string): HTMLElement | null }
+      )._blockElement('nested-command')
+      expect(found).toBe(nested)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('re-validates a restored block and pages when it crossed the lazy threshold', async () => {
+    const client = makeClient()
+    const artifactParams: Array<{ fromRow?: number; rowLimit?: number }> = []
+    const grown = Array.from({ length: 400 }, (_, i) =>
+      JSON.stringify({
+        from: 100 + i,
+        row: wireRowOf([[`grown-${100 + i}`, 1, true]] as CellSpec[]),
+      }),
+    ).join('\n')
+    client.call.mockImplementation((method: string, params: unknown) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [
+            {
+              id: 'art-restored',
+              mediaType: 'application/x-nocx-rows',
+              payload: { rowCount: 500, endRow: 500, retainedRanges: [{ from: 0, to: 500 }] },
+            },
+          ],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        artifactParams.push(params as { fromRow?: number; rowLimit?: number })
+        return Promise.resolve({
+          id: 'art-restored',
+          mediaType: 'application/x-nocx-rows',
+          body: `${grown}\n`,
+          truncated: null,
+          byteLen: grown.length,
+          firstRow: 0,
+          lastRow: 499,
+          endRow: 500,
+          rowCount: 500,
+          retainedRanges: [{ from: 0, to: 500 }],
+          rangeStart: 100,
+          rangeCount: 400,
+          hasMoreBefore: true,
+          hasMoreAfter: true,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const inner = (content as unknown as { scrollback: { scrollbackInner: HTMLElement } })
+      .scrollback.scrollbackInner
+    try {
+      content.setVisible(true)
+      const el = document.createElement('article')
+      el.className = 'cmd-block'
+      el.dataset.entryId = 'entry-restored'
+      inner.appendChild(el)
+      const old = Array.from({ length: 100 }, (_, i) => ({
+        from: i,
+        row: wireRowOf([[`old-${i}`, 1, true]] as CellSpec[]),
+      }))
+      ;(content as unknown as { _restoredRows: Map<string, StoredBlockRows> })._restoredRows.set(
+        'entry-restored',
+        {
+          lines: old,
+          artifactVersion: 'art-restored',
+          droppedRows: 0,
+          lostRows: 0,
+          truncated: null,
+          firstRow: 0,
+          lastRow: 99,
+          endRow: 100,
+          rowCount: 100,
+          retainedRanges: [{ from: 0, to: 100 }],
+          sealed: false,
+        },
+      )
+      const settle = vi.spyOn(
+        (content as unknown as { scrollback: ScrollbackController }).scrollback,
+        'settleAround',
+      )
+      client._fireReconnect()
+      await vi.waitFor(() => {
+        expect(el.querySelector('.cmd-output')?.textContent).toContain('grown')
+      })
+      expect(settle).toHaveBeenCalled()
+      expect(artifactParams).toHaveLength(1)
+      expect(artifactParams[0].fromRow).toBe(100)
+      expect(artifactParams[0].rowLimit).toBe(400)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('re-validates a small block whose durable rows grew while disconnected', async () => {
+    const client = makeClient()
+    const oldLine = JSON.stringify({ from: 0, row: wireRowOf([['old', 1, true]] as CellSpec[]) })
+    const newLine = JSON.stringify({ from: 1, row: wireRowOf([['grown', 1, true]] as CellSpec[]) })
+    let reads = 0
+    client.call.mockImplementation((method: string) => {
+      if (method === 'ledger.get') {
+        reads++
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [
+            {
+              id: 'art-rows',
+              mediaType: 'application/x-nocx-rows',
+              payload: { rowCount: 2, endRow: 2, retainedRanges: [{ from: 0, to: 2 }] },
+            },
+          ],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        return Promise.resolve({
+          id: 'art-rows',
+          mediaType: 'application/x-nocx-rows',
+          body: `${oldLine}\n${newLine}\n`,
+          truncated: null,
+          byteLen: oldLine.length + newLine.length,
+          firstRow: 0,
+          lastRow: 1,
+          endRow: 2,
+          rowCount: 2,
+          retainedRanges: [{ from: 0, to: 2 }],
+          rangeStart: 0,
+          rangeCount: 2,
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-1',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      // The cached body is the pre-outage one row. No notification replays.
+      withScrollback.scrollback.blockManager.applyStoredRows('att-1', {
+        lines: [{ from: 0, row: wireRowOf([['old', 1, true]] as CellSpec[]) }],
+        artifactVersion: 'art-rows',
+        droppedRows: 0,
+        lostRows: 0,
+        truncated: null,
+        firstRow: 0,
+        lastRow: 0,
+        endRow: 1,
+        rowCount: 1,
+        retainedRanges: [{ from: 0, to: 1 }],
+        sealed: false,
+      })
+      client._fireReconnect()
+      await vi.waitFor(() => {
+        const text =
+          withScrollback.scrollback.scrollbackInner.querySelector('.cmd-output')?.textContent
+        expect(text).toContain('grown')
+      })
+      // One metadata read for the comparison; its artifact metadata is
+      // reused for the page, so the refresh does not ask ledger.get again.
+      expect(reads).toBe(1)
+    } finally {
+      teardown()
+    }
+  })
+
   it('follows the tail when a block.grew delivery grows a block after the scroller already settled (nocx-2v80t.3.19)', async () => {
     // block.grew/block.closed only NAME the entry; the rows are a further
     // fetch (ledger.get then ledger.artifact) that resolves well after the
@@ -5080,14 +8680,198 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('a response that lands before the binding drains under the painted frame hold (nocx-4y82c.1.1)', async () => {
+    // The production path codex found: the rows arrive before the running
+    // fact, so `_refreshBlockRows` parks them without an `upTo` (the running
+    // block does not exist yet), and the binding drains the whole artifact.
+    // The binding now sizes the body to the painted frame in the same task, so
+    // a quiet command does not keep the overlap. The screen has scrolled five
+    // rows; the anchor's absolute row is 3, so two rows have passed.
+    const client = makeClient()
+    client.call.mockImplementation((method: string) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-late', mediaType: 'application/x-nocx-rows' }],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        const line = (from: number, text: string): string =>
+          `${JSON.stringify({ from, row: wireRowOf([[text, 1, true] as CellSpec]) })}\n`
+        const body = line(0, 'a') + line(1, 'b') + line(2, 'c') + line(3, 'd')
+        return Promise.resolve({
+          id: 'art-late',
+          mediaType: 'application/x-nocx-rows',
+          body,
+          truncated: null,
+          byteLen: body.length,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      const scrolled = screenFrame(1, ['', '', ''])
+      scrolled.state.baseRow = 5
+      sessionOf(content).fireScreenFrame(scrolled)
+      await flushDisplayFrame()
+
+      // The anchor and the rows both arrive before the block exists.
+      client._fireBlockOutputStart({
+        entryId: 'att-late',
+        row: 3,
+        fromRow: 0,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: SCREEN_COLS,
+        rows: SCREEN_ROWS,
+      })
+      const blockGrew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(blockGrew).toBeDefined()
+      blockGrew?.({ entryId: 'att-late' })
+      await vi.waitFor(() =>
+        expect(
+          client.call.mock.calls.filter(([method]) => method === 'ledger.artifact').length,
+        ).toBeGreaterThan(0),
+      )
+      await flushDisplayFrame()
+
+      // The running fact binds the block and drains the parked rows.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-late', state: 'open', origin: 'shell', command: 'ls' },
+      })
+      const block = withScrollback.scrollback.blockManager.runningBlock
+      expect(block).not.toBeNull()
+      expect(block!.el.querySelectorAll(':scope > .cmd-output .term-grid-row').length).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a completion before block.closed keeps the hold for an outstanding response (nocx-4y82c.1.1)', async () => {
+    // THE LOCAL CASE'S OVERLAP (nocx-4y82c.1.12). Artifact A-D, body painted
+    // A-B, grid showing C-D. The completion arrives before block.closed: the
+    // logical freeze used to clear the hold and the running slot, so an
+    // outstanding artifact response then painted A-D over rows the grid still
+    // showed, duplicating C-D above it until the visual freeze. The hold
+    // belongs to the block joined to the grid and lasts until the grid leaves
+    // it (the visual freeze).
+    const line = (from: number, text: string): string =>
+      `${JSON.stringify({ from, row: wireRowOf([[text, 1, true] as CellSpec]) })}\n`
+    const body = line(0, 'a') + line(1, 'b') + line(2, 'c') + line(3, 'd')
+    const client = makeClient()
+    client.call.mockImplementation((method: string) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-hold', mediaType: 'application/x-nocx-rows' }],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        return Promise.resolve({
+          id: 'art-hold',
+          mediaType: 'application/x-nocx-rows',
+          body,
+          truncated: null,
+          byteLen: body.length,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      // The screen has scrolled five rows; the block's first output row is
+      // absolute row 3, so two rows have passed (A-B are the body's).
+      const scrolled = screenFrame(1, ['', '', ''])
+      scrolled.state.baseRow = 5
+      sessionOf(content).fireScreenFrame(scrolled)
+      await flushDisplayFrame()
+      client._fireBlockOutputStart({
+        entryId: 'att-hold',
+        row: 3,
+        fromRow: 0,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: SCREEN_COLS,
+        rows: SCREEN_ROWS,
+      })
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-hold', state: 'open', origin: 'shell', command: 'ls' },
+      })
+      const blockGrew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(blockGrew).toBeDefined()
+      blockGrew?.({ entryId: 'att-hold' })
+      await vi.waitFor(() =>
+        expect(
+          client.call.mock.calls.filter(([method]) => method === 'ledger.artifact').length,
+        ).toBe(1),
+      )
+      const block = withScrollback.scrollback.blockManager.runningBlock!
+      expect(block.el.querySelectorAll(':scope > .cmd-output .term-grid-row').length).toBe(2)
+
+      // The command completes; the visual freeze waits for block.closed.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-hold', state: 'completed', exitCode: 0, fence: 'a'.repeat(64) },
+      })
+      // An outstanding artifact response lands in that window.
+      blockGrew?.({ entryId: 'att-hold' })
+      await vi.waitFor(() =>
+        expect(
+          client.call.mock.calls.filter(([method]) => method === 'ledger.artifact').length,
+        ).toBeGreaterThanOrEqual(2),
+      )
+      await flushDisplayFrame()
+      expect(block.el.querySelectorAll(':scope > .cmd-output .term-grid-row').length).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
+
   it('repaints a frozen block with the rows its close made final, so a settled block is whole (nocx-atpw5.1.19)', async () => {
-    // THE WINDOW THE CI FAILURE FELL IN. block.closed freezes the card at once
-    // and paints it from the rows the last OPEN read returned; the sealed read
-    // that close starts is two RPC round trips behind and repaints. A census
+    // THE WINDOW THE CI FAILURE FELL IN. block.closed used to freeze the card
+    // at once and paint it from the rows the last OPEN read returned; the
+    // sealed read that close starts is two RPC round trips behind, and a census
     // taken between the two read 64 rows painted for 100 stored — the last
-    // block of a 500-block transcript on webkit. What this pins is the other
-    // half, which the census now waits for: the sealed read lands on the frozen
-    // card and the block ends holding every row it stores.
+    // block of a 500-block transcript on webkit. The freeze now WAITS for that
+    // read (nocx-3wmve), so the window is closed rather than repainted: the
+    // card is swapped once, from the rows the close made final, and the block
+    // ends holding every row it stores.
     const row = (grapheme: string, from: number): string =>
       `${JSON.stringify({ from, row: wireRowOf([[grapheme, 1, true] as CellSpec]) })}\n`
     const bodies = [row('a', 0), `${row('a', 0)}${row('b', 1)}`]
@@ -5181,6 +8965,19 @@ describe('the projections consume the kernel through the composition root (ADR-0
       })
       blockClosed?.({ entryId: 'att-1', kept: true })
       await vi.waitFor(() => expect(releases).toHaveLength(2))
+      // KEPT RUNNING UNTIL THE SEALED ROWS ARE IN HAND (nocx-3wmve): the card
+      // is not swapped on the open read's rows, so the rows the close made
+      // final cannot vanish while their read is out.
+      expect(
+        withScrollback.scrollback.blockManager
+          .blockForAttempt('att-1')!
+          .el.classList.contains('cmd-block-running'),
+      ).toBe(true)
+      expect(paintedRows()).toBe(1)
+
+      // The rows the close made final land, and the one held swap paints the
+      // frozen card from all of them: a settled block is whole.
+      releases[1]()
       await vi.waitFor(() =>
         expect(
           withScrollback.scrollback.blockManager
@@ -5188,17 +8985,108 @@ describe('the projections consume the kernel through the composition root (ADR-0
             .el.classList.contains('cmd-block-running'),
         ).toBe(false),
       )
-      // Frozen on the rows it already had: the sealed read has not landed.
-      expect(paintedRows()).toBe(1)
+      expect(paintedRows()).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
 
-      // The rows the close made final land on the frozen card.
+  it('keeps the running card until the sealed rows are in hand (nocx-3wmve)', async () => {
+    // THE SWAP PAINTS WHAT THE LAST OPEN READ RETURNED (nocx-3wmve). A command's
+    // closing rows exist only in the live grid at block.closed; swapping then
+    // makes them vanish until the sealed read lands, and a reader anchored on
+    // one of them has nothing to restore. The running card — grid and all —
+    // stays until the read answers, and then the one held swap runs.
+    const line = (from: number, text: string): string =>
+      `${JSON.stringify({ from, row: wireRowOf([[text, 1, true] as CellSpec]) })}\n`
+    const openBody = line(0, 'a') + line(1, 'b')
+    const sealedBody = openBody + line(2, 'c') + line(3, 'd')
+    const releases: Array<() => void> = []
+    const client = makeClient()
+    client.call.mockImplementation((method: string) => {
+      if (method === 'ledger.get') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-sealed', mediaType: 'application/x-nocx-rows' }],
+        })
+      }
+      if (method === 'ledger.artifact') {
+        const body = releases.length === 0 ? openBody : sealedBody
+        return new Promise((resolve) => {
+          releases.push(() =>
+            resolve({
+              id: 'art-sealed',
+              mediaType: 'application/x-nocx-rows',
+              body,
+              truncated: null,
+              byteLen: body.length,
+            }),
+          )
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const withScrollback = content as unknown as { scrollback: ScrollbackController }
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-sealed',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      const blockGrew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const blockClosed = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.closed',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(blockGrew).toBeDefined()
+      expect(blockClosed).toBeDefined()
+      blockGrew?.({ entryId: 'att-sealed' })
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      releases[0]()
+      await flushDisplayFrame()
+      const rec = withScrollback.scrollback.blockManager.blockForAttempt('att-sealed')!
+      const running = rec.el
+      expect(running.classList.contains('cmd-block-running')).toBe(true)
+
+      // The command completes, then the close arrives; the sealed read it
+      // starts is held.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-sealed', state: 'completed', exitCode: 0, fence: 'a'.repeat(64) },
+      })
+      blockClosed?.({ entryId: 'att-sealed', kept: true })
+      await vi.waitFor(() => expect(releases).toHaveLength(2))
+      await flushDisplayFrame()
+      expect(rec.el, 'the card was swapped before its sealed rows landed').toBe(running)
+      expect(running.classList.contains('cmd-block-running')).toBe(true)
+
       releases[1]()
-      await vi.waitFor(() => expect(paintedRows()).toBe(2))
-      expect(
-        withScrollback.scrollback.blockManager
-          .blockForAttempt('att-1')!
-          .el.classList.contains('cmd-block-running'),
-      ).toBe(false)
+      await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
     } finally {
       teardown()
     }
@@ -5388,6 +9276,128 @@ describe('the projections consume the kernel through the composition root (ADR-0
       await vi.waitFor(() => expect(blockOutputText(block.el)).toBe('latest rows'))
       expect(entryReads).toBe(2)
       expect(artifactReads).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
+  it('a delivery across a lost attachment paints every stored row, and no later frame re-holds them (nocx-djx1u)', async () => {
+    // THE HOLD NEEDS A LIVE SCREEN. It exists so a burst does not paint its
+    // rows twice — in the body AND in the grid below it — while the painted
+    // screen lags the record. A screen that is over will never pass another
+    // row, so rows held for it are rows nobody shows:
+    // e2e/connection-overlay.spec.ts measured a block keeping the rows its
+    // dead screen had passed out of forty-one the record held. This is that
+    // path at the unit layer: the attachment falls away mid-command, the
+    // body takes the record whole in that step, and a frame of the ended
+    // screen cannot hold it back again.
+    const stored = Array.from({ length: 12 }, (_, index) =>
+      JSON.stringify({
+        from: index,
+        row: wireRowOf(Array.from(`row ${index}`, (ch) => [ch, 1, true] as CellSpec)),
+      }),
+    ).join('\n')
+    const whole = Array.from({ length: 12 }, (_, index) => `row ${index}`).join('\n')
+    // The body pads every row to the block's widest line; this reads the
+    // rows, not the padding.
+    const bodyText = (el: HTMLElement): string =>
+      blockOutputText(el)
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .join('\n')
+    const client = makeClient()
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      const id =
+        typeof params === 'object' && params !== null && 'id' in params ? params.id : undefined
+      if (method === 'ledger.get' && id === 'att-hold') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-hold', mediaType: 'application/x-nocx-rows' }],
+        })
+      }
+      if (method === 'ledger.artifact' && id === 'art-hold') {
+        return Promise.resolve({
+          id: 'art-hold',
+          mediaType: 'application/x-nocx-rows',
+          body: stored,
+          truncated: null,
+          byteLen: stored.length,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-hold',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      // The backend places the command's first output row on the screen the
+      // pane has installed now, and the block's row space belongs to it.
+      client._fireBlockOutputStart({
+        entryId: 'att-hold',
+        row: 12,
+        fromRow: 0,
+        screenRevision: 5,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: SCREEN_COLS,
+        rows: SCREEN_ROWS,
+      })
+      const anchored = screenFrame(6, ['', '', ''])
+      anchored.state.baseRow = 10
+      client._sessions[0].fireScreenFrame(anchored)
+      await flushDisplayFrame()
+      const block = scrollback.blockManager.blockForAttempt('att-hold')
+      expect(block?.outputStart).toBe(12)
+
+      const grew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(grew).toBeDefined()
+
+      // The live screen has passed six of the record's twelve rows: the body
+      // paints those and holds the rest, which is the burst's rule at work.
+      const scrolled = screenFrame(7, ['', ''])
+      scrolled.state.baseRow = 18
+      client._sessions[0].fireScreenFrame(scrolled)
+      await flushDisplayFrame()
+      grew?.({ entryId: 'att-hold', from: 0, count: 1 })
+      await vi.waitFor(() =>
+        expect(bodyText(block!.el)).toBe('row 0\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5'),
+      )
+
+      // THE SCREEN ENDS: the session is lost, and the rows held for it are
+      // painted in that same step. The renderer no longer has an attachment
+      // state to ask (task 5.5); the authoritative end is the exit.
+      const onExit = client._sessions[0].onExit.mock.calls[0]?.[0] as (exit: {
+        sessionId: string
+        cause: 'interrupted'
+      }) => void
+      onExit({ sessionId: client._sessions[0].sessionId, cause: 'interrupted' })
+      expect(bodyText(block!.el)).toBe(whole)
     } finally {
       teardown()
     }
@@ -6513,7 +10523,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // Paste and Enter reach the session in order through the intent queue.
       await vi.waitFor(() =>
         expect(sessionOf(content).intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'echo hello'],
+          ['paste', 'echo hello', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -6607,7 +10617,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       )
       await vi.waitFor(() =>
         expect(sessionOf(content).intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'echo again'],
+          ['paste', 'echo again', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -6678,17 +10688,20 @@ describe('the projections consume the kernel through the composition root (ADR-0
       expect(ed.isVisible).toBe(true)
       expect(ed.root.contains(document.activeElement)).toBe(true)
 
-      // The atomic handoff: the editor leaves the layout at commit, box and
-      // all (nocx-g6hnk), and the submit callback makes the grid writable in
-      // the same synchronous step the bytes go out — keys typed before the
-      // running fact lands reach the pty. The ORDER is what this asserts;
-      // where the composer's 77px went is asserted in editor.test.ts.
+      // The atomic handoff: the editor gives the keyboard up at commit and the
+      // submit callback makes the grid writable in the same synchronous step
+      // the bytes go out — keys typed before the running fact lands reach the
+      // pty. The ORDER is what this asserts. The BOX stays drawn for the
+      // submit grace (ADR-tqjt5rkk) and owns nothing: `inert` is what keeps a
+      // click from putting the caret back into a draft already on its way to
+      // the pty, and `isVisible` — the keyboard's own word — is already false.
       ed.insertText('read x')
       view.contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
       expect(ed.isVisible).toBe(false)
-      expect(ed.root.style.display).toBe('none')
+      expect(ed.root.style.display).toBe('')
+      expect(ed.root.hasAttribute('inert')).toBe(true)
       expect(document.activeElement).toBe(input)
 
       // The published attempt opens the running interval; the sync keeps
@@ -6707,11 +10720,13 @@ describe('the projections consume the kernel through the composition root (ADR-0
           command: 'read x',
         },
       })
-      // Still gone, still writable: the lifecycle only RECONCILES here — the
-      // commit already removed the composer — and reconciling must not
-      // resurrect it or take the keyboard back off the program.
+      // Still nobody's keys, still writable: the lifecycle only RECONCILES
+      // here — the commit already handed the keyboard over — and reconciling
+      // must not resurrect the composer's ownership. The grace is armed, so
+      // the running fact is not the deadline: the box is still drawn.
       expect(ed.isVisible).toBe(false)
-      expect(ed.root.style.display).toBe('none')
+      expect(ed.root.style.display).toBe('')
+      expect(ed.root.hasAttribute('inert')).toBe(true)
       expect(document.activeElement).toBe(input)
       // The completion closes the interval, and back at the prompt the
       // editor returns and the grid locks again.
@@ -6911,7 +10926,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // had the keyboard never been dropped.
       await vi.waitFor(() =>
         expect(sent()).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
           ['text', 'hi'],
           ['key', 'enter'],
@@ -6955,7 +10970,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       )
       await vi.waitFor(() =>
         expect(sent()).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -6992,7 +11007,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // it is the program being told the keyboard came back.
       await vi.waitFor(() =>
         expect(sent()).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
           ['text', 'hi'],
           ['key', 'enter'],
@@ -7079,7 +11094,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // already ahead of every key in the queue.
       await vi.waitFor(() =>
         expect(sent()).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -7097,7 +11112,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
 
       await vi.waitFor(() =>
         expect(sent()).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
           ['text', 'hi'],
           ['key', 'enter'],
@@ -7168,7 +11183,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // captured while submit was in flight. All four travel on one queue.
       await vi.waitFor(() =>
         expect(session.intent.mock.calls).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
           ['text', 'hi'],
           ['key', 'enter'],
@@ -7353,7 +11368,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // Enter intents finish before there is no pending line left for ^C.
       await vi.waitFor(() =>
         expect(session.intent.mock.calls).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -7364,7 +11379,7 @@ describe('the projections consume the kernel through the composition root (ADR-0
       // runtime's decision, never this client's (nocx-zg3k3.3.1).
       await vi.waitFor(() =>
         expect(session.intent.mock.calls).toEqual([
-          ['paste', 'read x'],
+          ['paste', 'read x', 'bare'],
           ['key', 'enter'],
           ['key', 'Ctrl+c'],
         ]),
@@ -7551,6 +11566,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     const anchor = {
       entryId: 'att-anchor',
       row: 12,
+      fromRow: 0,
       screenRevision: 5,
       bufferKind: 'normal' as const,
       bufferInstance: '1',
@@ -7599,21 +11615,18 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       client._sessions[0].fireScreenFrame(otherWidth)
       await flushDisplayFrame()
       expect(block.outputAnchorOffset).toBe(2)
-      expect(block.outputAnchorText).toBe('')
 
       const accepted = screenFrame(8, ['', 'prompt ls', ''])
       accepted.state.baseRow = 10
       client._sessions[0].fireScreenFrame(accepted)
       expect(block.outputAnchor).toEqual(anchor)
       expect(block.outputAnchorOffset).toBe(2)
-      expect(block.outputAnchorText).toBe('prompt ls')
       expect(block.outputStart).toBe(12)
       const mismatchAfterAcceptance = screenFrame(9, ['', '', 'replacement'])
       mismatchAfterAcceptance.state.baseRow = 10
       mismatchAfterAcceptance.state.bufferInstance = '2'
       client._sessions[0].fireScreenFrame(mismatchAfterAcceptance)
       expect(block.outputAnchorOffset).toBe(2)
-      expect(block.outputAnchorText).toBe('prompt ls')
 
       // One accepted output row below the command echo must occupy one row
       // in the live clip. The controller subtracts the two-row echo offset;
@@ -7642,6 +11655,164 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     }
   })
 
+  it('uses backend ownership for a home repaint above history without changing the attempt', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const handler = factHandler(client)
+    const scrollback = scrollbackFor(content)
+    try {
+      Object.defineProperty(scrollback.scrollbackArea, 'clientHeight', {
+        value: 400,
+        configurable: true,
+      })
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-home', state: 'open', origin: 'shell', command: 'top' },
+      })
+      const initialAnchor = {
+        entryId: 'att-home',
+        row: 106,
+        fromRow: 0,
+        screenRevision: 1,
+        bufferKind: 'normal' as const,
+        bufferInstance: '1',
+        cols: 80,
+        rows: 12,
+      }
+      client._fireBlockOutputStart(initialAnchor)
+      const before = screenFrame(
+        1,
+        ['old1', 'old2', 'old3', 'old4', 'old5', 'prompt top', 'first'],
+        { cols: 80, rows: 12 },
+      )
+      before.state.baseRow = 100
+      sessionOf(content).fireScreenFrame(before)
+      await flushDisplayFrame()
+      const block = scrollback.blockManager.blockForAttempt('att-home')!
+      expect(block.outputAnchorOffset).toBe(6)
+      for (let revision = 2; revision <= 4; revision++) {
+        client._fireBlockOutputStart({ ...initialAnchor, row: 100, screenRevision: revision })
+        const repaint = screenFrame(
+          revision,
+          ['summary top', 'Tasks', 'CPU', 'Memory', 'Swap', 'PID', 'process'],
+          { cols: 80, rows: 12 },
+        )
+        repaint.state.baseRow = 100
+        repaint.cursor.y = 0
+        sessionOf(content).fireScreenFrame(repaint)
+        await vi.waitFor(() => {
+          expect(scrollback.terminalLiveInner.style.transform).toBe('')
+          expect(scrollback.terminalLiveViewport.style.height).toBe('112px')
+        })
+        expect(scrollback.blockManager.blocks).toHaveLength(1)
+        expect(scrollback.blockManager.runningBlock).toBe(block)
+        expect(block.status).toBe('running')
+        expect(block.outputStreamStart).toBe(0)
+      }
+    } finally {
+      teardown()
+    }
+  })
+
+  it('places a refreshed anchor that names a frame already on screen (nocx-peg8e.1.1)', async () => {
+    // THE SHRINK'S OWN RACE. A resize publishes its frame and the refreshed
+    // anchor in that order, and the window accepts the frame first: while the
+    // record still holds the anchor from before the resize — another buffer
+    // instance, because the reflow renumbered the rows — acceptOutputStartFrame
+    // refuses it and the block stays unplaced. The refreshed anchor then names
+    // the revision already painted, and a program that is waiting sends no
+    // further frame, so nothing ever places the block: it falls back to the row
+    // it was minted on, one row above its own output, and the command's echo
+    // stays in the running block.
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    const scrollback = scrollbackFor(content)
+    try {
+      tab.setActive(true)
+      // A scroller tall enough that the live region's cap never binds: the
+      // shift this test reads is then the anchor's own, not the box's.
+      Object.defineProperty(scrollback.scrollbackArea, 'clientHeight', {
+        value: 2000,
+        configurable: true,
+      })
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      const before = screenFrame(
+        1,
+        ['100', 'prompt top', 'OWN-LINE', '', '', ''].concat(Array.from({ length: 30 }, () => '')),
+        { cols: 80, rows: 36 },
+      )
+      before.state.baseRow = 69
+      sessionOf(content).fireScreenFrame(before)
+      await flushDisplayFrame()
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-shrink', state: 'open', origin: 'shell', command: 'top' },
+      })
+      // An anchor from the screen before the resize: another instance, so no
+      // frame this pane accepts places the block.
+      client._fireBlockOutputStart({
+        entryId: 'att-shrink',
+        row: 102,
+        fromRow: 0,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '2',
+        cols: 80,
+        rows: 36,
+      })
+      const shrunk = screenFrame(
+        2,
+        ['98', '99', '100', 'prompt top', 'OWN-LINE', ''].concat(
+          Array.from({ length: 27 }, () => ''),
+        ),
+        { cols: 80, rows: 33 },
+      )
+      shrunk.state.baseRow = 71
+      sessionOf(content).fireScreenFrame(shrunk)
+      await flushDisplayFrame()
+      const block = scrollback.blockManager.blockForAttempt('att-shrink')!
+      // THE PREMISE: the record's anchor names another buffer instance, so the
+      // frame above placed nothing and the block still sits on its mint row.
+      expect(block.outputStart).toBeUndefined()
+      expect(block.outputAnchorOffset).toBeUndefined()
+      const onItsMintRow = scrollback.terminalLiveInner.style.transform
+      // THE REFRESHED ANCHOR, naming the revision that is on screen now.
+      client._fireBlockOutputStart({
+        entryId: 'att-shrink',
+        row: 102,
+        fromRow: 0,
+        screenRevision: 2,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: 80,
+        rows: 33,
+      })
+      await vi.waitFor(() => {
+        expect(block.outputStart).toBe(102)
+        expect(block.outputAnchorOffset).toBe(31)
+      })
+      // And the shift is the anchor's, not the row the block was minted on:
+      // the box arithmetic that turns the offset into pixels is the live
+      // region's own and is asserted in the browser (e2e/top-split.spec.ts and
+      // running-block-shows-its-own-rows.spec.ts).
+      expect(scrollback.terminalLiveInner.style.transform).not.toBe(onItsMintRow)
+    } finally {
+      teardown()
+    }
+  })
+
   it('keeps a running block on its own rows when the pane loses rows while it runs (nocx-zg3k3.32)', async () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
@@ -7650,6 +11821,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     const anchor = {
       entryId: 'att-rows',
       row: 12,
+      fromRow: 0,
       screenRevision: 5,
       bufferKind: 'normal' as const,
       bufferInstance: '1',
@@ -7683,17 +11855,14 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       client._sessions[0].fireScreenFrame(shrunk)
       await flushDisplayFrame()
       expect(block.outputAnchorOffset).toBe(1)
-      expect(block.outputAnchorText).toBe('prompt ls')
 
       // A width change on the way (WebKit flashes a scrollbar during a
-      // resize) still moves the band with the base; the echo reading is
-      // kept from the last frame of the anchor's own width.
+      // resize) still moves the backend-owned band with the base.
       const wider = screenFrame(8, ['out', ''], { cols: SCREEN_COLS + 1, rows: SCREEN_ROWS - 2 })
       wider.state.baseRow = 12
       client._sessions[0].fireScreenFrame(wider)
       await flushDisplayFrame()
       expect(block.outputAnchorOffset).toBe(0)
-      expect(block.outputAnchorText).toBe('prompt ls')
     } finally {
       teardown()
     }
@@ -7760,6 +11929,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       client._fireBlockOutputStart({
         entryId: 'att-lag',
         row: 102,
+        fromRow: 0,
         screenRevision: 16,
         bufferKind: 'normal',
         bufferInstance: '1',
@@ -7807,7 +11977,6 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       client._sessions[0].fireScreenFrame(placed)
       await flushDisplayFrame()
       expect(block.outputAnchorOffset).toBe(29)
-      expect(block.outputAnchorText).toBe('sleep 30')
       expect(scrollback.terminalLiveInner.style.transform).toBe('translateY(-464px)')
     } finally {
       teardown()
@@ -7850,6 +12019,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
         client._fireBlockOutputStart({
           entryId: 'att-wrapped-echo',
           row: 3,
+          fromRow: 0,
           screenRevision: 1,
           bufferKind: 'normal',
           bufferInstance: '1',
@@ -7871,6 +12041,16 @@ describe('two attempts and the live region stay separate while running (nocx-m87
 
         // A program that clears and repaints the normal buffer keeps its new
         // top row; the old echo's coordinates cannot hide replacement output.
+        client._fireBlockOutputStart({
+          entryId: 'att-wrapped-echo',
+          row: 0,
+          fromRow: 0,
+          screenRevision: 2,
+          bufferKind: 'normal',
+          bufferInstance: '1',
+          cols: 12,
+          rows: 8,
+        })
         const cleared = screenFrame(2, ['fresh output'], { cols: 12, rows: 8 })
         cleared.cursor.y = 0
         sessionOf(content).fireScreenFrame(cleared)
@@ -7893,6 +12073,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     const anchor = {
       entryId: 'att-short-output',
       row: 1,
+      fromRow: 0,
       screenRevision: 5,
       bufferKind: 'normal' as const,
       bufferInstance: '1',
@@ -8010,7 +12191,9 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       view.contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', 'read reply'))
+      await vi.waitFor(() =>
+        expect(session.intent).toHaveBeenCalledWith('paste', 'read reply', 'bare'),
+      )
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -8121,7 +12304,8 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       const block = withScrollback.scrollback.blockManager.runningBlock
       expect(block).not.toBeNull()
 
-      // Output taller than the pane: the box and grid share the same 268px
+      // Output taller than the pane: the box and grid share the same 256px
+      // (268px of pane is 16.75 rows; the box ends on a row boundary)
       // budget (300 minus one 32px header). Output cannot change that budget.
       const before = reports().length
       session.fireScreenFrame(
@@ -8131,7 +12315,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
           { rows: 20 },
         ),
       )
-      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('268px')
+      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('256px')
       expect(reports()).toHaveLength(before)
       expect(reports()[reports().length - 1]).toMatchObject({ rows: 16, ypixel: 256 })
     } finally {
@@ -8301,7 +12485,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
         { rows: 20 },
       )
       session.fireScreenFrame(topFrame)
-      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('268px')
+      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('256px')
       expect(scrollTo).toHaveBeenCalled()
       scrollTo.mockClear()
 
@@ -8314,7 +12498,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
           { rows: 20 },
         ),
       )
-      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('268px')
+      expect(withScrollback.scrollback.terminalLiveContainer.style.height).toBe('256px')
       expect(scrollTo).not.toHaveBeenCalled()
     } finally {
       globalThis.requestAnimationFrame = raf
@@ -8654,7 +12838,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       // Fail-open, unchanged: the refusal did not eat the command.
       await vi.waitFor(() =>
         expect(session.intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'make deploy'],
+          ['paste', 'make deploy', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -8774,7 +12958,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       })
       await vi.waitFor(() =>
         expect(session.intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'make deploy'],
+          ['paste', 'make deploy', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -8886,7 +13070,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       // intents travel on this same seam, so the wait names the paste rather
       // than the tail of the list.
       await vi.waitFor(() =>
-        expect(session.intent.mock.calls).toContainEqual(['paste', 'sleep 30']),
+        expect(session.intent.mock.calls).toContainEqual(['paste', 'sleep 30', 'bare']),
       )
       expect(document.activeElement).toBe(stop)
     } finally {
@@ -8910,7 +13094,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       ed.insertText('sleep 30')
       key(view, { key: 'Enter' })
       await vi.waitFor(() =>
-        expect(sessionOf(content).intent).toHaveBeenCalledWith('paste', 'sleep 30'),
+        expect(sessionOf(content).intent).toHaveBeenCalledWith('paste', 'sleep 30', 'bare'),
       )
       const attempt = {
         id: 'att-0',
@@ -9133,7 +13317,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       })
       await vi.waitFor(() =>
         expect(session.intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'make --token=SECRETVALUE'],
+          ['paste', 'make --token=SECRETVALUE', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -9236,7 +13420,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       // Enter, the attempt was refused — and the command still runs, whole.
       await vi.waitFor(() =>
         expect(session.intent.mock.calls.slice(-2)).toEqual([
-          ['paste', 'make deploy'],
+          ['paste', 'make deploy', 'bare'],
           ['key', 'enter'],
         ]),
       )
@@ -9621,6 +13805,322 @@ describe('shell submit input intent ordering (nocx-zg3k3.3.1)', () => {
       teardown()
     }
   })
+
+  // ONE SUBMIT, THREE REJECTIONS, THREE REMEDIES (nocx-evj4b.1.14).
+  //
+  // A submit is two intents — the paste and the Enter. The pane's queue used
+  // to log a rejection and move on, so the Enter went alone: bash read a bare
+  // newline, printed a fresh prompt, and the command left no output and no
+  // block. The remedy depends on WHY the call was rejected, and the three
+  // cases are pinned here because guessing wrong is worse than the bug:
+  //
+  //   not attached   nothing was sent, so the line is HELD and written when
+  //                  the pane is attached again — once;
+  //   definitive     a JSON-RPC error answer: refused, nothing written, so the
+  //                  submit ends visibly and the pane keeps working;
+  //   unknown        the connection died: the shell may have the line already,
+  //                  so it is NEVER presented again (that runs `rm` twice) and
+  //                  the person is told it may have gone.
+  /** Queue one submitted line and return what the pane did with it. */
+  async function submitOnce(
+    content: unknown,
+    ed: unknown,
+    session: ReturnType<typeof makeSession>,
+    line: string,
+  ): Promise<void> {
+    ;(content as { setVisible(v: boolean): void }).setVisible(true)
+    ;(ed as { show(): void }).show()
+    ;(ed as { insertText(t: string): void }).insertText(line)
+    viewOf(ed as never).contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+    await vi.waitFor(() => expect(session.intent).toHaveBeenCalled())
+  }
+
+  it.each(['refused', 'failed_partial', 'delivery_unknown', 'cancelled', 'in_progress'] as const)(
+    'discards Enter and type-ahead after a paste resolves %s, then accepts a later submit',
+    async (state) => {
+      const client = makeClient()
+      const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const session = sessionOf(content)
+      const success: SessionIntentResult = { state: 'executed', bytesWritten: 1, fenceAfter: 0 }
+      let finish!: (result: SessionIntentResult) => void
+      session.intent.mockImplementationOnce(
+        () =>
+          new Promise<SessionIntentResult>((resolve) => {
+            finish = resolve
+          }),
+      )
+      vi.mocked(showToast).mockClear()
+      try {
+        await submitOnce(content, ed, session, 'echo failed line')
+        typeIntoPane(content, 'queued')
+        finish({
+          state,
+          bytesWritten: state === 'failed_partial' ? 3 : 0,
+          fenceAfter: 0,
+          ...(state === 'refused' ? { refusal: { cause: 'cannot_encode' as const } } : {}),
+        })
+        const drain = content as unknown as { _sessionCallSending: boolean }
+        await vi.waitFor(() => expect(drain._sessionCallSending).toBe(false))
+        expect(session.intent.mock.calls).toEqual([['paste', 'echo failed line']])
+        expect(showToast).toHaveBeenCalled()
+        const notice = vi.mocked(showToast).mock.lastCall?.[0]
+        expect(notice?.level).toBe('danger')
+        expect(notice?.message).toContain(
+          state === 'refused' ? 'cannot_encode' : 'will not be sent again',
+        )
+
+        session.intent.mockResolvedValue(success)
+        await submitOnce(content, ed, session, 'echo later')
+        await vi.waitFor(() =>
+          expect(session.intent.mock.calls.slice(1)).toEqual([
+            ['paste', 'echo later'],
+            ['key', 'enter'],
+          ]),
+        )
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it.each(['executed', 'cancelled', 'delivery_unknown'] as const)(
+    'drops the refused submit queued after an interrupt while the stale %s call settles',
+    async (state) => {
+      const client = makeClient()
+      const session = makeSession()
+      client.openSession.mockResolvedValue(session)
+      const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const result: SessionIntentResult = { state: 'executed', bytesWritten: 1, fenceAfter: 0 }
+      let releaseFirst!: () => void
+      const firstAnswer = new Promise<SessionIntentResult>((resolve) => {
+        releaseFirst = () => resolve({ ...result, state })
+      })
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (kind === 'text' && payload === 'a') return firstAnswer
+        if (kind === 'paste' && payload === 'bad line') {
+          return Promise.reject(new RpcError('invalid session.intent params', -32602))
+        }
+        return Promise.resolve(result)
+      })
+      vi.mocked(showToast).mockClear()
+      try {
+        typeIntoPane(content, 'a')
+        await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'a'))
+        typeIntoPane(content, '\x03')
+        await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('key', 'Ctrl+c'))
+        expect(session.cancelPendingIntents).toHaveBeenCalled()
+
+        await submitOnce(content, ed, session, 'bad line')
+        const queue = content as unknown as {
+          _sessionCallQueue: Array<{ intent: SessionIntent }>
+          _sessionCallSending: boolean
+        }
+        await vi.waitFor(() =>
+          expect(queue._sessionCallQueue.map((call) => call.intent.payload)).toEqual([
+            'bad line',
+            'enter',
+          ]),
+        )
+        // The cancelled call succeeds after the replacement submit is queued.
+        // Its drain must not suppress the replacement paste's own refusal.
+        releaseFirst()
+        await vi.waitFor(() => {
+          expect(queue._sessionCallQueue).toHaveLength(0)
+          expect(queue._sessionCallSending).toBe(false)
+        })
+        expect(session.intent).toHaveBeenCalledWith('paste', 'bad line')
+        expect(session.intent).not.toHaveBeenCalledWith('key', 'enter')
+        const notices = vi.mocked(showToast).mock.calls
+        const notice = notices[notices.length - 1]?.[0]
+        expect(notice?.message).toContain('invalid session.intent params')
+        expect(notice?.level).toBe('danger')
+      } finally {
+        releaseFirst()
+        teardown()
+      }
+    },
+  )
+
+  it.each(['paste', 'key'])(
+    'never re-presents a line whose %s answer was lost, and says it may have gone',
+    async (failedKind) => {
+      const client = makeClient()
+      const session = makeSession()
+      client.openSession.mockResolvedValue(session)
+      const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const delivered: Array<[string, string]> = []
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (kind === failedKind) return Promise.reject(new Error('ws closed'))
+        delivered.push([kind, payload])
+        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      })
+      vi.mocked(showToast).mockClear()
+      try {
+        await submitOnce(content, ed, session, 'rm -rf build')
+
+        // The submit ends with its paste: the Enter is dropped with it, so the
+        // shell never receives a bare newline instead of the command.
+        await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+        const sentBeforeFailure = failedKind === 'paste' ? [] : [['paste', 'rm -rf build']]
+        expect(delivered).toEqual(sentBeforeFailure)
+        expect(
+          (
+            content as unknown as { _sessionCallQueue: Array<{ intent?: { payload: string } }> }
+          )._sessionCallQueue.map((call) => call.intent?.payload),
+        ).toEqual([])
+
+        // AND IT IS NOT PRESENTED AGAIN when the session comes back: the shell
+        // may already have run it, and running a person's `rm` twice is worse
+        // than not knowing.
+        session.fireAttachment({ kind: 'attached' })
+        expect(delivered).toEqual(sentBeforeFailure)
+        expect(session.intent).toHaveBeenCalledTimes(failedKind === 'paste' ? 1 : 2)
+        const calls = vi.mocked(showToast).mock.calls
+        expect(String(calls[calls.length - 1]?.[0]?.message)).toContain(
+          'may not have reached the shell',
+        )
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('keeps a submitted command on the shell queue while its connection is opening', async () => {
+    const client = makeClient()
+    const session = makeSession({ awaitsIntegration: true })
+    client.openSSHSession.mockResolvedValue(session)
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'test-host' } },
+      client,
+    )
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    try {
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      publishConnection(client, content, {
+        transport: { state: 'opening', stage: 'tcp', stateMs: 0 },
+      })
+      expect((content as unknown as { _connectionGate(): string })._connectionGate()).toBe('hold')
+      content.setVisible(true)
+      ed.show()
+      ed.insertText('echo opening submit')
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(''))
+      await vi.waitFor(() =>
+        expect((content as unknown as { _heldRaw: unknown })._heldRaw).toBeNull(),
+      )
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-opening', state: 'open', origin: 'app' },
+      })
+      publishConnected(client, content)
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo opening submit', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(ed.getDoc()).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each(['before-rejection', 'after-rejection'] as const)(
+    'holds a locally unwritten submit and sends it once with attachment %s',
+    async (order) => {
+      const client = makeClient()
+      const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const session = sessionOf(content)
+      let attached = false
+      const delivered: Array<[string, string]> = []
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (!attached) {
+          if (order === 'before-rejection') {
+            attached = true
+            session.fireAttachment({ kind: 'attached' })
+          }
+          return Promise.reject(new SessionNotAttachedError('not attached'))
+        }
+        delivered.push([kind, payload])
+        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      })
+      vi.mocked(showToast).mockClear()
+      try {
+        await submitOnce(content, ed, session, 'echo held submit')
+        await vi.waitFor(() =>
+          expect((content as unknown as { _sessionCallSending: boolean })._sessionCallSending).toBe(
+            false,
+          ),
+        )
+        expect(showToast).not.toHaveBeenCalled()
+        if (order === 'after-rejection') {
+          expect(delivered).toEqual([])
+          attached = true
+          session.fireAttachment({ kind: 'attached' })
+        }
+        await vi.waitFor(() =>
+          expect(delivered).toEqual([
+            ['paste', 'echo held submit'],
+            ['key', 'enter'],
+          ]),
+        )
+        session.fireAttachment({ kind: 'attached' })
+        expect(delivered).toHaveLength(2)
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('ends a submit the session refused, names the refusal, and keeps the pane working', async () => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSession.mockResolvedValue(session)
+    const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const delivered: Array<[string, string]> = []
+    session.intent.mockImplementation((kind: string, payload: string) => {
+      if (payload === 'bad line') {
+        return Promise.reject(new RpcError('invalid session.intent params', -32602))
+      }
+      delivered.push([kind, payload])
+      return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+    })
+    vi.mocked(showToast).mockClear()
+    try {
+      await submitOnce(content, ed, session, 'bad line')
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+      const calls = vi.mocked(showToast).mock.calls
+      expect(String(calls[calls.length - 1]?.[0]?.message)).toContain(
+        'invalid session.intent params',
+      )
+
+      // NOT WEDGED: the next line the person types is presented, so a refusal
+      // that can never change is not a queue that never moves again.
+      await vi.waitFor(() => expect(delivered).toEqual([]))
+      ed.show()
+      ed.insertText('echo after')
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(delivered).toEqual([
+          ['paste', 'echo after'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
 })
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -9667,13 +14167,10 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
         // predated that field and omitted it, which is a payload the
         // backend cannot send.
         return Promise.resolve({
-          endpointConfigured: status.endpointConfigured ?? true,
-          credential: status.credential ?? 'resolvable',
-          lastProbe: null,
           answering: status.answering ?? {
             ready: true,
             reason: null,
-            endpoint: 'openrouter',
+            agentId: 'openrouter',
             model: 'm-a',
           },
         })
@@ -10582,21 +15079,70 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
     }
   })
 
-  it('with no endpoint configured, a question surfaces the refusal on the surface — the toast, never a silent drop', async () => {
+  it('asks in the pinned conversation when the new-conversation role is unavailable', async () => {
     const client = makeClient()
+    const fallback = client.dispatcher.call.getMockImplementation()!
+    const openSettings = vi.fn()
+    let roleUnavailable = false
+    client.dispatcher.call.mockImplementation((method, params) => {
+      if (method === 'agent.status') {
+        const conversation = (params as { sessionId?: string }).sessionId
+        return Promise.resolve({
+          answering: {
+            ready: !roleUnavailable || Boolean(conversation),
+            reason: roleUnavailable && !conversation ? 'model-gone' : null,
+            agentId: 'fixture',
+            model: conversation ? 'pinned' : 'removed-choice',
+          },
+          message: 'Choose an available model',
+        })
+      }
+      return fallback(method, params)
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { onOpenAgentSettings: openSettings } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      ed.show()
+      typeAndAsk(ed, content, 'first turn')
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith('agent.ask', expect.anything()),
+      )
+      client.dispatcher.call.mockClear()
+      roleUnavailable = true
+      typeAndAsk(ed, content, 'continue the conversation')
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'continue the conversation' }),
+        ),
+      )
+      expect(openSettings).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('with no answering agent installed, a question surfaces the refusal on the surface — the toast, never a silent drop', async () => {
+    const client = makeClient()
+    const openSettings = vi.fn()
     const dispatcherCalls: Array<{ method: string; params: unknown }> = []
     client.dispatcher.call.mockImplementation((method: string, params: unknown) => {
       dispatcherCalls.push({ method, params })
-      if (method === 'agent.ask') {
-        const err = new Error('no endpoint configured') as Error & { code?: number }
-        err.code = -32603
-        return Promise.reject(err)
+      if (method === 'agent.status') {
+        return Promise.resolve({
+          answering: { ready: false, reason: 'not-installed', agentId: null, model: null },
+          message: 'Install an answering agent first',
+        })
       }
       return Promise.resolve({ frameId: 'frame-1' })
     })
     const { ed, content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { attachToDocument: true, hooks: { onOpenAgentSettings: openSettings } },
       client,
     )
     try {
@@ -10615,12 +15161,14 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
 
       typeAndAsk(ed, content, 'why did it fail?')
 
-      await vi.waitFor(() => {
-        expect(dispatcherCalls.some((c) => c.method === 'agent.ask')).toBe(true)
-      })
+      await vi.waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
+      expect(dispatcherCalls.some((c) => c.method === 'agent.ask')).toBe(false)
       await vi.waitFor(() => {
         expect(showToast).toHaveBeenCalledWith(
-          expect.objectContaining({ level: 'warning', message: 'no endpoint configured' }),
+          expect.objectContaining({
+            level: 'warning',
+            message: 'Install an answering agent first',
+          }),
         )
       })
       expect(marked.dataset.granted).toBe('true')
@@ -10682,11 +15230,11 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // The per-line CM6 gutter this replaced (task C, round 2) kept the
       // token off every line but the first with one blank cell per row —
       // bookkeeping the mockup pass's ComposerFrame field grid
-      // (composer-frame.css) does not need: ONE indicator sits in the
-      // field's leading grid column and the WHOLE editor sits in the
-      // column after it, so every line the editor draws — wrapped or
-      // typed — starts at that column's left edge by construction, not by
-      // a marker repeated per row.
+      // (composer-frame.css) does not need: the WHOLE editor sits in the
+      // field's FIRST grid column — the ledger's column, where a block's
+      // header and output start (ADR-2yzsq8mk) — so every line the editor
+      // draws, wrapped or typed, starts at that column's left edge by
+      // construction, not by a marker repeated per row.
       ed.insertText('one\ntwo')
       const field = ed.root.querySelector<HTMLElement>('.ui-composer-frame__field')
       expect(field).not.toBeNull()
@@ -10696,10 +15244,10 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       expect(editorHost).not.toBeNull()
       // DOM order IS the grid's column order (composer-frame.css places no
       // explicit `grid-column` — the field relies on source order), so the
-      // indicator immediately preceding the editor host is what puts the
-      // whole multiline document in the SECOND column, never split across
-      // per-line cells the indicator could occupy one of.
-      expect(indicators[0].nextElementSibling).toBe(editorHost)
+      // editor host being the field's FIRST child is what puts the whole
+      // multiline document in the leading column; the target switch follows
+      // it with the submit slot after.
+      expect(field!.firstElementChild).toBe(editorHost)
       expect(viewOf(ed).contentDOM.textContent).toBe('onetwo')
     } finally {
       teardown()
@@ -11482,10 +16030,9 @@ describe('the running command names the tab (nocx-n8n82)', () => {
 // identical to one that is simply quiet.
 describe('the reachability axis', () => {
   // It used to be two toasts, and that was the wrong shape for it. A dropped
-  // connection is a PERSISTENT CONDITION, and the product already said so in
-  // its own words — "a toast fades whether or not the condition has come
-  // back" (connection-notice.tsx). So the statement is a mark that lasts
-  // exactly as long as the condition, and the pane is its one owner.
+  // connection is a PERSISTENT CONDITION, so the statement is a mark that
+  // lasts exactly as long as the condition, and the pane is its one reader of
+  // the backend's fold (task 5.5, design §5.6).
   it('states an unreachable host, and takes it back when the host answers', async () => {
     const client = makeClient()
     const conditions: ConnectionCondition[] = []
@@ -11497,13 +16044,10 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      expect(session.onLiveness).toHaveBeenCalled()
-
-      session.fireLiveness('unknown')
+      publishStalled(client, content)
       expect(latest()).toBe('unreachable')
 
-      session.fireLiveness('alive', 3)
+      publishConnected(client, content)
       expect(latest()).toBe('reachable')
     } finally {
       teardown()
@@ -11524,12 +16068,13 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-
-      session.fireSlowLiveness(3)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+        quality: { slow: true, roundTripMs: 1200 },
+      })
       expect(latest()).toBe('slow')
 
-      session.fireLiveness('unknown', 4)
+      publishStalled(client, content)
       expect(latest()).toBe('unreachable')
     } finally {
       teardown()
@@ -11550,8 +16095,10 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      session.fireLiveness('alive', 3)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+        quality: { slow: false, roundTripMs: 9000 },
+      })
       expect(latest()).toBe('reachable')
     } finally {
       teardown()
@@ -11566,117 +16113,46 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
     cb({ sessionId: session.sessionId, cause: 'interrupted' })
   }
 
-  it('keeps a refused attachment recoverable without opening another shell', async () => {
-    const client = makeClient()
-    const { content, tab, teardown } = await mountTerminal(
-      makeClipboard(),
-      { attachToDocument: true },
-      client,
-    )
-    try {
-      content.setVisible(true)
-      const session = client._sessions[0]
-      session.intent.mockClear()
-      session.fireAttachment({ kind: 'unavailable', message: 'Replay is unavailable' })
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-      expect(tab.pane.querySelector('.nocx-reconnect-offer')).toBeNull()
-      expect(content.sessionLost()).toBe(false)
-      expect(intentElementOf(content).disabled).toBe(true)
-      typeIntoPane(content, 'must not send', '\r')
-      expect(session.intent).not.toHaveBeenCalled()
-      expect(await content.reconnect()).toBe(false)
-      expect(client._sessions).toHaveLength(1)
-
-      // The project targets ES2021, before Promise.withResolvers.
-      let finish!: (ok: boolean) => void
-      session.retryAttach.mockImplementation(() => {
-        session.fireAttachment({ kind: 'attaching' })
-        return new Promise<boolean>((resolve) => {
-          finish = resolve
-        })
-      })
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      expect(session.retryAttach).toHaveBeenCalledTimes(1)
-      expect(card!.querySelector('button')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(true)
-      session.fireAttachment({ kind: 'unavailable', message: 'Still unavailable' })
-      finish(false)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBe(card)
-      expect(card!.querySelector('button')).not.toBeNull()
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      expect(session.retryAttach).toHaveBeenCalledTimes(2)
-      session.fireAttachment({ kind: 'attached' })
-      finish(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(false)
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalled())
-      expect(client._sessions).toHaveLength(1)
-    } finally {
-      teardown()
-    }
-  })
-
-  it('marks the tab while the session is not attached, and clears the mark when it returns', async () => {
+  it('marks the tab from the connection state, and clears it when the connection is usable again', async () => {
     const warnings: [boolean, string | undefined][] = []
     const client = makeClient()
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true, hooks: { onWarningChange: (w, l) => warnings.push([w, l]) } },
+      {
+        ssh: { profileId: 'p1', host: 'h' },
+        attachToDocument: true,
+        hooks: { onWarningChange: (w, l) => warnings.push([w, l]) },
+      },
       client,
     )
     try {
       content.setVisible(true)
-      const session = client._sessions[0]
-      session.fireAttachment({ kind: 'unavailable', message: 'Replay is unavailable' })
-      expect(warnings[warnings.length - 1]).toEqual([true, 'Session not attached'])
-      session.fireAttachment({ kind: 'attached' })
+      publishLost(client, content)
+      expect(warnings[warnings.length - 1]).toEqual([true, 'Connection lost'])
+      publishStalled(client, content)
+      expect(warnings[warnings.length - 1]).toEqual([true, 'Host not answering'])
+      publishConnected(client, content)
       expect(warnings[warnings.length - 1]?.[0]).toBe(false)
     } finally {
       teardown()
     }
   })
 
-  it('does not offer attachment recovery after a replacement shell fails to open', async () => {
+  it('does not offer reconnect when the backend offers none, and opens nothing', async () => {
     const client = makeClient()
-    const { content, tab, teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { ssh: { profileId: 'p1', host: 'h' } },
       client,
     )
     try {
       content.setVisible(true)
-      const previous = client._sessions[0]
-      previous.fireAttachment({ kind: 'attaching' })
-      // This is the pane-facing outcome of an authoritative unknown-session
-      // attach refusal; IPC's wire-level regression checks that classification.
-      loseSession(previous)
-      expect(content.sessionLost()).toBe(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-
-      client.openSession.mockRejectedValueOnce(new Error('replacement open refused'))
-      tab.pane.querySelector<HTMLButtonElement>('.nocx-reconnect-offer button')!.click()
-      await vi.waitFor(() => {
-        expect(client.openSession).toHaveBeenCalledTimes(2)
-        expect(tab.pane.querySelector('.nocx-reconnect-offer button')).not.toBeNull()
+      publishConnection(client, content, {
+        transport: { state: 'stalled', stateMs: 10, plainShells: 1 },
       })
-      expect(content.sessionLost()).toBe(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(previous.retryAttach).not.toHaveBeenCalled()
-
-      tab.pane.querySelector<HTMLButtonElement>('.nocx-reconnect-offer button')!.click()
-      await vi.waitFor(() => {
-        expect(content.sessionLost()).toBe(false)
-        expect(client._sessions).toHaveLength(2)
-        expect(tab.pane.querySelector('.nocx-reconnect-offer')).toBeNull()
-      })
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(false)
-      const replacement = client._sessions[1]
-      replacement.intent.mockClear()
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(replacement.intent).toHaveBeenCalled())
+      expect(content.connectionCondition()).toBe('unreachable')
+      expect(await content.pressReconnect()).toBe(false)
+      expect(client._sessions).toHaveLength(1)
     } finally {
       teardown()
     }
@@ -11687,39 +16163,25 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
   // whose work it is.
   it('gets a new usable session after an authoritative loss', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     try {
       content.setVisible(true)
       const first: SessionFake = client._sessions[0]
-
       loseSession(first)
+      publishLost(client, content)
       expect(content.connectionCondition()).toBe('lost')
 
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       // A SECOND session, not the first one revived.
       expect(client._sessions.length).toBe(2)
+      publishConnected(client, content)
       expect(content.connectionCondition()).toBe('reachable')
-      // And the pane is usable again: the loss is no longer terminal.
       expect(content.sessionLost()).toBe(false)
-    } finally {
-      teardown()
-    }
-  })
-
-  // A pane whose host has merely stopped answering may still have a live
-  // shell on the far side. Replacing it would kill work that was never in
-  // danger, so the offer is refused rather than merely not shown.
-  it('refuses to reconnect a session that has not ended', async () => {
-    const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
-    try {
-      content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      session.fireLiveness('unknown')
-      expect(content.connectionCondition()).toBe('unreachable')
-
-      expect(await content.reconnect()).toBe(false)
-      expect(client._sessions.length).toBe(1)
     } finally {
       teardown()
     }
@@ -11732,13 +16194,13 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
       client,
     )
     try {
       content.setVisible(true)
-      loseSession(client._sessions[0])
-      await content.reconnect()
+      publishLost(client, content)
+      await content.pressReconnect()
       expect(document.querySelector('[data-reconnect-boundary]')).not.toBeNull()
     } finally {
       teardown()
@@ -11750,13 +16212,299 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
   // that has moved on.
   it('does not start a second attempt while one is in flight', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    let release!: (session: SessionFake) => void
+    client._reconnectPane.mockImplementation(
+      () => new Promise<SessionFake>((resolve) => (release = resolve)),
+    )
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
-      loseSession(client._sessions[0])
-      const [a, b] = await Promise.all([content.reconnect(), content.reconnect()])
-      expect([a, b].filter(Boolean).length).toBe(1)
-      expect(client._sessions.length).toBe(2)
+      publishLost(client, content)
+      // THE HEAD'S OWN GUARD: a person double-clicking must not send two
+      // presses. The button disables on the first, and the backend refuses a
+      // second in any case; this watches the surface a person touches.
+      const button = tab.pane.querySelector<HTMLButtonElement>(
+        '[data-testid="connection-head"] .ui-button',
+      )!
+      button.click()
+      button.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledTimes(1))
+      release(makeSession())
+      await vi.waitFor(() => expect(client._sessions.length).toBe(1))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers the head button at the pane, and the press carries the epoch of the observation', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishLost(client, content, 2)
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      const button = head!.querySelector<HTMLButtonElement>('.ui-button')!
+      expect(button.textContent).toBe('Reconnect')
+      expect(button.title).toContain('2 shell(s)')
+      button.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledTimes(1))
+      const call = client.dispatcher.call.mock.calls.find((c) => c[0] === 'pane.reconnect')
+      expect(call?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: connectionEpochs.get(paneIdOf(content)),
+      })
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ── The question a Reconnect press may have to ask (nocx-oalo1.7.3) ───────
+//
+// Design §5.4: "The question depends on the connection, not on the pane
+// pressed." A press that would end plain shells says how many first — from any
+// pane riding that connection, a helper-owned one included — unless the head's
+// own line has already named the number, which is what a stalled or stopped
+// connection does. There the press is the answer, and a dialog would be the
+// product asking twice.
+describe('a Reconnect press that ends plain shells', () => {
+  /** A connection whose head line names NO count. `plain` is the system's own
+   *  ssh process — nothing on it is helper-owned, so a reconnect ends its
+   *  shells — and it is the live state the contract admits an offer with a
+   *  count on (pane.connection: `connected` with an offer must carry a
+   *  shell-failure retry, whose count is 0). */
+  function publishUncounted(
+    client: ClientFake,
+    content: TerminalContent,
+    endsShells: number,
+  ): void {
+    publishConnection(client, content, {
+      transport: { state: 'plain', stateMs: 1000 },
+      reconnect: { endsShells },
+    })
+  }
+
+  const dialog = (): HTMLDialogElement | null =>
+    document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')
+  const answer = (label: string): void => {
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.nocx-dialog__actions .ui-button'),
+    )
+    const button = buttons.find((b) => (b.textContent ?? '') === label)
+    expect(button, `no dialog button "${label}"`).toBeDefined()
+    button!.click()
+  }
+  const headButton = (tab: Pane): HTMLButtonElement =>
+    tab.pane.querySelector<HTMLButtonElement>('[data-testid="connection-head"] .ui-button')!
+
+  it('asks once, naming the count, and presses only on the answer', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Reconnect')
+      // Nothing on the line says what this press ends: the tooltip is not the
+      // question, so the person has not been told yet.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).not.toContain(
+        'ends 2 shell(s)',
+      )
+
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      button.click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(dialog()?.textContent).toContain('Reconnect and end 2 shell(s) on this connection?')
+      expect(presses()).toHaveLength(0)
+
+      answer('Reconnect')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('sends nothing when the question is declined, and gives the button back', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      expect(presses()).toHaveLength(0)
+
+      // NO OBSERVATION FOLLOWS A DECLINED QUESTION, so the head's pressed guard
+      // is the pane's to release: otherwise the one action a lost pane offers
+      // would stay disabled for good.
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Once per PRESS, not once per connection: the question is asked again
+      // when the person presses again.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(presses()).toHaveLength(0)
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not press for a count the person never agreed to', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // The connection moved on while the dialog was open: pressing now would
+      // end three shells, and nobody agreed to three.
+      publishUncounted(client, content, 3)
+      answer('Reconnect')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const firstEpoch = connectionEpochs.get(paneIdOf(content))
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // A newer observation arrives with the same shell count but a newer
+      // connectionEpoch: sending the old epoch would be rejected as stale.
+      publishUncounted(client, content, 2)
+      const secondEpoch = connectionEpochs.get(paneIdOf(content))
+      expect(secondEpoch).not.toBe(firstEpoch)
+
+      answer('Reconnect')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Pressing again confirms the newer offer and sends its fresh epoch.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Reconnect')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when the line has already named what a press ends', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishStalled(client, content, 2)
+      // The warning the head already carries IS the question: "No answer for
+      // 0:45 · ends 2 shell(s)" has said what the press does.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).toContain(
+        'ends 2 shell(s)',
+      )
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once on a connection that has already stopped', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'lost-link', stateMs: 400 },
+        reconnect: { endsShells: 2 },
+      })
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when nothing would end', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 0)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
     } finally {
       teardown()
     }
@@ -11768,14 +16516,13 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
 // A FAILED inventory or reclaim is uncertainty, never proof the shell ended.
 // The pane this rule is about was restored while the coordinator still held
 // its shell; opening a second shell over it is what duplicated ten helpers
-// into eighteen. The pane therefore takes the SAME recovery card a failed
-// reattach already uses (mountAttachOffer), and its retry re-asks the one
-// question that was left unanswered — never "open a replacement".
-describe('an uncertain adoption keeps the pane and offers the same recovery', () => {
+// into eighteen. The pane therefore offers an inventory retry, which re-asks
+// the one question left unanswered — never "open a replacement".
+describe('an uncertain adoption keeps the pane and opens no replacement', () => {
   const UNCERTAIN =
     'The coordinator could not say whether this tab\u2019s session is still running. No new shell was started.'
 
-  it('opens no replacement shell and retries the same adoption', async () => {
+  it('keeps an inventory retry that reclaims the same session without opening a replacement', async () => {
     const client = makeClient()
     const adopted = makeSession()
     let attempts = 0
@@ -11787,13 +16534,9 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
           : Promise.resolve(asSessionHandleForTest(adopted))
       },
     }
-    const warnings: [boolean, string | undefined][] = []
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
-      {
-        attachToDocument: true,
-        hooks: { ...hooks, onWarningChange: (w, l) => warnings.push([w, l]) },
-      },
+      { attachToDocument: true, hooks },
       client,
     )
     try {
@@ -11802,48 +16545,119 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
       expect(client.openSession).not.toHaveBeenCalled()
       expect(client._sessions).toHaveLength(0)
       expect(content.sessionLost()).toBe(false)
-      // The pane is usable as a surface and says what it is waiting for.
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-      expect(card!.textContent).toContain('No new shell was started')
-      expect(warnings[warnings.length - 1]).toEqual([true, 'Session not attached'])
-
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      await vi.waitFor(() => expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull())
+      const offer = tab.pane.querySelector('.nocx-attach-offer')
+      expect(offer?.textContent).toContain(UNCERTAIN)
+      const retry = offer?.querySelector('button')
+      expect(retry?.textContent).toBe('Retry attachment')
+      expect(attempts).toBe(1)
+      retry?.click()
+      await vi.waitFor(() => {
+        expect(content.sessionId()).toBe(adopted.sessionId)
+        expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
+      })
       expect(attempts).toBe(2)
       expect(client.openSession).not.toHaveBeenCalled()
-      expect(content.sessionLost()).toBe(false)
-
-      // And the recovered session is the pane's, so input reaches it.
-      adopted.intent.mockClear()
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(adopted.intent).toHaveBeenCalled())
     } finally {
       teardown()
     }
   })
 
-  it('keeps the card while the answer stays unavailable, and still opens nothing', async () => {
+  it('keeps the offer after another unanswered inventory and serializes the retry', async () => {
     const client = makeClient()
-    const hooks = {
-      adoptSession: (): Promise<SessionHandle | null> =>
-        Promise.reject(new LiveSessionUncertainError(UNCERTAIN)),
-    }
+    const adopted = makeSession()
+    let resolveRetry: ((session: SessionHandle) => void) | undefined
+    const adopt = vi
+      .fn<() => Promise<SessionHandle | null>>()
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve
+          }),
+      )
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true, hooks },
+      { attachToDocument: true, hooks: { adoptSession: adopt } },
       client,
     )
     try {
-      content.setVisible(true)
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      await vi.waitFor(() => expect(card!.querySelector('button')).not.toBeNull())
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBe(card)
+      const button = () => tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')
+      button()?.click()
+      await vi.waitFor(() => {
+        expect(adopt).toHaveBeenCalledTimes(2)
+        expect(button()).not.toBeNull()
+      })
+      const retry = button()
+      retry?.click()
+      retry?.click()
+      expect(tab.pane.querySelector('.nocx-attach-offer button')).toBeNull()
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(3))
+      resolveRetry?.(asSessionHandleForTest(adopted))
+      await vi.waitFor(() => expect(content.sessionId()).toBe(adopted.sessionId))
+      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
       expect(client.openSession).not.toHaveBeenCalled()
-      expect(content.sessionLost()).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each([false, true])(
+    'honours end-session=%s for a late reclaimed session',
+    async (endsSession) => {
+      const client = makeClient()
+      const adopted = makeSession()
+      let resolveRetry: ((session: SessionHandle) => void) | undefined
+      const adopt = vi
+        .fn<() => Promise<SessionHandle | null>>()
+        .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveRetry = resolve
+            }),
+        )
+      const { content, tab, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true, hooks: { adoptSession: adopt } },
+        client,
+      )
+      try {
+        tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')?.click()
+        await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(2))
+        content.dispose(endsSession ? 'end-session' : undefined)
+        resolveRetry?.(asSessionHandleForTest(adopted))
+        await vi.waitFor(() =>
+          expect(endsSession ? adopted.close : adopted.detach).toHaveBeenCalled(),
+        )
+        expect(endsSession ? adopted.detach : adopted.close).not.toHaveBeenCalled()
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('restores an actionable offer when a recovery open is cancelled', async () => {
+    const client = makeClient()
+    client.openSession.mockRejectedValueOnce(
+      Object.assign(new Error('Cancelled'), { name: 'AbortError' }),
+    )
+    const adopt = vi
+      .fn<() => Promise<SessionHandle | null>>()
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockResolvedValueOnce(null)
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { adoptSession: adopt } },
+      client,
+    )
+    try {
+      tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')?.click()
+      await vi.waitFor(() => {
+        expect(client.openSession).toHaveBeenCalledTimes(1)
+        expect(tab.pane.querySelector('.nocx-attach-offer button')).not.toBeNull()
+      })
+      expect(client._sessions).toHaveLength(0)
     } finally {
       teardown()
     }
@@ -11851,7 +16665,7 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
 
   it('opens a fresh shell when the adoption answers that nothing is held', async () => {
     // The pair of the rule above: an ANSWERED absence is proof, and a pane
-    // whose shell really is gone must not be left dead over a retry card.
+    // whose shell really is gone must not be left dead.
     const client = makeClient()
     const hooks = { adoptSession: (): Promise<SessionHandle | null> => Promise.resolve(null) }
     const { teardown } = await mountTerminal(makeClipboard(), { hooks }, client)
@@ -13087,25 +17901,25 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
   const READY_ANSWERING: AgentStatusResult['answering'] = {
     ready: true,
     reason: null,
-    endpoint: 'openrouter',
+    agentId: 'openrouter',
     model: 'm-a',
   }
-  const UNASSIGNED_ANSWERING: AgentStatusResult['answering'] = {
+  const MISSING_MODEL_ANSWERING: AgentStatusResult['answering'] = {
     ready: false,
-    reason: 'unassigned',
-    endpoint: null,
+    reason: 'model-gone',
+    agentId: null,
     model: null,
   }
-  const NO_ENDPOINTS_ANSWERING: AgentStatusResult['answering'] = {
+  const NOT_INSTALLED_ANSWERING: AgentStatusResult['answering'] = {
     ready: false,
-    reason: 'no-endpoints',
-    endpoint: null,
+    reason: 'not-installed',
+    agentId: null,
     model: null,
   }
 
   /** A client whose agent.status answer is whatever `answering` currently
    *  holds — so a test can change the FACTS and then make the surface ask
-   *  again, exactly as adding an endpoint does. */
+   *  again, exactly as changing an agent model does. */
   function statusClient(initial: AgentStatusResult['answering']) {
     const client = makeClient()
     const state = { answering: initial, asks: 0 }
@@ -13113,10 +17927,8 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       if (method === 'agent.status') {
         state.asks += 1
         return Promise.resolve({
-          endpointConfigured: state.answering.ready,
-          credential: state.answering.ready ? 'resolvable' : null,
-          lastProbe: null,
           answering: state.answering,
+          message: null,
         })
       }
       return Promise.resolve({
@@ -13243,12 +18055,14 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     }
   })
 
-  it('offers the rung, not the model, when nothing is chosen', async () => {
-    const { client } = statusClient(UNASSIGNED_ANSWERING)
+  it('offers the repair action when the chosen model is missing', async () => {
+    const { client } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
     } finally {
       teardown()
     }
@@ -13256,36 +18070,36 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('opens the page the rung names', async () => {
     const opened: string[] = []
-    const { client } = statusClient(NO_ENDPOINTS_ANSWERING)
+    const { client } = statusClient(NOT_INSTALLED_ANSWERING)
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
         hooks: {
-          onCreateEndpoint: () => opened.push('endpoints'),
-          onOpenRoles: () => opened.push('roles'),
+          onOpenAgentSettings: () => opened.push('agent-installed'),
         },
       },
       client,
     )
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Add an endpoint first']))
-      clickChip(content, 'Add an endpoint first')
-      expect(opened).toEqual(['endpoints'])
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
+      clickChip(content, 'The answering agent is unavailable.')
+      expect(opened).toEqual(['agent-installed'])
     } finally {
       teardown()
     }
   })
 
-  it('opens Endpoints from the provider and Roles from the model', async () => {
+  it('opens agent settings from either ready chip', async () => {
     const opened: string[] = []
     const { client } = statusClient(READY_ANSWERING)
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
         hooks: {
-          onCreateEndpoint: () => opened.push('endpoints'),
-          onOpenRoles: () => opened.push('roles'),
+          onOpenAgentSettings: () => opened.push('agent-installed'),
         },
       },
       client,
@@ -13295,7 +18109,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
       clickChip(content, 'openrouter')
       clickChip(content, 'm-a')
-      expect(opened).toEqual(['endpoints', 'roles'])
+      expect(opened).toEqual(['agent-installed', 'agent-installed'])
     } finally {
       teardown()
     }
@@ -13306,11 +18120,13 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // read "Add an endpoint first" after an endpoint had been added. The
     // pane coming back to the front is the moment the facts can have
     // changed — the Endpoints form lives in another pane.
-    const { client, state } = statusClient(NO_ENDPOINTS_ANSWERING)
+    const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Add an endpoint first']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
 
       // An endpoint was added and a model chosen on the Settings pane;
       // the person comes back to the composer.
@@ -13323,11 +18139,13 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
   })
 
   it('asks again when the socket comes back', async () => {
-    const { client, state } = statusClient(UNASSIGNED_ANSWERING)
+    const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
       state.answering = READY_ANSWERING
       client._fireReconnect()
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
@@ -13343,12 +18161,14 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // ever issued. The write announces its own landing now, and this is that
     // announcement, made while the chip is on screen and nobody is
     // navigating anywhere.
-    const { client, state } = statusClient(UNASSIGNED_ANSWERING)
+    const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       content.setVisible(true)
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
       const before = state.asks
 
       state.answering = READY_ANSWERING
@@ -13451,14 +18271,12 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       await vi.waitFor(() => expect(pending.length).toBe(2))
 
       const body = (answering: AgentStatusResult['answering']) => ({
-        endpointConfigured: answering.ready,
-        credential: answering.ready ? 'resolvable' : null,
-        lastProbe: null,
         answering,
+        message: null,
       })
       pending[1](body(READY_ANSWERING)) // the newer ask answers FIRST
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      pending[0](body(NO_ENDPOINTS_ANSWERING)) // the older ask answers LAST
+      pending[0](body(NOT_INSTALLED_ANSWERING)) // the older ask answers LAST
       await Promise.resolve()
       await Promise.resolve()
       expect(chipsOf(content)).toEqual(['openrouter', 'm-a'])
@@ -13552,10 +18370,11 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
   /** ⌘/Ctrl+Enter, dispatched where a person's keystroke lands while the
    *  grid owns input: on the live grid, so it travels the same path. */
-  async function summonChord(content: TerminalContent): Promise<void> {
+  async function summonChord(content: TerminalContent, waitForCapture = false): Promise<void> {
     if (!Object.prototype.hasOwnProperty.call(content, 'captureLiveFrame')) {
       content.captureLiveFrame = vi.fn().mockResolvedValue(defaultPinnedFrame())
     }
+    const capture = vi.spyOn(content, 'captureLiveFrame')
     gridOf(content).dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Enter',
@@ -13564,7 +18383,10 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         cancelable: true,
       }),
     )
-    await Promise.resolve()
+    await vi.waitFor(() => {
+      if (waitForCapture) expect(capture).toHaveBeenCalledOnce()
+      else expect(editorOf(content).isVisible).toBe(true)
+    })
   }
 
   function escapeOn(el: HTMLElement): void {
@@ -13670,6 +18492,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         kept: false,
         screenAnchor: {
           row: 307,
+          fromRow: 0,
           screenRevision: 3,
           bufferKind: 'normal',
           bufferInstance: '9',
@@ -14036,6 +18859,65 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  it('refuses an unready summon before capturing or changing the live pane', async () => {
+    const client = makeClient()
+    const fallback = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation((method, params) => {
+      if (method === 'agent.status')
+        return Promise.resolve({
+          answering: { ready: false, reason: 'not-installed', agentId: null, model: null },
+          message: 'Install an answering agent first',
+        })
+      return fallback(method, params)
+    })
+    const openSettings = vi.fn()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        attachToDocument: true,
+        hooks: { onOpenAgentSettings: openSettings },
+      },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      const capture = vi.fn().mockResolvedValue(defaultPinnedFrame())
+      content.captureLiveFrame = capture
+      const session = sessionOf(content)
+      session.sendResize.mockClear()
+      vi.mocked(showToast).mockClear()
+      gridOf(content).dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      await vi.waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warning',
+          message: 'Install an answering agent first',
+        }),
+      )
+      expect(capture).not.toHaveBeenCalled()
+      expect(client.dispatcher.call.mock.calls.some(([method]) => method === 'agent.ask')).toBe(
+        false,
+      )
+      expect(ed.isVisible).toBe(false)
+      expect(ed.root.dataset.placement).toBe('inline')
+      expect(content.pinnedFrame()).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-stack')).toBeNull()
+      expect(session.sendResize).not.toHaveBeenCalled()
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
   it('waits for the pinned frame before showing the editor or marker', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(
@@ -14055,7 +18937,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           }),
       )
 
-      await summonChord(content)
+      await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(content.pinnedFrame()).toBeNull()
       expect(ed.root.querySelector('[role="status"]')).toBeNull()
@@ -14082,7 +18964,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       startCommand(client)
       content.captureLiveFrame = vi.fn().mockRejectedValue(new Error('capture refused'))
 
-      await summonChord(content)
+      await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(ed.root.dataset.placement).toBe('inline')
       expect(content.pinnedFrame()).toBeNull()
@@ -14152,9 +19034,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -14917,7 +19797,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         expect(document.activeElement).toBe(document.body)
 
         chordOn(document.body)
-        await Promise.resolve()
+        await vi.waitFor(() => expect(ed.isVisible).toBe(true))
 
         expect(ed.isVisible).toBe(true)
         expect(targetNamed(ed)).toBe('agent')
@@ -15012,6 +19892,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       alternate.state.bufferKind = 'alternate'
       session.fireScreenFrame(alternate)
       const dimensions = { cols: alternate.geometry.cols, rows: alternate.geometry.rows }
+      // Let the accepted frame's initial geometry report settle before the
+      // gesture: only a resize caused by summoning violates this assertion.
+      await vi.waitFor(() => expect(session.sendResize).toHaveBeenCalled())
       const resizeCalls = session.sendResize.mock.calls.length
 
       await summonChord(content)
@@ -15680,6 +20563,110 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  // AN INTERRUPT DOES NOT TRAVEL THROUGH THE QUEUE AT ALL (nocx-evj4b.1.12).
+  // A backpressured intent holds the head of the pane's serial queue, so the
+  // Ctrl-C is sent on its own path the moment it arrives — and everything typed
+  // before it is cancelled: type-ahead a tty discards on SIGINT. Chasing the
+  // moment instead (release the wait, hope the next answer ends) left two races,
+  // measured in ipc.test.ts's cancellation tests.
+  it('a Ctrl-C is sent immediately, cancelling the intent still being presented', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      const session = sessionOf(content)
+      // The head: a presentation that has not answered yet, which is the state
+      // an interrupt arrives in most often.
+      let release: (() => void) | null = null
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (kind === 'text' && payload === 'a') {
+          return new Promise<SessionIntentResult>((resolve) => {
+            release = () =>
+              resolve({
+                state: 'refused',
+                bytesWritten: 0,
+                fenceAfter: 0,
+                refusal: { cause: 'busy' },
+              })
+          })
+        }
+        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      })
+
+      typeIntoPane(content, 'a', '\r')
+      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'a'))
+
+      typeIntoPane(content, '\x03')
+      // THE INTERRUPT IS PRESENTED WHILE THE HEAD IS STILL UNRESOLVED: nothing
+      // waits, and the Enter queued behind the head is never presented.
+      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('key', 'Ctrl+c'))
+      expect(session.cancelPendingIntents).toHaveBeenCalled()
+      expect(session.intent).not.toHaveBeenCalledWith('key', 'enter')
+
+      ;(release as (() => void) | null)?.()
+      await waitForSessionQueue(content)
+      expect(session.intent).not.toHaveBeenCalledWith('key', 'enter')
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
+  // AND THE SIGNAL FORM OF THE SAME GESTURE: the block's Interrupt/Stop is a
+  // session.signal sent at once, never queued behind an intent.
+  it('an Interrupt signal is sent immediately, cancelling the intent still being presented', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      const session = sessionOf(content)
+      let release: (() => void) | null = null
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (kind === 'text' && payload === 'a') {
+          return new Promise<SessionIntentResult>((resolve) => {
+            release = () =>
+              resolve({
+                state: 'refused',
+                bytesWritten: 0,
+                fenceAfter: 0,
+                refusal: { cause: 'busy' },
+              })
+          })
+        }
+        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      })
+
+      ;(content as unknown as { sendIntent(intent: SessionIntent): boolean }).sendIntent({
+        kind: 'text',
+        payload: 'a',
+      })
+      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'a'))
+      session.signal.mockClear()
+
+      ;(content as unknown as { signalActiveCommand(s: string): void }).signalActiveCommand(
+        'interrupt',
+      )
+      await vi.waitFor(() => expect(signalsSent(content)).toEqual(['interrupt']))
+      expect(session.cancelPendingIntents).toHaveBeenCalled()
+
+      ;(release as (() => void) | null)?.()
+      await waitForSessionQueue(content)
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
   // ── the ⋮ menu, which is what makes both gestures visible ────────────────
 
   /** Open the running block's overflow menu and return its items. */
@@ -15974,7 +20961,13 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
   // asks for: the SAME exit code, through the SAME completion path, reading
   // two different ways depending on whether nocx actually sent the signal.
 
-  it('orders Interrupt after a queued mouse release', async () => {
+  // AN INTERRUPT IS SENT AT ONCE AND THE TYPE-AHEAD GOES (nocx-evj4b.1.12).
+  // The old rule kept it behind the pointer intents already received, which a
+  // serial queue with a retry that has no attempt bound turned into "possibly
+  // never". Now the signal is addressed the moment the gesture happens, and the
+  // intents queued or in flight before it are cancelled — the bytes SIGINT
+  // would have flushed.
+  it('sends Interrupt at once and drops the intents queued before it', async () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
@@ -16037,16 +21030,20 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       )
       expect(interrupt).not.toBeNull()
       interrupt!.click()
-      expect(events).toEqual(['intent:press left 2 1'])
-
+      await vi.waitFor(() => expect(events).toEqual(['intent:press left 2 1', 'signal:interrupt']))
+      expect(session.cancelPendingIntents).toHaveBeenCalled()
+      // The release that was queued is gone, and releasing the press does not
+      // bring it back.
+      expect(
+        (
+          content as unknown as {
+            _sessionCallQueue: Array<{ intent?: { payload: string } }>
+          }
+        )._sessionCallQueue,
+      ).toHaveLength(0)
       releasePress()
-      await vi.waitFor(() =>
-        expect(events).toEqual([
-          'intent:press left 2 1',
-          'intent:release left 2 1',
-          'signal:interrupt',
-        ]),
-      )
+      await waitForSessionQueue(content)
+      expect(events).toEqual(['intent:press left 2 1', 'signal:interrupt'])
     } finally {
       releasePress()
       restore()
@@ -17176,9 +22173,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -17267,9 +22262,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -17319,9 +22312,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId, entryId: `entry-${runId}`, model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -17334,6 +22325,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const handler = startCommand(client)
       const editorRoot = ed.root
       await summon(content)
+      await vi.waitFor(() => expect(sessionOf(content).sendResize).toHaveBeenCalled())
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
       const session = sessionOf(content)
       session.send.mockClear()
@@ -17440,9 +22432,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -17613,9 +22603,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return asks === 1 ? firstAsk : secondAsk
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -17675,9 +22663,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return asks === 1 ? firstAsk : secondAsk
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -17758,9 +22744,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -17808,9 +22792,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -17895,9 +22877,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     let teardown: (() => void) | undefined
@@ -17976,9 +22956,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18028,9 +23006,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18123,9 +23099,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18217,9 +23191,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18321,9 +23293,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18418,6 +23388,26 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(attached).toHaveLength(1)
       expect(attached[0]).toMatchObject({ start: 1, count: 2, automatic: true })
 
+      // Finish the answer before returning to the composer's grant control.
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(state).toBeDefined()
+      state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+
+      // A successful ask consumed its marks. Mark the band again for the next question.
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button'),
+        ).not.toBeNull(),
+      )
+      document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button')!.click()
+      await vi.waitFor(() => expect(chip?.textContent).toContain('· 1'))
+
       // And dismissing the row mark leaves the whole screen attached: the
       // person took back the narrowing, not the attachment.
       chip!.click()
@@ -18448,9 +23438,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18531,9 +23519,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18571,9 +23557,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18615,9 +23599,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18660,9 +23642,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 43, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18724,9 +23704,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 44, entryId: 'entry-44', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18811,9 +23789,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 45, entryId: 'entry-45', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -18830,7 +23806,16 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
-      state!({ runId: 45, entryId: 'entry-45', state: 'completed', droppedDeltas: 0 })
+      state!({
+        runId: 45,
+        entryId: 'entry-45',
+        state: 'completed',
+        droppedDeltas: 0,
+        usage: { input: 104, output: 27, cacheRead: 40, cacheWrite: 8 },
+      })
+      expect(answer.querySelector('.cmd-agent-usage')?.textContent).toBe(
+        '104 input · 27 output · 40 from cache',
+      )
       await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
 
       viewOf(editorOf(content)).contentDOM.dispatchEvent(
@@ -18849,18 +23834,24 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
-// A reclaimed pane says what is missing (nocx-fz4qa)
 // ═══════════════════════════════════════════════════════════════════════════
-// The backend already tells a reclaiming client which byte ranges it could
-// not give back (session.recoveryStatus's `gaps`, plus the renderer-derived
-// `unrecorded` stretch nothing kept), and until this bead nothing read it: a
-// pane came back short and said nothing about it. AGENTS.md forbids exactly
-// that — a soft degrade must be visible in the product.
+// A reclaimed pane announces nothing about a hole it cannot point at
+// (nocx-ipuy3, the owner's decision of 2026-11-08)
+// ═══════════════════════════════════════════════════════════════════════════
+// The reclaim used to mount a card above the pane stating the bytes the
+// recording's size limit had dropped. The owner removed it: the number named
+// no place a person could look at, a full-screen program's redraws kept
+// growing it so the card came back right after it was closed, and the bytes a
+// person can READ are stated where they were cut — in the block's own
+// history (scrollback/block-rows.ts). What is left here is the other half:
+// the pane says nothing, whatever the session recovered or however many live
+// gaps arrive. A soft degrade is still visible in the product; the place it
+// is visible moved from a banner to the output itself.
 //
 // These go through the ADOPTION seam a restored tab actually takes
-// (TerminalContentHooks.adoptSession), not through the notice module, so
-// they can report the wiring being absent.
-describe('a reclaimed pane says what is missing (nocx-fz4qa)', () => {
+// (TerminalContentHooks.adoptSession), not through a notice module, so a
+// second announcement points at the wiring and not at a helper.
+describe('a reclaimed pane raises no missing-output card (nocx-ipuy3)', () => {
   /** The pane's own reclaim: a session handle carrying what the claim
    *  recovered, handed back by the thunk PaneManager supplies. */
   function reclaiming(recovered: SessionRecovery | null) {
@@ -18871,642 +23862,78 @@ describe('a reclaimed pane says what is missing (nocx-fz4qa)', () => {
     }
   }
 
-  const cardTitle = (tab: Pane) =>
-    tab.pane.querySelector('.nocx-recovery-notice .ui-status-card__title')?.textContent ?? null
-  const cardDesc = (tab: Pane) =>
-    tab.pane.querySelector('.nocx-recovery-notice .ui-status-card__desc')?.textContent ?? null
-  const liveCard = (tab: Pane) => tab.pane.querySelector('[data-notice-kind="live-output-gap"]')
-  const liveTitle = (tab: Pane) =>
-    liveCard(tab)?.querySelector('.ui-status-card__title')?.textContent ?? null
-  const liveDesc = (tab: Pane) =>
-    liveCard(tab)?.querySelector('.ui-status-card__desc')?.textContent ?? null
   const fireGap = (session: SessionFake, start: number, end: number, reason = 'hostWindow') =>
     session.fireOutputGap({ sessionId: session.sessionId, start, end, reason })
 
-  it('keeps a screenshot-shaped burst of 32 distinct losses in the same single live card', async () => {
-    const { session, hooks } = reclaiming(null)
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    try {
-      fireGap(session, 0, 32768)
-      const host = liveCard(tab)
-      const dismiss = host?.querySelector('button[aria-label="Dismiss"]')
-      expect(host).not.toBeNull()
-      expect(dismiss).not.toBeNull()
-      for (let i = 1; i < 32; i++) {
-        fireGap(session, i * 32768, (i + 1) * 32768)
-        expect(tab.pane.querySelectorAll('[data-notice-kind="live-output-gap"]')).toHaveLength(1)
-        expect(liveCard(tab)).toBe(host)
-        expect(liveCard(tab)?.querySelector('button[aria-label="Dismiss"]')).toBe(dismiss)
-      }
-      expect(liveTitle(tab)).toBe('1048576 bytes of live output are missing')
-      expect(tab.pane.querySelectorAll('.nocx-recovery-notice')).toHaveLength(1)
-    } finally {
-      teardown()
-    }
-  })
+  /** Any card this pane raised over the terminal: the recovery card's own
+   *  host, the live gap's marker, and every kit status card a reclaim could
+   *  have mounted (the integration and publish cards have their own tests). */
+  const cards = (tab: Pane) => [
+    ...tab.pane.querySelectorAll(
+      '.nocx-recovery-notice, [data-notice-kind="live-output-gap"], .ui-status-card',
+    ),
+  ]
 
-  it('unions overlaps and duplicates without attributing unknown-only loss to the host', async () => {
-    const { session, hooks } = reclaiming(null)
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    try {
-      fireGap(session, 10, 20, 'future-cause')
-      expect(liveTitle(tab)).toBe('10 bytes of live output are missing')
-      expect(liveDesc(tab)).not.toContain('execution host')
-      const host = liveCard(tab)
-
-      // A different reason on already accounted bytes adds neither bytes nor a cause.
-      fireGap(session, 10, 20)
-      expect(liveDesc(tab)).not.toContain('execution host')
-      fireGap(session, 15, 25)
-      fireGap(session, 10, 20, 'future-cause')
-      expect(liveTitle(tab)).toBe('15 bytes of live output are missing')
-      expect(liveDesc(tab)).toContain('execution host')
-      expect(liveDesc(tab)).toContain('unknown cause')
-      expect(liveCard(tab)).toBe(host)
-      expect(tab.pane.querySelectorAll('[data-notice-kind="live-output-gap"]')).toHaveLength(1)
-    } finally {
-      teardown()
-    }
-  })
-
-  it('expires at the original 8000ms deadline even when new bytes arrive at 4000ms', async () => {
-    const { session, hooks } = reclaiming(null)
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      fireGap(session, 10, 20)
-      const host = liveCard(tab)
-      expect(host).not.toBeNull()
-      await vi.advanceTimersByTimeAsync(4000)
-      fireGap(session, 15, 25)
-      expect(liveTitle(tab)).toBe('15 bytes of live output are missing')
-      expect(liveCard(tab)).toBe(host)
-      await vi.advanceTimersByTimeAsync(3999)
-      fireGap(session, 10, 20)
-      expect(liveCard(tab)).toBe(host)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(liveCard(tab)).toBeNull()
-
-      fireGap(session, 10, 20)
-      fireGap(session, 15, 25)
-      expect(liveCard(tab)).toBeNull()
-      fireGap(session, 30, 35)
-      expect(liveTitle(tab)).toBe('20 bytes of live output are missing')
-      expect(liveCard(tab)).not.toBe(host)
-      expect(tab.pane.querySelectorAll('[data-notice-kind="live-output-gap"]')).toHaveLength(1)
-      await vi.advanceTimersByTimeAsync(7999)
-      expect(liveCard(tab)).not.toBeNull()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(liveCard(tab)).toBeNull()
-    } finally {
-      teardown()
-      vi.useRealTimers()
-    }
-  })
-
-  it('dismisses only the live presentation and rearms a cumulative card only for new loss', async () => {
-    const { session, hooks } = reclaiming(null)
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      fireGap(session, 10, 20)
-      fireGap(session, 15, 25)
-      expect(liveTitle(tab)).toBe('15 bytes of live output are missing')
-      await vi.advanceTimersByTimeAsync(4000)
-      liveCard(tab)!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click()
-      expect(liveCard(tab)).toBeNull()
-      fireGap(session, 10, 20)
-      fireGap(session, 15, 25)
-      expect(liveCard(tab)).toBeNull()
-
-      fireGap(session, 30, 35, 'future-cause')
-      expect(liveTitle(tab)).toBe('20 bytes of live output are missing')
-      expect(liveDesc(tab)).toContain('execution host')
-      expect(liveDesc(tab)).toContain('unknown cause')
-      const remounted = liveCard(tab)
-      // The dismissed card's original deadline must not remove its replacement.
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(liveCard(tab)).toBe(remounted)
-      await vi.advanceTimersByTimeAsync(3999)
-      expect(liveCard(tab)).toBe(remounted)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(liveCard(tab)).toBeNull()
-    } finally {
-      teardown()
-      vi.useRealTimers()
-    }
-  })
-
-  it('keeps expired live bytes out of later historical recovery revisions', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 60,
+  it('says nothing for a recovered hole, whatever its reason or size', async () => {
+    const { hooks } = reclaiming({
+      produced: 4_262_996,
       gaps: [
-        { start: 10, end: 30, reason: 'hostWindow' },
-        { start: 50, end: 60, reason: 'cap' },
+        { start: 3_043, end: 98_304, reason: 'hostWindow' },
+        { start: 131_072, end: 4_046_848, reason: 'cap' },
       ],
     })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      fireGap(session, 10, 20)
-      fireGap(session, 15, 25)
-      await vi.advanceTimersByTimeAsync(8000)
-      expect(liveCard(tab)).toBeNull()
-      session.fireRecoveryChanged({
-        produced: 65,
-        gaps: [
-          { start: 10, end: 30, reason: 'hostWindow' },
-          { start: 50, end: 65, reason: 'cap' },
-        ],
-      })
-      expect(tab.pane.querySelectorAll('.nocx-recovery-notice')).toHaveLength(1)
-      expect(cardTitle(tab)).toBe("20 B of this session's output is missing")
-      expect(cardDesc(tab)).toContain('5 B went missing as "hostWindow"')
-      expect(cardDesc(tab)).toContain("the recording's size limit dropped the oldest 15 B")
-      fireGap(session, 10, 20)
-      expect(liveCard(tab)).toBeNull()
-    } finally {
-      teardown()
-      vi.useRealTimers()
-    }
-  })
-
-  it.each(['rejected', 'pending'] as const)(
-    'expires the live warning at its original deadline while reconnect is %s',
-    async (outcome) => {
-      const client = makeClient()
-      const { content, tab, teardown } = await mountTerminal(
-        makeClipboard(),
-        { attachToDocument: true },
-        client,
-      )
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      let rejectOpening!: (reason: Error) => void
-      const opening = new Promise<SessionFake>((_resolve, reject) => {
-        rejectOpening = reject
-      })
-      let reconnect: Promise<boolean> | undefined
-      try {
-        const session = client._sessions[0]
-        fireGap(session, 10, 20)
-        const notice = liveCard(tab)
-        expect(notice).not.toBeNull()
-        await vi.advanceTimersByTimeAsync(4000)
-        const loseSession = session.onExit.mock.calls[0][0] as (exit: {
-          sessionId: string
-          cause: 'interrupted'
-        }) => void
-        loseSession({ sessionId: session.sessionId, cause: 'interrupted' })
-        client.openSession.mockReturnValueOnce(opening)
-        reconnect = content.reconnect()
-        if (outcome === 'rejected') {
-          rejectOpening(new Error('reconnect refused'))
-          expect(await reconnect).toBe(false)
-        }
-        await vi.advanceTimersByTimeAsync(3999)
-        expect(liveCard(tab)).toBe(notice)
-        await vi.advanceTimersByTimeAsync(1)
-        expect(liveCard(tab)).toBeNull()
-      } finally {
-        rejectOpening(new Error('end pending reconnect'))
-        await reconnect
-        teardown()
-        vi.useRealTimers()
-      }
-    },
-  )
-
-  it('resets the live count and causes on reconnect and ignores the old session and deadline', async () => {
-    const client = makeClient()
-    const { content, tab, teardown } = await mountTerminal(
-      makeClipboard(),
-      { attachToDocument: true },
-      client,
-    )
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const timeout = vi.spyOn(globalThis, 'setTimeout')
-    const clearTimeout = vi.spyOn(globalThis, 'clearTimeout')
-    try {
-      const first = client._sessions[0]
-      fireGap(first, 10, 20)
-      const deadlineIndex = timeout.mock.calls.findIndex(([, delay]) => delay === 8000)
-      expect(deadlineIndex).toBeGreaterThanOrEqual(0)
-      const oldDeadline: unknown = timeout.mock.results[deadlineIndex].value
-      await vi.advanceTimersByTimeAsync(4000)
-      const loseSession = first.onExit.mock.calls[0][0] as (exit: {
-        sessionId: string
-        cause: 'interrupted'
-      }) => void
-      loseSession({ sessionId: first.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
-      expect(clearTimeout).toHaveBeenCalledWith(oldDeadline)
-      expect(liveCard(tab)).toBeNull()
-
-      const second = client._sessions[1]
-      fireGap(first, 30, 35)
-      expect(liveCard(tab)).toBeNull()
-      // Reuse old offsets: the ledger as well as the displayed total must reset.
-      fireGap(second, 10, 17, 'future-cause')
-      expect(liveTitle(tab)).toBe('7 bytes of live output are missing')
-      const replacement = liveCard(tab)
-      fireGap(first, 40, 45)
-      expect(liveTitle(tab)).toBe('7 bytes of live output are missing')
-      expect(liveDesc(tab)).not.toContain('execution host')
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(liveCard(tab)).toBe(replacement)
-      await vi.advanceTimersByTimeAsync(3999)
-      expect(liveCard(tab)).toBe(replacement)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(liveCard(tab)).toBeNull()
-    } finally {
-      teardown()
-      timeout.mockRestore()
-      clearTimeout.mockRestore()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cancels the live deadline on pane close and refuses later session gaps', async () => {
-    const { session, hooks } = reclaiming(null)
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const timeout = vi.spyOn(globalThis, 'setTimeout')
-    const clearTimeout = vi.spyOn(globalThis, 'clearTimeout')
-    try {
-      fireGap(session, 10, 20)
-      expect(liveCard(tab)).not.toBeNull()
-      const deadlineIndex = timeout.mock.calls.findIndex(([, delay]) => delay === 8000)
-      expect(deadlineIndex).toBeGreaterThanOrEqual(0)
-      const deadline: unknown = timeout.mock.results[deadlineIndex].value
-      tab.close()
-      expect(clearTimeout).toHaveBeenCalledWith(deadline)
-      expect(liveCard(tab)).toBeNull()
-      fireGap(session, 30, 35)
-      await vi.advanceTimersByTimeAsync(8000)
-      fireGap(session, 40, 45)
-      expect(liveCard(tab)).toBeNull()
-      expect(document.querySelector('[data-notice-kind="live-output-gap"]')).toBeNull()
-    } finally {
-      teardown()
-      timeout.mockRestore()
-      clearTimeout.mockRestore()
-      vi.useRealTimers()
-    }
-  })
-
-  it('aggregates, dismisses and expires live notices independently in two panes', async () => {
-    const first = reclaiming(null)
-    const second = reclaiming(null)
-    const left = await mountTerminal(makeClipboard(), {
-      hooks: first.hooks,
-      attachToDocument: true,
-    })
-    const right = await mountTerminal(makeClipboard(), {
-      hooks: second.hooks,
-      attachToDocument: true,
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      fireGap(first.session, 10, 20)
-      await vi.advanceTimersByTimeAsync(4000)
-      fireGap(second.session, 10, 30, 'future-cause')
-      fireGap(first.session, 15, 25)
-      expect(liveTitle(left.tab)).toBe('15 bytes of live output are missing')
-      expect(liveTitle(right.tab)).toBe('20 bytes of live output are missing')
-      expect(liveDesc(right.tab)).not.toContain('execution host')
-      const rightHost = liveCard(right.tab)
-      liveCard(left.tab)!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click()
-      expect(liveCard(left.tab)).toBeNull()
-      expect(liveCard(right.tab)).toBe(rightHost)
-      fireGap(first.session, 10, 20)
-      expect(liveCard(left.tab)).toBeNull()
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(liveCard(right.tab)).toBe(rightHost)
-      fireGap(first.session, 30, 35)
-      expect(liveTitle(left.tab)).toBe('20 bytes of live output are missing')
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(liveCard(right.tab)).toBeNull()
-      expect(liveTitle(left.tab)).toBe('20 bytes of live output are missing')
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(liveCard(left.tab)).toBeNull()
-    } finally {
-      left.teardown()
-      right.teardown()
-      vi.useRealTimers()
-    }
-  })
-
-  it('tells the user how much of the run is gone and that the size limit took it', async () => {
-    const { hooks } = reclaiming({
-      produced: 0,
-      gaps: [{ start: 0, end: 3_000_000, reason: 'cap' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      await vi.waitFor(() => expect(cardTitle(tab)).not.toBeNull())
-      expect(cardTitle(tab)).toContain('3.0 MB')
-      expect(cardDesc(tab)).toContain('size limit')
-    } finally {
-      teardown()
-    }
-  })
-
-  it('keeps distinct historical cap loss beside a live host-window notice without double-counting', async () => {
-    const hostWindow = { start: 2722, end: 98_304, reason: 'hostWindow' }
-    const cap = { start: 131_072, end: 4_046_848, reason: 'cap' }
-    const { session, hooks } = reclaiming({
-      produced: 0,
-      gaps: [hostWindow, cap],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        ...hostWindow,
-      })
-
-      const notices = [...tab.pane.querySelectorAll('.nocx-recovery-notice')]
-      expect(notices).toHaveLength(2)
-      const cards = notices.map((notice) => ({
-        title: notice.querySelector('.ui-status-card__title')?.textContent ?? '',
-        description: notice.querySelector('.ui-status-card__desc')?.textContent ?? '',
-      }))
-      expect(cards.map((card) => card.title)).toContain('95582 bytes of live output are missing')
-      expect(cards.map((card) => card.title)).toContain(
-        "3.9 MB of this session's output is missing",
-      )
-      const historical = cards.find((card) => card.title.includes("of this session's output"))!
-      expect(historical.description).toContain(
-        "the recording's size limit dropped the oldest 3.9 MB",
-      )
-      expect(historical.description).not.toContain('hostWindow')
-    } finally {
-      teardown()
-    }
-  })
-
-  // THE CARD IS NOT A PHOTOGRAPH (nocx-zg3k3.14.24). The reclaim reads
-  // session.recoveryStatus once, before it attaches; the recording goes on
-  // appending and its retention bound goes on dropping, so that answer is a
-  // fact about an instant that has passed. On PR #380's CI the card said
-  // 3.1 MB while a fresh session.recoveryStatus said 3.6 MB about the same
-  // session, and nothing recomputed it. A person who stays on the pane must
-  // see the number reach the ledger's without reopening the tab.
-  it('states the recording’s own revised total without reopening the pane (nocx-zg3k3.14.24)', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 3_400_000,
-      gaps: [{ start: 131_072, end: 3_446_848, reason: 'cap' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      await vi.waitFor(() =>
-        expect(cardTitle(tab)).toBe("3.3 MB of this session's output is missing"),
-      )
-      expect(cardDesc(tab)).toContain("the recording's size limit dropped the oldest 3.3 MB")
-
-      // …and the recording drops more while the person is reading it.
-      session.fireRecoveryChanged({
-        produced: 4_262_996,
-        gaps: [{ start: 131_072, end: 4_046_848, reason: 'cap' }],
-      })
-
-      await vi.waitFor(() =>
-        expect(cardTitle(tab)).toBe("3.9 MB of this session's output is missing"),
-      )
-      expect(cardDesc(tab)).toContain("the recording's size limit dropped the oldest 3.9 MB")
-    } finally {
-      teardown()
-    }
-  })
-
-  it('does not rebuild the card for a revision that states the same total (nocx-zg3k3.14.24)', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 3_400_000,
-      gaps: [{ start: 131_072, end: 3_446_848, reason: 'cap' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      await vi.waitFor(() =>
-        expect(cardTitle(tab)).toBe("3.3 MB of this session's output is missing"),
-      )
-      const mounted = tab.pane.querySelector('.nocx-recovery-notice')
-      expect(mounted).not.toBeNull()
-
-      // The recording's FRONTIER moved — it appended bytes — while the
-      // account it states did not. A saturated recording revises on every
-      // chunk it appends, and a card rebuilt for each of those would replace a
-      // DOM node and re-measure the pane for a number nobody can see change.
-      session.fireRecoveryChanged({
-        produced: 3_410_000,
-        gaps: [{ start: 131_072, end: 3_446_848, reason: 'cap' }],
-      })
-      await Promise.resolve()
-
-      expect(tab.pane.querySelector('.nocx-recovery-notice')).toBe(mounted)
-      expect(cardTitle(tab)).toBe("3.3 MB of this session's output is missing")
-    } finally {
-      teardown()
-    }
-  })
-
-  it('keeps a revised total from counting the live notice’s bytes twice (nocx-zg3k3.14.24)', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 3_400_000,
-      gaps: [{ start: 3_043, end: 98_304, reason: 'hostWindow' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        start: 3_043,
-        end: 98_304,
-        reason: 'hostWindow',
-      })
-      session.fireRecoveryChanged({
-        produced: 4_262_996,
-        gaps: [
-          { start: 3_043, end: 98_304, reason: 'hostWindow' },
-          { start: 131_072, end: 4_046_848, reason: 'cap' },
-        ],
-      })
-
-      await vi.waitFor(() =>
-        expect(cardTitle(tab)).toBe("3.9 MB of this session's output is missing"),
-      )
-      expect(cardDesc(tab)).not.toContain('hostWindow')
-    } finally {
-      teardown()
-    }
-  })
-
-  it('unions overlapping live losses into one card and dismisses it independently of history', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 0,
-      gaps: [
-        { start: 10, end: 30, reason: 'hostWindow' },
-        { start: 50, end: 60, reason: 'cap' },
-      ],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
+    const { content, tab, teardown } = await mountTerminal(makeClipboard(), {
       hooks,
       attachToDocument: true,
     })
     try {
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        start: 10,
-        end: 20,
-        reason: 'hostWindow',
-      })
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        start: 15,
-        end: 25,
-        reason: 'hostWindow',
-      })
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        start: 10,
-        end: 20,
-        reason: 'hostWindow',
-      })
-
-      const notices = [...tab.pane.querySelectorAll('.nocx-recovery-notice')]
-      expect(notices).toHaveLength(2)
-      const titleOf = (notice: Element) =>
-        notice.querySelector('.ui-status-card__title')?.textContent ?? ''
-      expect(notices.map(titleOf)).toContain('15 bytes of live output are missing')
-      expect(notices.map(titleOf)).toContain("15 B of this session's output is missing")
-      const historical = notices.find((notice) =>
-        titleOf(notice).includes("of this session's output"),
-      )!
-      expect(historical.querySelector('.ui-status-card__desc')?.textContent).toContain(
-        '5 B went missing as "hostWindow"',
-      )
-      expect(historical.querySelector('.ui-status-card__desc')?.textContent).toContain(
-        "the recording's size limit dropped the oldest 10 B",
-      )
-
-      const live = tab.pane.querySelector('[data-notice-kind="live-output-gap"]')!
-      live.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click()
-      expect(tab.pane.querySelectorAll('.nocx-recovery-notice')).toHaveLength(1)
-      expect(tab.pane.querySelector('[data-notice-kind="live-output-gap"]')).toBeNull()
-      expect(tab.pane.querySelector('.nocx-recovery-notice')).toBe(historical)
-      expect(titleOf(historical)).toBe("15 B of this session's output is missing")
+      // The bind that starts the session is where the old card was decided,
+      // and the pane is mounted by the time the pane is ready.
+      await expect(content.ready).resolves.toBe(true)
+      expect(cards(tab)).toHaveLength(0)
     } finally {
       teardown()
     }
   })
 
-  it('does not resurrect a dismissed historical card when another live gap arrives', async () => {
-    const { session, hooks } = reclaiming({
-      produced: 0,
-      gaps: [{ start: 10, end: 20, reason: 'cap' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
+  it('says nothing when the recovery answer could not be read', async () => {
+    const { hooks } = reclaiming({ produced: 0, gaps: [], statusUnavailable: true })
+    const { content, tab, teardown } = await mountTerminal(makeClipboard(), {
       hooks,
       attachToDocument: true,
     })
-    try {
-      const historical = () =>
-        [...tab.pane.querySelectorAll('.nocx-recovery-notice')].find((notice) =>
-          notice
-            .querySelector('.ui-status-card__title')
-            ?.textContent?.includes("of this session's output"),
-        )
-      await vi.waitFor(() => expect(historical()).toBeDefined())
-      historical()!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click()
-      await vi.waitFor(() => expect(historical()).toBeUndefined())
-
-      session.fireOutputGap({
-        sessionId: session.sessionId,
-        start: 30,
-        end: 35,
-        reason: 'hostWindow',
-      })
-      await vi.waitFor(() =>
-        expect(
-          [...tab.pane.querySelectorAll('.nocx-recovery-notice')].some((notice) =>
-            notice
-              .querySelector('.ui-status-card__title')
-              ?.textContent?.includes('live output are missing'),
-          ),
-        ).toBe(true),
-      )
-      expect(historical()).toBeUndefined()
-    } finally {
-      teardown()
-    }
-  })
-
-  it('keeps historical host-window loss visible when no live gap notification arrives', async () => {
-    const { hooks } = reclaiming({
-      produced: 0,
-      gaps: [{ start: 100, end: 200, reason: 'hostWindow' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      await vi.waitFor(() => expect(cardTitle(tab)).not.toBeNull())
-      expect(cardTitle(tab)).toBe("100 B of this session's output is missing")
-      expect(cardDesc(tab)).toContain('went missing as "hostWindow"')
-    } finally {
-      teardown()
-    }
-  })
-
-  it('names the unrecorded stretch, which is a different fact from the bound', async () => {
-    const { hooks } = reclaiming({
-      produced: 0,
-      gaps: [{ start: 100, end: 5100, reason: 'unrecorded' }],
-    })
-    const { tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
-    try {
-      await vi.waitFor(() => expect(cardTitle(tab)).not.toBeNull())
-      expect(cardDesc(tab)).toContain('never recorded')
-      expect(cardDesc(tab)).not.toContain('size limit')
-    } finally {
-      teardown()
-    }
-  })
-
-  // The negative, and the reason the positive means anything.
-  it('says nothing when the reclaim recovered the whole recording', async () => {
-    const { hooks } = reclaiming({ produced: 8192, gaps: [] })
-    const { content, tab, teardown } = await mountTerminal(makeClipboard(), { hooks })
     try {
       await expect(content.ready).resolves.toBe(true)
-      expect(tab.pane.querySelector('.nocx-recovery-notice')).toBeNull()
+      expect(cards(tab)).toHaveLength(0)
     } finally {
       teardown()
     }
   })
 
-  // A pane that opened a fresh session recovered nothing and has nothing to
-  // report — `recovered` is null, and a card here would be a claim about a
-  // session that never had a past.
+  it('says nothing for a live gap, nor for a burst of them, and stays silent on dismissal-free expiry', async () => {
+    const { session, hooks } = reclaiming(null)
+    const { tab, teardown } = await mountTerminal(makeClipboard(), {
+      hooks,
+      attachToDocument: true,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let index = 0; index < 32; index++) fireGap(session, index * 32768, (index + 1) * 32768)
+      fireGap(session, 0, 1000, 'future-cause')
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(cards(tab)).toHaveLength(0)
+      expect(tab.pane.textContent ?? '').not.toContain('bytes of live output are missing')
+    } finally {
+      teardown()
+      vi.useRealTimers()
+    }
+  })
+
   it('says nothing on a pane that opened its own session', async () => {
     const { content, tab, teardown } = await mountTerminal()
     try {
       await expect(content.ready).resolves.toBe(true)
-      expect(tab.pane.querySelector('.nocx-recovery-notice')).toBeNull()
+      expect(cards(tab)).toHaveLength(0)
     } finally {
       teardown()
     }
@@ -19532,33 +23959,8 @@ describe('a reclaimed pane says what is missing (nocx-fz4qa)', () => {
       teardown()
     }
   })
-
-  it('is taken away when the user dismisses it', async () => {
-    const { hooks } = reclaiming({
-      produced: 0,
-      gaps: [{ start: 0, end: 1000, reason: 'cap' }],
-    })
-    // In the document: Solid delegates `click` at the document root, so a
-    // detached pane never sees the press a user makes.
-    const { tab, teardown } = await mountTerminal(makeClipboard(), {
-      hooks,
-      attachToDocument: true,
-    })
-    try {
-      await vi.waitFor(() => expect(cardTitle(tab)).not.toBeNull())
-      const cross = [...tab.pane.querySelectorAll('button')].find(
-        (b) => b.getAttribute('aria-label') === 'Dismiss',
-      )
-      expect(cross).toBeDefined()
-      cross!.click()
-      await vi.waitFor(() => expect(tab.pane.querySelector('.nocx-recovery-notice')).toBeNull())
-    } finally {
-      teardown()
-    }
-  })
 })
 
-// ═══════════════════════════════════════════════════════════════════════════
 // A client that is not the one the channel follows draws at the SESSION's
 // grid, not at its own window (nocx-eidfb.3)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -20079,7 +24481,10 @@ describe('the pane screen mapping follows the session lifetime', () => {
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       expect(onExit).toBeDefined()
       onExit!({ sessionId: first.sessionId, cause: 'interrupted' })
-      await expect(content.reconnect()).resolves.toBe(true)
+      publishLost(client, content)
+      await expect(content.pressReconnect()).resolves.toBe(true)
+      // The replacement is adopted from pane.opened, not from the reconnect ack.
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).not.toBe(first.sessionId))
 
       // Exercise the public renderer seam with the departed session identity.
       tab.pane.setAttribute('data-session-id', first.sessionId)
@@ -20463,8 +24868,7 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       })
       const before = [...live.querySelectorAll('.term-grid-row')]
 
-      // One row changed. The changed row is rebuilt; every unchanged row
-      // keeps its DOM — the node reuse the frame budget is measured on.
+      // Only the changed row's ink is reconciled; every row keeps its DOM.
       session.fireScreenFrame(screenFrame(8, ['PROMPT$ ls', 'NOCX-REUSE-2']))
       await vi.waitFor(() => {
         const second = live.querySelectorAll('.term-grid-row')[1]
@@ -20473,7 +24877,7 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       const after = [...live.querySelectorAll('.term-grid-row')]
       expect(after.length).toBe(SCREEN_ROWS)
       expect(after[0]).toBe(before[0])
-      expect(after[1]).not.toBe(before[1])
+      expect(after[1]).toBe(before[1])
       expect(after[3]).toBe(before[3])
     } finally {
       debug.mockRestore()
@@ -20814,6 +25218,7 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
       session.sendResize.mock.calls.map((call) => call[0])
     await vi.waitFor(() => expect(fits().length).toBeGreaterThan(0))
     return {
+      client,
       content,
       session,
       tab: mounted.tab,
@@ -20855,9 +25260,13 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
       openCommand()
       const cap = sb.runningLiveCap
       expect(cap).not.toBeNull()
-      expect(promptHeight).toBeCloseTo(cap!, 6)
-      // And the rows the prompt fitted occupy no more than the box that will
-      // show them.
+      // THE CAP IS NOW A ROW BOUNDARY (owner, 2026-11-08): the pane's
+      // fractional height floored to whole rows, because a ceiling between two
+      // rows leaves the clip slicing one. The invariant this case was written
+      // for survives — the prompt's rows fit the box that will show them — and
+      // gains the one it was missing: the box cannot end inside a row.
+      expect(cap!).toBeLessThanOrEqual(promptHeight)
+      expect(promptHeight - cap!).toBeLessThan(16)
       expect(prompt.rows * 16).toBeLessThanOrEqual(cap!)
     } finally {
       restore()
@@ -20932,6 +25341,147 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
     }
   })
 
+  it('a submit waits for the grid it will run at to apply, and its bytes then go out (nocx-evj4b.1.9)', async () => {
+    // The prompt prediction measures the running height at the Enter, but its
+    // report rides the settle timer while the submit's own attempt round trip
+    // is already in flight. On a loaded runner the bytes reached a pty that was
+    // still the prompt's taller grid: `top` drew for the taller screen, and the
+    // resize that followed scrolled its summary off the top — the block's first
+    // rows landed in its body, which is the owner's screenshot. The write waits
+    // for the same receipt the alternate-screen switch's fence waits for.
+    const { content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
+    try {
+      let applied!: () => void
+      session.resizeApplied.mockImplementation(
+        () =>
+          new Promise<'applied'>((resolve) => {
+            applied = () => resolve('applied')
+          }),
+      )
+      typeCommand('top')
+      submitCommand('top')
+      // Nothing of the command is on the wire: the grid it will draw for is
+      // not applied yet. Focus and other intents the handoff itself produces
+      // are not the command's bytes.
+      const bytes = (): unknown[] =>
+        session.intent.mock.calls.filter(([kind]) => kind === 'text' || kind === 'key')
+      expect(bytes()).toEqual([])
+      // The write reached the receipt and is holding on it.
+      await vi.waitFor(() => expect(session.resizeApplied).toHaveBeenCalled())
+      expect(bytes()).toEqual([])
+      typeIntoPane(content, 'x')
+      expect(bytes()).toEqual([])
+      applied()
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([
+          ['paste', 'top', 'bare'],
+          ['key', 'enter'],
+          ['text', 'x'],
+        ]),
+      )
+    } finally {
+      restore()
+    }
+  })
+
+  function nextDelivery(content: TerminalContent): Promise<void> {
+    const submitter = content as unknown as {
+      submitShellCommand(options: { onDelivered?: () => void }): unknown
+    }
+    const submit = submitter.submitShellCommand.bind(submitter)
+    return new Promise((resolve) => {
+      vi.spyOn(submitter, 'submitShellCommand').mockImplementationOnce((options) =>
+        submit({
+          ...options,
+          onDelivered: () => {
+            options.onDelivered?.()
+            resolve()
+          },
+        }),
+      )
+    })
+  }
+
+  it('a Ctrl-C during submit geometry withdraws the command and held input', async () => {
+    const { content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
+    let applied!: () => void
+    session.resizeApplied.mockImplementation(
+      () =>
+        new Promise<'applied'>((resolve) => {
+          applied = () => resolve('applied')
+        }),
+    )
+    const delivered = nextDelivery(content)
+    try {
+      typeCommand('top')
+      submitCommand('top')
+      await vi.waitFor(() => expect(applied).toBeDefined())
+      typeIntoPane(content, 'x', '\x03')
+      applied()
+      await delivered
+      expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
+  it('an agent withdrawal during submit geometry writes nothing', async () => {
+    const { content, session, restore } = await paneWithLayout()
+    let applied!: () => void
+    session.resizeApplied.mockImplementation(
+      () =>
+        new Promise<'applied'>((resolve) => {
+          applied = () => resolve('applied')
+        }),
+    )
+    const controller = new AbortController()
+    const delivered = nextDelivery(content)
+    try {
+      const pending = content.submitAgentCommand('touch pid', 'geometry-cancel', controller.signal)
+      const rejected = expect(pending).rejects.toThrow('submission expired before execution')
+      await vi.waitFor(() => expect(applied).toBeDefined())
+      controller.abort()
+      applied()
+      await delivered
+      expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([])
+      await rejected
+    } finally {
+      restore()
+    }
+  })
+
+  it('a replaced session receives no command or held input from pending geometry', async () => {
+    const { client, content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
+    let applied!: () => void
+    session.resizeApplied.mockImplementation(
+      () =>
+        new Promise<'applied'>((resolve) => {
+          applied = () => resolve('applied')
+        }),
+    )
+    const delivered = nextDelivery(content)
+    try {
+      typeCommand('top')
+      submitCommand('top')
+      await vi.waitFor(() => expect(applied).toBeDefined())
+      typeIntoPane(content, 'x')
+      const onExit = session.onExit.mock.calls[0][0] as (exit: {
+        sessionId: string
+        cause: 'interrupted'
+      }) => void
+      onExit({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      const replacement = sessionOf(content)
+      replacement.intent.mockClear()
+      applied()
+      await delivered
+      expect(replacement.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
   it('a shell-originated start commits no geometry after its bytes are out (nocx-2v80t.3.50)', async () => {
     // Typed at the shell, not the composer: the echo is on the grid before
     // any running fact could exist, so the block opens AFTER the command
@@ -20991,18 +25541,37 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
     }
   })
 
-  it('keeps the same desired grid across alternate entry, output, and return with no bottom panel', async () => {
+  it('does not report a new size when only the alternate frame grid changes', async () => {
+    const { session, fits, openCommand, restore } = await paneWithLayout()
+    vi.useFakeTimers()
+    try {
+      openCommand()
+      const before = fits().length
+      const alternate = screenFrame(10, ['ALT'], { cols: 40, rows: 20 })
+      alternate.state.bufferKind = 'alternate'
+      session.fireScreenFrame(alternate)
+      await vi.runOnlyPendingTimersAsync()
+      expect(fits()).toHaveLength(before)
+    } finally {
+      vi.useRealTimers()
+      restore()
+    }
+  })
+
+  it('gives the alternate screen the same grid, and keeps it on return', async () => {
     const { content, session, tab, sb, fits, openCommand, resize, restore } = await paneWithLayout()
     try {
       openCommand()
-      const initial = fits()[fits().length - 1]
       const before = fits().length
       expect(tab.pane.querySelector('.ui-process-bar')).toBeNull()
+      // ADR-92zzg2y2: one gutter, one grid, every mode. The pane here is 676px
+      // with the 32px header reserved, 644px of rows at a 16px pitch — 40 rows
+      // for the command and 40 for the program. The switch requests nothing.
       const alternate = screenFrame(10, ['ALT'], { cols: 40, rows: 20 })
       alternate.state.bufferKind = 'alternate'
       session.fireScreenFrame(alternate)
       expect(sb.mode).toBe('fullscreen')
-      expect(session.resizeApplied).toHaveBeenLastCalledWith(initial)
+      expect(session.resizeApplied).not.toHaveBeenCalled()
       expect(tab.pane.querySelector('.ui-process-bar')).toBeNull()
       expect(fits()).toHaveLength(before)
 
@@ -21013,15 +25582,23 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
       content.viewportChanged({ width: 936, height: 676 })
       expect(fits()).toHaveLength(before)
 
-      // The equal applied receipt opens the switch fence. A later genuine
-      // resize follows the normal report path, rather than replacing an
-      // outstanding receipt (whose mock does not call sendResize).
+      // There is no fence: a key is the program's at once.
       typeIntoPane(content, 'x')
       await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'x'))
       resize(776)
-      await vi.waitFor(() => expect(fits()).toHaveLength(before + 1))
+      // The pane grew by a hundred pixels: 744px above the header is 46 rows,
+      // and the program is told all 46 — no margin row is taken from it.
+      // A pending report for the previous grid is not the resize completing.
+      await vi.waitFor(() =>
+        expect(fits()[fits().length - 1]).toEqual({
+          cols: 115,
+          rows: 46,
+          xpixel: 920,
+          ypixel: 736,
+        }),
+      )
+      expect(fits()).toHaveLength(before + 1)
       const resized = fits()[fits().length - 1]
-      expect(resized).toEqual({ cols: 115, rows: 46, xpixel: 920, ypixel: 736 })
       session.fireScreenFrame(screenFrame(12, ['PRIMARY'], { cols: 40, rows: 20 }))
       expect(sb.mode).toBe('running')
       expect(fits()).toHaveLength(before + 1)
@@ -21207,73 +25784,84 @@ describe('the copy chord does not claim plain Ctrl+C (nocx-1ebrs.19.1)', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
-// The alternate-screen size fence (nocx-1ebrs.10)
+// One gutter, one grid, every mode (ADR-92zzg2y2)
 // ═══════════════════════════════════════════════════════════════════════════
-// Measured on the tree before this fix: the first alternate-screen frames
-// carried the PREVIOUS mode's geometry (192 columns with the pane settled
-// wider; 70 columns in a 1394 px pane), the program read the person's keys
-// while its own stty still reported the old width, and the resize request
-// went out 87–234 ms after the first fullscreen frame and always behind the
-// post-switch input.
-//
-// So the pane now does three things at the switch, and these tests are the
-// three statements: it asks for its own measured grid immediately, it presents
-// the frames that arrive before that request applies on the pane's grid rather
-// than the program's, and it holds what the person produces until the request
-// answers that it APPLIED — never until a frame, which can depend on the input
-// being held.
-describe('an alternate-screen switch holds input for its applied grid (nocx-1ebrs.10)', () => {
+// THE OWNER'S RULE, 2026-11-10: one gutter for everything the pane shows —
+// ordinary output, blocks, a plain ssh shell and a full-screen program alike —
+// one cell wide on the sides and half a row top and bottom. The terminal's size
+// is computed in one place from the pane's content box less that gutter, and it
+// is the same in every mode. A switch to or from the alternate screen is a
+// presentation change: it sends no resize, keeps no borrowed grid and holds no
+// input. These tests state those three facts through the same report the pty
+// receives.
+describe('one gutter, one grid, every mode (ADR-92zzg2y2)', () => {
   const PANE = { width: 800, height: 400 }
+  const COMPOSER = 100
+  const HEADER = 32
   const CELL = { cellWidthPx: 8, cellHeightPx: 16 }
-  /** One full-width pane less the same 32px header in both buffers. */
-  const FITTED = { cols: 100, rows: 23 }
-  const GRID_HEIGHT = FITTED.rows * CELL.cellHeightPx
+  const GUTTER = 8
+  /** The pane less one gutter each side, in whole cells. */
+  const COLS = Math.floor((PANE.width - 2 * GUTTER) / CELL.cellWidthPx)
+  /** The pane less the reserved header, in whole rows. */
+  const ROWS = Math.floor((PANE.height - HEADER) / CELL.cellHeightPx)
 
-  /** Mount a pane, give it a measured box and a live normal-buffer frame, then
-   * fire the frame that switches to the alternate screen.
-   *
-   * The switch frame carries the geometry the defect recorded: the PREVIOUS
-   * mode's 40 columns in a pane that has measured 100. */
-  async function switchingPane(): Promise<{
-    content: TerminalContent
-    session: SessionFake
-    tab: Pane
-    grid: () => HTMLElement
-    receipt: (outcome: 'applied' | 'superseded' | 'closed') => void
-    /** Answer the request at `index` (0 is the switch's own), for a test that
-     *  needs an OLDER answer to arrive while a newer request is in flight. */
-    receiptAt: (index: number, outcome: 'applied' | 'superseded' | 'closed') => void
-    fail: (error: Error) => void
-    switchFrame: () => SessionFrame
-    drawProgramFrame: (revision: number, cols?: number) => SessionFrame
-    /** The number of resize requests this pane has issued. */
-    requested: () => number
-    /** Run every animation frame the pane has scheduled, in order. */
-    flushFrames: () => void
-    teardown: () => void
-  }> {
+  async function oneGutterPane(markerless = false) {
     const client = makeClient()
     const mounted = await mountTerminal(makeClipboard(), { attachToDocument: true }, client)
     const { content, tab } = mounted
-    // The painter's only ordering boundary is an animation frame. The frames
-    // are COLLECTED and run on demand (flushFrames) rather than run inline:
-    // inline would paint inside the frame handler, before the mode change the
-    // same handler makes a moment later — an order the browser never
-    // produces, and the one that hid the real defect (a paint on the fit from
-    // before the switch). Installed after the mount, because the editor
-    // measures through the same frame callback.
+    const handler = lifecycleHandler(client)
+    const session = sessionOf(content)
+    const inner = content as unknown as {
+      scrollback: ScrollbackController
+      editor: CommandEditor
+    }
+    const sb = inner.scrollback
+    let revision = 0
+    const composerShown = (): boolean =>
+      inner.editor.isVisible && inner.editor.root.dataset.placement !== 'overlay'
+    Object.defineProperty(sb.scrollbackArea, 'clientWidth', {
+      configurable: true,
+      value: PANE.width,
+    })
+    // The composer's pixels are in the scroller whenever it is hidden, which is
+    // why the terminal area — scroller plus in-flow composer — is one number in
+    // both buffers (ADR-92zzg2y2).
+    Object.defineProperty(sb.scrollbackArea, 'clientHeight', {
+      configurable: true,
+      get: () => Math.round(PANE.height - (composerShown() ? COMPOSER : 0)),
+    })
+    const rect = (height: number): DOMRect =>
+      ({
+        height,
+        width: PANE.width,
+        top: 0,
+        left: 0,
+        right: PANE.width,
+        bottom: height,
+        x: 0,
+        y: 0,
+      }) as DOMRect
+    /* eslint-disable @typescript-eslint/unbound-method */
+    const protoRect = Element.prototype.getBoundingClientRect
+    const protoScrollTo = Element.prototype.scrollTo
+    const protoScrollIntoView = Element.prototype.scrollIntoView
     const raf = globalThis.requestAnimationFrame
+    /* eslint-enable @typescript-eslint/unbound-method */
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      if (this === sb.scrollbackArea) return rect(PANE.height - (composerShown() ? COMPOSER : 0))
+      if (this === inner.editor.root) return rect(composerShown() ? COMPOSER : 0)
+      if (this.classList.contains('cmd-block')) return rect(HEADER)
+      return rect(0)
+    }
+    Element.prototype.scrollTo = () => {}
+    Element.prototype.scrollIntoView = () => {}
     let queued: FrameRequestCallback[] = []
     globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
       queued.push(cb)
       return queued.length
     }
     const flushFrames = (): void => {
-      // A callback may schedule the next one (the paint schedules the refit),
-      // so the queue is drained rather than run once. The bound is a guard
-      // against a scheduling loop in the code under test, not a frame count
-      // anything depends on.
-      for (let pass = 0; queued.length > 0 && pass < 50; pass++) {
+      for (let pass = 0; pass < 50 && queued.length > 0; pass++) {
         const frame = queued
         queued = []
         for (const cb of frame) cb(0)
@@ -21281,117 +25869,73 @@ describe('an alternate-screen switch holds input for its applied grid (nocx-1ebr
     }
     const teardown = (): void => {
       queued = []
+      Element.prototype.getBoundingClientRect = protoRect
+      Element.prototype.scrollTo = protoScrollTo
+      Element.prototype.scrollIntoView = protoScrollIntoView
       globalThis.requestAnimationFrame = raf
       mounted.teardown()
     }
     try {
       tab.setActive(true)
-      const session = sessionOf(content)
-      const scrollback = scrollbackFor(content)
-      Object.defineProperty(scrollback.scrollbackArea, 'clientWidth', {
-        configurable: true,
-        value: PANE.width,
-      })
-      Object.defineProperty(scrollback.scrollbackArea, 'clientHeight', {
-        configurable: true,
-        value: PANE.height,
-      })
-      // The pane's own box, delivered the way the presentation host delivers it.
+      sb.scrollbackArea.style.setProperty('--pane-inline-padding', `${GUTTER}px`)
       content.viewportChanged({ width: PANE.width, height: PANE.height })
-      const lifecycle = lifecycleHandler(client)
-      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      lifecycle({
-        lane: 'lane-1',
-        lifecycle: 'running',
-        domain: 'd1',
-        epoch: 1,
-        attempt: { id: 'alt-command', state: 'open', origin: 'shell', command: 'top' },
-      })
-      // A first frame in the normal buffer gives the pane a committed cell
-      // metric, which is what its fit measures with.
-      session.fireScreenFrame(screenFrame(1, ['$ prompt'], CELL))
+      if (markerless) {
+        // A plain ssh shell from the first frame: no OSC 133, no block, the
+        // terminal is the pane. The lifecycle starts Native, which is what
+        // `fallsToConventionalGrid` reads on the way out of the alternate
+        // screen too.
+        sb.setUnstructured()
+      } else {
+        handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      }
+      session.fireScreenFrame(screenFrame(++revision, ['$ '], CELL))
       flushFrames()
-      // THE MEASUREMENT IS SYNCHRONOUS, SO THERE IS NOTHING TO WAIT FOR
-      // (nocx-atpw5.1.46). What follows is the report the settle timer would
-      // send 80 ms later. Waiting for that timer through vi.waitFor gives it a
-      // one-second wall-clock budget, and a stopped event loop — a long GC
-      // pause in the whole-suite worker, a preempted runner — holds the timer
-      // past the budget. The wait then reports zero sendResize calls although
-      // flushFrames has already fitted the pane, which is the flake this
-      // fixture caused. `_reportedSize` computes that same report now, from the
-      // fit flushFrames just made, so the assertion keeps its meaning and
-      // loses its clock.
-      const measured = (content as unknown as { _reportedSize(): SessionSize })._reportedSize()
-      expect(measured).toEqual({
-        cols: FITTED.cols,
-        rows: FITTED.rows,
-        xpixel: PANE.width,
-        ypixel: GRID_HEIGHT,
-      })
-      // The settle itself is left armed. Nothing between this point and the
-      // first switch yields to a timer — the switch is the test body's first
-      // act, one microtask away — and the switch's own request cancels it.
-      // THE SETUP'S OWN INTENTS HAVE TO LAND BEFORE THIS BOUNDARY (nocx-atpw5.1.46).
-      // prompt_ready seats the grid's keyboard, and the focus intent that
-      // produces is accepted and queued; the queue delivers over microtasks,
-      // so a clear taken now would let a setup focus land during the test —
-      // which is what a load-sensitive wait for the settle timer used to hide.
-      // Drain the product's own queue in microtasks and hold the boundary to
-      // it: no clock, and a queue that needs anything else fails here once.
-      const callQueue = content as unknown as {
-        _sessionCallQueue: unknown[]
-        _sessionCallSending: boolean
+      const reported = (): { cols: number; rows: number; xpixel: number; ypixel: number } =>
+        (
+          content as unknown as {
+            _reportedSize(): { cols: number; rows: number; xpixel: number; ypixel: number }
+          }
+        )._reportedSize()
+      const paint = (line: string): void => {
+        session.fireScreenFrame(screenFrame(++revision, [line], CELL))
+        flushFrames()
       }
-      for (
-        let turn = 0;
-        turn < 100 && (callQueue._sessionCallQueue.length > 0 || callQueue._sessionCallSending);
-        turn++
-      ) {
-        await Promise.resolve()
+      /** A command in flight: the running block's header is the one a
+       *  structured session reserves at the prompt too, so this is the mode
+       *  whose geometry a full-screen program must inherit. */
+      const startCommand = (): void => {
+        handler({
+          lane: 'lane-1',
+          lifecycle: 'running',
+          domain: 'd1',
+          epoch: 1,
+          attempt: { id: 'prog', state: 'open', origin: 'shell', command: 'top' },
+        })
+        paint('$ top')
       }
-      expect(callQueue._sessionCallQueue).toHaveLength(0)
-      expect(callQueue._sessionCallSending).toBe(false)
-      session.sendResize.mockClear()
-      // Setup may seat and focus the program input. Only intents produced
-      // after this boundary belong to the alternate-screen fence under test.
-      session.intent.mockClear()
-      const grid = () => tab.pane.querySelector<HTMLElement>('.term-grid')!
-      const receipts: Array<(outcome: 'applied' | 'superseded' | 'closed') => void> = []
-      const failures: Array<(error: Error) => void> = []
-      session.resizeApplied.mockImplementation(
-        () =>
-          new Promise<'applied' | 'superseded' | 'closed'>((resolve, reject) => {
-            receipts.push(resolve)
-            failures.push(reject)
-          }),
-      )
-      const switchFrame = (): SessionFrame => {
-        const frame = screenFrame(2, ['ALT-READY'], { ...CELL, cols: 40, rows: 20 })
+      const enterAlternate = (): void => {
+        const frame = screenFrame(++revision, ['ALT-READY'], { ...CELL, cols: 40, rows: 20 })
         frame.state.bufferKind = 'alternate'
-        frame.state.mouseTracking = true
         session.fireScreenFrame(frame)
-        return frame
+        flushFrames()
       }
-      const drawProgramFrame = (revision: number, cols = 100): SessionFrame => {
-        const frame = screenFrame(revision, ['ALT-READY'], { ...CELL, cols, rows: 20 })
-        frame.state.bufferKind = 'alternate'
-        frame.state.mouseTracking = true
-        session.fireScreenFrame(frame)
-        return frame
+      const leaveAlternate = (): void => {
+        paint('$ ')
+      }
+      /** A conventional session: no OSC 133 markers, the terminal is the pane. */
+      const native = (): void => {
+        handler({ lane: 'lane-1', lifecycle: 'native' })
       }
       return {
         content,
         session,
-        tab,
-        grid,
-        // `receipt`/`fail` answer the NEWEST request, the way the transport's
-        // newest request owns the pending slot.
-        receipt: (outcome) => receipts[receipts.length - 1]?.(outcome),
-        receiptAt: (index, outcome) => receipts[index]?.(outcome),
-        fail: (error) => failures[failures.length - 1]?.(error),
-        switchFrame,
-        drawProgramFrame,
-        requested: () => receipts.length,
+        sb,
+        paint,
+        native,
+        reported,
+        startCommand,
+        enterAlternate,
+        leaveAlternate,
         flushFrames,
         teardown,
       }
@@ -21401,374 +25945,106 @@ describe('an alternate-screen switch holds input for its applied grid (nocx-1ebr
     }
   }
 
-  it('asks for the pane’s measured grid as the switch is accepted, not the frame’s', async () => {
-    const { session, switchFrame, teardown } = await switchingPane()
+  it('keeps one size across the alternate-screen switch, and sends no resize', async () => {
+    const { session, sb, reported, startCommand, enterAlternate, leaveAlternate, teardown } =
+      await oneGutterPane()
     try {
-      switchFrame()
-      // Synchronously: the switch is a known moment, and there is nothing
-      // to settle. The frame the pane just accepted says 40 columns; the
-      // pane says 100, and the pane is the one that knows its box.
-      expect(session.resizeApplied).toHaveBeenCalledWith({
-        cols: FITTED.cols,
-        rows: FITTED.rows,
-        xpixel: PANE.width,
-        ypixel: GRID_HEIGHT,
+      startCommand()
+      const running = reported()
+      // ONE GUTTER, ONE EXPRESSION: the columns are the pane less one cell each
+      // side, and the rows are the terminal area less the reserved header.
+      expect(running).toEqual({
+        cols: COLS,
+        rows: ROWS,
+        xpixel: COLS * CELL.cellWidthPx,
+        ypixel: ROWS * CELL.cellHeightPx,
       })
-    } finally {
-      teardown()
-    }
-  })
+      session.sendResize.mockClear()
+      session.resizeApplied.mockClear()
 
-  it('holds an intent the mode change itself produces, behind the resize', async () => {
-    // The mode change seats the keyboard surface, and seating it emits a focus
-    // intent. That intent is produced by the switch, so it belongs behind the
-    // resize like everything else the switch produces — which is only true if
-    // the fence is armed BEFORE the mode change, not after it. The real stack
-    // measured the failure this prevents: an intent 3 ms ahead of the request.
-    const { content, session, switchFrame, receipt, teardown } = await switchingPane()
-    try {
-      const input = intentElementOf(content)
-      const scrollback = scrollbackFor(content)
-      /* eslint-disable @typescript-eslint/unbound-method */
-      const enter = scrollback.enterFullscreen
-      /* eslint-enable @typescript-eslint/unbound-method */
-      const seated = vi.spyOn(scrollback, 'enterFullscreen').mockImplementation(() => {
-        enter.call(scrollback)
-        input.dispatchEvent(new FocusEvent('focus'))
-      })
-
-      switchFrame()
-      // The focus intent was produced inside the mode change and did NOT go
-      // out; the resize did.
-      expect(session.intent).not.toHaveBeenCalled()
-      expect(session.resizeApplied).toHaveBeenCalledTimes(1)
-
-      receipt('applied')
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('focus', 'in'))
-      expect(seated).toHaveBeenCalledTimes(1)
-      // And in that order on the wire: the resize first, the held intent after.
-      expect(session.resizeApplied.mock.invocationCallOrder[0]).toBeLessThan(
-        session.intent.mock.invocationCallOrder[0],
-      )
-    } finally {
-      teardown()
-    }
-  })
-
-  it('keeps the primary grid across alternate entry instead of deriving a new fit from its DOM seat', async () => {
-    const { content, session, tab, grid, switchFrame, flushFrames, teardown } =
-      await switchingPane()
-    try {
-      const scrollback = scrollbackFor(content)
-      const block = scrollback.blockManager.runningBlock!
-      const header = block.el.querySelector('.cmd-header')!
-      // Transcript ancestors can retain prose insets. They do not own the
-      // desired grid, and seating the active live node elsewhere changes none
-      // of its columns or rows.
-      scrollback.scrollbackInner.style.paddingLeft = '24px'
-      scrollback.scrollbackInner.style.paddingRight = '24px'
-      switchFrame()
-      flushFrames()
-      expect(session.resizeApplied).toHaveBeenLastCalledWith({
-        cols: FITTED.cols,
-        rows: FITTED.rows,
-        xpixel: PANE.width,
-        ypixel: GRID_HEIGHT,
-      })
+      enterAlternate()
+      expect(sb.mode).toBe('fullscreen')
+      expect(reported()).toEqual(running)
+      // THE SWITCH IS PRESENTATION, NOT GEOMETRY (ADR-92zzg2y2): nothing is
+      // requested and nothing is applied, so the pty never receives a SIGWINCH.
+      expect(session.resizeApplied).not.toHaveBeenCalled()
       expect(session.sendResize).not.toHaveBeenCalled()
-      expect(tab.pane.contains(header)).toBe(true)
-      expect(grid().textContent).toContain('ALT-READY')
-      expect(grid().getAttribute('aria-colcount')).toBe(String(FITTED.cols))
-      expect(grid().querySelectorAll('.term-grid-row')).toHaveLength(20)
+
+      leaveAlternate()
+      expect(sb.mode).toBe('running')
+      expect(reported()).toEqual(running)
+      expect(session.resizeApplied).not.toHaveBeenCalled()
+      expect(session.sendResize).not.toHaveBeenCalled()
     } finally {
       teardown()
     }
   })
 
-  it('presents the switch frame on the pane’s grid, keeping its text and its row count', async () => {
-    const { grid, switchFrame, flushFrames, teardown } = await switchingPane()
+  it('keeps one size when a markerless session enters and leaves the alternate screen', async () => {
+    const { session, sb, paint, reported, enterAlternate, leaveAlternate, teardown } =
+      await oneGutterPane(true)
     try {
-      switchFrame()
-      flushFrames()
-      const painted = grid()
-      expect(painted.textContent).toContain('ALT-READY')
-      // The size is the pane's…
-      expect(painted.getAttribute('aria-colcount')).toBe(String(FITTED.cols))
-      // …and only the size: the program's rows are the program's, so no
-      // row is invented to fill the box, and the frame's own rows are all
-      // still there.
-      expect(painted.querySelectorAll('.term-grid-row')).toHaveLength(20)
+      // A plain ssh shell: no block, no running header, the terminal is the
+      // pane. Its size must still survive the switch.
+      expect(sb.mode).toBe('unstructured')
+      paint('$ ssh host')
+      const shell = reported()
+      expect(shell).toEqual({
+        cols: COLS,
+        rows: Math.floor(PANE.height / CELL.cellHeightPx),
+        xpixel: COLS * CELL.cellWidthPx,
+        ypixel: Math.floor(PANE.height / CELL.cellHeightPx) * CELL.cellHeightPx,
+      })
+      session.sendResize.mockClear()
+      session.resizeApplied.mockClear()
+
+      enterAlternate()
+      expect(sb.mode).toBe('fullscreen')
+      expect(reported()).toEqual(shell)
+      leaveAlternate()
+      expect(sb.mode).toBe('unstructured')
+      expect(reported()).toEqual(shell)
+      expect(session.resizeApplied).not.toHaveBeenCalled()
+      expect(session.sendResize).not.toHaveBeenCalled()
     } finally {
       teardown()
     }
   })
 
-  it('holds what the person produces and releases it on the applied receipt', async () => {
-    const { content, session, switchFrame, receipt, teardown } = await switchingPane()
+  it('sends input produced after a switch at once — there is no fence to wait for', async () => {
+    const { content, session, startCommand, enterAlternate, teardown } = await oneGutterPane()
     try {
-      switchFrame()
+      startCommand()
+      enterAlternate()
+      session.intent.mockClear()
       typeIntoPane(content, 'q')
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-      expect(session.intent).not.toHaveBeenCalledWith('key', 'q')
-      // The request went out before the input did: the resize is what the
-      // program needs before the key can mean anything.
-      expect(session.resizeApplied.mock.invocationCallOrder[0]).toBeLessThan(
-        session.intent.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-      )
-
-      receipt('applied')
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'q'))
-      // Delivered ONCE, in the order produced: the queue is replayed, not
-      // re-decided.
-      const delivered = session.intent.mock.calls
-        .map(([kind, payload]) => `${kind}:${String(payload)}`)
-        .filter((call) => call.endsWith(':q'))
-      expect(delivered).toEqual(['text:q'])
-    } finally {
-      teardown()
-    }
-  })
-
-  it('does not release on a painted frame — only on the receipt', async () => {
-    const { content, session, switchFrame, drawProgramFrame, receipt, teardown } =
-      await switchingPane()
-    try {
-      switchFrame()
-      typeIntoPane(content, 'q')
-      // The program repaints at the grid it was told, twice: output is not
-      // an answer to a question about the pty's size.
-      drawProgramFrame(3)
-      drawProgramFrame(4)
-      await Promise.resolve()
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-
-      receipt('applied')
+      // The old switch held every key until a resize receipt applied; with no
+      // resize there is no receipt, and the key is the program's now.
       await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'q'))
     } finally {
       teardown()
     }
   })
 
-  it('keeps holding on a superseded receipt and releases on the newer resize', async () => {
-    const { content, session, tab, switchFrame, receipt, flushFrames, teardown } =
-      await switchingPane()
+  it('still reports a real pane resize once, in the alternate screen too', async () => {
+    const { content, session, sb, startCommand, enterAlternate, teardown } = await oneGutterPane()
     try {
-      switchFrame()
-      flushFrames()
-      typeIntoPane(content, 'q')
-      // Superseded is not this pane's failure: a newer resize owns the
-      // session's pending slot, so the grid is still on its way. No toast
-      // (nothing failed) and no retry (a retry is a resize storm).
-      receipt('superseded')
-      await Promise.resolve()
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-      // No toast: nothing failed, a newer resize is simply in flight.
-      const announced = vi
-        .mocked(showToast)
-        .mock.calls.map(([toast]) => JSON.stringify(toast))
-        .filter((toast) => /resiz/i.test(toast))
-      expect(announced).toEqual([])
-
-      // The pane widens while the switch is still in flight: this is the
-      // newer request, and ITS receipt opens the fence.
-      const scrollback = scrollbackFor(content)
-      Object.defineProperty(scrollback.scrollbackArea, 'clientWidth', {
+      startCommand()
+      enterAlternate()
+      session.sendResize.mockClear()
+      Object.defineProperty(sb.scrollbackArea, 'clientWidth', {
         configurable: true,
         value: 960,
       })
       content.viewportChanged({ width: 960, height: PANE.height })
-      await vi.waitFor(() =>
-        expect(session.resizeApplied).toHaveBeenLastCalledWith({
-          cols: 120,
-          rows: FITTED.rows,
-          xpixel: 960,
-          ypixel: GRID_HEIGHT,
-        }),
-      )
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-
-      receipt('applied')
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'q'))
-      // The pointer and the keyboard both read the grid the receipt named.
-      expect(session.resizeApplied).toHaveBeenLastCalledWith({
-        cols: 120,
-        rows: FITTED.rows,
-        xpixel: 960,
-        ypixel: GRID_HEIGHT,
+      await vi.waitFor(() => expect(session.sendResize).toHaveBeenCalledTimes(1), {
+        timeout: 3_000,
       })
-      expect(tab.pane.querySelector('.term-grid')?.textContent).toContain('ALT-READY')
-    } finally {
-      teardown()
-    }
-  })
-
-  it('releases on a failed request rather than holding the keys for a size it cannot get', async () => {
-    const { content, session, switchFrame, fail, teardown } = await switchingPane()
-    try {
-      switchFrame()
-      typeIntoPane(content, 'q')
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-
-      fail(new Error('the session is no longer attached'))
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'q'))
-    } finally {
-      teardown()
-    }
-  })
-
-  it('releases on a closed session without delivering input to it', async () => {
-    const { content, session, switchFrame, receipt, teardown } = await switchingPane()
-    try {
-      switchFrame()
-      typeIntoPane(content, 'q')
-      receipt('closed')
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(session.intent).not.toHaveBeenCalledWith('text', 'q')
-    } finally {
-      teardown()
-    }
-  })
-
-  it('maps the pointer through the grid the applied receipt reported', async () => {
-    const { content, session, switchFrame, receipt, flushFrames, teardown } = await switchingPane()
-    try {
-      switchFrame()
-      flushFrames()
-      const input = intentElementOf(content)
-      // Column 50 exists in this pane (100 columns) and not in the program's
-      // 40 — the click that landed on empty space before.
-      input.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          clientX: 50 * CELL.cellWidthPx,
-          clientY: 2 * CELL.cellHeightPx,
-        }),
-      )
-      expect(session.intent).not.toHaveBeenCalledWith('mouse', expect.anything())
-
-      receipt('applied')
-      await vi.waitFor(() =>
-        expect(session.intent).toHaveBeenCalledWith('mouse', 'press left 50 2'),
-      )
-    } finally {
-      teardown()
-    }
-  })
-
-  /** What the person did, in the order the session was told about it. Only the
-   *  input kinds: a `focus` intent is bookkeeping around them. */
-  function deliveredActs(session: SessionFake): string[] {
-    return session.intent.mock.calls
-      .filter(([kind]) => kind === 'text' || kind === 'key')
-      .map(([kind, payload]) => `${kind}:${String(payload)}`)
-  }
-
-  it('releases on its own bound when the receipt never arrives, delivering everything held', async () => {
-    const { content, session, switchFrame, teardown } = await switchingPane()
-    // Fake timers AFTER the mount: the mount's own settle timers must not be
-    // part of this test, and the fence's bound is armed at the switch.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      switchFrame()
-      typeIntoPane(content, 'a', '\r', 'b')
-      expect(deliveredActs(session)).toEqual([])
-
-      // THE INTERVAL'S MISSING END: the socket is alive and the request is
-      // simply never answered. Nothing in the client bounds it — a pending
-      // call is settled by its answer, a socket close or an abort, and the
-      // connection's heartbeat keeps a socket that answers PINGS alive — so
-      // without the fence's own bound this is where the keys would stay.
-      await vi.advanceTimersByTimeAsync(1_499)
-      expect(deliveredActs(session)).toEqual([])
-
-      await vi.advanceTimersByTimeAsync(1)
-      // Delivered, not dropped: a key typed at the old width is a rendering
-      // problem, a key swallowed forever is lost work.
-      expect(deliveredActs(session)).toEqual(['text:a', 'key:enter', 'text:b'])
-      // And the forced release is observable rather than silent.
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('no resize receipt at an alternate-screen switch'),
-      )
-    } finally {
-      warn.mockRestore()
-      vi.useRealTimers()
-      teardown()
-    }
-  })
-
-  it('delivers a key produced while the release loop runs, once and behind the held ones', async () => {
-    const { content, session, switchFrame, receipt, teardown } = await switchingPane()
-    try {
-      switchFrame()
-      typeIntoPane(content, 'a', '\r', 'b')
-      const input = intentElementOf(content)
-      // A key produced FROM INSIDE the release: the last held intent reaches
-      // the session and the pane is asked for another one before the queue it
-      // was walking has drained. A key that arrived while the release was in
-      // flight must land BEHIND everything that was held, exactly once — the
-      // shape that doubled characters once before.
-      let reentered = false
-      session.intent.mockImplementation((kind, payload) => {
-        if (!reentered && kind === 'text' && payload === 'b') {
-          reentered = true
-          input.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              code: 'ArrowDown',
-              key: 'ArrowDown',
-              bubbles: true,
-              cancelable: true,
-            }),
-          )
-        }
-        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      // The rule is about a presentation change, not about the pane changing
+      // size: a wider window still tells the program once.
+      expect(session.sendResize.mock.calls[0][0]).toMatchObject({
+        cols: Math.floor((960 - 2 * GUTTER) / CELL.cellWidthPx),
       })
-
-      receipt('applied')
-      await vi.waitFor(() => expect(deliveredActs(session)).toHaveLength(4))
-      const acts = deliveredActs(session)
-      // Every act exactly once, and the one that arrived mid-release is
-      // behind the ones that were waiting rather than inside their run.
-      expect(acts).toEqual(['text:a', 'key:enter', 'text:b', 'key:down'])
-      expect(new Set(acts).size).toBe(4)
-    } finally {
-      teardown()
-    }
-  })
-
-  it('keeps a second switch holding after the first switch’s late receipt arrives', async () => {
-    const { content, session, switchFrame, receiptAt, requested, teardown } = await switchingPane()
-    try {
-      switchFrame()
-      typeIntoPane(content, 'a')
-      expect(requested()).toBe(1)
-
-      // The program leaves the alternate screen and comes back — a second
-      // switch, with the first one's receipt still outstanding.
-      const thawed = screenFrame(3, ['$ prompt'], { ...CELL, cols: 40, rows: 20 })
-      session.fireScreenFrame(thawed)
-      await vi.waitFor(() => expect(deliveredActs(session)).toEqual(['text:a']))
-      const resumed = screenFrame(4, ['ALT-READY'], { ...CELL, cols: 40, rows: 20 })
-      resumed.state.bufferKind = 'alternate'
-      session.fireScreenFrame(resumed)
-      expect(requested()).toBe(2)
-      typeIntoPane(content, 'b')
-      await Promise.resolve()
-      expect(deliveredActs(session)).toEqual(['text:a'])
-
-      // The FIRST switch's answer arrives late. It describes a fence that is
-      // gone, and it may not open the one that replaced it.
-      receiptAt(0, 'applied')
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(deliveredActs(session)).toEqual(['text:a'])
-
-      // The second switch's own receipt does.
-      receiptAt(1, 'applied')
-      await vi.waitFor(() => expect(deliveredActs(session)).toEqual(['text:a', 'text:b']))
     } finally {
       teardown()
     }
@@ -21828,6 +26104,422 @@ describe('a cancelled open', () => {
     try {
       expect(closed).not.toHaveBeenCalled()
       expect(document.body.textContent ?? '').toContain('Terminal failed to start')
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A slow open says so in the pane (nocx-q9od5)
+// ═══════════════════════════════════════════════════════════════════════════
+// The owner's blank pane: a first open of a host where the helper is not
+// installed is mostly a 15.3 MB upload, and for the whole of it the pane drew
+// nothing. The Operations row existed and the person was not looking at it.
+//
+// What is asserted here is the WIRING, which the card's own unit test cannot
+// see: the pane mounts a card once the open has outlived its grace, the card
+// is named by the work the backend reports INSIDE that call (matched by the
+// call id the dispatcher announced, so a frame about another call is not
+// shown), its Cancel withdraws that call, and the card goes when the call
+// settles.
+describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
+  function mountOpeningSsh(pending: Promise<SessionFake>, cancel: () => void) {
+    const clientFake = makeClient({
+      openSSHSessionByHost: vi.fn(
+        (
+          _size: unknown,
+          _host: string,
+          _user: string | undefined,
+          _anchor: unknown,
+          watch?: (call: {
+            id: number
+            method: string
+            startedAt: number
+            cancel: () => void
+          }) => void,
+        ) => {
+          watch?.({ id: 7, method: 'open', startedAt: Date.now(), cancel })
+          return pending
+        },
+      ),
+    })
+    const content = new TerminalContent(
+      clientFake as unknown as WSClient,
+      anchoredPane(),
+      makeClipboard(),
+      new ClipboardGate(),
+      makeBanner(),
+      null,
+      () => {},
+      { profileId: '', host: '192.0.2.57', user: 'root' },
+    )
+    const tab = new Pane(
+      content,
+      {
+        surfaceType: SURFACE_TERMINAL,
+        singletonKey: null,
+        restoreDescriptor: { type: 'local' },
+        supportsAttention: true,
+        defaultTitle: 'Terminal',
+      },
+      99,
+      'tab-99',
+    )
+    const parent = document.createElement('div')
+    parent.append(tab.pane)
+    document.body.append(parent)
+    // NOT awaited: the open is the thing under test, and it has not answered.
+    const started = tab.start()
+    return {
+      clientFake,
+      content,
+      tab,
+      started,
+      teardown: () => {
+        tab.close()
+        parent.remove()
+      },
+    }
+  }
+
+  it('mounts no card until the open outlives the grace, then names the call’s own work', async () => {
+    // Promise.withResolvers needs ES2024 and this project targets ES2021.
+    let resolve!: (s: SessionFake) => void
+    const promise = new Promise<SessionFake>((done) => {
+      resolve = done
+    })
+    const cancel = vi.fn()
+    const { clientFake, tab, started, teardown } = mountOpeningSsh(promise, cancel)
+    try {
+      // The mount reaches the open through its own awaits; the grace starts
+      // when the CALL is sent, which is the state this test drives.
+      await vi.waitFor(() => expect(clientFake.openSSHSessionByHost).toHaveBeenCalled())
+      // THE FREE FLASH IS NOT DRAWN: an open that answers inside the grace
+      // shows no card at all, so a local tab never flickers one.
+      expect(tab.pane.querySelector('.ui-status-card')).toBeNull()
+      await vi.waitFor(() => expect(tab.pane.querySelector('.ui-status-card')).not.toBeNull())
+      const card = tab.pane.querySelector('.ui-status-card')
+      expect(card).not.toBeNull()
+      expect(card?.textContent).toContain('Opening your terminal')
+      expect(card?.textContent).toContain('192.0.2.57')
+
+      // The backend's account of the work inside THIS call replaces the
+      // title and adds the numbers — the same words the Operations row uses.
+      clientFake._fireOperationRow({
+        callID: 7,
+        title: 'Copying the nocx helper',
+        done: 3_200_000,
+        total: 15_300_000,
+        machine: 'root@192.0.2.57',
+      })
+      expect(card?.textContent).toContain('Copying the nocx helper')
+      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
+
+      // A ROW ABOUT ANOTHER CALL IS NOT THIS PANE'S (somebody else's install).
+      clientFake._fireOperationRow({
+        callID: 99,
+        title: 'Copying the nocx helper',
+        done: 1,
+        total: 15_300_000,
+        machine: 'other@elsewhere',
+      })
+      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
+
+      // Cancel is the call's own withdrawal, not a second one.
+      const button = card?.querySelector('button')
+      if (!button) throw new Error('the card drew no Cancel')
+      button.click()
+      expect(cancel).toHaveBeenCalledTimes(1)
+
+      // And the call settling retires the card.
+      resolve(makeSession())
+      await started
+      expect(tab.pane.querySelector('.ui-status-card')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// A SECOND block.closed for one block means its stored rows changed after the
+// read the first one asked for — a late output start written to an artifact
+// that was already sealed (nocx-4y82c.1.11 review 6). The card has to read
+// again, or it keeps the echo it froze and never hears anything else.
+describe('a repeated block.closed reads the stored rows again', () => {
+  it('queues one more read behind the one in flight', async () => {
+    const client = makeClient()
+    const reads: Array<(value: unknown) => void> = []
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      const id = (params as { id?: string } | undefined)?.id
+      if (method === 'ledger.get' && id === 'late-start-entry') {
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'late-start-artifact', mediaType: 'application/x-nocx-rows' }],
+        })
+      }
+      if (method === 'ledger.artifact' && id === 'late-start-artifact') {
+        return new Promise((resolve) => {
+          reads.push(resolve)
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const sb = scrollbackFor(content)
+    const refresh = content as unknown as {
+      _refreshBlockRows(entryId: string, final?: boolean): Promise<void>
+    }
+    const artifact = (text: string) => {
+      const body = `${JSON.stringify({
+        from: 0,
+        row: wireRowOf(Array.from(text, (char) => [char, 1, true] as CellSpec)),
+      })}\n`
+      return {
+        id: 'late-start-artifact',
+        mediaType: 'application/x-nocx-rows',
+        body,
+        byteLen: body.length,
+        truncated: null,
+      }
+    }
+    try {
+      const rec = sb.blockManager.startBlock('produce', '~', 0)
+      sb.blockManager.bindAttempt('late-start-entry')
+      const first = refresh._refreshBlockRows('late-start-entry', true)
+      const second = refresh._refreshBlockRows('late-start-entry', true)
+      await vi.waitFor(() => expect(reads).toHaveLength(1))
+      reads[0](artifact('echo'))
+      // The queued follow-up is what makes the second read, and the chain
+      // the first close returned resolves only when that one does.
+      await vi.waitFor(() => expect(reads).toHaveLength(2))
+      reads[1](artifact('echo'))
+      await Promise.all([first, second])
+      await vi.waitFor(() => expect(rec.storedRows?.lines).toHaveLength(1))
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The method question a RECONNECT can raise (nocx-oalo1.25)
+//
+// On the first connection the ask arrives as the `open` refusal and the mount
+// loop raises the dialog. A press has no such round trip: the backend registers
+// the reopen, runs it, and reports the outcome on this channel. So the same
+// question arrives as the pane's shellFailure — and it must raise the same
+// dialog, or the person is left with a Retry button that asks forever, which is
+// exactly the state ALX-2046 measured.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('a reconnect whose own open needs the method answer', () => {
+  const askData = {
+    host: 'db.example.com:22',
+    fingerprint: 'SHA256:trusted',
+    helperAsk: true,
+    profileId: 'ssh:test:1',
+  }
+
+  /** The observation the backend sends after a press whose reopen found the
+   *  host's helper use unanswered: the release it came from, the offer it still
+   *  stands for, and the refusal the reopen produced. A failed shell carries no
+   *  session (there is none any more). The refusal is REPUBLISHED on every
+   *  later frame until a shell is adopted, under a new epoch each time — that
+   *  republication is what the identity exists for. */
+  function publishReopenRefused(client: ClientFake, content: TerminalContent, sequence = 1): void {
+    publishConnection(client, content, {
+      sessionId: undefined,
+      transport: { state: 'ended', cause: 'released', stateMs: 40 },
+      reconnect: { endsShells: 0 },
+      shellFailure: {
+        code: -32603,
+        message: 'nocx has not been told whether it may use its helper on db.example.com:22',
+        data: askData,
+        sequence,
+        retryable: false,
+      },
+    })
+  }
+
+  it('raises the same ask and presses again once the person has answered', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'helper' })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      // The connection was released with nobody holding it: the offer stands,
+      // and pressing it runs the pane's own open again (the reported state).
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      const pressesBefore = client.dispatcher.call.mock.calls.filter(
+        ([method]) => method === 'pane.reconnect',
+      ).length
+
+      publishReopenRefused(client, content)
+
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      expect(onHelperConsentAsk.mock.calls[0]?.[0]).toEqual({
+        host: 'db.example.com:22',
+        fingerprint: 'SHA256:trusted',
+        profileId: 'ssh:test:1',
+        hostKey: null,
+      })
+      // THE ANSWER TURNS INTO THE PRESS, not into a message the person has to
+      // act on: the dialog recorded the host's method, and the same press is
+      // made again against a host that has now answered.
+      await vi.waitFor(() =>
+        expect(
+          client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect')
+            .length,
+        ).toBeGreaterThan(pressesBefore),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // THE DEFECT THE FIRST CANDIDATE SHIPPED (ALX-2085 finding 1): every new
+  // connectionEpoch was read as a new question, and the pane republishes its
+  // retained refusal on every frame — a bind after the press included. So a
+  // dialog could come back in front of a shell the person had already answered
+  // for. The question belongs to the refusal, whose identity the backend mints.
+  it('does not ask again when the same refusal is republished under a new epoch', async () => {
+    const client = makeClient()
+    // A dialog nobody has answered yet: the person is still reading it when the
+    // pane binds again, which is the moment the second dialog used to appear.
+    const onHelperConsentAsk = vi.fn(() => new Promise<HelperConsentAnswer | null>(() => {}))
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      // The same refusal arrives twice more, under new epochs each time: the
+      // one open question must not become three dialogs.
+      publishReopenRefused(client, content)
+      publishReopenRefused(client, content)
+      await Promise.resolve()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('asks again about a refusal the backend names for the first time', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn().mockResolvedValue(null)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      // The person closed the dialog. The next press refuses again — a NEW
+      // refusal with the same words, which is the case an identity by content
+      // could not tell apart and an epoch identity got wrong the other way.
+      await Promise.resolve()
+      publishReopenRefused(client, content, 2)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  // ALX-2085 finding 2: the dialog outlives the refusal. The connection can
+  // come back and open shells while the person is still reading, and an answer
+  // that pressed then would take an action nobody agreed to.
+  it('does not press when the offer changed while the answer was pending', async () => {
+    const client = makeClient()
+    let answer: ((value: HelperConsentAnswer | null) => void) | null = null
+    const onHelperConsentAsk = vi.fn(
+      () => new Promise<HelperConsentAnswer | null>((resolve) => (answer = resolve)),
+    )
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      const presses = (): number =>
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect').length
+      const before = presses()
+      // The shell this pane was waiting for is alive, and its transport has
+      // since stalled: the offer now ends two shells. The refusal is still on
+      // the frame — the backend keeps it until a replacement shell is adopted
+      // — so the question is still outstanding and only the offer moved.
+      publishConnection(client, content, {
+        sessionId: undefined,
+        transport: { state: 'stalled', stateMs: 45_000, plainShells: 2 },
+        reconnect: { endsShells: 2 },
+        shellFailure: {
+          code: -32603,
+          message: 'nocx has not been told whether it may use its helper on db.example.com:22',
+          data: askData,
+          sequence: 1,
+          retryable: false,
+        },
+      })
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      answer!({ method: 'helper' })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(presses()).toBe(before)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing about a shell failure that is not the method ask', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        sessionId: undefined,
+        transport: { state: 'connected', stateMs: 1000, plainShells: 1 },
+        reconnect: { endsShells: 0 },
+        shellFailure: {
+          code: -32001,
+          message: 'Unlock the vault',
+          data: { reason: 'vault-sealed' },
+          sequence: 1,
+          retryable: false,
+        },
+      })
+      await Promise.resolve()
+      expect(onHelperConsentAsk).not.toHaveBeenCalled()
     } finally {
       teardown()
     }

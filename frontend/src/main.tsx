@@ -1,9 +1,11 @@
 import './style.css'
 import { ReportHealthy, SetUpdateChannel } from '../bindings/github.com/shady2k/nocx/wailsapp'
+import { decideIntegrationMethod } from './integration-method-decision'
 import { render } from 'solid-js/web'
-import { Show, createSignal, untrack } from 'solid-js'
+import { batch, Show, createSignal, untrack } from 'solid-js'
 import App from './App'
 import { log } from './log'
+import { mountSettingsShortcut } from './settings-shortcut'
 import { t } from './i18n/locale-model'
 import { hasWailsWebview, installBrowserTransport } from './wails-runtime'
 import { WSClient } from './ipc'
@@ -32,14 +34,18 @@ import type { AgentApprove } from './generated/agent.approve'
 import type { AgentApprovalRequested } from './generated/agent.approvalRequested'
 import type { FilesDropped } from './generated/files.dropped'
 import { VaultObserver } from './vault-observer'
-import { Dispatcher, RpcError } from './dispatcher'
+import { Dispatcher, RpcError, rpcRefusalCause } from './dispatcher'
+import type { PortsError } from './generated/ports.error'
+import { openForwardWithFallback } from './forward-retry'
 import { SettingsContent, SURFACE_SETTINGS, SINGLETON_SETTINGS } from './settings-content'
 import { HistoryStatusStore } from './history-status'
 import { CheckoutsStatusStore } from './checkouts-status'
 import { FootprintClient } from './footprint-client'
-import { EndpointClient } from './endpoints'
+import { RolesClient } from './roles-client'
 import { PolicyClient } from './policy-client'
 import { recordApprovalDecision } from './agent-approval-decision'
+import { createApprovalQueue } from './agent-approval-queue'
+import type { AgentApprovalRetired } from './generated/agent.approvalRetired'
 import { EmittingClient } from './emitting-client'
 import { AgentAccessClient } from './agent-access-client'
 import { AgentRecordsClient } from './agent-records-client'
@@ -89,11 +95,11 @@ import {
   createPortsFilterControl,
   createPortsPanelServices,
   createPortsPauseControl,
+  portsHelperGate,
 } from './ports'
 import { profileRows } from './quick-connect-assembly'
 import { showToast } from './ui/toast'
 import { registerFileViewerSurface, openFileViewer } from './file-viewer'
-import { registerSkillSurface } from './skill-view'
 import { registerTerminalLinks } from './terminal-links'
 import type { LinkPathProbe } from './terminal-links/open'
 import { createSessionHomeSource } from './where/session-home'
@@ -114,7 +120,7 @@ import { createGitView } from './git/git-view'
 import { createGitPanelServices, type GitPanelServices } from './git/git-client'
 import { createGitStore } from './git/git-store'
 import { registerGitDiffSurface } from './git/git-diff/open-git-diff'
-import type { ActiveOrigin, SurfaceType } from './pane-content'
+import type { ActiveOrigin } from './pane-content'
 import {
   clampSidebarWidth,
   createSidebarWidthController,
@@ -126,7 +132,6 @@ import { applyTerminalFont, TERMINAL_FONT_KEY } from './terminal-font'
 import { REASONING_EXPANDED_KEY, applyReasoningExpanded } from './reasoning-expanded'
 import { applyOutputCap, OUTPUT_CAP_KEY } from './output-cap'
 import { applyRestoreOnStartup, RESTORE_ON_STARTUP_KEY } from './restore-setting'
-import { applySSHReconnect, SSH_RECONNECT_KEY } from './reconnect-setting'
 import { applyPetsSettings, PETS_ENABLED_KEY, PETS_PACK_KEY, PETS_SIZE_KEY } from './pets/setting'
 import { mountWindowPet } from './pets/window-pet'
 import type { TunnelOpenResult } from './generated/tunnel.open'
@@ -136,11 +141,9 @@ import {
   HelperConsentAskQueue,
   type HelperConsentAskRequest,
 } from './host-key-controller'
-import { HostKeyDialog, AgentApprovalDialog, type IntegrationMethod } from './host-key-dialog'
+import { HostKeyDialog, AgentApprovalDialog } from './host-key-dialog'
 import { SnippetsClient } from './snippets/snippets-client'
 import { SnippetsStore, type Snippet } from './snippets/snippets-store'
-import { SkillsClient } from './skills-client'
-import { SkillsStore } from './skills-store'
 import { createSessionFactsProvider } from './snippets/session-facts'
 import { createSnippetFireAdapter } from './snippets/fire'
 import { SnippetsQuickConnectProvider } from './snippets/snippets-quick-connect'
@@ -303,7 +306,7 @@ function main(): void {
   })
   const dialogClient = new DialogClient(dispatcher)
   const footprintClient = new FootprintClient(dispatcher)
-  const endpointsClient = new EndpointClient(dispatcher)
+  const rolesClient = new RolesClient(dispatcher)
   const agentClient = new AgentClient(dispatcher)
   // The UI-state document (ADR-0048): what the app remembers without being
   // asked — the sidebar's collapse, its active view, its width. Not the
@@ -315,7 +318,6 @@ function main(): void {
   // wire, a writer re-reads). Constructed with the other clients because
   // the Settings tab's factory below closes over it.
   const snippetsStore = new SnippetsStore(new SnippetsClient(dispatcher))
-  const skillsStore = new SkillsStore(new SkillsClient(dispatcher))
   const policyClient = new PolicyClient(dispatcher)
   // What an enrolled pane is emitting, and what its rule reads on it
   // (nocx-02uci). A pull client with no state: the Settings page it feeds owns
@@ -372,7 +374,7 @@ function main(): void {
     if (!p || !p.requestId) return
     pendingBackendUnlock = p.requestId
     // The backend's reason is a verb phrase by contract (credential.Operation:
-    // "audit a skill", "answer the ask"), so it completes the prompt's title.
+    // "answer the ask"), so it completes the prompt's title.
     // An absent one passes nothing rather than a sentence: undefined gets the
     // bare "Unlock the vault", where 'The vault is locked.' got "Unlock the
     // vault to The vault is locked." (nocx-0nhec).
@@ -393,45 +395,21 @@ function main(): void {
     setPendingConnectionPassword(p)
   })
 
-  // ── Backend-initiated approval questions (nocx-z9hj4) ──────────────
-  // A run suspended — the policy gate or the egress gate asked a person a
-  // question. ONE surface for both (design §7.3): the prompt renders the
-  // question and the decision names the exact binding. Questions are
-  // QUEUED keyed by runId: two runs can escalate while a person is deciding
-  // the first, and no run may be stranded unanswered — the next question
-  // shows when the current one is decided.
-  const pendingApprovals = new Map<string, AgentApprovalRequested>()
-  const [activeApproval, setActiveApproval] = createSignal<AgentApprovalRequested | null>(null)
-  const [approvalBusy, setApprovalBusy] = createSignal(false)
+  // The queue retains each exact call and phase while a previous answer is in flight.
+  const approvals = createApprovalQueue()
+  const activeApproval = approvals.active
+  const approvalBusy = approvals.busy
   dispatcher.subscribe('agent.approvalRequested', (params) => {
-    const p = params as AgentApprovalRequested
-    if (!p || !p.runId || !p.argHash) return
-    if (pendingApprovals.has(p.runId)) return // the same run's question is already open
-    pendingApprovals.set(p.runId, p)
-    // One-shot guard: only the FIRST unanswered question is shown; the
-    // rest wait in the queue. The read is deliberately untracked — this is
-    // an event handler, not a reactive scope.
-    if (!untrack(() => activeApproval())) setActiveApproval(p)
+    const ask = params as AgentApprovalRequested
+    if (ask?.runId && ask.argHash) approvals.add(ask)
   })
-  const nextApproval = () => {
-    const first = pendingApprovals.values().next().value
-    setActiveApproval(first ?? null)
-  }
-  const decideApproval = async (approved: boolean, scope: AgentApprove['scope']) => {
-    const ask = activeApproval()
-    if (!ask || approvalBusy()) return
-    setApprovalBusy(true)
-    try {
-      // The exchange itself is agent-approval-decision.ts: this surface owns
-      // the QUEUE — which question is up and which wait behind it — and that
-      // is a different job from putting one answer on the wire.
-      const recorded = await recordApprovalDecision(ask, approved, scope, {
+  dispatcher.subscribe('agent.approvalRetired', (params) => {
+    approvals.retire(params as AgentApprovalRetired)
+  })
+  const decideApproval = (approved: boolean, scope: AgentApprove['scope']) =>
+    approvals.answer((ask) =>
+      recordApprovalDecision(ask, approved, scope, {
         dispatcher,
-        // The standing half did not stick. The decision itself stood, so
-        // nothing is refused; what must not happen is silence, which is how
-        // a person ends up being asked again a question they answered for
-        // good. Sticky, because it is about what will happen LATER and is
-        // therefore worth reading after the moment has passed.
         onWarning: (sentence) => showToast({ level: 'warning', message: sentence, duration: 0 }),
         onError: (message) =>
           showToast({
@@ -439,17 +417,8 @@ function main(): void {
             message: `Could not record the decision: ${message}`,
             duration: 0,
           }),
-      })
-      // Only a RECORDED decision closes the question. A refusal (a stale
-      // binding — the question was already answered) keeps the prompt up:
-      // the person sees the honest refusal and can answer anew or deny.
-      if (!recorded) return
-      pendingApprovals.delete(ask.runId)
-      nextApproval()
-    } finally {
-      setApprovalBusy(false)
-    }
-  }
+      }),
+    )
 
   // Open-time host-key decisions share the same consent surface as
   // Connections → Test. Requests are queued because restored tabs can fail
@@ -538,40 +507,6 @@ function main(): void {
     }
   }
 
-  // decideIntegrationMethod answers the connect-time ask with a chosen
-  // method (ADR-0069): written through the SAME RPC the editor's Delivery
-  // mode field ultimately reaches (connections.setIntegrationMethod ->
-  // profiles.patch's desiredMode), plus the machine's helper grant when the
-  // method is helper. The chosen method rides the settled promise so
-  // terminal-content.ts can carry it on the retried open for a hand-typed
-  // connection, which has nothing else to persist it to.
-  const decideIntegrationMethod = async (
-    request: HelperConsentAskRequest,
-    method: IntegrationMethod,
-  ) => {
-    setHelperConsentAskBusy(true)
-    try {
-      await profileClient.setIntegrationMethod(
-        request.evidence.fingerprint,
-        method,
-        request.evidence.host,
-        request.evidence.profileId,
-      )
-      helperConsentAsks.settleMatchingQueued(request, method)
-      helperConsentAsks.settle(request, method)
-    } catch (err) {
-      showToast({
-        level: 'danger',
-        message: `Could not save the connection method for ${request.evidence.host}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        duration: 0,
-      })
-    } finally {
-      setHelperConsentAskBusy(false)
-    }
-  }
-
   // ── Vault activity signal (nocx-eg80) ──────────────────────────────
   // Throttled: at most one call every 3 seconds. Reports user activity
   // (keyboard, mouse, UI actions) so the vault can reset its idle timer.
@@ -630,10 +565,6 @@ function main(): void {
   // on the first online lifecycle event.
   let uiState = uiStateClient.state
   let sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
-  let sidebarPersistenceState = {
-    collapsed: uiState.sidebar.collapsed,
-    activeViewId: uiState.sidebar.activeViewId,
-  }
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
@@ -705,26 +636,31 @@ function main(): void {
   // agent-tree question was answered by whichever mount was faster, and the
   // one that had to wait for a person never was.
   mountClientHost(dispatcher, undefined, undefined, requestAgentHostApproval)
-  // The window half of the UI-state document (ADR-0101): the shell owns the
+  // The window half of the UI-state document (ADR-0098): the shell owns the
   // native window and the coordinator owns the document, and this renderer
   // is the only road between them. Mounted unconditionally like the client
   // host above — a client with no Wails runtime reads the saved geometry and
-  // stops there, because a browser window is not the window of record.
+  // stops there, because a browser window is not the window of record. The
+  // read itself waits for this client's first connection: mounted here it
+  // runs before dispatcher.start(), where every call is refused.
   mountWindowGeometry(dispatcher)
   // A question refused for want of an endpoint: the toast names the
   // problem, this opens where it is fixed — Settings → Endpoints with the
   // editor already up on a blank one.
-  tm.onCreateEndpoint = () => openSettingsPane().startNewEndpoint()
   // The composer's model chip names the model that will answer and IS the
   // way to change it (nocx-rikz5): the Roles page is where that choice is
-  // made. Beside onCreateEndpoint because it is the same idea — a state
+  // made. The same idea applies here — a state
   // names the one page that repairs it — and it reuses that seam for the
   // endpoints destination rather than growing a second one.
-  tm.onOpenRoles = () => openSettingsPane().openPage('roles')
+  tm.onOpenAgentSettings = () => openSettingsPane().openPage('agent-installed')
   // The approval receipt's Manage permissions: the page that governs the
   // standing answer the line is about (nocx-2019q). The same idea again — a
   // fact on screen names the one page that manages it.
   tm.onManagePermissions = () => openSettingsPane().openPage('policy')
+  // The far helper axis's `host-settings` action (ADR-727g63tr decision 2):
+  // the saved connection's editor, opened on the field that decides whether
+  // its host carries a helper at all.
+  tm.onOpenHostSettings = (profileId) => openSettingsPane().editConnection(profileId)
   tm.onActivity = reportActivity
 
   // ── Backend-initiated run requests (nocx-tjppv) ─────────────────────
@@ -761,7 +697,7 @@ function main(): void {
         vaultClient,
         dialogClient,
         footprintClient,
-        endpointsClient,
+        rolesClient,
         agentClient,
         snippetsStore,
         historyStatusStore,
@@ -774,7 +710,6 @@ function main(): void {
         // The same source the workbench takes below: one panel, one
         // fallback, one place a store row can land (nocx-3o0ed.4).
         secretSource,
-        skillsStore,
         emittingClient,
         agentAccessClient,
         calibrationClient,
@@ -826,10 +761,12 @@ function main(): void {
   // terminal and cannot do that. The view follows the ACTIVE tab: the
   // target accessor below is a Solid signal fed by PaneManager's
   // onActivePaneChange, so switching SSH tabs re-scopes the panel, a local
-  // tab scopes to the reserved "local" target and shows THIS machine's
-  // listeners, and a tab with no ports scope (alias, Settings) shows the
-  // no-connection state instead of a stale host's ports (nocx-wzc4.8).
+  // tab shows this machine's listeners, and a tab with no ports scope
+  // shows the no-connection state (nocx-wzc4.8).
   const portsServices = createPortsPanelServices(dispatcher)
+  const [portsIsLocal, setPortsIsLocal] = createSignal(
+    tm.activeTerminalContent()?.sshOptions() === null,
+  )
   const [portsTargetId, setPortsTargetId] = createSignal<string | null>(tm.portsTargetId())
   // Why the target is null, when it is null because the pane walked into an
   // environment we cannot enumerate (a hand-typed ssh has no managed
@@ -841,15 +778,23 @@ function main(): void {
   // PaneManager.activeOrigin() reads a plain field, so the accessor must be
   // this signal, never a direct call.
   const [activeOrigin, setActiveOrigin] = createSignal<ActiveOrigin | null>(tm.activeOrigin())
-  const [activeSurfaceType, setActiveSurfaceType] = createSignal<SurfaceType | null>(
-    tm.activeSurfaceType(),
-  )
   let rescopeFiles: () => void = () => {}
+  // The panel follows the TAB in front (nocx-ouru5.1.18). Assigned once the
+  // sidebar exists, because the sidebar is connection-scoped and is rebuilt
+  // on every connection generation; the callback reads it at call time.
+  let applyActiveTabPanel: () => void = () => {}
+  // The panel follows the TAB, not the content: applied the moment the tab
+  // comes to the front, before its shell starts (ADR-x7cvh8e1; codex P2
+  // round 2 — a tab that is still connecting is already the tab the person
+  // is in).
+  tm.onActiveTabChange = () => applyActiveTabPanel()
   tm.onActivePaneChange = () => {
-    setActiveSurfaceType(tm.activeSurfaceType())
-    setPortsTargetId(tm.portsTargetId())
-    setPortsUnavailable(tm.portsUnavailableReason())
-    setActiveOrigin(tm.activeOrigin())
+    batch(() => {
+      setPortsTargetId(tm.portsTargetId())
+      setPortsIsLocal(tm.activeTerminalContent()?.sshOptions() === null)
+      setPortsUnavailable(tm.portsUnavailableReason())
+      setActiveOrigin(tm.activeOrigin())
+    })
     rescopeFiles()
   }
   // ── Files panel (fm-w10) and its viewer (fm-w7) ──────────────────────
@@ -903,11 +848,6 @@ function main(): void {
     readFile: (params) => filesServicesTracked.read(params.bindingId, params.path, 0),
     onBindingLiveness: onFilesBindingLiveness,
   })
-  // The skill tab (nocx-btg7d), replacing the modal card skills-section.tsx
-  // used to read a skill in. `skillsStore` is the one built above (line
-  // 242) — every consumer of skills.* shares it, so a toggle from this tab
-  // and a toggle from the Settings page's row are one write seen by both.
-  registerSkillSurface(registry, tm, { store: skillsStore })
   // The upload surface (design §5.5), resolved from the dispatcher — the
   // SAME instance the terminal panes resolve, because a transfer has one
   // state and two stores would each mint a row for every transfer the other
@@ -919,6 +859,25 @@ function main(): void {
   const downloadSurface = downloadSurfaceFor(dispatcher)
   let revealFilesPath: ((path: string) => Promise<boolean>) | null = null
   let revealFilesView: () => void = () => {}
+  /** THE AXIS CARD'S TWO ACTIONS, owned ONCE for both panels
+   *  (connection/helper-axis-card.tsx draws the same card in Files and Git).
+   *  The press names the pane its button was drawn for; the ACTIVE tab must
+   *  still BE that pane, or the press is about a tab that is no longer in
+   *  front and goes no further (ALX-1019) — the epoch is read inside the pane,
+   *  at press time. Two copies of this check is two places to forget it. */
+  const pressHelperRefresh = (paneId: string): void => {
+    const content = tm.activeTerminalContent()
+    if (content === null || content.backendPaneId !== paneId) {
+      log.warn('nocx: a helper refresh press names a pane that is not in front', { paneId })
+      return
+    }
+    content.pressHelperRefresh()
+  }
+  /** The saved connection the tab in front was opened from, read live: a
+   *  saved profile has a host record whose mode can be edited, a hand-typed
+   *  tab does not. The pane normalizes Quick Connect's empty id to null, so
+   *  both surfaces draw the one answer (helper-axis.ts's savedProfileId). */
+  const activeProfileId = (): string | null => tm.activeTerminalContent()?.savedProfileId() ?? null
   const filesView = createFilesView({
     services: filesServicesTracked,
     opener: { open: openFileViewer },
@@ -930,6 +889,14 @@ function main(): void {
       revealFilesPath = (path) => store.revealPath(path)
       rescopeFiles = () => store.rescope(untrack(() => activeOrigin()))
     },
+    // THE AXIS ACTIONS ARE THE SHARED CARD'S, and they are the same two the
+    // Git panel draws (connection/helper-axis-card.tsx): one answer about one
+    // connection, whichever panel is in front.
+    onRefreshHelper: pressHelperRefresh,
+    onHostSettings: (profileId) => openSettingsPane().editConnection(profileId),
+    // The tab's own opening option, read live — the same accessor the Git
+    // panel is handed.
+    activeProfileId,
   })
 
   // Everything running on somebody's behalf, in one list (nocx-hbdw4). Each
@@ -1206,6 +1173,12 @@ function main(): void {
     services: gitServicesTracked,
     store: gitStore,
     activeOrigin,
+    // The axis action is the active pane's press — the same one the Files
+    // panel's card gets (see pressHelperRefresh, whose guard is the authority
+    // on whether the tab named is still in front).
+    onRefreshHelper: pressHelperRefresh,
+    onHostSettings: (profileId) => openSettingsPane().editConnection(profileId),
+    activeProfileId,
   })
 
   // ── Snippets: the palette (design §10.1) ─────────────────────────────
@@ -1407,23 +1380,43 @@ function main(): void {
     // Refresh, not Pause (nocx-wzc4.11). One sample costs ~12ms, so there is
     // nothing to protect a host from; what a user actually wants is to ask
     // again after starting something.
+    // THE HEADER ASKS NOTHING WHILE THE GATE IS CLOSED (ALX-1852). A pressed
+    // Refresh is a `ports.sample`, and this view sends no `ports.*` at all
+    // until the connection's helper serves — so the action is absent from the
+    // DOM rather than disabled, the same way a panel that cannot act draws no
+    // control (D14). The gate is the one `portsHelperGate` answer the body
+    // reads, so header and body cannot disagree about whether a tab may ask.
     actions: () => (
-      <IconButton
-        data-testid="ports-refresh"
-        size="sm"
-        ariaLabel={t('app.ports.refresh', 'Refresh ports')}
-        title={t('app.ports.refresh', 'Refresh ports')}
-        disabled={portsTargetId() === null}
-        onClick={() => void portsServices.sample(portsTargetId() as string)}
-      >
-        <RefreshIcon />
-      </IconButton>
+      <Show when={portsHelperGate(portsTargetId(), activeOrigin()) === null}>
+        <IconButton
+          data-testid="ports-refresh"
+          size="sm"
+          ariaLabel={t('app.ports.refresh', 'Refresh ports')}
+          title={t('app.ports.refresh', 'Refresh ports')}
+          disabled={portsTargetId() === null}
+          onClick={() => {
+            const paneId = portsTargetId()
+            if (paneId !== null) void portsServices.sample(paneId).catch(() => {})
+          }}
+        >
+          <RefreshIcon />
+        </IconButton>
+      </Show>
     ),
     // The view receives the shell's view props: visible gates sampling,
-    // activeProfileId re-scopes the panel to the tab in front.
+    // activePortsPaneId re-scopes the panel to the tab in front.
     view: (props) => (
       <PortsPanel
-        profileId={props.activeProfileId}
+        paneId={props.activePortsPaneId}
+        isLocal={portsIsLocal}
+        savedProfileId={() => (props.activePortsPaneId() === null ? null : activeProfileId())}
+        // The axis, through the same two seams Files and Git are handed
+        // (connection/helper-axis-card.tsx): the origin is a reactive
+        // accessor, and the card's actions are the composition root's one
+        // pair, whose press-time guard is pressHelperRefresh's.
+        activeOrigin={activeOrigin}
+        onRefreshHelper={pressHelperRefresh}
+        onHostSettings={(profileId) => openSettingsPane().editConnection(profileId)}
         onOpenAsConnection={(host, user) => tm.openAsConnection(host, user)}
         unavailableIn={portsUnavailable}
         services={portsServices}
@@ -1579,6 +1572,20 @@ function main(): void {
     throw new Error('nocx: Files must be the first activity-bar view')
   }
   let sidebar: SidebarHandle | null = null
+  // ── The panel follows the tab in front (ADR-x7cvh8e1) ────────────────
+  //
+  // Restoration owns the complete pair, including an explicitly empty view.
+  // Startup seeds only an unchosen panel (ADR-5yepvh9j).
+  applyActiveTabPanel = () => {
+    const panel = tm.activeTabPanel()
+    if (panel === null) {
+      // View panes have no tab row. Settings collapses the panel; viewers
+      // opened from it keep the list the person was using.
+      if (tm.activeSurfaceType() === SURFACE_SETTINGS) sidebar?.showPanel(null)
+      return
+    }
+    sidebar?.showPanel(panel)
+  }
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
     // the socket so no stale "not connected" state survives an outage.
@@ -1598,16 +1605,16 @@ function main(): void {
           },
         },
       ],
+      // THE PANEL IS THE TAB'S (ADR-x7cvh8e1, nocx-ouru5.1.18). The sidebar shows whatever
+      // panel the tab in front remembers, and a change is written to that
+      // tab's layout row — never to a window-wide value, which would be a
+      // second owner of the same fact.
       {
-        collapsed: sidebarPersistenceState.collapsed,
-        activeViewId: sidebarPersistenceState.activeViewId,
-        save: (next) => {
-          sidebarPersistenceState = next
-          void uiStateClient.save({ sidebar: next }).catch(() => {})
-        },
+        panel: tm.activeTabPanel(),
+        save: (panel) => tm.setActiveTabPanel(panel),
       },
       /* eslint-disable solid/reactivity -- mountSidebar consumes these
-         accessors reactively (SidebarViewProps.activeProfileId and
+         accessors reactively (SidebarViewProps.activePortsPaneId and
          .activeOrigin, fed with the ports target and the Files origin, plus
          the settings-mode accessor below); the reads happen inside the
          views' tracked scopes, and the gate cannot see across the
@@ -1615,7 +1622,6 @@ function main(): void {
       () => portsTargetId(),
       () => activeOrigin(),
       sidebarWidthCtrl,
-      () => activeSurfaceType() === SURFACE_SETTINGS,
       {
         title: () => t('app.update.available', 'Update available'),
         icon: ArrowDownIcon,
@@ -1644,13 +1650,7 @@ function main(): void {
   // there is no sidebar to reveal anything in.
   revealFilesView = () => sidebar?.revealView(FILES_VIEW_ID)
 
-  // Cmd/Ctrl+, opens or focuses the Settings tab.
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
-      e.preventDefault()
-      openSettingsPane()
-    }
-  })
+  mountSettingsShortcut(openSettingsPane)
 
   // ── Quick-connect picker (nocx-imkb.7) ──────────────────────────────
   // Both the initial tab strip AND replacement strips (via replaceStrip)
@@ -1690,18 +1690,11 @@ function main(): void {
         scope: `palette:${profileId}`,
       })
     try {
-      announce(await open(port))
+      // A taken local port is the wire's typed `address-in-use` cause; the
+      // same one retry the Ports panel makes lives in forward-retry.ts.
+      announce(await openForwardWithFallback(open, port))
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (!/address already in use|EADDRINUSE/i.test(msg)) {
-        showToast({ level: 'danger', message: msg })
-        return
-      }
-      try {
-        announce(await open(0))
-      } catch (e2) {
-        showToast({ level: 'danger', message: e2 instanceof Error ? e2.message : String(e2) })
-      }
+      showToast({ level: 'danger', message: e instanceof Error ? e.message : String(e) })
     }
   }
 
@@ -1728,7 +1721,24 @@ function main(): void {
         name: 'port',
         fetch: async (selections) => {
           const server = selections[0]
-          const st = await portsServices.sample(server.item.id)
+          const paneId = tm.portsPaneForProfile(server.item.id)
+          const st =
+            paneId === null
+              ? null
+              : await portsServices.sample(paneId).catch((err: unknown) => {
+                  if (rpcRefusalCause<PortsError['reason']>(err) === 'unknown-pane') return null
+                  throw err
+                })
+          if (st === null) {
+            return [
+              {
+                id: '__no_ports_pane__',
+                label: t('ports.noConnection.title', 'No active connection'),
+                detail: t('ports.forward.openTab', 'Open this server in a tab to list its ports'),
+                system: true,
+              },
+            ]
+          }
           if (st.discovery.state === 'available' || st.discovery.state === 'available-limited') {
             if (st.discovery.listeners.length === 0) {
               return [
@@ -2101,10 +2111,20 @@ function main(): void {
           {(request) => (
             <HostKeyDialog
               evidence={request.evidence.hostKey}
-              helperAsk={{ fingerprint: request.evidence.fingerprint }}
+              helperAsk={{
+                fingerprint: request.evidence.fingerprint,
+                profileId: request.evidence.profileId,
+              }}
               busy={helperConsentAskBusy()}
               onAcceptHostKey={() => void acceptHelperAskHostKey(request)}
-              onChooseMethod={(method) => void decideIntegrationMethod(request, method)}
+              onChooseMethod={(method) =>
+                void decideIntegrationMethod(request, method, {
+                  profileClient,
+                  helperConsentAsks,
+                  setHelperConsentAskBusy,
+                  showToast,
+                })
+              }
               onClose={() => helperConsentAsks.settle(request, null)}
             />
           )}
@@ -2121,9 +2141,7 @@ function main(): void {
     vaultController.closeUnlock()
     pendingBackendUnlock = null
     setPendingConnectionPassword(null)
-    pendingApprovals.clear()
-    setActiveApproval(null)
-    setApprovalBusy(false)
+    approvals.clear()
     while (pendingOpenHostKey()) {
       pendingOpenHostKey()!.abort()
     }
@@ -2151,10 +2169,6 @@ function main(): void {
       if (generation !== connectionGeneration || !dispatcher.connected) return
       uiState = uiStateClient.state
       sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
-      sidebarPersistenceState = {
-        collapsed: uiState.sidebar.collapsed,
-        activeViewId: uiState.sidebar.activeViewId,
-      }
       sidebarWidthCtrl.apply(sidebarWidth)
 
       try {
@@ -2178,7 +2192,6 @@ function main(): void {
         applyReasoningExpanded(snap.values[REASONING_EXPANDED_KEY])
         applyOutputCap(snap.values[OUTPUT_CAP_KEY])
         applyRestoreOnStartup(snap.values[RESTORE_ON_STARTUP_KEY])
-        applySSHReconnect(snap.values[SSH_RECONNECT_KEY])
         applyPetsSettings(
           snap.values[PETS_ENABLED_KEY],
           snap.values[PETS_SIZE_KEY],
@@ -2198,7 +2211,7 @@ function main(): void {
       if (initialPaneStarted) return
       initialPaneStarted = true
       void tm
-        .openInitialPane()
+        .openInitialPane({ view: FILES_VIEW_ID, collapsed: false })
         .then(() => ReportHealthy())
         .catch((err) => {
           // NOT A CONSOLE LINE (nocx-vh2hr.1.13). This is the only account of

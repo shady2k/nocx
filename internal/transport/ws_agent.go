@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"runtime"
 	"sort"
 	"strconv"
@@ -38,12 +37,10 @@ import (
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/credential"
+	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
-	"github.com/shady2k/nocx/internal/skill"
 	"github.com/shady2k/nocx/internal/transport/control"
 	"github.com/shady2k/nocx/internal/vault"
 )
@@ -91,16 +88,49 @@ type agentCancelParams struct {
 	RunID int64 `json:"runId"`
 }
 
+// agentSteerParams is a person's message to the turn that is already running:
+// the run it belongs to, and the words. Nothing else travels — the message is
+// not a question, so it carries no grants and no cwd.
+type agentSteerParams struct {
+	RunID int64  `json:"runId"`
+	Text  string `json:"text"`
+}
+
 // agentCancelResponse is the real result of agent.cancel. cancelled is true
 // only when this request closed a live run; an already-terminal or unknown
 // run is answered as an error rather than being reported as stopped.
 type agentCancelResponse struct {
-	RunID         int64    `json:"runId"`
-	State         string   `json:"state"`
-	Cancelled     bool     `json:"cancelled"`
-	Error         string   `json:"error,omitempty"`
-	DroppedDeltas int      `json:"droppedDeltas,omitempty"`
+	RunID         int64  `json:"runId"`
+	State         string `json:"state"`
+	Cancelled     bool   `json:"cancelled"`
+	Error         string `json:"error,omitempty"`
+	DroppedDeltas int    `json:"droppedDeltas,omitempty"`
+	// DroppedSteers are the person's messages the cancelled turn's agent had
+	// queued and dropped. The reserved response carries them as well as the
+	// runState notification, because that notification may be dropped under
+	// outbound pressure and these are messages a person must not lose.
+	DroppedSteers []string `json:"droppedSteers,omitempty"`
 	UnarmedBounds []string `json:"unarmedBounds,omitempty"`
+}
+
+// What happened to a person's message. Two values and no third: it went into
+// the turn the person was watching, or it will be asked as that conversation's
+// next question (ADR-anntnxdj decision 4).
+const (
+	// steerSteered is the message the agent took inside the running turn.
+	steerSteered = "steered"
+	// steerNextQuestion is the message the turn could not take: the agent does
+	// not steer, the turn ended first, or the agent did not accept it in time.
+	steerNextQuestion = "next_question"
+)
+
+// agentSteerResponse is the real result of agent.steer: the run the message was
+// about, and what became of it. The outcome is stated rather than derived from
+// a flag, because the block shows the message differently for each — inline in
+// the answer, or inline and waiting to be asked next.
+type agentSteerResponse struct {
+	RunID   int64  `json:"runId"`
+	Outcome string `json:"outcome"`
 }
 
 // agentAskResponse is the result of agent.ask: the backend-minted run id
@@ -128,39 +158,64 @@ type agentAskResponse struct {
 }
 
 type agentRunControl struct {
-	mu               sync.Mutex
-	eventsMu         sync.Mutex
-	drive            *agentRunDrive
-	runLeases        map[*runLease]struct{}
-	cancelled        bool
-	terminalized     bool
-	droppedDeltas    int
-	cancelState      content.RunState
-	cancelReason     content.TerminationReason
-	cancelSentence   string
-	cancelHasDetails bool
-	cancelDone       chan struct{}
+	mu                 sync.Mutex
+	eventsMu           sync.Mutex
+	drive              *agentRunDrive
+	runLeases          map[*runLease]struct{}
+	cancelled          bool
+	terminalized       bool
+	droppedDeltas      int
+	cancelState        content.RunState
+	cancelReason       content.TerminationReason
+	cancelSentence     string
+	cancelHasDetails   bool
+	cancelDone         chan struct{}
+	driveDone          chan struct{}
+	usage              *content.RunUsage
+	answeringModel     string
+	actorTerminalState content.RunState
+	// steerer is the running turn's way in for a person's message — the
+	// harness Turn askHarness started. It is attached once and never
+	// replaced: a steer addresses the turn that is answering, and a turn that
+	// has ended refuses the message itself.
+	steerer agentharness.Steerer
+	// steerBoundary writes a person's message into the turn's record, in order
+	// with the answer's runs (nocx-a62cl.6.4). Nil until the stream installs it.
+	steerBoundary func(ctx context.Context, text string) error
+	// turnCutoff is the turn's arrivals counter, installed with the run's tool
+	// chain: the calls a person's answer covers are the ones queued by the time
+	// it settles (ADR-anntnxdj §2).
+	turnCutoff func() uint64
+	// droppedSteers is what a cancelled turn's agent had queued and dropped:
+	// messages nobody used, which become the conversation's next questions
+	// (ADR-4khgzeyp decision 3). Set when the turn reports its terminal.
+	droppedSteers []string
 }
 
 type agentRunDrive struct {
-	cancel context.CancelFunc
+	// cancel ends the drive WITH ITS CAUSE: the reason the run is ending
+	// travels with the cancellation, so a tool call the end caught closes its
+	// attempt with the same word the run closes with — the person's stop, an
+	// answer taken back — rather than as a tool failure or a lost connection
+	// (nocx-a62cl.4.1).
+	cancel context.CancelCauseFunc
 }
 
 type agentRunControlContextKey struct{}
 
 func (c *agentRunControl) beginDrive(parent context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 	drive := &agentRunDrive{cancel: cancel}
 	c.mu.Lock()
 	if c.cancelled || c.terminalized {
-		cancel()
+		cancel(context.Canceled)
 	} else {
 		c.drive = drive
 	}
 	c.mu.Unlock()
 	ctx = context.WithValue(ctx, agentRunControlContextKey{}, c)
 	return ctx, func() {
-		cancel()
+		cancel(context.Canceled)
 		c.mu.Lock()
 		if c.drive == drive {
 			c.drive = nil
@@ -172,6 +227,52 @@ func (c *agentRunControl) beginDrive(parent context.Context) (context.Context, f
 func agentRunControlFromContext(ctx context.Context) *agentRunControl {
 	control, _ := ctx.Value(agentRunControlContextKey{}).(*agentRunControl)
 	return control
+}
+
+// attachSteerer names the running turn a person's message goes into. The
+// harness Turn is the only thing that can deliver it: the actor owns the
+// agent process, and asking the connector instead would be a second route to
+// the same session.
+func (c *agentRunControl) attachSteerer(steerer agentharness.Steerer) {
+	c.mu.Lock()
+	c.steerer = steerer
+	c.mu.Unlock()
+}
+
+// attachSteerBoundary names the stream's way of writing a person's message into
+// the turn's record. It is installed by the stream and cleared when the stream
+// ends, because it is the stream that owns the order the answer's runs land in.
+func (c *agentRunControl) attachSteerBoundary(boundary func(ctx context.Context, text string) error) {
+	c.mu.Lock()
+	c.steerBoundary = boundary
+	c.mu.Unlock()
+}
+
+func (c *agentRunControl) attachedSteerBoundary() func(ctx context.Context, text string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.steerBoundary
+}
+
+// attachTurnCutoff names the turn's arrivals counter: how many of its calls
+// have arrived so far, the boundary a person's answer covers (ADR-anntnxdj §2).
+// Nil for a run whose chain has no order to cover.
+func (c *agentRunControl) attachTurnCutoff(cutoff func() uint64) {
+	c.mu.Lock()
+	c.turnCutoff = cutoff
+	c.mu.Unlock()
+}
+
+func (c *agentRunControl) attachedTurnCutoff() func() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.turnCutoff
+}
+
+func (c *agentRunControl) attachedSteerer() agentharness.Steerer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.steerer
 }
 
 func (c *agentRunControl) attachRunLease(lease *runLease) bool {
@@ -193,7 +294,7 @@ func (c *agentRunControl) detachRunLease(lease *runLease) {
 	c.mu.Unlock()
 }
 
-func (c *agentRunControl) cancelRunLeases() bool {
+func (c *agentRunControl) cancelRunLeases(reason content.TerminationReason) bool {
 	c.mu.Lock()
 	leases := make([]*runLease, 0, len(c.runLeases))
 	for lease := range c.runLeases {
@@ -202,7 +303,7 @@ func (c *agentRunControl) cancelRunLeases() bool {
 	c.mu.Unlock()
 	unsupported := false
 	for _, lease := range leases {
-		if lease.cancelExecution() == foregroundUnsupported {
+		if lease.cancelExecution(reason) == foregroundUnsupported {
 			unsupported = true
 		}
 	}
@@ -224,19 +325,24 @@ func (c *agentRunControl) droppedDeltaCount() int {
 func (c *agentRunControl) beginCancel() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.terminalized || c.cancelled {
+	if c.terminalized || c.cancelled || c.actorTerminalState != "" {
 		return false
 	}
 	c.cancelled = true
 	return true
 }
 
-func (c *agentRunControl) cancelContext() {
+// cancelContext ends the drive for ONE stated reason: the person's Stop or an
+// answer taken back. A run ended for any other reason — a closed window, a
+// cancelled request — reaches the drive through its own parent and carries no
+// reason of its own, so what a call records is "interrupted" rather than a
+// decision nobody took.
+func (c *agentRunControl) cancelContext(reason content.TerminationReason) {
 	c.mu.Lock()
 	drive := c.drive
 	c.mu.Unlock()
 	if drive != nil {
-		drive.cancel()
+		drive.cancel(assistant.TurnEndedCause(reason))
 	}
 }
 
@@ -286,11 +392,10 @@ func (c *agentRunControl) beginTerminal() (func(), bool, bool) {
 // agentRunDelta is the agent.runDelta notification (design §7): one chunk
 // of the streamed answer. runId AND entryId are both on every delta because
 // the renderer routes by entryId while the acceptance criterion drives two
-// overlapping asks — "the current answer" is not an identity. seq ascends
-// per run from 0 and is the renderer's ordering key — ACROSS a suspension
-// too: since nocx-igu4y the resume continues the answer rather than
-// re-rolling it, so its deltas are numbered after the ones the question
-// interrupted, never over them.
+// overlapping asks — "the current answer" is not an identity. seq ascends per
+// run from 0 and is the renderer's ordering key; a question blocks the call
+// that asked (ADR-anntnxdj §3), so one drive emits every number and nothing
+// continues an answer on a second one.
 //
 // BlockID is the piece this chunk appends to (ADR-0040): the `text` child of
 // the turn that the backend opened for this run of prose. EntryID still says
@@ -379,11 +484,17 @@ type agentRunReasoning struct {
 // is present only when shell integration was unavailable; each item is a
 // human-readable sentence naming one bound that did not apply.
 type agentRunState struct {
-	RunID         int64    `json:"runId"`
-	State         string   `json:"state"`
-	Error         string   `json:"error,omitempty"`
-	DroppedDeltas int      `json:"droppedDeltas,omitempty"`
-	UnarmedBounds []string `json:"unarmedBounds,omitempty"`
+	Usage         *content.RunUsage `json:"usage,omitempty"`
+	RunID         int64             `json:"runId"`
+	State         string            `json:"state"`
+	Error         string            `json:"error,omitempty"`
+	DroppedDeltas int               `json:"droppedDeltas,omitempty"`
+	UnarmedBounds []string          `json:"unarmedBounds,omitempty"`
+	// DroppedSteers are the person's messages the cancelled turn's agent had
+	// queued and dropped: nobody used them, so they are asked as this
+	// conversation's next questions (ADR-4khgzeyp decision 3). Present only
+	// when at least one was dropped.
+	DroppedSteers []string `json:"droppedSteers,omitempty"`
 	// Notices are what the RUN must state about ITSELF — today, only that it
 	// stopped asking to widen a scope because it reached the bound on how
 	// often one answer may ask (design §5.3). A silent stop is the soft
@@ -418,12 +529,7 @@ type agentApprovalRequested struct {
 	Resource *content.GrantScope       `json:"resource,omitempty"`
 	WasError bool                      `json:"wasError,omitempty"`
 	Findings []assistant.EgressFinding `json:"findings,omitempty"`
-	// Finding is static-scan evidence attached to a proposed skill write —
-	// the scanner's own shape, so the wire spelling has one owner.
-	Finding *skill.Finding `json:"finding,omitempty"`
-	// Classifier is the model gate's verdict or bounded failure fact.
-	Classifier *assistant.ApprovalClassifier `json:"classifier,omitempty"`
-	Standing   agentApprovalStanding         `json:"standing"`
+	Standing agentApprovalStanding     `json:"standing"`
 	// Expansion is what the verbatim command's variables currently read as,
 	// carried BESIDE the verbatim string and never instead of it
 	// (nocx-4h0m7.5, nocx-y47mi SETTLED 1). Every unsafe expansion is left
@@ -446,14 +552,6 @@ type agentApprovalRequested struct {
 	// no file to execute or source, so a proposal with no script draws no
 	// empty affordance.
 	Scripts []assistant.ScriptReading `json:"scripts,omitempty"`
-	// Install is what a skills.install proposal RESOLVED to (nocx-ojfuc.2):
-	// the address that was fetched, the skill's own name and description,
-	// the digest the write is bound to, and every file that will land with
-	// its bytes. The model proposed an ADDRESS, and an address is not
-	// something anybody can decide about — this is the answer that address
-	// resolved to, which is what the person is actually being asked. Absent
-	// for every other proposal.
-	Install *assistant.ApprovalInstall `json:"install,omitempty"`
 }
 
 // agentApprovalOutOfScope is what fell outside, which bound it fell outside,
@@ -586,10 +684,9 @@ type approveParams struct {
 }
 
 // agentApproveResponse is the agent.approve result: the state the run moved
-// to — streaming (the resumed drive is in flight, for a yes or a policy
-// decline) or failed (the egress decline's terminal close was persisted).
-// The outcome the renderer draws comes from the agent.runState notification
-// either way.
+// to — streaming, because the call the person answered goes on in the drive it
+// was already in. The outcome the renderer draws comes from the
+// agent.runState notification.
 type agentApproveResponse struct {
 	State string `json:"state"`
 	// Warning is the sentence to show when the part of the answer that was
@@ -601,6 +698,26 @@ type agentApproveResponse struct {
 	Warning string `json:"warning,omitempty"`
 }
 
+type agentAskEventKind string
+
+const (
+	agentAskAnswer      agentAskEventKind = "answer"
+	agentAskReasoning   agentAskEventKind = "reasoning"
+	agentAskToolCall    agentAskEventKind = "tool_call"
+	agentAskToolStarted agentAskEventKind = "tool_started"
+	// agentAskSteer is a person's message, delivered into the stream so the
+	// ledger records it in the turn's order (nocx-a62cl.6.4). It is not a
+	// notification: the renderer drew the line from agent.steer's own answer,
+	// and only the durable record needs the seat.
+	agentAskSteer agentAskEventKind = "steer"
+)
+
+type agentAskEvent struct {
+	Kind agentAskEventKind
+	Text string
+	Call *assistant.ToolCall
+}
+
 // ── handlers ──────────────────────────────────────────────────────────────
 
 // agentHandlers answers agent.ask and the related run-control methods. It
@@ -610,23 +727,16 @@ type agentApproveResponse struct {
 // ask ids — per connection, so a reconnect mints a new one) and the
 // Responder; never the *WSServer.
 type agentHandlers struct {
-	op     capability.AgentOperation // nil → content store not wired
-	dumpOp capability.LedgerOperation
-	// configOp resolves the endpoint the run uses (the ONE config operation,
-	// shared with the config handlers — AD-8). nil → no endpoint store.
-	configOp   capability.ConfigOperation
+	op         capability.AgentOperation  // nil → content store not wired
+	configOp   capability.ConfigOperation // role choices
 	noteOp     capability.NoteOperation
 	snippetOp  capability.SnippetOperation
-	skills     assistant.SkillLibrary
 	agentTools agenttools.Registry
 	log        log.Logger
-	// endpointWired is the config handlers' "endpoints not available" gate:
-	// with no endpoint repository, ListEndpoints would nil-panic inside the
-	// service, so the ask refuses before the call.
-	endpointWired bool
-	credentials   credential.Resolver
-	client        assistant.Client
-	askSub        control.Submission
+	client     assistant.Client
+	harness    agentharness.Harness
+	harnessID  string
+	askSub     control.Submission
 	// fetcher is the guarded direct-network seam for fetch.url.
 	fetcher apifetch.TextFetcher
 	// attemptLedger is the ledger seam the tool-call pipeline records its
@@ -644,6 +754,13 @@ type agentHandlers struct {
 	// screenCapture and sessions are the assistant's backend-owned read seams.
 	screenCapture assistant.ScreenCaptureSource
 	sessions      assistant.SessionSource
+	// filesOpen and filesBind are the assistant's route to the pane's own
+	// files (stage 10, ADR-anntnxdj §5): the SAME operations the Files panel
+	// runs on, asked per tool call for a short-lived binding of the run's own.
+	// Nil in either builds no file capability at all, which is the honest
+	// refusal rather than a fallback to this machine's disk.
+	filesOpen capability.FilesystemOpenOperation
+	filesBind capability.FilesystemBindingOperation
 	// expansions is the authenticated-channel seam that answers "what does
 	// $HOME read as, in the shell that would run this" for an approval
 	// question (nocx-4h0m7.5, assistant.ExpansionSource). The server
@@ -675,10 +792,10 @@ type agentHandlers struct {
 	// that resumes consult the same decisions, and the source of truth
 	// agent.approve's stale-id answer is checked against.
 	approvals *assistant.ApprovalStore
-	// pendingRuns maps a suspended run's id to the stream context the
-	// resume re-drives (question, references, resolved endpoint material).
-	// Server-scoped — the person answers on the same connection that
-	// rendered the question, and the answer must resume the EXACT run.
+	// pendingRuns maps a run's id to the context its call is blocked in
+	// (question, references, resolved endpoint material). Server-scoped —
+	// the person answers on the same connection that rendered the question,
+	// and the answer must wake the EXACT run.
 	pendingRuns   map[int64]askRunContext
 	pendingRunsMu *sync.Mutex
 	// personalInstructions reads the person's own paragraph from the
@@ -691,9 +808,6 @@ type agentHandlers struct {
 	// built without it, which is what a unit test constructing the struct
 	// directly has.
 	personalInstructions func() string
-	// skillsEnabled reads the global declaration for each ask; nil preserves
-	// the direct-construction test seam's historical enabled default.
-	skillsEnabled func() bool
 	// sessionPolicy is where "allow in this session" lands and where it
 	// dies (ws_sessionpolicy.go). Never nil: the server constructs one.
 	sessionPolicy *sessionPolicyStore
@@ -706,14 +820,6 @@ type agentHandlers struct {
 	state        *connState
 	clientID     string
 	r            Responder
-}
-
-func (s *WSServer) skillsEnabled() bool {
-	if s.settings == nil {
-		return true
-	}
-	enabled, err := s.settings.GetBool(settings.SkillsEnabled)
-	return err == nil && enabled
 }
 
 // environmentForSession derives the ledger environment from the session's
@@ -759,16 +865,12 @@ func environmentForSession(sess session.Session) content.Environment {
 //     the request path, and handed in — the prompt function never looks a
 //     setting up. Read fresh per ask, so a change on the settings screen
 //     governs the next question with no restart and nothing to invalidate.
-//   - The skills index is supplied by the caller from the registry-granted
-//     skill source; this function records it in prompt facts and does not
-//     derive which skills the run may read.
-func systemPromptFactsFor(cwd string, env content.Environment, attached []assistant.AttachedContentItem, personal string, skills []assistant.SkillRef) assistant.SystemPromptFacts {
+func systemPromptFactsFor(cwd string, env content.Environment, attached []assistant.AttachedContentItem, personal string) assistant.SystemPromptFacts {
 	f := assistant.SystemPromptFacts{
 		Cwd:                  cwd,
 		Env:                  env,
 		AttachedContent:      attached,
 		PersonalInstructions: personal,
-		Skills:               skills,
 	}
 	if env.Kind != content.EnvSSH {
 		f.OS = runtime.GOOS
@@ -825,34 +927,6 @@ func (h agentHandlers) personalParagraph() string {
 	return h.personalInstructions()
 }
 
-func skillRefsForGrant(grant *content.Grant, source assistant.SkillLibrary, registry agenttools.Registry) []assistant.SkillRef {
-	if grant == nil || source == nil {
-		return nil
-	}
-	offered := false
-	for _, tool := range registry.ForGrant(*grant) {
-		if tool.Name == "skills.read" {
-			offered = true
-			break
-		}
-	}
-	if !offered {
-		return nil
-	}
-	index := source.Index()
-	refs := make([]assistant.SkillRef, 0, len(index))
-	for _, item := range index {
-		child := content.GrantScope{Kind: content.ResourceContent, ID: "skill/" + item.Name}
-		for _, scope := range grant.Scopes {
-			if scope.Contains(child) {
-				refs = append(refs, assistant.SkillRef{Name: item.Name, Description: item.Description})
-				break
-			}
-		}
-	}
-	return refs
-}
-
 // personalInstructionsText reads the person's own paragraph out of the
 // settings registry — the document that owns it. Nil registry (a server
 // built without settings) and a rejected read are both "the person has
@@ -869,12 +943,6 @@ func (s *WSServer) personalInstructionsText() string {
 	}
 	return v
 }
-
-// errNoEndpoint is the ask's no-endpoint refusal: a renderable condition
-// (the surface says "configure an endpoint"), not a server fault — the
-// message IS the report, and agent.status carries the persistent readiness
-// line.
-var errNoEndpoint = errors.New("no endpoint configured")
 
 func decodeAgentAskParams(raw json.RawMessage) (agentAskParams, string) {
 	var fields map[string]json.RawMessage
@@ -908,9 +976,9 @@ func validateAgentAskRaw(raw json.RawMessage) string {
 	return msg
 }
 
-// detachedRunContext is the context a resumed or streamed run gets: it
-// outlives the frame that started it, so the handler's return must not cancel
-// it, while rpc.cancel and disconnect still do through the request entry.
+// detachedRunContext is the context a streamed run gets: it outlives the
+// frame that started it, so the handler's return must not cancel it, while
+// rpc.cancel and disconnect still do through the request entry.
 func (h agentHandlers) detachedRunContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	parent := context.WithoutCancel(ctx)
 	if conn, ok := connectionContext(ctx); ok {
@@ -960,66 +1028,33 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	// tools, which is the state before readScreen.
 	runGrant := h.grantFor(p.SessionID)
 
-	// The endpoint the run will use comes from the ANSWERING ROLE (bead
-	// nocx-e6kn2): the one resolver maps the role to its assigned
-	// (endpoint, model) pair, resolved here so the run pins "endpoint and
-	// model as they were at the time" (design §5) and the refusal is
-	// visible before anything is recorded. With the role unassigned — or
-	// the assigned pair gone (endpoint deleted, model removed) — the ask
-	// is refused with the reason: a role is NEVER silently re-pointed at
-	// another endpoint or model, because then nobody can tell which model
-	// answered. Nothing lands in the ledger on a refusal (there is no run
-	// to record: the ask never started).
-	var endpoint profile.Endpoint
-	var facts content.RunFacts
-	if !h.endpointWired {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: errNoEndpoint.Error()})
+	if h.harness == nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "the answering agent is not available"})
 		return
 	}
-	err := h.configOp.Run(ctx, func(ctx context.Context, svc capability.ConfigService) error {
-		ep, model, err := svc.ResolveRole(profile.RoleAnswering)
-		if err != nil {
-			return err
-		}
-		endpoint = ep
-		facts = content.RunFacts{
-			Mode:       "explain",
-			EndpointID: ep.ID,
-			BaseURL:    ep.BaseURL,
-			Model:      model,
-		}
-		return nil
-	})
+	conversation := string(sid)
+	if in.PaneID != nil {
+		conversation = *in.PaneID
+	}
+	model, err := h.answeringModel(ctx, conversation)
 	if err != nil {
-		// A role refusal is a RENDERABLE condition with a repair: the
-		// surface shows the sentence (and its way out), not a server
-		// fault. Anything else is an internal error on the ordinary path.
-		switch {
-		case errors.Is(err, profile.ErrRoleUnassigned):
-			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "the answering role has no model assigned — assign one in Settings → Roles"})
-		case errors.Is(err, profile.ErrRoleEndpointGone), errors.Is(err, profile.ErrRoleModelGone):
-			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error() + " — reassign the answering role in Settings → Roles"})
-		default:
-			h.answerError(req, err)
-		}
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprint(err)})
 		return
 	}
+	var ready agentharness.Readiness
+	if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
+		ready = checker.ReadinessForModel(ctx, model)
+	} else {
+		ready = h.harness.Readiness(ctx)
+	}
+	if ready.State != agentharness.Ready {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: ready.Message})
+		return
+	}
+	facts := content.RunFacts{Mode: "explain", Harness: h.harnessID, ConversationID: conversation, Model: model}
 	in.Facts = facts
 
-	// Endpoint material (the credential and secret-valued headers) is NOT
-	// resolved here: it resolves inside the stream task (runAskStream), so
-	// plaintext never sits in the durable pending-run record and a resume
-	// re-resolves it from the endpoint the run was pinned to. A sealed vault
-	// therefore waits inside the stream task — the Operation stance raises
-	// one coalesced unlock and continues this same durable run — instead of
-	// failing the request after its response was already sent, which is the
-	// dead end that sent the person hunting for a door the surface could not
-	// open.
-	//
-	// The transaction records the turn + run + body + edges in ONE commit,
-	// and the response is sent with the turn's identity BEFORE the stream
-	// starts — the renderer places the block from the response, then
-	// appends deltas to it.
+	// Record the turn before the harness starts so streamed events have a durable entry.
 	var askRes content.AgentAskResult
 	err = h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
 		res, submitErr := svc.SubmitAsk(ctx, in)
@@ -1035,18 +1070,14 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 
 	// The STREAM runs off the read loop on its own admission (the ask
 	// response is already sent). The task context derives from the
-	skillRefs := []assistant.SkillRef(nil)
-	if h.skillsEnabled == nil || h.skillsEnabled() {
-		skillRefs = skillRefsForGrant(runGrant, h.skills, h.agentTools)
-	}
 	// connection, so a disconnect cancels the stream and the run
 	// terminalizes — a refused socket write never wedges it. A refused
 	// submit (the stream capacity is exhausted) terminalizes the run
 	// failed with a renderable reason; the run is never left prepared.
 	// The EXCHANGE names itself for everything downstream: this ask, the
-	// approval that suspends it, the resume that finishes it and every
-	// effect any of them run all log under one trace, across the several
-	// wire frames it takes (internal/log).
+	// approval that blocks it, the answer that wakes it and every effect any
+	// of them run all log under one trace, across the several wire frames it
+	// takes (internal/log).
 	// The run outlives this handler: the response is already sent when the
 	// stream starts. Its context must therefore not be the request context,
 	// which is cancelled when the worker returns; it is detached from that
@@ -1055,23 +1086,19 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	runBase, cancelRun := h.detachedRunContext(ctx)
 	runCtx, _ := log.StartTrace(runBase, runTrace(askRes.RunID))
 	leaseDegradation := assistant.NewRunLeaseDegradation()
-	runControl := &agentRunControl{cancelDone: make(chan struct{})}
+	runControl := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
 	rc := askRunContext{
-		runID:      askRes.RunID,
-		control:    runControl,
-		entryID:    askRes.EntryID,
-		paneID:     in.PaneID,
-		question:   in.Question,
-		endpoint:   endpoint,
-		model:      facts.Model,
-		grant:      runGrant,
-		offerState: assistant.NewWireToolOfferState(),
+		runID:    askRes.RunID,
+		control:  runControl,
+		entryID:  askRes.EntryID,
+		paneID:   in.PaneID,
+		question: in.Question,
+		model:    facts.Model,
+		grant:    runGrant,
 		// attempt is the run's attempt — the ledger inserted the run row at
 		// attempt 1 (SubmitAgentAsk), and it is the value the approval
-		// binding names. The resume passes the SAME attempt, so the
-		// middleware's re-built proposal matches the one the person
-		// approved; the approved call's own execution is the entry's
-		// SUBSEQUENT attempt (attempt 2), recorded by the middleware.
+		// binding names. The approved call's own execution is the proposal
+		// entry's SUBSEQUENT attempt (attempt 2), recorded by the kernel.
 		attempt:          1,
 		sessionID:        sid,
 		leaseDegradation: leaseDegradation,
@@ -1079,10 +1106,16 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		// this question carried and the ledger recorded with it, the pane's
 		// environment as environmentForSession already derived it, and the
 		// person's own paragraph as the settings document holds it right now.
-		promptFacts:           systemPromptFactsFor(in.Cwd, in.Env, attached, h.personalParagraph(), skillRefs),
+		promptFacts:           systemPromptFactsFor(in.Cwd, in.Env, attached, h.personalParagraph()),
 		automaticSessionItems: automaticSessionItems(attached),
 		markedSessionWindows:  markedSessionWindows(attached),
 	}
+	h.state.mu.Lock()
+	if h.state.agentConversations == nil {
+		h.state.agentConversations = make(map[string]struct{})
+	}
+	h.state.agentConversations[conversation] = struct{}{}
+	h.state.mu.Unlock()
 	h.pendingRunsMu.Lock()
 	h.pendingRuns[rc.runID] = rc
 	h.pendingRunsMu.Unlock()
@@ -1110,186 +1143,33 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	}
 }
 
-// resolveEndpointMaterial resolves everything the stream needs: the endpoint
-// credential and secret-valued headers. Operation stance makes the vault raise
-// one coalesced unlock, wait, and continue independently of the wire carrier.
-// Missing credentials and headers remain distinct, renderable failures.
-func (h agentHandlers) resolveEndpointMaterial(
-	ctx context.Context,
-	endpoint profile.Endpoint,
-) (credential.Secret, []assistant.Header, error) {
-	return resolveEndpointMaterial(ctx, h.credentials, endpoint, credential.Operation("answer the ask"))
-}
-
-// resolveEndpointMaterial is the ONE place an endpoint becomes a usable
-// (key, headers) pair. It became a free function when the skill audit needed
-// the same resolution from a handler family that is not the agent's: a second
-// copy would have agreed with this one on every endpoint anybody tried and
-// disagreed the day a header's secret went missing, because only one of them
-// would have been taught the difference between a missing credential and a
-// missing header.
-//
-// The OPERATION is the caller's, and it is the only thing they differ on: it
-// is what the vault shows a person when it raises an unlock, so "answer the
-// ask" and "audit a skill" must not be one string.
-func resolveEndpointMaterial(
-	ctx context.Context,
-	credentials credential.Resolver,
-	endpoint profile.Endpoint,
-	op credential.Stance,
-) (credential.Secret, []assistant.Header, error) {
-	secret := credential.Secret{}
-	if endpoint.NeedsCredential() {
-		if credentials == nil {
-			return credential.Secret{}, nil, errors.New("the endpoint's credential is missing")
-		}
-		resolved, err := credentials.Resolve(
-			ctx, credential.SecretID(endpoint.CredentialRef), op)
-		if err != nil {
-			// A sealed vault (headless), a dismissed unlock and a deleted
-			// secret are terminalized by runAskStream, which owns the mapping
-			// to the run's state; collapsing them into one "missing" sentence
-			// here would hide a cancellation from the caller.
-			return credential.Secret{}, nil, err
-		}
-		if resolved.IsEmpty() {
-			return credential.Secret{}, nil, errors.New("the endpoint's credential is missing")
-		}
-		secret = resolved
-	}
-
-	headers := make([]assistant.Header, 0, len(endpoint.Headers))
-	for _, hd := range endpoint.Headers {
-		if hd.Value != nil {
-			headers = append(headers, assistant.Header{Name: hd.Name, Value: *hd.Value})
-			continue
-		}
-		if credentials == nil {
-			return credential.Secret{}, nil,
-				fmt.Errorf("the header %q references a missing secret", hd.Name)
-		}
-		hSecret, hErr := credentials.Resolve(
-			ctx, credential.SecretID(hd.ValueRef), op)
-		if hErr != nil {
-			return credential.Secret{}, nil, hErr
-		}
-		if hSecret.IsEmpty() {
-			return credential.Secret{}, nil,
-				fmt.Errorf("the header %q references a missing secret", hd.Name)
-		}
-		var value string
-		_ = hSecret.Use(func(b []byte) error {
-			value = string(b)
-			return nil
-		})
-		headers = append(headers, assistant.Header{Name: hd.Name, Value: value})
-	}
-	return secret, headers, nil
-}
-
-// skillDraftResolver adapts the config operation and endpoint credential
-// resolver to the assistant's summarizing seam. An unassigned summarizing
-// role deliberately spends the answering role's resolved endpoint; all other
-// role refusals remain visible rather than silently changing providers.
-func (h agentHandlers) skillDraftResolver() assistant.SkillDraftResolver {
-	return assistant.SkillDraftResolverFunc(func(ctx context.Context) (assistant.SkillDraftTarget, error) {
-		if h.configOp == nil {
-			return assistant.SkillDraftTarget{}, errors.New("skill draft: config operation is not wired")
-		}
-		var (
-			endpoint profile.Endpoint
-			model    string
-		)
-		err := h.configOp.Run(ctx, func(_ context.Context, svc capability.ConfigService) error {
-			ep, m, resolveErr := svc.ResolveRole(profile.RoleSummarizing)
-			if errors.Is(resolveErr, profile.ErrRoleUnassigned) {
-				ep, m, resolveErr = svc.ResolveRole(profile.RoleAnswering)
-			}
-			if resolveErr != nil {
-				return resolveErr
-			}
-			endpoint, model = ep, m
-			return nil
-		})
-		if err != nil {
-			return assistant.SkillDraftTarget{}, err
-		}
-		// Outside the operation, for the reason resolveAuditModel states in
-		// full (nocx-9fzkk): the config operation holds the vault gate, and
-		// the unlock this read may raise is answered by a vault.unseal that
-		// needs the same gate.
-		key, headers, materialErr := h.resolveEndpointMaterial(ctx, endpoint)
-		if materialErr != nil {
-			return assistant.SkillDraftTarget{}, materialErr
-		}
-		return assistant.SkillDraftTarget{
-			Key:     key,
-			BaseURL: endpoint.BaseURL,
-			Model:   model,
-			Headers: headers,
-		}, nil
-	})
-}
-
 // askRunContext is the durable run identity and non-secret input handed to the
 // stream task. Secret material is resolved by that task and never persisted.
 type askRunContext struct {
 	runID   int64
 	control *agentRunControl
 	entryID string
-	// paneID is the pane this turn is anchored to — the THREAD the earlier
-	// turns of this conversation are read from (PriorTurn). It is the same
-	// value the turn was recorded with, carried from the ask rather than
-	// re-resolved on the stream: the session may be gone by then, and the
-	// anchor is what outlives it (nocx-4em1z). Nil when the session is the
-	// pipe of no recorded pane, which costs the conversation context and
-	// nothing else.
-	paneID *string
-	// prose is the run of prose currently OPEN — the `text` child the next
-	// delta appends to, and the artifact its text lands in (ADR-0040). The
-	// zero value is "no block is open", which is the state a run starts in
-	// and the state a tool call leaves behind: a call that arrives before the
-	// model has said anything must open no empty block.
-	//
-	// It lives on the run context rather than only in runAskStream's frame
-	// because it has to CROSS A SUSPENSION, for the same reason nextSeq does:
-	// the resume continues the answer instead of re-rolling it (nocx-igu4y),
-	// so the prose it writes belongs to the block the question interrupted,
-	// not to a second one opened beside it. Written by suspendForApproval into
-	// the pendingRuns copy; never wire-facing as a struct.
-	prose    content.ProseBlock
+	// paneID is the stable conversation anchor, independent of the live session.
+	paneID   *string
 	question string
-	// draft carries the bounded conversation used by a skills.create trigger.
-	// It crosses approval suspension so the same generated proposal is
-	// validated and approved on resume without a second model call.
-	draft    *assistant.SkillDraftRequest
-	endpoint profile.Endpoint
 	model    string
 	// grant is the run's authority (ADR-0020 decision 5), minted by the
 	// workspace policy the composition root named (runGrantFor). Nil: the
 	// run executes no tools — the model is offered none.
 	grant *content.Grant
-	// offerState survives retries and approval resumes so the structural
-	// offer remains once-per-run without process-lifetime run-id storage.
-	offerState *assistant.WireToolOfferState
 	// attempt is the run's attempt — the ledger inserted the run row at
 	// attempt 1 (SubmitAgentAsk), and it is the value the approval binding
-	// names. The resume passes the SAME attempt so the middleware's
-	// re-built proposal matches the one the person approved; the approved
-	// call's own execution is the proposal entry's SUBSEQUENT attempt
-	// (attempt 2), which the middleware records.
+	// names. The approved call's own execution is the proposal entry's
+	// SUBSEQUENT attempt (attempt 2), which the middleware records.
 	attempt int
 	// promptFacts is what the standing system prompt says about this pane,
 	// gathered when the ask arrived from the owners that already hold each
 	// fact (systemPromptFactsFor). The FACTS are carried, never the
-	// assembled text: the prompt is rebuilt on every drive of this run, so
-	// there is nothing to go stale and one place that assembles it. Pinned
-	// at ask time for the same reason the grant and the endpoint are — a
-	// resume must re-drive the run the person answered about, not a run
-	// described differently.
+	// assembled text: the prompt is assembled once per run, so there is
+	// nothing to go stale and one place that assembles it.
 	promptFacts assistant.SystemPromptFacts
 	// automaticSessionItems is pinned from the renderer's attached-content
-	// metadata at ask submission and reused on approval resume.
+	// metadata at ask submission.
 	automaticSessionItems []string
 	// markedSessionWindows is the row spans the person marked, pinned from
 	// the same attached-content envelope.
@@ -1301,45 +1181,29 @@ type askRunContext struct {
 	// row and would stop being the session the moment a row is scoped
 	// wider.
 	sessionID session.ID
-	// leaseDegradation crosses every stream drive, including approval
-	// suspension and resume, so terminalize can report bounds the renderer
-	// requester could not arm.
+	// leaseDegradation crosses the stream drive so terminalize can report
+	// bounds the renderer requester could not arm.
 	leaseDegradation *assistant.RunLeaseDegradation
-	// nextSeq is the delta sequence the NEXT drive of this run starts
-	// from — written by suspendForApproval, read by runAskStream.
-	//
-	// It exists because the resume is now a REAL checkpoint resume
-	// (nocx-igu4y): the model is not asked to produce the answer again, so
-	// the deltas that follow the approval are the CONTINUATION of the ones
-	// before it, not a second copy of them. While the resume re-rolled the
-	// whole answer, restarting at 0 was harmless — a retried delta is a
-	// no-op on the store's (artifact_id, seq) key, and the renderer
-	// re-received what it already had. With a real resume it would be a
-	// collision: new text written over the persisted chunks of the text
-	// before the question, and a renderer routing new deltas onto old
-	// numbers. The count must ascend across the whole run, so it crosses
-	// the suspension with the prose checkpoint.
-	nextSeq int
-	// pendingReason is which gate the run is currently suspended on —
-	// "policy" or "egress", empty when it is not suspended. Written by
-	// suspendForApproval into the pendingRuns copy, and read by
-	// agent.approve, which refuses a standing answer to an egress question.
-	// It is a fact about the OPEN QUESTION, not about the proposal; only the
-	// transport knows which of the two gates asked.
+	// pendingReason is which question the run's call is BLOCKED on —
+	// "policy" or "egress", empty when nothing is open. Written by the
+	// approval service's wait, and read by agent.approve, which refuses a
+	// standing answer to an egress question. It is a fact about the OPEN
+	// QUESTION, not about the proposal; only the transport knows which of
+	// the two asked.
 	pendingReason string
-	// resumed is explicit because a fresh run can also have non-zero
-	// sequencing state after a later refactor; only the resume path sets it.
-	resumed bool
+	// approvalWait is the question this run's call is BLOCKED on
+	// (nocx-a62cl.3.1). The approval service records it before it publishes
+	// the question, agent.approve claims it and wakes the very call that
+	// asked, and the service clears it when the wait is over.
+	approvalWait *answerWait
 }
 
-func logAgentStreamEnded(logger log.Logger, runID int64, started time.Time, reasoning, answer, requested, executed int, resumed bool, suspensionTool, suspensionEffect string, streamErr error) {
+func logAgentStreamEnded(logger log.Logger, runID int64, started time.Time, reasoning, answer, requested, executed int, streamErr error) {
 	if logger == nil {
 		return
 	}
 	outcome := "completed"
-	if suspensionTool != "" {
-		outcome = "suspended"
-	} else if streamErr != nil {
+	if streamErr != nil {
 		outcome = "failed"
 	}
 	logger.Info("agent ask: the stream ended",
@@ -1349,9 +1213,6 @@ func logAgentStreamEnded(logger log.Logger, runID int64, started time.Time, reas
 		"answer", answer,
 		"toolCallsRequested", requested,
 		"toolCallsExecuted", executed,
-		"resume", resumed,
-		"suspensionTool", suspensionTool,
-		"suspensionEffect", suspensionEffect,
 		"outcome", outcome)
 }
 
@@ -1359,8 +1220,12 @@ func logAgentStreamEnded(logger log.Logger, runID int64, started time.Time, reas
 // first, outside a capability admission and before any external request. A
 // sealed vault therefore waits and continues this same durable run.
 func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Responder) {
+	if rc.control != nil && rc.control.driveDone != nil {
+		defer close(rc.control.driveDone)
+	}
 	opScope := catalog.BeginInternal(log.WithLogger(ctx, h.log), catalog.OpInternalAgentRun)
 	defer opScope.Complete()
+	ctx = catalog.WithScope(ctx, opScope)
 	if rc.leaseDegradation != nil {
 		ctx = assistant.WithRunLeaseDegradation(ctx, rc.leaseDegradation)
 	}
@@ -1369,38 +1234,23 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	var toolCallsRequested, toolCallsExecuted atomic.Int64
 	var toolStatsMu sync.Mutex
 	requestedCalls := make(map[string]struct{})
-	recordRequested := func(callID string) {
+	recordRequested := func(callKey string) {
 		toolStatsMu.Lock()
 		defer toolStatsMu.Unlock()
-		if _, seen := requestedCalls[callID]; !seen {
-			requestedCalls[callID] = struct{}{}
+		if _, seen := requestedCalls[callKey]; !seen {
+			requestedCalls[callKey] = struct{}{}
 			toolCallsRequested.Add(1)
 		}
 	}
-	var suspensionTool, suspensionEffect string
 	var streamErr error
 	emitStreamEnded := func() {
 		logAgentStreamEnded(h.log, rc.runID, streamStarted, int(reasoningChars.Load()), int(answerChars.Load()),
-			int(toolCallsRequested.Load()), int(toolCallsExecuted.Load()), rc.resumed, suspensionTool, suspensionEffect, streamErr)
+			int(toolCallsRequested.Load()), int(toolCallsExecuted.Load()), streamErr)
 	}
 	if rc.control != nil {
 		var finishDrive func()
 		ctx, finishDrive = rc.control.beginDrive(ctx)
 		defer finishDrive()
-	}
-	// Secret material resolves first, outside a capability admission and
-	// before any external request. A sealed vault therefore waits and
-	// continues this same durable run, and a dismissed unlock cancels it.
-	secret, headers, materialErr := h.resolveEndpointMaterial(ctx, rc.endpoint)
-	if materialErr != nil {
-		streamErr = materialErr
-		emitStreamEnded()
-		if errors.Is(materialErr, ErrUnlockCancelled) {
-			h.terminalize(ctx, rc, content.RunCancelled, content.TermUserKilled, "", r)
-			return
-		}
-		h.terminalize(ctx, rc, content.RunFailed, content.TermFailed, materialErr.Error(), r)
-		return
 	}
 
 	// WHAT THE RUN SPENT ITSELF ON (nocx-d6gn4.8.1). A run that thinks for
@@ -1424,108 +1274,34 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		return
 	}
 
-	// Resolution is complete before the streaming transition. The stream
-	// never reaches for the vault again, so a later seal cannot strand it.
-
-	// Context assembly. The standing prompt (design §1) rides every ask and
-	// is assembled from facts pinned when the ask arrived. It is never stored:
-	// a run resumed after approval rebuilds the same text from the same facts.
-	promptFacts := rc.promptFacts
-	msgs := make([]assistant.Message, 0, 8)
-	msgs = append(msgs, assistant.Message{
-		Role:    "system",
-		Content: assistant.SystemPrompt(promptFacts),
-	})
-
-	// The conversation is a pane-scoped thread owned by the ledger. A
-	// tool line rides the assistant message for its turn: Message deliberately
-	// has only the three engine roles, so inventing a tool role or synthetic
-	// OpenAI tool_calls would create a second wire contract. The line is still
-	// separate from prose inside that message, and is never the tool output.
-	const conversationBudget = 12000
-	priorTurns, priorErr := h.priorTurns(ctx, rc)
-	draftTurns := make([]content.PriorTurn, 0, len(priorTurns)+1)
-	draftTurns = append(draftTurns, priorTurns...)
-	if priorErr != nil {
-		h.log.Warn("the previous conversation could not be read; answering without it",
-			"run", rc.runID, "entry", rc.entryID, "error", priorErr)
-	} else {
-		turnMessages := make([][]assistant.Message, len(priorTurns))
-		total := 0
-		for i, prior := range priorTurns {
-			turnMessages[i] = append(turnMessages[i],
-				assistant.Message{Role: "user", Content: prior.Question})
-			if answer, ok := priorAnswerMessage(prior.Prose); ok {
-				content := answer
-				if len(prior.ToolLines) > 0 {
-					content += "\n\n" + strings.Join(prior.ToolLines, "\n")
-				}
-				turnMessages[i] = append(turnMessages[i],
-					assistant.Message{Role: "assistant", Content: content})
-			} else if len(prior.ToolLines) > 0 {
-				turnMessages[i] = append(turnMessages[i],
-					assistant.Message{Role: "assistant", Content: strings.Join(prior.ToolLines, "\n")})
-			}
-			for _, message := range turnMessages[i] {
-				total += len(message.Content)
-			}
-		}
-		trimmed := false
-		for len(turnMessages) > 0 && total > conversationBudget {
-			for _, message := range turnMessages[0] {
-				total -= len(message.Content)
-			}
-			turnMessages = turnMessages[1:]
-			if len(draftTurns) > 0 {
-				draftTurns = draftTurns[1:]
-			}
-			trimmed = true
-		}
-		if trimmed {
-			msgs = append(msgs, assistant.Message{
-				Role: "system", Content: "[older turns of this conversation are not included]",
-			})
-		}
-		for _, turn := range turnMessages {
-			msgs = append(msgs, turn...)
+	// One drive, one answer, numbered from zero. A person's question blocks
+	// the call that asked (ADR-anntnxdj §3), so nothing interrupts this
+	// stream and nothing resumes it: the numbering has one owner.
+	seq := 0
+	// The piece of prose the deltas are landing in: empty at the start and
+	// after every tool call, so the first delta opens the next block
+	// (ADR-0040).
+	var prose content.ProseBlock
+	requester := h.requester
+	if requester != nil {
+		bound := runBoundRequester{RendererRequester: requester, control: rc.control, degradation: rc.leaseDegradation}
+		requester = bound
+		if waiter, ok := bound.RendererRequester.(assistant.RunWaiter); ok {
+			requester = runBoundWaitRequester{runBoundRequester: bound, waiter: waiter}
 		}
 	}
-	msgs = append(msgs, assistant.Message{Role: "user", Content: rc.question})
-	draftTurns = append(draftTurns, content.PriorTurn{Question: rc.question})
-	if rc.draft == nil && h.skills != nil && h.configOp != nil {
-		rc.draft = assistant.NewSkillDraftRequest(draftTurns, h.skillDraftResolver())
-		h.pendingRunsMu.Lock()
-		if stored, ok := h.pendingRuns[rc.runID]; ok {
-			stored.draft = rc.draft
-			h.pendingRuns[rc.runID] = stored
-		}
-		h.pendingRunsMu.Unlock()
-	}
-
-	// The deltas continue where the last drive of this run stopped: a
-	// resumed run is one answer, numbered once (see askRunContext.nextSeq).
-	seq := rc.nextSeq
-	// And so does the PIECE they are landing in. A resume writes the
-	// continuation of the prose the question interrupted, not a second run of
-	// prose beside it, so the open block crosses the suspension with the
-	// numbering (askRunContext.prose). Empty on a fresh run and after every
-	// tool call: the first delta then opens the next block.
-	prose := rc.prose
-	ctx = assistant.WithWireIdentity(ctx, strconv.FormatInt(rc.runID, 10), rc.entryID)
-	ctx = assistant.WithWireToolOfferState(ctx, strconv.FormatInt(rc.runID, 10), rc.grant, rc.offerState)
-	err := h.client.Ask(ctx, assistant.AskParams{
-		Key:           secret,
-		BaseURL:       rc.endpoint.BaseURL,
-		Model:         rc.model,
-		Headers:       headers,
-		Messages:      msgs,
+	err := h.askHarness(ctx, rc, assistant.AskParams{
 		Grant:         rc.grant,
 		AttemptLedger: h.attemptLedger,
-		Requester:     h.requester,
+		Requester:     requester,
 		ScreenCapture: h.screenCapture,
 		SessionSource: h.sessions,
 		Expansions:    h.expansions,
 		Workers:       h.workerStore,
+		// The pane's own files, bound per CALL rather than per run: every
+		// files.* invocation acquires one short-lived handle, so the registry
+		// holds nothing between calls and nothing after a cancelled one.
+		Files: h.filesFor(rc.sessionID),
 		// The one environment a spawn can reach in this slice: the machine
 		// nocx itself runs on. Derived through content's own id rule so the
 		// run fence and the tool's resolver name the same string without
@@ -1540,14 +1316,29 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		Cwd:              rc.promptFacts.Cwd,
 		NoteOperation:    h.noteOp,
 		SnippetOperation: h.snippetOp,
-		Skills:           h.skills,
-		SkillDraft:       rc.draft,
 		Fetcher:          h.fetcher,
 		KnownMaterial:    h.knownMaterial,
 		Approvals:        h.approvals,
-		RunID:            strconv.FormatInt(rc.runID, 10),
-		SessionID:        string(rc.sessionID),
-		Attempt:          rc.attempt,
+		// The approval service is this run's Approver (nocx-a62cl.3.1): an
+		// ask moves the run to awaiting_approval, publishes the question and
+		// blocks THIS call on the person's answer, which then goes on through
+		// the guards and runs once. It is handed over beside the store, which
+		// is the seam the kernel already received its answers through.
+		Questioner: h.approvalService(rc),
+		// And the fresh grant after an answer (ADR-anntnxdj §3): the policy as
+		// it stands when the person answers, minted by the same owner that
+		// minted the run's admission grant — the composition root's, over this
+		// session's overlay — so "allow in this session" reaches the very call
+		// that was just answered.
+		FreshGrant: func() *content.Grant {
+			if h.grantFor == nil {
+				return nil
+			}
+			return h.grantFor(string(rc.sessionID))
+		},
+		RunID:     strconv.FormatInt(rc.runID, 10),
+		SessionID: string(rc.sessionID),
+		Attempt:   rc.attempt,
 		// The turn every entry this run causes is joined to (nocx-h1l4o).
 		// It comes off the SAME askRunContext the run id does — both were
 		// set from one SubmitAgentAsk result — so the relation is written
@@ -1556,7 +1347,7 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		TurnEntryID:           rc.entryID,
 		AutomaticSessionItems: rc.automaticSessionItems,
 		MarkedSessionWindows:  rc.markedSessionWindows,
-	}, func(ev assistant.AskEvent) error {
+	}, func(ev agentAskEvent) error {
 		if rc.control != nil {
 			// Declared inside the branch, like the other two: outside it
 			// there is no event to release, and a no-op standing in for a
@@ -1574,17 +1365,10 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		// answer that was streaming when it happened, and the socket
 		// delivers what this callback emits in the order it emits it.
 		switch ev.Kind {
-		case assistant.AskToolCall:
-			// NOT PERSISTED AS PROSE, and that is not an omission: the
-			// durable account of a tool call is the LEDGER's action entry,
-			// which the middleware wrote before the call ran and whose id
-			// rides this notification. Writing it into the prose block would
-			// be a second record of one fact, disagreeing with the first the
-			// moment either changed.
-			if ev.Call == nil {
-				return nil
+		case agentAskToolStarted:
+			if ev.Call != nil {
+				recordRequested(ev.Call.AgentCallKey)
 			}
-			recordRequested(ev.Call.CallID)
 			// THE BOUNDARY, and it is the backend's (ADR-0040). The prose
 			// that was streaming ends HERE, where the call arrived, because
 			// a sentence written before a command explains why the command
@@ -1612,6 +1396,18 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 					return sealErr
 				}
 			}
+			return nil
+		case agentAskToolCall:
+			// NOT PERSISTED AS PROSE, and that is not an omission: the
+			// durable account of a tool call is the LEDGER's action entry,
+			// which the middleware wrote before the call ran and whose id
+			// rides this notification. Writing it into the prose block would
+			// be a second record of one fact, disagreeing with the first the
+			// moment either changed.
+			if ev.Call == nil {
+				return nil
+			}
+			recordRequested(ev.Call.AgentCallKey)
 			// The wire declares `args` as an OBJECT and requires it, so a
 			// call that carried none is announced as `{}` rather than as
 			// null: absent and empty are the same sentence about a call, and
@@ -1647,7 +1443,27 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 			// accepted tool-call events from requests that merely arrived.
 			toolCallsExecuted.Add(1)
 			return nil
-		case assistant.AskReasoning:
+		case agentAskSteer:
+			// THE PERSON'S MESSAGE IS A BOUNDARY, like the tool call above and
+			// for the same reason: the prose that was streaming ends here, at
+			// the point the person spoke, the message takes the next seat, and
+			// the next delta opens the next run (ADR-0040, ADR-0019). A
+			// failure aborts the stream: a message the person sees but the
+			// ledger never held is the live view lying about what was recorded.
+			if prose.EntryID != "" {
+				sealed := prose
+				prose = content.ProseBlock{}
+				if sealErr := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
+					return svc.SealProse(ctx, sealed.EntryID)
+				}); sealErr != nil {
+					return sealErr
+				}
+			}
+			return h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
+				_, submitErr := svc.SubmitSteer(ctx, rc.entryID, rc.runID, ev.Text)
+				return submitErr
+			})
+		case agentAskReasoning:
 			reasoningChars.Add(int64(len(ev.Text)))
 			// Also not persisted, and for the stronger reason: the durable
 			// answer is the ANSWER, and appending the thinking to the open
@@ -1738,154 +1554,285 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	})
 	streamErr = err
 	if err != nil {
-		// A suspension is NOT a failure (criterion 1): the policy or the
-		// egress gate asked a person a question, and the run remains open.
-		var apErr *assistant.ApprovalRequestedError
-		var egErr *assistant.EgressRequestedError
-		if errors.As(err, &apErr) && apErr.Request != nil {
-			suspensionTool = apErr.Request.Tool
-			suspensionEffect = string(apErr.Request.Effect)
-			recordRequested(apErr.Request.CallID)
-			emitStreamEnded()
-			h.suspendForApproval(ctx, rc, r, seq, prose, apErr.Request, nil)
-			return
-		}
-		if errors.As(err, &egErr) && egErr.Request != nil {
-			suspensionTool = egErr.Request.Tool
-			suspensionEffect = string(egErr.Request.Effect)
-			recordRequested(egErr.Request.CallID)
-			emitStreamEnded()
-			h.suspendForApproval(ctx, rc, r, seq, prose, nil, egErr.Request)
-			return
-		}
 		reason, sentence := classifyAskFailure(err, rc.model)
 		h.log.Warn("agent ask: the run failed",
 			"run", rc.runID, "reason", string(reason), "sentence", sentence,
 			"error", err, "callPath", log.CallPath(0))
 		emitStreamEnded()
-		h.terminalize(ctx, rc, content.RunFailed, reason, sentence, r)
+		state := content.RunFailed
+		if errors.Is(err, agentharness.ErrCancelled) {
+			state = content.RunCancelled
+		}
+		if errors.Is(err, context.Canceled) {
+			state = content.RunInterrupted
+		}
+		h.terminalize(ctx, rc, state, reason, sentence, r)
 		return
 	}
 	emitStreamEnded()
 	h.terminalize(ctx, rc, content.RunCompleted, content.TermCompleted, "", r)
 }
 
-// suspendForApproval moves the run to awaiting_approval and sends the
-// question. The DURABLE state is the honest part (criterion 4): a
-// reconnecting renderer reads awaiting_approval — distinguishable from a run
-// NOT terminalized: the person's answer resumes it — a yes, or a policy no
-// whose refusal is the call's result (nocx-uvac6.1); only an egress no
-// terminalizes it (agent-declined).
-//
-// The run control owns the live-view drop count across every suspension and
-// resume. nextSeq crosses the same boundary because since nocx-igu4y the
-// resume CONTINUES the answer instead of re-rolling it, so its deltas must be
-// numbered after these, not over them.
-//
-// prose crosses with it, and for the identical reason one step further in
-// (ADR-0040): a resume that continues the answer continues the PIECE of it
-// that was open, so the block the interrupted stream was writing into is
-// handed to the next drive rather than left behind for a second block to be
-// opened beside it. A run suspended before it said anything carries the zero
-// block, which is "nothing is open" — the resume's first delta then opens the
-// first one, exactly as a fresh run would.
-func (h agentHandlers) suspendForApproval(ctx context.Context, rc askRunContext, r Responder, nextSeq int, prose content.ProseBlock, ap *assistant.ApprovalRequest, eg *assistant.EgressRequest) {
-	if rc.control != nil {
-		// Declared HERE and nowhere else, for the reason terminalize's
-		// release is: outside this branch there is no event to release, and
-		// a no-op standing in for one is a release that silently does
-		// nothing the day the branch is restructured.
-		releaseEvent := rc.control.beginEvent()
-		if releaseEvent == nil {
-			h.terminalize(ctx, rc, content.RunCancelled, content.TermUserKilled,
-				"the person stopped this answer", r)
-			return
+// runBoundRequester carries the turn's lease ownership across external tool
+// admission without replacing the admitted request's context or cancellation.
+type runBoundRequester struct {
+	assistant.RendererRequester
+	control     *agentRunControl
+	degradation *assistant.RunLeaseDegradation
+}
+
+func (r runBoundRequester) runContext(ctx context.Context) context.Context {
+	if r.control != nil {
+		ctx = context.WithValue(ctx, agentRunControlContextKey{}, r.control)
+	}
+	if r.degradation != nil {
+		ctx = assistant.WithRunLeaseDegradation(ctx, r.degradation)
+	}
+	return ctx
+}
+
+func (r runBoundRequester) RequestRun(ctx context.Context, sessionID, command string) (json.RawMessage, error) {
+	body, err := r.RendererRequester.RequestRun(r.runContext(ctx), sessionID, command)
+	if err != nil && r.control != nil {
+		r.control.mu.Lock()
+		cancelled, cancelDone := r.control.cancelled, r.control.cancelDone
+		r.control.mu.Unlock()
+		if cancelled && cancelDone != nil {
+			// Withdrawal wakes the call before the synchronous stop ladder
+			// ends. Do not turn that withdrawal into an actor failure.
+			<-cancelDone
+			return nil, context.Canceled
 		}
-		defer releaseEvent()
 	}
-	if err := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
-		return svc.TransitionRun(ctx, rc.runID, content.RunAwaitingApproval)
-	}); err != nil {
-		// The transition was refused: the run is already terminal (closed
-		// by another path). The question is moot; nothing to render.
-		return
+	return body, err
+}
+
+type runBoundWaitRequester struct {
+	runBoundRequester
+	waiter assistant.RunWaiter
+}
+
+func (r runBoundWaitRequester) RequestRunWait(ctx context.Context, runID string, decision assistant.RunDecision) (json.RawMessage, error) {
+	return r.waiter.RequestRunWait(r.runContext(ctx), runID, decision)
+}
+
+// askHarness owns the ordered prose stream. The agent places tool boundaries;
+// the kernel supplies only the details of that same call.
+func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assistant.AskParams, emit func(agentAskEvent) error) error {
+	type callDetails struct {
+		call assistant.ToolCall
+		done chan error
 	}
-	n := agentApprovalRequested{Reason: "policy"}
-	if ap != nil {
-		n.RunID, n.Attempt, n.Tool, n.CallID, n.ArgHash, n.Arguments = ap.RunID, ap.Attempt, ap.Tool, ap.CallID, ap.ArgHash, ap.Arguments
-		n.Effect, n.Resource = string(ap.Effect), ap.Resource
-		n.Finding, n.Classifier = ap.Finding, ap.Classifier
-		n.Expansion = ap.Expansion
-		if ap.OutOfScope != nil {
-			n.OutOfScope = &agentApprovalOutOfScope{
-				Cause:    string(ap.OutOfScope.Cause),
-				Resource: ap.OutOfScope.Resource,
-				Widening: wideningOffer(ap.OutOfScope.Cause),
+	deliveryCtx, stopDelivery := context.WithCancel(ctx)
+	defer stopDelivery()
+	details := make(chan callDetails)
+	if h.harness == nil {
+		return errors.New("the answering agent is not available")
+	}
+	var authority agentharness.TurnAuthority
+	var runTools *assistant.RunTools
+	var fatal <-chan error
+	if p.Grant != nil {
+		tools, err := assistant.BindRunTools(ctx, h.client, p, func(call assistant.ToolCall) error {
+			detail := callDetails{call: call, done: make(chan error, 1)}
+			select {
+			case details <- detail:
+			case <-deliveryCtx.Done():
+				return deliveryCtx.Err()
+			}
+			select {
+			case err := <-detail.done:
+				return err
+			case <-deliveryCtx.Done():
+				return deliveryCtx.Err()
+			}
+		})
+		if err != nil {
+			return err
+		}
+		tools.UseAgentCallIDs()
+		runTools = tools
+		authority = tools
+		fatal = tools.Fatal()
+		// The turn's arrivals, for the answers that settle on it: a decline
+		// covers the calls queued by then (ADR-anntnxdj §2).
+		if rc.control != nil {
+			rc.control.attachTurnCutoff(tools.TurnArrivalCutoff)
+		}
+	}
+	conversation := string(rc.sessionID)
+	if rc.paneID != nil {
+		conversation = *rc.paneID
+	}
+	turn, err := h.harness.Run(ctx, agentharness.TurnSpec{
+		ConversationID: conversation,
+		ModelSelected: func(admissionCtx context.Context, model string) error {
+			if h.op == nil {
+				return nil
+			}
+			return h.op.Run(admissionCtx, func(ctx context.Context, svc capability.AgentService) error {
+				return svc.PinConversationModel(ctx, conversation, h.harnessID, model)
+			})
+		},
+		Text:         rc.question + assistant.TurnContext(rc.promptFacts),
+		Model:        rc.model,
+		SystemPrompt: assistant.StandingSystemPrompt(rc.promptFacts.PersonalInstructions),
+		Authority:    authority,
+	})
+	if err != nil {
+		return err
+	}
+	if steerer, ok := turn.(agentharness.Steerer); ok && rc.control != nil {
+		rc.control.attachSteerer(steerer)
+	}
+	// A person's message is written into the turn's record from HERE, on this
+	// stream's own goroutine, so it lands in the order the answer's runs do
+	// (nocx-a62cl.6.4). agent.steer runs on another goroutine, so it hands the
+	// text over and waits for the ledger rather than writing out of order.
+	steers := make(chan steerBoundaryWrite)
+	// The stream can END while a steer is being delivered — a failed run takes
+	// its fatal and leaves — and a boundary write to a stream nobody is reading
+	// would hold the handler until the connection died. The write says so
+	// instead: the agent already has the message, and the record is what is lost,
+	// which the caller logs.
+	streamDone := make(chan struct{})
+	defer close(streamDone)
+	if rc.control != nil {
+		rc.control.attachSteerBoundary(func(ctx context.Context, text string) error {
+			write := steerBoundaryWrite{text: text, ack: make(chan error, 1)}
+			select {
+			case steers <- write:
+			case <-streamDone:
+				return errSteerStreamGone
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case ackErr := <-write.ack:
+				return ackErr
+			case <-streamDone:
+				return errSteerStreamGone
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		defer rc.control.attachSteerBoundary(nil)
+	}
+	var fatalErr error
+	var emissionErr error
+	// A published start is available until its details are delivered. A
+	// harness finish can arrive while an accepted endpoint call is unwinding.
+	started := make(map[string]struct{})
+	// The Pi bridge counts the same ordered starts before making MCP requests.
+	startSequence := 0
+stream:
+	for {
+		var event agentharness.Event
+		select {
+		case write := <-steers:
+			write.ack <- emit(agentAskEvent{Kind: agentAskSteer, Text: write.text})
+		case detail := <-details:
+			var detailErr error
+			if _, ok := started[detail.call.AgentCallKey]; !ok {
+				detailErr = errors.New("tool details have no ordered start")
+			} else {
+				delete(started, detail.call.AgentCallKey)
+				detailErr = emit(agentAskEvent{Kind: agentAskToolCall, Call: &detail.call})
+			}
+			detail.done <- detailErr
+			if detailErr != nil {
+				_ = turn.Cancel(context.WithoutCancel(ctx))
+				emissionErr = detailErr
+				break stream
+			}
+			continue
+		case fatalErr = <-fatal:
+			_ = turn.Cancel(context.WithoutCancel(ctx))
+			break stream
+		case next, ok := <-turn.Events():
+			if !ok {
+				break stream
+			}
+			event = next
+		}
+		var ev agentAskEvent
+		switch event.Kind {
+		case agentharness.EventToolStarted:
+			if event.Tool == nil || runTools == nil {
+				continue
+			}
+			startSequence++
+			key := strconv.Itoa(startSequence) + ":" + event.Tool.ID
+			ev = agentAskEvent{Kind: agentAskToolStarted, Call: &assistant.ToolCall{CallID: event.Tool.ID, AgentCallKey: key}}
+		case agentharness.EventAnswerDelta:
+			ev = agentAskEvent{Kind: agentAskAnswer, Text: event.Text}
+		case agentharness.EventReasoningDelta:
+			ev = agentAskEvent{Kind: agentAskReasoning, Text: event.Text}
+		default:
+			continue
+		}
+		if emitErr := emit(ev); emitErr != nil {
+			_ = turn.Cancel(context.WithoutCancel(ctx))
+			emissionErr = emitErr
+			break stream
+		}
+		if event.Kind == agentharness.EventToolStarted {
+			started[ev.Call.AgentCallKey] = struct{}{}
+			runTools.StartToolCall(ev.Call.AgentCallKey, ev.Call.CallID)
+		}
+	}
+	stopDelivery()
+	outcome, err := turn.Wait(context.WithoutCancel(ctx))
+	// A cancelled turn hands back exactly the messages its agent had queued and
+	// dropped (ADR-4khgzeyp decision 3): they were never used, so the block says
+	// they are asked next and the renderer asks them. Read after Wait, which is
+	// when the agent has finished dropping them.
+	var dropped []string
+	if handback, ok := turn.(agentharness.SteerHandback); ok {
+		dropped = handback.DroppedSteers()
+	}
+	if rc.control != nil {
+		rc.control.mu.Lock()
+		rc.control.answeringModel = outcome.Model
+		rc.control.droppedSteers = dropped
+		if u := outcome.Usage; u != nil {
+			rc.control.usage = &content.RunUsage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadTokens, CacheWrite: u.CacheWriteTokens}
+		}
+		rc.control.mu.Unlock()
+	}
+	if emissionErr != nil {
+		return emissionErr
+	}
+	// A terminal event may race the screen notification. Settlement guarantees
+	// every accepted call has reported its fatal result before Wait returns.
+	if fatalErr == nil {
+		select {
+		case fatalErr = <-fatal:
+		default:
+		}
+	}
+	if fatalErr != nil {
+		err = fatalErr
+	}
+	if rc.control != nil {
+		rc.control.mu.Lock()
+		// The actor cancels for both Stop and socket loss. Only an accepted
+		// Stop is a user cancellation; a lost transport interrupts the run.
+		if errors.Is(err, agentharness.ErrCancelled) && !rc.control.cancelled {
+			err = context.Canceled
+		}
+		// The actor owns terminal precedence. A non-cancelled terminal
+		// was taken before cancellation, even if Stop raced queued events.
+		if !errors.Is(err, agentharness.ErrCancelled) && !errors.Is(err, context.Canceled) {
+			rc.control.cancelled = false
+			rc.control.actorTerminalState = content.RunCompleted
+			if err != nil {
+				rc.control.actorTerminalState = content.RunFailed
 			}
 		}
-		n.Scripts = ap.Scripts
-		n.Install = ap.Install
-	} else {
-		n.RunID, n.Attempt, n.Tool, n.CallID, n.ArgHash, n.Arguments = eg.RunID, eg.Attempt, eg.Tool, eg.CallID, eg.ArgHash, eg.Arguments
-		n.Reason, n.WasError, n.Findings = "egress", eg.WasError, eg.Findings
-		// The egress arm fills the same two fields off the same
-		// declaration: the surface ignores them here, but the wire is not
-		// two shapes and the schema requires the effect on both.
-		n.Effect, n.Resource = string(eg.Effect), eg.Resource
-		n.Standing = agentApprovalStanding{Reason: "standing answers are not offered for result disclosure"}
+		rc.control.mu.Unlock()
 	}
-	// Carry the gate that asked across the suspension. agent.approve refuses
-	// a standing answer to an egress question, and by then only this record
-	// remembers which of the two gates produced it. Delta drops stay on the
-	// run control, whose lifetime already spans every resume.
-	h.pendingRunsMu.Lock()
-	if stored, ok := h.pendingRuns[rc.runID]; ok {
-		stored.nextSeq = nextSeq
-		stored.prose = prose
-		stored.pendingReason = n.Reason
-		h.pendingRuns[rc.runID] = stored
-	}
-	h.pendingRunsMu.Unlock()
-	// The pending record is the wire's source of truth for criterion 7. The
-	// middleware records it at escalation in the real flow; the transport
-	// records it here when the wire received the question without it (a
-	// suspension that surfaced by any path) — and NEVER overwrites the
-	// middleware's record, which carries the proposal's ledger entry id the
-	// approved resume must run as a subsequent attempt of.
-	proposal := assistant.Approval{
-		RunID: n.RunID, Attempt: n.Attempt, Tool: n.Tool, CallID: n.CallID, ArgHash: n.ArgHash,
-		Effect: content.Effect(n.Effect),
-	}
-	if ap != nil {
-		proposal.Invocation = ap.Invocation
-		proposal.CommandInvocation = ap.CommandInvocation
-		proposal.OutOfScope = ap.OutOfScope
-	}
-	if !h.approvals.IsPending(proposal) {
-		if ap != nil {
-			proposal.EntryID = ap.EntryID
-		}
-		h.approvals.Request(proposal)
-	}
-	// And the effect, unconditionally — including onto the record the
-	// middleware already made, which is the ORDINARY path. The middleware
-	// records the proposal at escalation, where the store call carries the
-	// binding and the ledger entry; the effect only reaches here, off the
-	// same declaration the notification is built from. Noting it inside the
-	// branch above would leave the effect recorded in exactly the flows a
-	// scripted-suspension test exercises and missing in the real one, which
-	// is a green suite over an "always" that writes no row.
-	h.approvals.NoteEffect(proposal)
-	// And the out-of-scope fact, for the same reason and by the same rule: a
-	// suspension that reached the wire without the middleware's own record
-	// would otherwise offer a widening nothing remembers how to apply. A nil
-	// fact notes nothing.
-	h.approvals.NoteOutOfScope(proposal)
-	if ap != nil {
-		invocation, hasInvocation, commandInvocation := h.approvals.InvocationFor(proposal)
-		n.Standing = standingOffer(invocation, hasInvocation, commandInvocation, proposal.Effect)
-	}
-	_ = r.TryNotify("agent.approvalRequested", mustMarshal(n))
+	return err
 }
 
 // handleCancel stops one prepared, streaming or awaiting-approval assistant
@@ -1922,19 +1869,31 @@ func (h agentHandlers) handleCancel(ctx context.Context, req jsonrpcRequest) {
 	// synchronous ladder completes before provider cancellation, durable
 	// terminalization and the reserved response; user/summoned commands have
 	// no registration and are never signalled here.
-	if rc.control.cancelRunLeases() {
+	if rc.control.cancelRunLeases(reason) {
 		sentence = "no local process group to signal — the execution keeps running"
 		hasDetails = true
 	}
-	rc.control.cancelContext()
+	rc.control.cancelContext(reason)
 	rc.control.finishCancel(state, reason, sentence, hasDetails)
+	if rc.control.driveDone != nil {
+		<-rc.control.driveDone
+	}
 	h.terminalize(ctx, rc, state, reason, sentence, h.r)
+	rc.control.mu.Lock()
+	cancelAccepted := rc.control.cancelled
+	actorTerminalState := rc.control.actorTerminalState
+	droppedSteers := append([]string(nil), rc.control.droppedSteers...)
+	rc.control.mu.Unlock()
 	result := agentCancelResponse{
 		RunID:         p.RunID,
 		State:         string(content.RunCancelled),
-		Cancelled:     true,
+		Cancelled:     cancelAccepted,
 		DroppedDeltas: rc.control.droppedDeltaCount(),
+		DroppedSteers: droppedSteers,
 		UnarmedBounds: unarmedRunLeaseSentences(rc),
+	}
+	if !cancelAccepted {
+		result.State = string(actorTerminalState)
 	}
 	if hasDetails {
 		result.Error = sentence
@@ -1942,13 +1901,148 @@ func (h agentHandlers) handleCancel(ctx context.Context, req jsonrpcRequest) {
 	_ = h.r.TryResult(req.ID, mustMarshal(result))
 }
 
+// handleSteer delivers a person's message into the run that is answering it
+// (ADR-anntnxdj decision 4). It answers only once the agent took the message:
+// a message the turn ended under is refused, and says so, rather than being
+// reported delivered into a block that has already closed.
+func (h agentHandlers) handleSteer(ctx context.Context, req jsonrpcRequest) {
+	if h.op == nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: content store not wired"})
+		return
+	}
+	var p agentSteerParams
+	if msg := decodeParamsStrict(req.Params, &p); msg != "" {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: " + msg})
+		return
+	}
+	ctx, _ = log.StartTrace(ctx, runTrace(p.RunID))
+	// The run registry is the one owner of "which turn is live": a run whose
+	// terminal was written is gone from it, and its message has nowhere to go.
+	h.pendingRunsMu.Lock()
+	rc, ok := h.pendingRuns[p.RunID]
+	h.pendingRunsMu.Unlock()
+	if !ok || rc.control == nil {
+		// THE RUN MAY HAVE CLOSED BETWEEN THE RENDERER DRAWING ITS TURN AND
+		// THIS FRAME ARRIVING. A message naming a run of THIS conversation that
+		// has terminalized is not an error: the turn was on screen when the
+		// person typed, and the message is asked as the conversation's next
+		// question (ADR-4khgzeyp decision 3, nocx-a62cl.6.1). Anything else —
+		// an id that names nothing, another window's run — is still refused.
+		if h.steerTargetIsAClosedRunOfThisConversation(ctx, p.RunID) {
+			h.log.Info("agent steer: the run had already ended, so the message is asked next", "run", p.RunID)
+			_ = h.r.TryResult(req.ID, mustMarshal(agentSteerResponse{RunID: p.RunID, Outcome: steerNextQuestion}))
+			return
+		}
+		_ = h.r.TryError(req.ID, RPCError{
+			Code:    -32602,
+			Message: "Invalid params: run is not active (it may already be terminal or never existed)",
+		})
+		return
+	}
+	// A message typed while a call awaits approval ANSWERS that question
+	// (ADR-anntnxdj decision 4): the call is declined in the person's own
+	// words, the calls already queued behind it are refused with the same
+	// sentence by the turn's own order, and only then does the message reach
+	// the agent. The question's wait sends agent.approvalRetired on its way
+	// out, so the prompt leaves the block at once.
+	if wait := h.takePendingAnswerWait(p.RunID); wait != nil {
+		answered := wait.settleLocked(assistant.Declined{Reason: assistant.PersonMessageResult(wait.tool, p.Text)})
+		wait.mu.Unlock()
+		if !answered {
+			h.log.Warn("agent steer: the open question was settled by somebody else", "run", p.RunID, "tool", wait.tool)
+		}
+	}
+	// WHAT THE CONNECTOR DOES WITH A MESSAGE IS ITS OWN STATEMENT, not something
+	// this handler finds out by trying (ADR-anntnxdj decision 4). An agent that
+	// cannot steer still gets the person's answer to the question above; the
+	// message itself is kept and asked as the conversation's next question.
+	if h.harness != nil && h.harness.Facts().Steering == agentharness.QueuesNextQuestion {
+		h.log.Info("agent steer: the agent queues the message as the next question", "run", p.RunID)
+		_ = h.r.TryResult(req.ID, mustMarshal(agentSteerResponse{RunID: p.RunID, Outcome: steerNextQuestion}))
+		return
+	}
+	steerer := rc.control.attachedSteerer()
+	if steerer != nil {
+		if err := steerer.Steer(ctx, p.Text); err == nil {
+			h.log.Info("agent steer: the agent took the person's message", "run", p.RunID)
+			// AND THE TURN'S RECORD TAKES IT (nocx-a62cl.6.4): the ledger is
+			// the record of what is shown (ADR-0019), so the message is written
+			// into the turn's order here, where the person sent it. The agent
+			// already has it, so a record that cannot be written is logged
+			// rather than reported as a failed steer: the message was said.
+			if boundary := rc.control.attachedSteerBoundary(); boundary != nil {
+				if recordErr := boundary(ctx, p.Text); recordErr != nil {
+					h.log.Warn("agent steer: the message could not be written into the turn's record",
+						"run", p.RunID, "error", recordErr)
+				}
+			} else {
+				h.log.Warn("agent steer: the turn has no stream to write the message into", "run", p.RunID)
+			}
+			_ = h.r.TryResult(req.ID, mustMarshal(agentSteerResponse{RunID: p.RunID, Outcome: steerSteered}))
+			return
+		} else if !isSteerNotTaken(err) {
+			h.log.Warn("agent steer: the message was not delivered", "run", p.RunID, "reason", err)
+			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprint(err)})
+			return
+		}
+	}
+	// The turn did not take it — it is not reaching the agent yet, it ended
+	// first, it was cancelled, or the agent did not accept it within the turn's
+	// bound. The message is not lost: it becomes the next question
+	// (ADR-4khgzeyp decision 3).
+	h.log.Info("agent steer: the turn did not take the message, so it is asked next", "run", p.RunID)
+	_ = h.r.TryResult(req.ID, mustMarshal(agentSteerResponse{RunID: p.RunID, Outcome: steerNextQuestion}))
+}
+
+// errSteerStreamGone is the boundary write's answer when the run's stream has
+// already ended: the agent has the message, and the turn's record cannot take it
+// — a lost record, never a lost message.
+var errSteerStreamGone = errors.New("the turn's stream has ended")
+
+// steerBoundaryWrite is one person's message handed to the stream, and the
+// answer: the ledger holds it, or it does not.
+type steerBoundaryWrite struct {
+	text string
+	ack  chan error
+}
+
+// steerTargetIsAClosedRunOfThisConversation reports whether runID names an agent
+// run that has terminalized and belongs to a session this connection holds: the
+// one case where a message that arrived after the turn is still this
+// conversation's, and is asked next rather than refused (nocx-a62cl.6.1).
+func (h agentHandlers) steerTargetIsAClosedRunOfThisConversation(ctx context.Context, runID int64) bool {
+	if h.op == nil || h.state == nil {
+		return false
+	}
+	var target content.SteerTarget
+	err := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
+		found, targetErr := svc.SteerTarget(ctx, runID)
+		target = found
+		return targetErr
+	})
+	if err != nil || !target.Terminal || target.SessionID == "" {
+		return false
+	}
+	return h.state.has(session.ID(target.SessionID))
+}
+
+// isSteerNotTaken reports whether a turn's refusal of a person's message means
+// "ask it next" rather than a failure the person must read as an error: no turn
+// left to land in, an agent whose protocol has no steering, or a turn that
+// ended before the agent accepted it.
+func isSteerNotTaken(err error) bool {
+	return errors.Is(err, agentharness.ErrSteerNotTaken) ||
+		errors.Is(err, agentharness.ErrTurnNotRunning) ||
+		errors.Is(err, agentharness.ErrNotSteerable)
+}
+
 // handleApprove answers agent.approve — the person's decision on one exact
-// proposal (design §7.2, acceptance criteria 2, 7, 8). Yes resumes the run
-// as a NEW attempt of the same entry (the middleware runs the approved call
-// as the proposal's subsequent attempt); no (nocx-uvac6.1) resumes the run
-// with the refusal as that call's result — except on the egress gate, where
-// a no ends the run as agent-declined. A stale or unknown approval id is
-// answered honestly and resumes nothing.
+// proposal (design §7.2, acceptance criteria 2, 7, 8). The answer WAKES the
+// very call that asked (ADR-anntnxdj §3): a yes lets it go on and run as the
+// proposal's subsequent attempt, and a no (nocx-uvac6.1) is that call's
+// result — except on the egress gate, where the pipeline ends the run because
+// a withheld result has nothing to continue with. A stale or unknown approval
+// id is answered honestly and wakes nothing.
 func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 	if h.op == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: content store not wired"})
@@ -1979,9 +2073,6 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: runId must be the backend-minted run id"})
 		return
 	}
-	// The person's answer belongs to the run's exchange, not to a new one:
-	// the resume and everything it drives log under the ask's trace.
-	ctx, _ = log.StartTrace(ctx, runTrace(runID))
 	h.pendingRunsMu.Lock()
 	rc, ok := h.pendingRuns[runID]
 	h.pendingRunsMu.Unlock()
@@ -2006,6 +2097,31 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 		})
 		return
 	}
+	// THE CLAIM (nocx-a62cl.3.1). A call blocked in the approval service is
+	// waiting for exactly one answer, so the handler that claims the wait is
+	// the only one that may settle the store: the wait is taken BEFORE any
+	// write, and every path that refuses the answer below settles it as
+	// unanswered rather than leaving the call waiting for a decision the
+	// server did not record. A nil wait names no question this run is
+	// waiting on — a stale binding, or an answer to a question already
+	// answered — and is refused.
+	wait := h.takeAnswerWait(runID, ap)
+	if wait == nil {
+		_ = h.r.TryError(req.ID, RPCError{
+			Code:    -32602,
+			Message: "Invalid params: unknown approval — no call is waiting on this binding",
+		})
+		return
+	}
+	defer wait.mu.Unlock()
+	waitSettled := false
+	waitRestored := false
+	defer func() {
+		if waitSettled || waitRestored {
+			return
+		}
+		wait.settleLocked(assistant.Unanswered{Err: errors.New("the server could not record the answer, so the call was refused")})
+	}()
 	if !p.Approved {
 		// "No, and widen it" is not an answer anybody can mean: the widening
 		// answer IS an approval. Refused rather than silently read as a
@@ -2025,21 +2141,11 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 		// write, so a responder that loses the race cannot mutate policy or
 		// resume a run it no longer owns.
 		//
-		// The EGRESS gate is the one decline that still ends the run: its
-		// question is whether the withheld result may LEAVE for the
-		// provider, and a no means it never will — there is no result to
-		// continue with. The withheld bytes are dropped and the run closes
-		// as agent-declined, which is what "refuse and ask" (design §7.1)
-		// means at its other end. This is deliberate: the refusal-as-result
-		// contract is for calls that did not run, and an egress decline is
-		// about a result that DID run but will not be sent.
-		if rc.pendingReason == "egress" {
-			h.approvals.ClearRetained(ap)
-			h.terminalize(ctx, rc, content.RunFailed, content.TermAgentDeclined,
-				"the person declined to send the result to the model", h.r)
-			_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: string(content.RunFailed)}))
-			return
-		}
+		// An EGRESS decline is the one no that ENDS the run, and the call
+		// that asked is what ends it: the pipeline's ScreenDeclinedError
+		// reaches the stream, which closes the run as agent-declined. The
+		// answer below settles the wait like any other no; the assistant is
+		// what knows a withheld result has nothing to continue with.
 		if !h.approvals.Decline(ap, declineKindForScope(p.Scope)) {
 			// The pending check passed but the decline lost the race
 			// (another connection answered first). Honest refusal: no
@@ -2075,20 +2181,17 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 		if msg := h.notifyStandingAnswer(ap, p, outcome, rc); msg != "" {
 			warning = msg
 		}
-		runCtx, cancelRun := h.detachedRunContext(ctx)
-		if rej := h.askSub.TrySubmit(runCtx, control.Task{Run: func(taskCtx context.Context) {
-			defer cancelRun()
-			h.resumeRunDeclined(taskCtx, rc, h.r)
-		}}); rej != nil {
-			cancelRun()
-			h.terminalize(ctx, rc, content.RunFailed, content.TermFailed,
-				"too many answers in flight — try again in a moment", h.r)
-			_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: string(content.RunFailed), Warning: warning}))
-			return
-		}
+		// The call that asked is waiting: the no reaches IT, in the person's
+		// own words, and the model goes on in the same stream — except on the
+		// egress arm, where the pipeline knows a withheld result has nothing
+		// to continue with and ends the run.
+		waitSettled = wait.settleLocked(assistant.Declined{
+			Reason: assistant.PersonDeclineResult(p.Tool, declineKindForScope(p.Scope)),
+		})
 		_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: string(content.RunStreaming), Warning: warning}))
 		return
 	}
+
 	// The offer is what makes the widening answer legitimate, and it is
 	// checked BEFORE the proposal is settled: an answer to a question that
 	// never offered it must leave the question exactly as it was.
@@ -2121,6 +2224,12 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 			// differently if they like — and this is therefore the one
 			// answer that is REFUSED rather than warned about.
 			h.approvals.Revoke(ap)
+			// The question is still OPEN: put the wait back where the call
+			// is blocking on it, so the person answers again rather than
+			// being refused for the store's failure. The call has not been
+			// woken with anything, and no second one can claim this wait.
+			h.restoreAnswerWait(runID, wait, rc.pendingReason)
+			waitRestored = true
 			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: msg})
 			return
 		}
@@ -2140,21 +2249,9 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 			warning = msg
 		}
 	}
-	// The resume: the same run, the same stream context, the same binding —
-	// the middleware sees the approval and runs the call as the proposal's
-	// SUBSEQUENT attempt. The approval store is passed again, so the yes
-	// crosses the suspension.
-	runCtx, cancelRun := h.detachedRunContext(ctx)
-	if rej := h.askSub.TrySubmit(runCtx, control.Task{Run: func(taskCtx context.Context) {
-		defer cancelRun()
-		h.resumeRun(taskCtx, rc, h.r)
-	}}); rej != nil {
-		cancelRun()
-		h.terminalize(ctx, rc, content.RunFailed, content.TermFailed,
-			"too many answers in flight — try again in a moment", h.r)
-		_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: string(content.RunFailed), Warning: warning}))
-		return
-	}
+	// The call that asked is waiting: the yes reaches IT, and the guards that
+	// follow read the answer and the evidence as they stand now.
+	waitSettled = wait.settleLocked(assistant.Approved{})
 	_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: string(content.RunStreaming), Warning: warning}))
 }
 
@@ -2389,40 +2486,6 @@ func (h agentHandlers) notifyStandingAnswer(ap assistant.Approval, p approvePara
 // because the turn no longer can.
 const receiptWithoutTurnWarning = "the answer was saved, but this turn could not be told about it — you can see and undo it in Manage permissions"
 
-// resumeRun re-drives a suspended run after the person's yes: the run
-// streams again (awaiting_approval → streaming), the Ask resumes from the
-// engine's checkpoint with the approval stored, and the stream runs to its
-// terminal state like any other.
-//
-// The grant is MINTED AGAIN here (nocx-v94ne), and that is the whole of what
-// makes "allow in this session" mean anything inside the run it was given
-// in. The run's grant was minted once, when the question was asked; the
-// answer that follows writes the session overlay (applyStandingAnswer →
-// sessionPolicyStore), and a grant minted before that write cannot see it.
-// So every further call of the same effect class in the same run asked
-// again — which is exactly what the person's answer said to stop doing.
-//
-// ADR-0020 §5 forbids MUTATING a running grant, and this does not: rc is
-// this function's own copy, nothing running holds it, and the middleware
-// for the resumed attempt is built fresh from the new value. ADR-0028 says
-// it in as many words — approval resumes "as a new attempt with a new
-// grant". The approval BINDING is untouched: its Attempt still names the
-// interrupted proposal, which is what the person answered about.
-func (h agentHandlers) resumeRun(ctx context.Context, rc askRunContext, r Responder) {
-	if h.grantFor != nil {
-		rc.grant = h.grantFor(string(rc.sessionID))
-	}
-	if err := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
-		return svc.TransitionRun(ctx, rc.runID, content.RunStreaming)
-	}); err != nil {
-		// The move was refused: the run is already terminal (closed by
-		// another path). Nothing to resume; the approval stands harmless.
-		return
-	}
-	rc.resumed = true
-	h.runAskStream(ctx, rc, r)
-}
-
 // validateAgentApproveRaw checks agent.approve's params BEFORE the handler
 // runs (registration.go — the ONE place params are checked): the full
 // binding — run, attempt, tool, call id, argument hash — is required and
@@ -2471,27 +2534,20 @@ func validateAgentCancelRaw(raw json.RawMessage) string {
 	return ""
 }
 
-// resumeRunDeclined is resumeRun for the person's NO (nocx-uvac6.1). The
-// grant is deliberately NOT re-minted here, and that is the point: the
-// standing half of a no has already written the matrix row / session overlay
-// (applyStandingAnswer), and a re-minted grant would REFUSE the effect the
-// suspended call belongs to — which undeclares its tool (ADR-0028 decision
-// 3: a refused effect is never declared), and an undeclared tool is a
-// checkpoint whose branch nobody can restore. The declined record IS the
-// run's authority for the call it was given on — and for a standing no, for
-// every retry of the same effect class in this run (DeclinedEffect) — so
-// the refusal is enforced at the middleware with the person's own sentence,
-// while the written row governs the runs that come after this one.
-func (h agentHandlers) resumeRunDeclined(ctx context.Context, rc askRunContext, r Responder) {
-	if err := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
-		return svc.TransitionRun(ctx, rc.runID, content.RunStreaming)
-	}); err != nil {
-		// The move was refused: the run is already terminal (closed by
-		// another path). Nothing to resume; the decline stands harmless.
-		return
+func validateAgentSteerRaw(raw json.RawMessage) string {
+	var p agentSteerParams
+	// Strict: the message and the run it belongs to, and nothing else. A
+	// typo'd field would otherwise be an empty message delivered to a turn.
+	if msg := decodeParamsStrict(raw, &p); msg != "" {
+		return msg
 	}
-	rc.resumed = true
-	h.runAskStream(ctx, rc, r)
+	if p.RunID <= 0 {
+		return "runId must be the backend-minted run id"
+	}
+	if strings.TrimSpace(p.Text) == "" || utf8.RuneCountInString(p.Text) > maxQuestionRunes {
+		return "text is required and bounded"
+	}
+	return ""
 }
 
 // declineKindForScope maps the wire's answer scope to the declined record's
@@ -2542,23 +2598,34 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 		}
 		state, reason, sentence, wireError = rc.control.cancelOutcome()
 	}
-	// The run is closing: nothing may resume it. Drop the stored stream
-	// context so a late agent.approve finds no pending question — and the
-	// engine's continuation with it (nocx-igu4y). Ask drops its own
-	// checkpoint on every terminal outcome IT returns from; this is the
-	// one funnel for the outcomes it does not — the person declined, the
-	// stream could not be submitted, the run was closed while its question
-	// was still open. A checkpoint nobody may resume is a copy of the
-	// run's messages held for the life of the process.
+	// The run is closing: nothing may wake a call it accepted. Drop the
+	// stored stream context so a late agent.approve finds no open question.
+	// Ask drops its own per-run state on every outcome IT returns from; this
+	// is the one funnel for the outcomes it does not — the run was closed
+	// while its question was still open.
 	h.pendingRunsMu.Lock()
 	delete(h.pendingRuns, rc.runID)
 	h.pendingRunsMu.Unlock()
 	if h.client != nil {
 		h.client.Discard(strconv.FormatInt(rc.runID, 10))
 	}
+	model := rc.model
+	var usage *content.RunUsage
+	var droppedSteers []string
+	if rc.control != nil {
+		rc.control.mu.Lock()
+		usage = rc.control.usage
+		droppedSteers = append([]string(nil), rc.control.droppedSteers...)
+		if rc.control.answeringModel != "" {
+			model = rc.control.answeringModel
+		}
+		rc.control.mu.Unlock()
+	}
 	tctx := context.WithoutCancel(ctx)
 	err := h.op.Run(tctx, func(ctx context.Context, svc capability.AgentService) error {
 		return svc.FinishAgentRun(ctx, rc.runID, content.FinishAgentRun{
+			Model:             model,
+			Usage:             usage,
 			State:             state,
 			TerminationReason: reason,
 			Error:             sentence,
@@ -2575,12 +2642,18 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 		return
 	}
 	unarmedBounds := unarmedRunLeaseSentences(rc)
+	notices := h.runNotices(rc.runID)
+	if model == "" && h.harness != nil {
+		notices = append(notices, "the agent did not report which model answered; this conversation cannot promise to keep the same model")
+	}
 	notification := agentRunState{
+		Usage:         usage,
 		RunID:         rc.runID,
 		State:         string(state),
 		DroppedDeltas: dropped,
+		DroppedSteers: droppedSteers,
 		UnarmedBounds: unarmedBounds,
-		Notices:       h.runNotices(rc.runID),
+		Notices:       notices,
 	}
 	if wireError {
 		notification.Error = sentence
@@ -2614,43 +2687,15 @@ func unarmedRunLeaseSentences(rc askRunContext) []string {
 	return sentences
 }
 
-// classifyAskFailure turns any Ask error into the run's termination reason
-// and the sentence agent.runState carries — one owner of the engine-error →
-// wire-sentence mapping (design §7: "a sentence a person reads, not a Go
-// error string").
-//
-// Nothing here appends err.Error() (nocx-avogl.3). It used to, in the default
-// arm, and what a person saw was eino's own stringification:
-//
-//	the model failed to answer: [NodeRunError] failed to stream tool call
-//	call_7947...: agent policy: tool call refused
-//	node path: [node_1, ToolNode]
-//
-// `NodeRunError`, `node path`, `ToolNode` and the call id are the framework's
-// internals; they say nothing a person can act on and they are not ours. The
-// framework's text is not thrown away — runAskStream logs it once, with the
-// run id, at the boundary that catches it — but it never travels on the wire.
-//
-// A cause per sentence, deliberately: one message for three causes is how a
-// cause stops being findable. Every arm is reached by a TYPE, never by a
-// string match against the framework's text — the typed chain survives eino.
-// A REFUSAL has no arm here: since nocx-uvac6.1 a refusal is the call's
-// result, not an error, so it never reaches this function at all.
-func classifyAskFailure(err error, model string) (content.TerminationReason, string) {
-	// The engine's own failure sentence: the endpoint answered, and did not
-	// answer (a StreamError is nocx's type, never the framework's). It is
-	// the FIRST arm because it is the most specific thing Ask can return
-	// about itself.
-	var se *assistant.StreamError
-	if errors.As(err, &se) {
-		return content.TermFailed, se.Message
+// classifyAskFailure maps harness and tool-authority failures to a durable
+// termination reason and a sentence safe to display on the wire.
+func classifyAskFailure(err error, _ string) (content.TerminationReason, string) {
+	var agentFailure *agentharness.TurnError
+	if errors.As(err, &agentFailure) {
+		return content.TermFailed, agentFailure.Reason
 	}
-	// The endpoint returned a complete textual tool-call envelope instead of
-	// a native call. The stream itself succeeded, so this belongs here as a
-	// typed semantic failure rather than in the transport-error arms below.
-	var envelopeErr *assistant.UnexecutedToolCallError
-	if errors.As(err, &envelopeErr) {
-		return content.TermFailed, assistant.UnexecutedToolCallSentence
+	if errors.Is(err, agentharness.ErrCancelled) {
+		return content.TermUserKilled, "the person stopped this answer"
 	}
 	// The run lease (ADR-0020 decision 2) fired: the sentence names WHICH
 	// bound ended the run, so the block says why — the ledger already
@@ -2681,6 +2726,14 @@ func classifyAskFailure(err error, model string) (content.TerminationReason, str
 	if errors.As(err, &toolErr) {
 		return content.TermFailed, "the assistant's " + toolErr.Tool + " call did not finish: " + toolErr.Message()
 	}
+	// A person's no to a SCREEN's question about a result: the bytes exist
+	// and will not leave, so there is nothing to continue the call with and
+	// the run ends (ADR-anntnxdj §3). It is not a failure of the agent — it
+	// is the person's decision — and the run says so as agent-declined.
+	var declined *assistant.ScreenDeclinedError
+	if errors.As(err, &declined) {
+		return content.TermAgentDeclined, "the person declined to send the result to the model"
+	}
 	// Cause 1c: the egress gate could not inspect a tool result, so the
 	// policy withheld it and failed the run closed. This arm follows the
 	// tool-failure arm because both happen after execution, but it must name
@@ -2700,7 +2753,7 @@ func classifyAskFailure(err error, model string) (content.TerminationReason, str
 		if errors.Is(err, vault.ErrVaultSealed) {
 			return content.TermFailed, "the vault is sealed. Unlock it in Settings → Vault, then ask again."
 		}
-		return content.TermFailed, assistant.EgressScreeningFailureSentence
+		return content.TermFailed, "nocx could not check the tool result for secrets, so it was not sent to the agent. Unlock the vault and ask again."
 	}
 
 	// Cause 2: the model produced a tool call the engine cannot act on — a
@@ -2732,23 +2785,7 @@ func classifyAskFailure(err error, model string) (content.TerminationReason, str
 	case errors.Is(err, context.DeadlineExceeded):
 		return content.TermTimeout, "the model did not answer in time"
 	}
-	if sentence, ok := assistant.EndpointErrorSentence(err, model); ok {
-		return content.TermFailed, sentence
-	}
-	// Cause 3: the request to the model endpoint never completed — a dial
-	// that failed, a TLS handshake that did not, a connection that dropped
-	// mid-request. Checked AFTER context.Canceled and context.DeadlineExceeded
-	// for the same reason the lease is checked before them: a cancelled or
-	// timed-out request in flight comes back as a *url.Error WRAPPING the
-	// context error, so matching *url.Error first would report every lost
-	// connection and every deadline as an unreachable endpoint.
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return content.TermFailed, "nocx could not reach the model endpoint. Check that the endpoint's address is right and that it is running, then ask again."
-	}
-	// Anything else. It still says nothing eino wrote: the trace is in the
-	// log, named there so a person can find it.
-	return content.TermFailed, assistant.UnexplainedFailureSentence
+	return content.TermFailed, "the agent could not finish this answer. Check the agent in Settings, then ask again."
 }
 
 // answerError maps ask transaction failures to JSON-RPC errors. A conflict
@@ -2838,103 +2875,24 @@ func validateAgentAsk(p agentAskParams) (content.AgentAsk, []assistant.AttachedC
 	return in, attached, ""
 }
 
-// priorTurns reads the pane's thread before this run, oldest first. The
-// ledger owns the complete read and its ordering; transport only crosses the
-// capability seam once and returns that projection to context assembly.
-func (h agentHandlers) priorTurns(ctx context.Context, rc askRunContext) ([]content.PriorTurn, error) {
-	if rc.paneID == nil || *rc.paneID == "" {
-		return nil, nil
-	}
-	var prior []content.PriorTurn
-	err := h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
-		var err error
-		prior, err = svc.PriorTurns(ctx, *rc.paneID, rc.entryID)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return prior, nil
-}
-
-// proseGoneNotice is what an earlier turn says instead of its answer when
-// retention has taken the text. It is a STATED ABSENCE and not a hole: the
-// question above it is in the conversation either way, so leaving the answer
-// out entirely would read as "that question was never answered", and inventing
-// or paraphrasing one would be worse still. AGENTS.md: a soft degrade must be
-// visible, not silent — and the surface it has to be visible on here is the
-// model's own context, because that is who reads this message.
-const proseGoneNotice = "[the text of this answer is no longer stored: retention evicted it]"
-
-// proseUnexecutedToolCallNotice replaces a stored envelope in the next
-// question's context. Showing the provider markup again would invite the
-// model to treat an unexecuted request as an earlier assistant turn.
-const proseUnexecutedToolCallNotice = "[this answer was not usable: the model asked for a tool in a form nocx could not act on]"
-
-// proseCutShortNotice marks a partial answer AS partial. Which it is — a real
-// message or an unfinished attempt — is a fact about the run's state and never
-// about how much text there is: an interrupted run leaves exactly the rows a
-// finished one leaves, so a reader with only the text cannot tell.
-const proseCutShortNotice = "[this answer was cut short: the run did not finish]"
-
-// priorAnswerMessage is one earlier turn's answer as the model is told it, and
-// the bool is whether there is anything to tell. It is the whole of the
-// mapping from a stored turn to a Message — the ARRANGEMENT (which run, what
-// order, whether the text survives) is the ledger's and has already happened.
-//
-// Four states, and each is said rather than inferred:
-//
-//   - the run finished and printed prose → the prose, whole, in seat order.
-//   - the run printed prose and did NOT finish → the prose, marked partial.
-//   - the prose was evicted → the sentence that says so, never a hole.
-//   - the run printed nothing → nothing. Not a degrade and not a loss: an
-//     answer that was never written has no text to miss, and a marker there
-//     would claim one was.
-func priorAnswerMessage(p content.TurnProse) (string, bool) {
-	if p.Text != "" && assistant.IsUnexecutedToolCallEnvelope(p.Text) {
-		// The envelope predicate leads because replay safety does not depend
-		// on the recorded state: any state can carry stored prose, and this
-		// prose is never a usable assistant answer. State only chooses the
-		// wording for ordinary non-completed prose below.
-		return proseUnexecutedToolCallNotice, true
-	}
-	if p.Evicted {
-		return proseGoneNotice, true
-	}
-	if p.Text == "" {
-		return "", false
-	}
-	if p.State == content.RunCompleted {
-		return p.Text, true
-	}
-	return p.Text + "\n\n" + proseCutShortNotice, true
-}
-
-func derefOrEmpty(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 // ── registration ──────────────────────────────────────────────────────────
 
 // agentSpecs declares the agent.* control methods on the CONTENT operation
 // queue (the ask transaction is the ledger — ADR-0019's one writer — so it
 // shares the content domain's gate and queue).
-func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control.Admission, configOp capability.ConfigOperation, endpointWired bool, noteOp capability.NoteOperation, snippetOp capability.SnippetOperation, skills assistant.SkillLibrary, agentTools agenttools.Registry, credentials credential.Resolver, client assistant.Client, askSub control.Submission) []methodSpec {
+func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control.Admission, configOp capability.ConfigOperation, noteOp capability.NoteOperation, snippetOp capability.SnippetOperation, agentTools agenttools.Registry, client assistant.Client, askSub control.Submission, files filesRoute) []methodSpec {
 	var agentOp capability.AgentOperation
 	if s.contentDB != nil {
 		agentOp = capability.NewAgentOperation(contentGate, s.contentDB)
-	}
-	var dumpOp capability.LedgerOperation
-	if s.contentDB != nil {
-		dumpOp = capability.NewLedgerOperation(contentGate, s.contentDB)
 	}
 	var attemptLedger assistant.AttemptLedger
 	if s.contentDB != nil {
 		attemptLedger = s.contentDB.Ledger()
 	}
+	// The assistant's route to the pane's files is the same two operations —
+	// or neither, when no provider factory is wired. See
+	// filesOperationsForAgent: the honest refusal, not a nil dereference.
+	filesOpen, filesBind := filesOperationsForAgent(files)
 	// buildFor is every dependency an agent handler has EXCEPT the two that
 	// only a connection can supply. It is split out because the run-stopping
 	// path has a caller that is not on the agent lane: policy.setRule and
@@ -2945,16 +2903,18 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 	// to read another field.
 	buildFor := func(r Responder) agentHandlers {
 		return agentHandlers{
-			op: agentOp, dumpOp: dumpOp, configOp: configOp, endpointWired: endpointWired,
-			noteOp: noteOp, snippetOp: snippetOp, skills: skills, agentTools: agentTools,
-			credentials: credentials, client: client, askSub: askSub,
+			op: agentOp, configOp: configOp,
+			noteOp: noteOp, snippetOp: snippetOp, agentTools: agentTools,
+			client: client, askSub: askSub,
+			harness: s.agentHarness, harnessID: s.agentHarnessID,
 			fetcher: s.agentFetcher, attemptLedger: attemptLedger, grantFor: s.runGrantFor,
 			requester: s, screenCapture: s, sessions: s, expansions: s, scripts: s, knownMaterial: s.agentKnownMaterial,
+			filesOpen: filesOpen, filesBind: filesBind,
 			workerStore: s.workerStore, paneAccessBinder: s.paneAccessBinder,
 			approvals: s.agentApprovals, pendingRuns: s.pendingRuns,
 			pendingRunsMu:        &s.pendingRunsMu,
-			personalInstructions: s.personalInstructionsText, skillsEnabled: s.skillsEnabled,
-			sessionPolicy: s.sessionPolicy, globalPolicy: s.agentPolicy,
+			personalInstructions: s.personalInstructionsText,
+			sessionPolicy:        s.sessionPolicy, globalPolicy: s.agentPolicy,
 			log: s.log, r: r,
 		}
 	}
@@ -2975,6 +2935,10 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 		return h
 	}
 	return []methodSpec{
+		reg(contentSub, catalog.OpAgentStatus, params(validateHarnessStatusRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			h := build(w, state, r)
+			return h.handleHarnessStatus
+		}),
 		reg(contentSub, catalog.OpAgentAsk, params(validateAgentAskRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleAsk(ctx, req) }
@@ -2983,13 +2947,13 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			h := build(w, state, r)
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleCancel(ctx, req) }
 		}),
+		reg(contentSub, catalog.OpAgentSteer, params(validateAgentSteerRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			h := build(w, state, r)
+			return func(ctx context.Context, req jsonrpcRequest) { h.handleSteer(ctx, req) }
+		}),
 		reg(contentSub, catalog.OpAgentApprove, params(validateAgentApproveRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleApprove(ctx, req) }
-		}),
-		regResponder(contentSub, catalog.OpAgentDump, params(validateAgentDumpRaw), func(r Responder) handlerFunc {
-			h := agentDumpHandlers{op: dumpOp, r: r}
-			return func(ctx context.Context, req jsonrpcRequest) { h.handle(ctx, req) }
 		}),
 	}
 }
@@ -3166,8 +3130,8 @@ func (s *WSServer) StopRunsForRevokedAnswer(
 			continue
 		}
 		runCtx, _ := log.StartTrace(ctx, runTrace(id))
-		rc.control.cancelRunLeases()
-		rc.control.cancelContext()
+		rc.control.cancelRunLeases(content.TermAnswerRevoked)
+		rc.control.cancelContext(content.TermAnswerRevoked)
 		rc.control.finishCancel(content.RunCancelled, content.TermAnswerRevoked, sentence, true)
 		h.terminalize(runCtx, rc, content.RunCancelled, content.TermAnswerRevoked, sentence, r)
 		stopped = append(stopped, id)
@@ -3176,8 +3140,8 @@ func (s *WSServer) StopRunsForRevokedAnswer(
 }
 
 // runTrace is the id of one agent exchange — the run — as every log line
-// belonging to it names it. One derivation, so the ask, the approval and
-// the resume cannot disagree about which exchange they are part of.
+// belonging to it names it. One derivation, so the ask, the question and the
+// answer cannot disagree about which exchange they are part of.
 //
 // It is DERIVED rather than minted because the exchange outlives the frame:
 // an ask parks, a person answers eight seconds later on a different request,

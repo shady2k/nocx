@@ -5,10 +5,10 @@ package app
 // # What this file is
 //
 // Every shell question this process used to answer by dialing ssh itself — what
-// platform is this host, where is its home, which ports are listening, what
+// platform is this host, where is its home, what
 // does its shell think the line should be, which commands are on its PATH — is
 // now a named op this machine's helper answers (`ssh.uname`, `ssh.home`,
-// `ssh.sample-ports`, `ssh.completion`, `ssh.command-names`, on a lease the
+// `ssh.completion`, `ssh.command-names`, on a lease the
 // coordinator holds). This is the adapter layer that turns each consumer's own
 // narrow seam into that op, and it exists for the reason every adapter in this
 // package does: the feature packages must not import the helper client, and the
@@ -17,10 +17,9 @@ package app
 //
 // # The consumer keeps its seam; only the transport underneath moves
 //
-// internal/discovery still owns its ladder, its framing rule and its five
-// states; internal/completion still owns its parser and its soft failures;
+// internal/completion still owns its parser and its soft failures;
 // internal/commandnames still owns its cache and its deadlines. What changed is
-// what answers `Sample`, `Complete` and `Enumerate`: a lease on the helper's
+// what answers `Complete` and `Enumerate`: a lease on the helper's
 // pooled connection, and no command composed here at all — the text lives in
 // internal/remoteprobe, which the helper links too.
 //
@@ -39,12 +38,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/shady2k/nocx/internal/commandnames"
 	"github.com/shady2k/nocx/internal/completion"
-	"github.com/shady2k/nocx/internal/discovery"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/probeoutcome"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -133,6 +133,7 @@ func (p *helperProbes) acquire(ctx context.Context, host string, opts ...ssh.Con
 		return nil, err
 	}
 	lease, err := helper.AcquireProbeLease(ctx, proto.LeaseParams{
+		HostKeyFingerprint: hostKeyPinFromOptions(opts),
 		// The resolved destination, converted by the ONE conversion
 		// (ssh.WireDestination): the address, the account, the credential
 		// reference and the ROUTE. A probe of a host behind a jump host runs
@@ -154,14 +155,12 @@ func (p *helperProbes) acquire(ctx context.Context, host string, opts ...ssh.Con
 	return &helperProbeLease{lease: lease}, nil
 }
 
-// Lease answers discovery's Connector: one lease per target, held for as long
-// as the target's detector lives.
-//
-// It is the interface method itself rather than a wrapper around one, because
-// what discovery acquires and what this holds are the same thing: a reference to
-// a pooled connection that reports its own death.
-func (p *helperProbes) Lease(ctx context.Context, host string, opts ...ssh.ConnectOption) (discovery.Lease, error) {
-	return p.acquire(ctx, host, opts...)
+func hostKeyPinFromOptions(opts []ssh.ConnectOption) string {
+	var cfg ssh.ConnectConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	return cfg.HostKeyFingerprint
 }
 
 // HelperCompletionProvider answers completion's ProbeConnProvider: one lease per
@@ -198,6 +197,35 @@ func (p *helperProbes) HelperPlatformProbe(ctx context.Context, host string, opt
 	return &platformLease{helperProbeLease: l, host: host}, nil
 }
 
+// HelperInflate decompresses one file in place on a host, through this
+// machine's helper and the host's own gzip (nocx-evj4b.1.3).
+//
+// IT LEASES FOR ITSELF, AND THAT IS THE SHAPE THE INSTALL WANTS: the install
+// already holds an SFTP lease, and this is a second reference on the same pooled
+// connection — acquired, used for one command, released. A caller that is not a
+// lease keeps no vocabulary for pooled references, and the helper's pool is what
+// makes the second reference cost no second authentication.
+//
+// No error means the file was decompressed and the `.gz` is gone; EVERY failure
+// — no gzip, an exec refused, a connection gone — is reported to the caller,
+// whose answer is the plain upload the install had before this existed.
+func (p *helperProbes) HelperInflate(ctx context.Context, host, path string, opts ...ssh.ConnectOption) error {
+	l, err := p.acquire(ctx, host, opts...)
+	if err != nil {
+		return fmt.Errorf("inflate lease for %s: %w", host, err)
+	}
+	defer func() { _ = l.Close() }()
+	res, err := l.Inflate(ctx, path)
+	if err != nil {
+		return fmt.Errorf("inflate %s on %s: %w", path, host, err)
+	}
+	if res.ExitStatus != 0 {
+		return fmt.Errorf("inflate %s on %s: command exited %d: %s",
+			path, host, res.ExitStatus, strings.TrimSpace(string(res.Stderr)))
+	}
+	return nil
+}
+
 // probeCommands is the lease as everything in this package uses it: the named
 // probes, the identity the install path keys consent by, and the lifetime
 // signals. It is an interface so the adapters above can be driven without a
@@ -205,11 +233,11 @@ func (p *helperProbes) HelperPlatformProbe(ctx context.Context, host string, opt
 // that had to stand up a daemon to ask "does an unknown command reach the wire"
 // is a test nobody writes.
 type probeCommands interface {
-	Uname(ctx context.Context) (*remoteprobe.Result, error)
+	Uname(ctx context.Context) (*probeoutcome.Result, error)
 	Home(ctx context.Context) (string, error)
-	SamplePorts(ctx context.Context, probe remoteprobe.PortProbe) (*remoteprobe.Result, error)
-	Completion(ctx context.Context, cwd, line string, pos, limit int, nonce string) (*remoteprobe.Result, error)
-	CommandNames(ctx context.Context, phase remoteprobe.CommandNamesPhase, nonce string) (*remoteprobe.Result, error)
+	Completion(ctx context.Context, cwd, line string, pos, limit int, nonce string) (*probeoutcome.Result, error)
+	CommandNames(ctx context.Context, phase proto.CommandNamesPhase, nonce string) (*probeoutcome.Result, error)
+	Inflate(ctx context.Context, path string) (*probeoutcome.Result, error)
 	Fingerprint() string
 	Done() <-chan struct{}
 	LostErr() error
@@ -232,18 +260,12 @@ type helperProbeLease struct {
 // pooled connection (helper_publish.go).
 func (l *helperProbeLease) Home(ctx context.Context) (string, error) { return l.lease.Home(ctx) }
 
-// Sample answers discovery's ExecConn: one rung of the port ladder, named.
-func (l *helperProbeLease) Sample(ctx context.Context, probe discovery.ProbeName) (*discovery.ExecResult, error) {
-	return l.lease.SamplePorts(ctx, probe)
+// Inflate decompresses one file in place on the far host (nocx-evj4b.1.3), for
+// the install's one caller. The exit status is the host's answer and the caller
+// reads it.
+func (l *helperProbeLease) Inflate(ctx context.Context, path string) (*probeoutcome.Result, error) {
+	return l.lease.Inflate(ctx, path)
 }
-
-// Done and LostErr are discovery's connection-loss signal, which the scheduler
-// watches. They are the client lease's own, unchanged: the helper's pooled
-// connection is what dies, and the lease learns it either when the coordinator's
-// connection to the helper drops or when a probe comes back saying the far
-// transport is gone.
-func (l *helperProbeLease) Done() <-chan struct{} { return l.lease.Done() }
-func (l *helperProbeLease) LostErr() error        { return l.lease.LostErr() }
 
 // Complete answers completion's ProbeConn: one completion probe, with the typed
 // arguments the fixed script takes.
@@ -253,7 +275,7 @@ func (l *helperProbeLease) Complete(ctx context.Context, probe completion.Comple
 
 // Enumerate answers commandnames' ExecConn: one half of the PATH enumeration.
 func (l *helperProbeLease) Enumerate(ctx context.Context, phase commandnames.Phase, nonce string) (*commandnames.ExecResult, error) {
-	return l.lease.CommandNames(ctx, phase, nonce)
+	return l.lease.CommandNames(ctx, proto.CommandNamesPhase(phase), nonce)
 }
 
 // Close releases the lease: the helper drops its pooled reference and this
@@ -268,6 +290,9 @@ type platformLease struct {
 	*helperProbeLease
 	host string
 }
+
+func (l *platformLease) Done() <-chan struct{} { return l.lease.Done() }
+func (l *platformLease) LostErr() error        { return l.lease.LostErr() }
 
 // HostKeyFingerprint is the target host's host-key fingerprint as observed at
 // dial time — the value the install path keys a consent decision by (ADR-0023),
@@ -320,6 +345,10 @@ func translateProbeRefusal(host string, err error) error {
 		return fmt.Errorf("ssh: probe lease for %s: %w", host, err)
 	}
 	switch refusal.Code {
+	case proto.ErrCodeHostKeyPinMismatch:
+		return fmt.Errorf("ssh: probe lease for %s: %w", host, err)
+	case proto.ErrCodeKnownHostsInvalid:
+		return knownHostsErrorFromHelperRefusal(err)
 	case string(proto.ProbeHostKeyUnknown):
 		if ev, ok := decodeHostKeyEvidence(refusal.Details); ok {
 			return &ssh.ErrUnknownHostKey{

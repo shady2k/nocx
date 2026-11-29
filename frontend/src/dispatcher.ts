@@ -10,6 +10,7 @@ import type {
   EndpointResult,
 } from './endpoint'
 import type { TransportPingResult } from './generated/transport.ping'
+import type { PaneReconnect } from './generated/pane.reconnect'
 import type { OperationExpired } from './generated/operation.expired'
 import { callOperationDeclaration } from './generated/operations'
 import type { TransportCreditResult } from './generated/transport.credit'
@@ -56,6 +57,43 @@ export class RpcError extends Error {
   }
 }
 
+/** The typed cause a JSON-RPC refusal carried in its `data` — its schema's
+ *  `reason` — or null when it carried none. Shape first: a bare code is never
+ *  the answer, because one code is shared by every refusal of a shape.
+ *
+ *  The type parameter is the schema's own reason union, so a caller names the
+ *  vocabulary it is asking about (`contracts/git.error.schema.json`,
+ *  `contracts/tunnel.error.schema.json`). This is the ONE accessor for that
+ *  field: the Git store, the Ports panel and the palette's forward all read a
+ *  refusal through it, so "this failure carries a typed cause" is decided in
+ *  one place — never by matching a message. */
+export function rpcRefusalCause<T extends string>(e: unknown): T | null {
+  if (!(e instanceof RpcError)) return null
+  const data = e.data
+  if (typeof data !== 'object' || data === null) return null
+  const reason = (data as { reason?: unknown }).reason
+  return typeof reason === 'string' ? (reason as T) : null
+}
+
+/**
+ * A call could not be made because no control socket was open, or was
+ * settled without an answer because the socket closed under it.
+ *
+ * It exists so a surface can say "the connection was lost" from the SHAPE of
+ * the failure rather than from its sentence: `dispatcher.call` used to reject
+ * these with a bare `Error('not connected')`/'ws closed', and the Git panel
+ * read the text with a regex to tell a lost connection from a refused
+ * mutation (AGENTS.md's typed-discriminator rule, nocx-oalo1.6.3). The
+ * message stays the same words, because it is still a useful diagnostic and
+ * older call sites print it; identity is now the class.
+ */
+export class TransportUnavailableError extends Error {
+  constructor(message = 'not connected') {
+    super(message)
+    this.name = 'TransportUnavailableError'
+  }
+}
+
 /** A vault prompt was dismissed by the person who initiated the operation. */
 export class VaultOperationCancelledError extends Error {
   constructor() {
@@ -84,6 +122,17 @@ export type CallOrigin = 'person' | 'background'
 export interface CallOptions {
   intent?: RpcIntent
   origin?: CallOrigin
+  /**
+   * Told the moment THIS call is announced as a person's operation, with the
+   * view the Operations source draws its row from — including the cancel that
+   * withdraws it (nocx-q9od5). It exists for the caller that owns the surface
+   * being waited on: a pane showing what its own open is doing needs its own
+   * call's id, and the announce is the only place the id is minted.
+   *
+   * Not called for a call that is not announced (a report, background work),
+   * and not called twice.
+   */
+  announced?: (call: PendingCallView) => void
 }
 
 /**
@@ -194,6 +243,10 @@ interface CallSlot {
   members: Set<CallMember>
   /** Whether the Operations source was told about this slot. */
   announced: boolean
+  /** Callers told when this slot was announced (CallOptions.announced), one
+   *  per member that asked. Kept on the slot because the announce happens
+   *  once while the slot outlives it. */
+  announceWatchers: ((call: PendingCallView) => void)[]
   startedAt: number
   state: 'queued' | 'sent' | 'done'
   /** The id the BACKEND is working on; null while queued or awaiting an
@@ -680,6 +733,18 @@ export class Dispatcher {
     }
   }
 
+  call(
+    method: 'pane.reconnect',
+    params: unknown,
+    signal?: AbortSignal,
+    options?: CallOptions,
+  ): Promise<PaneReconnect>
+  call<T = unknown>(
+    method: string,
+    params: unknown,
+    signal?: AbortSignal,
+    options?: CallOptions,
+  ): Promise<T>
   call<T = unknown>(
     method: string,
     params: unknown,
@@ -691,7 +756,7 @@ export class Dispatcher {
     return new Promise<T>((resolve, reject) => {
       const ws = this.ws
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('not connected'))
+        reject(new TransportUnavailableError())
         return
       }
       const member: CallMember = {
@@ -708,7 +773,9 @@ export class Dispatcher {
       const key = mergeKey(method, params, intent, origin)
       const joined = key === null ? undefined : this.groups.get(key)
       if (joined !== undefined && joined.state !== 'done') {
+        if (options.announced !== undefined) joined.announceWatchers.push(options.announced)
         this.attach(joined, member, signal)
+        this.answerWatchers(joined)
         return
       }
       const slot: CallSlot = {
@@ -720,6 +787,10 @@ export class Dispatcher {
         key,
         members: new Set(),
         announced: false,
+        // The watcher rides the slot rather than the member: announce fires
+        // once, and a slot that joins one already announced is answered by
+        // announceWatching below.
+        announceWatchers: options.announced === undefined ? [] : [options.announced],
         startedAt: Date.now(),
         state: 'queued',
         wireID: null,
@@ -796,14 +867,35 @@ export class Dispatcher {
     if (slot.announced || slot.state === 'done') return
     if (slot.intent !== 'operation' || slot.origin !== 'person') return
     slot.announced = true
-    const call: PendingCallView = {
+    const call = this.viewOf(slot)
+    for (const handler of this.callPendingHandlers) handler(call)
+    this.deliverToWatchers(slot, call)
+  }
+
+  /** Answer the callers that asked to be told (CallOptions.announced) when
+   *  their call is one the Operations source was told about. A call that is
+   *  never announced never answers them: a background read has no row, and a
+   *  pane that asked about one must not invent it. */
+  private answerWatchers(slot: CallSlot): void {
+    if (!slot.announced || slot.state === 'done') return
+    this.deliverToWatchers(slot, this.viewOf(slot))
+  }
+
+  private deliverToWatchers(slot: CallSlot, call: PendingCallView): void {
+    const watchers = slot.announceWatchers
+    if (watchers.length === 0) return
+    slot.announceWatchers = []
+    for (const watcher of watchers) watcher(call)
+  }
+
+  private viewOf(slot: CallSlot): PendingCallView {
+    return {
       id: slot.observeID,
       method: slot.method,
       startedAt: slot.startedAt,
       mutation: slot.mutation,
       cancel: () => this.cancel(slot.observeID),
     }
-    for (const handler of this.callPendingHandlers) handler(call)
   }
 
   /** Put a slot where it belongs: on the wire if it may go now, otherwise in
@@ -855,7 +947,7 @@ export class Dispatcher {
   private send(slot: CallSlot): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      this.settleSlot(slot, new Error('not connected'))
+      this.settleSlot(slot, new TransportUnavailableError())
       return
     }
     this.removeFromQueue(slot)
@@ -1254,9 +1346,9 @@ export class Dispatcher {
   // request used to stand the heartbeat down, on the reasoning that a call in
   // flight proves the connection alive: true of the connection, false of the
   // server's deadline, and a pending request is exactly the state in which the
-  // client sends nothing — so a skills.audit, which is a model reading a whole
-  // bundle, died at thirty seconds and took every other call on the socket with
-  // it. A frame the server SENT used to re-arm it for the same reason and with
+  // client sends nothing — so a backup.restore, which writes several
+  // documents, died at thirty seconds and took every other call on the socket
+  // with it. A frame the server SENT used to re-arm it for the same reason and with
   // the same flaw. transport.ping rides the immediate submission and is
   // answered on the read loop, so it comes back while the control lane is busy;
   // there is nothing to stand down for.
@@ -1475,7 +1567,7 @@ export class Dispatcher {
     this.resetCredit()
     this.queue = []
     for (const slot of [...this.slots.values()]) {
-      this.settleSlot(slot, new Error(reason), undefined, 'no-answer')
+      this.settleSlot(slot, new TransportUnavailableError(reason), undefined, 'no-answer')
     }
     this.slots.clear()
     this.pending.clear()

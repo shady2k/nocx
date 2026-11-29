@@ -179,6 +179,8 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'connections.test',
       'connections.trustHostKey',
       'connections.setIntegrationMethod',
+      'connections.hostMode',
+      'connections.setHostMode',
       'connections.passwordResolved',
       'sessions.status',
       'sshConfig.aliases',
@@ -192,12 +194,6 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'settings.secretExists',
       'roles.list',
       'roles.assign',
-      'roles.setDefault',
-      'endpoints.list',
-      'endpoints.create',
-      'endpoints.update',
-      'endpoints.delete',
-      'endpoints.probe',
       'app.about',
       'app.diagnostics',
     ],
@@ -272,34 +268,13 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       retry: 'the same control',
     },
   },
-  // ── skills
-  {
-    methods: [
-      'skills.list',
-      'skills.file',
-      'skills.files',
-      'skills.audit',
-      'skills.check',
-      'skills.scan',
-      'skills.setEnabled',
-      'skills.setPin',
-      'skills.approve',
-      'skills.remove',
-    ],
-    origin: 'person',
-    report: {
-      kind: 'own-state',
-      where: 'the skills surface’s own error line',
-      retry: 'the same control',
-    },
-  },
   // ── assistant and agent
   {
     methods: [
       'agent.ask',
       'agent.approve',
       'agent.cancel',
-      'agent.dump',
+      'agent.steer',
       'agent.status',
       'agent.emitting',
       'agent.calibration',
@@ -315,6 +290,8 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'agentRecords.list',
       'agentRecords.save',
       'agentRecords.remove',
+      'agentRecords.detect',
+      'agentRecords.catalogue',
       'policy.get',
       'policy.set',
       'policy.classify',
@@ -337,6 +314,8 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'session.historyPage',
       'session.recoveryStatus',
       'open',
+      'pane.reconnect',
+      'connection.helperRefresh',
       'attach',
       'detach',
       'close',
@@ -361,7 +340,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
         'terminal-content: the pane’s own connection/overlay state, or the action’s own outcome',
       retry: 'the overlay’s Retry, or the same control',
     },
-    note: "The pane's bookkeeping (attach, detach, close, resize, sessions.live, sessions.inventory, fs.*, shell.commandNames) is BACKGROUND: it is the pane's own machinery, and the person's recovery is the connection overlay. session.open and session.intent, shell.integrate and the footprint calls are PERSON.",
+    note: "The pane's bookkeeping (attach, detach, close, resize, sessions.live, sessions.inventory, fs.*, shell.commandNames) is BACKGROUND: it is the pane's own machinery, and the person's recovery is the connection overlay. session.open and session.intent, shell.integrate, the footprint calls, pane.reconnect and connection.helperRefresh are PERSON.",
   },
   // ── layout, tabs, panes, workspaces, uistate
   {
@@ -376,6 +355,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'tabs.pin',
       'tabs.recolour',
       'tabs.reorder',
+      'tabs.setPanel',
       'workspaces.create',
       'workspaces.close',
       'workspaces.rename',
@@ -454,7 +434,16 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       where: 'ports panel: its own listing failure, named',
       retry: 'Refresh',
     },
-    note: "ports.sample is the panel's poll and is BACKGROUND while it is on screen; ports.visible is its own bookkeeping.",
+    note: 'ports.status is the panel poll. ports.sample is the Refresh action. ports.visible is bookkeeping.',
+  },
+  {
+    methods: ['tunnel.list'],
+    origin: 'background',
+    report: {
+      kind: 'background',
+      where:
+        'the ports panel keeps the last forward records and reads again on the next visible tick',
+    },
   },
   // ── dialog
   {

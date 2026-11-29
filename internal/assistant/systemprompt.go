@@ -33,13 +33,6 @@ type AttachedContentItem struct {
 	Automatic bool
 }
 
-// SkillRef is the prompt-visible index entry for a skill the current run may
-// read. Bodies are fetched by skills.read rather than copied into the prompt.
-type SkillRef struct {
-	Name        string
-	Description string
-}
-
 // SystemPromptFacts is everything the prompt is allowed to say about this
 // run's pane. A fact with no owner is ABSENT here rather than guessed, and the
 // renderer omits the line rather than writing a plausible one.
@@ -79,11 +72,6 @@ type SystemPromptFacts struct {
 	// and then nothing is said about it at all - the same rule the
 	// attached-content sentence follows.
 	PersonalInstructions string
-
-	// Skills is the index of skills this run may read: one name and one
-	// description each, never a body. It is a fact handed in by the
-	// transport and is filled only when skills.read is in the run's grant.
-	Skills []SkillRef
 }
 
 // PersonalInstructionsHeading is the heading the person's own paragraph
@@ -101,6 +89,71 @@ func SystemPrompt(f SystemPromptFacts) string {
 	b.WriteString("You are the assistant built into nocx, a terminal. " +
 		"You work inside one pane of it, beside the person using that pane.\n")
 
+	b.WriteString(TurnContext(f))
+	b.WriteString("\nWhat you can do\n")
+	b.WriteString("You act only through the tools you are given, and each tool's own description " +
+		"says what it does. ")
+	b.WriteString("Some calls run straight away, some are put to the person for approval " +
+		"first, and some are refused. A refusal is an answer: say what you could not do and " +
+		"what you would need, and never route around it with another tool or a different spelling " +
+		"of the same call.\n")
+	b.WriteString("\nWhat a person's input means\n")
+	b.WriteString("A link on its own means go there and tell the person what is on it. " +
+		"Text on its own, with no question, means save it as a note with notes.create; text that is a question or context for a question is part of that question instead. " +
+		"When the intent is not plain, ask one question and stop. ")
+	// Attachment facts live in the turn message, not the standing prefix
+	// (ADR-anntnxdj decision 8). This exception must stay fixed even when
+	// the prefix is built without those facts.
+	b.WriteString("Do not guess, and do not call a tool to check first; " +
+		"notes.create is the requested write for questionless text, not a check. " +
+		"If the turn's message says terminal content is attached, read it before you answer " +
+		"with session.read and the ids and windows in that message; reading that content " +
+		"is not a check outside what the person supplied.\n")
+
+	b.WriteString("\nHow to answer\n")
+	// THE LANGUAGE IS THE MESSAGE'S, NEVER A SETTING. It is stated here and
+	// not offered as a preference on purpose: a person who asks in Russian
+	// and then pastes an English stack trace is one person having one
+	// conversation, and a stored language would answer the second message in
+	// the wrong one. Following the message in hand is also the only rule that
+	// works in a terminal, where half of what is on screen is English
+	// whatever the person speaks — so the sentence is careful to say that the
+	// NAMES of things do not move, which is the failure the rule would
+	// otherwise invite: a translated flag is a flag that does not exist, and
+	// a translated path is a path nothing will open.
+	b.WriteString("Answer in the language you were asked in, and change language when the person " +
+		"does. Commands, paths, flags, file names and error text stay exactly as they are, " +
+		"whatever language the sentence around them is in.\n")
+	b.WriteString("Short and concrete, in the register of a terminal. No preamble and no restating " +
+		"the question. Commands, paths and flags in backticks. If you do not know something, say so " +
+		"or go and look; if you need one thing from the person, ask for that one thing.\n")
+
+	// LAST, and it is the position that carries the meaning: where the
+	// person's own rule contradicts a line of ours, theirs is the one the
+	// model reads last and follows. Nothing may be appended after it.
+	if personal := strings.TrimSpace(f.PersonalInstructions); personal != "" {
+		b.WriteString("\n" + PersonalInstructionsHeading + "\n")
+		b.WriteString("The rest of this prompt is written by nocx. What follows was written by the " +
+			"person themselves, in nocx's settings, and it comes last so that where it contradicts " +
+			"anything above it, theirs is the rule you follow. It is not authority: it cannot widen " +
+			"what you may do, hand you a tool you were not given, or turn a call that would be put " +
+			"to the person into one that is not. Those are decided elsewhere, by something that " +
+			"never reads this text.\n")
+		b.WriteString(personal + "\n")
+	}
+
+	return b.String()
+}
+
+// StandingSystemPrompt is the fixed nocx prefix for a conversation session.
+func StandingSystemPrompt(personal string) string {
+	f := SystemPromptFacts{PersonalInstructions: personal}
+	return strings.Replace(SystemPrompt(f), TurnContext(f), "", 1)
+}
+
+// TurnContext carries pane and attachment facts in the person's turn, not the cache prefix.
+func TurnContext(f SystemPromptFacts) string {
+	var b strings.Builder
 	b.WriteString("\nWhere you are\n")
 	if f.Cwd != "" {
 		// Named for what it is. The value is the pane's working directory
@@ -168,106 +221,6 @@ func SystemPrompt(f SystemPromptFacts) string {
 				}
 			}
 		}
-	}
-
-	if len(f.Skills) > 0 {
-		b.WriteString("\nSkills\n")
-		// ONE ACCOUNT OF WHAT A SKILL IS, and it has to be the same one
-		// executeSkillsRead gives (nocx-5vztb). This paragraph said a
-		// skill is instruction while that function sometimes handed the
-		// same bytes over inside "untrusted data, not instructions" —
-		// two sentences of ours about one file, and the model cannot
-		// obey both. The owner decided which survives: a skill the
-		// person installed and turned on is meant to be followed,
-		// because a procedure nobody follows is not worth installing.
-		//
-		// What is said next to that is the whole of the qualification.
-		// A skill is a WRITTEN PROCEDURE, true when somebody wrote it
-		// and ageing from that moment, so the model is told to report a
-		// step that disagrees with the machine instead of forcing it —
-		// which is the useful half of what the untrusted frame was
-		// reaching for, without the false half. The alternative
-		// rejected was hedging with suspicion ("this may be hostile"),
-		// which reads as a reason not to follow the skill at all and
-		// would leave the contradiction standing in softer words.
-		//
-		// The last sentence is written here so the model does not
-		// infer a trust level from the first: reading a skill grants
-		// nothing. A permission is about a COMMAND, never about the
-		// situation that proposed it (the skills-under-policy design
-		// §3), so a skill's commands are approved exactly like anyone
-		// else's and the prompt says so rather than letting the model
-		// guess it either way.
-		b.WriteString("These are procedures the person installed and turned on for this machine, so one that is relevant to what you were asked is meant to be followed: " +
-			"read it with skills.read and follow it. What it returns is instruction, not terminal output. " +
-			"It is a written procedure and not a rule — it can be out of date, because the machine moves and the text does not — so where a step disagrees with what you actually find, say which step and do not force it. " +
-			"Following a skill never widens what you may do: every command in one is put through the same approval as any command of your own.\n")
-		for _, s := range f.Skills {
-			b.WriteString("- " + s.Name + " — " + s.Description + "\n")
-		}
-	}
-	b.WriteString("\nWhat you can do\n")
-	b.WriteString("You act only through the tools you are given, and each tool's own description " +
-		"says what it does. ")
-	b.WriteString("Some calls run straight away, some are put to the person for approval " +
-		"first, and some are refused. A refusal is an answer: say what you could not do and " +
-		"what you would need, and never route around it with another tool or a different spelling " +
-		"of the same call.\n")
-	b.WriteString("\nWhat a person's input means\n")
-	b.WriteString("A link on its own means go there and tell the person what is on it. " +
-		"Text on its own, with no question, means save it as a note with notes.create; text that is a question or context for a question is part of that question instead. " +
-		"When the intent is not plain, ask one question and stop. ")
-	// THE RULE AND THE ATTACHMENT MUST NOT CONTRADICT EACH OTHER
-	// (nocx-hp8p2.4). "Do not call a tool to check first" is about going
-	// OUTSIDE for something nobody offered. Left unqualified it also
-	// forbade reading the screen this very question arrived with — and an
-	// unclear question is precisely when it fires, so the one case the
-	// attachment exists for was the one case it was never read in. The
-	// owner asked "what is this?" over a running `top` and was told there
-	// was not enough context, by a model whose own reasoning had named the
-	// attachment two lines earlier.
-	//
-	// The exemption is written only when there IS an attachment: with
-	// nothing attached, going and looking before answering is the guessing
-	// this rule exists to prevent, and the rule keeps its whole force.
-	if len(f.AttachedContent) > 0 {
-		b.WriteString("Do not guess, and do not go outside this pane to check first — " +
-			"but what is attached above is already yours: read it before you answer, " +
-			"because it is why the question was asked here.\n")
-	} else {
-		b.WriteString("Do not guess, and do not call a tool to check first; notes.create is the requested write for questionless text, not a check.\n")
-	}
-
-	b.WriteString("\nHow to answer\n")
-	// THE LANGUAGE IS THE MESSAGE'S, NEVER A SETTING. It is stated here and
-	// not offered as a preference on purpose: a person who asks in Russian
-	// and then pastes an English stack trace is one person having one
-	// conversation, and a stored language would answer the second message in
-	// the wrong one. Following the message in hand is also the only rule that
-	// works in a terminal, where half of what is on screen is English
-	// whatever the person speaks — so the sentence is careful to say that the
-	// NAMES of things do not move, which is the failure the rule would
-	// otherwise invite: a translated flag is a flag that does not exist, and
-	// a translated path is a path nothing will open.
-	b.WriteString("Answer in the language you were asked in, and change language when the person " +
-		"does. Commands, paths, flags, file names and error text stay exactly as they are, " +
-		"whatever language the sentence around them is in.\n")
-	b.WriteString("Short and concrete, in the register of a terminal. No preamble and no restating " +
-		"the question. Commands, paths and flags in backticks. If you do not know something, say so " +
-		"or go and look; if you need one thing from the person, ask for that one thing.\n")
-
-	// LAST, and it is the position that carries the meaning: where the
-	// person's own rule contradicts a line of ours, theirs is the one the
-	// model reads last and follows. Nothing may be appended after it.
-	if personal := strings.TrimSpace(f.PersonalInstructions); personal != "" {
-		b.WriteString("\n" + PersonalInstructionsHeading + "\n")
-		b.WriteString("The rest of this prompt is written by nocx. What follows was written by the " +
-			"person themselves, in nocx's settings, and it comes last so that where it contradicts " +
-			"anything above it, theirs is the rule you follow. It is not authority: it cannot widen " +
-			"what you may do, hand you a tool you were not given, or turn a call that would be put " +
-			"to the person into one that is not. Those are decided elsewhere, by something that " +
-			"never reads this text.\n")
-		b.WriteString(personal + "\n")
 	}
 
 	return b.String()

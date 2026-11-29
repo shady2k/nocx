@@ -1608,8 +1608,8 @@ func (o *localHelperOpener) bindSpawnedSession(cfg session.Config, claim string)
 	return func(ctx context.Context, entry helperclient.SessionEntry) error {
 		zero := uint64(0)
 		bind := content.Session{
-			ID:         string(entry.HostSessionID.Session),
-			Generation: string(entry.HostSessionID.Generation),
+			ID:         entry.HostSessionID.Session,
+			Generation: entry.HostSessionID.Generation,
 			Host:       cfg.Host,
 			ProfileID:  cfg.ProfileID,
 			// THE ROUTE IS THE OPEN'S OWN, resolved once by the caller that

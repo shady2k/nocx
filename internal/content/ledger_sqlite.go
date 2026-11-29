@@ -46,8 +46,8 @@ func (s *sqliteContent) CreateSession(ctx context.Context, sess Session) error {
 			return err
 		}
 		if sess.WorkspaceID == DefaultWorkspaceID {
-			if err := ensureDefaultWorkspace(ctx, s.conn(ctx)); err != nil {
-				return err
+			if werr := ensureDefaultWorkspace(ctx, s.conn(ctx)); werr != nil {
+				return werr
 			}
 		}
 		_, err = s.conn(ctx).ExecContext(ctx,
@@ -179,9 +179,11 @@ func (s *sqliteContent) SwapSessionPane(ctx context.Context, paneID, fromID, toI
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
+		n, nerr := res.RowsAffected()
+		if nerr != nil {
+			return nerr
+		}
+		if n != 1 {
 			return fmt.Errorf("content: the pane %s is not recorded on the session being replaced", paneID)
 		}
 		res, err = tx.ExecContext(ctx,
@@ -191,9 +193,11 @@ func (s *sqliteContent) SwapSessionPane(ctx context.Context, paneID, fromID, toI
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		n, err = res.RowsAffected()
+		if err != nil {
 			return err
-		} else if n != 1 {
+		}
+		if n != 1 {
 			return fmt.Errorf("content: the session %s records no binding this pane may take", toID)
 		}
 		return txEnd.commit()

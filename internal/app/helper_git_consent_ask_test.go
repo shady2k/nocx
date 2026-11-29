@@ -156,7 +156,10 @@ func TestOpenHoldingLease_GrantedResolvesWithoutAsking(t *testing.T) {
 	store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
 	r := newTestRegistry(t, provider, store)
 
-	opened, hold, selected, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	seams := &gitFarSeams{t: t, peer: provider.peer}
+	r.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	ctx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
+	opened, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 
 	if err != nil {
@@ -179,7 +182,10 @@ func TestOpenHoldingLease_GrantedMachineRetainsItsFingerprint(t *testing.T) {
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
 
-	opened, hold, selected, err := reg.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	seams := &gitFarSeams{t: t, peer: provider.peer}
+	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	ctx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
+	opened, hold, selected, err := reg.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 	if err != nil {
 		t.Fatalf("openHoldingLease: %v", err)
@@ -242,7 +248,10 @@ func TestOpenHoldingLease_AHostRecordedHelperIsServedSilently(t *testing.T) {
 	r := newTestRegistry(t, provider, store)
 	mustRecordHostMode(t, r.modes, "SHA256:fake", hostmode.Helper)
 
-	opened, hold, selected, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	seams := &gitFarSeams{t: t, peer: provider.peer}
+	r.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	ctx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
+	opened, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 
 	if err != nil {

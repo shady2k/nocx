@@ -58,7 +58,7 @@ func TestHostKeyPinHelperGitBridgeRefusesAnotherPooledHostKey(t *testing.T) {
 	store, _ := testConsentStoresFor(t, sessionPin)
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	endStandOnCleanup(t, nil, reg)
-	installed, installErr := installHelperAt(ctx, destination, opts, provider, stubArtifacts(t), deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
+	installed, installErr := installHelperFixture(ctx, destination, opts, provider, stubArtifacts(t), deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
 	if installErr != nil {
 		t.Fatal(installErr)
 	}

@@ -1049,6 +1049,7 @@ func New(opts ...Option) (*App, error) {
 	})
 	helperFactory := helperGitFactory(farHelpers, func() *panedriver.Driver { return localOpener.paneConnections() })
 	helperReg := newHostedShellRegistry(sshLeases, helperartifacts.DefaultSource, helperConsent, slogger)
+	helperReg.far = farHelpers
 	helperReg.tools = overHelper
 	helperReg.modes = hostModes
 	helperReg.registry = sess

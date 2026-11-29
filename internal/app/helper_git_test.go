@@ -1061,7 +1061,7 @@ func testConsentStoresFor(t *testing.T, fingerprints ...string) (*consent.Store,
 // registerHostedCarrier installs and opens a shell carrier without a Git binding.
 func registerHostedCarrier(t *testing.T, reg *helperRegistry, sid session.ID, hostName, fingerprint string) *hostedShellCarrier {
 	t.Helper()
-	installed, err := installHelperAt(t.Context(), hostName, nil, reg.install, reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
+	installed, err := installHelperFixture(t.Context(), hostName, nil, reg.install, reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1175,32 +1175,24 @@ func TestHelperSessionsRedialsAfterCarrierLoss(t *testing.T) {
 	}
 }
 
-// Hosted selection installs the artifact (D7); a repeat open of a complete
-// install uploads nothing. The lane names the install DIRECTORY and generation,
-// not an argv: the helper builds the command (D3). A wrong generation reaches a
-// different build's sessions; a wrong directory names a binary nobody installed.
-// Compare with deploy's layout so the test does not invent another install path.
-func TestHostedOpenInstallsArtifactAndNamesItsGenerationOnTheLane(t *testing.T) {
+// An installed artifact alone does not authorize a hosted open: the far
+// helper must already be serving this connection. Opening must not upload.
+func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
 	c := newCoordinator(t, provider)
-	first := openHostedFixture(t, c, "pane-1")
-	if provider.install == nil || !provider.install.hasCompleteInstall("/home/u") {
-		t.Fatal("hosted open did not complete the helper install")
+	if _, err := installHelperFixture(t.Context(), "host.example", nil, provider, c.reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"}); err != nil {
+		t.Fatal(err)
 	}
 	before := provider.install.uploadCount()
-	second := openHostedFixture(t, c, "pane-2")
+	_, selected, err := c.reg.OpenHosted(t.Context(), remoteConfigFor(), "")
+	if err != nil || selected {
+		t.Fatalf("open without serving lease selected=%v err=%v", selected, err)
+	}
 	if got := provider.install.uploadCount() - before; got != 0 {
-		t.Fatalf("second hosted open uploaded %d files, want 0", got)
+		t.Fatalf("hosted open uploaded %d files, want 0", got)
 	}
-	if first.Generation != syntheticArtifactHash || second.Generation != first.Generation {
-		t.Fatalf("opened generations %q, %q", first.Generation, second.Generation)
-	}
-	wantDir := path.Dir(deploy.InstalledPath("/home/u", deploy.Platform{GOOS: "linux", GOARCH: "amd64"}, syntheticArtifactHash))
-	for i := range 2 {
-		asked := provider.asked(i)
-		if string(asked.generation) != syntheticArtifactHash || asked.machine.Dir != wantDir {
-			t.Fatalf("lane %d names %+v generation %q, want %q/%q", i, asked.machine, asked.generation, wantDir, syntheticArtifactHash)
-		}
+	if provider.laneCount() != 0 {
+		t.Fatal("open without serving lease opened a lane")
 	}
 }
 

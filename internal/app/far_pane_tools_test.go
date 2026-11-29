@@ -215,6 +215,8 @@ func startFarPaneStand(t *testing.T) *farPaneStand {
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
+	seams := &gitFarSeams{t: t, peer: provider.peer}
+	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
 	tools := &fakeFarTools{}
 	reg.tools = tools
 	return &farPaneStand{reg: reg, tools: tools, spawner: spawner}
@@ -225,6 +227,7 @@ func (s *farPaneStand) open(t *testing.T, claim string) session.Session {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 	opened, selected, err := s.reg.OpenHosted(ctx, farPaneConfig(), claim)
 	if err != nil || !selected {
 		t.Fatalf("opening a pane on the far host's helper: selected=%v err=%v", selected, err)

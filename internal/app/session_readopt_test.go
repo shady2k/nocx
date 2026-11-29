@@ -373,6 +373,8 @@ func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
 	sess := session.New(log.NewSlogAdapter(discardLogger(t)), nil)
 	reg.registry = sess
+	seams := &gitFarSeams{t: t, peer: provider.peer}
+	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
 	c := &coordinator{t: t, provider: provider, reg: reg, sess: sess, consent: store}
 	// THE STAND'S PROCESS ENDS WITH THE TEST, which is what quit is, and it
 	// is registered here rather than at each of the thirty call sites for the
@@ -419,6 +421,9 @@ func (c *coordinator) quit() {
 	// package's own end-of-run dump named (nocx-1ebrs.66.1.29).
 	endSessions(c.sess)
 	endHelperChannels(c.reg)
+	if c.reg.far != nil {
+		c.reg.far.Close()
+	}
 	c.provider.awaitClosedPeers(c.t)
 }
 
@@ -430,6 +435,7 @@ func openHostedFixture(t *testing.T, c *coordinator, paneID string, beforeStart 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 	opened, selected, err := c.reg.OpenHosted(ctx, session.Config{
 		Kind: session.KindRemote, Host: "host.example", Cwd: t.TempDir(),
 		PaneID: paneID, ProfileID: "profile-1",

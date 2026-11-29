@@ -31,11 +31,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/farhelper"
 	hostsvc "github.com/shady2k/nocx/internal/git/hostsvc"
 	localgit "github.com/shady2k/nocx/internal/git/local"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
@@ -216,6 +218,8 @@ func startFarStand(t *testing.T, spawner interface {
 	store, _ := testConsentStores(t)
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
+	seams := &gitFarSeams{t: t, peer: peer}
+	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
 	t.Cleanup(func() {
 		endSessions(reg.registry)
 		endHelperChannels(reg)
@@ -238,7 +242,7 @@ func TestAFarHelperIsNotRetiredWhileItsCoordinatorIsOnItsWay(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		opened, selected, err := stand.reg.OpenHosted(context.Background(), farPaneConfig(), "claim-on-its-way")
+		opened, selected, err := stand.reg.OpenHosted(context.WithValue(t.Context(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"}), farPaneConfig(), "claim-on-its-way")
 		done <- result{opened: opened, selected: selected, err: err}
 	}()
 
@@ -284,8 +288,8 @@ func TestAFarHelperThatStopsAnsweringFailsTheOpenInsteadOfHoldingIt(t *testing.T
 	spawner := newSilentSpawner()
 	// The request stays unanswered for the length of the assertion; releasing
 	// it at the end is what lets the stand's own helper handler finish.
-	t.Cleanup(func() { close(spawner.block) })
 	stand := startFarStand(t, spawner, helpersession.ConnectedIdleGrace, func() {})
+	t.Cleanup(func() { close(spawner.block) })
 	stand.reg.tools = &immediateTools{}
 
 	type result struct {
@@ -294,7 +298,7 @@ func TestAFarHelperThatStopsAnsweringFailsTheOpenInsteadOfHoldingIt(t *testing.T
 	}
 	done := make(chan result, 1)
 	go func() {
-		_, selected, err := stand.reg.OpenHosted(context.Background(), farPaneConfig(), "claim-silent")
+		_, selected, err := stand.reg.OpenHosted(context.WithValue(t.Context(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"}), farPaneConfig(), "claim-silent")
 		done <- result{selected: selected, err: err}
 	}()
 
@@ -323,16 +327,15 @@ func TestAFarHelperThatStopsAnsweringFailsTheOpenInsteadOfHoldingIt(t *testing.T
 	if !got.selected {
 		t.Fatal("the far helper declined a destination it hosted, so the refusal says nothing about the silent helper")
 	}
-	// AND THE CHANNEL THE FAILED OPEN DIALED IS ENDED BY THE OPEN, not left for
-	// a teardown that cannot see it: this client never reached the registry,
-	// so nothing else in the product would close it, and what it holds is a
-	// lane to a helper on another machine that is serving a pane which never
-	// came (nocx-ouru5.1.8).
-	if lanes := stand.provider.laneCount(); lanes != 1 {
-		t.Fatalf("the failed open used %d lanes, want 1", lanes)
+	// The serving registry owns the shared client, not this failed open.
+	lease, ok := stand.reg.far.Serving("conn")
+	if !ok {
+		t.Fatal("failed open ended the serving helper")
 	}
-	if got := stand.provider.lane(0).closeCount(); got != 1 {
-		t.Fatalf("the lane a failed far open dialed was closed %d times, want 1 — the client it carried is in no registry, so no teardown will end it", got)
+	select {
+	case <-lease.Client().Done():
+		t.Fatal("failed open closed the shared serving client")
+	default:
 	}
 }
 
@@ -374,7 +377,7 @@ func TestAFarHelperThatRefusesTheSpawnFailsTheOpen(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		_, selected, err := stand.reg.OpenHosted(context.Background(), farPaneConfig(), "claim-refused")
+		_, selected, err := stand.reg.OpenHosted(context.WithValue(t.Context(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"}), farPaneConfig(), "claim-refused")
 		done <- result{selected: selected, err: err}
 	}()
 
@@ -446,12 +449,15 @@ func TestAFarHelperThatDiedIsReplacedByTheNextOpen(t *testing.T) {
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
 	reg.tools = &immediateTools{}
+	seams := &gitFarSeams{t: t, peer: peer}
+	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
 	t.Cleanup(func() {
 		endSessions(reg.registry)
 		endHelperChannels(reg)
 	})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 
-	first, selected, err := reg.OpenHosted(context.Background(), farPaneConfig(), "claim-before-the-kill")
+	first, selected, err := reg.OpenHosted(ctx, farPaneConfig(), "claim-before-the-kill")
 	if err != nil || !selected || first.Session == nil {
 		t.Fatalf("the first far open: selected=%v err=%v", selected, err)
 	}
@@ -464,21 +470,25 @@ func TestAFarHelperThatDiedIsReplacedByTheNextOpen(t *testing.T) {
 	}
 
 	// THE HELPER DIES: its process ends, which is its connection ending here.
-	provider.mu.Lock()
-	lanes := append([]*fakeLaneConn(nil), provider.conns...)
-	provider.mu.Unlock()
-	for _, lane := range lanes {
-		_ = lane.Close()
+	lease, ok := reg.far.Serving("conn")
+	if !ok {
+		t.Fatal("helper is not serving")
 	}
-	mu.Lock()
-	for _, svc := range services {
-		svc.Close()
+	_ = lease.Client().Close()
+	waittest.WaitFor(t, "helper loss", func() bool {
+		axis, _ := reg.far.Axis("conn")
+		return axis.Reason == farhelper.ReasonHelperLost
+	})
+	if err := reg.far.Refresh(t.Context(), "conn"); err != nil {
+		t.Fatal(err)
 	}
-	mu.Unlock()
-
+	waittest.WaitFor(t, "refreshed helper", func() bool {
+		axis, _ := reg.far.Axis("conn")
+		return axis.State == farhelper.StateServing
+	})
 	// THE NEXT OPEN STARTS A NEW ONE, rather than refusing because a helper
 	// it remembers is gone.
-	second, selected, err := reg.OpenHosted(context.Background(), farPaneConfig(), "claim-after-the-kill")
+	second, selected, err := reg.OpenHosted(ctx, farPaneConfig(), "claim-after-the-kill")
 	if err != nil || !selected || second.Session == nil {
 		t.Fatalf("the far open after its helper died: selected=%v err=%v", selected, err)
 	}

@@ -152,8 +152,10 @@ var (
 	ErrNoHelperRefresh = errors.New("panedriver: no helper refresh is offered for this pane")
 )
 
-// Attempt is the open order's state. Until the open order lands every member is
-// `none`, and the values are carried so a later stage needs no new shape.
+// Attempt is the open order's state (design §5.2): which way the pane's shell
+// was shown, and what became of the candidate behind it. Before an order runs
+// every member is `none`, which is the honest answer for a pane no order has
+// reached.
 type Attempt struct {
 	Shown     string
 	Candidate string
@@ -263,8 +265,18 @@ type binding struct {
 	// failures counts what this binding has been told, which is how far
 	// shellFailure.Sequence has got (nocx-oalo1.25).
 	failures uint64
-	ctx      context.Context
-	cancel   context.CancelFunc
+	// attempt is the pane's open order (design §5.2, nocx-oalo1.8.3): which
+	// way the shell was shown and what became of the candidate. It is the
+	// PANE's fact, not the connection's — several panes may ride one
+	// connection and each has its own open order.
+	attempt Attempt
+	// orderCancel ends the open order racing for this pane. It is a CHILD of
+	// ctx, so the order outlives the open that started it (a swap can arrive
+	// later) while the pane leaving, a new open, or an open that failed after
+	// its shell existed all end it. Nil is the resting state.
+	orderCancel context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 // connection is the newest observation of one connection, with the panes
@@ -342,6 +354,10 @@ func (d *Driver) Unbind(paneID string) {
 	defer d.mu.Unlock()
 	if b := d.panes[paneID]; b != nil {
 		d.stopRetryLocked(b)
+		if b.orderCancel != nil {
+			b.orderCancel()
+			b.orderCancel = nil
+		}
 		b.cancel()
 		if c := d.conns[b.connectionID]; c != nil {
 			delete(c.panes, paneID)
@@ -353,6 +369,94 @@ func (d *Driver) Unbind(paneID string) {
 // PaneClosed is the transport's seam name for Unbind: a pane left the layout,
 // so its binding and replacement lifetime go with it.
 func (d *Driver) PaneClosed(paneID string) { d.Unbind(paneID) }
+
+// StartOrder runs one pane's open order (design §5.2, nocx-oalo1.8.3).
+//
+// The composition root supplies the carriage that opens the two channels; the
+// driver supplies what only it knows — the pane's lifetime and the attempt
+// state its snapshots carry. The attempt is published through the same
+// snapshot path every other pane fact uses, so a surface reads one shape.
+//
+// THE ORDER'S LIFETIME IS THE BINDING'S, not ctx's. ctx bounds the race as the
+// caller asked it (an open request cancelled mid-race opens nothing more), and
+// the binding's lifetime outlives the request because a swap may arrive after
+// the open answered — and Unbind cancels it, which is what closes the hidden
+// candidate when the pane leaves.
+//
+// StartOrder is called AT SIGN-IN. That is design §5.2's rule stated as an
+// order of acts rather than as a clock reading: the time a person spent
+// answering a password prompt happened before this call, so no timer could have
+// counted it. The pause begins at the first line of the order.
+func (d *Driver) StartOrder(ctx context.Context, paneID string, carrier OrderCarrier, clock Clock, pause time.Duration) (Shown, error) {
+	if d == nil || carrier == nil {
+		return Shown{}, ErrUnknownPane
+	}
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil {
+		d.mu.Unlock()
+		return Shown{}, ErrUnknownPane
+	}
+	generation := b.generation
+	// THE ORDER'S LIFETIME IS A CHILD OF THE BINDING'S: it outlives the open
+	// request (a swap may arrive after the answer), and it ends when the pane
+	// leaves (ctx) or when the open that started it failed (EndOrder).
+	lifetime, cancel := context.WithCancel(b.ctx)
+	b.orderCancel = cancel
+	d.mu.Unlock()
+
+	order := NewOrder(carrier, clock, pause, lifetime, func(a Attempt) {
+		d.attemptChanged(paneID, generation, a)
+	})
+	order.SignIn()
+	return order.Run(ctx)
+}
+
+// EndOrder ends the open order racing for a pane, if one is running.
+//
+// THE OPEN THAT STARTED IT IS NOT THE ORDER'S LIFETIME. The order keeps
+// watching channel 1 after the first shell is shown, because the swap may come
+// later and the pane outlives the request. But an open that failed AFTER its
+// shell existed — a binding write that was refused, a coordinator refusing the
+// session — must not leave that watcher alive to adopt a shell onto a pane
+// nobody accepted, so the caller that owns the open's failure ends it here.
+func (d *Driver) EndOrder(paneID string) {
+	if d == nil || paneID == "" {
+		return
+	}
+	d.mu.Lock()
+	b := d.panes[paneID]
+	var cancel context.CancelFunc
+	if b != nil {
+		cancel, b.orderCancel = b.orderCancel, nil
+	}
+	d.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// attemptChanged records one open-order state on the pane and tells every pane
+// bound to its connection — which is the one this state describes — on a frame
+// of its own. An unchanged state is not republished: a state that did not move
+// must not look like one that did.
+func (d *Driver) attemptChanged(paneID string, generation uint64, attempt Attempt) {
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil || b.generation != generation || b.attempt == attempt {
+		d.mu.Unlock()
+		return
+	}
+	b.attempt = attempt
+	c := d.conns[b.connectionID]
+	if c == nil {
+		d.mu.Unlock()
+		return
+	}
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+}
 
 // SetPublisher installs the one function snapshots leave through. It is a
 // setter because the transport is built after the opener that opens panes, the
@@ -506,9 +610,19 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 		d.panes[paneID] = b
 	}
 	b.connectionID = connectionID
+	// A NEW OPEN ENDS THE PREVIOUS ONE'S ORDER: two orders racing for one pane
+	// would each try to show a shell, and the loser's is closed on every exit
+	// from its own race.
+	if b.orderCancel != nil {
+		b.orderCancel()
+		b.orderCancel = nil
+	}
 	d.nextGeneration++
 	b.generation = d.nextGeneration
 	b.sessionID = ""
+	// A NEW OPEN STARTS WITH NO ATTEMPT. The order this open runs publishes
+	// its own state; last open's answer describes a shell that is gone.
+	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
 	// This open owns the new shell; a previous attempt's loss must not
 	// launch a second open when this attempt connects.
 	b.lost = false
@@ -926,7 +1040,7 @@ func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapsh
 		SessionID:          b.sessionID,
 		Transport:          c.transport,
 		Quality:            c.quality,
-		Attempt:            Attempt{Shown: "none", Candidate: "none"},
+		Attempt:            b.attempt,
 		Reconnect:          offer,
 		Helper:             normalizeHelper(c.helper),
 		ObservedAt:         time.Now(),

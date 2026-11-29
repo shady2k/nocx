@@ -672,6 +672,62 @@ func TestAHealthyConnectionProbesInstallsAndServes(t *testing.T) {
 	}
 }
 
+func TestServingReturnsOnlyCurrentLeaseWithoutWaiting(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.probe.gate = newGate()
+	h.conns.Put(connected("c1", 1))
+	<-h.probe.entered
+	if lease, ok := h.reg.Serving("c1"); ok || lease != nil {
+		t.Fatalf("starting: got %v, %v", lease, ok)
+	}
+	if lease, ok := h.reg.Serving("missing"); ok || lease != nil {
+		t.Fatalf("missing: got %v, %v", lease, ok)
+	}
+	h.probe.gate.release()
+	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
+	lease, ok := h.reg.Serving("c1")
+	if !ok || lease.Client() == nil || lease.Installed != h.install.result {
+		t.Fatalf("serving: got %+v, %v", lease, ok)
+	}
+	acquired, err := h.reg.Acquire(context.Background(), "c1")
+	if err != nil || acquired.Installed != h.install.result {
+		t.Fatalf("acquired: got %+v, %v", acquired, err)
+	}
+	h.conns.update("c1", func(c *farhelper.Connection) { c.State = hostconn.Stalled })
+	h.want("c1", farhelper.StatePaused, farhelper.ReasonConnection, farhelper.ActionNone)
+	if lease, ok := h.reg.Serving("c1"); ok || lease != nil {
+		t.Fatalf("paused: got %v, %v", lease, ok)
+	}
+	select {
+	case <-lease.Ctx.Done():
+	default:
+		t.Fatal("lease not cancelled")
+	}
+}
+
+func TestServingRejectsLostClientBeforeActorProcessesLoss(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.reg.Watch(func(_ string, status farhelper.Status) {
+		if status.State == farhelper.StateServing {
+			close(entered)
+			<-release
+		}
+	})
+	h.conns.Put(connected("c1", 1))
+	<-entered
+	peer := h.dial.lastPeer(t)
+	peer.Lose()
+	<-peer.client.Done()
+	if lease, ok := h.reg.Serving("c1"); ok || lease != nil {
+		close(release)
+		t.Fatalf("lost client returned as serving: %v, %v", lease, ok)
+	}
+	close(release)
+}
+
 // N events of one generation are one decision: one probe, one install, one
 // dial.
 func TestOneGenerationDecidesOnce(t *testing.T) {

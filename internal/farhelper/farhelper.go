@@ -390,6 +390,30 @@ func (r *Registry) Axis(connectionID string) (Status, bool) {
 	return e.statusLocked(), true
 }
 
+// Serving returns the current serving lease without waiting or starting work.
+// The lease is revoked via its context when the axis leaves serving.
+func (r *Registry) Serving(connectionID string) (*Lease, bool) {
+	e := r.entry(connectionID)
+	if e == nil {
+		return nil, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil || e.statusLocked().State != StateServing || e.client == nil || e.servingCtx == nil || e.installed == nil {
+		return nil, false
+	}
+	if e.servingCtx.Err() != nil {
+		return nil, false
+	}
+	select {
+	case <-e.client.Done():
+		return nil, false
+	default:
+	}
+	installed := *e.installed
+	return &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed}, true
+}
+
 // Acquire answers a lease on the connection's far helper. It waits while the
 // axis is starting, and otherwise answers the client with a context that ends
 // when the axis leaves serving, or *Unavailable with the reason a surface would
@@ -415,8 +439,9 @@ func (r *Registry) Acquire(ctx context.Context, connectionID string) (*Lease, er
 		}
 		switch e.phase {
 		case phaseServing:
-			if e.client != nil && e.servingCtx != nil {
-				lease := &Lease{client: e.client, Ctx: e.servingCtx}
+			if e.client != nil && e.servingCtx != nil && e.installed != nil {
+				installed := *e.installed
+				lease := &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed}
 				e.mu.Unlock()
 				return lease, nil
 			}
@@ -605,8 +630,9 @@ func (r *Registry) publish(connectionID string, status Status) {
 // moment the axis leaves serving; the client is this registry's to close, so a
 // holder must not close it.
 type Lease struct {
-	client *client.Client
-	Ctx    context.Context
+	client    *client.Client
+	Ctx       context.Context
+	Installed Installed
 }
 
 // Client reads the registry-owned client. Only Acquire can supply it; a zero

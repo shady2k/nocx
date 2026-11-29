@@ -160,6 +160,18 @@ func startsACommand(t *testing.T, e *lifecycleTestEnv, pub *lifecyclepub.Publish
 	t.Helper()
 	got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
 		lifecycleSubmitParams(string(h.Domain), command), 41))
+	if e.ws.contentDB != nil {
+		// THE ROW IS THERE BEFORE THE SHELL'S START (nocx-oalo1.6.17): the
+		// submit's answer no longer waits for the content store, and the row
+		// it opens is written off that path. The PRODUCT's own order is the
+		// same — the renderer's bind creates the row before the bytes reach
+		// the pty, so the shell's start always finds it — and this fixture
+		// has no bind, so it waits for the row the submit's durable half
+		// writes. Without the wait the start's reconciliation can read no
+		// row, and the block's execution (the thing the store's open needs)
+		// is never created.
+		mustEntry(t, e.ws.contentDB, got.ID)
+	}
 	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, seq, lifecycleStartEvt(nil, command)))
 	return got.ID
 }

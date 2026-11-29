@@ -103,14 +103,14 @@ if command -v dbus-run-session >/dev/null 2>&1; then
       printf "%s" nocx-ci | gnome-keyring-daemon --unlock --daemonize --components=secrets >/dev/null 2>&1 || true
     fi
     if [ "${NOCX_E2E_SHARD_FILES:-}" = "1" ]; then
-      node e2e/shard-files.mjs --project "$PW_PROJECTS" --shard "$NOCX_E2E_SHARD"
+      node e2e/shard-files.mjs --project "$PW_PROJECTS" --shard "$NOCX_E2E_SHARD" --total "${NOCX_E2E_SHARD_TOTAL:-4}"
     else
       npx playwright test "$@"
     fi
   ' bash "$@"
 else
   if [ "${NOCX_E2E_SHARD_FILES:-}" = "1" ]; then
-    node e2e/shard-files.mjs --project "$PW_PROJECTS" --shard "$NOCX_E2E_SHARD"
+    node e2e/shard-files.mjs --project "$PW_PROJECTS" --shard "$NOCX_E2E_SHARD" --total "${NOCX_E2E_SHARD_TOTAL:-4}"
   else
     npx playwright test "$@"
   fi

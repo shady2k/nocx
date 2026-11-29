@@ -368,13 +368,18 @@ type coordinator struct {
 
 func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 	t.Helper()
+	c := newCoordinatorWithoutFar(t, provider)
+	serveFarShellFixture(t, c.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"})
+	return c
+}
+
+func newCoordinatorWithoutFar(t *testing.T, provider *fakeLaneProvider) *coordinator {
+	t.Helper()
 	source := stubArtifacts(t)
 	store, _ := testConsentStores(t)
 	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
 	sess := session.New(log.NewSlogAdapter(discardLogger(t)), nil)
 	reg.registry = sess
-	seams := &gitFarSeams{t: t, peer: provider.peer}
-	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
 	c := &coordinator{t: t, provider: provider, reg: reg, sess: sess, consent: store}
 	// THE STAND'S PROCESS ENDS WITH THE TEST, which is what quit is, and it
 	// is registered here rather than at each of the thirty call sites for the

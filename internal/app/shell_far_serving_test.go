@@ -26,8 +26,10 @@ func TestShellOpenUsesServingLeaseWithoutClosingItsClient(t *testing.T) {
 	if !ok {
 		t.Fatal("helper is not serving")
 	}
-	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
-	r := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), "SHA256:fake"))
+	const fingerprint = "SHA256:test-host" // the key gitFarStandWithSeams reports
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t), fingerprint: fingerprint}
+	r := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), fingerprint))
+	mustRecordHostMode(t, r.modes, fingerprint, hostmode.Helper)
 	r.far = far
 	ctx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 	opened, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim")
@@ -38,11 +40,14 @@ func TestShellOpenUsesServingLeaseWithoutClosingItsClient(t *testing.T) {
 	r.hosts[opened.Session.ID()].sessionEnded()
 	select {
 	case <-lease.Client().Done():
-		t.Fatal("shell closed shared client")
+		t.Fatal("shell closed the panel client")
 	default:
 	}
-	if seams.installs.Load() != 0 || provider.laneCount() != 0 {
-		t.Fatal("shell installed or dialed another helper")
+	if got := seams.installs.Load(); got != 0 {
+		t.Fatalf("helper installs = %d, want none", got)
+	}
+	if got := provider.laneCount(); got != 1 {
+		t.Fatalf("shell lanes = %d, want one separate from the panel client", got)
 	}
 }
 
@@ -52,8 +57,10 @@ func TestShellOpenDoesNotWaitForStartingFarHelper(t *testing.T) {
 	far, _, _ := gitFarStandWithSeams(t, hostmode.Helper, seams, false)
 	t.Cleanup(func() { close(release) })
 	<-seams.probeStarted
-	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
-	r := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), "SHA256:fake"))
+	const fingerprint = "SHA256:test-host" // the key gitFarStandWithSeams reports
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t), fingerprint: fingerprint}
+	r := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), fingerprint))
+	mustRecordHostMode(t, r.modes, fingerprint, hostmode.Helper)
 	r.far = far
 	ctx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 	_, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim")

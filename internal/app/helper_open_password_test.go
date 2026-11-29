@@ -36,6 +36,7 @@ import (
 
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -83,6 +84,11 @@ type pwSSHServer struct {
 	// the reference the probe held has to be given back — a held lease that
 	// outlives a failed open is a connection nobody will ever close.
 	refuseShell bool
+	// beforeShellReply and onGlobalRequest let acceptance tests order real
+	// shell and keepalive replies without delaying the transport itself.
+	supervisorClock  hostconn.Clock
+	beforeShellReply func()
+	onGlobalRequest  func(*gossh.Request)
 	// closeOnSFTPWrite closes the whole connection the moment the sftp
 	// subsystem's first packet arrives — a transport lost MID-PUBLISH, and
 	// deterministic: the subsystem handshake has already succeeded, so the
@@ -247,7 +253,18 @@ func (s *pwSSHServer) serveConn(conn net.Conn, config *gossh.ServerConfig) {
 		delete(s.live, sshConn)
 		s.liveMu.Unlock()
 	}()
-	go gossh.DiscardRequests(reqs)
+	s.mu.Lock()
+	onGlobalRequest := s.onGlobalRequest
+	s.mu.Unlock()
+	if onGlobalRequest == nil {
+		go gossh.DiscardRequests(reqs)
+	} else {
+		go func() {
+			for req := range reqs {
+				onGlobalRequest(req)
+			}
+		}()
+	}
 	for newChan := range chans {
 		if newChan.ChannelType() == "direct-tcpip" {
 			// What a jump host serves: the far side connects to a target on
@@ -329,6 +346,12 @@ func (s *pwSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request
 				// reached".
 				_ = req.Reply(false, nil)
 				continue
+			}
+			s.mu.Lock()
+			beforeShellReply := s.beforeShellReply
+			s.mu.Unlock()
+			if beforeShellReply != nil {
+				beforeShellReply()
 			}
 			_ = req.Reply(true, nil)
 			s.echoLoop(ch)

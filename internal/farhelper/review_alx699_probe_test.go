@@ -15,7 +15,7 @@ func TestReviewALX699CloseForClosesTheClientBeforeReturning(t *testing.T) {
 	h.conns.Put(connected("d25", 1))
 	h.want("d25", farhelper.StateServing, "", farhelper.ActionNone)
 	peer := h.dial.lastPeer(t)
-	h.reg.CloseFor(machine)
+	closeForUninstall(t, h.reg, machine)
 	select {
 	case <-peer.lane.waitDone:
 	default:

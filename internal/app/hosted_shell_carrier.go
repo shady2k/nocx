@@ -382,6 +382,7 @@ type helperRegistry struct {
 	hosts           map[session.ID]*hostedShellCarrier
 	pendingReadopts map[session.ID]*hostedShellCarrier
 	closing         map[string]struct{}
+	admitted        map[string]int
 	// farTools are the far-side tool sockets this registry opened, keyed by the
 	// session each belongs to (nocx-e2bws). They are held HERE rather than by
 	// the hostedShellCarrier because the event that ends them is a session's end and not
@@ -452,6 +453,14 @@ func unacceptedSessionRollback(ctx context.Context) (context.Context, context.Ca
 // what ended the wait. Every other failure keeps its own error: a refusal, a
 // lost connection and a bad request are the far side's answers and already
 // name themselves.
+func (r *helperRegistry) rollbackUnacceptedShell(ctx context.Context, c *client.Client, id client.HostSessionID, host string) {
+	rollbackCtx, cancel := unacceptedSessionRollback(ctx)
+	defer cancel()
+	if err := c.CloseSession(rollbackCtx, id); err != nil && !isNoSuchSession(err) {
+		r.log.Warn("far pane: the unaccepted session could not be confirmed closed", "session", id.Session, "host", host, "error", err)
+	}
+}
+
 func farHelperAnswerError(what string, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -700,6 +709,9 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 		cfg.Remote.IntegrationMode = string(mode)
 		return transport.HostedSessionOpen{}, hold, false, nil
 	}
+	if binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding); ok && binding.confirmHostKey != nil {
+		binding.confirmHostKey(fingerprint)
+	}
 	// THE OPEN'S OWN CONFIG CARRIES THE HOST'S ANSWER. Every later reader of
 	// this config takes the mode from it — the local opener's spawn (which
 	// decisions the shell scripts from the mode), the open ack's
@@ -719,11 +731,16 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 		if !ok || r.far == nil {
 			return transport.HostedSessionOpen{}, hold, false, nil
 		}
+		release, err := r.admitHelper(fingerprint)
+		if err != nil {
+			return transport.HostedSessionOpen{}, hold, true, err
+		}
+		defer release()
 		lease, ok := r.far.Serving(binding.connectionID)
-		if !ok {
+		if !ok || fingerprint == "" || lease.HostKeyFingerprint != fingerprint {
 			return transport.HostedSessionOpen{}, hold, false, nil
 		}
-		opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, lease, fingerprint)
+		opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, lease.Installed, fingerprint)
 		return opened, hold, selected, oerr
 	case ConsentRequired:
 		// The key is ALREADY trusted (the probe above just dialed it
@@ -807,14 +824,22 @@ func offeredHostKeyFingerprint(err error) string {
 	return ""
 }
 
-// openFarHelper spawns a pane using an already-serving registry lease.
-func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, lease *farhelper.Lease, fingerprint string) (transport.HostedSessionOpen, bool, error) {
+// openFarHelper opens the pane's own lane to an already-serving generation.
+func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string) (transport.HostedSessionOpen, bool, error) {
 	opts = append(append([]ssh.ConnectOption(nil), opts...), ssh.WithHostKeyPin(fingerprint))
-	installed := installedHelper{dir: lease.Installed.Dir, generation: lease.Installed.Generation, command: deploy.InstalledBinary(lease.Installed.Dir)}
-	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), opts: opts, install: installed}
-	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log, client: lease.Client(), shared: true, serving: lease.Ctx}
-	c := lease.Client()
-	// Roll back the carrier registration on failure; the registry owns the client.
+	installed := installedHelper{dir: snapshot.Dir, generation: snapshot.Generation, command: deploy.InstalledBinary(snapshot.Dir)}
+	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
+	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
+	endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
+	c, outcome, err := h.connectLocked(ctx)
+	if err == nil && outcome.State != "" {
+		err = errors.New(outcome.Message)
+	}
+	endHold(err)
+	if err != nil {
+		return transport.HostedSessionOpen{}, true, err
+	}
+	// Until registration, only this attempt can close the lane on failure.
 	committed := false
 	defer func() {
 		if committed {
@@ -1000,21 +1025,10 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	endSpawn(err)
 	if err != nil {
 		endLifecycleLeg("open-rollback:attach")
-		// A HELPER THAT DID NOT ANSWER THE ATTACH WILL NOT ANSWER THE CLOSE.
-		// Asking anyway would hold the failure for another budget; the
-		// connection ending is what releases the session to the helper's own
-		// unclaimed-session sweep (D1). A CANCELLED OPEN is different: the
-		// helper is answering, and the session is this open's only chance to
-		// name it. The rollback therefore runs on its own bounded context and
-		// says so if the close itself is refused.
-		if !errors.Is(err, context.DeadlineExceeded) {
-			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-			cerr := c.CloseSession(rollbackCtx, entry.HostSessionID)
-			cancelRollback()
-			if cerr != nil {
-				r.log.Warn("far pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
-					"session", entry.HostSessionID.Session, "host", cfg.Host, "error", cerr)
-			}
+		// A claim can name an existing PTY. Closing this attempt's lane
+		// releases its writer without ending a shell we did not create.
+		if claim == "" {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("attach", err)
 	}
@@ -1053,12 +1067,8 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		stopBlockRows()
 		_ = attached.Close()
 		endLifecycleLeg("open-rollback:adopt")
-		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-		cerr := c.CloseSession(rollbackCtx, entry.HostSessionID)
-		cancelRollback()
-		if cerr != nil {
-			r.log.Warn("far pane: the unaccepted session could not be closed after a failed adoption",
-				"session", entry.HostSessionID.Session, "host", cfg.Host, "error", cerr)
+		if claim == "" {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		}
 		return transport.HostedSessionOpen{}, true, err
 	}
@@ -1371,6 +1381,11 @@ func (r *helperRegistry) stageReadoptHelper(ctx context.Context, f *hostedShellB
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, err := r.admitHelper(f.fp)
+	if err != nil {
+		return err
+	}
+	defer release()
 	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
 	h.mu.Lock()
 	_, outcome, err := h.connectLocked(ctx)
@@ -1421,7 +1436,7 @@ func (r *helperRegistry) stageReadoptHelper(ctx context.Context, f *hostedShellB
 // pending helpers are not registered there, and closeLocked's forget could
 // otherwise remove a concurrently registered live host for the same session.
 func closeStagedReadoptHelper(h *hostedShellCarrier) {
-	if h.client != nil && !h.shared {
+	if h.client != nil {
 		_ = h.client.Close()
 	}
 	h.client = nil
@@ -1523,109 +1538,117 @@ func (r *helperRegistry) sessions(ctx context.Context) ([]client.SessionEntry, e
 	return out, nil
 }
 
-// CloseHelpersFor first asks every hosted daemon on the named machine
-// for its sessions and closes each one through the daemon's close-session
-// operation. Only after all those acknowledgements does it close the bridge
-// channels and forget the registry entries. A daemon that cannot enumerate
-// sessions refuses the operation rather than allowing uninstall to delete a
-// live session's executable. The closing interval begins with the fingerprint
-// reservation below and ends at FinishHelpersFor after the caller's uninstall
-// attempt; on a session-close failure this function releases it before returning.
-func (r *helperRegistry) CloseHelpersFor(ctx context.Context, fp string) error {
-	if fp == "" {
-		return nil
-	}
+// admitHelper keeps uninstall from reserving this fingerprint until the
+// attempt has registered its carrier (including pending readopt) or rolled back.
+func (r *helperRegistry) admitHelper(fp string) (func(), error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, closing := r.closing[fp]; closing || (fp == "" && len(r.closing) != 0) {
+		return nil, errors.New("helper uninstall in progress; retry after it finishes")
+	}
+	if r.admitted == nil {
+		r.admitted = make(map[string]int)
+	}
+	r.admitted[fp]++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.admitted[fp]--
+		if r.admitted[fp] == 0 {
+			delete(r.admitted, fp)
+		}
+	}, nil
+}
+
+func (r *helperRegistry) reserveHelperClose(fp string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, alreadyClosing := r.closing[fp]; alreadyClosing {
-		r.mu.Unlock()
 		return errors.New("helper uninstall already in progress")
 	}
+	if r.admitted[fp] != 0 || r.admitted[""] != 0 {
+		return errors.New("a shell is opening or reattaching; retry helper uninstall after it finishes")
+	}
+	if r.closing == nil {
+		r.closing = make(map[string]struct{})
+	}
 	r.closing[fp] = struct{}{}
-	var victims []*hostedShellCarrier
+	return nil
+}
+
+func (r *helperRegistry) helpersOn(fp string) []*hostedShellCarrier {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var helpers []*hostedShellCarrier
 	for _, h := range r.hosts {
 		if h.f.fp == fp {
-			victims = append(victims, h)
+			helpers = append(helpers, h)
 		}
 	}
-	r.mu.Unlock()
-	for _, h := range victims {
-		if err := h.closeSessions(ctx); err != nil {
-			for _, victim := range victims {
-				victim.cancelClosing()
-			}
-			r.FinishHelpersFor(fp)
-			return err
+	for _, h := range r.pendingReadopts {
+		if h.f.fp == fp {
+			helpers = append(helpers, h)
 		}
 	}
+	return helpers
+}
 
-	// closeLocked takes h.mu and calls reg.forget, which re-takes r.mu; the
-	// registry lock is therefore released before closing each helper.
-	for _, h := range victims {
+// helpersForClose freezes the current clients, including staged readoptions,
+// so a CloseSession notification cannot close a lane before the inventory and
+// all session closes have been acknowledged.
+func (r *helperRegistry) helpersForClose(ctx context.Context, fp string) ([]*client.Client, error) {
+	var peers []*client.Client
+	for _, h := range r.helpersOn(fp) {
 		h.mu.Lock()
-		h.closeLocked()
+		h.closing = true
+		c, outcome, err := h.connectLocked(ctx)
 		h.mu.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("connect helper for session inventory: %w", err)
+		}
+		if outcome.State != "" {
+			return nil, fmt.Errorf("connect helper for session inventory: %s", outcome.Message)
+		}
+		peers = append(peers, c)
+	}
+	return peers, nil
+}
+
+func (r *helperRegistry) closeHelpersConfirmed(ctx context.Context, fp string) error {
+	for _, h := range r.helpersOn(fp) {
+		h.mu.Lock()
+		if h.client == nil {
+			h.mu.Unlock()
+			return errors.New("helper lane is no longer available to confirm its close")
+		}
+		if err := h.client.CloseConfirmed(ctx); err != nil {
+			h.mu.Unlock()
+			return fmt.Errorf("close helper lane: %w", err)
+		}
+		h.client = nil
+		h.dead = true
+		h.mu.Unlock()
+		r.mu.Lock()
+		if r.pendingReadopts[h.f.sid] == h {
+			delete(r.pendingReadopts, h.f.sid)
+		}
+		if r.hosts[h.f.sid] == h {
+			delete(r.hosts, h.f.sid)
+		}
+		r.mu.Unlock()
 	}
 	return nil
 }
 
 func (r *helperRegistry) FinishHelpersFor(fp string) {
+	for _, h := range r.helpersOn(fp) {
+		h.mu.Lock()
+		h.closing = false
+		h.mu.Unlock()
+	}
 	r.mu.Lock()
 	delete(r.closing, fp)
 	r.mu.Unlock()
-}
-
-func (h *hostedShellCarrier) cancelClosing() {
-	h.mu.Lock()
-	h.closing = false
-	h.mu.Unlock()
-}
-
-func (h *hostedShellCarrier) closeSessions(ctx context.Context) error {
-	h.mu.Lock()
-	if h.closing {
-		h.mu.Unlock()
-		return errors.New("helper is already closing")
-	}
-	h.closing = true
-	if h.client == nil && !h.dead {
-		h.closing = false
-		h.mu.Unlock()
-		return nil
-	}
-	c, outcome, err := h.connectLocked(ctx)
-	generation := h.f.install.generation
-	h.mu.Unlock()
-	ok := false
-	defer func() {
-		if !ok {
-			h.cancelClosing()
-		}
-	}()
-	if err != nil {
-		return fmt.Errorf("connect helper for session close: %w", err)
-	}
-	if outcome.State != "" {
-		return fmt.Errorf("connect helper for session close: %s", outcome.Message)
-	}
-	entries, err := c.Sessions(ctx)
-	if err != nil {
-		var refusal *client.RefusalError
-		if errors.As(err, &refusal) &&
-			(refusal.Code == proto.ErrCodeUnknownService || refusal.Code == proto.ErrCodeUnknownOp) {
-			return fmt.Errorf("helper session service unavailable: %w", err)
-		}
-		return fmt.Errorf("list helper sessions: %w", err)
-	}
-	for _, entry := range entries {
-		if entry.HostSessionID.Generation != generation {
-			continue
-		}
-		if err := c.CloseSession(ctx, entry.HostSessionID); err != nil {
-			return fmt.Errorf("close helper session %s: %w", entry.HostSessionID.Session, err)
-		}
-	}
-	ok = true
-	return nil
 }
 
 // hostedShellBinding records the route and install of one hosted shell.
@@ -1657,8 +1680,6 @@ type hostedShellCarrier struct {
 	client  *client.Client
 	dead    bool
 	closing bool
-	shared  bool
-	serving context.Context
 }
 
 // screenClient is the route a remote pane's screen is read through: this
@@ -1669,6 +1690,11 @@ type hostedShellCarrier struct {
 // compares against — because a handle addressed to another generation names
 // nothing there and the helper refuses it.
 func (h *hostedShellCarrier) screenClient(ctx context.Context, sid string) (*client.Client, client.HostSessionID, error) {
+	release, err := h.f.reg.admitHelper(h.f.fp)
+	if err != nil {
+		return nil, client.HostSessionID{}, err
+	}
+	defer release()
 	h.mu.Lock()
 	c, outcome, err := h.connectLocked(ctx)
 	generation := h.f.install.generation
@@ -1686,17 +1712,6 @@ func (h *hostedShellCarrier) screenClient(ctx context.Context, sid string) (*cli
 // the helper daemon. A lost carrier is disposable; the daemon's endpoint and
 // session state live on the host and are reached again through a fresh lane.
 func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client, git.OpenOutcome, error) {
-	if h.shared {
-		if h.client == nil || h.serving.Err() != nil {
-			return nil, git.OpenOutcome{}, errors.New("far helper is no longer serving")
-		}
-		select {
-		case <-h.client.Done():
-			return nil, git.OpenOutcome{}, errors.New("far helper is no longer serving")
-		default:
-			return h.client, git.OpenOutcome{}, nil
-		}
-	}
 	if h.client != nil && !h.dead {
 		select {
 		case <-h.client.Done():
@@ -1740,6 +1755,11 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 // It only redials an entry that had already opened a helper; an unstarted
 // entry must not make inventory claim a helper exists.
 func (h *hostedShellCarrier) inventoryClient(ctx context.Context) (*client.Client, error) {
+	release, err := h.f.reg.admitHelper(h.f.fp)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	scope := catalog.BeginInternal(ctx, catalog.OpInternalHelperGitOpen)
 	defer scope.Complete()
 	h.mu.Lock()
@@ -1763,9 +1783,10 @@ func (h *hostedShellCarrier) inventoryClient(ctx context.Context) (*client.Clien
 func (h *hostedShellCarrier) invalidate(c *client.Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.client != c {
+	if h.client != c || h.closing {
 		return
 	}
+	_ = c.Close()
 	h.client = nil
 	h.dead = true
 }
@@ -1805,13 +1826,18 @@ func dialFailure(err error, host string) (git.OpenOutcome, bool) {
 func (h *hostedShellCarrier) sessionEnded() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.closeLocked()
+	if !h.closing {
+		h.closeLocked()
+	}
 }
 
 func (h *hostedShellCarrier) transportLost() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.client != nil && !h.shared {
+	if h.closing {
+		return
+	}
+	if h.client != nil {
 		_ = h.client.Close()
 	}
 	h.client = nil
@@ -1819,7 +1845,7 @@ func (h *hostedShellCarrier) transportLost() {
 }
 
 func (h *hostedShellCarrier) closeLocked() {
-	if h.client != nil && !h.shared {
+	if h.client != nil {
 		_ = h.client.Close()
 	}
 	h.client = nil

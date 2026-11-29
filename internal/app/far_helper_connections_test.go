@@ -32,6 +32,7 @@ import (
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -72,6 +73,7 @@ func farHelperSummary(id string, seq, generation uint64, state string, shells in
 			Generation:   generation,
 			State:        state,
 			PlainShells:  shells,
+			ShellReady:   shells > 0,
 		},
 		Destination:        &proto.SSHDestination{Host: host, Port: 22, User: user},
 		HostKeyFingerprint: fingerprint,
@@ -117,7 +119,7 @@ func TestTheFarHelperRebuildsFromTheHelpersWholeConnectionTable(t *testing.T) {
 	if pane.Destination.Host != "pane.example" || pane.HostKeyFingerprint != "SHA256:pane" {
 		t.Fatalf("with-pane = %+v, want the destination and key the table named", pane)
 	}
-	if pane.Generation != 2 || pane.State != hostconn.Connected || pane.Shells != 1 {
+	if pane.Generation != 2 || pane.State != hostconn.Connected || !pane.ShellReady {
 		t.Fatalf("with-pane = %+v, want generation 2, connected and one shell", pane)
 	}
 	tunnel, ok := got["tunnel"]
@@ -127,7 +129,7 @@ func TestTheFarHelperRebuildsFromTheHelpersWholeConnectionTable(t *testing.T) {
 	if tunnel.Destination.Host != "tunnel.example" || tunnel.HostKeyFingerprint != "SHA256:tunnel" {
 		t.Fatalf("tunnel = %+v, want the destination and key the table named", tunnel)
 	}
-	if tunnel.Generation != 1 || tunnel.State != hostconn.Connected || tunnel.Shells != 0 {
+	if tunnel.Generation != 1 || tunnel.State != hostconn.Connected || tunnel.ShellReady {
 		t.Fatalf("tunnel = %+v, want generation 1, connected and no shell", tunnel)
 	}
 	if stalled, ok := got["stalled"]; !ok || stalled.State != hostconn.Stalled {
@@ -157,10 +159,10 @@ func TestTheFarHelperRebuildsFromTheHelpersWholeConnectionTable(t *testing.T) {
 	}
 }
 
-// TestTheFarHelpersGenerationAndShellsAreTheHelpersOwn is the pair to the
+// TestTheFarHelpersGenerationAndShellReadinessAreTheHelpersOwn is the pair to the
 // local counter that stood here until stage A: a stall and its recovery are ONE
 // transport, and only the helper's own number may say otherwise.
-func TestTheFarHelpersGenerationAndShellsAreTheHelpersOwn(t *testing.T) {
+func TestTheFarHelpersGenerationAndShellReadinessAreTheHelpersOwn(t *testing.T) {
 	source := newFarHelperConnections()
 	source.Observe(farhelper.Connection{
 		ID:                 "c1",
@@ -168,31 +170,31 @@ func TestTheFarHelpersGenerationAndShellsAreTheHelpersOwn(t *testing.T) {
 		HostKeyFingerprint: "SHA256:far",
 		State:              hostconn.Opening,
 	})
-	apply := func(seq, generation uint64, state string, shells int) {
+	apply := func(seq, generation uint64, state string, ready bool) {
 		source.Apply("helper-1", proto.ConnectionStateEvent{
-			ConnectionID: "c1", Seq: seq, Generation: generation, State: state, PlainShells: shells,
+			ConnectionID: "c1", Seq: seq, Generation: generation, State: state, PlainShells: 2, ShellReady: ready,
 		})
 	}
 
-	apply(2, 4, proto.ConnectionConnected, 2)
-	if c := farHelperListed(source)["c1"]; c.Generation != 4 || c.Shells != 2 {
-		t.Fatalf("c1 = %+v, want generation 4 and two shells", c)
+	apply(2, 4, proto.ConnectionConnected, true)
+	if c := farHelperListed(source)["c1"]; c.Generation != 4 || !c.ShellReady {
+		t.Fatalf("c1 = %+v, want generation 4 with a ready shell", c)
 	}
 	// THE SAME LINK THROUGH A STALL AND BACK: the state returns, the link does
 	// not change, and a counter of transitions would have said it did.
-	apply(3, 4, proto.ConnectionStalled, 0)
-	apply(4, 4, proto.ConnectionConnected, 2)
+	apply(3, 4, proto.ConnectionStalled, false)
+	apply(4, 4, proto.ConnectionConnected, true)
 	if c := farHelperListed(source)["c1"]; c.Generation != 4 {
 		t.Fatalf("the generation moved to %d across a stall and its recovery, want 4: a stall is one transport", c.Generation)
 	}
 	// A REPLACED LINK: the helper's number, not this adapter's.
-	apply(5, 5, proto.ConnectionConnected, 1)
-	if c := farHelperListed(source)["c1"]; c.Generation != 5 || c.Shells != 1 {
-		t.Fatalf("c1 = %+v, want the helper's generation 5 and one shell", c)
+	apply(5, 5, proto.ConnectionConnected, false)
+	if c := farHelperListed(source)["c1"]; c.Generation != 5 || c.ShellReady {
+		t.Fatalf("c1 = %+v, want the helper's generation 5 without a ready shell", c)
 	}
 	// AND AN OLDER OBSERVATION IS REFUSED BY ITS SEQUENCE, not by its
 	// generation: a late frame must not take the connection backwards.
-	apply(4, 4, proto.ConnectionStalled, 0)
+	apply(4, 4, proto.ConnectionStalled, false)
 	if c := farHelperListed(source)["c1"]; c.State != hostconn.Connected || c.Generation != 5 {
 		t.Fatalf("c1 = %+v, want the newer observation to stand", c)
 	}
@@ -398,7 +400,7 @@ func TestFarHelperCloserUnfreezesOnSessionCloseFailure(t *testing.T) {
 	defer registry.Close()
 	helperReg := &helperRegistry{closing: map[string]struct{}{"SHA256:d25": {}}}
 	closer := farHelperCloser{far: registry, reg: helperReg}
-	if err := closer.CloseHelpersFor(context.Background(), "SHA256:d25"); err == nil {
+	if err := closer.CloseHelpersFor(context.Background(), "SHA256:d25", transport.HelperUninstallRoute{}); err == nil {
 		t.Fatal("expected close-in-progress error")
 	}
 	status, ok := registry.Axis("d25")
@@ -485,7 +487,7 @@ func TestReviewInstalledBuildServesWithoutPlainShells(t *testing.T) {
 			})
 			defer registry.Close()
 			const id = "review-installed"
-			source.Observe(farhelper.Connection{ID: id, Destination: proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"}, HostKeyFingerprint: "SHA256:installed", State: hostconn.Connected, Generation: 1, Shells: 0, Slow: slow})
+			source.Observe(farhelper.Connection{ID: id, Destination: proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"}, HostKeyFingerprint: "SHA256:installed", State: hostconn.Connected, Generation: 1, ShellReady: false, Slow: slow})
 			var status farhelper.Status
 			waittest.WaitFor(t, "installed helper to serve without a plain shell", func() bool {
 				status, _ = registry.Axis(id)

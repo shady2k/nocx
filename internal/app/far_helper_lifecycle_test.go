@@ -37,7 +37,6 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
-	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
@@ -218,8 +217,7 @@ func startFarStand(t *testing.T, spawner interface {
 	store, _ := testConsentStores(t)
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
-	seams := &gitFarSeams{t: t, peer: peer}
-	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"})
 	t.Cleanup(func() {
 		endSessions(reg.registry)
 		endHelperChannels(reg)
@@ -417,40 +415,35 @@ func TestAFarHelperThatRefusesTheSpawnFailsTheOpen(t *testing.T) {
 // what must also hold is the next open: a helper that is gone is started
 // again rather than refused for ever.
 //
-// The stand runs a FRESH helper process per lane, which is what the far side
-// does: `endpoint.Ensure` starts one when nothing serves, and the generation's
-// socket is the authority on whether one is already there.
+// Each daemon serves both panel and shell lanes until it is killed. The
+// next bridge starts one replacement daemon at the same generation.
 func TestAFarHelperThatDiedIsReplacedByTheNextOpen(t *testing.T) {
 	var mu sync.Mutex
+	var active func(io.Reader, io.Writer) int
 	var services []*helpersession.Service
 	peer := func(in io.Reader, out io.Writer) int {
-		svc := helpersession.New(helpersession.Options{
-			Generation: proto.GenerationID(syntheticArtifactHash),
-			Spawner:    &recordingSpawner{},
-			SSHSpawner: &recordingSpawner{},
-			Log:        discardLogger(t),
-		})
 		mu.Lock()
-		services = append(services, svc)
-		mu.Unlock()
-		t.Cleanup(svc.Close)
-		h := host.New(in, out, syntheticArtifactHash, "instance-1", discardLogger(t))
-		h.Register(hostsvc.New(localgit.NewFactory()))
-		h.Register(svc)
-		release := svc.Bind(h)
-		defer release()
-		if err := h.Serve(context.Background()); err != nil {
-			return 1
+		if active == nil {
+			svc := helpersession.New(helpersession.Options{
+				Generation: proto.GenerationID(syntheticArtifactHash),
+				Spawner:    &recordingSpawner{},
+				SSHSpawner: &recordingSpawner{},
+				Log:        discardLogger(t),
+			})
+			services = append(services, svc)
+			t.Cleanup(svc.Close)
+			active = sharedHelperPeer(t, svc)
 		}
-		return 0
+		serve := active
+		mu.Unlock()
+		return serve(in, out)
 	}
 	provider := &fakeLaneProvider{owner: t.Name(), peer: peer, home: t.TempDir()}
 	store, _ := testConsentStores(t)
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
 	reg.tools = &immediateTools{}
-	seams := &gitFarSeams{t: t, peer: peer}
-	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"})
 	t.Cleanup(func() {
 		endSessions(reg.registry)
 		endHelperChannels(reg)
@@ -469,7 +462,13 @@ func TestAFarHelperThatDiedIsReplacedByTheNextOpen(t *testing.T) {
 		t.Fatalf("%d far helpers were started for one pane, want 1", started)
 	}
 
-	// THE HELPER DIES: its process ends, which is its connection ending here.
+	// Kill one daemon, not just one bridge to it.
+	mu.Lock()
+	killed := services[0]
+	active = nil
+	mu.Unlock()
+	killed.Close()
+	_ = provider.lane(0).Close()
 	lease, ok := reg.far.Serving("conn")
 	if !ok {
 		t.Fatal("helper is not serving")

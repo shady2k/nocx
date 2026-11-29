@@ -606,7 +606,7 @@ func connected(id string, generation uint64) farhelper.Connection {
 		HostKeyFingerprint: machine,
 		Generation:         generation,
 		State:              hostconn.Connected,
-		Shells:             1,
+		ShellReady:         true,
 	}
 }
 
@@ -739,7 +739,7 @@ func TestOneGenerationDecidesOnce(t *testing.T) {
 		seq++
 		c.Seq = seq
 		c.Slow = i%2 == 0
-		c.Shells = 1 + i%3
+		c.ShellReady = i%3 != 0
 		h.conns.Put(c)
 	}
 	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
@@ -800,13 +800,13 @@ func TestInstallWaitsForASoundTransportAndAShell(t *testing.T) {
 		h := newHarness(t)
 		h.granted(machine)
 		c := connected("c1", 1)
-		c.Shells = 0
+		c.ShellReady = false
 		h.conns.Put(c)
 		waittest.WaitFor(t, "the probe", func() bool { return h.probe.count() == 1 })
 		if got := h.install.count(); got != 0 {
 			t.Fatalf("install calls = %d, want 0 before a shell", got)
 		}
-		h.conns.update("c1", func(c *farhelper.Connection) { c.Shells = 1 })
+		h.conns.update("c1", func(c *farhelper.Connection) { c.ShellReady = true })
 		waittest.WaitFor(t, "the install", func() bool { return h.install.count() == 1 })
 		if got := h.install.count(); got != 1 {
 			t.Fatalf("install calls = %d, want exactly 1", got)
@@ -829,7 +829,7 @@ func TestTheLastPaneClosingDoesNotCancelAnInstall(t *testing.T) {
 		t.Fatal("the install never started")
 	}
 	// The pane goes; a tunnel (or the connection itself) keeps it alive.
-	h.conns.update("c1", func(c *farhelper.Connection) { c.Shells = 0 })
+	h.conns.update("c1", func(c *farhelper.Connection) { c.ShellReady = false })
 	h.install.gate.release()
 
 	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
@@ -1074,7 +1074,7 @@ func TestARestartRebuildsEveryReportedConnection(t *testing.T) {
 	// after a coordinator restart.
 	h.conns.conns["with-pane"] = connected("with-pane", 1)
 	zero := connected("zero-pane", 1)
-	zero.Shells = 0
+	zero.ShellReady = false
 	h.conns.conns["zero-pane"] = zero
 
 	// A fresh registry over the same source is the restart.
@@ -1100,7 +1100,7 @@ func TestARestartRebuildsEveryReportedConnection(t *testing.T) {
 	}
 
 	// The normal pair: once a shell exists on it, it decides like any other.
-	h.conns.update("zero-pane", func(c *farhelper.Connection) { c.Shells = 1 })
+	h.conns.update("zero-pane", func(c *farhelper.Connection) { c.ShellReady = true })
 	h.want("zero-pane", farhelper.StateServing, "", farhelper.ActionNone)
 }
 
@@ -1156,6 +1156,16 @@ func TestModeRawWhileAHelloIsPendingCancelsTheWork(t *testing.T) {
 	waittest.WaitFor(t, "the late client to close", peer.wasClosed)
 }
 
+func closeForUninstall(t *testing.T, reg *farhelper.Registry, fp string) {
+	t.Helper()
+	if _, err := reg.FreezeFor(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.ConfirmClosedFor(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // D25: uninstall closes the clients first, and a revoked consent after the
 // removal leaves the axis consent-pending rather than reinstalling.
 func TestUninstallClosesClientsAndRevokedConsentInstallsNothing(t *testing.T) {
@@ -1165,7 +1175,7 @@ func TestUninstallClosesClientsAndRevokedConsentInstallsNothing(t *testing.T) {
 	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
 	peer := h.dial.lastPeer(t)
 
-	h.reg.CloseFor(machine)
+	closeForUninstall(t, h.reg, machine)
 	h.want("c1", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionNone)
 	waittest.WaitFor(t, "the client to close before removal", peer.wasClosed)
 
@@ -1177,7 +1187,7 @@ func TestUninstallClosesClientsAndRevokedConsentInstallsNothing(t *testing.T) {
 
 	// The removal revoked consent; the finish finds no answer.
 	h.consents.Revoke(machine)
-	h.reg.FinishFor(machine)
+	h.reg.FinishFor(machine, true)
 	h.want("c1", farhelper.StateUnavailable, farhelper.ReasonConsentPending, farhelper.ActionNone)
 	if got := h.install.count(); got != 1 {
 		t.Fatalf("install calls = %d after the removal, want 1", got)
@@ -1190,9 +1200,9 @@ func TestAFinishedUninstallWithConsentStillGrantedRedials(t *testing.T) {
 	h.conns.Put(connected("c1", 1))
 	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
 
-	h.reg.CloseFor(machine)
+	closeForUninstall(t, h.reg, machine)
 	h.want("c1", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionNone)
-	h.reg.FinishFor(machine)
+	h.reg.FinishFor(machine, false)
 	h.want("c1", farhelper.StateServing, "", farhelper.ActionNone)
 	if got := h.install.count(); got != 1 {
 		t.Fatalf("install calls = %d, want 1: a finished close redials the known build", got)
@@ -1298,7 +1308,7 @@ func TestABuildAlreadyOnTheHostServesWithoutAShell(t *testing.T) {
 			h.granted(machine)
 			h.install.found = true
 			c := connected("installed", 1)
-			c.Shells = 0
+			c.ShellReady = false
 			c.Slow = slow
 			h.conns.Put(c)
 			h.want("installed", farhelper.StateServing, "", farhelper.ActionNone)

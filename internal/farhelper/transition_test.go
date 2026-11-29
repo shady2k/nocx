@@ -25,7 +25,7 @@ func TestEveryPhaseEventTransition(t *testing.T) {
 	}{
 		{eventObserve, [4]phase{phaseDeciding, phaseDeciding, phaseAbsent, phaseBroken}},
 		{eventInputs, [4]phase{phaseAbsent, phaseAbsent, phaseAbsent, phaseAbsent}},
-		{eventFreeze, [4]phase{phaseDeciding, phaseDeciding, phaseAbsent, phaseBroken}},
+		{eventFreeze, [4]phase{phaseDeciding, phaseServing, phaseAbsent, phaseBroken}},
 		{eventThaw, [4]phase{phaseDeciding, phaseServing, phaseAbsent, phaseBroken}},
 		{eventRefresh, [4]phase{phaseDeciding, phaseServing, phaseAbsent, phaseBroken}},
 		{eventLost, [4]phase{phaseDeciding, phaseBroken, phaseAbsent, phaseBroken}},
@@ -49,12 +49,19 @@ func TestEveryPhaseEventTransition(t *testing.T) {
 				s.client = nil
 			}
 			ev := event{kind: row.kind, now: time.Second, peer: peer, inputs: inputs{mode: hostmode.Raw}, conn: Connection{Generation: 2, State: hostconn.Stalled}, result: stepResult{kind: stepProbe, generation: 2, revision: 3, id: 4}}
+			if row.kind == eventThaw {
+				s.frozen = true
+				ev.peer = nil // aborted uninstall leaves its serving client available
+			}
 			next, fx := transition(s, ev)
 			if next.phase != row.want[ph] {
 				t.Errorf("phase=%d event=%d: phase=%d want=%d", ph, row.kind, next.phase, row.want[ph])
 			}
-			if row.kind == eventFreeze && (!next.frozen || !fx.cancel) {
-				t.Errorf("freeze did not fence work in phase %d", ph)
+			if row.kind == eventFreeze && (!next.frozen || !fx.cancel || next.working || next.workID == s.workID || next.client != s.client || len(fx.close) != 0) {
+				t.Errorf("freeze must fence work but retain the lane in phase %d", ph)
+			}
+			if row.kind == eventThaw && (next.frozen || next.client != s.client || len(fx.close) != 0) {
+				t.Errorf("aborted uninstall must restore access to the lane in phase %d", ph)
 			}
 			if row.kind == eventClose && (!next.closed || !fx.cancel) {
 				t.Errorf("close did not end phase %d", ph)

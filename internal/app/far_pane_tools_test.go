@@ -194,6 +194,7 @@ func (f *fakeFarTools) seen() (prepared []string, opened []openedFarSocket, clos
 // scripted lane to a REAL daemon, with the far tool surface recorded.
 type farPaneStand struct {
 	reg     *helperRegistry
+	binding sshPaneBinding
 	tools   *fakeFarTools
 	spawner *recordingSpawner
 }
@@ -215,11 +216,11 @@ func startFarPaneStand(t *testing.T) *farPaneStand {
 	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, discardLogger(t))
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
-	seams := &gitFarSeams{t: t, peer: provider.peer}
-	reg.far, _, _ = gitFarStandWithSeams(t, hostmode.Helper, seams, true)
+	cfg := farPaneConfig()
+	binding := serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: cfg.Host, Port: cfg.Remote.Port, User: cfg.Remote.User})
 	tools := &fakeFarTools{}
 	reg.tools = tools
-	return &farPaneStand{reg: reg, tools: tools, spawner: spawner}
+	return &farPaneStand{reg: reg, binding: binding, tools: tools, spawner: spawner}
 }
 
 // open opens one far pane through the registry, as the transport asks it to.
@@ -227,7 +228,7 @@ func (s *farPaneStand) open(t *testing.T, claim string) session.Session {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, s.binding)
 	opened, selected, err := s.reg.OpenHosted(ctx, farPaneConfig(), claim)
 	if err != nil || !selected {
 		t.Fatalf("opening a pane on the far host's helper: selected=%v err=%v", selected, err)

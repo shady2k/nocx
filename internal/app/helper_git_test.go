@@ -44,6 +44,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 func TestBridgeLifecycleCarriesOpaqueBytesAndCloses(t *testing.T) {
@@ -1089,7 +1090,7 @@ func TestHelperCloseHelpersForClosesOnlyTheMachine(t *testing.T) {
 	endStandOnCleanup(t, provider, reg)
 	registerHostedCarrier(t, reg, "s1", "host.example", "SHA256:machine-a")
 	registerHostedCarrier(t, reg, "s2", "host.other", "SHA256:machine-b")
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:machine-a"); err != nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:machine-a", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := provider.lane(0).closeCount(); got != 1 {
@@ -1101,8 +1102,8 @@ func TestHelperCloseHelpersForClosesOnlyTheMachine(t *testing.T) {
 	if _, ok := reg.hostFor("s1"); ok {
 		t.Fatal("closed carrier remains registered")
 	}
-	reg.FinishHelpersFor("SHA256:machine-a")
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:nobody"); err != nil {
+	(farHelperCloser{reg: reg}).FinishHelpersFor("SHA256:machine-a", false)
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:nobody", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1118,7 +1119,7 @@ func TestHelperCloseHelpersForRefusesWhenSessionsCannotBeEnumerated(t *testing.T
 	for _, sid := range []session.ID{"s1", "s2"} {
 		registerHostedCarrier(t, reg, sid, "host.example", "SHA256:test-host")
 	}
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:test-host"); err == nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:test-host", transport.HelperUninstallRoute{}); err == nil {
 		t.Fatal("uninstall continued without a session inventory")
 	}
 	reg.mu.Lock()
@@ -1167,7 +1168,7 @@ func TestHelperSessionsRedialsAfterCarrierLoss(t *testing.T) {
 	if got := provider.laneCount(); got != 2 {
 		t.Fatalf("inventory used %d lanes, want 2", got)
 	}
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:test-host"); err != nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:test-host", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := reg.hostFor("s1"); ok {

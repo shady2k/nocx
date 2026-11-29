@@ -81,7 +81,7 @@ func gitFarStand(t *testing.T, mode hostmode.Mode) (*farhelper.Registry, *panedr
 func gitFarStandWithSeams(t *testing.T, mode hostmode.Mode, seams *gitFarSeams, settled bool) (*farhelper.Registry, *panedriver.Driver, *gitFarSeams) {
 	t.Helper()
 	source := newFarHelperConnections()
-	source.Observe(farhelper.Connection{ID: "conn", Destination: proto.SSHDestination{Host: "far.example", Port: 22, User: "dev"}, HostKeyFingerprint: "SHA256:test-host", State: hostconn.Connected, Shells: 1})
+	source.Observe(farhelper.Connection{ID: "conn", Destination: proto.SSHDestination{Host: "far.example", Port: 22, User: "dev"}, HostKeyFingerprint: "SHA256:test-host", State: hostconn.Connected, ShellReady: true})
 	modes := newTestHostModes(t)
 	mustRecordHostMode(t, modes, "SHA256:test-host", mode)
 	consent, _ := testConsentStores(t)
@@ -331,7 +331,10 @@ func TestGitEndedLeaseRefusesEveryBindingCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = repo.Close() }()
-	far.CloseFor("SHA256:test-host")
+	if _, err := far.FreezeFor(t.Context(), "SHA256:test-host"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { far.FinishFor("SHA256:test-host", false) })
 	calls := map[string]func() error{
 		"status":               func() error { _, e := repo.Status(t.Context()); return e },
 		"diff":                 func() error { _, e := repo.Diff(t.Context(), "f.txt", git.Side("worktree"), 100); return e },
@@ -376,7 +379,10 @@ func TestGitOpenLosingAcquiredLeaseNamesCurrentAxis(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, _, err := selected.Factory.Open(t.Context(), "/repo"); done <- err }()
 	<-entered
-	far.CloseFor("SHA256:test-host")
+	if _, err := far.FreezeFor(t.Context(), "SHA256:test-host"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { far.FinishFor("SHA256:test-host", false) })
 	assertGitUnavailable(t, <-done, farhelper.ReasonHelperLost, farhelper.ActionNone)
 }
 

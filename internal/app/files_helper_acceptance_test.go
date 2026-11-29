@@ -152,7 +152,14 @@ func startFilesStandWith(t *testing.T, srv *pwSSHServer, secrets credential.Reso
 	if err != nil {
 		t.Fatalf("sshdial.New: %v", err)
 	}
-	svc := sshsvc.New(sshconn.New(sshdialClient, log.NewSlogAdapter(logger)), logger)
+	carrier := sshconn.New(sshdialClient, log.NewSlogAdapter(logger))
+	srv.mu.Lock()
+	clock := srv.supervisorClock
+	srv.mu.Unlock()
+	if clock != nil {
+		carrier = sshconn.NewWithOptions(sshdialClient, log.NewSlogAdapter(logger), sshconn.Options{Clock: clock, ProbeClock: clock})
+	}
+	svc := sshsvc.New(carrier, logger)
 	engine := host.New(helperEnd, helperEnd, filesFixtureGenera, "instance-1", logger)
 	engine.Register(svc)
 	sessions := helpersession.New(helpersession.Options{

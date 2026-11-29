@@ -1711,6 +1711,17 @@ func (o *localHelperOpener) reattachedConn(sid session.ID) (localSessionConn, bo
 	return conn, ok
 }
 
+func helperConnectionEvents(panes *panedriver.Driver, far *farHelperConnections) func(string, proto.ConnectionStateEvent) {
+	return func(source string, ev proto.ConnectionStateEvent) {
+		if panes != nil {
+			panes.ApplyFrom(source, ev)
+		}
+		if far != nil {
+			far.Apply(source, ev)
+		}
+	}
+}
+
 func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, string, error) {
 	o.mu.Lock()
 	installed, dir, existing, reverse, paneConns := o.installed, o.dir, o.client, o.reverse, o.paneConns
@@ -1757,14 +1768,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 		// THE CONNECTION'S OBSERVATIONS COME BACK ON THIS CONNECTION (design
 		// §5.6): the helper that dials reports each pane's connection state
 		// here, and the driver maps it to the panes bound to that connection.
-		OnConnectionEvent: func(source string, ev proto.ConnectionStateEvent) {
-			if paneConns != nil {
-				paneConns.ApplyFrom(source, ev)
-			}
-			if farConns != nil {
-				farConns.Apply(source, ev)
-			}
-		},
+		OnConnectionEvent: helperConnectionEvents(paneConns, farConns),
 	})
 	if err != nil {
 		o.mu.Lock()
@@ -2116,9 +2120,10 @@ func (o *localHelperOpener) close() {
 }
 
 type sshPaneBinding struct {
-	client       *helperclient.Client
-	connectionID string
-	generation   uint64
+	client         *helperclient.Client
+	connectionID   string
+	generation     uint64
+	confirmHostKey func(string)
 }
 
 type sshPaneBindingKey struct{}
@@ -2159,7 +2164,9 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 			State:              hostconn.Opening,
 		})
 	}
-	binding := sshPaneBinding{client: client, connectionID: id}
+	binding := sshPaneBinding{client: client, connectionID: id, confirmHostKey: func(fp string) {
+		o.recordConfirmedConnection(id, target, fp)
+	}}
 	if driver := o.paneConnections(); driver != nil {
 		binding.generation = driver.Bind(cfg.PaneID, id)
 		transport.BindPaneConnection(ctx, binding.generation)
@@ -2241,13 +2248,11 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		return h.local.OpenHosted(ctx, cfg, claim)
 	}
 	var binding sshPaneBinding
-	var target ssh.DialTarget
 	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
-		resolved, err := h.local.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+		target, err := h.local.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
-		target = resolved
 		client, _, err := h.local.connect(ctx)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
@@ -2279,15 +2284,6 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 			}
 		}
 		if err == nil && opened.Session != nil && binding.connectionID != "" {
-			// THE PROBE'S CONFIRMED KEY BELONGS TO THE CONNECTION, not only to
-			// the local branch that used to be its sole writer. A profile that
-			// trusts the host through known_hosts carries no pin, so the bind
-			// above wrote an empty key; this selection's dial saw the real
-			// one, and the axis keys its mode and consent on it (far_helper.go's
-			// checkInputs). It is recorded only once the pane exists, and
-			// before AdoptSession, so the axis starts on an answered machine
-			// whose helper this open has already installed and reached.
-			h.local.recordConfirmedConnection(binding.connectionID, target, hold.fingerprint())
 			h.local.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(opened.Session.ID()), string(opened.Session.Identity().InstanceID), binding.generation)
 		}
 		return opened, true, err

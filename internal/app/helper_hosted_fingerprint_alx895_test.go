@@ -9,10 +9,8 @@ import (
 	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
-	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/panedriver"
-	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // alx895SSHService is this machine's helper's ssh service for the connection
@@ -88,66 +86,73 @@ func alx895ConnectionAt(t *testing.T, source *farHelperConnections, id string) f
 	return farhelper.Connection{}
 }
 
-// TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint is the defect
-// nocx-oalo1.6.3b exists for: the far host's own helper acknowledges a pane on
-// a host whose profile carries no pin, and only the local opener used to hand
-// the confirmed key to farConnections. Without it the axis reads an unanswered
-// machine (consent-pending) for ever.
+// An unpinned profile's first open authenticates through the fallback. That
+// key unlocks the connection's background helper decision; a later open on
+// the same connection can then use the far helper without replacing the first.
 func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
-	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
-	store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
-	remote := newTestRegistry(t, provider, store)
-	mustRecordHostMode(t, remote.modes, "SHA256:fake", hostmode.Helper)
-
 	stand, service := alx895PaneStand(t)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t), fingerprint: service.fingerprint}
+	store := seedGrantedDocument(t, t.TempDir(), service.fingerprint)
+	remote := newTestRegistry(t, provider, store)
+	mustRecordHostMode(t, remote.modes, service.fingerprint, hostmode.Helper)
+
 	stand.opener.modes = remote.modes
 	stand.opener.paneConns = panedriver.New("alx895-fingerprint", nil)
 	farConns := newFarHelperConnections()
-	// The connection is live before the open, as it is when a pane is opened
-	// over an existing link: the point under test is the MISSING fingerprint,
-	// not a missing transport.
-	farConns.Observe(farhelper.Connection{
-		ID:          service.connectionID,
-		Destination: proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"},
-		State:       hostconn.Connected,
-	})
 	stand.opener.farConnections = farConns
+	seams := attachFarShellFixture(t, remote, farConns, provider)
 
 	hosted := &hostedOpeners{local: stand.opener, remote: remote}
 	cfg := stand.sshConfig("helper", nil)
 	cfg.PaneID = "alx895-pane"
 	cfg.ProfileID = "ssh:alx895"
 	cfg.Cols, cfg.Rows = 80, 24
-	opened, selected, err := hosted.OpenHosted(context.Background(), cfg, "alx895-claim")
-	if err != nil {
-		t.Fatalf("open through the far host's helper: %v", err)
+	first, selected, err := hosted.OpenHosted(t.Context(), cfg, "alx895-first")
+	if err != nil || !selected || first.Session == nil {
+		t.Fatalf("first open: selected=%v, session=%v, err=%v", selected, first.Session, err)
 	}
-	if !selected {
-		t.Fatal("the remote branch declined a helper host")
+	defer func() { _ = first.Session.Close() }()
+	if n := provider.laneCount(); n != 0 || first.HelperCommand != "" {
+		t.Fatalf("first open used a far helper: %d shell lanes, command %q", n, first.HelperCommand)
 	}
-	defer func() { _ = opened.Session.Close() }()
 
 	connection := alx895ConnectionAt(t, farConns, service.connectionID)
-	if connection.HostKeyFingerprint != "SHA256:fake" {
-		t.Errorf("farConnections entry %q has fingerprint %q, want the probe's confirmed SHA256:fake",
-			service.connectionID, connection.HostKeyFingerprint)
+	if connection.HostKeyFingerprint != service.fingerprint {
+		t.Fatalf("farConnections entry %q has fingerprint %q, want the fallback's authenticated %q",
+			service.connectionID, connection.HostKeyFingerprint, service.fingerprint)
 	}
+	// Deliver the local helper's link-state observation. It does not carry a
+	// fingerprint, so the background decision relies on the open's record.
+	farConns.Apply("", proto.ConnectionStateEvent{
+		ConnectionID: service.connectionID, Seq: 1, Generation: 1,
+		State: proto.ConnectionConnected, PlainShells: 1, ShellReady: true,
+	})
+	waitForServingFarShellFixture(t, remote.far, service.connectionID)
 
-	seams := &gitFarSeams{t: t, peer: helperPeerWithoutSession(t)}
-	far := farhelper.New(farhelper.Config{
-		Connections: farConns,
-		Modes:       remote.modes,
-		Consents:    store,
-		Probe:       seams,
-		Install:     seams,
-		Dial:        seams,
-		Log:         farHelperTestLogger(t),
-	})
-	t.Cleanup(far.Close)
-	waittest.WaitFor(t, "the connection's axis leaves consent-pending and serves", func() bool {
-		status, known := far.Axis(service.connectionID)
-		return known && status.State == farhelper.StateServing
-	})
+	cfg = stand.sshConfig("helper", nil)
+	cfg.PaneID = "alx895-next-pane"
+	cfg.ProfileID = "ssh:alx895"
+	cfg.Cols, cfg.Rows = 80, 24
+	second, selected, err := hosted.OpenHosted(t.Context(), cfg, "alx895-next")
+	if err != nil || !selected || second.Session == nil {
+		t.Fatalf("second open: selected=%v, session=%v, err=%v", selected, second.Session, err)
+	}
+	defer func() { _ = second.Session.Close() }()
+	if n := provider.laneCount(); n != 1 || second.HelperCommand == "" || second.Fingerprint != service.fingerprint {
+		t.Fatalf("second open did not use the authenticated far helper: %d shell lanes, command %q, key %q",
+			n, second.HelperCommand, second.Fingerprint)
+	}
+	if pin := provider.asked(0).pin; pin != service.fingerprint {
+		t.Fatalf("far shell lane pin = %q, want %q", pin, service.fingerprint)
+	}
+	if seams.installs.Load() != 0 {
+		t.Fatal("the fixture's installed helper was installed again")
+	}
+	select {
+	case <-first.Session.Done():
+		t.Fatal("opening the far shell ended the working first shell")
+	default:
+	}
 }
 
 // TestScriptOpenRecordsTheAuthenticatedFingerprintFromTheLocalBranch is the

@@ -71,6 +71,17 @@ type OpenSpec struct {
 	ProfileID string
 	Host      string
 	User      string
+	// Port is the port the CALLER chose for a direct-host destination, and
+	// zero means the caller chose none — the destination's own configuration
+	// then answers (an ~/.ssh/config Port directive, or ssh's 22). It is a
+	// number and not a pointer here because this struct is the opener's
+	// vocabulary rather than the wire's, and "absent" has exactly one
+	// meaning at this layer (nocx-u0yy1).
+	//
+	// It is the port the pane DIALS, never a hint: the person who typed
+	// `host:2222` in Quick Connect authenticated on 2222 and the pane used to
+	// open 22 (ALX-999/ALX-1005).
+	Port int
 	// Shell pins the far shell the launcher targets. Anything unrecognised
 	// is ignored with a warn, never honoured.
 	Shell string
@@ -177,7 +188,6 @@ func refuseWithCause(code int, cause error) error {
 type sessionOpener struct {
 	op       capability.OpenOperation
 	resolver *resolverHolder
-	sshCfg   ssh.ConfigResolver
 	launcher ssh.RemoteLauncher
 	// installer publishes the bundle over SFTP on the direct-host path,
 	// which is the only thing that installs it now that the command carries
@@ -550,42 +560,27 @@ func (o *sessionOpener) resolveRemote(ctx context.Context, svc capability.OpenSe
 		cfg.CredentialID = remote.CredentialID
 
 	case spec.Host != "":
-		// Direct host resolution: resolve through ~/.ssh/config (ssh -G) and
-		// build a minimal ConnectConfig. Used for SSH aliases from the config
-		// file — no stored profile involved.
-		if o.sshCfg == nil {
-			return refuse(-32603, "SSH config resolver not available")
-		}
-		resolved, err := o.sshCfg.ResolveConfig(ctx, spec.Host)
-		if err != nil {
-			log.From(ctx).Warn("SSH config resolution degraded for direct host", "host", spec.Host, "error", err)
-		}
-
-		user := spec.User
-		if user == "" && resolved != nil && resolved.User != "" {
-			user = resolved.User
-		}
-		port := 0
-		if resolved != nil && resolved.Port > 0 {
-			port = resolved.Port
-		}
-		remoteHost := spec.Host
-		if resolved != nil && resolved.HostName != "" {
-			remoteHost = resolved.HostName
-		}
-		// NO KeyFile from the resolution, and that absence is the point: the
-		// resolver's list is what ssh -G answers, which is the config's own
-		// `identityfile` lines AND ssh's defaults when it names none. Copying
-		// its first entry into the profile's own "this connection uses THIS
-		// key" field turned a discovered default into a named credential — and
-		// a named credential is offered ALONE, so an alias whose first default
-		// file happens to be absent was refused where ssh itself would have
-		// offered the next key or the agent. The list is the resolver's answer
-		// and both dial paths consult it there (resolveCredential's discovery
-		// arm, addPublicKeyMethods' file rungs).
+		// Direct host: the caller named a destination and NOTHING here
+		// decides what that name means.
+		//
+		// THERE IS NO ssh -G IN THIS BRANCH, and that is the fix rather than
+		// an omission (nocx-u0yy1). It used to resolve the name here and write
+		// the answer back into cfg.Host — so the ONE resolution that builds
+		// the dial target (ssh.RealClient.ResolveTarget, through the helper
+		// that dials) was asked about the resolved HostName instead of the
+		// alias. It answered for the ADDRESS, which has no `Port`, no
+		// `IdentityFile` and no `IdentitiesOnly` of its own, and an alias whose
+		// key or port was the whole reason it existed opened on 22 with
+		// whatever keys the machine happened to have. A second answer to "what
+		// does this name mean" was possible only because two places asked.
+		//
+		// So what travels from here is what the caller SAID: the name, the
+		// account when one was typed, and the port when one was chosen. The
+		// destination's own directives arrive from the same resolution that
+		// dials — once, about the alias.
 		remote = &ssh.ConnectConfig{
-			User: user,
-			Port: port,
+			User: spec.User,
+			Port: spec.Port,
 			// No size: see the profile branch above — the registry decides
 			// it, and this struct carries what the caller supplied.
 			RemoteLauncher:  o.launcher,
@@ -605,10 +600,10 @@ func (o *sessionOpener) resolveRemote(ctx context.Context, svc capability.OpenSe
 			PasswordRequester: o.passwordAsk,
 		}
 
-		log.From(ctx).Info("SSH open via direct host", "host", spec.Host, "resolvedHost", remoteHost, "user", user)
+		log.From(ctx).Info("SSH open via direct host", "host", spec.Host, "user", spec.User, "port", spec.Port)
 
 		cfg.Kind = session.KindRemote
-		cfg.Host = remoteHost
+		cfg.Host = spec.Host
 		cfg.Remote = remote
 		// No ProfileID — this is not a saved profile. The usage tracker does
 		// not record it.

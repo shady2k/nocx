@@ -3224,6 +3224,35 @@ func (c *connState) remove(id session.ID) {
 	delete(c.sessions, id)
 }
 
+// removeIfSame removes sess from c only if c still holds that exact session
+// incarnation. A helper re-adoption shares session.ID across incarnations, so
+// a retiring predecessor's teardown must not evict its re-adopted successor.
+func (c *connState) removeIfSame(sess session.Session) {
+	if sess == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok := c.sessions[sess.ID()]; ok && cur == sess {
+		delete(c.sessions, sess.ID())
+	}
+}
+
+// supersededByNewerIncarnation reports whether a different incarnation of
+// sess.ID() has already been admitted into s.registry. Because openInto
+// registers lifecycle lanes, integration status, connection membership and
+// pane admissions only after opener.Open admits the newer incarnation into
+// s.registry, checking this under the relevant map lock prevents a retiring
+// predecessor's monitorExit from wiping state belonging to its re-adopted
+// successor (nocx-oalo1.7.4).
+func (s *WSServer) supersededByNewerIncarnation(sess session.Session) bool {
+	if sess == nil || s.registry == nil {
+		return false
+	}
+	current, err := s.registry.Get(sess.ID())
+	return err == nil && !sess.Identity().SameIncarnation(sess.ID(), current)
+}
+
 func (c *connState) has(id session.ID) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3331,12 +3360,28 @@ type openParams struct {
 	// inside the SSH auth chain from the credential store.
 	Kind      string `json:"kind,omitempty"`
 	ProfileID string `json:"profileId,omitempty"`
-	// Host opens a direct SSH connection without a saved profile. When set
-	// (and ProfileID is empty), the backend resolves the host through
-	// ~/.ssh/config (ssh -G) and opens a direct session. User optionally
-	// overrides the resolved user.
+	// Host opens a direct SSH connection without a saved profile, and is the
+	// name the person CHOSE — a host name, an IP, or an ~/.ssh/config alias.
+	// The one resolution of what that name means (its HostName, Port,
+	// IdentityFile, IdentitiesOnly, RemoteCommand…) happens where the dial
+	// target is built, so an alias must arrive as an alias and never as the
+	// address an earlier question resolved it to (nocx-u0yy1). User
+	// optionally overrides the resolved user.
 	Host string `json:"host,omitempty"`
 	User string `json:"user,omitempty"`
+	// Port is the port the person chose for this destination — what Quick
+	// Connect's `host:port` means. Absent leaves the port entirely to the
+	// destination's own configuration (an alias's Port directive, or ssh's
+	// 22), which is why it is a POINTER: "no port was named" and "port 0"
+	// are different claims and only the first is legitimate (nocx-u0yy1).
+	//
+	// It is a float64 ON THE WIRE and not an int, because the contract's
+	// `type: integer` names the mathematical value: `22.0` and `2.2e1` are
+	// the port 22, exactly as the JSON Schema validator reads them. Decoding
+	// into an int would refuse a payload the contract accepts, and the two
+	// answers must agree. validateOpenRaw refuses a fraction before
+	// portOrZero narrows the accepted value to the opener's own int.
+	Port *float64 `json:"port,omitempty"`
 	// Shell pins the far shell the launcher must target (nocx-pu4.1): a
 	// user who knows their host runs zsh can say so, and where detection
 	// is wrong they have an override. Empty means detect — the launcher
@@ -4839,27 +4884,9 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	requested := rx.closeRequested.Swap(false)
 	shutdown := s.stopping()
 
-	// The pane's observation closes here, because everything below this line
-	// tears down the things a frame could still be about. A session that is
-	// done can produce no further frame, which is what the AD-6 amendment
-	// means by the interval's second end — and this is the end that covers
-	// an enrolment whose own withdrawal never came, because the shell
-	// holding it was killed rather than returning (nocx-szb40.5).
-	if cause == session.ExitInterrupted && !requested && !shutdown {
-		s.unwatchPaneTransportLost(sess.ID())
-	} else {
-		s.unwatchPane(sess.ID())
-	}
-
-	// The session died on its own: the close gate is terminal here too, so
-	// a resize in flight on a dead channel is cancelled and nothing new is
-	// enqueued. Same gate as the explicit-close path (closeLane is
-	// idempotent).
-	s.closeLane(sess.ID())
-
 	wconn, state := rx.getSubscriber()
 	if state != nil {
-		state.remove(sess.ID())
+		state.removeIfSame(sess)
 	}
 	rx.ring.close()
 	// The claim on the binding teardown is the receiver removal above. On an
@@ -4868,31 +4895,28 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// deleting them is also the one chance to announce them.
 	owns := claimed != nil
 
-	// The two responsibilities this path used to drop. closeSession has had
-	// both since it was written; monitorExit is the OTHER teardown owner and
-	// carried neither, so everything below held only for a session the user
-	// closed by hand and not for one whose shell simply exited — which is
-	// the ordinary way a session ends.
-	//
-	// cancelRecovery: protocol §12.1 says that when the pty/SSH channel's
-	// Done() closes the session is dead, and the backend must "cancel any
-	// pending restoration, reject late acknowledgements ... and make no
-	// restoration claim". Without this an episode opened moments earlier
-	// outlived the session, so a late lifecycle.recoverAck could still be
-	// accepted for a lane whose shell was gone.
-	//
-	// unregisterLifecycleLanes: without it the lane→session map kept an
-	// entry per dead session for the life of the process, and PublishLifecycle
-	// went on resolving that lane to a session nobody can reach.
-	s.cancelRecovery(sess.ID())
-	s.unregisterLifecycleLanes(sess.ID())
-	// The Stop records and the holds are the session's too (nocx-zas0d), and
-	// they carried the same defect: dropped only by closeSession, so every
-	// stopped command of a shell that exited on its own stayed in memory for
-	// the life of the process.
-	s.dropStopStatesFor(sess.ID())
-	s.dropHeldStopsFor(sess.ID())
-	s.unregisterIntegration(sess.ID())
+	// Tear down per-session.ID transport state BEFORE unwatching pane
+	// admissions (which can wake ReconnectPane for a helper re-adoption of the
+	// same session.ID), and guard every deletion against a newer incarnation
+	// that hostconn may already have admitted concurrently (nocx-oalo1.7.4).
+	if !s.supersededByNewerIncarnation(sess) {
+		s.closeLane(sess.ID())
+		s.cancelRecovery(sess.ID())
+		s.dropStopStatesFor(sess.ID())
+		s.dropHeldStopsFor(sess.ID())
+	}
+	s.unregisterLifecycleLanesFor(sess)
+	s.unregisterIntegrationFor(sess)
+
+	// The pane's observation closes here, once this incarnation's per-id maps
+	// are clean. Skip if a newer incarnation already owns this session.ID.
+	if !s.supersededByNewerIncarnation(sess) {
+		if cause == session.ExitInterrupted && !requested && !shutdown {
+			s.unwatchPaneTransportLost(sess.ID())
+		} else {
+			s.unwatchPane(sess.ID())
+		}
+	}
 
 	// Port discovery (nocx-wzc4.2): if this was the last session on its
 	// profile, forget the target and release its lease.
@@ -4905,17 +4929,16 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// nocx-lzfb). Only the claimant does this: the other owner captured the
 	// same subscriber and will announce with it, and both running is how the
 	// announcement got lost (nocx-2h08).
-	if owns {
+	if owns && !s.supersededByNewerIncarnation(sess) {
 		s.filesSessionClosed(sess.ID())
 		s.gitSessionClosed(sess.ID(), wconn)
 	}
 	// The session's "allow in this session" answers die with it
-	// (ws_sessionpolicy.go). Outside the claim: the claim exists because
-	// deleting a git binding is also the one chance to announce it, and
-	// forgetting an overlay announces nothing. Dropping twice costs nothing;
-	// dropping never leaves a permission alive past the session it was
-	// scoped to.
-	s.sessionPolicy.Drop(sess.ID())
+	// (ws_sessionpolicy.go). Guard against a re-adopted successor sharing the
+	// same session.ID.
+	if !s.supersededByNewerIncarnation(sess) {
+		s.sessionPolicy.Drop(sess.ID())
+	}
 
 	// A SHELL THE HELPER SAID HAD ENDED IS NOT ONE A RECONNECT MAY ASK ABOUT
 	// (design §5.4, C16). The helper has answered the only question a

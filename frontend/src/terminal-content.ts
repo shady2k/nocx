@@ -3416,6 +3416,15 @@ export class TerminalContent extends BasePaneContent {
         this._reportedSize(),
         this.sshOpts.host,
         this.sshOpts.user,
+        // THE PORT THE PANE APPLIES AT, and it is exactly what the pane was
+        // opened with (nocx-u0yy1): `undefined` when nobody named one and the
+        // number when the person did, 22 included. Absence is what lets the
+        // destination's own configuration answer (an alias's Port directive,
+        // or ssh's 22); an explicit 22 is a choice that outranks it, exactly
+        // as ssh's -p does. The two are different facts and this layer does
+        // not decide which one was meant — the parser and the endpoint kept
+        // them apart (ALX-999/ALX-1005).
+        this.sshOpts.port,
         anchor,
         this._watchOpeningCall,
       )

@@ -140,7 +140,7 @@ func (i *farHelperInstall) Find(ctx context.Context, target farhelper.Target, pl
 func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target, platform farhelper.Platform) (farhelper.Installed, error) {
 	// An acknowledged SFTP open gives the install a channel to drain even
 	// when the write itself was interrupted before it began.
-	conn, err := i.over.openInstallFor(context.WithoutCancel(ctx), proto.OpenChannelParams{
+	conn, err := i.over.openInstallFor(context.WithoutCancel(withoutOpenSSHTarget(ctx)), proto.OpenChannelParams{
 		HostKeyFingerprint: target.HostKeyFingerprint,
 		Destination:        target.Destination,
 		Kind:               proto.ChannelSFTP,
@@ -226,7 +226,7 @@ func (i *farHelperInstall) inflate(ctx context.Context, target farhelper.Target,
 	// This command writes the inflated file. A request withdrawal is not
 	// evidence that gzip exited; let the actual process result settle.
 	if file != "" {
-		ctx = context.WithoutCancel(ctx)
+		ctx = context.WithoutCancel(withoutOpenSSHTarget(ctx))
 	}
 	result, err := lease.Inflate(ctx, file)
 	if err != nil {
@@ -251,7 +251,7 @@ func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, insta
 		// A withdrawn ssh.lane call can still have opened a bridge on the helper.
 		// FreezeFor bounds the caller's wait for background work without mistaking
 		// an abandoned request for proof of no remote work.
-		dialCtx = context.WithoutCancel(ctx)
+		dialCtx = context.WithoutCancel(withoutOpenSSHTarget(ctx))
 	}
 	lane, err := d.over.openLaneFor(dialCtx, proto.LaneParams{
 		HostKeyFingerprint: target.HostKeyFingerprint,

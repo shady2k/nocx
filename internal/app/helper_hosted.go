@@ -253,7 +253,10 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		// own end — bindDownlinkToSession below, and the rollback arms —
 		// which is the lifetime's existing owner: the transport's teardown
 		// goroutine waits on the same Done.
-		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(ctx))
+		// The destination snapshot belongs to the OPEN, not to the session this
+		// context lives as long as (nocx-u0yy1): shadow it so a later step
+		// cannot reuse an answer from an attempt that has ended.
+		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(withoutOpenSSHTarget(ctx)))
 		stopDownlink, paneLife = cancelSession, sessionCtx
 		// A delivery that fails is retried, and one that is lost is logged
 		// by the downlink itself, through log.From on this same context.

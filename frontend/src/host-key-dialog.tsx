@@ -78,18 +78,30 @@ interface HostKeyDialogProps {
   evidence: HostKeyDecisionEvidence | null
   /** null when this ask is about the host key alone (the ordinary
    *  probe-time and open-time case, unchanged). Present together with
-   *  evidence exactly when the SAME dial discovered both: one dialog then
-   *  carries both questions, each with its own action. */
+   *  evidence exactly when the SAME dial discovered both: an UNKNOWN key and
+   *  an unanswered method are then answered by one gesture
+   *  (ADR-bkck70qh), and a CHANGED key keeps its danger action alone while
+   *  the method is asked on the next connect. */
   helperAsk: HelperConsentAskEvidence | null
   busy: boolean
-  /** Meaningful only when evidence is non-null. Its own action, independent
-   *  of the method choice (owner's decision, 2026-09-16, ADR-0069): trusting
-   *  the key answers nothing about the method, and answering the method
-   *  needs no trust decision made first. */
+  /** Meaningful only when evidence is non-null. It answers the key ALONE:
+   *  with no method ask it is the whole decision, and beside an unknown key
+   *  it is `Trust host key only` — trusting answers nothing about the method
+   *  (owner's decision, 2026-09-16, ADR-0069), and `nocx-oalo1.25`'s next
+   *  connect then asks the method. A changed key's danger confirmation is
+   *  this callback too, and only this one. */
   onAcceptHostKey: () => void
   /** Meaningful only when helperAsk is non-null. Fires once the person has
    *  picked one of the three methods and pressed Continue. */
   onChooseMethod: (method: IntegrationMethod) => void
+  /** Meaningful only when evidence and helperAsk are BOTH present and the
+   *  offered key is UNKNOWN. One gesture answers both questions
+   *  (ADR-bkck70qh, `nocx-oalo1.8.1`): it trusts the key this ask offered and
+   *  records the chosen method before the open is retried, so a first connect
+   *  to a new machine costs one confirmation and one post-confirm auth round.
+   *  A changed key never takes this path — its danger confirmation stands
+   *  alone (ADR-bkck70qh decision 3). */
+  onTrustAndConnect: (method: IntegrationMethod) => void
   onClose: () => void
 }
 
@@ -98,12 +110,23 @@ interface HostKeyDialogProps {
  *  surface because the two questions can arrive on the very same connect: a
  *  host whose key is already trusted raises no host-key dialog at all, so
  *  hanging the method ask off that dialog alone would leave it unasked
- *  forever on an already-trusted host. */
+ *  forever on an already-trusted host. When both arrive, an UNKNOWN key and
+ *  the method are answered by one action (ADR-bkck70qh); a changed key keeps
+ *  its own danger confirmation and the method follows on the next connect. */
 export function HostKeyDialog(props: HostKeyDialogProps) {
   // No pre-selected method (ADR-0069's own rationale): a choice names what
   // the person is choosing between, and a default picked for them is the
   // answer nobody gave. Continue stays disabled until one is picked.
   const [method, setMethod] = createSignal<IntegrationMethod | ''>('')
+
+  // The combined gesture exists for ONE shape (ADR-bkck70qh): an unknown key
+  // beside an unanswered method. It is not offered for a changed key, because
+  // a mismatch is not a first contact — its own danger confirmation must be
+  // the only acceptance, and a method answer can never carry it. It is not
+  // offered for either question alone, whose own action is already the whole
+  // answer.
+  const asksBoth = () =>
+    props.evidence !== null && props.helperAsk !== null && !props.evidence.changed
 
   const title = () => {
     if (props.evidence)
@@ -115,15 +138,44 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
   return (
     <Dialog
       open
+      dismissible={!props.busy}
       onClose={props.onClose}
       title={title()}
       footer={
         <>
-          {/* Its own action, always offered when there is a key to trust —
-              independent of the method choice below (issue (b), ADR-0069):
-              the owner reversed the earlier combined dialog's withholding of
-              this button whenever a method question rode the same refusal. */}
-          <Show when={props.evidence} keyed>
+          {/* ONE GESTURE FOR BOTH QUESTIONS (ADR-bkck70qh, `nocx-oalo1.8.1`).
+              The same connect discovered an unknown key and an unanswered
+              method, so the primary action answers both: it trusts the key
+              this ask offered and records the method, then the one retried
+              open is the post-confirm auth round. Disabled until a method is
+              picked, for ADR-0069's own reason — no default is chosen for the
+              person. */}
+          <Show when={asksBoth()}>
+            <Button
+              variant="primary"
+              disabled={props.busy || method() === ''}
+              onClick={() => {
+                const m = method()
+                if (m !== '') props.onTrustAndConnect(m)
+              }}
+            >
+              {props.busy
+                ? t('connections.hostKey.connecting', 'Connecting…')
+                : t('connections.hostKey.trustAndConnect', 'Trust and connect')}
+            </Button>
+            {/* ADR-0069's own action, kept beside the combined one: the key
+                alone may be trusted without answering the method, and the
+                next connect then asks the method. */}
+            <Button variant="default" disabled={props.busy} onClick={props.onAcceptHostKey}>
+              {props.busy
+                ? t('connections.hostKey.trusting', 'Trusting…')
+                : t('connections.hostKey.trustOnly', 'Trust host key only')}
+            </Button>
+          </Show>
+          {/* The key's own action wherever the combined gesture does not exist:
+              a key-only ask, and a changed key beside a method ask — where the
+              danger confirmation is the only acceptance, deliberately. */}
+          <Show when={!asksBoth() ? props.evidence : null} keyed>
             {(evidence) => (
               <Button
                 variant={evidence.changed ? 'danger' : 'primary'}
@@ -138,7 +190,10 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
               </Button>
             )}
           </Show>
-          <Show when={props.helperAsk}>
+          {/* The method question's own action, only where the key question is
+              absent: with an unknown key the combined action is the answer,
+              and with a changed key it is refused. */}
+          <Show when={props.helperAsk && props.evidence === null}>
             <Button
               variant="primary"
               disabled={props.busy || method() === ''}
@@ -188,7 +243,18 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
             </>
           )}
         </Show>
-        <Show when={props.helperAsk} keyed>
+        <Show when={props.evidence?.changed && props.helperAsk}>
+          {/* Why the method question below is absent on a changed key: its
+              danger confirmation is answered alone, and a method choice can
+              never accept a mismatch (ADR-bkck70qh decision 3). */}
+          <p>
+            {t(
+              'connections.hostKey.changedAsksMethodNext',
+              'A changed key is trusted on its own: how nocx integrates with this machine is asked on the next connect, never bundled with accepting a new key.',
+            )}
+          </p>
+        </Show>
+        <Show when={!props.evidence?.changed ? props.helperAsk : null} keyed>
           {(ask) => (
             <>
               <p>

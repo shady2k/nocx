@@ -1,6 +1,9 @@
 import './style.css'
 import { ReportHealthy, SetUpdateChannel } from '../bindings/github.com/shady2k/nocx/wailsapp'
-import { decideIntegrationMethod } from './integration-method-decision'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
 import { render } from 'solid-js/web'
 import { batch, Show, createSignal, untrack } from 'solid-js'
 import App from './App'
@@ -1792,8 +1795,11 @@ function main(): void {
     // Enter — which types a saved phrase into the pane in front — can never
     // sit in the server list or the command palette.
     snippetsProvider,
-    new SSHAliasQuickConnectProvider(profileClient, (host, user, port) =>
-      tm.newSSHPane('', host, user, port),
+    // The alias row opens the ALIAS and carries the config's user/port only
+    // as a snapshot for "Save as connection": sending them as overrides is
+    // what put a stale value ahead of the alias's own config (nocx-u0yy1).
+    new SSHAliasQuickConnectProvider(profileClient, (alias, snapshot) =>
+      tm.newSSHPane('', alias, undefined, undefined, undefined, snapshot),
     ),
     // Free-form fallback: "Connect to <host>" when the typed query matches
     // neither a saved profile nor an alias. Same host path as aliases — the
@@ -2095,6 +2101,7 @@ function main(): void {
               busy={openHostKeyBusy()}
               onAcceptHostKey={() => void acceptOpenHostKey(request)}
               onChooseMethod={() => {}}
+              onTrustAndConnect={() => {}}
               onClose={() => openHostKeys.settle(request, false)}
             />
           )}
@@ -2111,6 +2118,19 @@ function main(): void {
               onAcceptHostKey={() => void acceptHelperAskHostKey(request)}
               onChooseMethod={(method) =>
                 void decideIntegrationMethod(request, method, {
+                  profileClient,
+                  helperConsentAsks,
+                  setHelperConsentAskBusy,
+                  showToast,
+                })
+              }
+              // ONE GESTURE ANSWERS BOTH (ADR-bkck70qh, `nocx-oalo1.8.1`): the
+              // ask arrived with an unknown key, so trusting it and recording
+              // the method are one decision and settle the ask once — the open
+              // that asked is retried immediately, as the single post-confirm
+              // auth round.
+              onTrustAndConnect={(method) =>
+                void trustAndDecideIntegrationMethod(request, method, {
                   profileClient,
                   helperConsentAsks,
                   setHelperConsentAskBusy,

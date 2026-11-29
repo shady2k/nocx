@@ -663,6 +663,20 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"open": {
 			[]byte(`{"cols":80,"rows":24}`),
+			// No port: local, a saved connection, and a direct host. Absence is
+			// the ordinary claim and must stay accepted on every branch.
+			[]byte(`{"cols":80,"rows":24,"kind":"local"}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"srv-01"}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01"}`),
+			// The port a Quick Connect line chose rides the open (nocx-u0yy1),
+			// and the contract's `integer` is the mathematical value: `22.0`
+			// and `2.2e1` are 22 on both sides.
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":1}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":65535}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":2222}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22.0}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":2.2e1}`),
 		},
 		"resize": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","cols":80,"rows":24}`),
@@ -906,6 +920,24 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			"tabs.setPanel": {
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
+			},
+			// THE PORT MATRIX, both halves (nocx-u0yy1). A value the schema
+			// and the decoder must judge the same way: null, out of range, a
+			// fraction, a string, and the port on a branch that has no
+			// destination of its own — including the raw KEY, so an empty
+			// profileId is refused with the port and not read as "no profile".
+			"open": {
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":null}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":0}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":65536}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22.5}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":"22"}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"local","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"host":"srv-01","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"srv-01","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"","host":"srv-01","port":22}`),
 			},
 		}[method]...)
 		switch method {

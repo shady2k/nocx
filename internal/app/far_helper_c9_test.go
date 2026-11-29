@@ -127,7 +127,7 @@ func TestFarHelperInstallWaitsForLiveSSHChannelAndHealthyQuality(t *testing.T) {
 				}
 			}
 			cfg := paneConfig(srv, secrets, "pane-c9")
-			target, err := stand.opener.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+			target, err := stand.opener.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
 			if err != nil {
 				t.Fatal(err)
 			}

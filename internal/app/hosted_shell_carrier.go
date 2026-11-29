@@ -661,6 +661,10 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	// delivery mode (ADR-727g63tr decision 1 supersedes that place).
 	mode := hostModeFor(r.modes, fingerprint)
 	if err != nil {
+		var jumpKey *jumpHostKeyError
+		if errors.As(err, &jumpKey) {
+			return transport.HostedSessionOpen{}, hold, true, err
+		}
 		// THIS MACHINE'S TRUST STORE CANNOT BE READ OR PARSED (nocx-oalo1.7.1).
 		// Falling through to the local opener would issue further handshakes
 		// (keep-alive hold, publish, spawn) only to read the exact same file.
@@ -863,7 +867,12 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		// the request context dies with the renderer's socket while the PTY
 		// deliberately lives on (AD-9). WithoutCancel keeps its values and
 		// drops its cancellation.
-		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(ctx))
+		// The snapshot of the destination this OPEN resolved must not outlive
+		// it (nocx-u0yy1): this context is the pane's lifetime, and a later
+		// step that resolved a host through it would reuse an answer from an
+		// attempt that has ended. shadowed here, not removed from the
+		// request's own context, which the rest of the open still uses.
+		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(withoutOpenSSHTarget(ctx)))
 		stopDownlink = cancelSession
 		// A delivery that fails is retried, and one that is lost is logged
 		// by the downlink itself, through log.From on this same context.

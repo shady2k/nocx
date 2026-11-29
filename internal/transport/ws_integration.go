@@ -388,6 +388,29 @@ func (s *WSServer) unregisterIntegration(sid session.ID) {
 	}
 }
 
+// unregisterIntegrationFor removes sid's integration entry only if no newer
+// incarnation of sess.ID() has already been admitted into s.registry
+// (nocx-oalo1.7.4).
+func (s *WSServer) unregisterIntegrationFor(sess session.Session) {
+	if sess == nil {
+		return
+	}
+	s.integrationMu.Lock()
+	if s.supersededByNewerIncarnation(sess) {
+		s.integrationMu.Unlock()
+		return
+	}
+	sid := sess.ID()
+	delete(s.integrations, sid)
+	s.stopStartupBoundLocked(sid)
+	waiters := s.integrationWaiters[sid]
+	delete(s.integrationWaiters, sid)
+	s.integrationMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
 // IntegrationOutcome is what AwaitIntegration settles to.
 type IntegrationOutcome struct {
 	// Registered is false when sid never entered the axis at all — the same

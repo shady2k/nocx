@@ -3865,6 +3865,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             busy={hostKeyBusy()}
             onAcceptHostKey={() => void acceptPendingHostKey()}
             onChooseMethod={() => {}}
+            onTrustAndConnect={() => {}}
             onClose={() => setPendingHostKey(null)}
           />
         )}

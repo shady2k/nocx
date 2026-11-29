@@ -2003,7 +2003,18 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.mode.password': 'Password',
   'connections.auth.mode.publicKey': 'Public Key',
   'connections.hostKey.changed': 'Host key changed',
+  // The combined answer to an UNKNOWN key beside an unanswered method
+  // (ADR-bkck70qh, `nocx-oalo1.8.1`): one gesture trusts the key and records
+  // the method, and the action that trusts the key alone keeps ADR-0069's
+  // "trust without choosing" path. A CHANGED key never offers the combined
+  // action, so its sentence says where the method question went instead.
+  'connections.hostKey.connecting': 'Connecting…',
+  'connections.hostKey.changedAsksMethodNext':
+    'A changed key is trusted on its own: how nocx integrates with this machine is asked on the next connect, never bundled with accepting a new key.',
   'connections.hostKey.choose': 'Choose how nocx connects',
+  'connections.hostKey.trustAndConnect': 'Trust and connect',
+  'connections.hostKey.trusting': 'Trusting…',
+  'connections.hostKey.trustOnly': 'Trust host key only',
   'connections.hostKey.unknown': 'Unknown host key',
   // The connect-time ask (ADR-0069). The method is the machine's now
   // (ADR-727g63tr decision 1), so the lead says where it is saved and the last
@@ -2024,6 +2035,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The helper method is in force for this host, but the host’s method was not saved. Permission to deploy the helper was saved and can be reused after a restart without asking again.',
   'connections.helperAsk.applyFailed':
     'Could not apply the integration method for {host}. The choice was not saved.',
+  // The combined answer's key half did not answer: the write may even have
+  // landed before the connection went, so the sentence says what the client
+  // knows — no confirmation arrived — and states the half it never sent.
+  'connections.helperAsk.trustFailed':
+    'Confirmation that the host key for {host} was trusted did not arrive. The integration method was not saved.',
   'connections.import.sshConfigPath': 'SSH config ({path})',
   'connections.probe.accepted': 'Accepted',
   'connections.probe.hostKeyChanged': 'Host key changed',

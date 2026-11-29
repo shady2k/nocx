@@ -16,7 +16,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/helper/consent"
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/storage"
@@ -42,14 +45,6 @@ func askOf(t *testing.T, err error) *transport.ErrHelperConsentNeeded {
 	return ask
 }
 
-// TestTwoProfilesToOneHostResolveTheHostsOneMode is section 5.10's lifecycle
-// scenario 1 at the open path: two connections to ONE host, opened with two
-// profiles, resolve the mode the host keeps — the same one for both — because
-// the mode is the host's and a connection has no copy to disagree with.
-//
-// Both halves are here: a host recorded script opens as script for both
-// profiles and brings up no helper lane, and a host recorded helper with a
-// granted machine is served by the far helper for both.
 func TestProbeFailureKeepsRecordedHostMode(t *testing.T) {
 	for _, mode := range []hostmode.Mode{hostmode.Raw, hostmode.Script} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -70,6 +65,14 @@ func TestProbeFailureKeepsRecordedHostMode(t *testing.T) {
 	}
 }
 
+// TestTwoProfilesToOneHostResolveTheHostsOneMode is section 5.10's lifecycle
+// scenario 1 at the open path: two connections to ONE host, opened with two
+// profiles, resolve the mode the host keeps — the same one for both — because
+// the mode is the host's and a connection has no copy to disagree with.
+//
+// Both halves are here: a host recorded script opens as script for both
+// profiles and brings up no helper lane, and a host recorded helper with a
+// granted machine is served by the far helper for both.
 func TestTwoProfilesToOneHostResolveTheHostsOneMode(t *testing.T) {
 	t.Run("the host's script answers both profiles", func(t *testing.T) {
 		provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeer(t)}
@@ -77,25 +80,29 @@ func TestTwoProfilesToOneHostResolveTheHostsOneMode(t *testing.T) {
 		r := newTestRegistry(t, provider, store)
 		mustRecordHostMode(t, r.modes, "SHA256:fake", hostmode.Script)
 
-		for _, claim := range []string{"claim-a", "claim-b"} {
+		for _, profile := range []string{"profile-a", "profile-b"} {
 			cfg := remoteConfigFor()
-			opened, hold, selected, err := r.openHoldingLease(context.Background(), cfg, claim)
+			cfg.ProfileID = profile
+			opened, hold, selected, err := r.openHoldingLease(t.Context(), cfg, "claim-"+profile)
 			hold.release()
 			if err != nil {
-				t.Fatalf("%s: openHoldingLease: %v", claim, err)
+				t.Fatalf("%s: openHoldingLease: %v", profile, err)
 			}
 			if selected || opened.Session != nil {
-				t.Fatalf("%s: selected=%v session=%v, want neither: the host is recorded script", claim, selected, opened.Session)
+				t.Fatalf("%s: selected=%v session=%v, want neither: the host is recorded script", profile, selected, opened.Session)
 			}
 			if got := cfg.Remote.IntegrationMode; got != string(hostmode.Script) {
 				t.Fatalf("%s: the open's mode = %q, want the host's script — every later reader of this config "+
-					"(the shell-script gate, the open ack, the integration axis) takes the mode from it", claim, got)
+					"(the shell-script gate, the open ack, the integration axis) takes the mode from it", profile, got)
 			}
 		}
 		// ONE MODE MEANS ONE ANSWER ABOUT THE HELPER: neither open installed
 		// or dialled one, and the host's consent was never granted.
 		if got := provider.laneCount(); got != 0 {
 			t.Errorf("%d helper lanes were brought up, want 0 for a host recorded script", got)
+		}
+		if provider.install != nil || provider.installPin != "" {
+			t.Fatal("opening shells on a script host attempted an install")
 		}
 	})
 
@@ -104,23 +111,42 @@ func TestTwoProfilesToOneHostResolveTheHostsOneMode(t *testing.T) {
 		store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
 		r := newTestRegistry(t, provider, store)
 		mustRecordHostMode(t, r.modes, "SHA256:fake", hostmode.Helper)
+		profiles := []string{"profile-a", "profile-b"}
+		connections := newFarHelperConnections()
+		for _, profile := range profiles {
+			connections.Observe(farhelper.Connection{
+				ID: "conn-" + profile, HostKeyFingerprint: "SHA256:fake", State: hostconn.Connected,
+				Destination: proto.SSHDestination{Host: "host.example", Port: 22, User: "test"},
+			})
+		}
+		attachFarShellFixture(t, r, connections, provider)
 
-		for _, claim := range []string{"claim-a", "claim-b"} {
+		for i, profile := range profiles {
 			cfg := remoteConfigFor()
-			opened, hold, selected, err := r.openHoldingLease(context.Background(), cfg, claim)
+			cfg.ProfileID = profile
+			connectionID := "conn-" + profile
+			waitForServingFarShellFixture(t, r.far, connectionID)
+			ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, sshPaneBinding{connectionID: connectionID})
+			opened, hold, selected, err := r.openHoldingLease(ctx, cfg, "claim-"+profile)
 			hold.release()
 			if err != nil {
-				t.Fatalf("%s: openHoldingLease: %v", claim, err)
-			}
-			if provider.installPin != "SHA256:fake" {
-				t.Errorf("install pin = %q, want consent-approved key", provider.installPin)
+				t.Fatalf("%s: openHoldingLease: %v", profile, err)
 			}
 			if !selected || opened.Session == nil {
-				t.Fatalf("%s: selected=%v session=%v, want the far helper serving this host", claim, selected, opened.Session)
+				t.Fatalf("%s: selected=%v session=%v, want the far helper serving this host", profile, selected, opened.Session)
+			}
+			if provider.laneCount() != i+1 {
+				t.Fatalf("%s: got %d shell lanes, want %d", profile, provider.laneCount(), i+1)
+			}
+			if got := provider.asked(i).pin; got != "SHA256:fake" {
+				t.Errorf("%s: shell lane pin = %q, want consent-approved key", profile, got)
 			}
 			if got := cfg.Remote.IntegrationMode; got != string(hostmode.Helper) {
-				t.Fatalf("%s: the open's mode = %q, want the host's helper", claim, got)
+				t.Fatalf("%s: the open's mode = %q, want the host's helper", profile, got)
 			}
+		}
+		if provider.install != nil || provider.installPin != "" {
+			t.Fatal("opening shells on a serving connection attempted a synchronous install")
 		}
 	})
 }
@@ -329,17 +355,33 @@ func TestFailedHostModeWriteReopensPreviouslySavedMethod(t *testing.T) {
 	}
 }
 
+// The background install adapter must carry the granted fingerprint to the
+// local helper. A refusal to open that channel cannot record an install.
 func TestHelperInstallPinMismatchWritesNothing(t *testing.T) {
-	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeer(t), installFail: refusalWith("host-key-pin-mismatch", nil)}
-	store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
-	r := newTestRegistry(t, provider, store)
-	mustRecordHostMode(t, r.modes, "SHA256:fake", hostmode.Helper)
-	_, hold, _, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "replacement")
-	hold.release()
+	service := &pinWireService{}
+	_, channels := pinWireStand(t, service)
+	const fingerprint = "SHA256:approved"
+	_, installs := testConsentStoresFor(t, fingerprint)
+	installer := &farHelperInstall{over: channels, source: stubArtifacts(t), installs: installs}
+	target := farhelper.Target{
+		HostKeyFingerprint: fingerprint,
+		Destination:        proto.SSHDestination{Host: "host.example", Port: 22, User: "test"},
+	}
+	_, err := installer.Install(t.Context(), target, farhelper.Platform{GOOS: "linux", GOARCH: "amd64"})
 	if !hostKeyPinMismatch(err) {
 		t.Fatalf("install failure lost pin mismatch: %v", err)
 	}
-	if provider.installPin != "SHA256:fake" || provider.install != nil || provider.laneCount() != 0 {
-		t.Fatalf("install reached replacement host: pin=%q fs=%v lanes=%d", provider.installPin, provider.install, provider.laneCount())
+	if len(service.opens) != 1 {
+		t.Fatalf("install opened %d channels, want only the refused SFTP open", len(service.opens))
+	}
+	open := service.opens[0]
+	if open.Kind != proto.ChannelSFTP || open.HostKeyFingerprint != fingerprint || open.AcceptOnTrust {
+		t.Fatalf("unsafe install channel: %+v", open)
+	}
+	if len(service.leases) != 0 || len(service.lanes) != 0 {
+		t.Fatal("install continued after the pin mismatch")
+	}
+	if got := installs.All(); len(got) != 0 {
+		t.Fatalf("refused channel recorded an install: %+v", got)
 	}
 }

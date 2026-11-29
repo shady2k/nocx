@@ -1134,7 +1134,7 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if cfg.Remote == nil {
 		return errors.New("re-adopted ssh pane carries no destination")
 	}
-	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
+	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
 	if err != nil {
 		return err
 	}

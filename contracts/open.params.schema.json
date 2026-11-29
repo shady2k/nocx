@@ -13,8 +13,18 @@
     "ypixel": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "kind": { "type": "string", "enum": ["local", "ssh"] },
     "profileId": { "type": "string", "maxLength": 128 },
-    "host": { "type": "string", "maxLength": 253 },
+    "host": {
+      "type": "string",
+      "maxLength": 253,
+      "description": "The destination the person chose for a direct-host ssh open: a host name, an IP address, or an ~/.ssh/config alias. The alias is carried AS the alias — its own Port, IdentityFile and IdentitiesOnly are resolved once, where the connection is dialed, never here (nocx-u0yy1)."
+    },
     "user": { "type": "string", "maxLength": 256 },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "The port the person chose for a direct-host ssh open (Quick Connect's host:port). Absent leaves the port to the destination's own configuration — an alias's Port directive, or ssh's 22. Only a direct-host open may name one: a saved profile's port belongs to the connection."
+    },
     "shell": { "type": "string", "maxLength": 32 },
     "paneId": {
       "type": "string",
@@ -35,5 +45,19 @@
         "sessionEpoch": { "type": "integer", "minimum": 1 }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "description": "A port belongs to a direct-host destination: the caller chose it for the host it named. A saved connection's port is part of the connection, and a local session has no destination at all. The test is the presence of the KEY, so `profileId: \"\"` beside a port is refused too — an empty id is still the caller naming a profile branch.",
+      "if": { "required": ["port"] },
+      "then": {
+        "required": ["kind", "host"],
+        "properties": {
+          "kind": { "const": "ssh" },
+          "host": { "minLength": 1 }
+        },
+        "not": { "required": ["profileId"] }
+      }
+    }
+  ]
 }

@@ -15,7 +15,14 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { decideIntegrationMethod } from './integration-method-decision'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
+import { HostKeyDialog } from './host-key-dialog'
+import { createComponent, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { fireEvent, waitFor } from '@solidjs/testing-library'
 import { HelperConsentAskQueue } from './host-key-controller'
 // node builtins are untyped here (@types/node is not installed), so the
 // imports sit behind @ts-expect-error and the calls behind a contained
@@ -314,7 +321,7 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string }
+  ssh?: { profileId: string; host: string; user?: string; port?: number }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -972,6 +979,131 @@ describe('SSH open host-key recovery', () => {
 })
 
 describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
+  for (const trustFails of [false, true]) {
+    it(`combines the real dialog and recovery with delayed writes (trust fails: ${trustFails})`, async () => {
+      const key = {
+        host: 'db.example.com:22',
+        knownHostsHost: 'nocx-v1-route:22',
+        algorithm: 'ssh-ed25519',
+        fingerprint: 'SHA256:offered',
+        key: 'a2V5',
+        changed: false,
+      }
+      const openSSHSession = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new RpcError('decision required', -32603, {
+            host: key.host,
+            fingerprint: key.fingerprint,
+            helperAsk: true,
+            hostKey: key,
+          }),
+        )
+        .mockResolvedValue(makeSession())
+      let finishTrust!: () => void
+      let failTrust!: () => void
+      const trustHostKey = vi.fn(
+        () =>
+          new Promise<{ fingerprint: string }>((resolve, reject) => {
+            finishTrust = () => resolve({ fingerprint: key.fingerprint })
+            failTrust = () => reject(new Error('trust failed'))
+          }),
+      )
+      let finishMethod!: () => void
+      const setIntegrationMethod = vi.fn(
+        () =>
+          new Promise<{
+            fingerprint: string
+            method: 'script'
+            hostRecordSaved: boolean
+            helperConsentSaved: boolean
+          }>((resolve) => {
+            finishMethod = () =>
+              resolve({
+                fingerprint: key.fingerprint,
+                method: 'script',
+                hostRecordSaved: true,
+                helperConsentSaved: false,
+              })
+          }),
+      )
+      const reportFailure = vi.fn()
+      const host = document.createElement('div')
+      document.body.append(host)
+      let disposeDialog = () => {}
+      const queue = new HelperConsentAskQueue((request) => {
+        if (!request) return
+        disposeDialog = render(() => {
+          const [busy, setBusy] = createSignal(false)
+          return createComponent(HostKeyDialog, {
+            evidence: key,
+            helperAsk: { fingerprint: key.fingerprint },
+            get busy() {
+              return busy()
+            },
+            onAcceptHostKey: () => {},
+            onChooseMethod: () => {},
+            onTrustAndConnect: (method) => {
+              void trustAndDecideIntegrationMethod(request, method, {
+                helperConsentAsks: queue,
+                profileClient: { trustHostKey, setIntegrationMethod },
+                setHelperConsentAskBusy: setBusy,
+                showToast: reportFailure,
+              })
+            },
+            onClose: () => queue.settle(request, null),
+          })
+        }, host)
+      })
+      const onHelperConsentAsk = (evidence: HelperConsentAskEvidence, signal: AbortSignal) =>
+        queue.request(evidence, signal)
+      const mounting = mountTerminal(
+        makeClipboard(),
+        {
+          ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
+          hooks: { onHelperConsentAsk },
+          expectedReady: !trustFails,
+        },
+        makeClient({ openSSHSession }),
+      )
+      let mounted: Awaited<typeof mounting> | undefined
+      try {
+        await waitFor(() => expect(host.textContent).toContain('Trust and connect'))
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Script')!,
+        )
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find(
+            (b) => b.textContent === 'Trust and connect',
+          )!,
+        )
+        expect(trustHostKey).toHaveBeenCalledOnce()
+        expect(setIntegrationMethod).not.toHaveBeenCalled()
+        expect(openSSHSession).toHaveBeenCalledTimes(1)
+        if (trustFails) {
+          failTrust()
+          await waitFor(() => expect(reportFailure).toHaveBeenCalledOnce())
+          expect(setIntegrationMethod).not.toHaveBeenCalled()
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          fireEvent.click(
+            Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!,
+          )
+        } else {
+          finishTrust()
+          await waitFor(() => expect(setIntegrationMethod).toHaveBeenCalledOnce())
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          finishMethod()
+        }
+        mounted = await mounting
+        expect(openSSHSession).toHaveBeenCalledTimes(trustFails ? 1 : 2)
+      } finally {
+        mounted?.teardown()
+        disposeDialog()
+        host.remove()
+      }
+    })
+  }
+
   it('on an already-trusted machine, asks about the method alone and retries once answered', async () => {
     const openSSHSession = vi
       .fn()
@@ -1076,8 +1208,12 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       )
       // ONE dialog answers both: the plain host-key hook never fires for a
       // refusal the combined ask already claimed (owner's decision,
-      // 2026-09-16 — never two dialogs in sequence).
+      // 2026-09-16 — never two dialogs in sequence), and the single answer
+      // buys exactly ONE more auth round (`nocx-oalo1.8.1`: `Trust and
+      // connect` trusts the key and records the method before this retry, so
+      // the retry is the post-confirm round and nothing asks again).
       expect(onHostKeyError).not.toHaveBeenCalled()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
       expect(openSSHSession).toHaveBeenCalledTimes(2)
     } finally {
       teardown()
@@ -1223,6 +1359,62 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       expect(JSON.stringify(openSSHSessionByHost.mock.calls[1][0])).not.toContain('desiredMode')
     } finally {
       teardown()
+    }
+  })
+
+  // THE PORT THE PERSON CHOSE REACHES THE WIRE (nocx-u0yy1). The pane stores
+  // the endpoint it applies at — the port included — and the open used to
+  // carry only the host and the account, so a Quick Connect line typed as
+  // `host:2222` opened the pane's shell on 22 while the pane's own endpoint
+  // still named 2222 (ALX-999/ALX-1005).
+  it('sends the port the pane applies at (nocx-u0yy1)', async () => {
+    const client = makeClient()
+
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01', user: 'pi', port: 2222 } },
+      client,
+    )
+    try {
+      await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+      const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+      expect(params).toMatchObject({ kind: 'ssh', host: 'srv-01', user: 'pi', port: 2222 })
+    } finally {
+      teardown()
+    }
+  })
+
+  // 22 IS A CHOICE WHEN SOMEBODY TYPED IT (nocx-u0yy1). The parser keeps an
+  // omitted port absent and `:22` present, and the pane must not flatten the
+  // two back together: an omitted port lets the destination's Port directive
+  // answer, while an explicit 22 outranks it, exactly as ssh's -p does.
+  it('sends an explicit 22 and leaves the key off when nobody named one', async () => {
+    for (const [port, expected] of [
+      [22, 22],
+      [undefined, undefined],
+    ] as const) {
+      const client = makeClient()
+      const { teardown } = await mountTerminal(
+        makeClipboard(),
+        {
+          ssh: {
+            profileId: '',
+            host: 'srv-01',
+            user: 'pi',
+            ...(port !== undefined ? { port } : {}),
+          },
+        },
+        client,
+      )
+      try {
+        await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+        const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+        const record = params as Record<string, unknown>
+        if (expected === undefined) expect('port' in record).toBe(false)
+        else expect(record.port).toBe(expected)
+      } finally {
+        teardown()
+      }
     }
   })
 })

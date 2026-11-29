@@ -364,16 +364,6 @@ export const ALLOWLIST = [
       '1): it answers which method the host keeps, and decides nothing about whether a ' +
       'helper serves a live connection',
   },
-  {
-    rule: 'helper-decider',
-    file: 'internal/transport/ws_shell_footprint.go',
-    func: 'github.com/shady2k/nocx/internal/transport.footprintHandlers.handleFootprintHelperUninstall',
-    objects: ['github.com/shady2k/nocx/internal/helper/consent.(*Store).Lookup'],
-    reason:
-      'the footprint screen reads whether the machine had granted before it revokes, so a ' +
-      'failed local cleanup can restore the answer (ADR-0034): an uninstall, not a decision ' +
-      'about a connection',
-  },
 ]
 
 /** What each rule is for, printed beside a failure so the refusal explains itself. */

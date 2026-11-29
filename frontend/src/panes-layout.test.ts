@@ -982,6 +982,65 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect(params).toMatchObject({ port: 2222 })
   })
 
+  // THE ROW'S FORMAT DECIDES WHAT IT MEANS (nocx-u0yy1). A direct-host row
+  // carries the `ssh://` prefix; without it, `workbox:22` is byte-identical to
+  // the synthetic endpoint older rows carry for every destination, so nobody
+  // could tell the person's 22 from the default.
+  it('reopens a prefixed destination with no port key when it names none', async () => {
+    const backend = await backendWithAnSSHRow('ssh://workbox')
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile({ host: 'workbox' })],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    const [params, host] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+    expect(host).toBe('workbox')
+    expect('port' in (params as Record<string, unknown>)).toBe(false)
+    expect(client.openSSHSession).not.toHaveBeenCalled()
+  })
+
+  it('reopens a prefixed :22 as the chosen port, never as a saved profile', async () => {
+    const backend = await backendWithAnSSHRow('ssh://deploy@workbox:22')
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile({ host: 'workbox', user: 'deploy' })],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    const [params, host, user] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+    expect(host).toBe('workbox')
+    expect(user).toBe('deploy')
+    expect(params).toMatchObject({ port: 22 })
+    // The person opened a HOST. A saved connection that now happens to match
+    // is not the connection this pane was opened from, and reopening through
+    // it would silently change where the credentials came from.
+    expect(client.openSSHSession).not.toHaveBeenCalled()
+  })
+
+  it('does not invent a port for an older row that spells none', async () => {
+    const backend = await backendWithAnSSHRow('workbox')
+    const { client } = await mountPaneManager(undefined, undefined, undefined, undefined, {
+      store: makeLayoutStore(backend).store,
+      backend,
+    })
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    const [params, host] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+    expect(host).toBe('workbox')
+    expect('port' in (params as Record<string, unknown>)).toBe(false)
+  })
+
   it('does not take a profile that merely shares the host', async () => {
     // `srv-01:22` and `deploy@srv-01:22` are two destinations. A profile is
     // the one this pane was opened from only when its canonical identity IS
@@ -1002,6 +1061,38 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect(client.openSSHSessionByHost.mock.calls[0][1]).toBe('srv-01')
     expect(client.openSSHSessionByHost.mock.calls[0][2]).toBeUndefined()
     expect(client.openSSHSession).not.toHaveBeenCalled()
+  })
+
+  // THE STORED SPELLING NEVER REACHES THE PERSON (nocx-u0yy1). The `ssh://`
+  // prefix exists so a restore can tell a chosen 22 from the default; a toast
+  // that repeated it would be showing our storage format where a host belongs.
+  it('does not show the storage prefix when a direct-host reopen fails', async () => {
+    const backend = await backendWithAnSSHRow('ssh://deploy@srv-01:22')
+    const client = makeClient()
+    const down = new Error('ssh: connect to host srv-01 port 22: no route to host')
+    client.openSSHSessionByHost.mockRejectedValue(down)
+    await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile()],
+    )
+
+    await vi.waitFor(() =>
+      expect(showToastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warning',
+          message: expect.stringContaining('deploy@srv-01:22') as string,
+        }),
+      ),
+    )
+    const messages = showToastMock.mock.calls.map(
+      (call) => (call[0] as { message?: string }).message ?? '',
+    )
+    expect(messages.join('\n')).not.toContain('ssh://')
   })
 
   it('reads the saved connections BEFORE the chain, or the tab in front is missed', async () => {

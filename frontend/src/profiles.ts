@@ -187,10 +187,19 @@ export function resolveGroupPath(groups: ProfileGroup[], id: string): string[] {
 
 // parseQuickConnect parses "ssh://user@host:port", "user@host:port", "user@host",
 // "host", "[host]:port" into a sparse SSHProfile (quick-connect entry).
+//
+// A PORT IS ONLY WHAT THE PERSON WROTE (nocx-u0yy1). No suffix leaves `port`
+// absent, and `:22` writes 22: the destination still gets an answer when nobody
+// chose one (an ~/.ssh/config Port directive, or ssh's own 22), and 22 names
+// something the person really typed. A parser that defaulted to 22 erased that
+// difference and made the pane send a port nobody chose.
+//
+// A suffix that is not a decimal port in 1…65535 is NOT read as "no port" and
+// not as 22 — that would connect somewhere the person did not name. It leaves
+// `host` empty, which is the parse-failure branch every caller already has
+// (connections.tsx's form and the palette's ad-hoc row both refuse it by name).
 export function parseQuickConnect(query: string): SSHProfile {
   let user = ''
-  let host = ''
-  let port = 22
   let rest = query.trim()
 
   // Strip ssh:// prefix — accept "ssh://user@host:port" as well as "user@host:port"
@@ -199,6 +208,17 @@ export function parseQuickConnect(query: string): SSHProfile {
     rest = rest.slice(SSH_SCHEME.length)
   }
 
+  // The account comes off BEFORE the host, so `user@[::1]:22` reaches the
+  // bracketed IPv6 branch with the address intact rather than falling into the
+  // hostname branch with its brackets still on.
+  const atIdx = rest.lastIndexOf('@')
+  if (atIdx !== -1) {
+    user = rest.slice(0, atIdx)
+    rest = rest.slice(atIdx + 1)
+  }
+
+  let host = rest
+  let portText: string | undefined
   if (rest.startsWith('[')) {
     // IPv6: [::1]:port or [::1]
     const closeBracket = rest.indexOf(']')
@@ -206,32 +226,39 @@ export function parseQuickConnect(query: string): SSHProfile {
       host = rest
     } else {
       host = rest.slice(1, closeBracket)
-      if (rest[closeBracket + 1] === ':') {
-        port = parseInt(rest.slice(closeBracket + 2), 10) || 22
-      }
+      if (rest[closeBracket + 1] === ':') portText = rest.slice(closeBracket + 2)
     }
   } else {
-    // IPv4 or hostname
-    const atIdx = rest.lastIndexOf('@')
-    if (atIdx !== -1) {
-      user = rest.slice(0, atIdx)
-      rest = rest.slice(atIdx + 1)
-    }
     const colonIdx = rest.lastIndexOf(':')
     if (colonIdx !== -1) {
       host = rest.slice(0, colonIdx)
-      port = parseInt(rest.slice(colonIdx + 1), 10) || 22
-    } else {
-      host = rest
+      portText = rest.slice(colonIdx + 1)
     }
   }
 
+  let port: number | undefined
+  if (portText !== undefined) {
+    port = parsePortText(portText)
+    if (port === undefined) host = ''
+  }
+
+  const options: SSHProfileOptions = { host, user: user || undefined }
+  if (port !== undefined) options.port = port
   return {
     id: '',
     type: 'ssh',
     name: host,
-    options: { host, port, user: user || undefined },
+    options,
   }
+}
+
+/** parsePortText reads a Quick Connect port suffix: the WHOLE suffix must be
+ *  decimal digits and name a TCP port. */
+function parsePortText(text: string): number | undefined {
+  if (!/^[0-9]+$/.test(text)) return undefined
+  const port = Number(text)
+  if (port < 1 || port > 65535) return undefined
+  return port
 }
 
 /** Build a saved SSHProfile from an SSH config alias. The host is set to the

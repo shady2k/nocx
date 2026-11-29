@@ -68,7 +68,7 @@ import { Dialog } from './ui/dialog'
 import { IconButton } from './ui/icon-button'
 import { SearchField } from './ui/search-field'
 import { VAULT_OFFER_SETUP, VAULT_OFFER_UNSEAL, addSecretLabel } from './ui/secret-picker'
-import { aliasRows, profileRows } from './quick-connect-assembly'
+import { aliasRows, profileRows, type AliasSnapshot } from './quick-connect-assembly'
 import { t } from './i18n/locale-model'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -78,6 +78,8 @@ import { t } from './i18n/locale-model'
 /** The palette's type vocabulary — rendered as the badge on the right of
  *  each row in palette mode (nocx-4t37). */
 export type QuickConnectItemKind = 'command' | 'host' | 'setting' | 'secret' | 'snippet'
+
+export type { AliasSnapshot }
 
 /** The palette's type vocabulary — rendered as the badge on the right of
  *  each row in palette mode (nocx-4t37). Display-only, so the words are
@@ -330,8 +332,11 @@ export type SSHPaneOpener = (
   name?: string,
 ) => Pane
 
-/** The same, for rows that have no profile behind them — aliases and ad-hoc. */
+/** The same, for rows that have no profile behind them — ad-hoc hosts. */
 export type HostPaneOpener = (host: string, user?: string, port?: number) => Pane
+
+/** An alias row's opener: the alias itself, and the snapshot beside it. */
+export type AliasPaneOpener = (alias: string, snapshot?: AliasSnapshot) => Pane
 
 declare const ARITY: unique symbol
 
@@ -410,7 +415,7 @@ export class SSHQuickConnectProvider<
 // ═══════════════════════════════════════════════════════════════════════════
 
 export class SSHAliasQuickConnectProvider<
-  F extends HostPaneOpener = HostPaneOpener,
+  F extends AliasPaneOpener = AliasPaneOpener,
 > implements QuickConnectProvider {
   readonly id = 'ssh-aliases'
   /** Display-only; a getter so a locale switch is picked up. */
@@ -421,10 +426,10 @@ export class SSHAliasQuickConnectProvider<
 
   constructor(
     private profileClient: ProfileClient,
-    // A lambda is unavoidable here — the alias has no profile, so the root
-    // supplies the empty id — which is exactly the shape that lost the port
-    // for saved profiles. `CallableWith` holds it to all three.
-    private newPaneByHost: F & CallableWith<F, 3>,
+    // The alias and its snapshot, and nothing else: a lambda that dropped the
+    // snapshot would lose what "Save as connection" writes, so
+    // `CallableWith` holds it to both arguments.
+    private newPaneByAlias: F & CallableWith<F, 2>,
   ) {}
 
   async getItems(): Promise<QuickConnectItem[]> {
@@ -465,7 +470,12 @@ export class SSHAliasQuickConnectProvider<
       label: a.label,
       detail: a.detail,
       system: true,
-      run: () => void this.newPaneByHost(a.alias, a.user, a.port),
+      // THE ALIAS AND NOTHING ELSE opens this row. The user and port the
+      // config listed are a snapshot for the actions that persist a profile,
+      // not values to send: the backend resolves the alias when it dials, and
+      // a snapshot sent as an override is the stale fact that lost the
+      // alias's own Port and IdentityFile (nocx-u0yy1).
+      run: () => void this.newPaneByAlias(a.alias, { user: a.user, port: a.port }),
     }))
   }
 }
@@ -671,10 +681,10 @@ export class AdHocQuickConnectProvider<
         id: '__ad_hoc_connect__',
         kind: 'host',
         label: `${t('quickConnect.adhoc.connectTo', 'Connect to')} ${user ? `${user}@` : ''}${host}`,
-        detail:
-          port != null && port !== 22
-            ? `${t('quickConnect.adhoc.portDetail', 'port')} ${port}`
-            : undefined,
+        // The port shown is the port TYPED, 22 included: a line that spelled
+        // `:22` named a port, and saying so is the only way the row and the
+        // open that follows can agree (nocx-u0yy1).
+        detail: port != null ? `${t('quickConnect.adhoc.portDetail', 'port')} ${port}` : undefined,
         system: true,
         badge: 'ad-hoc',
         run: () => void this.newPaneByHost(host, user, port),

@@ -41,7 +41,7 @@ import { type ClipboardAccess, type ClipboardGate } from './clipboard'
 import type { ClipboardBanner } from './banner'
 import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
-import { resolveSshProfileOverlay } from './quick-connect-assembly'
+import { resolveSshProfileOverlay, type AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
@@ -1949,17 +1949,32 @@ export class PaneManager {
    *  "Production · dev@host" instead of the bare address. Absent for a
    *  hand-typed host and for a connection nobody named — both keep the host
    *  alone, which is what they had. */
-  newSSHPane(profileId: string, host: string, user?: string, port?: number, name?: string): Pane {
+  newSSHPane(
+    profileId: string,
+    host: string,
+    user?: string,
+    port?: number,
+    name?: string,
+    aliasSnapshot?: AliasSnapshot,
+  ): Pane {
     log.info('nocx: newSSHPane called', { profileId, host, user, port, name })
-    // The endpoint is the canonical user@host:port the pane applies at,
-    // which is what §5 stores on an ssh pane — and what a restore reconnects
-    // through, since the chain has no column for the profile a pane was
-    // opened from (see reopenSSH).
-    const identity = this.mintPane('ssh', endpointOf(host, user, port))
+    // The endpoint is the destination the pane applies at, which is what §5
+    // stores — and what a restore reconnects through, since the chain has no
+    // column for the profile a pane was opened from (see reopenSSH).
+    //
+    // A DIRECT-HOST row is written with the `ssh://` prefix (nocx-u0yy1): it
+    // is what keeps "the person chose no port" apart from the synthetic `:22`
+    // an older row carries for every destination, so a restore can send 22
+    // only when 22 was actually named. A saved profile keeps its own endpoint
+    // — `user@host:port`, port 22 when the profile names none.
+    const identity = this.mintPane('ssh', endpointOf(host, user, port, profileId === ''))
     return this.buildSSHPane(
       identity,
       { profileId, host, user, port, name },
       connectionLabel(name, host),
+      true,
+      undefined,
+      aliasSnapshot,
     )
   }
 
@@ -2010,7 +2025,14 @@ export class PaneManager {
       }
       // NO cwd: a far login shell starts where that host says, and the wire
       // refuses one on an ssh open for exactly this reason.
-      const identity = this.mintPane('ssh', source.endpoint, {
+      //
+      // A DIRECT-HOST copy rebuilds its endpoint from the pane's own record,
+      // so a copy of `ssh://workbox:22` stays a destination that names 22
+      // (nocx-u0yy1). A saved profile keeps the identifier and the endpoint it
+      // was opened from: its port belongs to the profile.
+      const endpoint =
+        ssh.profileId === '' ? endpointOf(ssh.host, ssh.user, ssh.port, true) : source.endpoint
+      const identity = this.mintPane('ssh', endpoint, {
         ...seat,
         cwd: '',
       })
@@ -2034,6 +2056,9 @@ export class PaneManager {
      *  coordinator is still holding, rather than making a second one to the
      *  same host beside it. */
     adoptSession?: () => Promise<SessionHandle | null>,
+    /** An alias row's config snapshot, for "Save as connection" only — never
+     *  sent on the open and never stored in the layout (nocx-u0yy1). */
+    aliasSnapshot?: AliasSnapshot,
   ): Pane {
     const { host, user, port } = sshOpts
     const paneRef = { current: undefined as Pane | undefined }
@@ -2057,7 +2082,17 @@ export class PaneManager {
           const pane = paneRef.current
           if (!pane) return
           if (adoptable) {
-            pane.setAdoptState(true, () => this._adoptAlias(host, user, port, pane))
+            // The snapshot is what the config said about this alias; a row
+            // with no snapshot (a hand-typed host) uses the values the open
+            // itself carried.
+            pane.setAdoptState(true, () =>
+              this._adoptAlias(
+                host,
+                user ?? aliasSnapshot?.user,
+                port ?? aliasSnapshot?.port,
+                pane,
+              ),
+            )
           } else {
             pane.setAdoptState(false, () => {})
           }
@@ -3534,24 +3569,50 @@ export class PaneManager {
   private reopenSSH(row: PaneRow): void {
     this.registered.add(row.id)
     const endpoint = row.endpoint ?? ''
-    // The one parser for `user@host:port` in this codebase; an endpoint it
-    // cannot make a host out of leaves `host` empty, and the open is refused
-    // for saying nothing about where to connect — which is the honest answer
-    // to a row that does not say either.
+    // THE ROW'S OWN FORMAT SAYS WHAT IT MEANS (nocx-u0yy1).
+    //
+    // A direct-host row carries the `ssh://` prefix, which is the only way a
+    // destination that names no port can be told apart from the synthetic
+    // `host:22` every older direct row carries. A prefixed row reopens as the
+    // destination it names and NEVER as a saved profile, even when one now
+    // matches: the person opened a host, not that connection.
+    //
+    // An older row has no prefix, so the previous rule stands: the saved
+    // connection whose canonical identity IS this endpoint wins, and anything
+    // else reopens as the host it names. An older `:22` cannot say whether 22
+    // was chosen, so it travels as no choice — the destination's own
+    // configuration answers, exactly as it did when the row was written. A
+    // port other than 22 WAS a choice and travels as one.
+    const direct = endpoint.toLowerCase().startsWith('ssh://')
+    // The one parser for `user@host:port` and `ssh://user@host:port` in this
+    // codebase; an endpoint it cannot make a host out of leaves `host` empty,
+    // and the open is refused for saying nothing about where to connect — the
+    // honest answer to a row that does not say either.
     const dest = parseQuickConnect(endpoint).options
-    const overlay = dest.host
-      ? resolveSshProfileOverlay(this.savedProfiles, { host: dest.host, user: dest.user })
-      : null
+    const overlay =
+      !direct && dest.host
+        ? resolveSshProfileOverlay(this.savedProfiles, { host: dest.host, user: dest.user })
+        : null
     const profileId = overlay?.identity === endpoint ? overlay.profileId : ''
+    // A prefixed row says exactly what it means, 22 included. An older row has
+    // to be read: a profile match keeps its own endpoint, and a bare one uses
+    // 22 only when that is all the row says.
+    const port = direct
+      ? dest.port
+      : profileId !== ''
+        ? dest.port
+        : dest.port === 22
+          ? undefined
+          : dest.port
     // The row names no profile, so the saved connection is found by its
     // endpoint above — and its NAME comes from that same match, because a
     // reopened tab is the same tab it was before the restart (nocx-ouru5.1.2).
     const profileName =
       profileId === '' ? undefined : this.savedProfiles.find((p) => p.id === profileId)?.name
-    log.info('nocx: reopening a stored connection', { pane: row.id, endpoint, profileId })
+    log.info('nocx: reopening a stored connection', { pane: row.id, endpoint, profileId, direct })
     const pane = this.buildSSHPane(
       { paneId: row.id, registered: Promise.resolve(true) },
-      { profileId, host: dest.host, user: dest.user, port: dest.port, name: profileName },
+      { profileId, host: dest.host, user: dest.user, port, name: profileName },
       // The tab is named after the endpoint when the host cannot be read,
       // and after the connection's name beside its host otherwise — exactly
       // as a connection opened by hand is named.
@@ -3615,7 +3676,12 @@ export class PaneManager {
    */
   private reportNotReconnected(endpoint: string): void {
     log.warn('nocx: a stored connection was not reopened', { endpoint })
-    this.notReconnected.add(endpoint || 'a host')
+    // THE SCHEME IS STORAGE'S, NOT THE PERSON'S (nocx-u0yy1): a direct-host
+    // row is stored as `ssh://workbox:22` so a restore can tell a chosen 22
+    // from the default, and none of that belongs in "Could not reconnect to
+    // …".
+    const shown = endpoint.replace(/^ssh:\/\//i, '')
+    this.notReconnected.add(shown || 'a host')
     if (this.notReconnectedScheduled) return
     this.notReconnectedScheduled = true
     setTimeout(() => {
@@ -4063,6 +4129,15 @@ export class PaneManager {
  * connection did not name one: the remote's default user is the far end's to
  * decide, and inventing one here would store a fact nobody stated.
  */
-function endpointOf(host: string, user?: string, port?: number): string {
+function endpointOf(host: string, user?: string, port?: number, direct = false): string {
+  if (direct) {
+    // A direct-host destination keeps the prefix AND keeps "no port chosen"
+    // distinct from ":22" (nocx-u0yy1). The prefix is required even when a
+    // port is written: a bare `workbox:22` is byte-identical to the synthetic
+    // endpoint older rows carry for every destination, so a restore could not
+    // tell the person's 22 from the default it invented.
+    const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+    return `ssh://${user ? `${user}@` : ''}${bracketed}${port !== undefined ? `:${port}` : ''}`
+  }
   return `${user ? `${user}@` : ''}${host}:${port ?? 22}`
 }

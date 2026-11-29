@@ -1247,6 +1247,40 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       teardown()
     }
   })
+
+  // 22 IS A CHOICE WHEN SOMEBODY TYPED IT (nocx-u0yy1). The parser keeps an
+  // omitted port absent and `:22` present, and the pane must not flatten the
+  // two back together: an omitted port lets the destination's Port directive
+  // answer, while an explicit 22 outranks it, exactly as ssh's -p does.
+  it('sends an explicit 22 and leaves the key off when nobody named one', async () => {
+    for (const [port, expected] of [
+      [22, 22],
+      [undefined, undefined],
+    ] as const) {
+      const client = makeClient()
+      const { teardown } = await mountTerminal(
+        makeClipboard(),
+        {
+          ssh: {
+            profileId: '',
+            host: 'srv-01',
+            user: 'pi',
+            ...(port !== undefined ? { port } : {}),
+          },
+        },
+        client,
+      )
+      try {
+        await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+        const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+        const record = params as Record<string, unknown>
+        if (expected === undefined) expect('port' in record).toBe(false)
+        else expect(record.port).toBe(expected)
+      } finally {
+        teardown()
+      }
+    }
+  })
 })
 
 /** Flip the active input target through the real composer chord. */

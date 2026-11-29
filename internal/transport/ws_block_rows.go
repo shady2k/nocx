@@ -3444,15 +3444,14 @@ func (bs *blockStream) reserveAttempt(sid session.ID, attempt string) {
 		// Already installed: the block exists, and its rows are its own.
 		return
 	}
-	if bs.opening[sid] != "" {
-		// A store open is in flight for this session. Its own tail installs
-		// the block it reserved; this attempt's rows wait behind it, which
-		// is what the pending queue is for.
-		return
-	}
-	if waitingOn := bs.waiting[sid]; waitingOn != "" && waitingOn != attempt {
-		// Another attempt holds the reservation. The slot is one, and the
-		// attempt that holds it is the one whose rows are arriving.
+	waitingOn := bs.waiting[sid]
+	busyOnAnother := waitingOn != "" && waitingOn != attempt
+	if busyOnAnother || bs.opening[sid] != "" {
+		// The slot is one: another attempt holds the reservation, or a store
+		// open is in flight for this session. This attempt is QUEUED, exactly
+		// as the open it precedes would queue it (openAttemptFor's own
+		// guard), and is made when that one finishes.
+		bs.enqueueReopenLocked(sid, attempt)
 		return
 	}
 	if bs.current[sid] != nil {

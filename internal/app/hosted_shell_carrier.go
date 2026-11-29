@@ -661,6 +661,10 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	// delivery mode (ADR-727g63tr decision 1 supersedes that place).
 	mode := hostModeFor(r.modes, fingerprint)
 	if err != nil {
+		var jumpKey *jumpHostKeyError
+		if errors.As(err, &jumpKey) {
+			return transport.HostedSessionOpen{}, hold, true, err
+		}
 		// THIS MACHINE'S TRUST STORE CANNOT BE READ OR PARSED (nocx-oalo1.7.1).
 		// Falling through to the local opener would issue further handshakes
 		// (keep-alive hold, publish, spawn) only to read the exact same file.

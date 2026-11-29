@@ -31,13 +31,31 @@
  * block appears. No assertion sleeps a duration and none depends on how fast
  * this machine is.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { appReadyForInput, test, expect, resolveBackend, type Page } from './harness'
+import type { Browser, BrowserContext } from '@playwright/test'
+
+import { BASE_URL } from './base-url'
+import {
+  appReadyForInput,
+  bindEndpoint,
+  openControlPlane,
+  promptReady,
+  standalone,
+  test,
+  expect,
+  resolveBackend,
+  type BackendEndpoint,
+  type DisposableRoot,
+  type Page,
+  VaultBackend,
+} from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import {
   acceptedConnections,
+  assertSshdReady,
   authAttempts,
   authenticatedConnections,
   authenticatedConnectionsForUser,
@@ -220,10 +238,16 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
  */
 async function runAtPrompt(page: Page, marker: string): Promise<void> {
   const editor = page.locator(EDITOR)
+  await expect(editor).toBeVisible({ timeout: 30_000 })
   await editor.click()
   await editor.pressSequentially(`echo "NOCX""${marker}"`)
   await editor.press('Enter')
-  await expect(page.locator(GRID)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
+  // Check the active pane rather than only `.terminal-live-grid`: in Helper
+  // mode, fast-completing commands seal into a `.cmd-block` and the live grid
+  // clears before the assertion polls. Because the typed line splits the marker
+  // across quotes (`"NOCX""${marker}"`), neither the composer nor echoed input
+  // contains the concatenated `NOCX${marker}`.
+  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
 }
 
 /**
@@ -235,6 +259,56 @@ async function runAtPrompt(page: Page, marker: string): Promise<void> {
 async function setReconnectPolicy(page: Page, value: 'ask' | 'auto' | 'never'): Promise<void> {
   const endpoint = await resolveBackend(page)
   await rpc(page, endpoint, 'settings.set', { key: 'ssh.reconnect', value })
+}
+
+/**
+ * Type one command at the prompt and press Enter.
+ *
+ * The caller waits for what the command PRODUCES, never for the typed line:
+ * the terminal echoes what was typed, so the echo proves the keystrokes
+ * arrived and says nothing about the command's effect.
+ */
+async function runShellCommand(page: Page, command: string): Promise<void> {
+  const editor = page.locator(EDITOR)
+  await expect(editor).toBeVisible({ timeout: 30_000 })
+  await editor.click()
+  await editor.pressSequentially(command)
+  await editor.press('Enter')
+}
+
+/**
+ * The far shell's own statement about itself: the pid it wrote, read from the
+ * file it put it in.
+ *
+ * THE GRID IS NOT A PLACE TO READ A PID. The terminal echoes the typed line,
+ * so the shell's digits and the digits somebody typed are on the screen
+ * together. The file is the shell's own record, it lives in a directory the
+ * spec made, and the answer is read where the shell wrote it.
+ */
+async function readShellPid(page: Page, dir: string, name: string): Promise<string> {
+  const file = path.join(dir, name)
+  await runShellCommand(page, `echo $$ > "${file}"`)
+  await expect
+    .poll(() => (existsSync(file) ? readFileSync(file, 'utf8').trim() : ''), {
+      timeout: 30_000,
+      message: 'the shell never wrote its pid',
+    })
+    .not.toBe('')
+  return readFileSync(file, 'utf8').trim()
+}
+
+/**
+ * How many times the one-shot command ran: the marker's own line count.
+ *
+ * A command that ran twice leaves two lines, and that is the whole of C7 —
+ * "commands are never re-run" — read from the file the command wrote rather
+ * than from the screen that echoed it.
+ */
+function markerLines(file: string): number {
+  if (!existsSync(file)) return 0
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '').length
 }
 
 /** Every control-plane frame this window sent, in order. A `session.intent`
@@ -733,5 +807,684 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
       // A cleanup that throws would replace the real failure with its own.
     }
     await unwire(page, w)
+  }
+})
+
+/**
+ * A HELPER-MODE CONNECTION OVER THE RELAY — the stand Q5's journeys need.
+ *
+ * THE HELPER DIALS, NOT THE APP. A saved profile whose method is `script`
+ * makes the APPLICATION run the user's `ssh` as a plain child, and a plain
+ * shell is not what Q5 is about: it dies with the flow it rides, so there is
+ * nothing to take back. Q5's shell is held by a HELPER, and the helper is the
+ * party that dials the host — so the relay sits between the helper and the
+ * fixture, and the profile answers the connect-time ask with "Helper".
+ *
+ * The backend is its own, over a disposable home, for the reason the C4
+ * journey below gives: the vault that holds the password is part of this
+ * stand, and the shared stand would carry its state into every other spec in
+ * the run.
+ */
+interface HelperStand {
+  endpoint: BackendEndpoint
+  backend: VaultBackend
+  fixture: SshdFixture
+  proxy: FaultProxy
+  context: BrowserContext
+  page: Page
+  /** Disposable directory holding `remoteHome`, removed on teardown. */
+  hostRoot: string
+  /** The far account's home. The far host's filesystem IS this one, so the
+   *  shell's own record of itself is a file here. */
+  remoteHome: string
+}
+
+/** The vault passphrase for the Q5 stand, which is disposable with it. */
+const Q5_PASSPHRASE = 'e2e-q5-vault-passphrase'
+/** The password the far host accepts: cmd/e2e-sshd is spawned with
+ *  `-password`, so the fixture refuses every key. */
+const Q5_PASSWORD = 'e2e-q5-password-42'
+const Q5_PROFILE = 'Q5 helper shell'
+
+async function startHelperStand(browser: Browser): Promise<HelperStand> {
+  const hostRoot = mkdtempSync(path.join(tmpdir(), 'nocx-q5-host-'))
+  const remoteHome = path.join(hostRoot, 'home')
+  mkdirSync(remoteHome, { recursive: true, mode: 0o700 })
+
+  let fixture: SshdFixture | null = null
+  let proxy: FaultProxy | null = null
+  let backend: VaultBackend | null = null
+  let context: BrowserContext | null = null
+
+  try {
+    fixture = await startSshd({
+      home: remoteHome,
+      cwd: remoteHome,
+      args: ['-password', Q5_PASSWORD],
+    })
+    proxy = await startFaultProxy(fixture.host, fixture.port)
+    backend = new VaultBackend(readStand().server, {
+      root: mkdtempSync(path.join(tmpdir(), 'nocx-q5-')),
+    })
+    const endpoint = await backend.start()
+
+    // THE HOST KEY THE COORDINATOR TRUSTS, for the port the profile names: the
+    // profile points at the relay, and the relay is in front of the fixture.
+    const sshDir = path.join(backend.isolatedHome, '.ssh')
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+    writeFileSync(path.join(sshDir, 'known_hosts'), `${knownHostsFor(fixture, proxy.port)}\n`)
+
+    await ask(endpoint, 'vault.setup', { passphrase: Q5_PASSPHRASE })
+    const minted = await ask<{ row: string }>(endpoint, 'secrets.savePassword', {
+      password: Q5_PASSWORD,
+      name: `e2e@${fixture.host}:${proxy.port}`,
+    })
+    await ask(endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: Q5_PROFILE,
+      options: {
+        host: fixture.host,
+        port: proxy.port,
+        user: 'e2e',
+        auth: 'password',
+        passwordSecret: minted.row,
+        keepaliveInterval: 2000,
+      },
+    })
+
+    const client = await c4Client(browser, endpoint)
+    context = client.context
+    const page = client.page
+    await page.goto('/')
+    await promptReady(page)
+    // The vault seals ten seconds after the last client leaves, and the seeding
+    // above used short-lived control sockets.
+    await c4UnsealIfSealed(endpoint, Q5_PASSPHRASE)
+    await assertSshdReady(fixture)
+    // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
+    // anything, so the pane has to come back by itself.
+    await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
+    return { endpoint, backend, fixture, proxy, context, page, hostRoot, remoteHome }
+  } catch (err) {
+    if (backend !== null) backend.stop()
+    if (fixture !== null) fixture.proc.kill('SIGKILL')
+    if (proxy !== null) await proxy.close().catch(() => {})
+    if (context !== null) await context.close().catch(() => {})
+    rmSync(hostRoot, { recursive: true, force: true })
+    throw err
+  }
+}
+
+async function stopHelperStand(stand: HelperStand | null): Promise<void> {
+  if (stand === null) return
+  stand.backend.stop()
+  stand.fixture.proc.kill('SIGKILL')
+  await stand.proxy.close().catch(() => {})
+  await stand.context.close().catch(() => {})
+  rmSync(stand.hostRoot, { recursive: true, force: true })
+}
+
+/**
+ * Open the Q5 profile and answer the connect-time ask the way a person
+ * answers it: Helper.
+ *
+ * THE ASK IS OWED BY A HELPER-MODE CONNECTION TOO (ADR-0105): the deployment
+ * is the machine's permission, not the connection's choice. Choosing Helper is
+ * the grant, and it is remembered for this machine's host key — so the panes
+ * after this one are silent.
+ */
+/**
+ * Wait until the active Helper pane is ready to take shell input.
+ *
+ * `data-state="connected"` and `data-helper="serving"` are connection-level and
+ * can arrive tens of milliseconds BEFORE the pane's re-adopted session finishes
+ * `session opened` / `pane.opened` (while the pane still holds
+ * `data-condition="lost"` and the renderer's input gate drops submits,
+ * nocx-oalo1.5.1). Waiting for `data-condition !== 'lost'` AND the pane's
+ * `data-session-id` to appear in `sessions.live` closes that race.
+ */
+async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
+  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+    timeout: 180_000,
+  })
+  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+    timeout: 120_000,
+  })
+  await expect(stand.page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
+    timeout: 60_000,
+  })
+  await expect(stand.page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+    timeout: 60_000,
+  })
+  await expect
+    .poll(
+      async () => {
+        const sid = await stand.page.locator(PANE).getAttribute('data-session-id')
+        if (sid === null) return false
+        const live = (
+          await ask<{ sessions: { sessionId: string }[] }>(stand.endpoint, 'sessions.live', {})
+        ).sessions
+        return live.some((s) => s.sessionId === sid)
+      },
+      { timeout: 60_000, message: 'the helper pane session never became live on the backend' },
+    )
+    .toBe(true)
+}
+
+async function openHelperPane(stand: HelperStand): Promise<void> {
+  await startConnection(stand.page, Q5_PROFILE)
+  const helperAsk = stand.page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
+  await expect(helperAsk).toBeVisible({ timeout: 60_000 })
+  await helperAsk.getByRole('radio', { name: 'Helper' }).click()
+  await helperAsk.getByRole('button', { name: 'Continue' }).click()
+  await expect(helperAsk).not.toBeVisible()
+  await waitForHelperSessionLive(stand)
+}
+
+/**
+ * Q5 + C7: A HOST THAT GOES AWAY AND COMES BACK LEAVES THE SHELL ALONE.
+ *
+ * ## What is being claimed
+ *
+ * The far helper holds this pane's shell, and it keeps it while the host is
+ * unreachable: the flow stops answering, the tab reads `stalled`, and when the
+ * host answers again the tab is in the SAME shell — the same process, the same
+ * pid — with no divider drawn over it. Nothing is re-run: the marker file the
+ * shell appended to once still has one line.
+ *
+ * ## Why the fault is a blackhole and not a cut
+ *
+ * A cut is the LOUD loss: the socket dies, the far side sees it, and the
+ * shell that rode it cannot survive it. The blackhole is the QUIET one: the
+ * flow stays open and the host simply stops answering, which is what a busy
+ * host or a suspended laptop looks like from this side. The difference is the
+ * whole point of the case, and a spec that used the loud loss would be
+ * measuring the other one.
+ *
+ * ## What the assertions are read from
+ *
+ * The pid is the shell's own: it writes `$$` into a file on the far host's
+ * filesystem, which is this machine's, and the spec reads the file. The
+ * marker count is the command's own: one line means it ran once. The divider
+ * is the product's: `[data-reconnect-boundary]` is drawn only for a shell that
+ * was replaced, so its absence is the product saying the shell never ended.
+ */
+standalone(
+  'a host that goes away and comes back leaves the shell alone (Q5, C7)',
+  async ({ browser }) => {
+    standalone.setTimeout(900_000)
+    let stand: HelperStand | null = null
+    try {
+      stand = await startHelperStand(browser)
+      const markerFile = path.join(stand.remoteHome, 'nocx-q5-marker')
+      await openHelperPane(stand)
+
+      // THE SHELL'S OWN PID, AND A ONE-SHOT COMMAND THAT MUST NOT RUN TWICE.
+      const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-before')
+      await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
+      await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
+
+      // THE HOST GOES AWAY. The flow stays open and stops answering.
+      stand.proxy.blackhole()
+      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'stalled', {
+        timeout: 120_000,
+      })
+
+      // THE HOST COMES BACK. Nothing was pressed and nothing was asked for.
+      stand.proxy.pass()
+      await waitForHelperSessionLive(stand)
+
+      // THE SAME SHELL: the pid it reports now is the pid it reported before.
+      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-after')
+      expect(pidAfter, 'the tab came back into a different shell').toBe(pidBefore)
+      // AND THE ONE-SHOT COMMAND DID NOT RUN AGAIN.
+      expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)
+      // AND NO DIVIDER WAS DRAWN: the shell never ended, so there is nothing to
+      // warn about.
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(0)
+      // AND THE SHELL ANSWERS.
+      await runAtPrompt(stand.page, 'AFTER-THE-HOST-CAME-BACK')
+    } finally {
+      await stopHelperStand(stand)
+    }
+  },
+)
+
+/**
+ * Q5 + C7: A HOST THAT REBOOTS BEHIND A DEAD FLOW RETURNS INTO THE SAME LIVE
+ * SHELL WITHIN A MINUTE.
+ *
+ * Unlike the confirmed-absence journey below, the far shell survives the dead
+ * flow on the far helper. The relay confirms the old flow is genuinely silent
+ * (`heldChunks() > 0`), then stages `reboot()` so the next keepalive/nudge
+ * draws a TCP reset while new connections pass. Under the 60-second budget,
+ * the shipped supervisor must reconnect unaided and reattach the SAME `$$`
+ * with marker count 1 and zero new-shell dividers.
+ */
+standalone(
+  'a host that reboots behind a dead flow returns into the same live shell within a minute (Q5, C7)',
+  async ({ browser }) => {
+    standalone.setTimeout(900_000)
+    let stand: HelperStand | null = null
+    try {
+      stand = await startHelperStand(browser)
+      const proxy = stand.proxy
+      const fixture = stand.fixture
+      const markerFile = path.join(stand.remoteHome, 'nocx-q5-deadflow-marker')
+      await openHelperPane(stand)
+
+      const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-before')
+      await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
+      await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
+      const sessionBefore = await stand.page.locator(PANE).getAttribute('data-session-id')
+      expect(sessionBefore).not.toBeNull()
+
+      // Confirm the established flow is genuinely silenced and holding bytes
+      // before staging the reboot reset (while the far shell stays alive).
+      const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
+      proxy.silenceEstablished()
+      await expect
+        .poll(() => proxy.heldChunks(), {
+          timeout: 30_000,
+          message: 'silenced flow never buffered a keepalive/probe chunk before reboot',
+        })
+        .toBeGreaterThan(0)
+
+      const rebootedAt = Date.now()
+      proxy.reboot()
+
+      // Confirm on the far host that the reset actually forced a brand-new SSH
+      // transport login (deterministic even when loopback reconnect completes
+      // faster than a DOM poll can catch `reconnecting`), then wait for the
+      // pane and helper to return to serving.
+      await expect
+        .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - authBeforeReboot, {
+          timeout: 60_000,
+          message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
+        })
+        .toBe(1)
+      await waitForHelperSessionLive(stand)
+
+      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-after')
+      await runAtPrompt(stand.page, 'AFTER-DEAD-FLOW-REBOOT')
+
+      expect(
+        Date.now() - rebootedAt,
+        'helper-owned shell did not recover and answer within 60 s after dead-flow reboot',
+      ).toBeLessThanOrEqual(60_000)
+      expect(pidAfter, 'dead-flow reboot replaced a live helper-owned shell').toBe(pidBefore)
+      await expect(stand.page.locator(PANE)).toHaveAttribute('data-session-id', sessionBefore ?? '')
+      expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(0)
+    } finally {
+      await stopHelperStand(stand)
+    }
+  },
+)
+
+/**
+ * Q5 + C7: A HOST THAT REALLY LOST THE SHELL IS REPLACED, AND SAYS SO.
+ *
+ * ## The difference from the case above
+ *
+ * A host that comes back has not forgotten anything: the flow was deaf, not
+ * dead, and the shell it was carrying is still there. A host that was REBOOTED
+ * behind the flow has forgotten: it holds no state for the byte the client
+ * sends, and it answers that byte with a reset. The shell is gone — the far
+ * side killed it with the connection — and the reconnect finds a helper that
+ * ANSWERED and does not hold it, which is the one answer that justifies
+ * another shell.
+ *
+ * ## What the assertions are read from
+ *
+ * The divider is the product's own statement that this is a new shell and
+ * that what the old one started may still be running. The pid is the shell's:
+ * a new shell has a new one, and a divider without a new pid would be the
+ * product drawing a warning over a shell that is still the same.
+ */
+standalone(
+  'a host that was rebooted behind the flow replaces the shell and says so (Q5, C7)',
+  async ({ browser }) => {
+    standalone.setTimeout(900_000)
+    let stand: HelperStand | null = null
+    try {
+      stand = await startHelperStand(browser)
+      const fixture = stand.fixture
+      const markerFile = path.join(stand.remoteHome, 'nocx-q5-reboot-marker')
+      await openHelperPane(stand)
+
+      const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-before')
+      await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
+      await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
+      const sessionBefore = await stand.page.locator(PANE).getAttribute('data-session-id')
+      expect(sessionBefore).not.toBeNull()
+
+      // THE HOST IS REBOOTED BEHIND THE FLOW. The silence holds what the flow
+      // was holding, and the reboot answers the next byte with a reset — what a
+      // host that lost the flow's state does to a byte it no longer has state
+      // for.
+      const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
+      stand.proxy.silenceEstablished()
+      stand.proxy.reboot()
+
+      // AND THE FAR SHELL GOES WITH IT. The fixture's shell can outlive the
+      // flow it rode, so the shell is ended BY NAME — the pid the shell wrote
+      // is the process — and it is ended WHILE THE LINK IS DEAF, which is the
+      // case the criterion is about: the helper has to find a shell that is
+      // gone, not one it never lost.
+      const farPid = Number(pidBefore)
+      if (farPid > 0) {
+        try {
+          process.kill(farPid, 'SIGKILL')
+        } catch {
+          // The host had already taken the shell with the flow; that is the
+          // same fact, and the assertion below reads it either way.
+        }
+      }
+
+      // THE HOST COMES BACK. The bytes the silence held — the shell's own
+      // end among them — are delivered, and the flow that was rebooted is
+      // finished.
+      stand.proxy.pass()
+
+      // Confirm on the far host that the reset forced a fresh SSH login, then
+      // wait for the pane's transport, helper, replacement session ID, and
+      // new-shell divider to settle BEFORE typing into the replacement shell
+      // (in Helper mode `data-state="connected"` updates before the replacement
+      // shell finishes binding to the pane).
+      await expect
+        .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - authBeforeReboot, {
+          timeout: 60_000,
+          message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
+        })
+        .toBe(1)
+      await expect(stand.page.locator(PANE)).not.toHaveAttribute(
+        'data-session-id',
+        sessionBefore ?? '',
+        { timeout: 60_000 },
+      )
+      await waitForHelperSessionLive(stand)
+      // AND THE PRODUCT SAID SO: the divider is what tells the person that
+      // this is a new shell and that what the old one started may still be
+      // running.
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
+      // IT REALLY IS A DIFFERENT SHELL: the replacement shell answers with a
+      // distinct pid, and the one-shot command from the old shell ran only once.
+      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')
+      expect(pidAfter, 'the replacement shell kept the old pid').not.toBe(pidBefore)
+      expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)
+      await runAtPrompt(stand.page, 'AFTER-THE-REBOOT')
+    } finally {
+      await stopHelperStand(stand)
+    }
+  },
+)
+
+/**
+ * C4: SIX TABS ON ONE SEALED VAULT ASK ONCE AND SIGN IN ONCE.
+ *
+ * ## What is being claimed
+ *
+ * Six tabs on one principal and one route share one pooled connection, so a
+ * lost transport brings all six back at once — and every one of them needs the
+ * key that lives in the vault. The vault is sealed at that moment, because a
+ * vault is always sealed right after a start. So the product is asked the same
+ * question six times at the same moment, and the answer must be ONE prompt
+ * and ONE sign-in.
+ *
+ * ## Why the count is read from the control plane
+ *
+ * A dialog is not a count: the renderer's own layer would show one dialog for
+ * one prompt and could not tell a second prompt from the first. The prompt
+ * itself is a `vault.unlockRequest` notification, and six of them would be six
+ * notifications with six request ids. The spec counts the notifications the
+ * app's own socket received.
+ *
+ * ## Why the backend is its own
+ *
+ * The vault is the thing under test, so the backend that owns it is a
+ * disposable one with its own home: the shared stand would carry this vault's
+ * sealed state into every other spec in the run.
+ */
+
+/** The vault passphrase for THIS spec's own backend, which is disposable with
+ *  it. Not the harness's shared constant. */
+const C4_PASSPHRASE = 'e2e-c4-vault-passphrase'
+const C4_PROFILE = 'C4 six tabs'
+
+/** One JSON-RPC call on a socket of the test's own. */
+async function ask<T>(ep: BackendEndpoint, method: string, params: unknown): Promise<T> {
+  const wire = await openControlPlane(ep.port, ep.token)
+  try {
+    return (await wire.call(method, params)) as T
+  } finally {
+    wire.close()
+  }
+}
+
+/** Every `vault.unlockRequest` the app's own socket received, counted as they
+ *  arrive. The listener is installed BEFORE the page navigates, because the
+ *  socket is opened by the first load. */
+function countUnlockPrompts(page: Page): () => number {
+  let prompts = 0
+  page.on('websocket', (ws) => {
+    ws.on('framereceived', (frame) => {
+      const text = typeof frame === 'string' ? frame : String(frame.payload)
+      if (text.includes('vault.unlockRequest')) prompts += 1
+    })
+  })
+  return () => prompts
+}
+
+/** A vault that sealed while nobody was attached is opened again, the way
+ *  the other specs do it: the seal is the PRODUCT's, and a surface that meets
+ *  a locked vault raises an unlock sheet over whatever the spec is driving. */
+async function c4UnsealIfSealed(ep: BackendEndpoint, passphrase: string): Promise<void> {
+  const status = await ask<{ state: string }>(ep, 'vault.status', {})
+  if (status.state === 'sealed') {
+    await ask(ep, 'vault.unseal', { means: 'passphrase', secret: passphrase })
+  }
+}
+
+/** Open a page on a context of its own, bound to this backend. */
+async function c4Client(
+  browser: Browser,
+  ep: BackendEndpoint,
+): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ baseURL: BASE_URL })
+  try {
+    const page = await context.newPage()
+    await bindEndpoint(page, ep)
+    return { context, page }
+  } catch (err) {
+    await context.close().catch(() => {})
+    throw err
+  }
+}
+
+standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({ browser }) => {
+  standalone.setTimeout(900_000)
+  const root = mkdtempSync(path.join(tmpdir(), 'nocx-c4-'))
+  const hostRoot = mkdtempSync(path.join(tmpdir(), 'nocx-c4-host-'))
+  const remoteHome = path.join(hostRoot, 'home')
+  mkdirSync(remoteHome, { recursive: true, mode: 0o700 })
+  const home: DisposableRoot = { root }
+  const backend = new VaultBackend(readStand().server, home)
+  let fixture: SshdFixture | null = null
+  let proxy: FaultProxy | null = null
+  let context: BrowserContext | null = null
+  try {
+    fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+    proxy = await startFaultProxy(fixture.host, fixture.port)
+    const endpoint = await backend.start()
+
+    // THE HOST KEY THE COORDINATOR TRUSTS, for the port the profile names:
+    // the profile points at the relay, and the relay is in front of the
+    // fixture, so the known_hosts line names the relay's port.
+    const sshDir = path.join(backend.isolatedHome, '.ssh')
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+    writeFileSync(path.join(sshDir, 'known_hosts'), `${knownHostsFor(fixture, proxy.port)}\n`)
+
+    await ask(endpoint, 'vault.setup', { passphrase: C4_PASSPHRASE })
+    // THE KEY LIVES IN THE VAULT, which is what makes the vault part of the
+    // reconnect: the coordinator signs with it and has to ask for it.
+    const minted = await ask<{ row: string }>(endpoint, 'secrets.saveKeyMaterial', {
+      keyText: readFileSync(fixture.userKey, 'utf8'),
+      name: 'C4 ssh key',
+    })
+    await ask(endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: C4_PROFILE,
+      options: {
+        host: fixture.host,
+        port: proxy.port,
+        user: 'e2e',
+        auth: 'publicKey',
+        keySecret: minted.row,
+      },
+    })
+
+    const client = await c4Client(browser, endpoint)
+    context = client.context
+    const page = client.page
+    const unlockPrompts = countUnlockPrompts(page)
+    await page.goto('/')
+    await promptReady(page)
+
+    // THE VAULT SEALS TEN SECONDS AFTER THE LAST CLIENT LEAVES, and the
+    // seeding above used short-lived control sockets. Restore the same
+    // prerequisite the other specs restore, before the first open reads the
+    // key: a vault sealed at that moment would raise an unlock prompt of its
+    // own, and this spec counts prompts.
+    await c4UnsealIfSealed(endpoint, C4_PASSPHRASE)
+
+    // SIX TABS ON THAT ONE PROFILE. The first open asks how to connect and
+    // deploys the helper; waiting for it to finish serving before opening tabs
+    // 2..6 avoids racing five cold opens against the initial helper upload.
+    for (let n = 1; n <= 6; n += 1) {
+      await startConnection(page, C4_PROFILE)
+      if (n === 1) {
+        const helperAsk = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
+        await expect(helperAsk).toBeVisible({ timeout: 60_000 })
+        await helperAsk.getByRole('radio', { name: 'Helper' }).click()
+        await helperAsk.getByRole('button', { name: 'Continue' }).click()
+        await expect(helperAsk).not.toBeVisible()
+        await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+          timeout: 180_000,
+        })
+        await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+          timeout: 120_000,
+        })
+      }
+      await expect(page.locator(TAB)).toHaveCount(n + 1)
+    }
+    // EVERY TAB IS UP BEFORE THE LOSS, so what follows is the loss and
+    // nothing else. `data-state="connected"` and `data-helper="serving"` are
+    // connection-level and can already be true from tab 1's pooled transport
+    // while tabs 2..6 are still finishing `open` / shell spawn — waiting for
+    // each pane's own `data-session-id` and verifying all six are live on the
+    // backend guarantees `proxy.cut()` never lands mid-open.
+    const openedSessions = new Set<string>()
+    for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
+      await page.locator(TAB).nth(tabIdx).click()
+      await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+        timeout: 180_000,
+      })
+      await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 120_000,
+      })
+      await expect(page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
+        timeout: 120_000,
+      })
+      await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+        timeout: 120_000,
+      })
+      const sid = await page.locator(PANE).getAttribute('data-session-id')
+      if (sid !== null) openedSessions.add(sid)
+    }
+    expect(openedSessions.size, 'expected six distinct SSH sessions before the cut').toBe(6)
+    await expect
+      .poll(
+        async () => {
+          const live = new Set(
+            (
+              await ask<{ sessions: { sessionId: string }[] }>(endpoint, 'sessions.live', {})
+            ).sessions.map((s) => s.sessionId),
+          )
+          return [...openedSessions].every((sid) => live.has(sid))
+        },
+        { timeout: 60_000, message: 'not all six SSH sessions were live before the cut' },
+      )
+      .toBe(true)
+
+    // THE COUNT THE RECONNECT COSTS, and a count is a DELTA: the far host's
+    // own counter of connections that completed authentication, read before
+    // the loss and after the return. What the SIX TABS' OWN OPEN costs is the
+    // file-key journey's claim (Q6, `six tabs on one host sign in once`); this
+    // one is about what the vault costs the six when they all come back.
+    const authBefore = authenticatedConnectionsForUser(fixture, 'e2e')
+
+    // THE VAULT IS SEALED and the transport is lost: the six reconnects come
+    // back at once, and every one of them needs the key.
+    await ask(endpoint, 'vault.seal', {})
+    await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
+    proxy.cut()
+
+    await expect.poll(() => unlockPrompts(), { timeout: 300_000 }).toBeGreaterThan(0)
+
+    // ONE PROMPT, ANSWERED ONCE.
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Unlock the vault' })
+    await expect(dialog).toBeVisible({ timeout: 60_000 })
+    await page.locator('#vault-unlock-passphrase').fill(C4_PASSPHRASE)
+    await page.getByRole('dialog').getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+
+    // ALL SIX COME BACK, and every single one answers a real shell command
+    // before checking the prompt and sign-in counters (matching Q6).
+    for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
+      await page.locator(TAB).nth(tabIdx).click()
+      await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+        timeout: 300_000,
+      })
+      await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 120_000,
+      })
+      await expect(page.locator(HEAD)).not.toHaveAttribute('data-condition', 'lost', {
+        timeout: 120_000,
+      })
+      await expect(page.locator(PANE)).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+        timeout: 120_000,
+      })
+      await expect
+        .poll(
+          async () => {
+            const sid = await page.locator(PANE).getAttribute('data-session-id')
+            if (sid === null) return false
+            const live = (
+              await ask<{ sessions: { sessionId: string }[] }>(endpoint, 'sessions.live', {})
+            ).sessions
+            return live.some((s) => s.sessionId === sid)
+          },
+          {
+            timeout: 120_000,
+            message: `tab ${tabIdx}'s session was not live after vault unlock`,
+          },
+        )
+        .toBe(true)
+      await runAtPrompt(page, `C4-RECOVERED-TAB-${tabIdx}`)
+    }
+
+    // THE COUNTS, read after the storm: one prompt and one sign-in.
+    expect(unlockPrompts(), 'six tabs raised more than one vault prompt').toBe(1)
+    expect(
+      authenticatedConnectionsForUser(fixture, 'e2e') - authBefore,
+      'six tabs signed in more than once after the loss',
+    ).toBe(1)
+  } finally {
+    backend.stop()
+    if (fixture !== null) fixture.proc.kill('SIGKILL')
+    if (proxy !== null) await proxy.close().catch(() => {})
+    if (context !== null) await context.close().catch(() => {})
+    rmSync(hostRoot, { recursive: true, force: true })
   }
 })

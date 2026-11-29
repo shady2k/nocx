@@ -15,7 +15,14 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { decideIntegrationMethod } from './integration-method-decision'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
+import { HostKeyDialog } from './host-key-dialog'
+import { createComponent, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { fireEvent, waitFor } from '@solidjs/testing-library'
 import { HelperConsentAskQueue } from './host-key-controller'
 // node builtins are untyped here (@types/node is not installed), so the
 // imports sit behind @ts-expect-error and the calls behind a contained
@@ -972,6 +979,131 @@ describe('SSH open host-key recovery', () => {
 })
 
 describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
+  for (const trustFails of [false, true]) {
+    it(`combines the real dialog and recovery with delayed writes (trust fails: ${trustFails})`, async () => {
+      const key = {
+        host: 'db.example.com:22',
+        knownHostsHost: 'nocx-v1-route:22',
+        algorithm: 'ssh-ed25519',
+        fingerprint: 'SHA256:offered',
+        key: 'a2V5',
+        changed: false,
+      }
+      const openSSHSession = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new RpcError('decision required', -32603, {
+            host: key.host,
+            fingerprint: key.fingerprint,
+            helperAsk: true,
+            hostKey: key,
+          }),
+        )
+        .mockResolvedValue(makeSession())
+      let finishTrust!: () => void
+      let failTrust!: () => void
+      const trustHostKey = vi.fn(
+        () =>
+          new Promise<{ fingerprint: string }>((resolve, reject) => {
+            finishTrust = () => resolve({ fingerprint: key.fingerprint })
+            failTrust = () => reject(new Error('trust failed'))
+          }),
+      )
+      let finishMethod!: () => void
+      const setIntegrationMethod = vi.fn(
+        () =>
+          new Promise<{
+            fingerprint: string
+            method: 'script'
+            hostRecordSaved: boolean
+            helperConsentSaved: boolean
+          }>((resolve) => {
+            finishMethod = () =>
+              resolve({
+                fingerprint: key.fingerprint,
+                method: 'script',
+                hostRecordSaved: true,
+                helperConsentSaved: false,
+              })
+          }),
+      )
+      const reportFailure = vi.fn()
+      const host = document.createElement('div')
+      document.body.append(host)
+      let disposeDialog = () => {}
+      const queue = new HelperConsentAskQueue((request) => {
+        if (!request) return
+        disposeDialog = render(() => {
+          const [busy, setBusy] = createSignal(false)
+          return createComponent(HostKeyDialog, {
+            evidence: key,
+            helperAsk: { fingerprint: key.fingerprint },
+            get busy() {
+              return busy()
+            },
+            onAcceptHostKey: () => {},
+            onChooseMethod: () => {},
+            onTrustAndConnect: (method) => {
+              void trustAndDecideIntegrationMethod(request, method, {
+                helperConsentAsks: queue,
+                profileClient: { trustHostKey, setIntegrationMethod },
+                setHelperConsentAskBusy: setBusy,
+                showToast: reportFailure,
+              })
+            },
+            onClose: () => queue.settle(request, null),
+          })
+        }, host)
+      })
+      const onHelperConsentAsk = (evidence: HelperConsentAskEvidence, signal: AbortSignal) =>
+        queue.request(evidence, signal)
+      const mounting = mountTerminal(
+        makeClipboard(),
+        {
+          ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
+          hooks: { onHelperConsentAsk },
+          expectedReady: !trustFails,
+        },
+        makeClient({ openSSHSession }),
+      )
+      let mounted: Awaited<typeof mounting> | undefined
+      try {
+        await waitFor(() => expect(host.textContent).toContain('Trust and connect'))
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Script')!,
+        )
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find(
+            (b) => b.textContent === 'Trust and connect',
+          )!,
+        )
+        expect(trustHostKey).toHaveBeenCalledOnce()
+        expect(setIntegrationMethod).not.toHaveBeenCalled()
+        expect(openSSHSession).toHaveBeenCalledTimes(1)
+        if (trustFails) {
+          failTrust()
+          await waitFor(() => expect(reportFailure).toHaveBeenCalledOnce())
+          expect(setIntegrationMethod).not.toHaveBeenCalled()
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          fireEvent.click(
+            Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!,
+          )
+        } else {
+          finishTrust()
+          await waitFor(() => expect(setIntegrationMethod).toHaveBeenCalledOnce())
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          finishMethod()
+        }
+        mounted = await mounting
+        expect(openSSHSession).toHaveBeenCalledTimes(trustFails ? 1 : 2)
+      } finally {
+        mounted?.teardown()
+        disposeDialog()
+        host.remove()
+      }
+    })
+  }
+
   it('on an already-trusted machine, asks about the method alone and retries once answered', async () => {
     const openSSHSession = vi
       .fn()
@@ -1076,8 +1208,12 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
       )
       // ONE dialog answers both: the plain host-key hook never fires for a
       // refusal the combined ask already claimed (owner's decision,
-      // 2026-09-16 — never two dialogs in sequence).
+      // 2026-09-16 — never two dialogs in sequence), and the single answer
+      // buys exactly ONE more auth round (`nocx-oalo1.8.1`: `Trust and
+      // connect` trusts the key and records the method before this retry, so
+      // the retry is the post-confirm round and nothing asks again).
       expect(onHostKeyError).not.toHaveBeenCalled()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
       expect(openSSHSession).toHaveBeenCalledTimes(2)
     } finally {
       teardown()

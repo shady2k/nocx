@@ -8,7 +8,7 @@
     "log.From(ctx) and re-running this script drops its entry; nothing else does.",
     "",
     "Keyed on file + the trimmed call line, not a line number, so an unrelated edit",
-    "above a baselined line does not make this file churn — the same tradeoff",
+    "above a baselined line does not make this file churn \u2014 the same tradeoff",
     "check-control-goroutines.mjs makes for its own baseline."
   ],
   "violations": [
@@ -36,6 +36,11 @@
       "file": "cmd/agent-capture/main.go",
       "line": 196,
       "text": "return &usageError{message: err.Error()}"
+    },
+    {
+      "file": "cmd/e2e-sshd/hostkeycue.go",
+      "line": 136,
+      "text": "g.print(hostKeyAnswer(\"HOSTKEYROTATEFAILED\", err.Error(), cue))"
     },
     {
       "file": "cmd/nocx-helper/main.go",
@@ -364,6 +369,11 @@
     },
     {
       "file": "internal/app/helper_reverse.go",
+      "line": 537,
+      "text": "Message: knownHostsBad.Error(),"
+    },
+    {
+      "file": "internal/app/helper_reverse.go",
       "line": 457,
       "text": "return &proto.Refusal{Code: proto.ErrCodeNoAuthChannel, Message: err.Error()}"
     },
@@ -410,7 +420,7 @@
     {
       "file": "internal/app/hosted_shell_carrier.go",
       "line": 1851,
-      "text": "outcome.Message = \"the helper installed on \" + host + \" answered with a different protocol version or content than nocx installed — reinstall it to recover (\" + err.Error() + \")\""
+      "text": "outcome.Message = \"the helper installed on \" + host + \" answered with a different protocol version or content than nocx installed \u2014 reinstall it to recover (\" + err.Error() + \")\""
     },
     {
       "file": "internal/app/hosted_shell_carrier.go",
@@ -684,6 +694,16 @@
     },
     {
       "file": "internal/helper/sshsvc/channel.go",
+      "line": 731,
+      "text": "Code: proto.ErrCodeHostKeyPinMismatch, Message: pinned.Error(),"
+    },
+    {
+      "file": "internal/helper/sshsvc/channel.go",
+      "line": 801,
+      "text": "Message: knownHosts.Error(),"
+    },
+    {
+      "file": "internal/helper/sshsvc/channel.go",
       "line": 490,
       "text": "cause = \"the helper could not write to the coordinator: \" + werr.Error()"
     },
@@ -696,11 +716,6 @@
       "file": "internal/helper/sshsvc/channel.go",
       "line": 529,
       "text": "ch.finish(err.Error(), nil)"
-    },
-    {
-      "file": "internal/helper/sshsvc/channel.go",
-      "line": 731,
-      "text": "Code: proto.ErrCodeHostKeyPinMismatch, Message: pinned.Error(),"
     },
     {
       "file": "internal/helper/sshsvc/channel.go",
@@ -893,6 +908,11 @@
       "text": "return OutcomeUnreachable, netErr.Error(), nil"
     },
     {
+      "file": "internal/ssh/ssh_real.go",
+      "line": 190,
+      "text": "rest, ok := strings.CutPrefix(err.Error(), \"knownhosts: \"+path+\":\")"
+    },
+    {
       "file": "internal/ssh/typed_wrap.go",
       "line": 272,
       "text": "w.refused(inv, ReasonNoControlPath, \"no control socket directory could be owned: \"+rootErr.Error())"
@@ -908,11 +928,6 @@
       "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
     },
     {
-      "file": "internal/transport/session_open_helper_consent.go",
-      "line": 111,
-      "text": "resp := newJSONRPCError(req.ID, -32603, ask.Error())"
-    },
-    {
       "file": "internal/transport/session_open.go",
       "line": 668,
       "text": "return \"\", refuse(-32603, \"the pane's claim on this session could not be minted: \"+err.Error())"
@@ -923,19 +938,24 @@
       "text": "return OpenedSession{}, refuse(-32602, \"Invalid params: \"+wsErr.Error())"
     },
     {
-      "file": "internal/transport/ws_agent_calibration.go",
-      "line": 248,
-      "text": "_ = r.TryError(req.ID, RPCError{Code: -32602, Message: \"Invalid params: \" + err.Error()})"
+      "file": "internal/transport/session_open_helper_consent.go",
+      "line": 111,
+      "text": "resp := newJSONRPCError(req.ID, -32603, ask.Error())"
     },
     {
-      "file": "internal/transport/ws_agent_calibration.go",
-      "line": 221,
-      "text": "_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
+      "file": "internal/transport/ws.go",
+      "line": 5295,
+      "text": "panic(\"marshal: \" + err.Error())"
     },
     {
-      "file": "internal/transport/ws_agent_rules.go",
-      "line": 202,
-      "text": "_ = r.TryError(req.ID, RPCError{Code: -32602, Message: method + \": \" + err.Error()})"
+      "file": "internal/transport/ws.go",
+      "line": 2215,
+      "text": "panic(\"nocx: control-plane registration: \" + err.Error())"
+    },
+    {
+      "file": "internal/transport/ws.go",
+      "line": 3840,
+      "text": "s.log.Warn(\"jsonrpc invalid request\", \"len\", len(data), \"category\", err.Error())"
     },
     {
       "file": "internal/transport/ws_agent.go",
@@ -956,6 +976,21 @@
       "file": "internal/transport/ws_agent.go",
       "line": 2386,
       "text": "return refusedStandingAnswer(err.Error())"
+    },
+    {
+      "file": "internal/transport/ws_agent_calibration.go",
+      "line": 248,
+      "text": "_ = r.TryError(req.ID, RPCError{Code: -32602, Message: \"Invalid params: \" + err.Error()})"
+    },
+    {
+      "file": "internal/transport/ws_agent_calibration.go",
+      "line": 221,
+      "text": "_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
+    },
+    {
+      "file": "internal/transport/ws_agent_rules.go",
+      "line": 202,
+      "text": "_ = r.TryError(req.ID, RPCError{Code: -32602, Message: method + \": \" + err.Error()})"
     },
     {
       "file": "internal/transport/ws_agentaccess.go",
@@ -1299,6 +1334,11 @@
     },
     {
       "file": "internal/transport/ws_files.go",
+      "line": 1149,
+      "text": "Message: err.Error(),"
+    },
+    {
+      "file": "internal/transport/ws_files.go",
       "line": 924,
       "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
     },
@@ -1366,11 +1406,6 @@
       "file": "internal/transport/ws_files.go",
       "line": 1524,
       "text": "_ = h.r.TryError(req.ID, RPCError{Code: filesErrorCode(err), Message: err.Error()})"
-    },
-    {
-      "file": "internal/transport/ws_files.go",
-      "line": 1149,
-      "text": "Message: err.Error(),"
     },
     {
       "file": "internal/transport/ws_git.go",
@@ -1489,36 +1524,6 @@
     },
     {
       "file": "internal/transport/ws_groups.go",
-      "line": 130,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
-      "line": 130,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
-      "line": 248,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
-      "line": 248,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
-      "line": 397,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
-      "line": 397,
-      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
-    },
-    {
-      "file": "internal/transport/ws_groups.go",
       "line": 294,
       "text": "NewValue:  newErr.Error(),"
     },
@@ -1538,6 +1543,36 @@
       "text": "Reason: err.Error(),"
     },
     {
+      "file": "internal/transport/ws_groups.go",
+      "line": 130,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
+      "file": "internal/transport/ws_groups.go",
+      "line": 130,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
+      "file": "internal/transport/ws_groups.go",
+      "line": 248,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
+      "file": "internal/transport/ws_groups.go",
+      "line": 248,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
+      "file": "internal/transport/ws_groups.go",
+      "line": 397,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
+      "file": "internal/transport/ws_groups.go",
+      "line": 397,
+      "text": "if oldErr != nil && newErr != nil && oldErr.Error() == newErr.Error() {"
+    },
+    {
       "file": "internal/transport/ws_helper_sessions.go",
       "line": 39,
       "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
@@ -1553,14 +1588,14 @@
       "text": "h.invalid(req, err.Error())"
     },
     {
-      "file": "internal/transport/ws_lifecycle_recover.go",
-      "line": 154,
-      "text": "_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
-    },
-    {
       "file": "internal/transport/ws_lifecycle.go",
       "line": 1036,
       "text": "_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(err), Message: err.Error()})"
+    },
+    {
+      "file": "internal/transport/ws_lifecycle_recover.go",
+      "line": 154,
+      "text": "_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
     },
     {
       "file": "internal/transport/ws_note_handlers.go",
@@ -1648,16 +1683,6 @@
       "text": "return at + \" could not be read: \" + err.Error()"
     },
     {
-      "file": "internal/transport/ws_secrets_detect.go",
-      "line": 90,
-      "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: \"secrets.detect: \" + err.Error()})"
-    },
-    {
-      "file": "internal/transport/ws_secrets.go",
-      "line": 174,
-      "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
-    },
-    {
       "file": "internal/transport/ws_secrets.go",
       "line": 234,
       "text": "Message: parseErr.Error(),"
@@ -1666,6 +1691,16 @@
       "file": "internal/transport/ws_secrets.go",
       "line": 341,
       "text": "Message: verr.Error(),"
+    },
+    {
+      "file": "internal/transport/ws_secrets.go",
+      "line": 174,
+      "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})"
+    },
+    {
+      "file": "internal/transport/ws_secrets_detect.go",
+      "line": 90,
+      "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: \"secrets.detect: \" + err.Error()})"
     },
     {
       "file": "internal/transport/ws_session_handlers.go",
@@ -1680,7 +1715,7 @@
     {
       "file": "internal/transport/ws_session_handlers.go",
       "line": 438,
-      "text": "msg = err.Error() // unclassifiable — use the raw wrapped error"
+      "text": "msg = err.Error() // unclassifiable \u2014 use the raw wrapped error"
     },
     {
       "file": "internal/transport/ws_session_record.go",
@@ -1829,6 +1864,11 @@
     },
     {
       "file": "internal/transport/ws_vault.go",
+      "line": 131,
+      "text": "Message: msgPrefix + err.Error(),"
+    },
+    {
+      "file": "internal/transport/ws_vault.go",
       "line": 317,
       "text": "_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: err.Error()})"
     },
@@ -1864,28 +1904,8 @@
     },
     {
       "file": "internal/transport/ws_vault.go",
-      "line": 131,
-      "text": "Message: msgPrefix + err.Error(),"
-    },
-    {
-      "file": "internal/transport/ws_vault.go",
       "line": 184,
       "text": "return RPCError{Code: fallback, Message: err.Error()}"
-    },
-    {
-      "file": "internal/transport/ws.go",
-      "line": 5295,
-      "text": "panic(\"marshal: \" + err.Error())"
-    },
-    {
-      "file": "internal/transport/ws.go",
-      "line": 2215,
-      "text": "panic(\"nocx: control-plane registration: \" + err.Error())"
-    },
-    {
-      "file": "internal/transport/ws.go",
-      "line": 3840,
-      "text": "s.log.Warn(\"jsonrpc invalid request\", \"len\", len(data), \"category\", err.Error())"
     },
     {
       "file": "internal/tunnel/dynamic.go",

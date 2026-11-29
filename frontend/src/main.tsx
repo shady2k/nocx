@@ -1,6 +1,9 @@
 import './style.css'
 import { ReportHealthy, SetUpdateChannel } from '../bindings/github.com/shady2k/nocx/wailsapp'
-import { decideIntegrationMethod } from './integration-method-decision'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
 import { render } from 'solid-js/web'
 import { batch, Show, createSignal, untrack } from 'solid-js'
 import App from './App'
@@ -2095,6 +2098,7 @@ function main(): void {
               busy={openHostKeyBusy()}
               onAcceptHostKey={() => void acceptOpenHostKey(request)}
               onChooseMethod={() => {}}
+              onTrustAndConnect={() => {}}
               onClose={() => openHostKeys.settle(request, false)}
             />
           )}
@@ -2111,6 +2115,19 @@ function main(): void {
               onAcceptHostKey={() => void acceptHelperAskHostKey(request)}
               onChooseMethod={(method) =>
                 void decideIntegrationMethod(request, method, {
+                  profileClient,
+                  helperConsentAsks,
+                  setHelperConsentAskBusy,
+                  showToast,
+                })
+              }
+              // ONE GESTURE ANSWERS BOTH (ADR-bkck70qh, `nocx-oalo1.8.1`): the
+              // ask arrived with an unknown key, so trusting it and recording
+              // the method are one decision and settle the ask once — the open
+              // that asked is retried immediately, as the single post-confirm
+              // auth round.
+              onTrustAndConnect={(method) =>
+                void trustAndDecideIntegrationMethod(request, method, {
                   profileClient,
                   helperConsentAsks,
                   setHelperConsentAskBusy,

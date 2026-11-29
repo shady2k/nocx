@@ -279,6 +279,41 @@ func TestOpenHoldingLease_AHostRecordedRawNeverAsks(t *testing.T) {
 	}
 }
 
+func TestMarkJumpHostKeyError(t *testing.T) {
+	target := ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{KnownHostsAddr: "target-route:22"}, Route: []ssh.DialEndpoint{{KnownHostsAddr: "jump:22"}}}
+	for _, tc := range []struct {
+		name, addr string
+		jump       bool
+	}{
+		{"jump", "jump:22", true}, {"target", "target-route:22", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := markJumpHostKeyError(target, &ssh.ErrUnknownHostKey{Addr: tc.addr, KnownHostsAddr: tc.addr})
+			var jump *jumpHostKeyError
+			if got := errors.As(err, &jump); got != tc.jump {
+				t.Fatalf("jump = %v, want %v", got, tc.jump)
+			}
+		})
+	}
+}
+
+func TestOpenHoldingLease_UnknownJumpHostAsksOnlyForItsKey(t *testing.T) {
+	keyErr := &ssh.ErrUnknownHostKey{Addr: "jump.example:22", Fingerprint: "SHA256:jump"}
+	provider := &fakeLaneProvider{owner: t.Name(), probeFail: &jumpHostKeyError{err: keyErr}}
+	store := consent.NewStore(log.NewSlogAdapter(discardLogger(t)), storage.NewDocumentStore(t.TempDir()), "consent.json")
+	r := newTestRegistry(t, provider, store)
+	_, hold, selected, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "claim")
+	defer hold.release()
+	var ask *transport.ErrHelperConsentNeeded
+	if errors.As(err, &ask) {
+		t.Fatal("jump key raised a combined helper ask")
+	}
+	var unknown *ssh.ErrUnknownHostKey
+	if !selected || !errors.As(err, &unknown) || unknown != keyErr {
+		t.Fatalf("selected=%v err=%v, want the jump host key refusal", selected, err)
+	}
+}
+
 // TestHelperConsentAskForProbeFailure_UnknownKeyAsksOnce: an auto
 // connection's first contact with an unknown host key gets ONE refusal
 // carrying both questions.

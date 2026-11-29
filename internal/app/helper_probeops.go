@@ -150,7 +150,8 @@ func (p *helperProbes) acquire(ctx context.Context, host string, opts ...ssh.Con
 		AcceptOnTrust: false,
 	})
 	if err != nil {
-		return nil, translateProbeRefusal(host, err)
+		translated := translateProbeRefusal(host, err)
+		return nil, markJumpHostKeyError(target, translated)
 	}
 	return &helperProbeLease{lease: lease}, nil
 }
@@ -339,6 +340,42 @@ var errUnnamedProbeCommand = errors.New("ssh: this probe seam runs one named com
 // not do this would turn the accept sheet and the mismatch warning into "the
 // helper refused", which is the failure mode the channel plane's own translation
 // exists to prevent.
+// jumpHostKeyError marks a refusal belonging to a route hop rather than the
+// destination. The original error remains available to the host-key prompt.
+type jumpHostKeyError struct{ err error }
+
+func (e *jumpHostKeyError) Error() string { return e.err.Error() }
+func (e *jumpHostKeyError) Unwrap() error { return e.err }
+
+func markJumpHostKeyError(target ssh.DialTarget, err error) error {
+	var addr string
+	var unknown *ssh.ErrUnknownHostKey
+	var changed *ssh.ErrHostKeyMismatch
+	switch {
+	case errors.As(err, &unknown):
+		addr = unknown.KnownHostsAddr
+		if addr == "" {
+			addr = unknown.Addr
+		}
+	case errors.As(err, &changed):
+		addr = changed.KnownHostsAddr
+		if addr == "" {
+			addr = changed.Addr
+		}
+	default:
+		return err
+	}
+	if addr == "" || addr == target.KnownHostsAddr {
+		return err
+	}
+	for _, hop := range target.Route {
+		if addr == hop.KnownHostsAddr {
+			return &jumpHostKeyError{err: err}
+		}
+	}
+	return err
+}
+
 func translateProbeRefusal(host string, err error) error {
 	var refusal *helperclient.RefusalError
 	if !errors.As(err, &refusal) {

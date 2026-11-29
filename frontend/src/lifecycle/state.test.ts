@@ -574,6 +574,34 @@ describe('the lifecycle kernel (ADR-0024 §6)', () => {
     expect(k.state.kind).toBe('prompt_ready')
   })
 
+  it('reset clears transport-closed domains so a re-adopted helper shell can resume its domain (nocx-oalo1.7.4)', () => {
+    // Helper re-adoption brings back the SAME living far shell — same lane,
+    // same domain id, same domain epoch — after transport loss delivered
+    // `lost` and `session.exited` called `reset()`. Keeping `_closed` across
+    // `reset()` silently rejected the replayed `prompt_ready`, leaving the
+    // pane stuck in `native` while `_awaitsFirstPrompt()` held every submit.
+    const k = new LifecycleKernel()
+    k.applyFact(promptReady('dom-reattach', 2))
+    k.applyFact(lostF())
+    expect(k.state.kind).toBe('lost')
+
+    k.reset()
+    expect(k.state.kind).toBe('native')
+
+    k.applyFact(promptReady('dom-reattach', 2))
+    expect(k.state.kind).toBe('prompt_ready')
+  })
+
+  it('without reset, a lost domain stays rejected on the same session', () => {
+    const k = new LifecycleKernel()
+    k.applyFact(promptReady('dom-reattach', 2))
+    k.applyFact(lostF())
+    expect(k.state.kind).toBe('lost')
+
+    k.applyFact(promptReady('dom-reattach', 2))
+    expect(k.state.kind).toBe('lost')
+  })
+
   it('has no boolean named trusted anywhere in the module', () => {
     // The state carries no such member (compile-time).
     const k = new LifecycleKernel()

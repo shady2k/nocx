@@ -42,6 +42,8 @@ package farhelper
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -156,6 +158,29 @@ type Installed struct {
 	Generation string
 }
 
+// installMachine names the far host as a row shows it: `user@host`, or the
+// bare host when the destination carries no account. It is a display name and
+// the only thing about the destination a row carries — the install directory
+// never goes on the wire.
+func installMachine(d proto.SSHDestination) string {
+	if d.User != "" && d.Host != "" {
+		return d.User + "@" + d.Host
+	}
+	return d.Host
+}
+
+// newInstallOperationID mints the opaque identity of one attempt. Sixteen
+// random bytes: never reused, so a late callback from an old attempt can never
+// address a newer one's row. An empty answer is a host with no entropy, and
+// the attempt then draws no row at all rather than a row nobody can name.
+func newInstallOperationID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b[:])
+}
+
 // Target is one resolved destination, plus the connection identity the work is
 // fenced by. The destination is resolved by the coordinator before it reaches
 // here: this package reads no ssh config and holds no credential.
@@ -238,12 +263,68 @@ type Prober interface {
 	Probe(ctx context.Context, target Target) (Platform, error)
 }
 
+// InstallStage is what a background install is doing, in the two words the
+// deploy package uses for it. It is declared here rather than imported from
+// deploy for the reason Platform is (see the comment above it): this package's
+// import list is the design's own row, and the composition root is where the
+// two vocabularies meet.
+type InstallStage string
+
+const (
+	// InstallStageCopying is the payload moving to the host. It is the first
+	// measurable step, which is where a row begins.
+	InstallStageCopying InstallStage = "copying"
+	// InstallStageChecking is the verification read that proves what arrived
+	// hashes to the install directory's name. It counts no bytes.
+	InstallStageChecking InstallStage = "checking"
+)
+
+// InstallProgress is the install's own account of what it is doing, for the
+// row a person is watching. It is called on the installing goroutine, never
+// concurrently, and total is zero where the stage counts nothing (deploy's
+// own Progress contract).
+type InstallProgress func(stage InstallStage, written, total int64)
+
 // Installer writes the helper artifact for the probed platform and answers
 // where it landed and which build it is.
 type Installer interface {
 	// Find is read-only and is not gated by C9; only a required upload is gated.
 	Find(ctx context.Context, target Target, platform Platform) (Installed, bool, error)
-	Install(ctx context.Context, target Target, platform Platform) (Installed, error)
+	// Install writes the artifact. progress reports the install's own steps to
+	// the row this package owns; a nil progress is the ordinary case for a
+	// caller with nothing to draw.
+	Install(ctx context.Context, target Target, platform Platform, progress InstallProgress) (Installed, error)
+}
+
+// InstallRow is one background install as its observer is told it: the
+// attempt's identity, the machine's display name, and what the install is
+// doing. NOTHING ELSE travels — no install directory, no credential, no raw
+// error — because a row is read out of the context that started the work and
+// a path on the wire would outlive that context in a log or a screenshot.
+type InstallRow struct {
+	// OperationID names ONE attempt and is never reused.
+	OperationID string
+	// Revision is monotonic within the attempt; the first published event is 1.
+	Revision uint64
+	// Machine is the far host as a person names it (`user@host`, or the bare
+	// host when no account is known).
+	Machine string
+	// Stage is what the install is doing.
+	Stage InstallStage
+	// Done and Total are the stage's counters; Total zero means the stage's
+	// progress is not measurable.
+	Done, Total int64
+}
+
+// InstallRowObserver is told one background install's row while it runs: the
+// first measurable step, every later step worth redrawing, and the one moment
+// the row must go. Started and Progress are called on the installing
+// goroutine; Ended is called on the entry's own goroutine, which is why a
+// cancelled attempt loses its row without waiting on a stuck remote write.
+type InstallRowObserver interface {
+	Started(row InstallRow)
+	Progress(row InstallRow)
+	Ended(operationID string)
 }
 
 // Dialer opens a lane to the installed helper and completes the hello. A
@@ -262,6 +343,9 @@ type Config struct {
 	Probe       Prober
 	Install     Installer
 	Dial        Dialer
+	// InstallRows, when present, is told the row of every background helper
+	// install this registry starts. Nil draws nothing.
+	InstallRows InstallRowObserver
 	Clock       hostconn.Clock
 	Log         log.Logger
 }
@@ -582,6 +666,17 @@ func (r *Registry) publishEntry(e *entry, status Status) {
 	if current {
 		r.publish(e.id, status)
 	}
+}
+
+// endInstallRow removes one attempt's row, exactly once, if it was ever
+// shown. It is called after the entry's own lock is released, because the
+// observer is a party that enqueues a frame and a reducer must never wait on
+// one.
+func (r *Registry) endInstallRow(a *installAttempt) {
+	if r == nil || a == nil {
+		return
+	}
+	a.end(r.cfg.InstallRows)
 }
 
 func (r *Registry) publish(connectionID string, status Status) {

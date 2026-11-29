@@ -62,6 +62,11 @@ type decisionState struct {
 	closed        bool
 	working       bool
 	workID        uint64
+	// install is the attempt whose row the background install is drawing, and
+	// the fence its progress callbacks are published under. Nil when no
+	// install is running; cleared the moment one ends, so a late callback and
+	// the row's removal meet at one owner.
+	install *installAttempt
 }
 type eventKind uint8
 
@@ -101,6 +106,11 @@ type event struct {
 	invalidate  bool
 	result      stepResult
 	now         time.Duration
+	// operationID is the identity an install tick would give the attempt it
+	// starts. It is minted by the tick's owner and carried in, so the reducer
+	// stays pure and the attempt's row is still named before any remote work
+	// begins.
+	operationID string
 }
 type stepResult struct {
 	kind                     stepKind
@@ -117,6 +127,11 @@ type effects struct {
 	cancel bool
 	start  bool
 	step   stepKind
+	// endRows names the install attempts whose rows must go. The reducer
+	// collects them; the entry goroutine publishes the removal, so an
+	// interrupted attempt loses its row without waiting for the remote write
+	// that was cancelled to return.
+	endRows []*installAttempt
 }
 
 // transition is the only writer of decision fields. Effects describe work for
@@ -134,7 +149,13 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			s.action = ActionNone
 		}
 	}
-	interrupt := func() { fx.cancel = true; s.working = false; s.workID++; retire() }
+	endRow := func() {
+		if s.install != nil {
+			fx.endRows = append(fx.endRows, s.install)
+			s.install = nil
+		}
+	}
+	interrupt := func() { endRow(); fx.cancel = true; s.working = false; s.workID++; retire() }
 	absent := func(reason Reason, action Action) {
 		interrupt()
 		s.phase = phaseAbsent
@@ -209,6 +230,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			s.action = ActionNone
 		}
 	case eventFreeze:
+		endRow()
 		fx.cancel = true
 		s.working = false
 		s.workID++
@@ -254,6 +276,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 		}
 		s.working = false
 		if s.conn.State != hostconn.Connected {
+			endRow()
 			if r.peer != nil {
 				fx.close = append(fx.close, r.peer)
 			}
@@ -263,6 +286,10 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			return s, fx
 		}
 		if r.err != nil {
+			// An install that failed for any reason has no row left to draw:
+			// the answer is the connection's own axis, never a row that stays
+			// behind saying it is still working.
+			endRow()
 			switch {
 			case errors.Is(r.err, context.Canceled):
 				// An interrupted observation may cancel work before the actor
@@ -303,6 +330,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 					s.installed = &r.build
 				}
 			case stepInstall:
+				endRow()
 				s.installed = &r.build
 				s.platform = nil
 			case stepDial:
@@ -342,6 +370,16 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			}
 			s.working = true
 			s.workID++
+			if fx.step == stepInstall {
+				s.install = &installAttempt{
+					operationID:   ev.operationID,
+					machine:       installMachine(s.conn.Destination),
+					generation:    s.conn.Generation,
+					fenceRevision: s.rev,
+					workID:        s.workID,
+					percent:       noPercent,
+				}
+			}
 			fx.start = true
 		}
 	}
@@ -388,6 +426,92 @@ func outcomeAbsent(reason Reason) bool {
 	return false
 }
 
+// noPercent is the dedupe key of a stage whose progress is not measurable:
+// zero total means there is no percentage to repeat or to move.
+const noPercent = -1
+
+// installAttempt is one background install's row and its publication fence.
+//
+// ITS LIFETIME IS THE ENTRY'S, and it is ended by whichever of three parties
+// reaches it first: the install's own result, an interruption (a generation,
+// mode or consent change, a freeze, a close) or a failure. The mutex makes
+// "publish this frame" and "end this row" one decision, so a callback that
+// arrives after the end can neither bring the row back nor redraw a newer one;
+// publication happens under it because the observer's enqueue is O(1) and
+// never waits on the socket.
+type installAttempt struct {
+	operationID string
+	machine     string
+	// The fence, captured at launch: a progress callback is published only
+	// while these still name the entry's current work.
+	generation    uint64
+	fenceRevision uint64
+	workID        uint64
+
+	mu       sync.Mutex
+	ended    bool
+	visible  bool
+	revision uint64
+	stage    InstallStage
+	percent  int
+}
+
+// publish reports one step of the install, starting the row on the first
+// measurable one and redrawing it only when the stage or the visible
+// percentage actually moved. Intermediate frames are deliberately dropped:
+// the counter moves every 256 KiB, and a frame per chunk would spend the
+// socket on a number nobody can read.
+func (a *installAttempt) publish(rows InstallRowObserver, e *entry, stage InstallStage, written, total int64) {
+	percent := noPercent
+	if total > 0 {
+		percent = int(written * 100 / total)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended || !e.attemptLive(a) {
+		return
+	}
+	if a.visible && a.stage == stage && a.percent == percent {
+		return
+	}
+	a.revision++
+	row := InstallRow{
+		OperationID: a.operationID,
+		Revision:    a.revision,
+		Machine:     a.machine,
+		Stage:       stage,
+		Done:        written,
+		Total:       total,
+	}
+	first := !a.visible
+	a.visible = true
+	a.stage = stage
+	a.percent = percent
+	if first {
+		rows.Started(row)
+		return
+	}
+	rows.Progress(row)
+}
+
+// end removes the row exactly once, and only if it was ever shown. It runs
+// under the same mutex a progress frame publishes under, so an ended attempt
+// cannot be redrawn by a callback that was already in flight.
+func (a *installAttempt) end(rows InstallRowObserver) {
+	if a == nil || rows == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended {
+		return
+	}
+	a.ended = true
+	if a.visible {
+		rows.Ended(a.operationID)
+	}
+}
+
 // entry owns all effects and the published snapshot. Its mutex is held only to
 // copy state and signal waiters, never through a store lookup, callback or RPC.
 type entry struct {
@@ -428,6 +552,31 @@ func (e *entry) notify() {
 	case e.wake <- struct{}{}:
 	default:
 	}
+}
+
+// installProgress is the callback the installer reports through. It carries
+// the attempt, so every frame is published under that attempt's fence and no
+// other.
+func (e *entry) installProgress(a *installAttempt) InstallProgress {
+	rows := e.r.cfg.InstallRows
+	if a == nil || rows == nil || a.operationID == "" {
+		return nil
+	}
+	return func(stage InstallStage, written, total int64) {
+		a.publish(rows, e, stage, written, total)
+	}
+}
+
+// attemptLive reports whether a is still the entry's current install, on the
+// same connection generation and decision revision. It is the publication
+// boundary's fence: the reducer already refuses a stale RESULT by the same
+// three numbers, and this refuses a stale progress frame the same way.
+func (e *entry) attemptLive(a *installAttempt) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.closed && e.working && e.install == a &&
+		e.workID == a.workID && e.rev == a.fenceRevision &&
+		e.conn.Generation == a.generation
 }
 
 func (e *entry) statusLocked() Status {
@@ -494,6 +643,9 @@ func (e *entry) accept(ev event) {
 	}
 	for _, peer := range fx.close {
 		_ = peer.Close()
+	}
+	for _, attempt := range fx.endRows {
+		e.r.endInstallRow(attempt)
 	}
 	if changed {
 		e.r.publishEntry(e, status)
@@ -613,7 +765,7 @@ func (e *entry) receiveResult(result stepResult) bool {
 }
 
 func (e *entry) advance() {
-	ev := event{kind: eventTick}
+	ev := event{kind: eventTick, operationID: newInstallOperationID()}
 	if e.r.cfg.Probe == nil || e.r.cfg.Install == nil || e.r.cfg.Dial == nil {
 		ev.result.err = ErrExecForbidden
 	}
@@ -642,7 +794,7 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 			case stepFind:
 				result.build, result.found, result.err = e.r.cfg.Install.Find(ctx, target, *s.platform)
 			case stepInstall:
-				result.build, result.err = e.r.cfg.Install.Install(ctx, target, *s.platform)
+				result.build, result.err = e.r.cfg.Install.Install(ctx, target, *s.platform, e.installProgress(s.install))
 			case stepDial:
 				result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, *s.installed)
 			}

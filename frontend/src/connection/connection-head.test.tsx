@@ -399,9 +399,9 @@ describe('the connection head', () => {
     expect(line()).toBe(
       'Connected · 1.4 s · Blocks unavailable · the accepted domain was lost before prompt_ready',
     )
-    expect(
-      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-tone'),
-    ).toBe('warn')
+    expect(target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-tone')).toBe(
+      'warn',
+    )
     expect(target.querySelector('.ui-button')).toBeNull()
   })
 

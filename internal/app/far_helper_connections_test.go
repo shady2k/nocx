@@ -439,7 +439,7 @@ func (*reviewInstall) Find(context.Context, farhelper.Target, farhelper.Platform
 	return farhelper.Installed{Dir: "/helper", Generation: "installed"}, true, nil
 }
 
-func (i *reviewInstall) Install(context.Context, farhelper.Target, farhelper.Platform) (farhelper.Installed, error) {
+func (i *reviewInstall) Install(context.Context, farhelper.Target, farhelper.Platform, farhelper.InstallProgress) (farhelper.Installed, error) {
 	i.installs++
 	return farhelper.Installed{Dir: "/helper", Generation: "installed"}, nil
 }

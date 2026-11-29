@@ -360,7 +360,7 @@ func (*writePeerSource) Find(context.Context, farhelper.Target, farhelper.Platfo
 	return farhelper.Installed{Dir: "/fixture", Generation: "write-test"}, true, nil
 }
 
-func (*writePeerSource) Install(context.Context, farhelper.Target, farhelper.Platform) (farhelper.Installed, error) {
+func (*writePeerSource) Install(context.Context, farhelper.Target, farhelper.Platform, farhelper.InstallProgress) (farhelper.Installed, error) {
 	return farhelper.Installed{}, errors.New("fixture helper already installed")
 }
 

@@ -1038,6 +1038,11 @@ func New(opts ...Option) (*App, error) {
 	// helper's connection-state events.
 	farConns := newFarHelperConnections()
 	localOpener.farConnections = farConns
+	// THE BACKGROUND ROW (ADR-tyekqwf3): one table, handed to both parties.
+	// farhelper publishes the attempt it alone owns; the transport keeps the
+	// live rows and replays them to a socket that registers, so a reconnect
+	// during an install shows the row again without waiting for progress.
+	operationRows := transport.NewOperationRows()
 	farHelpers := farhelper.New(farhelper.Config{
 		Connections: farConns,
 		Modes:       hostModes,
@@ -1045,6 +1050,7 @@ func New(opts ...Option) (*App, error) {
 		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
 		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
 		Dial:        &farHelperDial{over: overHelper, log: slogger},
+		InstallRows: farHelperInstallRows{rows: operationRows},
 		Log:         log.NewSlogAdapter(slogger),
 	})
 	helperFactory := helperGitFactory(farHelpers, func() *panedriver.Driver { return localOpener.paneConnections() })
@@ -1638,6 +1644,10 @@ func New(opts ...Option) (*App, error) {
 		// Before this line the revealer was nil in the shipped app and
 		// "Show in Finder" raised a danger toast on every use.
 		transport.WithFilesRevealer(filesRevealer),
+		// The same background-row table farhelper publishes into (above), so
+		// the party that starts the work and the party that reconciles a new
+		// socket share one answer rather than two.
+		transport.WithOperationRows(operationRows),
 	}
 	// The lifecycle publication boundary (ADR-0024 decision 7, bead
 	// nocx-u7uh.5): one kernel, one publisher, and the transport as its

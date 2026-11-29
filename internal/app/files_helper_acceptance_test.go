@@ -127,6 +127,15 @@ func startFilesStand(t *testing.T, srv *pwSSHServer, secrets credential.Resolver
 // has to have them.
 func startFilesStandWith(t *testing.T, srv *pwSSHServer, secrets credential.Resolver, onEvent func(string, proto.ConnectionStateEvent), extra ...*pwSSHServer) *filesStand {
 	t.Helper()
+	return startFilesStandWithClient(t, srv, secrets, onEvent, nil, extra...)
+}
+
+// startFilesStandWithClient is the same stand with the ssh client's own
+// construction options, for a test that must put ONE resolver in front of every
+// consumer — the local opener, the probes and the channel adapters all take the
+// client built here (nocx-u0yy1).
+func startFilesStandWithClient(t *testing.T, srv *pwSSHServer, secrets credential.Resolver, onEvent func(string, proto.ConnectionStateEvent), clientOpts []ssh.RealClientOption, extra ...*pwSSHServer) *filesStand {
+	t.Helper()
 	logger := discardLogger(t)
 	// The ssh client takes the harness's own logging seam (internal/log), the
 	// same adapter app.go builds beside it.
@@ -136,7 +145,7 @@ func startFilesStandWith(t *testing.T, srv *pwSSHServer, secrets credential.Reso
 	// The local helper owns the actual dial.
 	_, khPath := homeForKnownHosts(t)
 	writeKnownHostsFor(t, khPath, append([]*pwSSHServer{srv}, extra...)...)
-	rc, err := ssh.NewReal(sshLog)
+	rc, err := ssh.NewReal(sshLog, clientOpts...)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
 	}

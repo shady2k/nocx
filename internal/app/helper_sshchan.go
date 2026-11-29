@@ -100,7 +100,7 @@ func (h *sshOverHelper) LaneConn(ctx context.Context, host string, machine proto
 	if err != nil {
 		return nil, err
 	}
-	target, err := h.resolve.ResolveTarget(ctx, host, opts...)
+	target, err := sshTargetFor(ctx, h.resolve.ResolveTarget, host, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +346,7 @@ func (h *sshOverHelper) openChannel(ctx context.Context, kind proto.ChannelKind,
 	if err != nil {
 		return nil, err
 	}
-	target, err := h.resolve.ResolveTarget(ctx, host, opts...)
+	target, err := sshTargetFor(ctx, h.resolve.ResolveTarget, host, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +700,7 @@ func (h *sshOverHelper) OpenFarPaneToolSocket(ctx context.Context, host string, 
 	if err != nil {
 		return proto.ForwardID{}, err
 	}
-	target, err := h.resolve.ResolveTarget(ctx, host, opts...)
+	target, err := sshTargetFor(ctx, h.resolve.ResolveTarget, host, opts...)
 	if err != nil {
 		return proto.ForwardID{}, err
 	}

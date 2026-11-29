@@ -1040,16 +1040,20 @@ standalone(
       await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
-      await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
-
-      // AND IT REALLY IS A DIFFERENT SHELL: the pid moved and the pane's own
-      // session id did too.
+      // IT REALLY IS A DIFFERENT SHELL: the pid moved and the pane's own
+      // session id did too. The shell's own pid is read FIRST, because it is
+      // the fact that says which of the two things happened — a replacement
+      // the product did not announce, or a shell that was never replaced.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')
       expect(pidAfter, 'the replacement shell kept the old pid').not.toBe(pidBefore)
       await expect(stand.page.locator(PANE)).not.toHaveAttribute(
         'data-session-id',
         sessionBefore ?? '',
       )
+      // AND THE PRODUCT SAID SO: the divider is what tells the person that
+      // this is a new shell and that what the old one started may still be
+      // running.
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
       // AND THE COMMAND THAT RAN IN THE OLD SHELL RAN ONCE. The replacement is
       // a different process, and it did not replay anything.
       expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)

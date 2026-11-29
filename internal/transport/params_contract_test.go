@@ -663,6 +663,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"open": {
 			[]byte(`{"cols":80,"rows":24}`),
+			// The port a Quick Connect line chose rides the open (nocx-u0yy1).
+			// With a profileId it would be refused: a saved connection's port
+			// belongs to the connection, not to one open of it.
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":2222}`),
 		},
 		"resize": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","cols":80,"rows":24}`),

@@ -42,10 +42,15 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 			message: "SSH sessions not available (no profile resolver wired)",
 		},
 		{
-			name:    "an ssh alias with no ssh-config resolver",
+			// The transport no longer resolves a direct-host destination itself
+			// (nocx-u0yy1) — the one resolution is the helper's, where the dial
+			// target is built — so "this build has no config resolver" is not a
+			// fact this layer can refuse on. What a server with no helper says
+			// is the route's own refusal, and that is what a person meets.
+			name:    "an ssh alias in a build with no helper to dial it",
 			params:  map[string]any{"kind": "ssh", "host": "myhost", "cols": 80, "rows": 24, "paneId": pane},
 			code:    -32603,
-			message: "SSH config resolver not available",
+			message: "SSH sessions are opened by this machine's helper (no helper opener is wired)",
 		},
 		{
 			// A FAR LOGIN SHELL CANNOT BE MOVED (nocx-ouru5.1.4): the renderer
@@ -195,9 +200,14 @@ func TestTheBackendCallerMeetsTheSameRefusals(t *testing.T) {
 			want: "SSH sessions not available (no profile resolver wired)",
 		},
 		{
-			name: "an ssh alias with no ssh-config resolver",
+			// The transport no longer resolves a direct-host destination itself
+			// (nocx-u0yy1): the one resolution is the helper's, and a build with
+			// no config resolver is a build whose helper has none — not a
+			// special case this layer can speak about. What a server without a
+			// helper answers is the route's own refusal.
+			name: "an ssh alias in a build with no helper to dial it",
 			spec: OpenSpec{Kind: "ssh", Host: "myhost", Cols: 80, Rows: 24},
-			want: "SSH config resolver not available",
+			want: "SSH sessions are opened by this machine's helper (no helper opener is wired)",
 		},
 		{
 			// Unreachable from the wire, because validateOpenRaw refuses it

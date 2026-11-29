@@ -3331,12 +3331,21 @@ type openParams struct {
 	// inside the SSH auth chain from the credential store.
 	Kind      string `json:"kind,omitempty"`
 	ProfileID string `json:"profileId,omitempty"`
-	// Host opens a direct SSH connection without a saved profile. When set
-	// (and ProfileID is empty), the backend resolves the host through
-	// ~/.ssh/config (ssh -G) and opens a direct session. User optionally
-	// overrides the resolved user.
+	// Host opens a direct SSH connection without a saved profile, and is the
+	// name the person CHOSE — a host name, an IP, or an ~/.ssh/config alias.
+	// The one resolution of what that name means (its HostName, Port,
+	// IdentityFile, IdentitiesOnly, RemoteCommand…) happens where the dial
+	// target is built, so an alias must arrive as an alias and never as the
+	// address an earlier question resolved it to (nocx-u0yy1). User
+	// optionally overrides the resolved user.
 	Host string `json:"host,omitempty"`
 	User string `json:"user,omitempty"`
+	// Port is the port the person chose for this destination — what Quick
+	// Connect's `host:port` means. Absent leaves the port entirely to the
+	// destination's own configuration (an alias's Port directive, or ssh's
+	// 22), which is why it is a POINTER: "no port was named" and "port 0"
+	// are different claims and only the first is legitimate (nocx-u0yy1).
+	Port *int `json:"port,omitempty"`
 	// Shell pins the far shell the launcher must target (nocx-pu4.1): a
 	// user who knows their host runs zsh can say so, and where detection
 	// is wrong they have an override. Empty means detect — the launcher

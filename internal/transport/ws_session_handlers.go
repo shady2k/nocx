@@ -575,6 +575,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		ProfileID: params.ProfileID,
 		Host:      params.Host,
 		User:      params.User,
+		Port:      portOrZero(params.Port),
 		Shell:     params.Shell,
 		Cwd:       params.Cwd,
 	}
@@ -1601,7 +1602,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 	// state, and the backend's own callers reach the same instance
 	// (nocx-dkawo.6).
 	s.opener = &sessionOpener{
-		op: openOp, resolver: s.resolver, sshCfg: s.sshConfigResolver,
+		op: openOp, resolver: s.resolver,
 		launcher: s.remoteLauncher, installer: s.remoteInstaller,
 		lifecycle: s.remoteLifecycle, panes: s.layoutReader(),
 		ledger: sessionLedger, helper: s.helperSessionOpener,
@@ -1807,6 +1808,19 @@ func validateOpenRaw(raw json.RawMessage) string {
 	if msg := validateStringBound("user", p.User, maxUserRunes); msg != "" {
 		return msg
 	}
+	// port is the destination's own fact, and only a direct-host ssh open can
+	// carry one: a saved profile's port belongs to the connection, and a local
+	// session has no destination at all. Out of range is refused rather than
+	// clamped — a clamped 0 would silently mean "the default", which is the
+	// loss this field exists to end (nocx-u0yy1).
+	if p.Port != nil {
+		if p.Kind != "ssh" || p.ProfileID != "" {
+			return "port is only meaningful for a direct-host ssh open"
+		}
+		if *p.Port < 1 || *p.Port > 65535 {
+			return "port must be between 1 and 65535"
+		}
+	}
 	if utf8.RuneCountInString(p.Shell) > maxShellPinRunes {
 		return fmt.Sprintf("shell exceeds %d characters", maxShellPinRunes)
 	}
@@ -1853,6 +1867,16 @@ func validateOpenRaw(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+// portOrZero is the wire's optional port as the opener's plain one: absent
+// and zero are one fact at this layer ("the caller chose no port"), and the
+// wire refuses a present zero before this runs — see validateOpenRaw.
+func portOrZero(port *int) int {
+	if port == nil {
+		return 0
+	}
+	return *port
 }
 
 // validateResizeRaw is the registered validator for "resize": the sessionId

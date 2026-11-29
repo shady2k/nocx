@@ -1029,11 +1029,18 @@ standalone(
       stand.proxy.silenceEstablished()
       stand.proxy.reboot()
 
+      // THE PANE NOTICES THE LOSS BEFORE THE RETURN IS WAITED FOR. The head
+      // still says "connected" for a moment after the reset, so a 'connected'
+      // read on its own would be satisfied by the state from BEFORE the reboot
+      // and would prove nothing.
+      await expect(stand.page.locator(HEAD)).not.toHaveAttribute('data-state', 'connected', {
+        timeout: 60_000,
+      })
       // THE PANE COMES BACK, into a shell that is not the one it had.
       await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
-      await expect(stand.page.locator(BOUNDARY)).toHaveCount(1)
+      await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
 
       // AND IT REALLY IS A DIFFERENT SHELL: the pid moved and the pane's own
       // session id did too.
@@ -1202,8 +1209,12 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       })
     }
 
+    // THE COUNT THE RECONNECT COSTS, and a count is a DELTA: the far host's
+    // own counter of connections that completed authentication, read before
+    // the loss and after the return. What the SIX TABS' OWN OPEN costs is the
+    // file-key journey's claim (Q6, `six tabs on one host sign in once`); this
+    // one is about what the vault costs the six when they all come back.
     const authBefore = authenticatedConnectionsForUser(fixture, 'e2e')
-    expect(authBefore, 'the six tabs did not share one sign-in').toBe(1)
 
     // THE VAULT IS SEALED and the transport is lost: the six reconnects come
     // back at once, and every one of them needs the key.

@@ -1,0 +1,6 @@
+=== RUN   TestTheProtocolSurfaceGoldenMatchesTheCommittedSurface
+--- PASS: TestTheProtocolSurfaceGoldenMatchesTheCommittedSurface (0.11s)
+=== RUN   TestTheSurfaceCommittedVersionIsParsedFromItsConstant
+--- PASS: TestTheSurfaceCommittedVersionIsParsedFromItsConstant (0.00s)
+PASS
+ok  	github.com/shady2k/nocx/internal/coordinator	0.115s

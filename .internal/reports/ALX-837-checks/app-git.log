@@ -1,0 +1,27 @@
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/pkg/sftp v1.13.11
+go: downloading github.com/sirupsen/logrus v1.9.3
+go: downloading golang.org/x/crypto v0.54.0
+go: downloading github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
+go: downloading github.com/gorilla/websocket v1.5.3
+go: downloading github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
+go: downloading golang.org/x/sys v0.47.0
+go: downloading golang.org/x/net v0.56.0
+go: downloading github.com/ncruces/go-sqlite3 v0.35.2
+go: downloading golang.org/x/mod v0.37.0
+go: downloading github.com/godbus/dbus/v5 v5.2.2
+go: downloading github.com/zalando/go-keyring v0.2.8
+go: downloading github.com/kr/fs v0.1.0
+go: downloading golang.org/x/text v0.40.0
+go: downloading github.com/ncruces/go-sqlite3-wasm/v3 v3.2.35303
+go: downloading github.com/ncruces/julianday v1.0.0
+go: downloading lukechampine.com/adiantum v1.1.1
+go: downloading gopkg.in/yaml.v3 v3.0.1
+# github.com/shady2k/nocx/internal/emulator/ghostty
+In file included from internal/emulator/ghostty/pointer_shape.go:4:
+./bridge.h:34:10: fatal error: ghostty/vt.h: No such file or directory
+   34 | #include <ghostty/vt.h>
+      |          ^~~~~~~~~~~~~~
+compilation terminated.
+FAIL	github.com/shady2k/nocx/internal/app [build failed]
+FAIL

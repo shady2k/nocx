@@ -1,0 +1,15 @@
+05130814a1bba8b8fb5f4b577965571b79165ab4
+1:  fb08c3c46 = 1:  7fd397588 feat(panedriver): expose pane connection binding (nocx-oalo1.6.3)
+2:  924d680a1 = 2:  d50c16c44 refactor(app): consume farhelper leases for git (nocx-oalo1.6.3)
+3:  259a4a435 = 3:  05130814a fix(app): restore helper observations and readopt bindings (nocx-oalo1.6.3)
+libgtk-3-dev:amd64	3.24.41-4ubuntu1.3
+libwebkit2gtk-4.1-dev	2.52.6-0ubuntu0.24.04.2
+pkg-config:amd64	1.8.1-2build1
+3.24.41
+2.52.6
+/work/out/63b-rebased.bundle is okay
+The bundle contains these 2 refs:
+05130814a1bba8b8fb5f4b577965571b79165ab4 refs/heads/worker/oalo1.6.3b-rebased
+f27d19832e1c2720a7bcc47a35f6e6ffefb5709b refs/remotes/origin/main
+The bundle records a complete history.
+The bundle uses this hash algorithm: sha1

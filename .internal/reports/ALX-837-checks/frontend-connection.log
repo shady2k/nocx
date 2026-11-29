@@ -1,0 +1,12 @@
+
+ RUN  v4.1.11 /work/nocx-63b-wt/frontend
+
+ ✓ src/connection/connection-client.test.ts (2 tests) 10ms
+ ✓ src/connection/connection-store.test.ts (14 tests) 16ms
+ ✓ src/connection/connection-head.test.tsx (9 tests) 96ms
+
+ Test Files  3 passed (3)
+      Tests  25 passed (25)
+   Start at  03:42:58
+   Duration  1.97s (transform 1.18s, setup 123ms, import 1.24s, tests 122ms, environment 755ms)
+

@@ -1,0 +1,84 @@
+=== RUN   TestConsentRetryDoesNotReplaceItsOwnOpeningShell
+=== RUN   TestConsentRetryDoesNotReplaceItsOwnOpeningShell/release_before_retry_bind
+=== RUN   TestConsentRetryDoesNotReplaceItsOwnOpeningShell/release_after_retry_bind
+--- PASS: TestConsentRetryDoesNotReplaceItsOwnOpeningShell (0.00s)
+    --- PASS: TestConsentRetryDoesNotReplaceItsOwnOpeningShell/release_before_retry_bind (0.00s)
+    --- PASS: TestConsentRetryDoesNotReplaceItsOwnOpeningShell/release_after_retry_bind (0.00s)
+=== RUN   TestForegroundRetryDoesNotInheritEarlierConnectionFailure
+--- PASS: TestForegroundRetryDoesNotInheritEarlierConnectionFailure (0.00s)
+=== RUN   TestALinkGenerationOnTheObservationChangesNothingForThePane
+--- PASS: TestALinkGenerationOnTheObservationChangesNothingForThePane (0.00s)
+=== RUN   TestSameConnectionRebindClearsSessionAndRefusesOlderAdoption
+--- PASS: TestSameConnectionRebindClearsSessionAndRefusesOlderAdoption (0.00s)
+=== RUN   TestReturnReplacesEachHeldShellOnceAndCloseCancelsAction
+--- PASS: TestReturnReplacesEachHeldShellOnceAndCloseCancelsAction (0.01s)
+=== RUN   TestAnsweredStallAndClosedPaneDoNotReplaceShells
+--- PASS: TestAnsweredStallAndClosedPaneDoNotReplaceShells (0.00s)
+=== RUN   TestCloseWhileReturnPublishesSuppressesReplacement
+--- PASS: TestCloseWhileReturnPublishesSuppressesReplacement (0.00s)
+=== RUN   TestFailedFirstOpenCreatesFirstShellWhenReconnectReturns
+--- PASS: TestFailedFirstOpenCreatesFirstShellWhenReconnectReturns (0.01s)
+=== RUN   TestShellFailurePreservesConnectionAndOffersShellRetryUntilAdopted
+--- PASS: TestShellFailurePreservesConnectionAndOffersShellRetryUntilAdopted (0.00s)
+=== RUN   TestOlderShellFailureCannotSettleNewerBinding
+--- PASS: TestOlderShellFailureCannotSettleNewerBinding (0.00s)
+=== RUN   TestABindTellsThePaneTheStateItsConnectionIsAlreadyIn
+--- PASS: TestABindTellsThePaneTheStateItsConnectionIsAlreadyIn (0.00s)
+=== RUN   TestConnectionIDReadsTheLivePaneBinding
+--- PASS: TestConnectionIDReadsTheLivePaneBinding (0.00s)
+=== RUN   TestABindBeforeAnyObservationPublishesTheOpening
+--- PASS: TestABindBeforeAnyObservationPublishesTheOpening (0.00s)
+=== RUN   TestTheFirstObservationOfAnOpenIsOpeningWithAStage
+--- PASS: TestTheFirstObservationOfAnOpenIsOpeningWithAStage (0.00s)
+=== RUN   TestEveryPaneOnAConnectionIsToldAndEachHasItsOwnEpoch
+--- PASS: TestEveryPaneOnAConnectionIsToldAndEachHasItsOwnEpoch (0.00s)
+=== RUN   TestALateObservationIsRefused
+--- PASS: TestALateObservationIsRefused (0.00s)
+=== RUN   TestAnObservationForAnotherConnectionDoesNotMoveThePane
+--- PASS: TestAnObservationForAnotherConnectionDoesNotMoveThePane (0.00s)
+=== RUN   TestAdoptSessionNamesTheSessionItBecame
+--- PASS: TestAdoptSessionNamesTheSessionItBecame (0.00s)
+=== RUN   TestRebindingClearsThePreviousConnectionsSession
+--- PASS: TestRebindingClearsThePreviousConnectionsSession (0.00s)
+=== RUN   TestADelayedAdoptionFromTheOldConnectionIsRefused
+--- PASS: TestADelayedAdoptionFromTheOldConnectionIsRefused (0.00s)
+=== RUN   TestAReplacedHelperStartsItsOwnSequences
+--- PASS: TestAReplacedHelperStartsItsOwnSequences (0.00s)
+=== RUN   TestABindAfterAHelperReplacementReplaysNothing
+--- PASS: TestABindAfterAHelperReplacementReplaysNothing (0.00s)
+=== RUN   TestFailOpeningSettlesOnlyTheProvisionalBinding
+--- PASS: TestFailOpeningSettlesOnlyTheProvisionalBinding (0.00s)
+=== RUN   TestUnbindStopsThePaneBeingTold
+--- PASS: TestUnbindStopsThePaneBeingTold (0.00s)
+=== RUN   TestTheStateCarriesTheMeasurements
+--- PASS: TestTheStateCarriesTheMeasurements (0.00s)
+=== RUN   TestAStateWithoutItsCompanionIsRefused
+--- PASS: TestAStateWithoutItsCompanionIsRefused (0.00s)
+=== RUN   TestAHealthyPaneIsOfferedNothing
+--- PASS: TestAHealthyPaneIsOfferedNothing (0.00s)
+=== RUN   TestAStalledPlainShellOffersAReconnectNamingItsShells
+--- PASS: TestAStalledPlainShellOffersAReconnectNamingItsShells (0.00s)
+=== RUN   TestStalledWithNoPlainShellOffersNothing
+--- PASS: TestStalledWithNoPlainShellOffersNothing (0.00s)
+=== RUN   TestADroppedPaneOffersTheButton
+--- PASS: TestADroppedPaneOffersTheButton (0.00s)
+=== RUN   TestOlderOpeningFailureCannotSettleNewerOpening
+--- PASS: TestOlderOpeningFailureCannotSettleNewerOpening (0.00s)
+=== RUN   TestAPaneIsToldTheHelperAxisTheConnectionHas
+--- PASS: TestAPaneIsToldTheHelperAxisTheConnectionHas (0.00s)
+=== RUN   TestAPaneWithNoHelperSourceStillCarriesAStartingAxis
+--- PASS: TestAPaneWithNoHelperSourceStillCarriesAStartingAxis (0.00s)
+=== RUN   TestAnAxisChangeReachesEveryPaneOnTheConnection
+--- PASS: TestAnAxisChangeReachesEveryPaneOnTheConnection (0.00s)
+=== RUN   TestAPaneBoundBeforeTheSourceIsToldOnceItArrives
+--- PASS: TestAPaneBoundBeforeTheSourceIsToldOnceItArrives (0.00s)
+=== RUN   TestAnUnchangedAxisCostsNoFrame
+--- PASS: TestAnUnchangedAxisCostsNoFrame (0.00s)
+=== RUN   TestRefreshIsOfferedOnlyForHelperLost
+--- PASS: TestRefreshIsOfferedOnlyForHelperLost (0.00s)
+=== RUN   TestRefreshRedialsTheConnectionsHelper
+--- PASS: TestRefreshRedialsTheConnectionsHelper (0.00s)
+=== RUN   TestRefreshRefusesAStaleEpoch
+--- PASS: TestRefreshRefusesAStaleEpoch (0.00s)
+PASS
+ok  	github.com/shady2k/nocx/internal/panedriver	0.028s

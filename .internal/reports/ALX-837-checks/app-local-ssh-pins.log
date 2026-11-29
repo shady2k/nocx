@@ -1,0 +1,10 @@
+=== RUN   TestHostKeyPinHelperGitBridgeRefusesAnotherPooledHostKey
+--- PASS: TestHostKeyPinHelperGitBridgeRefusesAnotherPooledHostKey (0.03s)
+=== RUN   TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss
+=== RUN   TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss/direct
+=== RUN   TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss/staged
+--- PASS: TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss (0.04s)
+    --- PASS: TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss/direct (0.02s)
+    --- PASS: TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss/staged (0.02s)
+PASS
+ok  	github.com/shady2k/nocx/internal/app	0.096s

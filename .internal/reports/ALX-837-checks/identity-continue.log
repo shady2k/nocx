@@ -1,0 +1,18 @@
+[worker/oalo1.6.3b-rebased 7fd397588] feat(panedriver): expose pane connection binding (nocx-oalo1.6.3)
+ Author: Prime Agent <prime-agent@openai.com>
+ Date: Fri Nov 20 06:45:05 2026 +0300
+ 2 files changed, 29 insertions(+)
+[worker/oalo1.6.3b-rebased d50c16c44] refactor(app): consume farhelper leases for git (nocx-oalo1.6.3)
+ Author: Prime Agent <prime-agent@openai.com>
+ Date: Fri Nov 20 07:20:48 2026 +0300
+ 28 files changed, 2538 insertions(+), 3670 deletions(-)
+ delete mode 100644 internal/app/git_open_live_far_helper_session_test.go
+ create mode 100644 internal/app/helper_git_far_test.go
+ delete mode 100644 internal/app/helper_retired_release_test.go
+ create mode 100644 internal/app/hosted_shell_carrier.go
+[worker/oalo1.6.3b-rebased 05130814a] fix(app): restore helper observations and readopt bindings (nocx-oalo1.6.3)
+ Author: Prime Agent <prime-agent@openai.com>
+ Date: Fri Nov 20 08:26:28 2026 +0300
+ 14 files changed, 788 insertions(+), 157 deletions(-)
+ create mode 100644 internal/app/far_helper_footprint_test.go
+ create mode 100644 internal/app/session_readopt_connection_test.go

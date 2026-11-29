@@ -1,0 +1,112 @@
+=== RUN   TestGitOpenNeverAnsweredIsBoundedRatherThanHungForever
+--- PASS: TestGitOpenNeverAnsweredIsBoundedRatherThanHungForever (0.46s)
+=== RUN   TestOpenHoldingLease_AutoUnansweredAsksInsteadOfFallingThrough
+--- PASS: TestOpenHoldingLease_AutoUnansweredAsksInsteadOfFallingThrough (0.00s)
+=== RUN   TestOpenHoldingLease_GrantedResolvesWithoutAsking
+--- PASS: TestOpenHoldingLease_GrantedResolvesWithoutAsking (0.01s)
+=== RUN   TestOpenHoldingLease_GrantedMachineRetainsItsFingerprint
+--- PASS: TestOpenHoldingLease_GrantedMachineRetainsItsFingerprint (0.01s)
+=== RUN   TestOpenHoldingLease_AHostWithNoRecordAsksBeforeAnythingIsInstalled
+--- PASS: TestOpenHoldingLease_AHostWithNoRecordAsksBeforeAnythingIsInstalled (0.00s)
+=== RUN   TestOpenHoldingLease_AHostRecordedHelperIsServedSilently
+--- PASS: TestOpenHoldingLease_AHostRecordedHelperIsServedSilently (0.01s)
+=== RUN   TestOpenHoldingLease_AHostRecordedRawNeverAsks
+--- PASS: TestOpenHoldingLease_AHostRecordedRawNeverAsks (0.01s)
+=== RUN   TestHelperConsentAskForProbeFailure_UnknownKeyAsksOnce
+--- PASS: TestHelperConsentAskForProbeFailure_UnknownKeyAsksOnce (0.00s)
+=== RUN   TestHelperConsentAskForProbeFailure_ChangedKeyAsksToo
+--- PASS: TestHelperConsentAskForProbeFailure_ChangedKeyAsksToo (0.00s)
+=== RUN   TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks
+=== RUN   TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks/raw
+=== RUN   TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks/script
+--- PASS: TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks (0.01s)
+    --- PASS: TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks/raw (0.00s)
+    --- PASS: TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks/script (0.00s)
+=== RUN   TestHelperConsentAskForProbeFailure_AHostWithNoRecordAsks
+--- PASS: TestHelperConsentAskForProbeFailure_AHostWithNoRecordAsks (0.00s)
+=== RUN   TestHelperConsentAskForProbeFailure_NonHostKeyFailureNeverAsks
+--- PASS: TestHelperConsentAskForProbeFailure_NonHostKeyFailureNeverAsks (0.00s)
+=== RUN   TestHelperConsentAskForProbeFailure_AlreadyAnsweredFingerprintNeverAsksAgain
+--- PASS: TestHelperConsentAskForProbeFailure_AlreadyAnsweredFingerprintNeverAsksAgain (0.00s)
+=== RUN   TestGitRawRefusalNamesTheFarHelperAxis
+--- PASS: TestGitRawRefusalNamesTheFarHelperAxis (0.01s)
+=== RUN   TestGitAcquiresFarHelperIndependentlyOfHostedShell
+=== RUN   TestGitAcquiresFarHelperIndependentlyOfHostedShell/without-hosted-shell
+=== RUN   TestGitAcquiresFarHelperIndependentlyOfHostedShell/with-hosted-shell
+--- PASS: TestGitAcquiresFarHelperIndependentlyOfHostedShell (0.10s)
+    --- PASS: TestGitAcquiresFarHelperIndependentlyOfHostedShell/without-hosted-shell (0.05s)
+    --- PASS: TestGitAcquiresFarHelperIndependentlyOfHostedShell/with-hosted-shell (0.05s)
+=== RUN   TestGitPausesOnHelperLossAndResumesAfterRefresh
+--- PASS: TestGitPausesOnHelperLossAndResumesAfterRefresh (0.08s)
+=== RUN   TestGitLeaseContextEndsWithServingAndKeepsRequestValues
+--- PASS: TestGitLeaseContextEndsWithServingAndKeepsRequestValues (0.00s)
+=== RUN   TestGitInFlightReadEndsWhenServingEnds
+--- PASS: TestGitInFlightReadEndsWhenServingEnds (0.01s)
+=== RUN   TestGitStartingSelectionWaitsForDecision
+=== RUN   TestGitStartingSelectionWaitsForDecision/serves
+=== RUN   TestGitStartingSelectionWaitsForDecision/bounded
+--- PASS: TestGitStartingSelectionWaitsForDecision (0.15s)
+    --- PASS: TestGitStartingSelectionWaitsForDecision/serves (0.03s)
+    --- PASS: TestGitStartingSelectionWaitsForDecision/bounded (0.12s)
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/unstage
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/unstageAll
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/commit
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/headMessage
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/remoteURL
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/deleteWorktreeBranch
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/diff
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/stage
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/stageAll
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/addWorktree
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/worktrees
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/removeWorktree
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/status
+=== RUN   TestGitEndedLeaseRefusesEveryBindingCall/log
+--- PASS: TestGitEndedLeaseRefusesEveryBindingCall (0.05s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/unstage (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/unstageAll (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/commit (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/headMessage (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/remoteURL (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/deleteWorktreeBranch (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/diff (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/stage (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/stageAll (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/addWorktree (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/worktrees (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/removeWorktree (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/status (0.00s)
+    --- PASS: TestGitEndedLeaseRefusesEveryBindingCall/log (0.00s)
+=== RUN   TestGitOpenLosingAcquiredLeaseNamesCurrentAxis
+--- PASS: TestGitOpenLosingAcquiredLeaseNamesCurrentAxis (0.01s)
+=== RUN   TestGitAdmittedCommitKeepsIndeterminateOnLeaseLoss
+--- PASS: TestGitAdmittedCommitKeepsIndeterminateOnLeaseLoss (0.01s)
+=== RUN   TestHostKeyPinHostedCarrierPinsTheExistingSessionHost
+--- PASS: TestHostKeyPinHostedCarrierPinsTheExistingSessionHost (0.00s)
+=== RUN   TestHostKeyPinHostedCarrierPinsTheReadoptedSessionHost
+--- PASS: TestHostKeyPinHostedCarrierPinsTheReadoptedSessionHost (0.01s)
+=== RUN   TestBridgeLifecycleCarriesOpaqueBytesAndCloses
+2026/11/21 03:39:04 INFO lifecycle bridge: the adapter's first bytes reached the shell transport=tpt-test bytes=22
+2026/11/21 03:39:04 INFO lifecycle bridge: the shell's first bytes reached the adapter transport=tpt-test bytes=21
+2026/11/21 03:39:04 INFO lifecycle bridge: the shell's end closed transport=tpt-test to_adapter_bytes=21 carried_nothing=false error=<nil>
+--- PASS: TestBridgeLifecycleCarriesOpaqueBytesAndCloses (0.00s)
+2026/11/21 03:39:04 INFO lifecycle bridge: the adapter's end closed transport=tpt-test to_shell_bytes=22 carried_nothing=false error="io: read/write on closed pipe"
+=== RUN   TestFakeLaneProviderConcurrentInstallLeasesShareOneFilesystem
+--- PASS: TestFakeLaneProviderConcurrentInstallLeasesShareOneFilesystem (0.00s)
+=== RUN   TestHelperCloseHelpersForClosesOnlyTheMachine
+--- PASS: TestHelperCloseHelpersForClosesOnlyTheMachine (0.00s)
+=== RUN   TestHelperCloseHelpersForRefusesWhenSessionsCannotBeEnumerated
+--- PASS: TestHelperCloseHelpersForRefusesWhenSessionsCannotBeEnumerated (0.01s)
+=== RUN   TestHelperSessionsRedialsAfterCarrierLoss
+--- PASS: TestHelperSessionsRedialsAfterCarrierLoss (0.00s)
+=== RUN   TestHostedOpenInstallsArtifactAndNamesItsGenerationOnTheLane
+--- PASS: TestHostedOpenInstallsArtifactAndNamesItsGenerationOnTheLane (0.01s)
+=== RUN   TestHostedOpenRefusesUnavailableArtifactWithoutInstalling
+--- PASS: TestHostedOpenRefusesUnavailableArtifactWithoutInstalling (0.00s)
+=== RUN   TestPaneHelperAxisRefreshDelegatesToRegistry
+--- PASS: TestPaneHelperAxisRefreshDelegatesToRegistry (0.03s)
+=== RUN   TestTheFarHelpersAxisReachesThePaneThroughTheAdapter
+--- PASS: TestTheFarHelpersAxisReachesThePaneThroughTheAdapter (0.01s)
+PASS
+ok  	github.com/shady2k/nocx/internal/app	1.049s

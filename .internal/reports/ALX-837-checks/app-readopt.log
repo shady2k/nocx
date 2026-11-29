@@ -1,0 +1,393 @@
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/remote
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/remote-binding-fails
+2026/11/21 03:39:23 WARN re-adopted session could not bind its pane connection; the shell remains available module=internal/app session_id=62b6517393b410f050104d72d23595aa pane_id=pane-restored error="name the ssh pane's connection: helper: internal: connection binding refused"
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/staged-remote
+2026/11/21 03:39:23 WARN helper: the completion the kernel accepted did not reach the helper session module=internal/helper/client err="completion not delivered: context canceled"
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/staged-remote-binding-fails
+2026/11/21 03:39:23 WARN re-adopted session could not bind its pane connection; the shell remains available module=internal/app session_id=499ef469efde6245e252043e20328590 pane_id=pane-restored error="name the ssh pane's connection: helper: internal: connection binding refused"
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/local-daemon
+=== RUN   TestReadoptRestoresThePaneConnectionForEveryCarrier/local-daemon-binding-fails
+2026/11/21 03:39:23 WARN re-adopted session could not bind its pane connection; the shell remains available module=internal/app session_id=1f98fe593bc58c88ed85eea6a62c75d4 pane_id=pane-restored error="name the ssh pane's connection: helper: internal: connection binding refused"
+--- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier (0.29s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/remote (0.08s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/remote-binding-fails (0.03s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/staged-remote (0.06s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/staged-remote-binding-fails (0.03s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/local-daemon (0.07s)
+    --- PASS: TestReadoptRestoresThePaneConnectionForEveryCarrier/local-daemon-binding-fails (0.03s)
+=== RUN   TestACommandThatEndedWhileNoCoordinatorWasAttachedIsAppliedOnceOnReturn
+--- PASS: TestACommandThatEndedWhileNoCoordinatorWasAttachedIsAppliedOnceOnReturn (0.02s)
+=== RUN   TestACommandCrossingTwoRestartsHasEachLifecycleEventAppliedOnce
+--- PASS: TestACommandCrossingTwoRestartsHasEachLifecycleEventAppliedOnce (0.03s)
+=== RUN   TestACursorTheHelperNoLongerHoldsSettlesTheBlockTheLostRangeCouldHaveEnded
+2026/11/21 03:39:23 WARN the helper no longer holds the lifecycle stream from this coordinator's cursor; the frames between are lost module=internal/app session=84ede5498221fcec33253060ccacf1ec cursor=442 resumedAt=32768
+--- PASS: TestACursorTheHelperNoLongerHoldsSettlesTheBlockTheLostRangeCouldHaveEnded (0.06s)
+=== RUN   TestACommandRunAfterTheReturnProducesABlock
+--- PASS: TestACommandRunAfterTheReturnProducesABlock (0.02s)
+=== RUN   TestATakenBackPaneReportsItsIntegrationAndItsLane
+--- PASS: TestATakenBackPaneReportsItsIntegrationAndItsLane (0.02s)
+=== RUN   TestAGenerationThatCannotHandBackTheChannelSaysSoInTheProduct
+--- PASS: TestAGenerationThatCannotHandBackTheChannelSaysSoInTheProduct (0.02s)
+=== RUN   TestAConventionalSessionTakenBackSaysNothingAboutIntegration
+--- PASS: TestAConventionalSessionTakenBackSaysNothingAboutIntegration (0.01s)
+=== RUN   TestTheAdoptedChannelDoesNotReplayCommandsThatAlreadyRan
+--- PASS: TestTheAdoptedChannelDoesNotReplayCommandsThatAlreadyRan (0.04s)
+=== RUN   TestAReadoptResumesTheLifecycleStreamAtTheCursorTheLastCoordinatorStored
+--- PASS: TestAReadoptResumesTheLifecycleStreamAtTheCursorTheLastCoordinatorStored (0.01s)
+=== RUN   TestAReadoptWithNoStoredCursorResumesTheLifecycleStreamAtItsHead
+--- PASS: TestAReadoptWithNoStoredCursorResumesTheLifecycleStreamAtItsHead (0.01s)
+=== RUN   TestRemoteReadoptNeedsTheLocalHelperInstalledFirst
+time=2026-11-21T03:39:23.911Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:745 msg="backend log file" path=/tmp/TestRemoteReadoptNeedsTheLocalHelperInstalledFirst1376423354/002/nocx.log
+time=2026-11-21T03:39:23.912Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:755 msg="log level" level=debug var=NOCX_LOG_LEVEL
+time=2026-11-21T03:39:23.912Z level=INFO source=/work/nocx-63b-wt/internal/procwatch/procwatch_other.go:18 msg="process observation is not available on this platform; a session that loses its shell is detected by the handshake bound alone"
+time=2026-11-21T03:39:23.912Z level=DEBUG source=/work/nocx-63b-wt/internal/uistate/store.go:101 msg="uistate: no document yet, starting from defaults"
+time=2026-11-21T03:39:23.912Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1113 msg="the OS keystore is out of play; the file provider is the vault's store" stance=absent declaredBy=option
+time=2026-11-21T03:39:23.912Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1118 msg="vault system-provider availability probe" ready=false reason=excluded
+time=2026-11-21T03:39:23.912Z level=INFO source=/work/nocx-63b-wt/internal/contentkey/contentkey.go:195 msg="content key derived" salt=/tmp/TestRemoteReadoptNeedsTheLocalHelperInstalledFirst1376423354/001/config/nocx-dev/contentkey.salt
+time=2026-11-21T03:39:23.973Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:2892 msg="application initialized"
+time=2026-11-21T03:39:23.973Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3189 msg="starting application services"
+time=2026-11-21T03:39:23.974Z level=INFO source=/work/nocx-63b-wt/internal/shellintegration/shellintegration.go:176 msg="shellintegration: installed" dir=/tmp/nocx-home-3583641338/.nocx version=72 gatesOK=true
+time=2026-11-21T03:39:23.978Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3456 msg="helper: the local generation is installed" generation=306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb binary=/tmp/nocx-home-3583641338/.nocx/helper/30-linux-amd64-306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb/nocx-helper
+time=2026-11-21T03:39:23.978Z level=INFO source=/work/nocx-63b-wt/internal/transport/ws.go:2410 msg="ws server started" port=46575
+time=2026-11-21T03:39:23.978Z level=INFO source=/work/nocx-63b-wt/internal/app/worker_checkout_sweep.go:328 msg="checkout sweep: the pass is done" module=internal/app expired=0 removed=0 kept=0
+time=2026-11-21T03:39:23.983Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:23.991Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+--- PASS: TestRemoteReadoptNeedsTheLocalHelperInstalledFirst (0.08s)
+=== RUN   TestStartReconcilesARemoteSessionOnlyAfterInstallingTheLocalHelper
+time=2026-11-21T03:39:23.992Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:745 msg="backend log file" path=/tmp/TestStartReconcilesARemoteSessionOnlyAfterInstallingTheLocalHelp1096381540/002/nocx.log
+time=2026-11-21T03:39:23.992Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:755 msg="log level" level=debug var=NOCX_LOG_LEVEL
+time=2026-11-21T03:39:23.993Z level=INFO source=/work/nocx-63b-wt/internal/procwatch/procwatch_other.go:18 msg="process observation is not available on this platform; a session that loses its shell is detected by the handshake bound alone"
+time=2026-11-21T03:39:23.993Z level=DEBUG source=/work/nocx-63b-wt/internal/uistate/store.go:101 msg="uistate: no document yet, starting from defaults"
+time=2026-11-21T03:39:23.993Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1113 msg="the OS keystore is out of play; the file provider is the vault's store" stance=absent declaredBy=option
+time=2026-11-21T03:39:23.993Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1118 msg="vault system-provider availability probe" ready=false reason=excluded
+time=2026-11-21T03:39:23.993Z level=INFO source=/work/nocx-63b-wt/internal/contentkey/contentkey.go:195 msg="content key derived" salt=/tmp/TestStartReconcilesARemoteSessionOnlyAfterInstallingTheLocalHelp1096381540/001/config/nocx-dev/contentkey.salt
+time=2026-11-21T03:39:24.028Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:2892 msg="application initialized"
+time=2026-11-21T03:39:24.028Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3189 msg="starting application services"
+time=2026-11-21T03:39:24.029Z level=INFO source=/work/nocx-63b-wt/internal/shellintegration/shellintegration.go:176 msg="shellintegration: installed" dir=/tmp/nocx-home-877728250/.nocx version=72 gatesOK=true
+time=2026-11-21T03:39:24.033Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3456 msg="helper: the local generation is installed" generation=306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb binary=/tmp/nocx-home-877728250/.nocx/helper/30-linux-amd64-306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb/nocx-helper
+time=2026-11-21T03:39:24.037Z level=INFO source=/work/nocx-63b-wt/internal/transport/ws.go:2410 msg="ws server started" port=43393
+time=2026-11-21T03:39:24.038Z level=INFO source=/work/nocx-63b-wt/internal/app/worker_checkout_sweep.go:328 msg="checkout sweep: the pass is done" module=internal/app expired=0 removed=0 kept=0
+time=2026-11-21T03:39:24.038Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.048Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+--- PASS: TestStartReconcilesARemoteSessionOnlyAfterInstallingTheLocalHelper (0.06s)
+=== RUN   TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnectionItAskedOn
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:745 msg="backend log file" path=/tmp/TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnec96350249/002/nocx.log
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:755 msg="log level" level=debug var=NOCX_LOG_LEVEL
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/procwatch/procwatch_other.go:18 msg="process observation is not available on this platform; a session that loses its shell is detected by the handshake bound alone"
+time=2026-11-21T03:39:24.050Z level=DEBUG source=/work/nocx-63b-wt/internal/uistate/store.go:101 msg="uistate: no document yet, starting from defaults"
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1113 msg="the OS keystore is out of play; the file provider is the vault's store" stance=absent declaredBy=option
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1118 msg="vault system-provider availability probe" ready=false reason=excluded
+time=2026-11-21T03:39:24.050Z level=INFO source=/work/nocx-63b-wt/internal/contentkey/contentkey.go:195 msg="content key derived" salt=/tmp/TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnec96350249/001/config/nocx-dev/contentkey.salt
+time=2026-11-21T03:39:24.088Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:2892 msg="application initialized"
+time=2026-11-21T03:39:24.088Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3189 msg="starting application services"
+time=2026-11-21T03:39:24.088Z level=INFO source=/work/nocx-63b-wt/internal/shellintegration/shellintegration.go:176 msg="shellintegration: installed" dir=/tmp/nocx-home-3488093660/.nocx version=72 gatesOK=true
+time=2026-11-21T03:39:24.094Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3456 msg="helper: the local generation is installed" generation=9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda binary=/tmp/nocx-home-3488093660/.nocx/helper/30-linux-amd64-9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda/nocx-helper
+time=2026-11-21T03:39:24.095Z level=INFO source=/work/nocx-63b-wt/internal/transport/ws.go:2410 msg="ws server started" port=37795
+time=2026-11-21T03:39:24.096Z level=INFO source=/work/nocx-63b-wt/internal/app/worker_checkout_sweep.go:328 msg="checkout sweep: the pass is done" module=internal/app expired=0 removed=0 kept=0
+time=2026-11-21T03:39:24.098Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=ssh op=connections corr=70b16d4ece4f2c33dfcecb62cafb0bb9
+time=2026-11-21T03:39:24.099Z level=DEBUG source=/work/nocx-63b-wt/internal/app/far_helper.go:695 msg="ssh: the helper's connection table was not read" error="helper: unknown_service: no service named ssh"
+time=2026-11-21T03:39:24.099Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=90919b517fa93295112be583f94156c5
+time=2026-11-21T03:39:24.099Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=14ccbe5cbfc537e1a75be2a49e007ae8
+time=2026-11-21T03:39:24.100Z level=DEBUG source=/work/nocx-63b-wt/internal/content/ledger_block_rows.go:644 msg="block rows session read: no open block" module=internal/content session=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.100Z level=DEBUG source=/work/nocx-63b-wt/internal/transport/ws_block_rows.go:845 msg="block rows re-bind: the store holds no open block" module=internal/transport session=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.100Z level=DEBUG source=/work/nocx-63b-wt/internal/app/helper_block_rows.go:319 msg="re-adopt rows plane: releasing held frames" module=internal/app session=efaf7013944295de11d3fd493052f8ee heldFrames=0
+time=2026-11-21T03:39:24.100Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:693 msg="helper session adopted" session_id=efaf7013944295de11d3fd493052f8ee id=efaf7013944295de11d3fd493052f8ee instance_id=01b71b48d20378cbe328ead5fbd2f484 epoch=1
+time=2026-11-21T03:39:24.100Z level=DEBUG source=/work/nocx-63b-wt/internal/app/helper_local.go:1546 msg="this session's shell is not watched for replacement" session=efaf7013944295de11d3fd493052f8ee error="procwatch: this platform does not observe process replacement"
+time=2026-11-21T03:39:24.100Z level=INFO source=/work/nocx-63b-wt/internal/transport/session_open.go:409 msg="session opened" module=internal/transport id=efaf7013944295de11d3fd493052f8ee kind=local profile_id=""
+time=2026-11-21T03:39:24.101Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1307 msg="lifecycle bridge started" transport=tpt-044338e2b0ec9e29
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/transport/session_open.go:813 msg="backend open: the pane's lifecycle leg is pumping" module=internal/transport pane_id="" lane=lane-a14e02dcb564e3a5
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/lifecyclechannel/adapter.go:558 msg="lifecycle channel detached for handover" transport=tpt-044338e2b0ec9e29 lane=lane-a14e02dcb564e3a5 domain=dom-9a74ae7035c7ef42
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:833 msg="session closed" session_id=efaf7013944295de11d3fd493052f8ee id=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.101Z level=DEBUG source=/work/nocx-63b-wt/internal/session/session.go:1416 msg="closing session" session_id=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.101Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=350275594f84a9e1464383f7e7d5e28d
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1338 msg="lifecycle bridge: the adapter's end closed" transport=tpt-044338e2b0ec9e29 to_shell_bytes=0 carried_nothing=true error="io: read/write on closed pipe"
+time=2026-11-21T03:39:24.101Z level=INFO source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1372 msg="lifecycle bridge: the shell's end closed" transport=tpt-044338e2b0ec9e29 to_adapter_bytes=0 carried_nothing=true error=<nil>
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:745 msg="backend log file" path=/tmp/TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnec96350249/003/nocx.log
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:755 msg="log level" level=debug var=NOCX_LOG_LEVEL
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/procwatch/procwatch_other.go:18 msg="process observation is not available on this platform; a session that loses its shell is detected by the handshake bound alone"
+time=2026-11-21T03:39:24.111Z level=DEBUG source=/work/nocx-63b-wt/internal/uistate/store.go:101 msg="uistate: no document yet, starting from defaults"
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1113 msg="the OS keystore is out of play; the file provider is the vault's store" stance=absent declaredBy=option
+time=2026-11-21T03:39:24.111Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1118 msg="vault system-provider availability probe" ready=false reason=excluded
+time=2026-11-21T03:39:24.133Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:2892 msg="application initialized"
+time=2026-11-21T03:39:24.133Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3189 msg="starting application services"
+time=2026-11-21T03:39:24.133Z level=DEBUG source=/work/nocx-63b-wt/internal/shellintegration/shellintegration.go:137 msg="shellintegration: already installed, version matches" version=72
+time=2026-11-21T03:39:24.133Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3456 msg="helper: the local generation is installed" generation=9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda binary=/tmp/nocx-home-3488093660/.nocx/helper/30-linux-amd64-9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda/nocx-helper
+time=2026-11-21T03:39:24.136Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=0dfb84d87412447115ca6eaf49786a92
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=adopt-lifecycle corr=a122d68a30d0d30bb1af3a3512d82b4d
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=efaf7013944295de11d3fd493052f8ee offset=0 storedCursor=true windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=01d2ff2d6d169b9783b071529851c943
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/content/ledger_block_rows.go:644 msg="block rows session read: no open block" module=internal/content session=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/transport/ws_block_rows.go:845 msg="block rows re-bind: the store holds no open block" module=internal/transport session=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.138Z level=DEBUG source=/work/nocx-63b-wt/internal/app/helper_block_rows.go:319 msg="re-adopt rows plane: releasing held frames" module=internal/app session=efaf7013944295de11d3fd493052f8ee heldFrames=0
+time=2026-11-21T03:39:24.138Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:693 msg="helper session adopted" session_id=efaf7013944295de11d3fd493052f8ee id=efaf7013944295de11d3fd493052f8ee instance_id=77955231bd3bf8917903c3cd6ceb41e0 epoch=1
+time=2026-11-21T03:39:24.139Z level=INFO source=/work/nocx-63b-wt/internal/transport/ws.go:2410 msg="ws server started" port=33541
+time=2026-11-21T03:39:24.139Z level=INFO source=/work/nocx-63b-wt/internal/app/worker_checkout_sweep.go:328 msg="checkout sweep: the pass is done" module=internal/app expired=0 removed=0 kept=0
+time=2026-11-21T03:39:24.139Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:833 msg="session closed" session_id=efaf7013944295de11d3fd493052f8ee id=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.139Z level=DEBUG source=/work/nocx-63b-wt/internal/session/session.go:1416 msg="closing session" session_id=efaf7013944295de11d3fd493052f8ee
+time=2026-11-21T03:39:24.139Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=69c5384f766979b447fd379d06a05afc
+time=2026-11-21T03:39:24.139Z level=WARN source=/work/nocx-63b-wt/internal/app/app.go:2098 msg="notification delivery failed" target=banner error="notify: attention surface unavailable on this host: no UI host attached to present a desktop notification"
+time=2026-11-21T03:39:24.139Z level=WARN source=/work/nocx-63b-wt/internal/app/app.go:2098 msg="notification delivery failed" target=toast error="notify: attention surface unavailable on this host: no renderer is attached to present a toast"
+time=2026-11-21T03:39:24.139Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.144Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+time=2026-11-21T03:39:24.144Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.144Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+time=2026-11-21T03:39:24.144Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.144Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+--- PASS: TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnectionItAskedOn (0.10s)
+=== RUN   TestALocalSessionAnotherCoordinatorIsHoldingIsLeftToIt
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:745 msg="backend log file" path=/tmp/TestALocalSessionAnotherCoordinatorIsHoldingIsLeftToIt3188687026/002/nocx.log
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:755 msg="log level" level=debug var=NOCX_LOG_LEVEL
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/procwatch/procwatch_other.go:18 msg="process observation is not available on this platform; a session that loses its shell is detected by the handshake bound alone"
+time=2026-11-21T03:39:24.146Z level=DEBUG source=/work/nocx-63b-wt/internal/uistate/store.go:101 msg="uistate: no document yet, starting from defaults"
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1113 msg="the OS keystore is out of play; the file provider is the vault's store" stance=absent declaredBy=option
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:1118 msg="vault system-provider availability probe" ready=false reason=excluded
+time=2026-11-21T03:39:24.146Z level=INFO source=/work/nocx-63b-wt/internal/contentkey/contentkey.go:195 msg="content key derived" salt=/tmp/TestALocalSessionAnotherCoordinatorIsHoldingIsLeftToIt3188687026/001/config/nocx-dev/contentkey.salt
+time=2026-11-21T03:39:24.183Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:2892 msg="application initialized"
+time=2026-11-21T03:39:24.183Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3189 msg="starting application services"
+time=2026-11-21T03:39:24.183Z level=INFO source=/work/nocx-63b-wt/internal/shellintegration/shellintegration.go:176 msg="shellintegration: installed" dir=/tmp/nocx-home-3047128817/.nocx version=72 gatesOK=true
+time=2026-11-21T03:39:24.187Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3456 msg="helper: the local generation is installed" generation=9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda binary=/tmp/nocx-home-3047128817/.nocx/helper/30-linux-amd64-9ea7c36cd3db1870f30e4587ce6980b25e93b92ad1fe08ff1432f1032606adda/nocx-helper
+time=2026-11-21T03:39:24.187Z level=INFO source=/work/nocx-63b-wt/internal/transport/ws.go:2410 msg="ws server started" port=41805
+time=2026-11-21T03:39:24.187Z level=INFO source=/work/nocx-63b-wt/internal/app/worker_checkout_sweep.go:328 msg="checkout sweep: the pass is done" module=internal/app expired=0 removed=0 kept=0
+time=2026-11-21T03:39:24.190Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=ssh op=connections corr=541e2c9abab642a3203825b760fa0580
+time=2026-11-21T03:39:24.190Z level=DEBUG source=/work/nocx-63b-wt/internal/app/far_helper.go:695 msg="ssh: the helper's connection table was not read" error="helper: unknown_service: no service named ssh"
+time=2026-11-21T03:39:24.190Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=7a24fbd7494363801de10cbc092a1605
+time=2026-11-21T03:39:24.190Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=6ac70253579d8361d6c4980f1ffdd874
+time=2026-11-21T03:39:24.191Z level=DEBUG source=/work/nocx-63b-wt/internal/content/ledger_block_rows.go:644 msg="block rows session read: no open block" module=internal/content session=e28011ade1630a9f5566c89ae4c2b69f
+time=2026-11-21T03:39:24.191Z level=DEBUG source=/work/nocx-63b-wt/internal/transport/ws_block_rows.go:845 msg="block rows re-bind: the store holds no open block" module=internal/transport session=e28011ade1630a9f5566c89ae4c2b69f
+time=2026-11-21T03:39:24.191Z level=DEBUG source=/work/nocx-63b-wt/internal/app/helper_block_rows.go:319 msg="re-adopt rows plane: releasing held frames" module=internal/app session=e28011ade1630a9f5566c89ae4c2b69f heldFrames=0
+time=2026-11-21T03:39:24.191Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:693 msg="helper session adopted" session_id=e28011ade1630a9f5566c89ae4c2b69f id=e28011ade1630a9f5566c89ae4c2b69f instance_id=cab6a4edd20f920ad8b13a791a6d60d7 epoch=1
+time=2026-11-21T03:39:24.191Z level=DEBUG source=/work/nocx-63b-wt/internal/app/helper_local.go:1546 msg="this session's shell is not watched for replacement" session=e28011ade1630a9f5566c89ae4c2b69f error="procwatch: this platform does not observe process replacement"
+time=2026-11-21T03:39:24.191Z level=INFO source=/work/nocx-63b-wt/internal/transport/session_open.go:409 msg="session opened" module=internal/transport id=e28011ade1630a9f5566c89ae4c2b69f kind=local profile_id=""
+time=2026-11-21T03:39:24.192Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1307 msg="lifecycle bridge started" transport=tpt-e7d5d72f306d36e6
+time=2026-11-21T03:39:24.192Z level=INFO source=/work/nocx-63b-wt/internal/transport/session_open.go:813 msg="backend open: the pane's lifecycle leg is pumping" module=internal/transport pane_id="" lane=lane-ed78415c562857bb
+time=2026-11-21T03:39:24.194Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=c88e36551f93c73634529655764c6206
+time=2026-11-21T03:39:24.194Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=e28011ade1630a9f5566c89ae4c2b69f offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.198Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=78dcfbfafd4a0f8028b6ae9129d9be3d
+time=2026-11-21T03:39:24.198Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=3ac13248f341acad4dca9c1789f9a786
+time=2026-11-21T03:39:24.203Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3491 msg="shutting down application"
+time=2026-11-21T03:39:24.203Z level=INFO source=/work/nocx-63b-wt/internal/lifecyclechannel/adapter.go:558 msg="lifecycle channel detached for handover" transport=tpt-e7d5d72f306d36e6 lane=lane-ed78415c562857bb domain=dom-d13200d751a902b5
+time=2026-11-21T03:39:24.203Z level=INFO source=/work/nocx-63b-wt/internal/session/session.go:833 msg="session closed" session_id=e28011ade1630a9f5566c89ae4c2b69f id=e28011ade1630a9f5566c89ae4c2b69f
+time=2026-11-21T03:39:24.203Z level=DEBUG source=/work/nocx-63b-wt/internal/session/session.go:1416 msg="closing session" session_id=e28011ade1630a9f5566c89ae4c2b69f
+time=2026-11-21T03:39:24.203Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=0c6fbfffbbeb2e69aa95ac2299bc5154
+time=2026-11-21T03:39:24.203Z level=INFO source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1372 msg="lifecycle bridge: the shell's end closed" transport=tpt-e7d5d72f306d36e6 to_adapter_bytes=0 carried_nothing=true error=<nil>
+time=2026-11-21T03:39:24.203Z level=INFO source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:1338 msg="lifecycle bridge: the adapter's end closed" transport=tpt-e7d5d72f306d36e6 to_shell_bytes=0 carried_nothing=true error=<nil>
+time=2026-11-21T03:39:24.213Z level=INFO source=/work/nocx-63b-wt/internal/app/app.go:3571 msg="application stopped"
+--- PASS: TestALocalSessionAnotherCoordinatorIsHoldingIsLeftToIt (0.07s)
+=== RUN   TestAReattachedPanesScreenIsReadFromTheDaemonThatHoldsIt
+--- PASS: TestAReattachedPanesScreenIsReadFromTheDaemonThatHoldsIt (0.00s)
+=== RUN   TestTB1aAGrantedMachineIsReadoptedThoughTheHostsSavedMethodIsRaw
+time=2026-11-21T03:39:24.217Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.219Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=60133886cd7b516ba975a2823ba058a2
+time=2026-11-21T03:39:24.220Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=9993938580e8bf402508471e41c40094
+time=2026-11-21T03:39:24.220Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=a4bac58c13d868802020a984cb6ddbb4
+time=2026-11-21T03:39:24.224Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=b37bacfdf1544f1aafe059f18c2e524e
+time=2026-11-21T03:39:24.224Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=83f91c433c0cac7bafc85110aa02021b offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.224Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=caaa6788d290f2bffebfd86647b00a8d
+time=2026-11-21T03:39:24.224Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=8c1b36601edec94d6e0a1404a5c0be78
+--- PASS: TestTB1aAGrantedMachineIsReadoptedThoughTheHostsSavedMethodIsRaw (0.01s)
+=== RUN   TestTB1bStagingAReadoptionIgnoresTheHostsSavedScriptMethod
+time=2026-11-21T03:39:24.225Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.227Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=c8469239518749ade28f0c5d3e6b6bc3
+time=2026-11-21T03:39:24.227Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=e727c4ddb86f2b11a55091d913a8b9c4
+time=2026-11-21T03:39:24.227Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=9ad989b7fa4a0b9c4a8c5577e86ad08e
+--- PASS: TestTB1bStagingAReadoptionIgnoresTheHostsSavedScriptMethod (0.01s)
+=== RUN   TestTB1cADeniedMachineStopsReadoptionWhateverTheHostsMethodSays
+time=2026-11-21T03:39:24.233Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=42be35d4e28a8888051b4b1bcdf2f952
+time=2026-11-21T03:39:24.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=0a277da8e673c7f5033242e72521170d
+time=2026-11-21T03:39:24.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=a2f4fdd1d4c20b7b59f4ab3749e3544b
+--- PASS: TestTB1cADeniedMachineStopsReadoptionWhateverTheHostsMethodSays (0.00s)
+=== RUN   TestTB1dAnUnansweredMachineIsNotReadoptedThoughTheHostsSavedMethodIsRaw
+time=2026-11-21T03:39:24.238Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.240Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=9657039c64eaba1be10e1960491589e2
+time=2026-11-21T03:39:24.240Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=a4df33bb146be0847fbdca9a4670f6eb
+time=2026-11-21T03:39:24.240Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=9febdfdfc43bb80c7d3f1abf832301f7
+--- PASS: TestTB1dAnUnansweredMachineIsNotReadoptedThoughTheHostsSavedMethodIsRaw (0.00s)
+=== RUN   TestAFreshCoordinatorTakesBackTheSessionStillRunningOnItsHost
+time=2026-11-21T03:39:24.242Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.245Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=25cca44a8d07b77a9d9b6777b3c331b6
+time=2026-11-21T03:39:24.245Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=c3271855a27d876744e538aed159859a
+time=2026-11-21T03:39:24.245Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=2305b28384932d97dd14b5585e491d86
+time=2026-11-21T03:39:24.247Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=0322b24d0a77d3ac3cbd314f3a0e2665
+time=2026-11-21T03:39:24.248Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=72f4851782828afb57601835d2c0d067 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.248Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=d970d9eb2a18eca4d520ecd80858e383
+time=2026-11-21T03:39:24.248Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=de0a08e1afc5753646d850b64207f98f
+time=2026-11-21T03:39:24.248Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=920212098ee1f5b2d715d5002eb1d29d
+--- PASS: TestAFreshCoordinatorTakesBackTheSessionStillRunningOnItsHost (0.01s)
+=== RUN   TestAReadoptedSessionAnswersItsOwnHostKeyFingerprint
+time=2026-11-21T03:39:24.249Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.251Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=a4feffb0b340e1a4fec001b3c967b83d
+time=2026-11-21T03:39:24.252Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=b94dfe55f48d0bb51d70cfaa1fbd90e6
+time=2026-11-21T03:39:24.252Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=d758e1c67f635e51648b8795bfc4904f
+time=2026-11-21T03:39:24.254Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=b4f44a5105ae4b09f65dd74b11171f42
+time=2026-11-21T03:39:24.254Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=2f07469bb122d768c99b2dfe03de5d20 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.254Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=3e5ca336b2c2b83374ad54e001ce8f7a
+time=2026-11-21T03:39:24.255Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=7b268c2812f88236c67074ebe448c125
+--- PASS: TestAReadoptedSessionAnswersItsOwnHostKeyFingerprint (0.01s)
+=== RUN   TestAnUnreachableHostNeverReadsAsTheSessionBeingGone
+time=2026-11-21T03:39:24.257Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.259Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=1a3c7fa60cf7d3713def4719b96ce462
+time=2026-11-21T03:39:24.259Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=39251bdab76d29f350cda437462b1d8d
+time=2026-11-21T03:39:24.259Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=0bb0dc228e2e71240edaf53848e3b3da
+--- PASS: TestAnUnreachableHostNeverReadsAsTheSessionBeingGone (0.00s)
+=== RUN   TestAGenerationThatIsGoneIsNotTheSessionBeingGone
+time=2026-11-21T03:39:24.260Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.262Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=8a7b3e45b578305fa6a0e9ac793d0126
+time=2026-11-21T03:39:24.262Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=919008d86299c972968d653865f6e62c
+time=2026-11-21T03:39:24.263Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=d670f48ce91950d942fe18fdae0971e1
+--- PASS: TestAGenerationThatIsGoneIsNotTheSessionBeingGone (0.01s)
+=== RUN   TestAHelperThatAnswersAndDoesNotHoldItStillProducesAbsent
+time=2026-11-21T03:39:24.265Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.267Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=bc6d526e84fa4c24aa50d5074acbad7c
+time=2026-11-21T03:39:24.268Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=6c8981ead1fbdd18fcfc6eca96c181ef
+time=2026-11-21T03:39:24.268Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=6c3073bc0e5916e687a7b29bca0db755
+time=2026-11-21T03:39:24.270Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=1c6471d4c11f57de93f8bd1b79ff51e5
+--- PASS: TestAHelperThatAnswersAndDoesNotHoldItStillProducesAbsent (0.01s)
+=== RUN   TestAConnectionThatNowLeadsElsewhereIsNotAsked
+time=2026-11-21T03:39:24.271Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.273Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=de413f561f9199f806164e382e8f4694
+time=2026-11-21T03:39:24.273Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=9fd0e04a4df29275e5b4dfcbcf63450f
+time=2026-11-21T03:39:24.273Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=08efcfd9fa612303235bc37d17ed6e2d
+--- PASS: TestAConnectionThatNowLeadsElsewhereIsNotAsked (0.00s)
+=== RUN   TestASealedVaultIsReportedAsItselfAndNotAsAbsent
+time=2026-11-21T03:39:24.274Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.276Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=317bfc86723e70881b1d86247fffae53
+time=2026-11-21T03:39:24.276Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=8d9a261292f5c93eae3ffe5c5f167bab
+time=2026-11-21T03:39:24.277Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=3da2599e5fa1220c410c0fa7709c009f
+--- PASS: TestASealedVaultIsReportedAsItselfAndNotAsAbsent (0.00s)
+=== RUN   TestASessionWithNoRouteIsLeftExactlyWhereItWas
+time=2026-11-21T03:39:24.277Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.280Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=f4041d1e2e591c1e0620df8da0e4f55d
+time=2026-11-21T03:39:24.280Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=7bcdac7d002d94c3defc33c9521e5e91
+time=2026-11-21T03:39:24.280Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=3912765ea667bd68b26e14adb89eaf0e
+--- PASS: TestASessionWithNoRouteIsLeftExactlyWhereItWas (0.00s)
+=== RUN   TestATransportThatRefusesLeavesTheSessionLiveAndUnadopted
+time=2026-11-21T03:39:24.281Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.283Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=a648bfefd9d370345c91fc91658564ff
+time=2026-11-21T03:39:24.283Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=e7dc3500f2332df5fd4b6130d7c2ba3e
+time=2026-11-21T03:39:24.283Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=12eab43a9015b7cef119f7cb73c9b27e
+time=2026-11-21T03:39:24.285Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=b7b897f95ef862ae195cd78ae3f778f4
+--- PASS: TestATransportThatRefusesLeavesTheSessionLiveAndUnadopted (0.00s)
+=== RUN   TestASessionAnotherCoordinatorIsHoldingIsLeftToIt
+time=2026-11-21T03:39:24.286Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.288Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=c949669fb4c7ea59b948e8cf1cc19394
+time=2026-11-21T03:39:24.288Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=884df9b7bdafde8b348b6d08b1d5890b
+time=2026-11-21T03:39:24.292Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=211221f948a529e26d0a8855d7cca798
+time=2026-11-21T03:39:24.292Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=d681aaae7d28151ee83465fe668bbf40 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.292Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=27f5be3419f7db884ce7c32eaaad4830
+time=2026-11-21T03:39:24.292Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=0904ecf768e884a0fbef727c83eefaf0
+time=2026-11-21T03:39:24.292Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=3abfdb79598a8ce525e67bc1bcd43041
+--- PASS: TestASessionAnotherCoordinatorIsHoldingIsLeftToIt (0.01s)
+=== RUN   TestASessionThatEndedWhileNocxWasAwayCarriesTheHostsExitStatus
+time=2026-11-21T03:39:24.293Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.295Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=fbfda07c2eb57260df4c7b1fed0ac65d
+time=2026-11-21T03:39:24.295Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=bac2770d6704855d7331b97cc4a1d916
+time=2026-11-21T03:39:24.295Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=dab0b0220693cf3749989f6116dda557
+time=2026-11-21T03:39:24.299Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=5c3561c1bdb835738e02e66509a95377
+time=2026-11-21T03:39:24.299Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=501dc6700bb8653dd47a5d4b5a5f966e offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.299Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=22de45424b9342d75b1025a877c0f591
+time=2026-11-21T03:39:24.299Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=6bd10a2d9db9f6f76b73909f5944406e
+--- PASS: TestASessionThatEndedWhileNocxWasAwayCarriesTheHostsExitStatus (0.01s)
+=== RUN   TestAReadoptedAlreadyExitedSessionReleasesItsHelperWindow
+time=2026-11-21T03:39:24.300Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.302Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=f02f5f5f5e021d96a576dddd6ccad877
+time=2026-11-21T03:39:24.302Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=a7b0c2b0fb2a5574e7d63707e15258af
+time=2026-11-21T03:39:24.302Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=ac3488b29db1815942e460182e4901fe
+time=2026-11-21T03:39:24.306Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=296504e121a511862f4487c6df77dd8f
+time=2026-11-21T03:39:24.307Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=380975710c8b3ab4d000f4900262ade4 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.307Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=b58a4b5e08c23a07b619c2fc4cdaf7ac
+time=2026-11-21T03:39:24.307Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=close-session corr=1f6e8e9e140ef67f955d9fc50dc52793
+--- PASS: TestAReadoptedAlreadyExitedSessionReleasesItsHelperWindow (0.01s)
+=== RUN   TestConsentWithdrawnBetweenRunsStopsTheHelperBeingReached
+time=2026-11-21T03:39:24.309Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.311Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=a445cd6487e81dc7891f45313eb7eecf
+time=2026-11-21T03:39:24.311Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=7eebf1102a7c58559feac6ca1ed140ff
+time=2026-11-21T03:39:24.311Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=1c5b8105a657b5ba49fa155fa36b994f
+--- PASS: TestConsentWithdrawnBetweenRunsStopsTheHelperBeingReached (0.01s)
+=== RUN   TestConsentStandingLetsTheSameBindingBeTakenBack
+time=2026-11-21T03:39:24.316Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.318Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=e14c07d4a7a04560548611da43276a1a
+time=2026-11-21T03:39:24.319Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=07d2fc05a93aae076b56f3825337eac7
+time=2026-11-21T03:39:24.319Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=363d32255f23161917c0f616e478ce90
+time=2026-11-21T03:39:24.322Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=41b1ad072ac33da53efa8d3fc79f86f4
+time=2026-11-21T03:39:24.322Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=6cccb616bfe03ae330ec3293316cb226 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.322Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=99251619082352a6d25dc1a195dfdc95
+time=2026-11-21T03:39:24.322Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=e30043b97b51d45d28aaab8e531d0305
+--- PASS: TestConsentStandingLetsTheSameBindingBeTakenBack (0.01s)
+=== RUN   TestATransportRefusingAfterTheAdoptTakesTheSessionBackOut
+time=2026-11-21T03:39:24.323Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.325Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=dbf6f0a4aebf8860ca8229687d4f347a
+time=2026-11-21T03:39:24.326Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=a8aa08614299127e04fda2170a2ba2d2
+time=2026-11-21T03:39:24.326Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=4d3a23c883a28f68faad240be07683de
+time=2026-11-21T03:39:24.328Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=75ab075bb62815609f07fccea7a26eae
+time=2026-11-21T03:39:24.328Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=292f738bf4f31919055c852aae7f3088 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.328Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=ed654971b0864ea81a4dd7c83a7fc934
+time=2026-11-21T03:39:24.329Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=ceec0e19090697522b7de4d85e2dab54
+--- PASS: TestATransportRefusingAfterTheAdoptTakesTheSessionBackOut (0.01s)
+=== RUN   TestTwoSessionsOnOneHostAreBothTakenBack
+time=2026-11-21T03:39:24.330Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.332Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=b6963a44c95dfafce7775efae44e172c
+time=2026-11-21T03:39:24.332Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=3c5b0d6bcb7e480ea696ca979bb973dc
+time=2026-11-21T03:39:24.332Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.334Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=1635e656104dd649556ec29ebc62ac6c
+time=2026-11-21T03:39:24.335Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=2e15c0cd4884222bc0044b84439cb652
+time=2026-11-21T03:39:24.335Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=d2cd2b5b3e9221e081fca7d13ab1f3b1
+time=2026-11-21T03:39:24.335Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=f82aec71e3779a1379effa72329bb5e4
+time=2026-11-21T03:39:24.337Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=4e886db2294756e5898add078ddf2bc6
+time=2026-11-21T03:39:24.337Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=7ff5148c06f1e91bc3e6477cc8e46440 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.337Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=0a1f9cf793096cf1d6e4de45bbaca0a4
+time=2026-11-21T03:39:24.340Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=e697fc4c73c0f94a190b709391ef1300
+time=2026-11-21T03:39:24.340Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=3906edd6f0607bdfd23847968857ad68 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.340Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=5244650293736cff425bdd0dca1d66f2
+time=2026-11-21T03:39:24.340Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=4008d0656b5d68e84cf502815936fe61
+time=2026-11-21T03:39:24.340Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=53a24347e0665b4042ad3054500c2192
+--- PASS: TestTwoSessionsOnOneHostAreBothTakenBack (0.01s)
+=== RUN   TestAHostThatNeverAnswersIsBoundedAndNeverReadsAsGone
+time=2026-11-21T03:39:24.341Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.343Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=aea6a45164692d780f265b48c868e3c4
+time=2026-11-21T03:39:24.343Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=46147c0d16d551f9de64ca896b13b836
+time=2026-11-21T03:39:24.344Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=f8e9fe303025795951ebc461a9b9bb58
+--- PASS: TestAHostThatNeverAnswersIsBoundedAndNeverReadsAsGone (0.05s)
+=== RUN   TestTheBoundDoesNotCutOffAHostThatAnswers
+time=2026-11-21T03:39:24.396Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:24.399Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=b726d024bd15ed0a1c3f959eb82410bc
+time=2026-11-21T03:39:24.399Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=650719c7dc00d84bd9d2ddb97209a093
+time=2026-11-21T03:39:24.399Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=5bb76a6c20cf4398dc6a344d5828f5d1
+time=2026-11-21T03:39:24.402Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=10e3c31e9d8168a309bff5d76f116d3e
+time=2026-11-21T03:39:24.402Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=a41329940eeac29ab3b5c9a021376cc4 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:24.402Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=dc73a130808c14df48e5563fcb41929c
+time=2026-11-21T03:39:24.402Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=04e2bd40798cff9a0c0326d7f72a5559
+--- PASS: TestTheBoundDoesNotCutOffAHostThatAnswers (0.01s)
+=== RUN   TestReconcileSessions_PreListenPassRefusesPromptlyEvenWithNPendingSessions
+--- PASS: TestReconcileSessions_PreListenPassRefusesPromptlyEvenWithNPendingSessions (0.33s)
+=== RUN   TestReconcileSessions_IfPresenceIsPrimedTooEarlyEachSessionCostsItsBound
+--- PASS: TestReconcileSessions_IfPresenceIsPrimedTooEarlyEachSessionCostsItsBound (0.38s)
+=== RUN   TestReconcileSessions_ASessionLeftPendingIsTakenBackOnceAttachedAndUnsealed
+time=2026-11-21T03:39:25.232Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:25.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=9e8e3a05ec4bed0ca07e9e21dfa76293
+time=2026-11-21T03:39:25.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=a7ce675c9f21ed54ff0e69fb94b1a460
+time=2026-11-21T03:39:25.235Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=db76b167fff81eebe127bd0969f45348
+time=2026-11-21T03:39:25.300Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=66b39cfa6923e71a90d0cf9e6f54feb5
+time=2026-11-21T03:39:25.301Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=b0884ea4ab46dfd5982231dcc82d2c12 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:25.301Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=7c8f5f172273e45b0d337ae0f23ecbc5
+time=2026-11-21T03:39:25.301Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=1a48738897a50f8f337d0045ec54edd3
+--- PASS: TestReconcileSessions_ASessionLeftPendingIsTakenBackOnceAttachedAndUnsealed (0.19s)
+=== RUN   TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMissed
+time=2026-11-21T03:39:25.426Z level=DEBUG source=/work/nocx-63b-wt/internal/app/hosted_shell_carrier.go:235 msg="helper install: the host cannot decompress, sending the artifact plain" module=internal/app host=host.example error="no inflate on this double"
+time=2026-11-21T03:39:25.429Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=spawn corr=81673adf601a892226f21f7ccc64ebdd
+time=2026-11-21T03:39:25.429Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=0ca7e01e7d7ca8e93fd7af52ad08457e
+time=2026-11-21T03:39:25.429Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=c93583b5012086f00ea185f1ceac12f4
+time=2026-11-21T03:39:25.586Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=sessions corr=3f5a3379cefa89cf5d47ccec5edeb976
+time=2026-11-21T03:39:25.587Z level=DEBUG source=/work/nocx-63b-wt/internal/app/session_readopt.go:769 msg="re-adopt: the lifecycle stream resumes" module=internal/app session=ec37251e9ce5383de4ae195ec4c2b7a1 offset=0 storedCursor=false windowBase=0 windowHead=0
+time=2026-11-21T03:39:25.587Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=attach corr=91477b6b1f98a48e411978f72e20a686
+time=2026-11-21T03:39:25.587Z level=DEBUG source=/work/nocx-63b-wt/internal/helper/client/client.go:225 msg="helper request" module=internal/helper/client service=session op=detach corr=71a6ca44a5d2294eb05085f228dd4a99
+--- PASS: TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMissed (0.29s)
+=== RUN   TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper
+--- PASS: TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper (0.00s)
+=== RUN   TestFailedReadoptDiscardsAnUnconsumedStagedHelper
+--- PASS: TestFailedReadoptDiscardsAnUnconsumedStagedHelper (0.00s)
+PASS
+ok  	github.com/shady2k/nocx/internal/app	2.225s

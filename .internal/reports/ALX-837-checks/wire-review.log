@@ -1,0 +1,238 @@
+diff --git a/internal/app/session_readopt.go b/internal/app/session_readopt.go
+index 9950d315e..30b70005b 100644
+--- a/internal/app/session_readopt.go
++++ b/internal/app/session_readopt.go
+@@ -275,7 +275,7 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
+ 	if refusal := readoptMachineConsent(rp.registry, p); refusal != "" {
+ 		return errors.New(refusal)
+ 	}
+-	f := &sessionFactory{
++	f := &hostedShellBinding{
+ 		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account,
+ 		opts:    append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
+ 		install: installedHelper{dir: path.Dir(p.HelperCommand), generation: p.Generation, command: p.HelperCommand},
+@@ -359,7 +359,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
+ 	// (consent.Install.Path records the same directory). Nothing here
+ 	// re-derives the install layout: a lane is opened with the directory the
+ 	// helper was installed into, whatever a later layout calls it.
+-	f := &sessionFactory{
++	f := &hostedShellBinding{
+ 		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host,
+ 		account: p.Account, opts: append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
+ 		install: installedHelper{
+@@ -735,7 +735,7 @@ func (rp *readoptPass) readopt(
+ 	ctx context.Context,
+ 	p content.PendingSession,
+ 	cfg session.Config,
+-	h *hostHelper,
++	h *hostedShellCarrier,
+ 	carrier hostedCarrier,
+ 	entry client.SessionEntry,
+ ) error {
+@@ -748,6 +748,7 @@ func (rp *readoptPass) readopt(
+ 	// pump and nothing reading it: a row a restored pane would claim and then
+ 	// find silent.
+ 	adopted := false
++	var adoptedSession session.Session
+ 	var replayCursor *lifecycleCursor
+ 	var reconciledThrough proto.StreamOffset
+ 	err := rp.adopter.ReadoptHostedSession(ctx, sid, func(ctx context.Context, from uint64) (transport.HostedSessionOpen, error) {
+@@ -947,30 +948,6 @@ func (rp *readoptPass) readopt(
+ 		// entry to write and says so by passing no helper: its channel is this
+ 		// attachment, and there is nothing else it could be reached through.
+ 		if h != nil {
+-			// THE SAME HOLD openFarHelper TAKES (nocx-xn63t.6.3), taken here
+-			// too (nocx-xn63t.6.5): from this point — before this session is
+-			// even visible to a caller — until helperRegistry.SessionEnded
+-			// reaches this entry, h's shared client is SESSION-HELD, and
+-			// hostHelper.open's own refusing-outcome branch (refs==0) must
+-			// not read that as "nothing references the helper" and close it
+-			// out from under the PTY and lifecycle channel this same client
+-			// carries. Without this, a re-adopted session's hostHelper kept
+-			// hostedSession at its zero value forever — set-once like the
+-			// fingerprint next to it — and the FIRST git.open against it (an
+-			// ordinary notARepository refusal; frontend/src/git/git-store.ts's
+-			// rescope() raises git.open for any SSH tab with a verified cwd,
+-			// not only when the git panel is visible) closed the shared
+-			// client and tore the session down with it. Measured against
+-			// e2e/remote-coordinator-reclaim.spec.ts: a coordinator restart
+-			// reconciled the session, and it went live-but-not-reclaimable
+-			// the instant the returned pane's own cwd verification raised
+-			// git.open — with no client ever asking for anything on it.
+-			// Set under h.mu for the same reason openFarHelper does: helper(f)
+-			// may already be finding this same entry from a concurrent
+-			// git.open the instant this function returns.
+-			h.mu.Lock()
+-			h.hostedSession = true
+-			h.mu.Unlock()
+ 			rp.registry.mu.Lock()
+ 			rp.registry.hosts[sid] = h
+ 			rp.registry.mu.Unlock()
+@@ -978,6 +955,7 @@ func (rp *readoptPass) readopt(
+ 			rp.rearmLocal(sess, entry)
+ 		}
+ 		adopted = true
++		adoptedSession = sess
+ 		open := transport.HostedSessionOpen{
+ 			Session: sess, Host: p.Host, Account: p.Account,
+ 			Generation: p.Generation, HelperCommand: p.HelperCommand,
+@@ -1004,6 +982,16 @@ func (rp *readoptPass) readopt(
+ 		adoption.attachTo(&open, attached)
+ 		return open, nil
+ 	})
++	if err == nil && adopted && cfg.Kind == session.KindRemote {
++		if binder, ok := rp.local.(interface {
++			readoptSSHConnection(context.Context, session.Config, session.Session) error
++		}); ok {
++			if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession); bindErr != nil {
++				nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
++					"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
++			}
++		}
++	}
+ 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
+ 		// Inventory alone says only that the helper still holds the session.
+ 		// The stale notice is cleared after the retained lifecycle window has
+@@ -1033,6 +1021,32 @@ func (rp *readoptPass) readopt(
+ 	return err
+ }
+ 
++// readoptSSHConnection restores the same pane binding as an ordinary open.
++// Binding is deliberately after adoption: a failure to name the connection
++// may refuse panels, but must never cost the shell that survived the restart.
++func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session) error {
++	if cfg.PaneID == "" || o.paneConnections() == nil {
++		return nil
++	}
++	if cfg.Remote == nil {
++		return errors.New("re-adopted ssh pane carries no destination")
++	}
++	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote))
++	if err != nil {
++		return err
++	}
++	client, _, err := o.connect(ctx)
++	if err != nil {
++		return err
++	}
++	binding, err := o.bindSSHConnection(ctx, cfg, client, target)
++	if err != nil {
++		return err
++	}
++	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
++	return nil
++}
++
+ // launchCwd is the directory the HELPER recorded for a session, read off
+ // whichever branch of the launch union its entry carries (nocx-s8mfn).
+ //
+diff --git a/internal/transport/ws.go b/internal/transport/ws.go
+index 20b57763d..78ea44c6c 100644
+--- a/internal/transport/ws.go
++++ b/internal/transport/ws.go
+@@ -1825,40 +1825,24 @@ func WithGitRepoFactory(f git.RepoFactory) WSServerOption {
+ 	return func(s *WSServer) { s.gitFactory = f }
+ }
+ 
+-// GitOpenRefusal is the honest non-factory answer the selection carries for
+-// one SSH session (remote-helper design §6): a §6 state
+-// (unsupportedPlatform, deployFailed, execForbidden) with the message
+-// naming what to do about it. State "" is the resolver's Refused — raw, a
+-// denied answer, nothing to offer — a machine that has no earned state,
+-// and git.open answers the not-available error carrying the reason.
++// GitOpenRefusal carries a helper selection refusal. The far-helper axis
++// supplies Message and leaves State empty, so git.open returns an RPC error.
++// State retains the legacy result-state contract until the renderer migration
++// in nocx-oalo1.6.3 removes it together with its transport branch.
+ type GitOpenRefusal struct {
+ 	State   git.OpenState
+ 	Message string
+ }
+ 
+-// GitOpenSelection is the composition root's selection for one SSH session
+-// (ADR-0068): a factory to open through, or a refusal naming the §6 state
+-// and what to do about it. git.open never asks — the helper's tier is
+-// decided at the connection, or at connect (ADR-0068) — so a machine with
+-// no helper-tier answer is a Refusal here, exactly like raw or a denied
+-// answer. Refusal and Factory are mutually exclusive.
++// GitOpenSelection is the composition root's current answer for an SSH pane:
++// either a helper-backed factory or a refusal. Selection never starts an
++// install or asks for consent (ADR-0068, ADR-727g63tr).
++// Refusal and Factory are mutually exclusive.
+ type GitOpenSelection struct {
+ 	Factory git.RepoFactory
+-	// Refusal — the honest refusal when the machine cannot be served:
+-	// unsupportedPlatform, deployFailed or execForbidden with the message
+-	// naming what to do, or State "" with the reason for the resolver's
+-	// Refused (raw, a denied answer, or no helper-tier answer yet — each
+-	// naming the connection setting that would change it). Set means
+-	// Factory is nil.
+ 	Refusal *GitOpenRefusal
+ }
+ 
+-// GitFactoryFor resolves the helper-backed factory selection git.open uses
+-// for an SSH session — the composition root's answer to "is a helper
+-// available for this host, and may it be used" (ADR-0068). Refusal answers
+-// its state instead of opening; a selection with neither answers the
+-// not-available error.
+-
+ // HostedSessionOpen is the synchronous result of selecting a helper-owned
+ // session. Host, Account and Generation are facts used by later projections;
+ // Session carries the helper-minted authoritative id.
+@@ -1960,13 +1944,15 @@ func WithHelperSessionOpener(opener HelperSessionOpener) WSServerOption {
+ 	return func(s *WSServer) { s.helperSessionOpener = opener }
+ }
+ 
+-// It must be side-effect-free: git.open consults it twice (the handler's
+-// refusal decision, then the open), and the two calls must agree.
++// GitFactoryFor reads the live helper selection for an SSH pane without side
++// effects. The handler and the open currently consult it separately, so a
++// connection-axis change can invalidate the earlier selection. The factory
++// must revalidate availability when opening; a selection is not a lease.
+ type GitFactoryFor func(sess session.Session) GitOpenSelection
+ 
+ // WithGitHelperFactory attaches the helper-backed factory selection for SSH
+ // sessions (the remote-helper design). The composition root wires it from
+-// the helper's install configuration and the consent store; when absent,
++// the pane's connection binding and the far-helper registry; when absent,
+ // git.open answers the not-available error for SSH sessions.
+ func WithGitHelperFactory(f GitFactoryFor) WSServerOption {
+ 	return func(s *WSServer) { s.gitHelperFor = f }
+diff --git a/internal/transport/ws_git.go b/internal/transport/ws_git.go
+index f7cc5bc87..b1ab173b5 100644
+--- a/internal/transport/ws_git.go
++++ b/internal/transport/ws_git.go
+@@ -606,14 +606,10 @@ func (h gitOpenHandlers) handleOpen(ctx context.Context, state *connState, req j
+ 	}
+ 	openErr := h.op.Open(ctx, sess, params.Cwd, func(ctx context.Context, svc capability.GitOpenService) error {
+ 		if sess.Kind() != session.KindLocal {
+-			// D3 as amended 2026-08-13, superseded by ADR-0068: the
+-			// remote case is the helper's, and git.open never asks — the
+-			// selection answers a factory, a §6 refusal
+-			// (unsupportedPlatform, deployFailed, execForbidden), or —
+-			// for a machine with no earned state (raw, denied, or no
+-			// helper-tier answer yet) — nothing, and the not-available
+-			// error is the answer, naming the connection setting that
+-			// would change it.
++			// The pane's far-helper axis decides availability (ADR-727g63tr).
++			// Current refusals carry its reason as an RPC error. Keep the
++			// legacy result-state branch until the renderer migration removes
++			// that contract too; selection never installs or asks for consent.
+ 			if h.helperFor == nil {
+ 				_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "git.open not available for SSH sessions (no helper factory wired)"})
+ 				return nil
+@@ -1284,10 +1280,10 @@ func (s *WSServer) gitSpecs(sessionGate control.Admission, gitOrder *schedule.Ke
+ 				if s.gitHelperFor == nil {
+ 					return nil
+ 				}
+-				// The refusal decision has already answered the refusal
+-				// states; this second consultation is the open itself,
+-				// and only a selection carrying a factory may proceed
+-				// (ADR-0068).
++				// Re-read the live axis for the open. It may have changed since
++				// the handler's refusal check; this legacy double consultation
++				// can then lose the specific reason. Remove it together with
++				// the renderer's legacy refusal-state contract (nocx-oalo1.6.3).
+ 				return s.gitHelperFor(sess).Factory
+ 			}
+ 			return s.gitFactory

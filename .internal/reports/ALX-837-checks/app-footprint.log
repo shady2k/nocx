@@ -1,0 +1,28 @@
+=== RUN   TestFarHelperFootprint
+=== RUN   TestFarHelperFootprint/Install/success
+=== RUN   TestFarHelperFootprint/Install/channel_failure
+=== RUN   TestFarHelperFootprint/Install/home_failure
+=== RUN   TestFarHelperFootprint/Install/deploy_failure
+=== RUN   TestFarHelperFootprint/Install/prune_failure
+=== RUN   TestFarHelperFootprint/Install/record_failure
+=== RUN   TestFarHelperFootprint/Find/success
+=== RUN   TestFarHelperFootprint/Find/missing
+=== RUN   TestFarHelperFootprint/Find/channel_failure
+=== RUN   TestFarHelperFootprint/Find/home_failure
+=== RUN   TestFarHelperFootprint/Find/deploy_failure
+=== RUN   TestFarHelperFootprint/Find/record_failure
+--- PASS: TestFarHelperFootprint (0.13s)
+    --- PASS: TestFarHelperFootprint/Install/success (0.12s)
+    --- PASS: TestFarHelperFootprint/Install/channel_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Install/home_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Install/deploy_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Install/prune_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Install/record_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/success (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/missing (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/channel_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/home_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/deploy_failure (0.00s)
+    --- PASS: TestFarHelperFootprint/Find/record_failure (0.00s)
+PASS
+ok  	github.com/shady2k/nocx/internal/app	0.154s

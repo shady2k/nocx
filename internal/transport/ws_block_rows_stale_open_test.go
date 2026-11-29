@@ -76,9 +76,9 @@ func TestAStaleOpensReturnLeavesTheLaterAttachmentAlone(t *testing.T) {
 
 	bs := e.ws.blockStream
 	bs.mu.Lock()
-	queued := append([]string(nil), bs.reopen[sid]...)
+	queued := append([]blockOpenRequest(nil), bs.reopen[sid]...)
 	bs.mu.Unlock()
-	if len(queued) != 1 || queued[0] != "C" {
+	if len(queued) != 1 || queued[0].attempt != "C" {
 		t.Fatalf("reopen queue = %v before A returns, want [C]", queued)
 	}
 
@@ -89,7 +89,7 @@ func TestAStaleOpensReturnLeavesTheLaterAttachmentAlone(t *testing.T) {
 	bs.mu.Lock()
 	opening := bs.opening[sid]
 	waiting := bs.waiting[sid]
-	queuedAfter := append([]string(nil), bs.reopen[sid]...)
+	queuedAfter := append([]blockOpenRequest(nil), bs.reopen[sid]...)
 	_, hasA := bs.open[sid]["A"]
 	current := bs.current[sid]
 	bs.mu.Unlock()
@@ -99,7 +99,7 @@ func TestAStaleOpensReturnLeavesTheLaterAttachmentAlone(t *testing.T) {
 	if waiting != "B" {
 		t.Fatalf("waiting[sid] = %q after the stale open returned, want %q", waiting, "B")
 	}
-	if len(queuedAfter) != 1 || queuedAfter[0] != "C" {
+	if len(queuedAfter) != 1 || queuedAfter[0].attempt != "C" {
 		t.Fatalf("reopen queue = %v after the stale open returned, want [C] — A's discard dequeued the later attachment's queue", queuedAfter)
 	}
 	if hasA || current != nil {

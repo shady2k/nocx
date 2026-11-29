@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -208,6 +209,7 @@ func (s *WSServer) unregisterLifecycleLanes(sid session.ID) {
 		}
 	}
 	delete(s.pendingSessionLoss, sid)
+	s.dropAttemptProjectionsLocked(sid)
 }
 
 // unregisterLifecycleLanesFor drops lanes bound to sess.ID() only if no newer
@@ -298,15 +300,19 @@ func (s *WSServer) signalDeliveryFor(f lifecyclepub.Fact) string {
 // PublishLifecycleProjection updates server-owned projections without
 // emitting a duplicate lifecycle notification to the renderer.
 func (s *WSServer) PublishLifecycleProjection(ctx context.Context, f lifecyclepub.Fact) {
-	stored := s.storedAttempt(ctx, f)
-	recorded := s.syncLifecycleLedger(ctx, stored)
-	if recorded != nil {
+	if recorded := s.projectLifecycle(ctx, f); recorded != nil {
 		lifecyclecommit.OnCommit(ctx, func() { s.publishHistoryRecorded(ctx, f, *recorded) })
 	}
-	// The streamed block's half of the same fact: an authenticated start
-	// opens (and answers the keep decision for) the command's block, a
-	// completed attempt publishes the fence its interval end waits for.
-	s.blockStream.attemptFact(ctx, s, stored)
+}
+
+func (s *WSServer) projectLifecycle(ctx context.Context, f lifecyclepub.Fact) *historyRecordedData {
+	// The in-memory running fact is visible before the Submit row exists.
+	// Only an authenticated Start can project an execution and open output.
+	if f.Attempt == nil || (f.Attempt.Origin == lifecyclepub.OriginApp && f.Attempt.State == lifecyclepub.AttemptOpen && !f.Attempt.Started) {
+		return nil
+	}
+	stored := s.storedAttempt(ctx, f)
+	return s.syncLifecycleLedger(ctx, stored, true)
 }
 
 // storedAttempt is f with its attempt named the way the store keys it
@@ -386,23 +392,17 @@ func (s *WSServer) publishClosedAttemptHistory(ctx context.Context, id lifecycle
 		Attempt: &lifecyclepub.Attempt{
 			ID: string(att.ID), State: lifecyclepub.AttemptCompleted, Command: att.Command,
 			Origin: origin, SubmitID: att.SubmitID, StartedAt: att.StartedAt,
+			Started: att.Started, ShellAttempt: string(att.ShellID()),
 			ExitCode: att.ExitCode, CompletedAt: att.CompletedAt, DurationMs: att.DurationMs(),
 		},
 	}
 	if att.State == lifecycle.AttemptUnknown {
 		fact.Attempt.State = lifecyclepub.AttemptUnknown
-		// The content stream's own half of the same fact (nocx-2v80t.3.24):
-		// an attempt that goes Unknown reaches PublishAttemptClosed alone —
-		// by the time the lane's own fact next derives, the domain that
-		// carried this attempt is gone and the lane has moved past it, so
-		// PublishLifecycle/PublishLifecycleProjection (blockStream's other
-		// two callers of attemptFact) never name it again. Without this
-		// call, a block this attempt opened stays "current" forever, and
-		// every later command in the session queues up behind one that can
-		// never close.
-		s.blockStream.attemptFact(ctx, s, s.storedAttempt(ctx, fact))
 	}
-	if recorded := s.syncLifecycleLedger(ctx, s.storedAttempt(ctx, fact)); recorded != nil {
+	// Complete's fence is projected from the full lane snapshot; Unknown
+	// may not appear there at all, so its rows close with this transition.
+	stored := s.storedAttempt(ctx, fact)
+	if recorded := s.syncLifecycleLedger(ctx, stored, att.State == lifecycle.AttemptUnknown); recorded != nil {
 		if att.State != lifecycle.AttemptUnknown || !s.unknownAttemptImpliesSessionEnd(att.Domain) {
 			lifecyclecommit.OnCommit(ctx, func() { s.raiseLifecycleBlockFinished(*recorded, fact) })
 		}
@@ -412,7 +412,7 @@ func (s *WSServer) publishClosedAttemptHistory(ctx context.Context, id lifecycle
 		// open — the receipt then attaches to no finished block and is
 		// dropped for good (nocx-2v80t.3.22). PublishLifecycle flushes it
 		// right after sending the fact that names this same attempt done.
-		s.stashHistoryRecorded(id, *recorded)
+		lifecyclecommit.OnCommit(ctx, func() { s.stashHistoryRecorded(id, *recorded) })
 	}
 }
 
@@ -505,13 +505,7 @@ func (s *WSServer) PublishLifecycle(ctx context.Context, f lifecyclepub.Fact) {
 		s.log.Debug("lifecycle.changed for unregistered lane", "lane", f.Lane)
 		return
 	}
-	stored := s.storedAttempt(ctx, f)
-	recorded := s.syncLifecycleLedger(ctx, stored)
-	// The streamed block's half of the same fact (ws_block_rows.go): an
-	// authenticated start opens — and answers the keep decision for — the
-	// command's block; a completed attempt publishes the fence its interval
-	// end waits for. Inert without a rows source.
-	s.blockStream.attemptFact(ctx, s, stored)
+	recorded := s.projectLifecycle(ctx, f)
 	// Session death wins, and it wins BEFORE the wire (protocol §12.1).
 	// When the pty/SSH channel's Done() has closed, the session's whole
 	// remaining contract is `exit`: "emit exit, cancel any pending
@@ -687,7 +681,24 @@ func (s *WSServer) raiseLifecycleBlockFinished(data historyRecordedData, f lifec
 // The lifecycle publisher is the authority for state; this function only
 // advances the ledger's existing Submit → StartExecution → FinishExecution
 // lifecycle and never invents a second phase machine.
-func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact) *historyRecordedData {
+func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact, projectRows bool) *historyRecordedData {
+	s.lifecycleMu.Lock()
+	sid := s.lifecycleLanes[lifecycle.LaneID(f.Lane)]
+	s.lifecycleMu.Unlock()
+	return s.reconcileLifecycleLedger(ctx, f, s.ownedAttemptProjection(sid, f.Attempt.ID), projectRows)
+}
+
+func (s *WSServer) reconcileLifecycleLedger(ctx context.Context, f lifecyclepub.Fact, projection *attemptProjection, projectRows bool) *historyRecordedData {
+	var projectionErr error
+	canKeep := false
+	defer func() {
+		// A denied keep still consumes the reservation and whatever early rows
+		// it held. A terminal fact does not open anything.
+		if projectRows {
+			s.blockStream.attemptFact(ctx, s, f, canKeep)
+		}
+		s.settleAttemptProjection(ctx, projection, projectionErr)
+	}()
 	opScope := s.beginInternal(ctx, catalog.OpInternalLifecycleReconcile)
 	defer opScope.Complete()
 	if s.contentDB == nil || f.Attempt == nil {
@@ -696,6 +707,7 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 	ledger := s.contentDB.Ledger()
 	row, err := ledger.Entry(ctx, f.Attempt.ID)
 	if err != nil {
+		projectionErr = err
 		s.log.Warn("lifecycle ledger read failed", "attempt", f.Attempt.ID, "error", err)
 		return nil
 	}
@@ -714,8 +726,8 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 		// real status. Resolved here, the row skips the record-a-new-entry
 		// path below: that path is for a shell attempt the ledger never
 		// saw, and this one the ledger saw under its real id.
-		if f.Attempt.State == lifecyclepub.AttemptCompleted && f.Attempt.Origin == lifecyclepub.OriginShell {
-			if open, openErr := s.blockStore().OpenBlockRowsForSession(ctx, string(sid)); openErr == nil && open.EntryID != "" {
+		if store := s.blockStore(); store != nil && f.Attempt.State == lifecyclepub.AttemptCompleted && f.Attempt.Origin == lifecyclepub.OriginShell {
+			if open, openErr := store.OpenBlockRowsForSession(ctx, string(sid)); openErr == nil && open.EntryID != "" {
 				if reopened, rerr := ledger.Entry(ctx, open.EntryID); rerr == nil && reopened != nil && reopened.Phase != content.PhaseClosed {
 					row = reopened
 					// Probe (nocx-zg3k3.5.3 round 7): the synthetic completion
@@ -761,7 +773,9 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 			if sessErr != nil {
 				return nil
 			}
-			s.recordAttemptEntry(ctx, f.Attempt.ID, f.Attempt.Command, "",
+			// The write logs its own failure. Read the row either way so a
+			// terminal fact can still produce a receipt without persisted history.
+			_ = s.recordAttemptEntry(ctx, f.Attempt.ID, f.Attempt.Command, "",
 				lifecycleShellLedgerClient, sess, f.Attempt.StartedAt, content.SourceUser)
 			row, err = ledger.Entry(ctx, f.Attempt.ID)
 			if err != nil {
@@ -790,31 +804,21 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 	// The shell's own id for this command, recorded on the execution when
 	// the entry is keyed by another — the alias a fresh coordinator finds
 	// the block by (storedAttempt).
-	var shellAttempt string
-	if s.lifecyclePub != nil {
-		if att, ok := s.lifecyclePub.Attempt(lifecycle.AttemptID(f.Attempt.ID)); ok {
-			shellAttempt = string(att.ShellID())
-		}
-	}
-	// One store call and no recovered failure: inside a lifecycle frame
-	// every failed write fails the whole frame (ADR-0077), so the start pins
-	// a routine observation itself when the environment has none rather
-	// than failing and retrying.
 	start := func() (int64, error) {
 		return ledger.StartExecution(ctx, content.StartExecution{
-			EntryID: row.ID, ShellAttempt: shellAttempt, PinRoutineIfNone: true,
+			EntryID: row.ID, ShellAttempt: f.Attempt.ShellAttempt, PinRoutineIfNone: true,
 		})
 	}
 	if f.Attempt.State == lifecyclepub.AttemptOpen {
 		if row.Phase == content.PhaseOpen {
-			// Probe (nocx-zg3k3.5.3 round 7): this line firing twice for one
-			// entry means two execution rows — the seam a second, artifact-less
-			// execution opens through.
-			log.From(ctx).Debug("lifecycle ledger start on an open fact for an open entry",
-				"attempt", row.ID)
 			if _, startErr := start(); startErr != nil {
-				s.log.Warn("lifecycle ledger start failed", "attempt", row.ID, "error", startErr)
+				projectionErr = startErr
+				log.From(ctx).Warn("lifecycle ledger start failed", "attempt", row.ID, "error", startErr)
+				return nil
 			}
+			canKeep = true
+		} else {
+			canKeep = row.Phase == content.PhaseBound
 		}
 		return nil
 	}
@@ -823,14 +827,6 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 	}
 	if row.Phase == content.PhaseClosed {
 		return nil
-	}
-	execID, ok := liveExecutionOf(row)
-	if !ok {
-		execID, err = start()
-		if err != nil {
-			s.log.Warn("lifecycle ledger recovery start failed", "attempt", row.ID, "error", err)
-			return nil
-		}
 	}
 	end := content.FinishExecution{
 		EndedAt: time.Now().UnixMilli(), Status: content.EntryUnknown,
@@ -856,8 +852,19 @@ func (s *WSServer) syncLifecycleLedger(ctx context.Context, f lifecyclepub.Fact)
 		startedAt := f.Attempt.StartedAt.UnixMilli()
 		end.StartedAt = &startedAt
 	}
-	if err := ledger.FinishExecution(ctx, execID, end); err != nil {
-		s.log.Warn("lifecycle ledger finish failed", "attempt", row.ID, "error", err)
+	if f.Attempt.Origin == lifecyclepub.OriginApp && f.Attempt.State == lifecyclepub.AttemptUnknown && row.Phase == content.PhaseOpen {
+		projectionErr = ledger.AbandonUnstarted(ctx, row.ID, end.EndedAt)
+	} else {
+		execID, ok := liveExecutionOf(row)
+		if !ok {
+			execID, projectionErr = start()
+		}
+		if projectionErr == nil {
+			projectionErr = ledger.FinishExecution(ctx, execID, end)
+		}
+	}
+	if projectionErr != nil {
+		log.From(ctx).Warn("lifecycle ledger finish failed", "attempt", row.ID, "error", projectionErr)
 		return nil
 	}
 	prepared, prepareErr := prepareHistoryCommand(f.Attempt.Command, s.captures)
@@ -1052,38 +1059,44 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(lifecycle.ErrUnknownDomain), Message: lifecycle.ErrUnknownDomain.Error()})
 		return
 	}
-	att, err := s.lifecyclePub.SubmitAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID)
+	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, func(att lifecycle.ExecutionAttempt) func(context.Context) {
+		id := string(att.ID)
+		if params.Source == string(content.SourceAssistant) && params.RequestID != "" {
+			if !s.broker.bindRunAttempt(params.RequestID, id, wconn) {
+				log.From(ctx).Warn("lifecycle submit attempt has no authorized live assistant run to bind",
+					"request_id", params.RequestID, "attempt", att.ID)
+			}
+		}
+		projection := &attemptProjection{session: sid, done: make(chan struct{})}
+		s.lifecycleMu.Lock()
+		s.attemptProjections[id] = projection
+		s.historySources[id] = historyAttemptScope{
+			Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: state.nextGeneration(),
+		}
+		s.lifecycleMu.Unlock()
+		s.blockStream.reserveAttempt(sid, id)
+		client := fmt.Sprint(wconn.id)
+		source := content.Source(params.Source)
+		return func(taskCtx context.Context) {
+			if s.contentDB != nil {
+				if err := s.recordAttemptEntry(log.WithLogger(taskCtx, log.From(ctx)), id, att.Command, att.Cwd, client, sess, att.StartedAt, source); err != nil {
+					projection.finish(err)
+				}
+			}
+		}
+	})
 	if err != nil {
+		if att.ID != "" {
+			// The kernel accepted but Stop fenced the durable queue.
+			id := string(att.ID)
+			s.lifecycleMu.Lock()
+			delete(s.attemptProjections, id)
+			delete(s.historySources, id)
+			s.lifecycleMu.Unlock()
+			s.blockStream.dropAttemptReservation(sid, id)
+		}
 		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(err), Message: err.Error()})
 		return
-	}
-	if params.Source == string(content.SourceAssistant) && params.RequestID != "" {
-		if !s.broker.bindRunAttempt(params.RequestID, string(att.ID), wconn) {
-			s.log.Warn("lifecycle submit attempt has no authorized live assistant run to bind",
-				"request_id", params.RequestID, "attempt", att.ID)
-		}
-	}
-	s.lifecycleMu.Lock()
-	s.historySources[string(att.ID)] = historyAttemptScope{
-		Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: state.nextGeneration(),
-	}
-	s.lifecycleMu.Unlock()
-	if s.contentDB != nil {
-		s.recordAttemptEntry(ctx, string(att.ID), params.Command, params.Cwd,
-			fmt.Sprintf("%d", wconn.id), sess, att.StartedAt, content.Source(params.Source))
-	}
-	// The submit IS this command's authenticated start: the block stream
-	// answers the keep decision here, once per command, before any row
-	// exists. Inert without a rows source (ws_block_rows.go).
-	s.blockStream.openAttemptFor(ctx, s, sid, string(att.ID))
-	if current, ok := s.lifecyclePub.Attempt(att.ID); ok && current.Started {
-		// The shell can authenticate its Start concurrently with the
-		// store insert. The publisher emitted that fact before this row
-		// existed, so reconcile the kernel's current state once the row
-		// is durable.
-		s.syncLifecycleLedger(ctx, lifecyclepub.Fact{
-			Attempt: &lifecyclepub.Attempt{ID: string(current.ID), State: lifecyclepub.AttemptOpen},
-		})
 	}
 	_ = r.TryResult(req.ID, mustMarshal(lifecycleSubmitAttemptResult{
 		ID:        string(att.ID),
@@ -1096,6 +1109,79 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		SubmitID:  att.SubmitID,
 		StartedAt: att.StartedAt,
 	}))
+}
+
+type lifecycleWorkKey struct{}
+
+// submitLifecycleWork transfers ownership to Stop, not the renderer or the
+// adapter request. Their context supplies values; the server owns cancellation.
+func (s *WSServer) submitLifecycleWork(ctx context.Context, lane lifecycle.LaneID, run func(context.Context)) error {
+	ctx = context.WithoutCancel(ctx)
+	if rejected := s.lifecycleSub.TrySubmit(ctx, control.Task{Key: string(lane), Run: func(ctx context.Context) {
+		run(context.WithValue(ctx, lifecycleWorkKey{}, lane))
+	}}); rejected != nil {
+		return fmt.Errorf("lifecycle lane: %s: %w", rejected.Reason, context.Canceled)
+	}
+	return nil
+}
+
+// attemptProjection is settled by the first committed Start or terminal
+// projection, by a failed write, or by teardown. Bind can wait for it without
+// holding either the content gate or the lane turn needed to settle it.
+type attemptProjection struct {
+	session session.ID
+	done    chan struct{}
+	once    sync.Once
+	err     error
+}
+
+func (p *attemptProjection) finish(err error) {
+	p.once.Do(func() { p.err = err; close(p.done) })
+}
+
+func (p *attemptProjection) wait(ctx context.Context) error {
+	select {
+	case <-p.done:
+		return p.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *WSServer) ownedAttemptProjection(sid session.ID, id string) *attemptProjection {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if p := s.attemptProjections[id]; p != nil && p.session == sid {
+		return p
+	}
+	return nil
+}
+
+func (s *WSServer) settleAttemptProjection(ctx context.Context, p *attemptProjection, err error) {
+	if p != nil {
+		lifecyclecommit.After(ctx, p, func(committed bool) {
+			if !committed {
+				err = content.ErrLifecycleFrameFailed
+			}
+			p.finish(err)
+		})
+	}
+}
+
+func (s *WSServer) dropAttemptProjections(sid session.ID) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	s.dropAttemptProjectionsLocked(sid)
+}
+
+func (s *WSServer) dropAttemptProjectionsLocked(sid session.ID) {
+	for id, p := range s.attemptProjections {
+		if sid == "" || sid == p.session {
+			p.finish(context.Canceled)
+			delete(s.attemptProjections, id)
+			delete(s.historySources, id)
+		}
+	}
 }
 
 // lifecycleShellLedgerClient is the client identity a shell-originated row
@@ -1118,17 +1204,17 @@ const lifecycleShellLedgerClient = "lifecycle-shell"
 // Every failure here is fail-open — one warning line, no row — because the
 // command has already run or is about to: refusing the record fails nothing
 // the person did.
-func (s *WSServer) recordAttemptEntry(ctx context.Context, attemptID, command, cwd, client string, sess session.Session, startedAt time.Time, source content.Source) {
+func (s *WSServer) recordAttemptEntry(ctx context.Context, attemptID, command, cwd, client string, sess session.Session, startedAt time.Time, source content.Source) error {
 	prepared, prepareErr := prepareHistoryCommand(command, s.captures)
 	if prepareErr != nil {
 		s.log.Warn("lifecycle ledger masking failed; command remains executable", "attempt", attemptID, "error", prepareErr)
-		return
+		return prepareErr
 	}
 	ledger := s.contentDB.Ledger()
 	env := environmentForSession(sess)
 	if envErr := ledger.EnsureEnvironment(ctx, env); envErr != nil {
 		s.log.Warn("lifecycle ledger environment unavailable; command remains executable", "attempt", attemptID, "error", envErr)
-		return
+		return envErr
 	}
 	started := startedAt.UnixMilli()
 	payload, payloadErr := content.WithEntryMasking("{}", content.EntryMasking{
@@ -1138,7 +1224,7 @@ func (s *WSServer) recordAttemptEntry(ctx context.Context, attemptID, command, c
 	})
 	if payloadErr != nil {
 		s.log.Warn("lifecycle ledger masking receipt failed; command remains executable", "attempt", attemptID, "error", payloadErr)
-		return
+		return payloadErr
 	}
 	if _, submitErr := ledger.Submit(ctx, content.SubmitEntry{
 		ID: attemptID, Client: client, EnvironmentID: env.ID,
@@ -1147,8 +1233,10 @@ func (s *WSServer) recordAttemptEntry(ctx context.Context, attemptID, command, c
 		Intent: prepared.rowCommand, StartedAt: &started,
 		Sensitivity: content.SensitivityNormal, Payload: payload,
 	}); submitErr != nil {
-		s.log.Warn("lifecycle ledger submit failed; command remains executable", "attempt", attemptID, "error", submitErr)
+		log.From(ctx).Warn("lifecycle ledger submit failed; command remains executable", "attempt", attemptID, "error", submitErr)
+		return submitErr
 	}
+	return nil
 }
 
 // lifecycleSubmitErrorCode maps a lifecycle.SubmitAttempt refusal to a

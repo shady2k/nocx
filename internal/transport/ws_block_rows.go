@@ -135,11 +135,9 @@ type blockStream struct {
 	// lastClosed remembers each session's most recently closed block so a
 	// mark that arrives after its close can still be attributed to it.
 	lastClosed map[session.ID]closedBlockRef
-	// outputStartMarks holds a mark that arrived before the authenticated
-	// lifecycle start opened its block. It contains position only, never
-	// authority to open a block.
-	outputStartMarks   map[session.ID]uint64
-	outputStartKnown   map[session.ID]bool
+	// outputStartMarks holds a mark that arrived before its block owned the
+	// rows. It carries both coordinates, but never authority to open a block.
+	outputStartMarks   map[session.ID]blockOutputStartMark
 	outputStartEnabled map[session.ID]bool
 	// current is the interval whose rows are currently being delivered. A
 	// later authenticated start has an open block too, but stays queued until
@@ -176,8 +174,10 @@ type blockStream struct {
 	// confirmers are the helper-facing watermarks. A deferred open uses the
 	// same callback once its rows have actually reached the store.
 	confirmers map[session.ID]func(uint64)
-	// waiting names an authenticated attempt whose ledger row has not become
-	// durable yet. Rows arriving in this interval must not be acknowledged.
+	// reserved holds rows for a submitted command until its Start. It does
+	// not authorize a store open. waiting is a reservation for an open that
+	// was actually requested (and, for an ordinary bind, may be retried).
+	reserved map[session.ID]string
 	waiting  map[session.ID]string
 	pending  map[session.ID][]pendingRows
 	flushing map[session.ID]bool
@@ -205,17 +205,9 @@ type blockStream struct {
 	// time. Cleared by the attempt's own completion or abandonment, and by
 	// detach.
 	entered map[session.ID]map[string]struct{}
-	// reopen queues the opens asked for while another was in flight
-	// (nocx-2v80t.3.42, nocx-2v80t.3.48). Three callers ask for a block's
-	// open — the submit, the shell's authenticated start and the
-	// ledger.bind that makes the row durable — and the store answers
-	// ErrNoSuchEntry until the bind has landed, so the request that arrives
-	// during an open is often the only one that can succeed. A single slot
-	// used to remember only the LAST of them: with A's open in flight and B
-	// then C asking, C overwrote B and B was never made. Each is now kept,
-	// in order, and popped one at a time as the open in flight (and each one
-	// after it) finishes — never dropped. Cleared by detach.
-	reopen map[session.ID][]string
+	// reopen queues authorized opens while another is in flight. A submit
+	// reservation never enters this queue. Cleared with the attachment.
+	reopen map[session.ID][]blockOpenRequest
 	// completed holds the attempts whose AUTHENTICATED COMPLETION has arrived
 	// (nocx-atpw5.1.12). It is not the same fact as an end marker stated on the
 	// rows stream: the completion is the carrier the renderer's prompt_ready
@@ -546,6 +538,9 @@ type openBlock struct {
 	outputStartMarked bool
 	outputStartRow    uint64
 	expectedFirstRow  uint64
+	// anchorReady belongs to the promotion that made this block current. Its
+	// first growth must not pass the cached anchor on the notification FIFO.
+	anchorReady chan struct{}
 	// successorMarked records that a LATER command's output-start mark has
 	// reached this stream after this block's own (nocx-atpw5.1.12). The shell
 	// writes exactly one OSC 133 C per command, by its preexec hook, before
@@ -735,16 +730,24 @@ func (bs *blockStream) takePendingRows(sid session.ID, attempt string) []pending
 	// Rows of the interval that follows wait behind the close parked for
 	// this attempt's end: everything below that end goes out with this
 	// batch, the rest stays queued for the block that follows.
-	endRow := takeAllPendingRows
-	for _, end := range bs.pendingCloses[sid] {
-		if end.attempt == attempt {
-			endRow = end.endRow
-			break
-		}
-	}
-	next := bs.takeForFlushLocked(sid, endRow)
+	next := bs.takeForFlushLocked(sid, bs.flushBoundaryLocked(sid, attempt))
 	bs.mu.Unlock()
 	return next
+}
+
+// flushBoundaryLocked also uses ends seen before the Start opened a block.
+// Rows held for that Start may span the boundary before the completion arrives.
+func (bs *blockStream) flushBoundaryLocked(sid session.ID, attempt string) uint64 {
+	endRow := takeAllPendingRows
+	if parked, ok := bs.parkedBoundary(sid); ok {
+		endRow = parked
+	}
+	for _, end := range bs.pendingCloses[sid] {
+		if end.attempt == attempt && end.endRow < endRow {
+			endRow = end.endRow
+		}
+	}
+	return endRow
 }
 
 // blockGrewParams is block.grew's payload (contracts/block.grew.schema.json).
@@ -909,7 +912,7 @@ func (bs *blockStream) adoptOpenBlock(sid session.ID, found content.OpenBlockRow
 			attempt: found.EntryID, entry: found.EntryID,
 			artifactID: found.ArtifactID, kept: true,
 		}
-		if bs.outputStartKnown[sid] {
+		if mark, ok := bs.outputStartMarks[sid]; ok {
 			// A mark seen before this adoption may be this interval's or the
 			// next one's — a replacement reader replays only the latest
 			// (nocx-4y82c.1.11 review 6) — so it is held as a candidate and
@@ -917,7 +920,7 @@ func (bs *blockStream) adoptOpenBlock(sid session.ID, found content.OpenBlockRow
 			// stays for the block that follows, where a mark below its first
 			// row is refused.
 			b.outputStartKnown = true
-			b.candidateMark = bs.outputStartMarks[sid]
+			b.candidateMark = mark.from
 			b.candidateMarkKnown = true
 		} else {
 			// No mark has been observed for this recovered interval. Keep
@@ -1187,7 +1190,7 @@ func (s *WSServer) HelperSessionEnded(sid session.ID) {
 			Attempt: &lifecyclepub.Attempt{
 				ID: openEntry, State: lifecyclepub.AttemptUnknown, Origin: lifecyclepub.OriginShell,
 			},
-		})
+		}, false)
 	}
 }
 
@@ -1234,7 +1237,7 @@ func (s *WSServer) LifecycleRangeLost(sid session.ID) {
 		Attempt: &lifecyclepub.Attempt{
 			ID: open.EntryID, State: lifecyclepub.AttemptUnknown, Origin: lifecyclepub.OriginShell,
 		},
-	})
+	}, false)
 }
 
 // detach forgets the session and seals what it held, and answers the
@@ -1262,12 +1265,12 @@ func (bs *blockStream) detachCoordinator(sid session.ID) {
 	delete(bs.ends, sid)
 	delete(bs.fences, sid)
 	delete(bs.confirmers, sid)
+	delete(bs.reserved, sid)
 	delete(bs.waiting, sid)
 	delete(bs.pending, sid)
 	delete(bs.flushing, sid)
 	delete(bs.opening, sid)
 	delete(bs.outputStartMarks, sid)
-	delete(bs.outputStartKnown, sid)
 	delete(bs.outputStartEnabled, sid)
 	delete(bs.lastClosed, sid)
 	delete(bs.pendingCloses, sid)
@@ -1323,10 +1326,14 @@ func (bs *blockStream) detach(ctx context.Context, store blockOutputStore, sid s
 	delete(bs.ends, sid)
 	delete(bs.fences, sid)
 	delete(bs.confirmers, sid)
+	delete(bs.reserved, sid)
 	delete(bs.waiting, sid)
 	delete(bs.pending, sid)
 	delete(bs.flushing, sid)
 	delete(bs.opening, sid)
+	delete(bs.outputStartMarks, sid)
+	delete(bs.outputStartEnabled, sid)
+	delete(bs.lastClosed, sid)
 	delete(bs.pendingCloses, sid)
 	delete(bs.closing, sid)
 	delete(bs.closeTries, sid)
@@ -1452,41 +1459,41 @@ type blockOutputStartParams struct {
 	Rows           uint32 `json:"rows"`
 }
 
+// blockOutputStartMark keeps the optional screen position with the ordered
+// row-stream coordinate that attributes it to a block.
+type blockOutputStartMark struct {
+	from   uint64
+	anchor *proto.OutputStartScreenAnchor
+}
+
 // BlockOutputStartRowWithAnchor carries screen coordinates only when the
 // helper supplied an independently captured screen anchor. FromRow remains
 // the row-stream coordinate and is never used to derive the screen row.
-// The WSServer is this notification's owner; its closing event is the
-// lifecycle-frame commit or, outside a frame, the session subscriber closing.
 func (s *WSServer) BlockOutputStartRowWithAnchor(sid session.ID, fromRow uint64, anchor proto.OutputStartScreenAnchor) {
-	s.BlockOutputStartRow(sid, fromRow)
-	if anchor.Row > math.MaxInt64 || anchor.Row > 9007199254740991 || anchor.BufferInstance == "" || anchor.Cols == 0 || anchor.Rows == 0 || (anchor.BufferKind != "normal" && anchor.BufferKind != "alternate") {
-		return
+	mark := blockOutputStartMark{from: fromRow}
+	if anchor.Row <= 9007199254740991 && anchor.BufferInstance != "" && anchor.Cols != 0 && anchor.Rows != 0 && (anchor.BufferKind == "normal" || anchor.BufferKind == "alternate") {
+		mark.anchor = &anchor
 	}
-	bs := s.blockStream
-	bs.mu.Lock()
-	block := bs.current[sid]
-	entry := ""
-	if block != nil && block.entry != "" {
-		entry = block.entry
-	}
-	bs.mu.Unlock()
-	if entry == "" {
-		return
-	}
-	// The WSServer is this notification's owner; its closing event is the
-	// lifecycle-frame commit or the session subscriber closing.
-	s.notifyBlockSubscriber(context.Background(), sid, "block.outputStart", blockOutputStartParams{
-		EntryID: entry, Row: anchor.Row, FromRow: fromRow, ScreenRevision: anchor.ScreenRevision,
-		BufferKind: anchor.BufferKind, BufferInstance: anchor.BufferInstance,
-		Cols: anchor.Cols, Rows: anchor.Rows,
+	s.blockOutputStartRow(sid, mark)
+}
+
+func (s *WSServer) sendBlockOutputStart(ctx context.Context, sid session.ID, entry string, mark blockOutputStartMark) {
+	a := mark.anchor
+	s.sendBlockNotification(ctx, sid, "block.outputStart", blockOutputStartParams{
+		EntryID: entry, Row: a.Row, FromRow: mark.from, ScreenRevision: a.ScreenRevision,
+		BufferKind: a.BufferKind, BufferInstance: a.BufferInstance, Cols: a.Cols, Rows: a.Rows,
 	})
 }
 
-// BlockOutputStartRow carries a position mark on the ordered rows stream. It
-// cannot establish a block. Fresh authenticated starts ignore it and begin at
-// row zero; only an artifact adopted after reader replacement uses it to
-// delimit rows in the helper's already-ordered retained-window replay.
+// BlockOutputStartRow carries a position mark on the ordered rows stream.
+// It can refine a fresh block's output boundary or fence recovered replay,
+// but it cannot establish a block.
 func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
+	s.blockOutputStartRow(sid, blockOutputStartMark{from: fromRow})
+}
+
+func (s *WSServer) blockOutputStartRow(sid session.ID, mark blockOutputStartMark) {
+	fromRow := mark.from
 	// Owner: this stream, inside one mark of the helper's rows plane.
 	// Closing event: the mark's return — its one store write is the last
 	// write it causes.
@@ -1494,6 +1501,19 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 	bs := s.blockStream
 	bs.mu.Lock()
 	block := bs.current[sid]
+	var anchorEntry string
+	var priorAnchor <-chan struct{}
+	if block != nil {
+		priorAnchor = block.anchorReady
+	}
+	defer func() {
+		if mark.anchor != nil && anchorEntry != "" {
+			if priorAnchor != nil {
+				<-priorAnchor
+			}
+			s.sendBlockOutputStart(ctx, sid, anchorEntry, mark)
+		}
+	}()
 	if block == nil {
 		if last, ok := bs.lastClosed[sid]; ok && fromRow >= last.firstRow && fromRow < last.endRow {
 			// A mark that arrives after its interval's close still belongs
@@ -1509,25 +1529,20 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 		}
 	}
 	currentReplayMark := block != nil && block.recoveredOutputInterval && block.awaitingOutputReplay && (!block.outputStartMarked || fromRow == block.outputStartRow)
-	saveForNext := !currentReplayMark && (block == nil || bs.queued[sid] != "" || bs.opening[sid] != "")
+	saveForNext := !currentReplayMark && (block == nil || bs.queued[sid] != "" || bs.opening[sid] != "" ||
+		(block.outputStartMarked && fromRow > block.outputStartRow && !block.recoveredOutputInterval))
 	if saveForNext {
 		if block != nil && block.outputStartMarked && fromRow > block.outputStartRow {
 			// This mark is a later command's: the block on screen has its own
 			// already, and one command writes one (nocx-atpw5.1.12).
 			block.successorMarked = true
 		}
-		if bs.outputStartMarks == nil {
-			bs.outputStartMarks = make(map[session.ID]uint64)
-		}
-		if bs.outputStartKnown == nil {
-			bs.outputStartKnown = make(map[session.ID]bool)
-		}
-		bs.outputStartMarks[sid] = fromRow
-		bs.outputStartKnown[sid] = true
+		bs.cacheOutputStartMarkLocked(sid, mark)
 		bs.mu.Unlock()
 		return
 	}
 	if !block.recoveredOutputInterval {
+		anchorEntry = block.entry
 		// The authenticated start already owns this fresh block. Its first
 		// ordered output mark refines the open's row-zero boundary, but never
 		// moves it backwards or replaces a cursor already carried forward.
@@ -1545,18 +1560,12 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 			bs.mu.Unlock()
 			s.recordBlockOutputStart(ctx, sid, entry, artifact, start)
 			return
-		} else if fromRow > block.outputStartRow {
-			// A SECOND mark after this block's own is the next command's
-			// preexec hook — one mark per command, and this stream is ordered
-			// (nocx-atpw5.1.12). The block's interval is over for attribution
-			// even when the completion and the fence's sighting are still in
-			// flight, which is the window a type-ahead `clear` lands in.
-			block.successorMarked = true
 		}
 		bs.mu.Unlock()
 		return
 	}
 	if currentReplayMark {
+		anchorEntry = block.entry
 		block.outputStartKnown = true
 		block.outputStartMarked = true
 		block.outputStartRow = fromRow
@@ -1573,6 +1582,10 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 				startRow = block.rows
 			}
 			bs.mu.Unlock()
+			if mark.anchor != nil {
+				s.sendBlockOutputStart(ctx, sid, anchorEntry, mark)
+				anchorEntry = ""
+			}
 			for _, p := range pending {
 				rows, start, lost := outputRowsAfterStart(p, startRow)
 				if len(rows) == 0 && lost == 0 {
@@ -1591,14 +1604,9 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 	if block.outputStartKnown && block.outputStartMarked {
 		if fromRow > block.outputStartRow {
 			block.successorMarked = true
-			if bs.outputStartMarks == nil {
-				bs.outputStartMarks = make(map[session.ID]uint64)
-			}
-			if bs.outputStartKnown == nil {
-				bs.outputStartKnown = make(map[session.ID]bool)
-			}
-			bs.outputStartMarks[sid] = fromRow
-			bs.outputStartKnown[sid] = true
+			bs.cacheOutputStartMarkLocked(sid, mark)
+		} else {
+			anchorEntry = block.entry
 		}
 		bs.mu.Unlock()
 		return
@@ -1621,13 +1629,13 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 			}
 			return
 		}
-		bs.cacheOutputStartMarkLocked(sid, fromRow)
+		bs.cacheOutputStartMarkLocked(sid, mark)
 		bs.mu.Unlock()
 		return
 	}
 	block.candidateMark = fromRow
 	block.candidateMarkKnown = true
-	bs.cacheOutputStartMarkLocked(sid, fromRow)
+	bs.cacheOutputStartMarkLocked(sid, mark)
 	pending := block.preOutputStart
 	block.preOutputStart = nil
 	confirm := bs.confirmers[sid]
@@ -1645,15 +1653,14 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 
 // cacheOutputStartMarkLocked stores a mark for the block that opens next.
 // The caller holds blockStream.mu.
-func (bs *blockStream) cacheOutputStartMarkLocked(sid session.ID, fromRow uint64) {
+func (bs *blockStream) cacheOutputStartMarkLocked(sid session.ID, mark blockOutputStartMark) {
 	if bs.outputStartMarks == nil {
-		bs.outputStartMarks = make(map[session.ID]uint64)
+		bs.outputStartMarks = make(map[session.ID]blockOutputStartMark)
 	}
-	if bs.outputStartKnown == nil {
-		bs.outputStartKnown = make(map[session.ID]bool)
+	if prev, ok := bs.outputStartMarks[sid]; ok && prev.from == mark.from && mark.anchor == nil {
+		return
 	}
-	bs.outputStartMarks[sid] = fromRow
-	bs.outputStartKnown[sid] = true
+	bs.outputStartMarks[sid] = mark
 }
 
 func pendingAfterOutputStart(in []pendingRows, start uint64) []pendingRows {
@@ -1909,7 +1916,7 @@ func (s *WSServer) BlockRowsArrived(sid session.ID, fromRow, lost uint64, rows [
 			}
 		}
 	}
-	waiting := bs.waiting[sid]
+	waiting := bs.waiting[sid] != "" || bs.reserved[sid] != ""
 	flushing := bs.flushing[sid]
 	pending := len(bs.pending[sid]) > 0
 	closing := bs.closing[sid]
@@ -1952,14 +1959,14 @@ func (s *WSServer) BlockRowsArrived(sid session.ID, fromRow, lost uint64, rows [
 		bs.pending[sid] = append(bs.pending[sid], pendingRows{
 			from: fromRow, lost: lost, cause: lostCause, rows: append([]emulator.Row(nil), rows...),
 		})
-		toFlush := bs.takeForFlushLocked(sid, takeAllPendingRows)
+		toFlush := bs.takeForFlushLocked(sid, bs.flushBoundaryLocked(sid, block.attempt))
 		bs.flushing[sid] = true
 		confirm := bs.confirmers[sid]
 		bs.mu.Unlock()
 		bs.flushPendingRows(ctx, s, sid, block, toFlush, confirm)
 		return 0, false
 	}
-	if sourced && (flushing || closing || (waiting != "" && block == nil)) {
+	if sourced && (flushing || closing || (waiting && block == nil)) {
 		if !s.holdLocked(sid, fromRow, rows) {
 			bs.mu.Unlock()
 			return 0, false
@@ -2054,9 +2061,7 @@ func (s *WSServer) BlockRowsArrived(sid session.ID, fromRow, lost uint64, rows [
 	bs.mu.Unlock()
 	if len(rows) > 0 {
 		// A loss-only delivery stored no row, so nothing grew.
-		s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-			EntryID: block.entry, From: fromRow, Count: uint64(len(rows)), //nolint:gosec // a row count, not a byte count
-		})
+		s.notifyBlockGrowth(ctx, sid, block, fromRow, uint64(len(rows))) //nolint:gosec // a row count, not a byte count
 	}
 	s.finishDirectDelivery(ctx, sid, block, rows)
 	bs.mu.Lock()
@@ -2170,13 +2175,14 @@ func (s *WSServer) BlockIntervalEndedWithAnchor(sid session.ID, nonce [32]byte, 
 	if bs.ends == nil {
 		bs.ends = make(map[session.ID][]pendingEnd)
 	}
-	bs.mu.Unlock()
 	if !sourced {
+		bs.mu.Unlock()
 		s.log.Debug("block interval end ignored: session has no rows source", "session", sid, "nonce", hexNonce, "endRow", endRow)
 		return
 	}
 	if !resolved {
 		if nonce == noFenceNonce {
+			bs.mu.Unlock()
 			// No current block to seal at the entry: nothing this session
 			// streamed is open, so there is nothing an environment entry
 			// could end. Never parked — a park here would wait forever for a
@@ -2184,7 +2190,6 @@ func (s *WSServer) BlockIntervalEndedWithAnchor(sid session.ID, nonce [32]byte, 
 			s.log.Debug("block interval end ignored: no-fence end has no current block", "session", sid, "endRow", endRow)
 			return
 		}
-		bs.mu.Lock()
 		parked := pendingEnd{nonce: hexNonce, endRow: endRow, closing: closing, screenAnchor: screenAnchor, incomplete: noFence}
 		s.holdEndLocked(sid, &parked)
 		ends := append(bs.ends[sid], parked)
@@ -2197,6 +2202,7 @@ func (s *WSServer) BlockIntervalEndedWithAnchor(sid session.ID, nonce [32]byte, 
 		s.log.Debug("block interval end parked: no matching published fence yet", "session", sid, "nonce", hexNonce, "endRow", endRow, "pending", len(ends))
 		return
 	}
+	bs.mu.Unlock()
 	s.closeBlockRows(ctx, sid, attempt, endRow, closing, hexNonce, noFence, screenAnchor)
 }
 
@@ -2290,7 +2296,7 @@ func (bs *blockStream) markEnteredLocked(sid session.ID, attempt string) {
 func (bs *blockStream) markClosedWhileOpeningLocked(sid session.ID, attempt string) {
 	queued := false
 	for _, a := range bs.reopen[sid] {
-		if a == attempt {
+		if a.attempt == attempt {
 			queued = true
 			break
 		}
@@ -2391,22 +2397,18 @@ func (bs *blockStream) retryOrphanSeals(ctx context.Context, store blockOutputSt
 // enqueueReopenLocked queues attempt behind whatever is occupying the
 // session right now, coalescing a duplicate: an attempt already sitting in
 // the queue is not appended again (nocx-2v80t.3.51). The queue is a
-// FIFO SET, not a bare slice — three callers (the submit, the shell's
-// authenticated start, the ledger.bind retry) can each ask for the SAME
-// attempt while it or another is busy, and an uncapped slice would grow one
-// entry per ask, all for one eventual open, for as long as the session's
-// commands keep the store busy. Bounded instead by the number of DISTINCT
-// attempts ever queued at once, which is what the queue exists to hold.
-func (bs *blockStream) enqueueReopenLocked(sid session.ID, attempt string) {
+// FIFO of distinct attempts: repeated requests for an attempt don't add more
+// work while its open is in flight.
+func (bs *blockStream) enqueueReopenLocked(sid session.ID, req blockOpenRequest) {
 	for _, a := range bs.reopen[sid] {
-		if a == attempt {
+		if a.attempt == req.attempt {
 			return
 		}
 	}
 	if bs.reopen == nil {
-		bs.reopen = make(map[session.ID][]string)
+		bs.reopen = make(map[session.ID][]blockOpenRequest)
 	}
-	bs.reopen[sid] = append(bs.reopen[sid], attempt)
+	bs.reopen[sid] = append(bs.reopen[sid], req)
 }
 
 // popReopenLocked answers the next attempt queued behind an open in flight,
@@ -2415,10 +2417,10 @@ func (bs *blockStream) enqueueReopenLocked(sid session.ID, attempt string) {
 // A primitive: callers that go on to open the popped attempt use
 // dequeueNextOpenLocked instead, which reserves it atomically in the same
 // lock hold.
-func (bs *blockStream) popReopenLocked(sid session.ID) (string, bool) {
+func (bs *blockStream) popReopenLocked(sid session.ID) (blockOpenRequest, bool) {
 	q := bs.reopen[sid]
 	if len(q) == 0 {
-		return "", false
+		return blockOpenRequest{}, false
 	}
 	next := q[0]
 	if len(q) == 1 {
@@ -2468,19 +2470,19 @@ const (
 // is bs.attachGen[sid] at that same reservation, for performOpen's own
 // install check (nocx-2v80t.3.51) — meaningless for anything but
 // queuedOpenReserved.
-func (bs *blockStream) dequeueNextOpenLocked(sid session.ID, justSettled string) (attempt string, kind queuedOpenKind, gen uint64) {
+func (bs *blockStream) dequeueNextOpenLocked(sid session.ID, justSettled string) (req blockOpenRequest, kind queuedOpenKind, gen uint64) {
 	for {
 		next, ok := bs.popReopenLocked(sid)
 		if !ok {
-			return "", queuedOpenNone, 0
+			return blockOpenRequest{}, queuedOpenNone, 0
 		}
-		if next == justSettled {
+		if next.attempt == justSettled {
 			continue
 		}
-		if _, sealed := bs.entered[sid][next]; sealed {
+		if _, sealed := bs.entered[sid][next.attempt]; sealed {
 			continue
 		}
-		if bs.open[sid][next] != nil {
+		if bs.open[sid][next.attempt] != nil {
 			return next, queuedOpenExisting, 0
 		}
 		if bs.opening == nil {
@@ -2490,9 +2492,9 @@ func (bs *blockStream) dequeueNextOpenLocked(sid session.ID, justSettled string)
 			bs.waiting = make(map[session.ID]string)
 		}
 		if bs.current[sid] == nil {
-			bs.waiting[sid] = next
+			bs.waiting[sid] = next.attempt
 		}
-		bs.opening[sid] = next
+		bs.opening[sid] = next.attempt
 		return next, queuedOpenReserved, bs.attachGen[sid]
 	}
 }
@@ -2502,12 +2504,12 @@ func (bs *blockStream) dequeueNextOpenLocked(sid session.ID, justSettled string)
 // entry point for an attempt already installed, or straight into performOpen
 // for one just reserved atomically — never openAttemptFor's own guards
 // (nocx-2v80t.3.48; see queuedOpenReserved).
-func (bs *blockStream) continueQueuedOpen(ctx context.Context, s *WSServer, sid session.ID, attempt string, kind queuedOpenKind, gen uint64) {
+func (bs *blockStream) continueQueuedOpen(ctx context.Context, s *WSServer, sid session.ID, req blockOpenRequest, kind queuedOpenKind, gen uint64) {
 	switch kind {
 	case queuedOpenExisting:
-		bs.openAttemptFor(ctx, s, sid, attempt)
+		bs.openBlock(ctx, s, sid, req)
 	case queuedOpenReserved:
-		bs.performOpen(ctx, s, sid, attempt, gen)
+		bs.performOpen(ctx, s, sid, req, gen)
 	case queuedOpenNone:
 	}
 }
@@ -2663,14 +2665,14 @@ func (bs *blockStream) erasingIntervalLocked(sid session.ID) (keep, ended string
 	}
 	// The interval that follows: installed behind the current block
 	// (queued), still opening, or waiting for its open.
-	for _, next := range []string{bs.queued[sid], bs.opening[sid]} {
+	for _, next := range []string{bs.queued[sid], bs.opening[sid], bs.reserved[sid]} {
 		if next != "" && (cur == nil || next != cur.attempt) {
 			return next, ended
 		}
 	}
 	for _, next := range bs.reopen[sid] {
-		if cur == nil || next != cur.attempt {
-			return next, ended
+		if cur == nil || next.attempt != cur.attempt {
+			return next.attempt, ended
 		}
 	}
 	return "", ended
@@ -3156,9 +3158,7 @@ func (s *WSServer) closeBlockRowsNow(ctx context.Context, sid session.ID, attemp
 		block.closingIn = true
 		block.rows = cursor + uint64(len(closing)) //nolint:gosec // a row count, not a byte count
 		bs.mu.Unlock()
-		s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-			EntryID: block.entry, From: cursor, Count: uint64(len(closing)), //nolint:gosec // a row count, not a byte count
-		})
+		s.notifyBlockGrowth(ctx, sid, block, cursor, uint64(len(closing))) //nolint:gosec // a row count, not a byte count
 	}
 	if candidateKnown {
 		// The candidate mark's interval is decided by where this interval
@@ -3274,7 +3274,7 @@ func (bs *blockStream) drainQueuedEnd(ctx context.Context, s *WSServer, sid sess
 // attempt's own domain closed, or lost its transport, before a fence ever
 // named it) seals the block directly, since no fence is ever coming; every
 // fact for a session with no rows source is a no-op.
-func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecyclepub.Fact) {
+func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecyclepub.Fact, canKeep bool) {
 	if f.Attempt == nil {
 		return
 	}
@@ -3294,7 +3294,17 @@ func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecycle
 
 	switch f.Attempt.State {
 	case lifecyclepub.AttemptOpen:
-		bs.openAttemptFor(ctx, s, sid, f.Attempt.ID)
+		if !f.Attempt.Started && f.Attempt.Origin != lifecyclepub.OriginShell {
+			return
+		}
+		mode := openFromBind
+		if f.Attempt.Origin == lifecyclepub.OriginApp {
+			mode = openFromStart
+		}
+		if !canKeep {
+			mode = openUnkept
+		}
+		bs.openBlock(ctx, s, sid, blockOpenRequest{attempt: f.Attempt.ID, mode: mode})
 	case lifecyclepub.AttemptCompleted:
 		bs.forgetEntered(sid, f.Attempt.ID)
 		if f.Attempt.Fence == "" {
@@ -3308,10 +3318,11 @@ func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecycle
 		// block. The fence resolves against THAT attempt, so the resent
 		// interval end seals it; the close parks behind any deferred
 		// append, so the rows still short of its cursor land first.
+		attempt := f.Attempt.ID
 		bs.mu.Lock()
-		if _, named := bs.open[sid][f.Attempt.ID]; !named {
+		if _, named := bs.open[sid][attempt]; !named && f.Attempt.Origin == lifecyclepub.OriginShell {
 			if cur := bs.current[sid]; cur != nil && !cur.settled {
-				f.Attempt.ID = cur.attempt
+				attempt = cur.attempt
 			}
 		}
 		// THE ATTRIBUTION HALF (nocx-atpw5.1.12): the completion is what the
@@ -3319,9 +3330,9 @@ func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecycle
 		// person typing `clear` the moment the prompt is back — belongs to the
 		// interval that follows, not to this one, even though its end marker
 		// has not reached the rows stream yet.
-		bs.markAuthenticatedEndLocked(sid, f.Attempt.ID)
+		bs.markAuthenticatedEndLocked(sid, attempt)
 		var entry, artifact string
-		if block := bs.open[sid][f.Attempt.ID]; block != nil && block.kept && !block.settled {
+		if block := bs.open[sid][attempt]; block != nil && block.kept && !block.settled {
 			entry, artifact = block.entry, block.artifactID
 		}
 		bs.mu.Unlock()
@@ -3340,7 +3351,7 @@ func (bs *blockStream) attemptFact(ctx context.Context, s *WSServer, f lifecycle
 					"session", sid, "entry", entry, "error", err)
 			}
 		}
-		bs.publishFence(ctx, s, sid, f.Attempt.Fence, f.Attempt.ID)
+		bs.publishFence(ctx, s, sid, f.Attempt.Fence, attempt)
 	case lifecyclepub.AttemptUnknown:
 		bs.forgetEntered(sid, f.Attempt.ID)
 		bs.abandonAttempt(ctx, s, sid, f.Attempt.ID)
@@ -3384,6 +3395,7 @@ func (bs *blockStream) abandonAttempt(ctx context.Context, s *WSServer, sid sess
 	if block != nil {
 		rows = block.rows
 	} else {
+		bs.releaseReservationLocked(sid, attempt)
 		// Its own open may be the one in flight right now (nocx-2v80t.3.48):
 		// mark it so that install discards the result instead of installing a
 		// block for an attempt already said closed here.
@@ -3405,10 +3417,72 @@ func (bs *blockStream) abandonAttempt(ctx context.Context, s *WSServer, sid sess
 	s.closeBlockRows(ctx, sid, attempt, rows, nil, "", false)
 }
 
-// openAttemptFor answers the keep decision for one authenticated start the
-// caller has already resolved to its session — the submit path's own shape.
-func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid session.ID, attempt string) {
+// reserveAttempt holds early rows until Start takes the reservation or an
+// unstarted attempt goes Unknown. It never queues a store open.
+func (bs *blockStream) reserveAttempt(sid session.ID, attempt string) {
 	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if _, sourced := bs.sources[sid]; !sourced {
+		return
+	}
+	if _, sealed := bs.entered[sid][attempt]; sealed || bs.open[sid][attempt] != nil {
+		return
+	}
+	if previous := bs.reserved[sid]; previous != "" && previous != attempt {
+		bs.releaseReservationLocked(sid, previous)
+	}
+	if bs.reserved == nil {
+		bs.reserved = make(map[session.ID]string)
+	}
+	bs.reserved[sid] = attempt
+}
+
+// dropAttemptReservation discards a submit that could not enter the durable
+// order, without reporting a block close for a frame that never ran.
+func (bs *blockStream) dropAttemptReservation(sid session.ID, attempt string) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	bs.releaseReservationLocked(sid, attempt)
+}
+
+// releaseReservationLocked drops rows held solely by an unstarted attempt.
+// They were never confirmed to the source and do not belong to a later block.
+func (bs *blockStream) releaseReservationLocked(sid session.ID, attempt string) {
+	if bs.reserved[sid] != attempt {
+		return
+	}
+	delete(bs.reserved, sid)
+	if bs.current[sid] == nil && bs.waiting[sid] == "" && !bs.flushing[sid] {
+		delete(bs.pending, sid)
+		delete(bs.outputStartMarks, sid)
+	}
+}
+
+type blockOpenMode uint8
+
+const (
+	openFromBind blockOpenMode = iota
+	openFromStart
+	openUnkept
+)
+
+type blockOpenRequest struct {
+	attempt string
+	mode    blockOpenMode
+}
+
+// openAttemptFor is ordinary ledger.bind's entry point, not the app-owned
+// lifecycle bind: for app-owned attempts Start owns the store open.
+func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid session.ID, attempt string) {
+	bs.openBlock(ctx, s, sid, blockOpenRequest{attempt: attempt, mode: openFromBind})
+}
+
+func (bs *blockStream) openBlock(ctx context.Context, s *WSServer, sid session.ID, req blockOpenRequest) {
+	attempt := req.attempt
+	bs.mu.Lock()
+	if bs.reserved[sid] == attempt {
+		delete(bs.reserved, sid)
+	}
 	if _, sealed := bs.entered[sid][attempt]; sealed {
 		// Its block was sealed at an environment entry; the attempt running
 		// on under the child is not a new block (see blockStream.entered).
@@ -3431,41 +3505,26 @@ func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid sess
 		// then C asking used to leave B forgotten; a different attempt B
 		// asked for while A merely held the reservation used to be dropped
 		// with nothing recorded at all).
-		bs.enqueueReopenLocked(sid, attempt)
+		bs.enqueueReopenLocked(sid, req)
 		bs.mu.Unlock()
 		return
 	}
 	if existing := bs.open[sid][attempt]; existing != nil {
+		var mark blockOutputStartMark
 		if bs.current[sid] == nil {
 			bs.current[sid] = existing
 			delete(bs.queued, sid)
 			if closed := bs.closedThrough[sid]; closed > existing.expectedFirstRow {
 				existing.expectedFirstRow = closed
 			}
-			if bs.outputStartKnown[sid] {
-				mark := bs.outputStartMarks[sid]
-				existing.outputStartKnown = true
-				existing.outputStartMarked = true
-				existing.outputStartRow = mark
-				if existing.recoveredOutputInterval {
-					// A recovered mark is a replay fence; the continuation's
-					// expected start remains the durable cursor it carried.
-					if existing.outputStartRow > existing.rows {
-						existing.outputStartRow = existing.rows
-					}
-				} else if mark > existing.expectedFirstRow {
-					existing.expectedFirstRow = mark
-					existing.outputStartRow = mark
-				}
-				delete(bs.outputStartKnown, sid)
-				delete(bs.outputStartMarks, sid)
-			}
+			mark = bs.takeOutputStartMarkLocked(sid, existing)
 		}
 		if bs.flushing[sid] {
 			bs.mu.Unlock()
+			s.publishCachedBlockOutputStart(ctx, sid, existing, mark)
 			return
 		}
-		pending := bs.takeForFlushLocked(sid, takeAllPendingRows)
+		pending := bs.takeForFlushLocked(sid, bs.flushBoundaryLocked(sid, existing.attempt))
 		if len(pending) > 0 {
 			bs.flushing[sid] = true
 		}
@@ -3477,6 +3536,7 @@ func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid sess
 		// duplicate here and returned, stranding everything queued behind it.
 		next, kind, gen := bs.dequeueNextOpenLocked(sid, "")
 		bs.mu.Unlock()
+		s.publishCachedBlockOutputStart(ctx, sid, existing, mark)
 		if len(pending) > 0 {
 			bs.flushPendingRows(ctx, s, sid, existing, pending, confirm)
 		}
@@ -3511,7 +3571,7 @@ func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid sess
 	// one at install time. gen can.
 	gen := bs.attachGen[sid]
 	bs.mu.Unlock()
-	bs.performOpen(ctx, s, sid, attempt, gen)
+	bs.performOpen(ctx, s, sid, req, gen)
 }
 
 // performOpen does the store call for an attempt already reserved —
@@ -3525,7 +3585,8 @@ func (bs *blockStream) openAttemptFor(ctx context.Context, s *WSServer, sid sess
 // attachment this open was reserved under (nocx-2v80t.3.51): install checks
 // it against the session's CURRENT attachGen, not merely against
 // sources[sid]'s presence, which a detach-then-re-attach would repopulate.
-func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session.ID, attempt string, gen uint64) {
+func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session.ID, req blockOpenRequest, gen uint64) {
+	attempt := req.attempt
 	// With no store the block is still TRACKED, unkept — the same shape a
 	// refused open takes — so each of its ends says block.closed like any
 	// other: the renderer closes a block on that alone, and an untracked
@@ -3542,7 +3603,7 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 			return
 		}
 	}
-	if store != nil {
+	if store != nil && req.mode != openUnkept {
 		v7, mintErr := uuid.NewV7()
 		if mintErr != nil {
 			s.log.Warn("block rows artifact id mint failed", "session", sid, "entry", attempt, "error", mintErr)
@@ -3564,12 +3625,16 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 			if !errors.Is(err, content.ErrNoSuchEntry) {
 				s.log.Warn("block rows open failed", "session", sid, "entry", attempt, "error", err)
 			}
-			// Keep waiting reserved. The ledger.bind retry owns the next open —
-			// and when it arrived while this one was in flight, it is made now.
-			bs.openFinished(ctx, s, sid)
-			return
+			if req.mode == openFromBind {
+				// An ordinary bind may still create the execution and retry.
+				bs.openFinished(ctx, s, sid)
+				return
+			}
+			// The authenticated Start is the app-owned attempt's only
+			// open. Track its interval unkept so its end can still close.
+		} else {
+			openArtifact = opened
 		}
-		openArtifact = opened
 	}
 
 	bs.mu.Lock()
@@ -3652,27 +3717,18 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	b.outputStartKnown = true
 	b.expectedFirstRow = bs.closedThrough[sid]
 	b.outputStartRow = b.expectedFirstRow
-	markApplied := false
-	if bs.outputStartKnown[sid] {
-		b.outputStartMarked = true
-		if mark := bs.outputStartMarks[sid]; mark > b.expectedFirstRow {
-			b.expectedFirstRow = mark
-			b.outputStartRow = mark
-			markApplied = true
-		}
-	}
-	delete(bs.outputStartKnown, sid)
-	delete(bs.outputStartMarks, sid)
 	bs.open[sid][attempt] = b
+	var mark blockOutputStartMark
 	hadCurrent := bs.current[sid] != nil
 	if !hadCurrent {
+		mark = bs.takeOutputStartMarkLocked(sid, b)
 		bs.current[sid] = b
 	} else {
 		bs.queued[sid] = attempt
 	}
 	var pending []pendingRows
 	if !hadCurrent {
-		pending = bs.takeForFlushLocked(sid, takeAllPendingRows)
+		pending = bs.takeForFlushLocked(sid, bs.flushBoundaryLocked(sid, b.attempt))
 		if b.awaitingOutputReplay {
 			b.preOutputStart = append(b.preOutputStart, pending...)
 			pending = nil
@@ -3686,11 +3742,7 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	confirm := bs.confirmers[sid]
 	next, kind, nextGen := bs.dequeueNextOpenLocked(sid, "")
 	bs.mu.Unlock()
-	if markApplied {
-		// The mark that beat this open is this block's output start, and a
-		// reader needs it recorded like any other (review 5).
-		s.recordBlockOutputStart(ctx, sid, b.entry, b.artifactID, b.outputStartRow)
-	}
+	s.publishCachedBlockOutputStart(ctx, sid, b, mark)
 	if len(pending) > 0 {
 		bs.flushPendingRows(ctx, s, sid, b, pending, confirm)
 	}
@@ -3701,6 +3753,57 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	// the block already installed and only reconciles pending rows and
 	// current, never reopening the store.
 	bs.continueQueuedOpen(ctx, s, sid, next, kind, nextGen)
+}
+
+// takeOutputStartMarkLocked gives a cached mark to the block becoming current.
+// A mark before that interval's first possible row belongs to its predecessor.
+func (bs *blockStream) takeOutputStartMarkLocked(sid session.ID, block *openBlock) blockOutputStartMark {
+	mark, ok := bs.outputStartMarks[sid]
+	delete(bs.outputStartMarks, sid)
+	if !ok || (!block.recoveredOutputInterval && mark.from < block.expectedFirstRow) {
+		return blockOutputStartMark{}
+	}
+	block.outputStartKnown = true
+	block.outputStartMarked = true
+	if block.recoveredOutputInterval {
+		block.outputStartRow = mark.from
+		if block.outputStartRow > block.rows {
+			block.outputStartRow = block.rows
+		}
+		return blockOutputStartMark{}
+	}
+	block.expectedFirstRow = mark.from
+	block.outputStartRow = mark.from
+	if mark.anchor != nil {
+		block.anchorReady = make(chan struct{})
+	}
+	return mark
+}
+
+func (s *WSServer) publishCachedBlockOutputStart(ctx context.Context, sid session.ID, block *openBlock, mark blockOutputStartMark) {
+	if mark.from != 0 || mark.anchor != nil {
+		s.recordBlockOutputStart(ctx, sid, block.entry, block.artifactID, mark.from)
+	}
+	if mark.anchor == nil {
+		return
+	}
+	lifecyclecommit.After(ctx, nil, func(committed bool) {
+		defer close(block.anchorReady)
+		if committed {
+			s.sendBlockOutputStart(ctx, sid, block.entry, mark)
+		}
+	})
+}
+
+// notifyBlockGrowth waits only at the wire: a direct append can commit
+// after Start releases the writer but before Start enqueues its anchor.
+func (s *WSServer) notifyBlockGrowth(ctx context.Context, sid session.ID, block *openBlock, from, count uint64) {
+	lifecyclecommit.OnCommit(ctx, func() {
+		if block.anchorReady != nil {
+			<-block.anchorReady
+		}
+		s.sendBlockNotification(ctx, sid, "block.grew", blockGrewParams{EntryID: block.entry, From: from, Count: count})
+	})
 }
 
 // settleStaleOpenRow seals the store row a stale open's own call created —
@@ -3753,7 +3856,10 @@ func (bs *blockStream) flushPendingRows(ctx context.Context, s *WSServer, sid se
 		// A refused keep stores nothing, so it confirms nothing (the mark
 		// means stored, nocx-zg3k3.5.3): the queued rows were dropped with
 		// the block, and the resend offers them again.
-		bs.finishPendingRows(sid)
+		bs.mu.Lock()
+		bs.flushing[sid] = false
+		delete(bs.flushingBytes, sid)
+		bs.mu.Unlock()
 		bs.drainPendingCloses(ctx, s, sid)
 		return
 	}
@@ -3800,9 +3906,7 @@ func (bs *blockStream) flushPendingRows(ctx context.Context, s *WSServer, sid se
 		bs.flushingBytes[sid] -= heldRowsBytes(delivery.rows)
 		bs.mu.Unlock()
 		if len(delivery.rows) > 0 {
-			s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-				EntryID: block.entry, From: delivery.from, Count: uint64(len(delivery.rows)), //nolint:gosec // a row count, not a byte count
-			})
+			s.notifyBlockGrowth(ctx, sid, block, delivery.from, uint64(len(delivery.rows))) //nolint:gosec // a row count, not a byte count
 		}
 		if floor <= expectedFirstRow {
 			confirmPendingRows(ctx, confirm, delivery)
@@ -3882,14 +3986,6 @@ func confirmPendingRows(ctx context.Context, confirm func(uint64), delivery pend
 	})
 }
 
-func (bs *blockStream) finishPendingRows(sid session.ID) {
-	bs.mu.Lock()
-	delete(bs.pending, sid)
-	bs.flushing[sid] = false
-	delete(bs.flushingBytes, sid)
-	bs.mu.Unlock()
-}
-
 // requeuePendingRows puts a batch flushPendingRows could not finish delivering
 // back where heldBytesLocked already counts it — bs.pending — and clears
 // flushingBytes for it in the same call: the batch stops being "in flight to
@@ -3953,29 +4049,28 @@ func (bs *blockStream) publishFence(ctx context.Context, s *WSServer, sid sessio
 		}
 		parked = append(parked, pendingEnd{nonce: hexNonce, endRow: endRow, incomplete: true})
 	}
+	drain := false
+	if resolved != nil {
+		// The rows carrier can still owe deliveries below the end. Replace the
+		// anonymous boundary with its authenticated waiting close under the
+		// same lock so a concurrent delivery never sees the boundary vanish.
+		end := pendingEnd{
+			attempt: attempt, nonce: resolved.nonce, endRow: resolved.endRow,
+			closing: append([]emulator.Row(nil), resolved.closing...), screenAnchor: resolved.screenAnchor,
+			waiting: true,
+		}
+		s.holdEndLocked(sid, &end)
+		bs.pendingCloses[sid] = append(bs.pendingCloses[sid], end)
+		if !bs.flushing[sid] && !bs.closing[sid] {
+			bs.closing[sid] = true
+			drain = true
+		}
+	}
 	bs.mu.Unlock()
 	for _, e := range parked {
 		s.closeBlockRows(ctx, sid, attempt, e.endRow, e.closing, e.nonce, e.incomplete, e.screenAnchor)
 	}
-	if resolved != nil {
-		// THE EITHER-ORDER END MARKER (nocx-zg3k3.5.11 Round 9): this end's
-		// own frame was processed before its fence was published — the
-		// walk's remaining batches are still in the FIFO behind it, and a
-		// close run NOW would seal at the short cursor and drop them
-		// (measured: sealed at 196/200 of 277, every absent row sent by
-		// the helper and dropped unconfirmed). Park it as a WAITING
-		// pendingClose instead: the deliveries re-drive it at the truer
-		// cursor, and when the FIFO reaches the end's height the close
-		// seals at full height. A WAITING park spends no attempt.
-		end := pendingEnd{
-			attempt: attempt, nonce: resolved.nonce, endRow: resolved.endRow,
-			closing: append([]emulator.Row(nil), resolved.closing...), screenAnchor: resolved.screenAnchor, incomplete: resolved.incomplete,
-			waiting: true,
-		}
-		bs.mu.Lock()
-		s.holdEndLocked(sid, &end)
-		bs.pendingCloses[sid] = append(bs.pendingCloses[sid], end)
-		bs.mu.Unlock()
+	if drain {
 		bs.drainPendingCloses(ctx, s, sid)
 	}
 }

@@ -244,8 +244,10 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		driveKernel := helperclient.NewCompletionObservingKernel(h.lifecycle, downlink)
 
 		coordinatorConn, peerConn := net.Pipe()
-		cursor = newLifecycleCursor(ctx, h.cursors, h.stopping)
+		cursor = newLifecycleCursor(h.cursors, h.stopping)
+		order, _ := h.lifecycle.(lifecyclechannel.FrameOrder)
 		opts := []lifecyclechannel.Option{
+			lifecyclechannel.WithFrameOrder(ctx, order),
 			lifecyclechannel.WithLossReporter(h.loss),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 		}

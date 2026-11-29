@@ -897,6 +897,8 @@ type WSServer struct {
 	// screenOfferSub owns retries for prompt-boundary frames. Its tasks are
 	// registered with inflight so server shutdown cancels and joins them.
 	screenOfferSub control.Submission
+	// lifecycleSub orders durable lifecycle work before it can reach SQLite.
+	lifecycleSub control.Submission
 	// dialogSub runs the dialog methods off the read loop. It does NOT carry
 	// the native-picker capability: that is dialogAdmit, acquired on the task
 	// goroutine.
@@ -1180,8 +1182,9 @@ type WSServer struct {
 	// re-adopted session owes before its shell's exit may tear the lane
 	// down. endHoldMu guards endHolds; nothing else takes it, and it takes
 	// nothing else.
-	endHoldMu sync.Mutex
-	endHolds  map[session.ID]*sessionEndHold
+	endHoldMu          sync.Mutex
+	endHolds           map[session.ID]*sessionEndHold
+	attemptProjections map[string]*attemptProjection // protected by lifecycleMu
 	// historySources preserves the submitting target and capture scope for an
 	// app attempt when history policy suppresses its row before completion.
 	historySources map[string]historyAttemptScope
@@ -2046,6 +2049,7 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		filesBindings:              make(map[string]*filesBinding),
 		filesBySession:             make(map[session.ID]map[string]struct{}),
 		lanes:                      make(map[session.ID]*sessionLane),
+		attemptProjections:         make(map[string]*attemptProjection),
 		historySources:             make(map[string]historyAttemptScope),
 		filesPollInterval:          defaultFilesPollInterval,
 		filesRefreshStateThreshold: defaultFilesRefreshStateThreshold,
@@ -2109,6 +2113,10 @@ func (s *WSServer) buildControlPlane() {
 	s.probeSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.screenOfferSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.askSub = &inflightSubmission{inflight: &s.inflight, inner: work}
+	s.lifecycleSub = &inflightSubmission{inflight: &s.inflight, inner: control.NewKeyedOrderedSubmission("lifecycle")}
+	if s.lifecyclePub != nil {
+		s.lifecyclePub.SetLaneSubmission(s.submitLifecycleWork)
+	}
 	// The native picker is the same shape: one at a time, the second waits for
 	// the first to close (ADR-8eej3e66 §5). It is acquired on the task
 	// goroutine by the handler.
@@ -2496,7 +2504,11 @@ func (s *WSServer) Stop(ctx context.Context) error {
 		}
 		<-s.sweepExited
 	}
+	if stopper, ok := s.lifecycleSub.(control.Shutdownable); ok {
+		stopper.Shutdown()
+	}
 	s.inflight.stop()
+	s.dropAttemptProjections("")
 	if !s.inflight.waitDrained(s.controlDrainTimeout) {
 		s.log.Warn("abandoning in-flight control work at shutdown", "maxWait", s.controlDrainTimeout)
 	}

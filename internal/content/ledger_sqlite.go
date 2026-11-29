@@ -1152,6 +1152,22 @@ func (s *sqliteContent) FinishExecution(ctx context.Context, executionID int64, 
 	})
 }
 
+// AbandonUnstarted closes only an intent that never acquired an execution.
+func (s *sqliteContent) AbandonUnstarted(ctx context.Context, entryID string, endedAt int64) error {
+	return s.run(ctx, func(ctx context.Context) error {
+		tx, txEnd, err := s.beginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer txEnd.rollback()
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET phase = 'closed', status = 'unknown', ended_at = ?
+			WHERE id = ? AND phase = 'open'`, endedAt, entryID); err != nil {
+			return err
+		}
+		return txEnd.commit()
+	})
+}
+
 // runStateForTermination maps an execution's termination reason to the
 // terminal run state on the wire (design §7). The mapping is owned HERE so
 // the model half never invents a second one: the user asked for it

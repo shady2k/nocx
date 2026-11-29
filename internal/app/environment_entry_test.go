@@ -50,7 +50,7 @@ func TestEnvironmentEntryEmitterFiresOnlyWhenTheStackGrowsPastTheFirstDomain(t *
 	pub := lifecyclepub.New(k)
 	registry := newEnvironmentEntryRegistry()
 	obs := &fakeEnvEntryObserver{}
-	pub.SetEmitter(newEnvironmentEntryEmitter(noopEmitter{}, pub, registry))
+	pub.SetEmitter(newEnvironmentEntryEmitter(noopEmitter{}, registry))
 
 	const transportID = lifecycle.TransportID("t-under-test")
 	const lane = lifecycle.LaneID("lane-under-test")
@@ -130,7 +130,7 @@ func TestEnvironmentEntryEmitterWithNoRegisteredObserverIsANoOp(t *testing.T) {
 	k := lifecycle.New(lifecycle.Options{})
 	pub := lifecyclepub.New(k)
 	registry := newEnvironmentEntryRegistry()
-	pub.SetEmitter(newEnvironmentEntryEmitter(noopEmitter{}, pub, registry))
+	pub.SetEmitter(newEnvironmentEntryEmitter(noopEmitter{}, registry))
 
 	const transportID = lifecycle.TransportID("t-under-test")
 	const lane = lifecycle.LaneID("lane-under-test")

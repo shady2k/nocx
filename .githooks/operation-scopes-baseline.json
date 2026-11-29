@@ -138,6 +138,12 @@
     "reason": "a lifecycle notification outlives the fact that caused it"
   },
   {
+    "file": "internal/transport/ws_lifecycle.go",
+    "text": "ctx = context.WithoutCancel(ctx)",
+    "kind": "unscoped-context",
+    "reason": "the server owns admitted lifecycle work until completion or Stop; inflight supplies cancellation independently of the renderer or adapter request"
+  },
+  {
     "file": "internal/transport/ws_readopt.go",
     "text": "s.pumpToRing(context.Background(), hosted.Session, rx.ring)",
     "kind": "unscoped-context",

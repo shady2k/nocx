@@ -39,15 +39,16 @@ func (c *countingCursorStore) LifecycleReconciled(context.Context, string) error
 // fails because the sessions it records against are closing, is left the same
 // way rather than halting the leg with an error.
 func TestAFrameArrivingWhileTheCoordinatorStopsIsLeftForTheNextOne(t *testing.T) {
+	ctx := context.Background()
 	stopping := &atomic.Bool{}
 	store := &countingCursorStore{}
-	cursor := newLifecycleCursor(context.Background(), store, stopping)
+	cursor := newLifecycleCursor(store, stopping)
 	cursor.bind("0123456789abcdef0123456789abcdef", 0)
 	cursor.relayed(40, 40)
 	stopping.Store(true)
 
 	applied := false
-	err := cursor.applyFrame(40, lifecycle.KindComplete, func(context.Context) { applied = true })
+	err := cursor.applyFrame(ctx, 40, lifecycle.KindComplete, func(context.Context) { applied = true })
 	if !errors.Is(err, lifecyclechannel.ErrFrameLeftForNext) {
 		t.Fatalf("applyFrame while stopping = %v, want ErrFrameLeftForNext", err)
 	}
@@ -60,12 +61,13 @@ func TestAFrameArrivingWhileTheCoordinatorStopsIsLeftForTheNextOne(t *testing.T)
 }
 
 func TestAFrameFailingBecauseTheCoordinatorStopsIsLeftRatherThanHalted(t *testing.T) {
+	ctx := context.Background()
 	stopping := &atomic.Bool{}
 	store := &countingCursorStore{err: errors.New("content: no such entry")}
-	cursor := newLifecycleCursor(context.Background(), store, stopping)
+	cursor := newLifecycleCursor(store, stopping)
 	cursor.bind("0123456789abcdef0123456789abcdef", 0)
 	cursor.relayed(40, 40)
-	err := cursor.applyFrame(40, lifecycle.KindStart, func(context.Context) {
+	err := cursor.applyFrame(ctx, 40, lifecycle.KindStart, func(context.Context) {
 		stopping.Store(true) // stopping began while the frame was in hand
 	})
 	if !errors.Is(err, lifecyclechannel.ErrFrameLeftForNext) {
@@ -175,10 +177,10 @@ func TestAFrameInHandWhenStoppingBeganIsNotCommitted(t *testing.T) {
 		t.Fatalf("CreateSession: %v", cerr)
 	}
 	stopping := &atomic.Bool{}
-	cursor := newLifecycleCursor(ctx, db.Ledger(), stopping)
+	cursor := newLifecycleCursor(db.Ledger(), stopping)
 	cursor.bind(sid, 0)
 	cursor.relayed(40, 40)
-	err = cursor.applyFrame(40, lifecycle.KindStart, func(fctx context.Context) {
+	err = cursor.applyFrame(ctx, 40, lifecycle.KindStart, func(fctx context.Context) {
 		// The projection writes what it can, and answers what it cannot,
 		// with no store failure anywhere — and stopping begins meanwhile.
 		if werr := db.Ledger().EnsureEnvironment(fctx, content.Environment{ID: "local", Kind: content.EnvLocal}); werr != nil {

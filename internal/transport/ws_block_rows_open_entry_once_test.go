@@ -125,11 +125,9 @@ func (s *raceOpenStore) closeAttempts() int {
 	return s.closeCalls
 }
 
-// lateOpenSetup starts a command before its ledger row is bound — the submit
-// and the shell's authenticated start both answer ErrNoSuchEntry, exactly as
-// commandBeforeItsRow does for nocx-2v80t.3.42 — leaving the waiting
-// reservation open for a caller to drive the retry that finally reaches the
-// store, held there until the test releases it.
+// lateOpenSetup has a shell-originated command whose first open sees no
+// execution. A later ordinary bind can retry its open; the tests hold that
+// retry until they release it.
 func lateOpenSetup(t *testing.T) (
 	e *lifecycleTestEnv, pub *lifecyclepub.Publisher, lane lifecycle.LaneID, h lifecycle.DomainHandle,
 	sid session.ID, attempt string, store *raceOpenStore, db content.ContentDB,
@@ -141,7 +139,9 @@ func lateOpenSetup(t *testing.T) (
 	e.ws.blockRowsStore = store
 	sid = session.ID(sidStr)
 	e.ws.AttachBlockRows(sid)
-	attempt = startsACommand(t, e, pub, lane, h, 2, "make")
+	shellID := lifecycle.AttemptID("shell-before-late-legacy-bind")
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(&shellID, "make")))
+	attempt = string(shellID)
 	return e, pub, lane, h, sid, attempt, store, db
 }
 
@@ -429,9 +429,9 @@ func TestAQueuedAttemptClosedWhileAnotherOpensInstallsNothing(t *testing.T) {
 	e.ws.blockStream.openAttemptFor(context.Background(), e.ws, sid, "B")
 	bs := e.ws.blockStream
 	bs.mu.Lock()
-	queued := append([]string(nil), bs.reopen[sid]...)
+	queued := append([]blockOpenRequest(nil), bs.reopen[sid]...)
 	bs.mu.Unlock()
-	if len(queued) != 1 || queued[0] != "B" {
+	if len(queued) != 1 || queued[0].attempt != "B" {
 		t.Fatalf("reopen queue = %v, want [B] before its close", queued)
 	}
 

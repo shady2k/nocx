@@ -2255,7 +2255,7 @@ func New(opts ...Option) (*App, error) {
 	// environment-entry observation (nocx-2v80t.3.21): every other Emitter
 	// method still reaches tp unchanged, so this changes nothing else that
 	// already depends on tp being the registered emitter.
-	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, lifecyclePub, envEntryRegistry))
+	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, envEntryRegistry))
 
 	// Where a pane's classification goes, bound post-construction for the
 	// same reason as the emitter above. Without this line the backend would

@@ -151,7 +151,8 @@ func (rp *readoptPass) adoptLifecycle(ctx context.Context, carrier hostedCarrier
 	driveKernel := client.NewCompletionObservingAdoptingKernel(kernel, downlink)
 
 	coordinatorConn, peerConn := net.Pipe()
-	cursor := newLifecycleCursor(ctx, rp.registry.lifecycleCursors, rp.registry.lifecycleStopping)
+	cursor := newLifecycleCursor(rp.registry.lifecycleCursors, rp.registry.lifecycleStopping)
+	order, _ := kernel.(lifecyclechannel.FrameOrder)
 	adapter, err := lifecyclechannel.NewAdoptedStream(
 		log.NewSlogAdapter(rp.registry.log), driveKernel, coordinatorConn,
 		lifecyclechannel.Launch{
@@ -163,6 +164,7 @@ func (rp *readoptPass) adoptLifecycle(ctx context.Context, carrier hostedCarrier
 			RecoveryEpisodeID: launch.RecoveryEpisodeID,
 		},
 		lifecyclechannel.WithLossReporter(rp.registry.reportLifecycleLoss),
+		lifecyclechannel.WithFrameOrder(ctx, order),
 		lifecyclechannel.WithFrameScope(cursor.applyFrame))
 	if err != nil {
 		_ = peerConn.Close()

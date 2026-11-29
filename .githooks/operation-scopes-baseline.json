@@ -139,9 +139,9 @@
   },
   {
     "file": "internal/transport/ws_lifecycle.go",
-    "text": "ctx := log.WithLogger(context.Background(), s.log)",
+    "text": "ctx = context.WithoutCancel(ctx)",
     "kind": "unscoped-context",
-    "reason": "the durable half of a submit outlives the request that armed it: the ledger row is the record of a command that ran, and its owner is the server and the inflight set (Stop cancels and joins it), not the request context"
+    "reason": "the server owns admitted lifecycle work until completion or Stop; inflight supplies cancellation independently of the renderer or adapter request"
   },
   {
     "file": "internal/transport/ws_readopt.go",

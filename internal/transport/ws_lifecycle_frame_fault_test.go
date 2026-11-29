@@ -31,14 +31,16 @@ func applyFrameThroughTheStore(t *testing.T, db content.ContentDB, sid string, p
 	tID lifecycle.TransportID, env lifecycle.Envelope, offset uint64, faultAtCursor bool,
 ) error {
 	t.Helper()
-	return db.Ledger().ApplyLifecycleFrame(context.Background(), sid, offset, func(ctx context.Context) error {
-		if err := pub.Ingest(ctx, tID, env); err != nil {
-			t.Fatalf("the kernel refused the %s: %v", env.Event.Kind, err)
-		}
-		if faultAtCursor {
-			return errFaultAtTheCursor
-		}
-		return nil
+	return pub.OrderLifecycleFrame(context.Background(), env.Lane, func(ctx context.Context) error {
+		return db.Ledger().ApplyLifecycleFrame(ctx, sid, offset, func(ctx context.Context) error {
+			if err := pub.Ingest(ctx, tID, env); err != nil {
+				return err
+			}
+			if faultAtCursor {
+				return errFaultAtTheCursor
+			}
+			return nil
+		})
 	})
 }
 

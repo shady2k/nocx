@@ -994,11 +994,13 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		coordinatorConn, peerConn := net.Pipe()
 		var lifecycleErr error
 		// The caller's exchange, for the reason helper_hosted.go gives.
-		cursor = newLifecycleCursor(ctx, r.lifecycleCursors, r.lifecycleStopping)
+		cursor = newLifecycleCursor(r.lifecycleCursors, r.lifecycleStopping)
 		endChannel := diagnostics.Stage(ctx, diagnostics.StageLifecycle)
+		order, _ := r.lifecycle.(lifecyclechannel.FrameOrder)
 		lifecycleAdapter, lifecycleErr = lifecyclechannel.NewStream(
 			log.NewSlogAdapter(r.log).WithContext(ctx), driveKernel, coordinatorConn,
 			lifecyclechannel.WithLossReporter(r.reportLifecycleLoss),
+			lifecyclechannel.WithFrameOrder(ctx, order),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 			lifecyclechannel.WithSetupTimeout(remoteShellSetupTimeout),
 		)

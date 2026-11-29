@@ -120,6 +120,7 @@ export async function startFaultProxy(
 ): Promise<FaultProxy> {
   let mode: FaultMode = 'pass'
   let delayMs = 0
+  let closed = false
   const sockets = new Set<net.Socket>()
   const flows = new Set<Flow>()
 
@@ -209,6 +210,10 @@ export async function startFaultProxy(
   }
 
   const server = net.createServer((client) => {
+    if (closed) {
+      client.destroy()
+      return
+    }
     track(client)
     const upstream = net.connect(upstreamPort, upstreamHost)
     track(upstream)
@@ -294,10 +299,16 @@ export async function startFaultProxy(
       for (const s of sockets) s.destroy()
     },
     async close() {
+      if (closed) return
+      closed = true
+      const done = new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      })
       for (const s of sockets) s.destroy()
       sockets.clear()
       flows.clear()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      server.unref()
+      await done
     },
   }
 }

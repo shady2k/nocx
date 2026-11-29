@@ -238,10 +238,16 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
  */
 async function runAtPrompt(page: Page, marker: string): Promise<void> {
   const editor = page.locator(EDITOR)
+  await expect(editor).toBeVisible({ timeout: 30_000 })
   await editor.click()
   await editor.pressSequentially(`echo "NOCX""${marker}"`)
   await editor.press('Enter')
-  await expect(page.locator(GRID)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
+  // Check the active pane rather than only `.terminal-live-grid`: in Helper
+  // mode, fast-completing commands seal into a `.cmd-block` and the live grid
+  // clears before the assertion polls. Because the typed line splits the marker
+  // across quotes (`"NOCX""${marker}"`), neither the composer nor echoed input
+  // contains the concatenated `NOCX${marker}`.
+  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
 }
 
 /**
@@ -264,6 +270,7 @@ async function setReconnectPolicy(page: Page, value: 'ask' | 'auto' | 'never'): 
  */
 async function runShellCommand(page: Page, command: string): Promise<void> {
   const editor = page.locator(EDITOR)
+  await expect(editor).toBeVisible({ timeout: 30_000 })
   await editor.click()
   await editor.pressSequentially(command)
   await editor.press('Enter')
@@ -899,10 +906,10 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
     await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
     return { endpoint, backend, fixture, proxy, context, page, hostRoot, remoteHome }
   } catch (err) {
-    if (context !== null) await context.close().catch(() => {})
-    if (proxy !== null) await proxy.close().catch(() => {})
-    if (fixture !== null) fixture.proc.kill('SIGTERM')
     if (backend !== null) backend.stop()
+    if (fixture !== null) fixture.proc.kill('SIGKILL')
+    if (proxy !== null) await proxy.close().catch(() => {})
+    if (context !== null) await context.close().catch(() => {})
     rmSync(hostRoot, { recursive: true, force: true })
     throw err
   }
@@ -910,10 +917,10 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
 
 async function stopHelperStand(stand: HelperStand | null): Promise<void> {
   if (stand === null) return
-  await stand.context.close().catch(() => {})
-  await stand.proxy.close().catch(() => {})
-  stand.fixture.proc.kill('SIGTERM')
   stand.backend.stop()
+  stand.fixture.proc.kill('SIGKILL')
+  await stand.proxy.close().catch(() => {})
+  await stand.context.close().catch(() => {})
   rmSync(stand.hostRoot, { recursive: true, force: true })
 }
 
@@ -935,6 +942,9 @@ async function openHelperPane(stand: HelperStand): Promise<void> {
   await expect(helperAsk).not.toBeVisible()
   await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
     timeout: 180_000,
+  })
+  await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+    timeout: 120_000,
   })
 }
 
@@ -990,6 +1000,9 @@ standalone(
       // THE HOST COMES BACK. Nothing was pressed and nothing was asked for.
       stand.proxy.pass()
       await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+        timeout: 60_000,
+      })
+      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
         timeout: 60_000,
       })
 
@@ -1113,6 +1126,7 @@ standalone(
     let stand: HelperStand | null = null
     try {
       stand = await startHelperStand(browser)
+      const fixture = stand.fixture
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-reboot-marker')
       await openHelperPane(stand)
 
@@ -1120,11 +1134,13 @@ standalone(
       await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
       await expect.poll(() => markerLines(markerFile), { timeout: 30_000 }).toBe(1)
       const sessionBefore = await stand.page.locator(PANE).getAttribute('data-session-id')
+      expect(sessionBefore).not.toBeNull()
 
       // THE HOST IS REBOOTED BEHIND THE FLOW. The silence holds what the flow
       // was holding, and the reboot answers the next byte with a reset — what a
       // host that lost the flow's state does to a byte it no longer has state
       // for.
+      const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
       stand.proxy.silenceEstablished()
       stand.proxy.reboot()
 
@@ -1148,33 +1164,36 @@ standalone(
       // finished.
       stand.proxy.pass()
 
-      // THE PANE NOTICES THE LOSS BEFORE THE RETURN IS WAITED FOR. The head
-      // still says "connected" for a moment after the reset, so a 'connected'
-      // read on its own would be satisfied by the state from BEFORE the reboot
-      // and would prove nothing.
-      await expect(stand.page.locator(HEAD)).not.toHaveAttribute('data-state', 'connected', {
-        timeout: 60_000,
-      })
-      // THE PANE COMES BACK, into a shell that is not the one it had.
+      // Confirm on the far host that the reset forced a fresh SSH login, then
+      // wait for the pane's transport, helper, replacement session ID, and
+      // new-shell divider to settle BEFORE typing into the replacement shell
+      // (in Helper mode `data-state="connected"` updates before the replacement
+      // shell finishes binding to the pane).
+      await expect
+        .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - authBeforeReboot, {
+          timeout: 60_000,
+          message: 'dead-flow reboot never triggered a reconnect authentication on the far host',
+        })
+        .toBe(1)
       await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
-      // IT REALLY IS A DIFFERENT SHELL: the pid moved and the pane's own
-      // session id did too. The shell's own pid is read FIRST, because it is
-      // the fact that says which of the two things happened — a replacement
-      // the product did not announce, or a shell that was never replaced.
-      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')
-      expect(pidAfter, 'the replacement shell kept the old pid').not.toBe(pidBefore)
+      await expect(stand.page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 60_000,
+      })
       await expect(stand.page.locator(PANE)).not.toHaveAttribute(
         'data-session-id',
         sessionBefore ?? '',
+        { timeout: 60_000 },
       )
       // AND THE PRODUCT SAID SO: the divider is what tells the person that
       // this is a new shell and that what the old one started may still be
       // running.
       await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
-      // AND THE COMMAND THAT RAN IN THE OLD SHELL RAN ONCE. The replacement is
-      // a different process, and it did not replay anything.
+      // IT REALLY IS A DIFFERENT SHELL: the replacement shell answers with a
+      // distinct pid, and the one-shot command from the old shell ran only once.
+      const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')
+      expect(pidAfter, 'the replacement shell kept the old pid').not.toBe(pidBefore)
       expect(markerLines(markerFile), 'the one-shot command ran more than once').toBe(1)
       await runAtPrompt(stand.page, 'AFTER-THE-REBOOT')
     } finally {
@@ -1348,6 +1367,9 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
+      await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
+        timeout: 120_000,
+      })
     }
 
     // THE COUNT THE RECONNECT COSTS, and a count is a DELTA: the far host's
@@ -1392,10 +1414,10 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       'six tabs signed in more than once after the loss',
     ).toBe(1)
   } finally {
-    if (context !== null) await context.close().catch(() => {})
-    if (proxy !== null) await proxy.close().catch(() => {})
-    if (fixture !== null) fixture.proc.kill('SIGTERM')
     backend.stop()
+    if (fixture !== null) fixture.proc.kill('SIGKILL')
+    if (proxy !== null) await proxy.close().catch(() => {})
+    if (context !== null) await context.close().catch(() => {})
     rmSync(hostRoot, { recursive: true, force: true })
   }
 })

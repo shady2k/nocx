@@ -1443,22 +1443,6 @@ export class Dispatcher {
     if (slot !== undefined) this.withdraw(slot)
   }
 
-  /** THE CALL A REQUEST ID NAMES (ADR-8eej3e66 §8). The backend knows a call
-   *  only by the id it was sent with: that is the id in `rpc.cancel` and the
-   *  one in `operation.row`. It is per ATTEMPT — a sealed retry sends under a
-   *  fresh one — while the id a row and `cancel()` name must survive that, so
-   *  the renderer keeps two counters and they are not the same number: one
-   *  queued call that a person's call overtakes, or one that expires before
-   *  it is sent, and every later wire id names a different call. This is the
-   *  one place that holds both, so this is where the translation lives; a
-   *  wire id that names no call of this renderer's answers null rather than a
-   *  guess, because a guessed id is another call's. */
-  callIDForRequest(requestID: number | string): number | null {
-    if (typeof requestID !== 'number') return null
-    const slot = this.pending.get(requestID)
-    return slot === undefined ? null : slot.observeID
-  }
-
   /** One sealed refusal becomes one unlock and one re-send (ADR-0032). The
    *  replacement goes back through the queue, so an unlock answered while
    *  the window is full waits for credit like any other call rather than

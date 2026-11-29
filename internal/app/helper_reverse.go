@@ -534,7 +534,7 @@ func (h *helperReverse) verifyHostKey(_ context.Context, raw json.RawMessage) (a
 		}
 		return nil, &proto.Refusal{
 			Code:    proto.ErrCodeKnownHostsInvalid,
-			Message: knownHostsBad.Error(),
+			Message: fmt.Sprint(knownHostsBad),
 			Details: details,
 		}
 	}

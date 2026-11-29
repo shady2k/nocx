@@ -209,13 +209,14 @@ export async function startFaultProxy(
     }
   }
 
-  const server = net.createServer((client) => {
+  // Leave Nagle off on both legs so pass mode does not add delays to SSH writes.
+  const server = net.createServer({ noDelay: true }, (client) => {
     if (closed) {
       client.destroy()
       return
     }
     track(client)
-    const upstream = net.connect(upstreamPort, upstreamHost)
+    const upstream = net.connect({ port: upstreamPort, host: upstreamHost, noDelay: true })
     track(upstream)
     const flow: Flow = {
       client,

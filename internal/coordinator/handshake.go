@@ -36,9 +36,8 @@ package coordinator
 // them.
 //
 // 17 (this integration): the operations surface gained what a waiting call
-// and a stopped one need — the install row (operation.row, operation.rowDone,
-// and the installer's progress behind them), a cancelled mutation's one of
-// three answers (operation.outcome and the mutation-replayed refusal), the
+// and a stopped one need — a cancelled mutation's one of three answers
+// (operation.outcome and the mutation-replayed refusal), the
 // credit window the renderer queues calls under (transport.credit,
 // ADR-8eej3e66 §7), and the filesystem's per-binding order and failure
 // domains. A window that shows a waiting call or asks what became of one
@@ -245,7 +244,9 @@ package coordinator
 // and `22.0` are refused by both rather than by one side each. The set of
 // accepted requests therefore moved, and a contract's text is part of this
 // surface (ADR-0104), so the number moves with it.
-const ProtocolVersion = 50
+//
+// 51 (nocx-oalo1.8.2): removes request-bound operation rows from the control surface.
+const ProtocolVersion = 51
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

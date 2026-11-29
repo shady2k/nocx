@@ -156,7 +156,9 @@ func TestOpenHoldingLease_GrantedResolvesWithoutAsking(t *testing.T) {
 	store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
 	r := newTestRegistry(t, provider, store)
 
-	opened, hold, selected, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	binding := serveFarShellFixture(t, r, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "test"})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	opened, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 
 	if err != nil {
@@ -179,7 +181,9 @@ func TestOpenHoldingLease_GrantedMachineRetainsItsFingerprint(t *testing.T) {
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), &reachPTYFactory{stub: pty.NewStub(log.NewSlogAdapter(discardLogger(t)))})
 
-	opened, hold, selected, err := reg.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	binding := serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "test"})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	opened, hold, selected, err := reg.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 	if err != nil {
 		t.Fatalf("openHoldingLease: %v", err)
@@ -240,9 +244,9 @@ func TestOpenHoldingLease_AHostRecordedHelperIsServedSilently(t *testing.T) {
 	// fakeProbeConn.HostKeyFingerprint is the fixed "SHA256:fake" (helper_git_test.go).
 	store := seedGrantedDocument(t, t.TempDir(), "SHA256:fake")
 	r := newTestRegistry(t, provider, store)
-	mustRecordHostMode(t, r.modes, "SHA256:fake", hostmode.Helper)
-
-	opened, hold, selected, err := r.openHoldingLease(context.Background(), remoteConfigFor(), "claim-1")
+	binding := serveFarShellFixture(t, r, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "test"})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	opened, hold, selected, err := r.openHoldingLease(ctx, remoteConfigFor(), "claim-1")
 	defer hold.release()
 
 	if err != nil {

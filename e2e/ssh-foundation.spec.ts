@@ -925,15 +925,6 @@ async function stopHelperStand(stand: HelperStand | null): Promise<void> {
 }
 
 /**
- * Open the Q5 profile and answer the connect-time ask the way a person
- * answers it: Helper.
- *
- * THE ASK IS OWED BY A HELPER-MODE CONNECTION TOO (ADR-0105): the deployment
- * is the machine's permission, not the connection's choice. Choosing Helper is
- * the grant, and it is remembered for this machine's host key — so the panes
- * after this one are silent.
- */
-/**
  * Wait until the active Helper pane is ready to take shell input.
  *
  * `data-state="connected"` and `data-helper="serving"` are connection-level and
@@ -971,14 +962,50 @@ async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
     .toBe(true)
 }
 
+/** Open a shell whose PTY is held by the far helper, not the SSH channel. */
 async function openHelperPane(stand: HelperStand): Promise<void> {
-  await startConnection(stand.page, Q5_PROFILE)
-  const helperAsk = stand.page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
+  const { page, endpoint } = stand
+  const tabs = page.locator(TAB)
+  const activeTab = page.locator(`${TAB}[aria-selected="true"]`)
+  await expect(tabs).toHaveCount(1)
+  await startConnection(page, Q5_PROFILE)
+  // Choosing Helper grants deployment for this host key (ADR-0105).
+  const helperAsk = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
   await expect(helperAsk).toBeVisible({ timeout: 60_000 })
   await helperAsk.getByRole('radio', { name: 'Helper' }).click()
   await helperAsk.getByRole('button', { name: 'Continue' }).click()
   await expect(helperAsk).not.toBeVisible()
+  await expect(tabs).toHaveCount(2)
   await waitForHelperSessionLive(stand)
+
+  // The cold shell stays on its original carrier even when its connection
+  // reaches Serving. Only a subsequent open can use the far helper (ADR-akhhb098).
+  const coldPaneId = await activeTab.getAttribute('data-pane-id')
+  const coldSessionId = await page.locator(PANE).getAttribute('data-session-id')
+  expect(coldPaneId).not.toBeNull()
+  expect(coldSessionId).not.toBeNull()
+  await startConnection(page, Q5_PROFILE)
+  await expect(tabs).toHaveCount(3)
+  await expect(activeTab).not.toHaveAttribute('data-pane-id', coldPaneId!)
+  await waitForHelperSessionLive(stand)
+  const warmSessionId = await page.locator(PANE).getAttribute('data-session-id')
+  expect(warmSessionId).not.toBe(coldSessionId)
+
+  // Inventory reports a local PTY launch only for the helper that forked it.
+  // A pane that still rides an SSH shell channel reports `remoteLaunch` instead.
+  const { sessions } = await ask<{
+    sessions: { hostSessionId: { session: string }; launch?: { pid: number } }[]
+  }>(endpoint, 'sessions.inventory', {})
+  const launch = sessions.find((entry) => entry.hostSessionId.session === warmSessionId)?.launch
+  expect(launch?.pid, 'the warm SSH pane must have a PTY on the far helper').toBeGreaterThan(0)
+
+  // A plain shell on this transport would veto the automatic close on silence.
+  // Keep it only long enough to hand the already-serving connection to the warm tab.
+  const coldTab = page.locator(`${TAB}[data-pane-id="${coldPaneId}"]`)
+  await coldTab.hover()
+  await coldTab.getByRole('button', { name: 'Close tab', exact: true }).click()
+  await expect(coldTab).toHaveCount(0)
+  await expect(page.locator(PANE)).toHaveAttribute('data-session-id', warmSessionId!)
 }
 
 /**

@@ -405,6 +405,7 @@ func connectionEvent(f hostconn.Facts) proto.ConnectionStateEvent {
 		State:        f.State.Kind.String(),
 		StateMs:      f.StateFor.Milliseconds(),
 		PlainShells:  f.PlainShells,
+		ShellReady:   f.ShellReady,
 	}
 	switch f.State.Kind {
 	case hostconn.Opening:
@@ -488,6 +489,12 @@ func (s *Service) ConnectionClosed(conn *host.Host) {
 	s.mu.Lock()
 	var stops []func()
 	var releases []func()
+	var channels []*openChannel
+	for _, ch := range s.channels {
+		if ch.conn == conn {
+			channels = append(channels, ch)
+		}
+	}
 	for key, watch := range s.connectionWatches {
 		if key.host == conn {
 			delete(s.connectionWatches, key)
@@ -514,5 +521,9 @@ func (s *Service) ConnectionClosed(conn *host.Host) {
 	}
 	for _, release := range releases {
 		release()
+	}
+	for _, ch := range channels {
+		_ = ch.finish("coordinator disconnected", nil)
+		s.forgetChannel(ch)
 	}
 }

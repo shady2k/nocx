@@ -36,8 +36,7 @@ func TestPublicInputsReturnWhileRemoteStepIgnoresCancellation(t *testing.T) {
 			}{
 				{"observe", func() { h.conns.update("inputs", func(c *farhelper.Connection) { c.State = hostconn.Stalled }) }},
 				{"storeChanged", func() { h.modes.Set(machine, hostmode.Raw) }},
-				{"CloseFor", func() { h.reg.CloseFor(machine) }},
-				{"FinishFor", func() { h.reg.FinishFor(machine) }},
+				{"FinishFor", func() { h.reg.FinishFor(machine, false) }},
 				{"Refresh", func() { _ = h.reg.Refresh(context.Background(), "inputs") }},
 				{"remove", func() { h.conns.end("inputs") }},
 			} {
@@ -80,7 +79,13 @@ func TestObservationReturnsWhileRetiredClientCloseWaits(t *testing.T) {
 	}
 	// CloseFor is the synchronous uninstall barrier, unlike observations.
 	done := make(chan struct{})
-	go func() { h.reg.CloseFor(machine); close(done) }()
+	go func() {
+		_, err := h.reg.FreezeFor(t.Context(), machine)
+		if err != nil {
+			t.Error(err)
+		}
+		close(done)
+	}()
 	select {
 	case <-done:
 		t.Fatal("CloseFor returned before the retired client closed")

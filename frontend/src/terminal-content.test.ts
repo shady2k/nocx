@@ -26375,7 +26375,7 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
     }
   }
 
-  it('mounts no card until the open outlives the grace, then names the call’s own work', async () => {
+  it('mounts no card until the open outlives the grace, then names the terminal being opened', async () => {
     // Promise.withResolvers needs ES2024 and this project targets ES2021.
     let resolve!: (s: SessionFake) => void
     const promise = new Promise<SessionFake>((done) => {
@@ -26395,28 +26395,9 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
       expect(card).not.toBeNull()
       expect(card?.textContent).toContain('Opening your terminal')
       expect(card?.textContent).toContain('192.0.2.57')
-
-      // The backend's account of the work inside THIS call replaces the
-      // title and adds the numbers — the same words the Operations row uses.
-      clientFake._fireOperationRow({
-        callID: 7,
-        title: 'Copying the nocx helper',
-        done: 3_200_000,
-        total: 15_300_000,
-        machine: 'root@192.0.2.57',
-      })
-      expect(card?.textContent).toContain('Copying the nocx helper')
-      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
-
-      // A ROW ABOUT ANOTHER CALL IS NOT THIS PANE'S (somebody else's install).
-      clientFake._fireOperationRow({
-        callID: 99,
-        title: 'Copying the nocx helper',
-        done: 1,
-        total: 15_300_000,
-        machine: 'other@elsewhere',
-      })
-      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
+      expect(tab.pane.querySelector('.term-grid-row')).toBeNull()
+      const cursor = tab.pane.querySelector<HTMLElement>('.term-grid-cursor')
+      expect(cursor === null || cursor.hidden).toBe(true)
 
       // Cancel is the call's own withdrawal, not a second one.
       const button = card?.querySelector('button')

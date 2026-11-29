@@ -33,6 +33,7 @@ package main
 // harness can produce.
 
 import (
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -133,7 +134,7 @@ func (g *hostKeyGate) observe() {
 
 	next, err := g.mint()
 	if err != nil {
-		g.print(hostKeyAnswer("HOSTKEYROTATEFAILED", err.Error(), cue))
+		g.print(hostKeyAnswer("HOSTKEYROTATEFAILED", fmt.Sprint(err), cue))
 		return
 	}
 	g.print(hostKeyAnswer("HOSTKEYROTATED", strconv.Itoa(g.ring.rotate(next)), cue))

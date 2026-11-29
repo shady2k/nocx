@@ -2317,13 +2317,27 @@ describe('the Files panel draws the connection’s helper reason', () => {
     expect(refresh).toHaveBeenCalledWith('pane-ssh')
   })
 
-  it('draws no card while the helper serves', async () => {
-    const app = await mountApp(fakeServices())
+  it('opens the Files tree automatically when a starting helper begins serving', async () => {
+    const open = vi.fn().mockResolvedValue(openFixture())
+    const app = await mountApp(fakeServices({ open }))
     const ssh = app.manager.newSSHPane('p1', 'host.example', 'alice')
+    const starting = sshWith({ state: 'starting', action: 'none' })
+    app.originFor.set(ssh.content, starting)
+    app.setActiveOrigin(starting)
+    showFiles(app)
+
+    await vi.waitFor(() =>
+      expect(
+        app.panel.querySelector('[data-testid="files-helper-axis"]')?.getAttribute('data-helper'),
+      ).toBe('starting'),
+    )
+    expect(open).not.toHaveBeenCalledWith(SSH_ORIGIN.sessionId, '/', 'background')
+    open.mockClear()
     app.originFor.set(ssh.content, SSH_ORIGIN)
     app.setActiveOrigin(SSH_ORIGIN)
-    showFiles(app)
+
     await vi.waitFor(() => expect(app.panel.querySelector('.files-tree')).not.toBeNull())
+    expect(open).toHaveBeenCalledExactlyOnceWith(SSH_ORIGIN.sessionId, '/', 'background')
     expect(app.panel.querySelector('[data-testid="files-helper-axis"]')).toBeNull()
   })
 })

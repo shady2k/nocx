@@ -5,6 +5,8 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -63,8 +65,18 @@ func TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss(t *testing.T) {
 
 			svc := sharedHelperService(t)
 			fake := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
-			first := newCoordinator(t, fake)
-			opened, selected, err := first.reg.OpenHosted(ctx, session.Config{
+			first := newCoordinatorWithoutFar(t, fake)
+			host, portText, err := net.SplitHostPort(destination)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paneBinding := serveFarShellFixture(t, first.reg, fake, proto.SSHDestination{Host: host, Port: port, User: cfg.User})
+			openCtx := context.WithValue(ctx, sshPaneBindingKey{}, paneBinding)
+			opened, selected, err := first.reg.OpenHosted(openCtx, session.Config{
 				Kind: session.KindRemote, Host: destination, Cwd: t.TempDir(),
 				PaneID: "pin-pane", ProfileID: "pin-profile", Remote: cfg,
 			}, "")
@@ -85,7 +97,7 @@ func TestReadoptedGitRefusesAnotherTrustedHostKeyAfterClientLoss(t *testing.T) {
 			}
 			first.quit()
 
-			second := newCoordinator(t, fake)
+			second := newCoordinatorWithoutFar(t, fake)
 			provider := &readoptPinLaneProvider{fakeLaneProvider: fake}
 			second.reg.lanes = provider
 			adopter := &stubAdopter{}

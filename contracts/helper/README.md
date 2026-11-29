@@ -582,9 +582,12 @@ carries a sequence number per connection, which is how a receiver refuses an
 observation that arrives after a newer one; it names exactly the fields its
 state makes true (a stage only while opening, a person only while waiting, a
 cause only when failed or ended, an attempt only while reconnecting); and it
-carries the two measurements a surface shows — `plainShells`, how many shells a
-close would end, and `roundTripMs`/`slow`, the newest probe and its grade. It
-travels on the connection the request arrived on and is never broadcast: a
+carries `plainShells`, how many shells a close would end, and `roundTripMs`/`slow`,
+the newest probe and its grade. `shellReady` is separate: it says this link has
+an accepted, still-open terminal shell or exec channel. A provisional shell
+lease and a shell reached through this link as a jump host do not count. The
+far-helper registry waits for that fact and a non-slow grade before writing a
+missing helper. The notification travels on the connection the request arrived on and is never broadcast: a
 helper serves several coordinators (D12), and another coordinator's pane is not
 this one's to draw.
 

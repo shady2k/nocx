@@ -347,7 +347,7 @@ type writePeerSource struct {
 }
 
 func (*writePeerSource) List() []farhelper.Connection {
-	return []farhelper.Connection{{ID: "files", HostKeyFingerprint: "files", State: hostconn.Connected, Generation: 1, Shells: 1}}
+	return []farhelper.Connection{{ID: "files", HostKeyFingerprint: "files", State: hostconn.Connected, Generation: 1, ShellReady: true}}
 }
 
 func (*writePeerSource) Watch(func(farhelper.Connection)) func() { return func() {} }

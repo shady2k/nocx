@@ -137,7 +137,13 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
-	entries, err := r.inventory(ctx, carrier)
+	release, err := r.registry.admitHelper(carrier.f.fp)
+	if err != nil {
+		return transport.PaneShellReattach{}, false, &transport.PaneShellWait{Reason: fmt.Sprint(err)}
+	}
+	defer release()
+
+	c, entries, err := r.inventory(ctx, carrier)
 	if err != nil {
 		// A WAIT, NEVER A VERDICT (design §5.4, C16): an inventory that timed
 		// out or would not answer says nothing about the shell, so the pane
@@ -187,18 +193,6 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		p.LifecycleApplied = &applied
 	}
 
-	carrier.mu.Lock()
-	c, outcome, connErr := carrier.connectLocked(ctx)
-	carrier.mu.Unlock()
-	if connErr != nil {
-		// The same wait, one step earlier: the helper could not be reached, so
-		// it was not asked.
-		return transport.PaneShellReattach{}, false, &transport.PaneShellWait{Reason: fmt.Sprintf(
-			"reaching the helper that holds this pane's shell: %v", connErr)}
-	}
-	if outcome.State != "" {
-		return transport.PaneShellReattach{}, false, fmt.Errorf("the helper holding this pane's shell refused: %s", outcome.Message)
-	}
 	taken, err := r.pass.readopt(ctx, p, cfg, carrier, c, *mine)
 	if err != nil {
 		if isNoSuchSession(err) {
@@ -208,6 +202,9 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 			r.registry.SessionEnded(sid)
 			return transport.PaneShellReattach{}, false, nil
 		}
+		// The failed attempt may have acquired the writer before losing the
+		// reply. Drop this lane, not the shell or its recorded route.
+		carrier.invalidate(c)
 		// THE SHELL IS LIVE and this coordinator could not take it. Refused
 		// rather than replaced: the shell exists, so a new one beside it is
 		// the second shell C16 forbids, and the pane keeps waiting with the
@@ -241,17 +238,18 @@ func (r *paneShellReattacher) carrierFor(sid session.ID) *hostedShellCarrier {
 // inventory asks the helper once what it holds. A failure is an ERROR and never
 // an empty answer: "the host did not answer" and "the host holds nothing" are
 // the two facts C16 exists to separate.
-func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier) ([]client.SessionEntry, error) {
+func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier) (*client.Client, []client.SessionEntry, error) {
 	carrier.mu.Lock()
 	c, outcome, err := carrier.connectLocked(ctx)
 	carrier.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if outcome.State != "" {
-		return nil, errors.New(outcome.Message)
+		return nil, nil, errors.New(outcome.Message)
 	}
-	return c.Sessions(ctx)
+	entries, err := c.Sessions(ctx)
+	return c, entries, err
 }
 
 // entryFor is this session's row in an inventory, judged by the ONE rule the

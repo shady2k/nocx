@@ -239,19 +239,18 @@ func (f *openForward) serveAccepted(s *Service, c net.Conn) bool {
 		return true
 	}
 	ch := &openChannel{id: id, conn: f.conn, end: c, owner: f}
+	if err := s.registerChannel(ch); err != nil {
+		_ = c.Close()
+		s.log.Warn("ssh: forwarded connection dropped", "forward", f.id.String(), "error", err)
+		return true
+	}
 	if !f.track(id) {
 		// The listener was cancelled between Accept and here. The connection
 		// belongs to a forward that is over, and handing it to a caller that
 		// has already been told the listener ended would be a stream nobody
 		// can address.
-		_ = c.Close()
+		_ = ch.finish("", nil)
 		return false
-	}
-	if err := s.registerChannel(ch); err != nil {
-		f.forget(id)
-		_ = c.Close()
-		s.log.Warn("ssh: forwarded connection dropped", "forward", f.id.String(), "error", err)
-		return true
 	}
 	// The announcement goes out BEFORE the pump starts, under the host's one
 	// writer mutex (see the file header): the coordinator cannot have a byte
@@ -303,8 +302,8 @@ func (f *openForward) finish(s *Service, cause string) {
 		f.channels = nil
 		f.mu.Unlock()
 		for _, id := range live {
-			if ch := s.takeChannel(id); ch != nil {
-				ch.finish(cause, nil)
+			if ch := s.channel(id); ch != nil {
+				_ = ch.finish(cause, nil)
 			}
 		}
 		_ = f.pool.Close()

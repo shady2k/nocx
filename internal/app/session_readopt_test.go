@@ -368,6 +368,13 @@ type coordinator struct {
 
 func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 	t.Helper()
+	c := newCoordinatorWithoutFar(t, provider)
+	serveFarShellFixture(t, c.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"})
+	return c
+}
+
+func newCoordinatorWithoutFar(t *testing.T, provider *fakeLaneProvider) *coordinator {
+	t.Helper()
 	source := stubArtifacts(t)
 	store, _ := testConsentStores(t)
 	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
@@ -419,6 +426,9 @@ func (c *coordinator) quit() {
 	// package's own end-of-run dump named (nocx-1ebrs.66.1.29).
 	endSessions(c.sess)
 	endHelperChannels(c.reg)
+	if c.reg.far != nil {
+		c.reg.far.Close()
+	}
 	c.provider.awaitClosedPeers(c.t)
 }
 
@@ -430,6 +440,7 @@ func openHostedFixture(t *testing.T, c *coordinator, paneID string, beforeStart 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: "conn"})
 	opened, selected, err := c.reg.OpenHosted(ctx, session.Config{
 		Kind: session.KindRemote, Host: "host.example", Cwd: t.TempDir(),
 		PaneID: paneID, ProfileID: "profile-1",

@@ -137,6 +137,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -1020,6 +1021,7 @@ type sessionState struct {
 	cols    uint16
 	rows    uint16
 	master  *os.File
+	process *os.Process
 	started bool
 	// ptyReq records whether a pty-req preceded the command request. sshd
 	// treats the pty as an option on the session: a client that wants a
@@ -1092,13 +1094,10 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
 					// sshd's window-change would silently do nothing. A
 					// running shell would then keep the pty-req's size while
 					// the client's screen had the new one.
-					master := st.master
-					st.mu.Unlock()
-					if master != nil {
-						rows := clampU16(w.Rows)
-						cols := clampU16(w.Cols)
-						_ = pty.Setsize(master, &pty.Winsize{Rows: rows, Cols: cols})
+					if st.master != nil {
+						_ = pty.Setsize(st.master, &pty.Winsize{Rows: st.rows, Cols: st.cols})
 					}
+					st.mu.Unlock()
 				}
 				_ = req.Reply(true, nil)
 			case "shell":
@@ -1145,6 +1144,16 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
 		}
 	}()
 	<-done
+	// The request stream ends on full channel close, not on stdin EOF.
+	// Hang up the shell before closing the PTY: a blocked master read can
+	// hold the fd open, and not every kernel hangs up the shell on close.
+	st.mu.Lock()
+	if st.process != nil {
+		_ = st.process.Signal(syscall.SIGHUP)
+		_ = st.master.Close()
+		st.master = nil
+	}
+	st.mu.Unlock()
 	_ = ch.Close()
 }
 
@@ -1331,7 +1340,6 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 		return
 	}
 	st.mu.Lock()
-	st.master = master
 	cols, rows := st.cols, st.rows
 	st.mu.Unlock()
 	_ = pty.Setsize(slave, &pty.Winsize{Rows: rows, Cols: cols})
@@ -1372,6 +1380,9 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	// The child holds the slave through its stdio fds; the parent's copy is
 	// closed so the child's exit produces EOF on the master.
 	_ = slave.Close()
+	st.mu.Lock()
+	st.master, st.process = master, cmd.Process
+	st.mu.Unlock()
 
 	go func() {
 		_, _ = io.Copy(ch, master)
@@ -1398,7 +1409,13 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 			false,
 			gossh.Marshal(struct{ Status uint32 }{Status: uint32(code)}), // #nosec G115 — clamped non-negative just above.
 		)
-		_ = master.Close()
+		st.mu.Lock()
+		if st.master != nil {
+			_ = st.master.Close()
+			st.master = nil
+		}
+		st.process = nil
+		st.mu.Unlock()
 		_ = ch.Close()
 	}()
 	go func() {
@@ -1423,9 +1440,8 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 		//
 		// So NOTHING HAPPENS HERE, which is also what a real sshd does: this
 		// session has a PTY, a PTY cannot be half-closed, and OpenSSH answers
-		// a client stdin EOF on a pty session by simply ceasing to write. The
-		// master belongs to the exit goroutine above, which closes it once
-		// the child is reaped.
+		// a client stdin EOF on a pty session by simply ceasing to write.
+		// A full channel close instead ends the request loop in handleSession.
 		//
 		// The cost is stated rather than hidden: a command that READS stdin
 		// would now wait for input that can never arrive. Every caller of

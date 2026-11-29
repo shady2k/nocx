@@ -38,6 +38,7 @@ import (
 type reattachFixture struct {
 	coordinator *coordinator
 	svc         *helpersession.Service
+	spawner     *scriptedSpawner
 	tp          *transport.WSServer
 	binding     string
 	paneID      string
@@ -46,9 +47,10 @@ type reattachFixture struct {
 
 func newReattachFixture(t *testing.T) *reattachFixture {
 	t.Helper()
+	spawner := &scriptedSpawner{}
 	svc := helpersession.New(helpersession.Options{
 		Generation: proto.GenerationID(syntheticArtifactHash),
-		Spawner:    &scriptedSpawner{},
+		Spawner:    spawner,
 		Log:        discardLogger(t),
 	})
 	// The daemon ends with the test that started it, so the sessions it holds
@@ -63,7 +65,7 @@ func newReattachFixture(t *testing.T) *reattachFixture {
 	}
 	t.Cleanup(func() { _ = tp.Stop(context.Background()) })
 	return &reattachFixture{
-		coordinator: first, svc: svc, tp: tp,
+		coordinator: first, svc: svc, spawner: spawner, tp: tp,
 		binding: binding.SessionID, paneID: binding.PaneID,
 		reattacher: &paneShellReattacher{
 			registry: first.reg,
@@ -313,6 +315,7 @@ func TestAReconnectSurvivesTransportLossThroughAgentApprovalWiring(t *testing.T)
 	// redial and reattach.
 	f.lose(t)
 	approval.SessionTransportLost(f.binding)
+	f.coordinator.provider.awaitClosedPeers(t)
 
 	taken, took, err := f.reattacher.ReattachPaneShell(context.Background(), f.spec(f.binding), f.route())
 	if err != nil {
@@ -324,6 +327,13 @@ func TestAReconnectSurvivesTransportLossThroughAgentApprovalWiring(t *testing.T)
 	after, stillThere := shellOnHost(t, f.svc, f.binding)
 	if !stillThere || after.startedAt != before.startedAt {
 		t.Fatalf("shell changed across transport loss: before=%+v after=%+v", before, after)
+	}
+
+	f.spawner.mu.Lock()
+	spawns := f.spawner.spawned
+	f.spawner.mu.Unlock()
+	if spawns != 1 {
+		t.Fatalf("reconnect spawned %d shells in total, want only the original shell", spawns)
 	}
 
 	// An authoritative SessionEnded still retires the carrier.

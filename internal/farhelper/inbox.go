@@ -13,6 +13,7 @@ type entryInbox struct {
 	freeze      uint64
 	freezeAck   chan struct{}
 	thaw        uint64
+	invalidate  bool
 	lost        *client.Client
 	close       bool
 	serial      uint64
@@ -68,8 +69,13 @@ func (e *entry) freeze() <-chan struct{} {
 	return done
 }
 
-func (e *entry) thaw() {
-	e.enqueue(func(in *entryInbox) { in.serial++; in.thaw = in.serial; in.inputs++ }, true)
+func (e *entry) thaw(invalidate bool) {
+	e.enqueue(func(in *entryInbox) {
+		in.serial++
+		in.thaw = in.serial
+		in.invalidate = in.invalidate || invalidate
+		in.inputs++
+	}, true)
 }
 
 func (e *entry) clientLost(peer *client.Client) {
@@ -82,24 +88,37 @@ func (e *entry) drainInbox() bool {
 	in := e.inbox
 	e.inbox = entryInbox{}
 	e.inboxMu.Unlock()
-	if in.freezeAck != nil {
-		defer close(in.freezeAck)
+	if in.freeze != 0 {
+		e.accept(event{kind: eventFreeze})
+		e.freezeAcks = append(e.freezeAcks, in.freezeAck)
 	}
-	if in.close {
+	if in.thaw > in.freeze {
+		e.accept(event{kind: eventThaw, invalidate: in.invalidate, peer: e.confirmedClient()})
+		e.finishFrozenClients()
+		e.accept(e.checkInputs())
+	}
+	if e.frozen && e.ctx.Err() == nil {
+		// State may move while the inventory is being taken, but it must
+		// not retire the clients the uninstall is about to enumerate.
+		e.closeAfterThaw = e.closeAfterThaw || in.close
+		if in.observation != nil {
+			e.afterThaw = in.observation
+		}
+		return false
+	}
+	if in.close || e.closeAfterThaw {
 		e.accept(event{kind: eventClose})
 		return true
 	}
+	if in.observation == nil && e.afterThaw != nil {
+		in.observation = e.afterThaw
+		in.interrupted = true
+	}
+	e.afterThaw = nil
 	if in.observation != nil {
 		e.accept(event{kind: eventObserve, conn: *in.observation, interrupted: in.interrupted})
 	}
 	if in.inputs != 0 {
-		e.accept(e.checkInputs())
-	}
-	if in.freeze != 0 {
-		e.accept(event{kind: eventFreeze})
-	}
-	if in.thaw > in.freeze {
-		e.accept(event{kind: eventThaw})
 		e.accept(e.checkInputs())
 	}
 	if in.lost != nil {

@@ -46,13 +46,17 @@ type Carrier struct {
 	client *ssh.RealClient
 	log    log.Logger
 	conns  *hostconn.Manager
+	clock  hostconn.Clock
 }
 
 // Options is what a caller decides about the carrier's connection manager.
 type Options struct {
-	// Clock is the supervisor's time source; nil is the process's.
-	Clock   hostconn.Clock
-	Attempt hostconn.AttemptRunner
+	// Clock schedules supervisor policy; nil is the process clock.
+	Clock hostconn.Clock
+	// ProbeClock measures the carrier's wire round trip. The process clock is
+	// the default, independently of how the supervisor schedules probes.
+	ProbeClock hostconn.Clock
+	Attempt    hostconn.AttemptRunner
 	// Wake is the machine's wake source; nil is ONE WITH NO SIGNAL, which is
 	// what a test driving its own signal wants. The production constructor
 	// (New) supplies internal/wakesource's.
@@ -74,7 +78,10 @@ func New(client *ssh.RealClient, logger log.Logger) *Carrier {
 // source, not by waiting (design §10), and the policy being asserted is the
 // supervisor's.
 func NewWithOptions(client *ssh.RealClient, logger log.Logger, opts Options) *Carrier {
-	c := &Carrier{client: client, log: logger}
+	if opts.ProbeClock == nil {
+		opts.ProbeClock = hostconn.RealClock{}
+	}
+	c := &Carrier{client: client, log: logger, clock: opts.ProbeClock}
 	c.conns = hostconn.NewManager(c, logger,
 		hostconn.WithClock(opts.Clock), hostconn.WithWakeSource(opts.Wake), hostconn.WithAttempt(opts.Attempt))
 	return c
@@ -260,7 +267,7 @@ func (c *Carrier) Dial(ctx context.Context, plan hostconn.Plan, sink hostconn.Ev
 		sink(dialFailure(err))
 		return nil, err
 	}
-	return newLink(pooled, lookFor(spec, hops)), nil
+	return newLink(pooled, lookFor(spec, hops), c.clock), nil
 }
 
 // dialFailure is what the machine is told about a dial that failed. It is the

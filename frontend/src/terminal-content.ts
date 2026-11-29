@@ -3362,19 +3362,13 @@ export class TerminalContent extends BasePaneContent {
   // ── The pane's own account of a slow open (nocx-q9od5) ──────────────────
   /** The card, once the open has outlived the grace below. */
   private _openingCard: OpeningCardHandle | null = null
-  /** The call the card is about: its id names the work the backend reports
-   *  inside it, and its cancel is what the card's button presses. */
+  /** The pending open that the card's Cancel button withdraws. */
   private _openingCall: PendingCallView | null = null
   /** The grace before the card is drawn. An open that finishes sooner than
    *  this — every local pane, every repeat ssh open — shows no card rather
    *  than one that flickers; an open that lasts is what the card is for. */
   private static readonly OPENING_CARD_GRACE_MS = 300
   private _openingTimer: ReturnType<typeof setTimeout> | null = null
-  private _openingUnsubs: (() => void)[] = []
-  /** The install progress the backend last reported for THIS call, so a frame
-   *  that arrives before the card is mounted still reaches it. */
-  private _openingProgress: { done: number; total: number } | undefined
-
   /** The dispatcher's announce, handed to the client so the card can name its
    *  own call and cancel it. Bound once, in the constructor, so the identity
    *  the client keeps is stable. */
@@ -3384,25 +3378,16 @@ export class TerminalContent extends BasePaneContent {
 
   private _beginOpeningStatement(): void {
     this._endOpeningStatement()
-    this._openingProgress = undefined
-    this._openingUnsubs.push(
-      this.client.onOperationRow((row) => {
-        if (this._openingCall === null || row.callID !== this._openingCall.id) return
-        this._openingProgress = row.total > 0 ? { done: row.done, total: row.total } : undefined
-        this._openingCard?.set(this._openingState(row.title))
-      }),
-    )
     this._openingTimer = setTimeout(() => {
       this._openingTimer = null
       this._showOpeningCard()
     }, TerminalContent.OPENING_CARD_GRACE_MS)
   }
 
-  private _openingState(title?: string): OpeningCardState {
+  private _openingState(): OpeningCardState {
     return {
-      title: title ?? t('operations.waiting.open', 'Opening your terminal'),
+      title: t('operations.waiting.open', 'Opening your terminal'),
       host: this._openingDestination(),
-      progress: this._openingProgress,
       onCancel: () => this._openingCall?.cancel(),
     }
   }
@@ -3432,8 +3417,6 @@ export class TerminalContent extends BasePaneContent {
       clearTimeout(this._openingTimer)
       this._openingTimer = null
     }
-    for (const stop of this._openingUnsubs) stop()
-    this._openingUnsubs = []
     this._openingCard?.dispose()
     this._openingCard = null
     this._openingCall = null

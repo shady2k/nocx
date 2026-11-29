@@ -129,6 +129,7 @@ type Client struct {
 	waitCh    chan waitResult
 	doneOnce  sync.Once
 	closeOnce sync.Once
+	closeErr  error
 	// closed is this SIDE ending the client, which is deliberately not the same
 	// event as done: Done reports transport loss and never closes on Close, so a
 	// watcher keyed on it alone would outlive every client the coordinator
@@ -159,9 +160,11 @@ type chunkStream struct {
 	buf        []byte
 }
 
-// InstanceID is the helper's self-issued instance id from the hello-ok
-// (D15): recorded and unused, reserved for a later reattach.
+// InstanceID is the helper's self-issued instance ID from hello-ok (D15).
 func (c *Client) InstanceID() string { return c.instanceID }
+
+// BuildHash is the content hash verified during the hello.
+func (c *Client) BuildHash() string { return c.cfg.ExpectHash }
 
 // PeerProcess is a carrier that can name the process at its other end. Only a
 // socket can: it was dialed, so the kernel stamped the peer, while an exec
@@ -332,8 +335,27 @@ func (c *Client) Cancel(id uint64) {
 // happens: this call, or the loss (endLane, which lose reaches). The two are
 // one act and one once — a caller's Close after a loss closes nothing twice.
 func (c *Client) Close() error {
-	c.endLane()
-	return nil
+	return c.endLane()
+}
+
+// CloseConfirmed closes the SSH carrier and requires its close acknowledgement.
+// In particular, a locally closed or lost byte stream does not prove that
+// the remote SSH channel closed. The channel ID stays available for retries.
+func (c *Client) CloseConfirmed(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if lane, ok := c.conn.(*LaneConn); ok {
+		if err := CloseLaneConfirmed(ctx, lane); err != nil {
+			return err
+		}
+		c.closeOnce.Do(func() {
+			c.stopLossWatch()
+			c.cancelReverse()
+		})
+		return nil
+	}
+	return c.endLane()
 }
 
 // endLane ends the lane this client rides, once, whichever of the two ends
@@ -354,7 +376,7 @@ func (c *Client) Close() error {
 // ci-linux's stand leak caught: the fake helper process behind the lane was
 // still serving after every test had ended, because nothing ever closed the
 // lane the test's lost client rode.
-func (c *Client) endLane() {
+func (c *Client) endLane() error {
 	c.closeOnce.Do(func() {
 		// Closing ends the connection, which is the end of every reverse
 		// handler's lifetime too (reverse.go). Cancelled here as well as in
@@ -369,8 +391,9 @@ func (c *Client) endLane() {
 		// process (nocx-1ebrs.66.1.29: 81 of them on ci-linux, 121 with
 		// nocx_local_ssh).
 		c.stopLossWatch()
-		_ = c.conn.Close()
+		c.closeErr = c.conn.Close()
 	})
+	return c.closeErr
 }
 
 // stopLossWatch ends the goroutine Dial started to watch this lane's loss. It
@@ -472,7 +495,7 @@ func (c *Client) lose(reason error) {
 		// what a lane left open behind a lost client costs). LAST, so a
 		// reader released above cannot meet a carrier that is already closed
 		// and read that as a second, unexplained end.
-		c.endLane()
+		_ = c.endLane() // The client already reports the transport loss.
 	})
 }
 

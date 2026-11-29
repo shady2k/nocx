@@ -87,7 +87,7 @@ func TestPaneHelperAxisRefreshDelegatesToRegistry(t *testing.T) {
 	driver.Bind("pane-1", "conn-a")
 	source.Observe(farhelper.Connection{
 		ID: "conn-a", Destination: proto.SSHDestination{Host: "far.example", Port: 22, User: "dev"},
-		HostKeyFingerprint: "SHA256:far", Generation: 1, State: hostconn.Connected, Shells: 1,
+		HostKeyFingerprint: "SHA256:far", Generation: 1, State: hostconn.Connected, ShellReady: true,
 	})
 	waittest.WaitFor(t, "the pane's helper to serve", func() bool {
 		return out.last().Helper.State == panedriver.HelperServing
@@ -133,7 +133,7 @@ func TestTheFarHelpersAxisReachesThePaneThroughTheAdapter(t *testing.T) {
 		Destination:        proto.SSHDestination{Host: "far.example", Port: 22, User: "dev"},
 		HostKeyFingerprint: "SHA256:far",
 		State:              hostconn.Connected,
-		Shells:             1,
+		ShellReady:         true,
 	})
 	registry := farhelper.New(farhelper.Config{Connections: source, Log: farHelperTestLogger(t)})
 	defer registry.Close()

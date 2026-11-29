@@ -1049,6 +1049,7 @@ func New(opts ...Option) (*App, error) {
 	})
 	helperFactory := helperGitFactory(farHelpers, func() *panedriver.Driver { return localOpener.paneConnections() })
 	helperReg := newHostedShellRegistry(sshLeases, helperartifacts.DefaultSource, helperConsent, slogger)
+	helperReg.far = farHelpers
 	helperReg.tools = overHelper
 	helperReg.modes = hostModes
 	helperReg.registry = sess
@@ -1619,7 +1620,7 @@ func New(opts ...Option) (*App, error) {
 		// closes every live helper channel on a machine before
 		// shell.footprint.helperUninstall removes its install directory —
 		// no helper may be running out of a directory being deleted.
-		transport.WithHelperChannelCloser(farHelperCloser{far: farHelpers, reg: helperReg}),
+		transport.WithHelperChannelCloser(farHelperCloser{far: farHelpers, reg: helperReg, installs: helperInstalls, probe: overHelper.probeUninstallGeneration}),
 		// The helper-removal capability (remote-helper design D25):
 		// *ssh.RealClient satisfies transport.RemoteHelperUninstaller
 		// without an adapter — the signatures are identical. The

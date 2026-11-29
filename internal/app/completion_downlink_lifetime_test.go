@@ -412,8 +412,8 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheLocalRoute(t *tes
 
 // TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime is the same
 // criterion on the REMOTE open: a pane opened on another machine's helper,
-// through the shipped composition (helperRegistry.OpenHosted →
-// openHoldingLease's DesiredHelper arm → openFarHelper), with the renderer
+// through the shipped carrier (helperRegistry.OpenHosted → openFarHelper)
+// when the connection's helper is already serving, with the renderer
 // dropping exactly as it does locally.
 //
 // It is a separate test because it is a separate WIRING, and that is what
@@ -439,8 +439,10 @@ func TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime(t *testing.T) {
 	pub.SetEmitter(emitter)
 	reg.lifecycle = pub
 
+	binding := serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"})
 	// THE REQUEST CONTEXT, as production holds it for a remote open too.
-	openCtx, disconnect := context.WithCancel(context.Background())
+	openCtx, disconnect := context.WithCancel(context.WithValue(t.Context(), sshPaneBindingKey{}, binding))
+	defer disconnect()
 	opened, selected, err := reg.OpenHosted(openCtx, session.Config{
 		Kind: session.KindRemote, Host: "host.example", Cwd: t.TempDir(),
 		PaneID: "pane-far-1", ProfileID: "profile-1",

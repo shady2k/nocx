@@ -98,11 +98,13 @@ type event struct {
 	inputs      inputs
 	interrupted bool
 	peer        *client.Client
+	invalidate  bool
 	result      stepResult
 	now         time.Duration
 }
 type stepResult struct {
 	kind                     stepKind
+	fingerprint              string
 	generation, revision, id uint64
 	probedPlatform           Platform
 	build                    Installed
@@ -207,10 +209,24 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			s.action = ActionNone
 		}
 	case eventFreeze:
-		interrupt()
+		fx.cancel = true
+		s.working = false
+		s.workID++
 		s.frozen = true
 	case eventThaw:
+		if s.client != nil && ev.peer == s.client {
+			retire()
+		}
 		s.frozen = false
+		if ev.invalidate {
+			s.installed = nil
+			s.platform = nil
+			s.found = false
+			s.everServed = false
+		}
+		if s.client == nil && s.phase == phaseServing {
+			retire()
+		}
 	case eventRefresh:
 		if s.phase != phaseAbsent && s.installed != nil && !s.frozen && s.conn.State == hostconn.Connected {
 			s.attempt = 0
@@ -319,7 +335,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 				fx.step = stepProbe
 			case !s.found:
 				fx.step = stepFind
-			case !s.conn.Slow && s.conn.Shells > 0:
+			case !s.conn.Slow && s.conn.ShellReady:
 				fx.step = stepInstall
 			default:
 				return s, fx
@@ -387,6 +403,10 @@ type entry struct {
 	stopped         chan struct{}
 	ready           chan struct{}
 	active          int
+	freezeAcks      []chan struct{}
+	uninstall       uninstallInbox
+	afterThaw       *Connection
+	closeAfterThaw  bool
 	results         chan stepResult
 	lastStatus      Status
 	ctx             context.Context
@@ -401,12 +421,7 @@ func newEntry(r *Registry, c Connection) *entry {
 	e.decisionState, _ = transition(e.decisionState, event{kind: eventObserve, conn: c})
 	return e
 }
-func (e *entry) start() { go e.run() }
-func (e *entry) fingerprint() string {
-	e.inboxMu.Lock()
-	defer e.inboxMu.Unlock()
-	return e.ingress.HostKeyFingerprint
-}
+func (e *entry) start()                { go e.run() }
 func (e *entry) connectedLocked() bool { return e.haveConn && e.conn.State == hostconn.Connected }
 func (e *entry) notify() {
 	select {
@@ -450,13 +465,13 @@ func (e *entry) accept(ev event) {
 	previous := e.client
 	next, fx := transition(e.decisionState, ev)
 	e.decisionState = next
-	if previous != e.client || e.closed {
+	if previous != e.client || e.closed || ev.kind == eventFreeze || ev.kind == eventThaw {
 		if e.servingCancel != nil {
 			e.servingCancel()
 			e.servingCancel = nil
 			e.servingCtx = nil
 		}
-		if e.client != nil {
+		if e.client != nil && !e.frozen {
 			e.servingCtx, e.servingCancel = context.WithCancel(e.ctx)
 			go e.watchClient(e.client, e.servingCtx)
 		}
@@ -507,8 +522,22 @@ func (e *entry) checkInputs() event {
 func (e *entry) run() {
 	defer func() {
 		e.cancel()
-		// Retirement is complete; late, cancellation-ignoring work is reaped
-		// below, but must not hold close-before-remove acknowledgements.
+		// Registry.Close waits for current peers, but not for a remote step
+		// that ignores shutdown. The uninstall gate still tracks this actor
+		// until its late calls have actually returned.
+		e.finishFrozenClients()
+		e.r.retiring.Done()
+		for e.active > 0 {
+			result := <-e.results
+			e.active--
+			if errors.Is(result.err, ErrUnconfirmedRemoteEffect) {
+				e.r.unconfirmedRemoteEffect(result.fingerprint)
+			}
+			if result.peer != nil {
+				_ = result.peer.Close()
+			}
+		}
+		e.r.actorFinished(e)
 		e.inboxMu.Lock()
 		if e.inbox.freezeAck != nil {
 			close(e.inbox.freezeAck)
@@ -516,22 +545,18 @@ func (e *entry) run() {
 		}
 		close(e.stopped)
 		e.inboxMu.Unlock()
-		e.r.retiring.Done()
-		for e.active > 0 {
-			result := <-e.results
-			e.active--
-			if result.peer != nil {
-				_ = result.peer.Close()
-			}
-		}
+		e.ackFreeze()
 	}()
 	e.accept(e.checkInputs())
 	for {
 		if e.drainInbox() {
 			return
 		}
-		e.accept(e.checkInputs())
-		e.r.decide(e)
+		e.ackFreeze()
+		if !e.frozen {
+			e.accept(e.checkInputs())
+			e.r.decide(e)
+		}
 		e.mu.Lock()
 		wait := e.nextAttemptAt - time.Duration(e.r.cfg.Clock.Now())
 		working := e.working
@@ -565,11 +590,22 @@ func (e *entry) run() {
 
 func (e *entry) receiveResult(result stepResult) bool {
 	e.active--
+	if errors.Is(result.err, ErrUnconfirmedRemoteEffect) {
+		e.r.unconfirmedRemoteEffect(result.fingerprint)
+	}
 	if e.drainInbox() {
 		if result.peer != nil {
 			_ = result.peer.Close()
 		}
 		return true
+	}
+	if e.frozen {
+		if result.peer != nil {
+			e.uninstall.mu.Lock()
+			e.uninstall.late = append(e.uninstall.late, frozenPeer{client: result.peer, fingerprint: result.fingerprint})
+			e.uninstall.mu.Unlock()
+		}
+		return false
 	}
 	e.accept(e.checkInputs())
 	e.accept(event{kind: eventResult, result: result})
@@ -596,7 +632,7 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 	target := Target{ConnectionID: e.id, Destination: s.conn.Destination, HostKeyFingerprint: s.conn.HostKeyFingerprint, Generation: s.conn.Generation}
 	go func() {
 		defer cancel()
-		result := stepResult{kind: kind, generation: s.conn.Generation, revision: s.rev, id: s.workID}
+		result := stepResult{kind: kind, fingerprint: target.HostKeyFingerprint, generation: s.conn.Generation, revision: s.rev, id: s.workID}
 		if ctx.Err() != nil {
 			result.err = ctx.Err()
 		} else {

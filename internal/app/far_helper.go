@@ -42,6 +42,7 @@ import (
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 // farHelperProbe asks the far host what it is over a probe lease on the
@@ -137,29 +138,45 @@ func (i *farHelperInstall) Find(ctx context.Context, target farhelper.Target, pl
 }
 
 func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target, platform farhelper.Platform) (farhelper.Installed, error) {
-	conn, err := i.over.openInstallFor(ctx, proto.OpenChannelParams{
+	// An acknowledged SFTP open gives the install a channel to drain even
+	// when the write itself was interrupted before it began.
+	conn, err := i.over.openInstallFor(context.WithoutCancel(withoutOpenSSHTarget(ctx)), proto.OpenChannelParams{
 		HostKeyFingerprint: target.HostKeyFingerprint,
 		Destination:        target.Destination,
 		Kind:               proto.ChannelSFTP,
 		AcceptOnTrust:      false,
 	})
 	if err != nil {
+		if errors.Is(err, helperclient.ErrLost) {
+			return farhelper.Installed{}, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, err)
+		}
 		return farhelper.Installed{}, classifyFarHelperRefusal(err)
 	}
 	defer func() { _ = conn.Close() }()
+	if canceled := ctx.Err(); canceled != nil {
+		return farhelper.Installed{}, canceled
+	}
 	home, err := conn.Home()
 	if err != nil {
 		return farhelper.Installed{}, fmt.Errorf("remote home: %w", err)
 	}
 	var opts []deploy.Option
+	var inflateUnconfirmed error
 	if i.inflate(ctx, target, "") == nil {
 		opts = append(opts, deploy.WithInflate(func(ctx context.Context, file string) error {
-			return i.inflate(ctx, target, file)
+			inflateErr := i.inflate(ctx, target, file)
+			if errors.Is(inflateErr, helperclient.ErrLost) {
+				inflateUnconfirmed = errors.Join(farhelper.ErrUnconfirmedRemoteEffect, inflateErr)
+			}
+			return inflateErr
 		}))
 	}
 	command, hash, err := deploy.Ensure(ctx, installFS{conn}, i.source, home, deploy.Platform{
 		GOOS: platform.GOOS, GOARCH: platform.GOARCH,
 	}, nil, opts...)
+	if inflateUnconfirmed != nil {
+		return farhelper.Installed{}, inflateUnconfirmed
+	}
 	if err != nil {
 		return farhelper.Installed{}, classifyFarHelperRefusal(err)
 	}
@@ -206,6 +223,11 @@ func (i *farHelperInstall) inflate(ctx context.Context, target farhelper.Target,
 		return err
 	}
 	defer func() { _ = lease.Close() }()
+	// This command writes the inflated file. A request withdrawal is not
+	// evidence that gzip exited; let the actual process result settle.
+	if file != "" {
+		ctx = context.WithoutCancel(withoutOpenSSHTarget(ctx))
+	}
 	result, err := lease.Inflate(ctx, file)
 	if err != nil {
 		return err
@@ -224,25 +246,36 @@ type farHelperDial struct {
 }
 
 func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, installed farhelper.Installed) (*helperclient.Client, error) {
-	lane, err := d.over.openLaneFor(ctx, proto.LaneParams{
+	dialCtx := ctx
+	if target.ConnectionID != "" {
+		// A withdrawn ssh.lane call can still have opened a bridge on the helper.
+		// FreezeFor bounds the caller's wait for background work without mistaking
+		// an abandoned request for proof of no remote work.
+		dialCtx = context.WithoutCancel(withoutOpenSSHTarget(ctx))
+	}
+	lane, err := d.over.openLaneFor(dialCtx, proto.LaneParams{
 		HostKeyFingerprint: target.HostKeyFingerprint,
 		Destination:        target.Destination,
 		Machine:            proto.Machine{Dir: installed.Dir},
 		Generation:         proto.GenerationID(installed.Generation),
 	})
 	if err != nil {
+		if errors.Is(err, helperclient.ErrLost) {
+			return nil, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, err)
+		}
 		return nil, classifyFarHelperRefusal(err)
 	}
-	peer, err := helperclient.Dial(ctx, helperclient.Config{
-		Exec:       lane,
-		ExpectHash: installed.Generation,
-		Log:        d.log,
-	})
+	peer, err := helperclient.Dial(dialCtx, helperclient.Config{Exec: lane, ExpectHash: installed.Generation, Log: d.log})
 	if err != nil {
-		_ = lane.Close()
+		if closeErr := helperclient.CloseLaneConfirmed(dialCtx, lane); closeErr != nil {
+			return nil, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, closeErr)
+		}
 		return nil, classifyFarHelperDial(err)
 	}
-	d.reportStrandedTemporaries(ctx, target, peer)
+	// An uninstall probe checks a recorded generation, not a live connection.
+	if target.ConnectionID != "" && ctx.Err() == nil {
+		d.reportStrandedTemporaries(ctx, target, peer)
+	}
 	return peer, nil
 }
 
@@ -299,9 +332,8 @@ func classifyFarHelperRefusal(err error) error {
 }
 
 // classifyFarHelperDial is classifyFarHelperRefusal plus the handshake states
-// only a dial can answer: a peer that is not our helper and one that never
-// answered are both "the host refused to run this", which is what a person
-// acts on.
+// only a dial can answer. The background axis reports these as exec refusals;
+// uninstall still needs to distinguish a bridge that confirms no helper is serving.
 func classifyFarHelperDial(err error) error {
 	switch {
 	case err == nil:
@@ -309,7 +341,7 @@ func classifyFarHelperDial(err error) error {
 	case errors.Is(err, helperclient.ErrNotOurHelper),
 		errors.Is(err, helperclient.ErrSentinelTimeout),
 		errors.Is(err, helperclient.ErrHelperNotServing):
-		return fmt.Errorf("%w: %v", farhelper.ErrExecForbidden, err)
+		return fmt.Errorf("%w: %w", farhelper.ErrExecForbidden, err)
 	}
 	return classifyFarHelperRefusal(err)
 }
@@ -367,8 +399,8 @@ func (h *sshOverHelper) openLaneFor(ctx context.Context, params proto.LaneParams
 // carries the same generation, on the wire since protocol 30), so a decision's
 // fence is the transport's own number rather than a local count of
 // transitions: a reconnect under a stall and a replaced link are no longer the
-// same event here either. PlainShells is the same record's count of shells
-// that would end, for every connection including one no pane rides.
+// same event here either. ShellReady reports an accepted shell channel on
+// that link, not the count of provisional or routed shell holds.
 //
 // # A helper that restarted is a new epoch
 //
@@ -625,7 +657,7 @@ func (f *farHelperConnections) foldLocked(ev proto.ConnectionStateEvent, destina
 	c.Generation = ev.Generation
 	c.State = farHelperKind(ev.State)
 	c.Slow = ev.Slow
-	c.Shells = ev.PlainShells
+	c.ShellReady = ev.ShellReady
 	f.conns[c.ID] = c
 	watchers := f.snapshotLocked()
 	for _, fn := range watchers {
@@ -742,27 +774,141 @@ func helperAnswersNoSuchOp(err error) bool {
 		(refusal.Code == proto.ErrCodeUnknownOp || refusal.Code == proto.ErrCodeUnknownService)
 }
 
-// farHelperCloser is D25's close-before-remove, with the far helper's clients
-// in it. The transport already asks one value to close a machine's helper
-// channels; this composite answers that question for both owners, so the order
-// (farhelper's clients, then the git/session channels) is stated once.
+// farHelperCloser holds both owners' admission gates from before the first
+// inventory until the caller finishes the file and local store operation.
 type farHelperCloser struct {
-	far *farhelper.Registry
-	reg *helperRegistry
+	far      *farhelper.Registry
+	reg      *helperRegistry
+	installs *consent.InstallStore
+	probe    func(context.Context, string, transport.HelperUninstallRoute, consent.Install) (*helperclient.Client, error)
 }
 
-func (c farHelperCloser) CloseHelpersFor(ctx context.Context, fingerprint string) error {
-	c.far.CloseFor(fingerprint)
-	if err := c.reg.CloseHelpersFor(ctx, fingerprint); err != nil {
-		c.far.FinishFor(fingerprint)
+func (c farHelperCloser) CloseHelpersFor(ctx context.Context, fingerprint string, route transport.HelperUninstallRoute) (err error) {
+	if err = c.reg.reserveHelperClose(fingerprint); err != nil {
 		return err
+	}
+	farReserved := false
+	defer func() {
+		if err != nil {
+			if farReserved {
+				c.far.FinishFor(fingerprint, false)
+			}
+			c.reg.FinishHelpersFor(fingerprint)
+		}
+	}()
+	peers, err := c.far.FreezeFor(ctx, fingerprint)
+	if err != nil {
+		return err
+	}
+	farReserved = true
+	hosted, err := c.reg.helpersForClose(ctx, fingerprint)
+	if err != nil {
+		return err
+	}
+	peers = append(peers, hosted...)
+
+	// The durable footprint can name a daemon left running across a restart.
+	// A bridge to a known generation never starts it; an explicit "not
+	// serving" is evidence of absence, not a transport error.
+	var probes []*helperclient.Client
+	defer func() {
+		for _, peer := range probes {
+			_ = peer.Close()
+		}
+	}()
+	if c.installs != nil {
+		for _, install := range c.installs.All() {
+			if install.Fingerprint != fingerprint {
+				continue
+			}
+			if c.probe == nil {
+				return errors.New("cannot check the recorded helper generation")
+			}
+			peer, probeErr := c.probe(ctx, fingerprint, route, install)
+			if errors.Is(probeErr, helperclient.ErrHelperNotServing) {
+				continue
+			}
+			if probeErr != nil {
+				return fmt.Errorf("check recorded helper generation %s: %w", install.Hash, probeErr)
+			}
+			probes = append(probes, peer)
+		}
+	}
+	peers = append(peers, probes...)
+	if err := closeFarHelperSessions(ctx, peers); err != nil {
+		return err
+	}
+	if err := c.reg.closeHelpersConfirmed(ctx, fingerprint); err != nil {
+		return err
+	}
+	if err := c.far.ConfirmClosedFor(ctx, fingerprint); err != nil {
+		return err
+	}
+	for _, peer := range probes {
+		if err := peer.CloseConfirmed(ctx); err != nil {
+			return fmt.Errorf("confirm close of inventory lane: %w", err)
+		}
 	}
 	return nil
 }
 
-func (c farHelperCloser) FinishHelpersFor(fingerprint string) {
+func closeFarHelperSessions(ctx context.Context, peers []*helperclient.Client) error {
+	type daemonKey struct{ instance, hash string }
+	seen := make(map[daemonKey]bool)
+	seenPeers := make(map[*helperclient.Client]bool)
+	for _, peer := range peers {
+		if seenPeers[peer] {
+			continue
+		}
+		seenPeers[peer] = true
+		id := daemonKey{peer.InstanceID(), peer.BuildHash()}
+		if id.instance != "" && id.hash != "" {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+		}
+		entries, err := peer.Sessions(ctx)
+		if err != nil {
+			return fmt.Errorf("list helper sessions: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.HostSessionID.Generation != id.hash {
+				return fmt.Errorf("helper inventory returned session %s for an unexpected generation", entry.HostSessionID.Session)
+			}
+			if err := peer.CloseSession(ctx, entry.HostSessionID); err != nil {
+				var refusal *helperclient.RefusalError
+				if errors.As(err, &refusal) && refusal.Code == proto.ErrCodeNoSuchSession {
+					continue // The same daemon confirms the session already ended.
+				}
+				return fmt.Errorf("close helper session %s: %w", entry.HostSessionID.Session, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (c farHelperCloser) FinishHelpersFor(fingerprint string, installInvalidated bool) {
+	c.far.FinishFor(fingerprint, installInvalidated)
 	c.reg.FinishHelpersFor(fingerprint)
-	c.far.FinishFor(fingerprint)
+}
+
+func (h *sshOverHelper) probeUninstallGeneration(ctx context.Context, fingerprint string, route transport.HelperUninstallRoute, install consent.Install) (*helperclient.Client, error) {
+	if route.Host == "" {
+		return nil, errors.New("no uninstall profile route")
+	}
+	target, err := h.resolve.ResolveTarget(ctx, route.Host, route.Options...)
+	if err != nil {
+		return nil, err
+	}
+	dest := ssh.WireDestination(target)
+	if identity := fmt.Sprintf("%s@%s:%d", dest.User, dest.Host, dest.Port); install.Identity != identity {
+		return nil, fmt.Errorf("uninstall profile resolves to %s, not recorded route %s", identity, install.Identity)
+	}
+	return (&farHelperDial{over: h, log: h.log}).Dial(ctx, farhelper.Target{
+		HostKeyFingerprint: fingerprint,
+		Destination:        dest,
+	}, farhelper.Installed{Dir: install.Path, Generation: install.Hash})
 }
 
 // paneHelperAxis adapts internal/farhelper's per-connection axis to the source

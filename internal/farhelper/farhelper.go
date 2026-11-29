@@ -126,6 +126,11 @@ func (e *Unavailable) Error() string {
 	return fmt.Sprintf("far helper unavailable: %s (%s)", e.Reason, e.Action)
 }
 
+// ErrUnconfirmedRemoteEffect means a submitted install or dial could not be
+// proven complete. The registry refuses uninstall rather than deleting files
+// under an operation it cannot account for.
+var ErrUnconfirmedRemoteEffect = errors.New("farhelper: remote operation completion could not be confirmed")
+
 // The errors the remote seams answer with. They are this package's own because
 // the composition root's probe and dial already have their own sentinels, and
 // translating them at the adapter is one place rather than a classification
@@ -188,10 +193,11 @@ type Connection struct {
 	// Slow is the transport's quality grade. C9 forbids installing while it is
 	// true.
 	Slow bool
-	// Shells is PlainShells: C9 gates writing the helper until a sound
-	// transport has a shell. A completed install is read-only and may be used
-	// without a shell.
-	Shells int
+	// ShellReady means the server accepted a terminal shell or exec request
+	// on this link and the channel is still open. C9 gates installation on
+	// this fact and healthy quality. Finding and using an existing build
+	// does not require a shell.
+	ShellReady bool
 	// Seq orders observations of one connection. Zero means the source has no
 	// ordering to offer, and the observation is applied as the newest.
 	Seq uint64
@@ -268,13 +274,16 @@ type Registry struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	retiring  sync.WaitGroup
-	publishMu sync.Mutex
-	mu        sync.Mutex
-	entries   map[string]*entry
-	watchers  map[uint64]func(string, Status)
-	nextWatch uint64
-	closed    bool
+	retiring    sync.WaitGroup
+	publishMu   sync.Mutex
+	mu          sync.Mutex
+	entries     map[string]*entry
+	actors      map[*entry]struct{}
+	closing     map[string]map[*entry]<-chan struct{}
+	unconfirmed map[string]bool
+	watchers    map[uint64]func(string, Status)
+	nextWatch   uint64
+	closed      bool
 
 	stopConns    func()
 	stopModes    func()
@@ -298,6 +307,8 @@ func New(cfg Config) *Registry {
 		ctx:      ctx,
 		cancel:   cancel,
 		entries:  make(map[string]*entry),
+		actors:   make(map[*entry]struct{}),
+		closing:  make(map[string]map[*entry]<-chan struct{}),
 		watchers: make(map[uint64]func(string, Status)),
 	}
 	// SUBSCRIBE BEFORE THE LIST, so an observation racing the initial read is
@@ -390,6 +401,30 @@ func (r *Registry) Axis(connectionID string) (Status, bool) {
 	return e.statusLocked(), true
 }
 
+// Serving returns the current serving lease without waiting or starting work.
+// The lease is revoked via its context when the axis leaves serving.
+func (r *Registry) Serving(connectionID string) (*Lease, bool) {
+	e := r.entry(connectionID)
+	if e == nil {
+		return nil, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil || e.statusLocked().State != StateServing || e.client == nil || e.servingCtx == nil || e.installed == nil {
+		return nil, false
+	}
+	if e.servingCtx.Err() != nil {
+		return nil, false
+	}
+	select {
+	case <-e.client.Done():
+		return nil, false
+	default:
+	}
+	installed := *e.installed
+	return &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed, HostKeyFingerprint: e.conn.HostKeyFingerprint}, true
+}
+
 // Acquire answers a lease on the connection's far helper. It waits while the
 // axis is starting, and otherwise answers the client with a context that ends
 // when the axis leaves serving, or *Unavailable with the reason a surface would
@@ -415,8 +450,9 @@ func (r *Registry) Acquire(ctx context.Context, connectionID string) (*Lease, er
 		}
 		switch e.phase {
 		case phaseServing:
-			if e.client != nil && e.servingCtx != nil {
-				lease := &Lease{client: e.client, Ctx: e.servingCtx}
+			if e.client != nil && e.servingCtx != nil && e.installed != nil {
+				installed := *e.installed
+				lease := &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed}
 				e.mu.Unlock()
 				return lease, nil
 			}
@@ -461,50 +497,6 @@ func (r *Registry) Refresh(_ context.Context, connectionID string) error {
 	return nil
 }
 
-// CloseFor ends every client this registry holds for the machine identified by
-// its host-key fingerprint and refuses to dial again until FinishFor. It is
-// D25's close-before-remove half: no helper may be running out of a directory
-// being deleted, and a decision that is mid-install must not redial into one.
-// A dial already in flight that ignores cancellation can still start a helper
-// after this returns; its stale client is closed when the dial finally returns.
-func (r *Registry) CloseFor(fingerprint string) {
-	if fingerprint == "" {
-		return
-	}
-	entries := r.matching(fingerprint)
-	acks := make([]<-chan struct{}, 0, len(entries))
-	for _, e := range entries {
-		acks = append(acks, e.freeze())
-	}
-	for _, ack := range acks {
-		<-ack
-	}
-}
-
-// FinishFor releases the frost CloseFor took. The next decision reads the mode
-// and consent again, so an uninstall that revoked consent answers
-// absent(consent-pending) rather than installing the helper it just removed.
-func (r *Registry) FinishFor(fingerprint string) {
-	if fingerprint == "" {
-		return
-	}
-	for _, e := range r.matching(fingerprint) {
-		e.thaw()
-	}
-}
-
-func (r *Registry) matching(fingerprint string) []*entry {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]*entry, 0, len(r.entries))
-	for _, e := range r.entries {
-		if e.fingerprint() == fingerprint {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
 func (r *Registry) entry(connectionID string) *entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -529,12 +521,15 @@ func (r *Registry) observe(c Connection) {
 	e := r.entries[c.ID]
 	if e == nil {
 		e = newEntry(r, c)
+		r.freezeEntryLocked(c.HostKeyFingerprint, e)
+		r.actors[e] = struct{}{}
 		r.entries[c.ID] = e
 		r.retiring.Add(1)
 		e.start()
 		r.mu.Unlock()
 		return
 	}
+	r.freezeEntryLocked(c.HostKeyFingerprint, e)
 	e.apply(c)
 	r.mu.Unlock()
 }
@@ -605,8 +600,10 @@ func (r *Registry) publish(connectionID string, status Status) {
 // moment the axis leaves serving; the client is this registry's to close, so a
 // holder must not close it.
 type Lease struct {
-	client *client.Client
-	Ctx    context.Context
+	client             *client.Client
+	Ctx                context.Context
+	Installed          Installed
+	HostKeyFingerprint string
 }
 
 // Client reads the registry-owned client. Only Acquire can supply it; a zero

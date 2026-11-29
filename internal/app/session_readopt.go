@@ -276,7 +276,7 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 		return errors.New(refusal)
 	}
 	f := &hostedShellBinding{
-		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account,
+		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account, fp: p.Fingerprint,
 		opts:    append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{dir: path.Dir(p.HelperCommand), generation: p.Generation, command: p.HelperCommand},
 	}
@@ -317,8 +317,13 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
+	release, err := rp.registry.admitHelper(p.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	defer func() {
-		if rp.registry != nil && p.SessionID != "" {
+		if p.SessionID != "" {
 			rp.registry.discardReadoptHelper(session.ID(p.SessionID))
 		}
 	}()
@@ -363,7 +368,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	// helper was installed into, whatever a later layout calls it.
 	f := &hostedShellBinding{
 		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host,
-		account: p.Account, opts: append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
+		account: p.Account, fp: p.Fingerprint, opts: append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{
 			dir:        path.Dir(p.HelperCommand),
 			generation: p.Generation,

@@ -12,15 +12,14 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"path"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/shady2k/nocx/internal/operation/catalog"
-	"github.com/shady2k/nocx/internal/operation/rows"
 
 	"github.com/shady2k/nocx/internal/diagnostics"
+	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/git"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/consent"
@@ -130,12 +129,7 @@ func newHostedShellRegistry(lanes helperInstallProvider, source deploy.ArtifactS
 // failure and the success paths all release exactly once.
 type probeHold struct {
 	lease ssh.DiscoveryConn
-	// hostKey is the machine's host key as the probe's dial confirmed it. It
-	// travels with the hold because the open path needs it after selection —
-	// a profile that trusts the host through known_hosts carries no pin — and
-	// the dialect that confirmed it is the only one that can state it.
-	hostKey string
-	once    sync.Once
+	once  sync.Once
 }
 
 func (h *probeHold) release() {
@@ -143,16 +137,6 @@ func (h *probeHold) release() {
 		return
 	}
 	h.once.Do(func() { _ = h.lease.Close() })
-}
-
-// fingerprint answers the confirmed host key, or "" for a nil hold or a probe
-// that never got a key. Nil-safe because every decline and failure arm carries
-// a nil hold.
-func (h *probeHold) fingerprint() string {
-	if h == nil {
-		return ""
-	}
-	return h.hostKey
 }
 
 // probeHelperPlatformHeld is the same probe with its lease LEFT OPEN, and it is
@@ -205,7 +189,7 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 	if fp, ok := probe.(interface{ HostKeyFingerprint() string }); ok {
 		fingerprint = fp.HostKeyFingerprint()
 	}
-	hold := &probeHold{lease: probe, hostKey: fingerprint}
+	hold := &probeHold{lease: probe}
 	platform, err := deploy.Probe(ctx, probeExec{probe})
 	if err != nil {
 		return hold, fingerprint, deploy.Platform{}, false, err
@@ -214,106 +198,6 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 		return hold, fingerprint, platform, false, aerr
 	}
 	return hold, fingerprint, platform, true, nil
-}
-
-func installHelperAt(ctx context.Context, host string, opts []ssh.ConnectOption, lanes helperInstallProvider, source deploy.ArtifactSource, platform deploy.Platform) (installedHelper, error) {
-	conn, err := lanes.HelperInstallConn(ctx, host, opts...)
-	if err != nil {
-		return installedHelper{}, fmt.Errorf("install lease for %s: %w", host, err)
-	}
-	defer func() { _ = conn.Close() }()
-	home, err := conn.Home()
-	if err != nil {
-		return installedHelper{}, fmt.Errorf("remote home for %s: %w", host, err)
-	}
-	fsys := installFS{conn}
-	progress, endRow := installRowReporter(ctx, installMachine(host, opts))
-	// The row is about the INSTALL and nothing after it: a completed install
-	// has no duration left to show, and the prune below is cleanup rather
-	// than the work the person was watching. Both ends are deferred, so a
-	// failed or cancelled install takes its row with it.
-	defer endRow()
-	// THE INSTALL'S ONE OPTIMISATION: the artifact's own gzip bytes crossing the
-	// link, and the host's gzip writing the file (nocx-evj4b.1.3). Every failure
-	// of this seam — no gzip there, an exec the server refuses — is answered by
-	// the plain upload inside Ensure, so nothing here is a requirement.
-	// AND THE TOOL IS CONFIRMED BEFORE ANYTHING IS SENT: one fixed command, so a
-	// host without gzip installs the plain way instead of paying the compressed
-	// upload first and the decompressed one after it (nocx-evj4b.1.3).
-	var installOpts []deploy.Option
-	if probeErr := lanes.HelperInflate(ctx, host, "", opts...); probeErr == nil {
-		inflate := func(ctx context.Context, path string) error {
-			return lanes.HelperInflate(ctx, host, path, opts...)
-		}
-		installOpts = append(installOpts, deploy.WithInflate(inflate))
-	} else {
-		log.From(ctx).Debug("helper install: the host cannot decompress, sending the artifact plain", "host", host, "error", probeErr)
-	}
-	command, hash, err := deploy.Ensure(ctx, fsys, source, home, platform, progress, installOpts...)
-	if err != nil {
-		return installedHelper{}, err
-	}
-	if err := deploy.Prune(ctx, fsys, home, path.Base(path.Dir(command))); err != nil {
-		return installedHelper{}, fmt.Errorf("prune for %s: %w", host, err)
-	}
-	return installedHelper{dir: path.Dir(command), generation: hash, command: command}, nil
-}
-
-// installRowReporter binds the install's progress to the Operations row the
-// caller's invocation carries (ADR-8eej3e66 §8), and answers a Progress that
-// is nil when nobody is watching. This reporter observes hosted installation;
-// a Git consultation does not install through this registry.
-//
-// The row appears on the FIRST progress the install reports, which is after
-// the completeness check and the removal of an unfinished tree. That is the
-// point of the requirement rather than an accident: an install that is not
-// needed reports nothing, so no row exists for it — and a repeat open of a
-// host whose helper is already complete is therefore silent.
-func installRowReporter(ctx context.Context, machine string) (deploy.Progress, func()) {
-	reporter, ok := rows.ReporterFrom(ctx)
-	if !ok {
-		return nil, func() {}
-	}
-	return func(stage deploy.Stage, written, total int64) {
-		reporter.Show(rows.Row{
-			Kind:    "install",
-			Title:   installRowTitle(stage),
-			Machine: machine,
-			Done:    written,
-			Total:   total,
-		})
-	}, reporter.End
-}
-
-// installRowTitle is what the install is doing, in the person's terms. The
-// stages are the deploy package's closed set; an unknown one says the least it
-// can rather than claiming a stage it is not in.
-func installRowTitle(stage deploy.Stage) string {
-	switch stage {
-	case deploy.StageCopying:
-		return "Copying the nocx helper"
-	case deploy.StageChecking:
-		return "Checking the nocx helper"
-	default:
-		return "Installing the nocx helper"
-	}
-}
-
-// installMachine names the destination the way the rest of the product does
-// (frontend/src/machine-name.ts): user@host, or the bare host when no account
-// is known. The port is not part of that name — the resolver hands this
-// package "host:port" and the tab strip would say "host" — so it is stripped
-// here rather than left for a row to disagree with the tab it came from. The
-// two are one spelling of one machine, and the one the renderer already owns
-// is the authority.
-func installMachine(host string, opts []ssh.ConnectOption) string {
-	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
-		host = h
-	}
-	if account := accountFromOptions(opts); account != "" {
-		return account + "@" + host
-	}
-	return host
 }
 
 // installedHelper is a COMPLETED install of the helper artifact on one host, in
@@ -412,6 +296,7 @@ func (a installFS) Sync(p string) error                     { return a.conn.Sync
 // Carrier loss alone does not end a far session: inventory can reach the same
 // daemon again through a fresh lane without forgetting the hosted entry (D1).
 type helperRegistry struct {
+	far      *farhelper.Registry
 	lifetime *sessionLifetimeSetting
 	lanes    laneProvider
 	install  helperInstallProvider
@@ -482,6 +367,7 @@ type helperRegistry struct {
 	hosts           map[session.ID]*hostedShellCarrier
 	pendingReadopts map[session.ID]*hostedShellCarrier
 	closing         map[string]struct{}
+	admitted        map[string]int
 	// farTools are the far-side tool sockets this registry opened, keyed by the
 	// session each belongs to (nocx-e2bws). They are held HERE rather than by
 	// the hostedShellCarrier because the event that ends them is a session's end and not
@@ -552,6 +438,14 @@ func unacceptedSessionRollback(ctx context.Context) (context.Context, context.Ca
 // what ended the wait. Every other failure keeps its own error: a refusal, a
 // lost connection and a bad request are the far side's answers and already
 // name themselves.
+func (r *helperRegistry) rollbackUnacceptedShell(ctx context.Context, c *client.Client, id client.HostSessionID, host string) {
+	rollbackCtx, cancel := unacceptedSessionRollback(ctx)
+	defer cancel()
+	if err := c.CloseSession(rollbackCtx, id); err != nil && !isNoSuchSession(err) {
+		r.log.Warn("far pane: the unaccepted session could not be confirmed closed", "session", id.Session, "host", host, "error", err)
+	}
+}
+
 func farHelperAnswerError(what string, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -755,7 +649,7 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	}
 	opts := session.SSHOptionsFromConfig(cfg.Remote)
 	endProbe := diagnostics.Stage(ctx, diagnostics.StageProbe)
-	hold, fingerprint, platform, available, err := probeHelperPlatformHeld(ctx, cfg.Host, opts, r.install, r.source)
+	hold, fingerprint, _, available, err := probeHelperPlatformHeld(ctx, cfg.Host, opts, r.install, r.source)
 	endProbe(err)
 	// THE MODE ARRIVES WITH THE FINGERPRINT, and that order is the design
 	// rather than an accident: the record is keyed by the machine's host key,
@@ -804,6 +698,9 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 		cfg.Remote.IntegrationMode = string(mode)
 		return transport.HostedSessionOpen{}, hold, false, nil
 	}
+	if binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding); ok && binding.confirmHostKey != nil {
+		binding.confirmHostKey(fingerprint)
+	}
 	// THE OPEN'S OWN CONFIG CARRIES THE HOST'S ANSWER. Every later reader of
 	// this config takes the mode from it — the local opener's spawn (which
 	// decisions the shell scripts from the mode), the open ack's
@@ -819,7 +716,20 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	)
 	switch resolver.Resolve(Machine{Fingerprint: fingerprint, Mode: mode}) {
 	case DesiredHelper:
-		opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, platform, fingerprint)
+		binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding)
+		if !ok || r.far == nil {
+			return transport.HostedSessionOpen{}, hold, false, nil
+		}
+		release, err := r.admitHelper(fingerprint)
+		if err != nil {
+			return transport.HostedSessionOpen{}, hold, true, err
+		}
+		defer release()
+		lease, ok := r.far.Serving(binding.connectionID)
+		if !ok || fingerprint == "" || lease.HostKeyFingerprint != fingerprint {
+			return transport.HostedSessionOpen{}, hold, false, nil
+		}
+		opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, lease.Installed, fingerprint)
 		return opened, hold, selected, oerr
 	case ConsentRequired:
 		// The key is ALREADY trusted (the probe above just dialed it
@@ -903,51 +813,22 @@ func offeredHostKeyFingerprint(err error) string {
 	return ""
 }
 
-// openFarHelper is the SELECTED arm of the remote route: the far host's own
-// helper is installed if it is not there, reached, and the pane spawned on it.
-//
-// It is a function of its own rather than the rest of openHoldingLease for the
-// reason every extraction in this package is — the interval the hold exists for
-// is then two statements in one small function, rather than one that scrolls
-// past ninety lines of spawn-and-attach. What it takes from the selection is
-// what the selection already decided: the connect options the whole open uses,
-// the platform the probe answered, and the host-key fingerprint it observed
-// (which the open reports back, ADR-0023). Re-deriving any of the three here
-// would be a second answer to "what did the probe say", and on a host whose
-// answer is expensive to obtain that second answer is another login.
-func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, platform deploy.Platform, fingerprint string) (transport.HostedSessionOpen, bool, error) {
+// openFarHelper opens the pane's own lane to an already-serving generation.
+func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string) (transport.HostedSessionOpen, bool, error) {
 	opts = append(append([]ssh.ConnectOption(nil), opts...), ssh.WithHostKeyPin(fingerprint))
-	endInstall := diagnostics.Stage(ctx, diagnostics.StageInstall)
-	installed, err := installHelperAt(ctx, cfg.Host, opts, r.install, r.source, platform)
-	endInstall(err)
-	if err != nil {
-		return transport.HostedSessionOpen{}, true, err
-	}
-	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), opts: opts, install: installed}
+	installed := installedHelper{dir: snapshot.Dir, generation: snapshot.Generation, command: deploy.InstalledBinary(snapshot.Dir)}
+	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
 	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
 	endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
-	h.mu.Lock()
 	c, outcome, err := h.connectLocked(ctx)
-	h.mu.Unlock()
+	if err == nil && outcome.State != "" {
+		err = errors.New(outcome.Message)
+	}
 	endHold(err)
 	if err != nil {
 		return transport.HostedSessionOpen{}, true, err
 	}
-	if outcome.State != "" {
-		return transport.HostedSessionOpen{}, true, errors.New(outcome.Message)
-	}
-	// THE CHANNEL THIS OPEN DIALED IS THE OPEN'S UNTIL THE PANE IS THE
-	// REGISTRY'S (nocx-ouru5.1.8). Every return below used to remember its own
-	// `_ = c.Close()` — four of them — and a helper channel is the one thing on
-	// this path that outlives a failed open: the client is not in `hosts` yet,
-	// so no teardown closes it, and what stays behind is a lane nobody can
-	// reach, a helper on somebody else's machine serving a pane that never
-	// came, and (in a stand) the fake process behind that lane still running
-	// after every test ended. That is the leak ci-linux reported, and the
-	// client it named was dialled exactly here (hostedShellCarrier.connectLocked, from
-	// this function, from a `session.open` over the socket). One defer, armed
-	// by the dial and disarmed by the registration that makes the registry the
-	// owner, is that rule stated once instead of remembered at each return.
+	// Until registration, only this attempt can close the lane on failure.
 	committed := false
 	defer func() {
 		if committed {
@@ -1140,21 +1021,10 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	endSpawn(err)
 	if err != nil {
 		endLifecycleLeg("open-rollback:attach")
-		// A HELPER THAT DID NOT ANSWER THE ATTACH WILL NOT ANSWER THE CLOSE.
-		// Asking anyway would hold the failure for another budget; the
-		// connection ending is what releases the session to the helper's own
-		// unclaimed-session sweep (D1). A CANCELLED OPEN is different: the
-		// helper is answering, and the session is this open's only chance to
-		// name it. The rollback therefore runs on its own bounded context and
-		// says so if the close itself is refused.
-		if !errors.Is(err, context.DeadlineExceeded) {
-			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-			cerr := c.CloseSession(rollbackCtx, entry.HostSessionID)
-			cancelRollback()
-			if cerr != nil {
-				r.log.Warn("far pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
-					"session", entry.HostSessionID.Session, "host", cfg.Host, "error", cerr)
-			}
+		// A claim can name an existing PTY. Closing this attempt's lane
+		// releases its writer without ending a shell we did not create.
+		if claim == "" {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("attach", err)
 	}
@@ -1193,12 +1063,8 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		stopBlockRows()
 		_ = attached.Close()
 		endLifecycleLeg("open-rollback:adopt")
-		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-		cerr := c.CloseSession(rollbackCtx, entry.HostSessionID)
-		cancelRollback()
-		if cerr != nil {
-			r.log.Warn("far pane: the unaccepted session could not be closed after a failed adoption",
-				"session", entry.HostSessionID.Session, "host", cfg.Host, "error", cerr)
+		if claim == "" {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		}
 		return transport.HostedSessionOpen{}, true, err
 	}
@@ -1511,6 +1377,11 @@ func (r *helperRegistry) stageReadoptHelper(ctx context.Context, f *hostedShellB
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, err := r.admitHelper(f.fp)
+	if err != nil {
+		return err
+	}
+	defer release()
 	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
 	h.mu.Lock()
 	_, outcome, err := h.connectLocked(ctx)
@@ -1663,109 +1534,117 @@ func (r *helperRegistry) sessions(ctx context.Context) ([]client.SessionEntry, e
 	return out, nil
 }
 
-// CloseHelpersFor first asks every hosted daemon on the named machine
-// for its sessions and closes each one through the daemon's close-session
-// operation. Only after all those acknowledgements does it close the bridge
-// channels and forget the registry entries. A daemon that cannot enumerate
-// sessions refuses the operation rather than allowing uninstall to delete a
-// live session's executable. The closing interval begins with the fingerprint
-// reservation below and ends at FinishHelpersFor after the caller's uninstall
-// attempt; on a session-close failure this function releases it before returning.
-func (r *helperRegistry) CloseHelpersFor(ctx context.Context, fp string) error {
-	if fp == "" {
-		return nil
-	}
+// admitHelper keeps uninstall from reserving this fingerprint until the
+// attempt has registered its carrier (including pending readopt) or rolled back.
+func (r *helperRegistry) admitHelper(fp string) (func(), error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, closing := r.closing[fp]; closing || (fp == "" && len(r.closing) != 0) {
+		return nil, errors.New("helper uninstall in progress; retry after it finishes")
+	}
+	if r.admitted == nil {
+		r.admitted = make(map[string]int)
+	}
+	r.admitted[fp]++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.admitted[fp]--
+		if r.admitted[fp] == 0 {
+			delete(r.admitted, fp)
+		}
+	}, nil
+}
+
+func (r *helperRegistry) reserveHelperClose(fp string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, alreadyClosing := r.closing[fp]; alreadyClosing {
-		r.mu.Unlock()
 		return errors.New("helper uninstall already in progress")
 	}
+	if r.admitted[fp] != 0 || r.admitted[""] != 0 {
+		return errors.New("a shell is opening or reattaching; retry helper uninstall after it finishes")
+	}
+	if r.closing == nil {
+		r.closing = make(map[string]struct{})
+	}
 	r.closing[fp] = struct{}{}
-	var victims []*hostedShellCarrier
+	return nil
+}
+
+func (r *helperRegistry) helpersOn(fp string) []*hostedShellCarrier {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var helpers []*hostedShellCarrier
 	for _, h := range r.hosts {
 		if h.f.fp == fp {
-			victims = append(victims, h)
+			helpers = append(helpers, h)
 		}
 	}
-	r.mu.Unlock()
-	for _, h := range victims {
-		if err := h.closeSessions(ctx); err != nil {
-			for _, victim := range victims {
-				victim.cancelClosing()
-			}
-			r.FinishHelpersFor(fp)
-			return err
+	for _, h := range r.pendingReadopts {
+		if h.f.fp == fp {
+			helpers = append(helpers, h)
 		}
 	}
+	return helpers
+}
 
-	// closeLocked takes h.mu and calls reg.forget, which re-takes r.mu; the
-	// registry lock is therefore released before closing each helper.
-	for _, h := range victims {
+// helpersForClose freezes the current clients, including staged readoptions,
+// so a CloseSession notification cannot close a lane before the inventory and
+// all session closes have been acknowledged.
+func (r *helperRegistry) helpersForClose(ctx context.Context, fp string) ([]*client.Client, error) {
+	var peers []*client.Client
+	for _, h := range r.helpersOn(fp) {
 		h.mu.Lock()
-		h.closeLocked()
+		h.closing = true
+		c, outcome, err := h.connectLocked(ctx)
 		h.mu.Unlock()
+		if err != nil {
+			return nil, fmt.Errorf("connect helper for session inventory: %w", err)
+		}
+		if outcome.State != "" {
+			return nil, fmt.Errorf("connect helper for session inventory: %s", outcome.Message)
+		}
+		peers = append(peers, c)
+	}
+	return peers, nil
+}
+
+func (r *helperRegistry) closeHelpersConfirmed(ctx context.Context, fp string) error {
+	for _, h := range r.helpersOn(fp) {
+		h.mu.Lock()
+		if h.client == nil {
+			h.mu.Unlock()
+			return errors.New("helper lane is no longer available to confirm its close")
+		}
+		if err := h.client.CloseConfirmed(ctx); err != nil {
+			h.mu.Unlock()
+			return fmt.Errorf("close helper lane: %w", err)
+		}
+		h.client = nil
+		h.dead = true
+		h.mu.Unlock()
+		r.mu.Lock()
+		if r.pendingReadopts[h.f.sid] == h {
+			delete(r.pendingReadopts, h.f.sid)
+		}
+		if r.hosts[h.f.sid] == h {
+			delete(r.hosts, h.f.sid)
+		}
+		r.mu.Unlock()
 	}
 	return nil
 }
 
 func (r *helperRegistry) FinishHelpersFor(fp string) {
+	for _, h := range r.helpersOn(fp) {
+		h.mu.Lock()
+		h.closing = false
+		h.mu.Unlock()
+	}
 	r.mu.Lock()
 	delete(r.closing, fp)
 	r.mu.Unlock()
-}
-
-func (h *hostedShellCarrier) cancelClosing() {
-	h.mu.Lock()
-	h.closing = false
-	h.mu.Unlock()
-}
-
-func (h *hostedShellCarrier) closeSessions(ctx context.Context) error {
-	h.mu.Lock()
-	if h.closing {
-		h.mu.Unlock()
-		return errors.New("helper is already closing")
-	}
-	h.closing = true
-	if h.client == nil && !h.dead {
-		h.closing = false
-		h.mu.Unlock()
-		return nil
-	}
-	c, outcome, err := h.connectLocked(ctx)
-	generation := h.f.install.generation
-	h.mu.Unlock()
-	ok := false
-	defer func() {
-		if !ok {
-			h.cancelClosing()
-		}
-	}()
-	if err != nil {
-		return fmt.Errorf("connect helper for session close: %w", err)
-	}
-	if outcome.State != "" {
-		return fmt.Errorf("connect helper for session close: %s", outcome.Message)
-	}
-	entries, err := c.Sessions(ctx)
-	if err != nil {
-		var refusal *client.RefusalError
-		if errors.As(err, &refusal) &&
-			(refusal.Code == proto.ErrCodeUnknownService || refusal.Code == proto.ErrCodeUnknownOp) {
-			return fmt.Errorf("helper session service unavailable: %w", err)
-		}
-		return fmt.Errorf("list helper sessions: %w", err)
-	}
-	for _, entry := range entries {
-		if entry.HostSessionID.Generation != generation {
-			continue
-		}
-		if err := c.CloseSession(ctx, entry.HostSessionID); err != nil {
-			return fmt.Errorf("close helper session %s: %w", entry.HostSessionID.Session, err)
-		}
-	}
-	ok = true
-	return nil
 }
 
 // hostedShellBinding records the route and install of one hosted shell.
@@ -1807,6 +1686,11 @@ type hostedShellCarrier struct {
 // compares against — because a handle addressed to another generation names
 // nothing there and the helper refuses it.
 func (h *hostedShellCarrier) screenClient(ctx context.Context, sid string) (*client.Client, client.HostSessionID, error) {
+	release, err := h.f.reg.admitHelper(h.f.fp)
+	if err != nil {
+		return nil, client.HostSessionID{}, err
+	}
+	defer release()
 	h.mu.Lock()
 	c, outcome, err := h.connectLocked(ctx)
 	generation := h.f.install.generation
@@ -1867,6 +1751,11 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 // It only redials an entry that had already opened a helper; an unstarted
 // entry must not make inventory claim a helper exists.
 func (h *hostedShellCarrier) inventoryClient(ctx context.Context) (*client.Client, error) {
+	release, err := h.f.reg.admitHelper(h.f.fp)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	scope := catalog.BeginInternal(ctx, catalog.OpInternalHelperGitOpen)
 	defer scope.Complete()
 	h.mu.Lock()
@@ -1890,9 +1779,10 @@ func (h *hostedShellCarrier) inventoryClient(ctx context.Context) (*client.Clien
 func (h *hostedShellCarrier) invalidate(c *client.Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.client != c {
+	if h.client != c || h.closing {
 		return
 	}
+	_ = c.Close()
 	h.client = nil
 	h.dead = true
 }
@@ -1932,12 +1822,17 @@ func dialFailure(err error, host string) (git.OpenOutcome, bool) {
 func (h *hostedShellCarrier) sessionEnded() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.closeLocked()
+	if !h.closing {
+		h.closeLocked()
+	}
 }
 
 func (h *hostedShellCarrier) transportLost() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closing {
+		return
+	}
 	if h.client != nil {
 		_ = h.client.Close()
 	}

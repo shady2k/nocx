@@ -23,7 +23,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +43,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 func TestBridgeLifecycleCarriesOpaqueBytesAndCloses(t *testing.T) {
@@ -423,7 +423,6 @@ type fakeLaneProvider struct {
 	fingerprint string
 	home        string // the install lease's home; default "/home/u"
 	probeFail   error  // when set, DiscoveryConn fails
-	installFail error  // when set, HelperInstallConn fails
 	installPin  string
 	// inflate, when set, is the install's decompression seam; nil refuses it, so
 	// every test that is not about the optimisation installs the plain way
@@ -545,9 +544,6 @@ func (p *fakeLaneProvider) HelperInstallConn(_ context.Context, _ string, opts .
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.installPin = cfg.HostKeyFingerprint
-	if p.installFail != nil {
-		return nil, p.installFail
-	}
 	home := p.home
 	if home == "" {
 		home = "/home/u"
@@ -632,21 +628,6 @@ func newFakeInstallConn(home string) *fakeInstallConn {
 		modes: map[string]iofs.FileMode{},
 		home:  home,
 	}
-}
-
-// hasCompleteInstall reports whether SOME install directory under the
-// helper root carries the completion marker — the marker lives inside the
-// versioned install directory, whose name the test does not need to know.
-func (f *fakeInstallConn) hasCompleteInstall(home string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	root := path.Join(home, ".nocx", "helper") + "/"
-	for p := range f.files {
-		if path.Base(p) == ".install-complete" && strings.HasPrefix(p, root) {
-			return true
-		}
-	}
-	return false
 }
 
 func (f *fakeInstallConn) uploadCount() int {
@@ -1013,9 +994,14 @@ func (syntheticSource) Artifact(_ deploy.Platform) ([]byte, string, error) {
 
 // refusingSource is an ArtifactSource that answers ErrArtifactsNotBuilt —
 // the state of a fresh checkout before `make helpers`.
-type refusingSource struct{}
+type refusingSource struct {
+	onLookup func(deploy.Platform)
+}
 
-func (refusingSource) Artifact(_ deploy.Platform) ([]byte, string, error) {
+func (s refusingSource) Artifact(platform deploy.Platform) ([]byte, string, error) {
+	if s.onLookup != nil {
+		s.onLookup(platform)
+	}
 	return nil, "", helperartifacts.ErrArtifactsNotBuilt
 }
 
@@ -1061,7 +1047,7 @@ func testConsentStoresFor(t *testing.T, fingerprints ...string) (*consent.Store,
 // registerHostedCarrier installs and opens a shell carrier without a Git binding.
 func registerHostedCarrier(t *testing.T, reg *helperRegistry, sid session.ID, hostName, fingerprint string) *hostedShellCarrier {
 	t.Helper()
-	installed, err := installHelperAt(t.Context(), hostName, nil, reg.install, reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
+	installed, err := installHelperFixture(t.Context(), hostName, nil, reg.install, reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1089,7 +1075,7 @@ func TestHelperCloseHelpersForClosesOnlyTheMachine(t *testing.T) {
 	endStandOnCleanup(t, provider, reg)
 	registerHostedCarrier(t, reg, "s1", "host.example", "SHA256:machine-a")
 	registerHostedCarrier(t, reg, "s2", "host.other", "SHA256:machine-b")
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:machine-a"); err != nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:machine-a", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := provider.lane(0).closeCount(); got != 1 {
@@ -1101,8 +1087,8 @@ func TestHelperCloseHelpersForClosesOnlyTheMachine(t *testing.T) {
 	if _, ok := reg.hostFor("s1"); ok {
 		t.Fatal("closed carrier remains registered")
 	}
-	reg.FinishHelpersFor("SHA256:machine-a")
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:nobody"); err != nil {
+	(farHelperCloser{reg: reg}).FinishHelpersFor("SHA256:machine-a", false)
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:nobody", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1118,7 +1104,7 @@ func TestHelperCloseHelpersForRefusesWhenSessionsCannotBeEnumerated(t *testing.T
 	for _, sid := range []session.ID{"s1", "s2"} {
 		registerHostedCarrier(t, reg, sid, "host.example", "SHA256:test-host")
 	}
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:test-host"); err == nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:test-host", transport.HelperUninstallRoute{}); err == nil {
 		t.Fatal("uninstall continued without a session inventory")
 	}
 	reg.mu.Lock()
@@ -1167,7 +1153,7 @@ func TestHelperSessionsRedialsAfterCarrierLoss(t *testing.T) {
 	if got := provider.laneCount(); got != 2 {
 		t.Fatalf("inventory used %d lanes, want 2", got)
 	}
-	if err := reg.CloseHelpersFor(t.Context(), "SHA256:test-host"); err != nil {
+	if err := (farHelperCloser{reg: reg}).CloseHelpersFor(t.Context(), "SHA256:test-host", transport.HelperUninstallRoute{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := reg.hostFor("s1"); ok {
@@ -1175,32 +1161,24 @@ func TestHelperSessionsRedialsAfterCarrierLoss(t *testing.T) {
 	}
 }
 
-// Hosted selection installs the artifact (D7); a repeat open of a complete
-// install uploads nothing. The lane names the install DIRECTORY and generation,
-// not an argv: the helper builds the command (D3). A wrong generation reaches a
-// different build's sessions; a wrong directory names a binary nobody installed.
-// Compare with deploy's layout so the test does not invent another install path.
-func TestHostedOpenInstallsArtifactAndNamesItsGenerationOnTheLane(t *testing.T) {
+// An installed artifact alone does not authorize a hosted open: the far
+// helper must already be serving this connection. Opening must not upload.
+func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
 	c := newCoordinator(t, provider)
-	first := openHostedFixture(t, c, "pane-1")
-	if provider.install == nil || !provider.install.hasCompleteInstall("/home/u") {
-		t.Fatal("hosted open did not complete the helper install")
+	if _, err := installHelperFixture(t.Context(), "host.example", nil, provider, c.reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"}); err != nil {
+		t.Fatal(err)
 	}
 	before := provider.install.uploadCount()
-	second := openHostedFixture(t, c, "pane-2")
+	_, selected, err := c.reg.OpenHosted(t.Context(), remoteConfigFor(), "")
+	if err != nil || selected {
+		t.Fatalf("open without serving lease selected=%v err=%v", selected, err)
+	}
 	if got := provider.install.uploadCount() - before; got != 0 {
-		t.Fatalf("second hosted open uploaded %d files, want 0", got)
+		t.Fatalf("hosted open uploaded %d files, want 0", got)
 	}
-	if first.Generation != syntheticArtifactHash || second.Generation != first.Generation {
-		t.Fatalf("opened generations %q, %q", first.Generation, second.Generation)
-	}
-	wantDir := path.Dir(deploy.InstalledPath("/home/u", deploy.Platform{GOOS: "linux", GOARCH: "amd64"}, syntheticArtifactHash))
-	for i := range 2 {
-		asked := provider.asked(i)
-		if string(asked.generation) != syntheticArtifactHash || asked.machine.Dir != wantDir {
-			t.Fatalf("lane %d names %+v generation %q, want %q/%q", i, asked.machine, asked.generation, wantDir, syntheticArtifactHash)
-		}
+	if provider.laneCount() != 0 {
+		t.Fatal("open without serving lease opened a lane")
 	}
 }
 
@@ -1208,14 +1186,27 @@ func TestHostedOpenInstallsArtifactAndNamesItsGenerationOnTheLane(t *testing.T) 
 // before taking an install lease or opening a lane. The ordinary opener can
 // still serve the pane; declining is not permission to deploy another binary.
 func TestHostedOpenRefusesUnavailableArtifactWithoutInstalling(t *testing.T) {
-	provider := &fakeLaneProvider{owner: t.Name()}
-	c := newCoordinator(t, provider)
-	c.reg.source = refusingSource{}
-	_, selected, err := c.reg.OpenHosted(t.Context(), remoteConfigFor(), "")
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
+	c := newCoordinatorWithoutFar(t, provider)
+	cfg := remoteConfigFor()
+	// An already-serving helper and a matching binding rule out declining
+	// merely because this connection has no serving lease.
+	binding := serveFarShellFixture(t, c.reg, provider, proto.SSHDestination{Host: cfg.Host, Port: 22, User: cfg.Remote.User})
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	var lookedUp []deploy.Platform
+	c.reg.source = refusingSource{onLookup: func(platform deploy.Platform) {
+		lookedUp = append(lookedUp, platform)
+	}}
+	before := provider.laneCount()
+	_, selected, err := c.reg.OpenHosted(ctx, cfg, "")
 	if err != nil || selected {
 		t.Fatalf("unavailable hosted helper selected=%v err=%v", selected, err)
 	}
-	if provider.install != nil || provider.laneCount() != 0 {
-		t.Fatal("unavailable artifact installed or opened a helper")
+	want := []deploy.Platform{{GOOS: "linux", GOARCH: "amd64"}}
+	if !slices.Equal(lookedUp, want) {
+		t.Fatalf("artifact lookups = %+v, want %+v", lookedUp, want)
+	}
+	if provider.install != nil || provider.laneCount() != before {
+		t.Fatal("unavailable artifact installed or opened another helper lane")
 	}
 }

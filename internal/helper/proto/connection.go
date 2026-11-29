@@ -206,6 +206,9 @@ type ConnectionStateEvent struct {
 	// "Reconnect ends 2 shells" sayable, and it is why silence never closes a
 	// connection carrying one.
 	PlainShells int `json:"plainShells,omitempty"`
+	// ShellReady reports whether a shell or exec request on a pane's channel
+	// was accepted on this link generation and its channel is still open.
+	ShellReady bool `json:"shellReady,omitempty"`
 	// RoundTripMs is the newest probe's measurement, absent until a probe has
 	// answered. Absent and zero are the same statement: nothing measured.
 	RoundTripMs int64 `json:"roundTripMs,omitempty"`

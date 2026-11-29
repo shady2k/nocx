@@ -339,7 +339,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// L7 — THE PANE'S CLAIM IS DURABLE BEFORE THE SPAWN. Written here, before
 	// either phase, because the point of it is to precede the first
 	// irreversible effect and a resolve can already cost a password prompt.
-	claim, claimErr := o.claimSpawn(ctx, cfg, workspaceID)
+	claim, claimErr := o.claimSpawn(ctx, spec, workspaceID)
 	if claimErr != nil {
 		return OpenedSession{}, claimErr
 	}
@@ -752,8 +752,15 @@ func sessionRouteOf(cfg session.Config) *content.SessionRoute {
 // is not closed here because closing it changes the remote path's behaviour,
 // which nocx-ie23r.3 is explicitly not allowed to do. The seam is the same one
 // and the key travels the same way when that bead is taken.
-func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, workspaceID string) (string, error) {
-	if o.helper == nil || o.ledger == nil || cfg.Kind != session.KindLocal {
+//
+// THE REQUEST'S KIND IS THE ANSWER, and it is read from the SPEC rather than
+// from cfg: cfg.Kind is KindLocal until the resolve in phase one names the
+// destination, so a check against it claimed every ssh open — the opposite of
+// the paragraph above. That claim then reached the far route's rollback, which
+// reads a non-empty claim as "this spawn may name a shell I did not make" and
+// so never closed an unaccepted far shell (nocx-oalo1.8.2).
+func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspaceID string) (string, error) {
+	if o.helper == nil || o.ledger == nil || spec.Kind == "ssh" {
 		return "", nil
 	}
 	var raw [16]byte
@@ -769,7 +776,7 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 	if err := o.ledger.CreateSession(ctx, content.Session{
 		ID:          key,
 		WorkspaceID: workspaceID,
-		PaneID:      cfg.PaneID,
+		PaneID:      spec.PaneID,
 	}); err != nil {
 		// The claim is not optional and a failure is not a degrade: without
 		// it the spawn below would be the live PTY nothing claims, which is

@@ -410,7 +410,7 @@ type recordingHelperCloser struct {
 	err         error
 }
 
-func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string) error {
+func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string, _ HelperUninstallRoute) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fingerprint = fp
@@ -420,7 +420,7 @@ func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string) er
 	return c.err
 }
 
-func (c *recordingHelperCloser) FinishHelpersFor(fp string) {
+func (c *recordingHelperCloser) FinishHelpersFor(fp string, _ bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.fingerprint != fp {
@@ -531,7 +531,7 @@ func TestFootprintHelperUninstall_ClosesBeforeRemoves(t *testing.T) {
 	if closer.fingerprint != "SHA256:deadbeef" {
 		t.Errorf("closer fingerprint = %q, want the row's machine", closer.fingerprint)
 	}
-	if remover.host != "pi@192.0.2.93" || remover.cfg == nil || remover.cfg.User != "test" {
+	if remover.host != "pi@192.0.2.93" || remover.cfg == nil || remover.cfg.User != "test" || remover.cfg.HostKeyFingerprint != "SHA256:deadbeef" {
 		t.Errorf("remover = host %q cfg %+v, want the resolved profile's host and config", remover.host, remover.cfg)
 	}
 	// The inventory row is gone: the surface's next status call will not
@@ -612,12 +612,15 @@ func TestFootprintHelperUninstall_ConsentFailureLeavesRetryState(t *testing.T) {
 	if _, ok := consentStore.Lookup(fingerprint); !ok {
 		t.Fatal("failed revoke forgot the grant in memory")
 	}
+	if remover.host != "" {
+		t.Fatalf("failed revoke still attempted to remove files from %q", remover.host)
+	}
 	if got := installs.All(); len(got) != 1 {
 		t.Fatalf("failed revoke removed install observations = %v, want one retryable row", got)
 	}
 }
 
-func TestFootprintHelperUninstall_ObservationFailureRestoresConsent(t *testing.T) {
+func TestFootprintHelperUninstall_ObservationFailureLeavesConsentRevoked(t *testing.T) {
 	installStore := consent.NewInstallStore(
 		log.NewSlogAdapter(nil),
 		&failOnSecondWrite{DocumentStore: storage.NewDocumentStore(t.TempDir())},
@@ -649,8 +652,8 @@ func TestFootprintHelperUninstall_ObservationFailureRestoresConsent(t *testing.T
 	if resp.Error == nil {
 		t.Fatal("observation persistence failure was reported as success")
 	}
-	if _, ok := consentStore.Lookup(fingerprint); !ok {
-		t.Fatal("observation failure did not restore machine consent")
+	if _, ok := consentStore.Lookup(fingerprint); ok {
+		t.Fatal("observation failure restored consent after the files were removed")
 	}
 	if got := installStore.All(); len(got) != 1 {
 		t.Fatalf("failed observation removal changed rows = %v, want one retryable row", got)

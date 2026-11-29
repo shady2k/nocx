@@ -187,7 +187,7 @@ func unknownHostKeyError(addr, knownHostsAddr string, key gossh.PublicKey) error
 // read.
 func knownHostsParseError(path string, err error) *ErrKnownHostsParse {
 	parseErr := &ErrKnownHostsParse{Path: path, Err: err}
-	rest, ok := strings.CutPrefix(err.Error(), "knownhosts: "+path+":")
+	rest, ok := strings.CutPrefix(fmt.Sprint(err), "knownhosts: "+path+":")
 	if !ok {
 		return parseErr
 	}

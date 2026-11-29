@@ -1147,6 +1147,9 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
     const kept = seedRemoteDir(wired.host, 'kept')
     await openSavedProfile(page, wired.profileName)
     await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    // The cold helper installs in the background after the shell is usable.
+    // Establish the serving connection before timing the Files tree itself.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 90_000 })
     await openFilesOnTab(page, wired.host.repo.root)
 
     // A folder the person opened by hand: it is what must survive the pause.

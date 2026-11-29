@@ -23,7 +23,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -633,21 +632,6 @@ func newFakeInstallConn(home string) *fakeInstallConn {
 		modes: map[string]iofs.FileMode{},
 		home:  home,
 	}
-}
-
-// hasCompleteInstall reports whether SOME install directory under the
-// helper root carries the completion marker — the marker lives inside the
-// versioned install directory, whose name the test does not need to know.
-func (f *fakeInstallConn) hasCompleteInstall(home string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	root := path.Join(home, ".nocx", "helper") + "/"
-	for p := range f.files {
-		if path.Base(p) == ".install-complete" && strings.HasPrefix(p, root) {
-			return true
-		}
-	}
-	return false
 }
 
 func (f *fakeInstallConn) uploadCount() int {

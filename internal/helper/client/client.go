@@ -335,8 +335,7 @@ func (c *Client) Cancel(id uint64) {
 // happens: this call, or the loss (endLane, which lose reaches). The two are
 // one act and one once — a caller's Close after a loss closes nothing twice.
 func (c *Client) Close() error {
-	c.endLane()
-	return nil
+	return c.endLane()
 }
 
 // CloseConfirmed closes the SSH carrier and requires its close acknowledgement.
@@ -496,7 +495,7 @@ func (c *Client) lose(reason error) {
 		// what a lane left open behind a lost client costs). LAST, so a
 		// reader released above cannot meet a carrier that is already closed
 		// and read that as a second, unexplained end.
-		c.endLane()
+		_ = c.endLane() // The client already reports the transport loss.
 	})
 }
 

@@ -478,8 +478,8 @@ func TestAFarHelperThatDiedIsReplacedByTheNextOpen(t *testing.T) {
 		axis, _ := reg.far.Axis("conn")
 		return axis.Reason == farhelper.ReasonHelperLost
 	})
-	if err := reg.far.Refresh(t.Context(), "conn"); err != nil {
-		t.Fatal(err)
+	if refreshErr := reg.far.Refresh(t.Context(), "conn"); refreshErr != nil {
+		t.Fatal(refreshErr)
 	}
 	waittest.WaitFor(t, "refreshed helper", func() bool {
 		axis, _ := reg.far.Axis("conn")

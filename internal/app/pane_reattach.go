@@ -139,7 +139,7 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 
 	release, err := r.registry.admitHelper(carrier.f.fp)
 	if err != nil {
-		return transport.PaneShellReattach{}, false, &transport.PaneShellWait{Reason: err.Error()}
+		return transport.PaneShellReattach{}, false, &transport.PaneShellWait{Reason: fmt.Sprint(err)}
 	}
 	defer release()
 

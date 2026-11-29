@@ -809,7 +809,7 @@ func classifyDialRefusal(err error) (*proto.Refusal, bool) {
 		}
 		return &proto.Refusal{
 			Code:    proto.ErrCodeKnownHostsInvalid,
-			Message: knownHosts.Error(),
+			Message: fmt.Sprint(knownHosts),
 			Details: details,
 		}, true
 	}

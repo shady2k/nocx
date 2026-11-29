@@ -129,12 +129,7 @@ func newHostedShellRegistry(lanes helperInstallProvider, source deploy.ArtifactS
 // failure and the success paths all release exactly once.
 type probeHold struct {
 	lease ssh.DiscoveryConn
-	// hostKey is the machine's host key as the probe's dial confirmed it. It
-	// travels with the hold because the open path needs it after selection —
-	// a profile that trusts the host through known_hosts carries no pin — and
-	// the dialect that confirmed it is the only one that can state it.
-	hostKey string
-	once    sync.Once
+	once  sync.Once
 }
 
 func (h *probeHold) release() {
@@ -142,16 +137,6 @@ func (h *probeHold) release() {
 		return
 	}
 	h.once.Do(func() { _ = h.lease.Close() })
-}
-
-// fingerprint answers the confirmed host key, or "" for a nil hold or a probe
-// that never got a key. Nil-safe because every decline and failure arm carries
-// a nil hold.
-func (h *probeHold) fingerprint() string {
-	if h == nil {
-		return ""
-	}
-	return h.hostKey
 }
 
 // probeHelperPlatformHeld is the same probe with its lease LEFT OPEN, and it is
@@ -204,7 +189,7 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 	if fp, ok := probe.(interface{ HostKeyFingerprint() string }); ok {
 		fingerprint = fp.HostKeyFingerprint()
 	}
-	hold := &probeHold{lease: probe, hostKey: fingerprint}
+	hold := &probeHold{lease: probe}
 	platform, err := deploy.Probe(ctx, probeExec{probe})
 	if err != nil {
 		return hold, fingerprint, deploy.Platform{}, false, err

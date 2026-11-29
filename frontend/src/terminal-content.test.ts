@@ -26203,6 +26203,9 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
       expect(card).not.toBeNull()
       expect(card?.textContent).toContain('Opening your terminal')
       expect(card?.textContent).toContain('192.0.2.57')
+      expect(tab.pane.querySelector('.term-grid-row')).toBeNull()
+      const cursor = tab.pane.querySelector<HTMLElement>('.term-grid-cursor')
+      expect(cursor === null || cursor.hidden).toBe(true)
 
       // Cancel is the call's own withdrawal, not a second one.
       const button = card?.querySelector('button')

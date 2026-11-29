@@ -9,12 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/credential"
+	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
 )
 
@@ -29,12 +33,14 @@ func (*uninstallSessionService) Name() string { return proto.ServiceSession }
 func (*uninstallSessionService) Ops() []string {
 	return []string{proto.OpSessions, proto.OpCloseSession}
 }
+
 func (*uninstallSessionService) ParamsSchema(op string) *host.Schema {
 	if op == proto.OpSessions {
 		return host.SchemaFor(proto.SessionsParams{})
 	}
 	return host.SchemaFor(proto.CloseSessionParams{})
 }
+
 func (s *uninstallSessionService) Call(ctx context.Context, op string, _ json.RawMessage) (any, error) {
 	if op == proto.OpSessions {
 		s.inventories.Add(1)
@@ -50,6 +56,42 @@ func (s *uninstallSessionService) Call(ctx context.Context, op string, _ json.Ra
 		return nil, errors.New("session did not stop")
 	}
 	return struct{}{}, nil
+}
+
+func TestUninstallGenerationChecksTheRecordedHelperWithoutFileInventory(t *testing.T) {
+	service := &inventoryOnlyFS{}
+	dial := dialThroughALane(t, t.Context(), logtest.Slog(t), service)
+	resolver, err := ssh.NewReal(farHelperTestLogger(t), ssh.WithConfigResolver(ssh.NewSSHConfigResolver(
+		farHelperTestLogger(t), t.TempDir()+"/config", "",
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial.over.resolve = resolver
+	route := transport.HelperUninstallRoute{Host: "far.example", Options: []ssh.ConnectOption{
+		ssh.WithUser("dev"), ssh.WithCredentials(nil, credential.SecretID("fixture")),
+	}}
+	peer, err := dial.over.probeUninstallGeneration(t.Context(), "SHA256:test-host",
+		route, consent.Install{
+			Identity: "dev@far.example:22", Path: "/helper", Hash: "far-generation",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	if got := peer.BuildHash(); got != "far-generation" {
+		t.Errorf("checked generation = %q, want far-generation", got)
+	}
+	if got := service.asked.Load(); got != 0 {
+		t.Errorf("uninstall probe made %d file inventory requests", got)
+	}
+}
+
+func TestFarHelperDialKeepsProofThatNoHelperIsServing(t *testing.T) {
+	err := classifyFarHelperDial(helperclient.ErrHelperNotServing)
+	if !errors.Is(err, helperclient.ErrHelperNotServing) || !errors.Is(err, farhelper.ErrExecForbidden) {
+		t.Fatalf("dial classification = %v, want both no serving helper and exec refusal", err)
+	}
 }
 
 func TestFarHelperCloserRefusesUncheckableRecordedGenerationWithoutClients(t *testing.T) {
@@ -107,9 +149,9 @@ func TestFarHelperCloserReservesBothOwnersUntilSessionAndLaneAcknowledged(t *tes
 			}
 			lane := newFakeLaneConn(t.Name(), peer)
 			defer func() { _ = lane.Close(); <-lane.exited }()
-			c, err := helperclient.Dial(t.Context(), helperclient.Config{Exec: lane, ExpectHash: syntheticArtifactHash, Log: discardLogger(t)})
-			if err != nil {
-				t.Fatal(err)
+			c, dialErr := helperclient.Dial(t.Context(), helperclient.Config{Exec: lane, ExpectHash: syntheticArtifactHash, Log: discardLogger(t)})
+			if dialErr != nil {
+				t.Fatal(dialErr)
 			}
 			provider := &fakeLaneProvider{owner: t.Name(), peer: peer, fingerprint: fp}
 			reg := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), fp))
@@ -118,9 +160,9 @@ func TestFarHelperCloserReservesBothOwnersUntilSessionAndLaneAcknowledged(t *tes
 			sid := session.NewID()
 			reg.hosts[sid] = &hostedShellCarrier{client: c, f: &hostedShellBinding{reg: reg, sid: sid, fp: fp, install: installedHelper{generation: syntheticArtifactHash}}}
 			closer := farHelperCloser{far: far, reg: reg}
-			release, err := reg.admitHelper(fp)
-			if err != nil {
-				t.Fatal(err)
+			release, admitErr := reg.admitHelper(fp)
+			if admitErr != nil {
+				t.Fatal(admitErr)
 			}
 			if err := closer.CloseHelpersFor(t.Context(), fp, transport.HelperUninstallRoute{}); err == nil {
 				t.Fatal("uninstall crossed prior admission")

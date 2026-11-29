@@ -26,6 +26,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -375,7 +376,7 @@ func (h footprintHandlers) handleFootprintHelperUninstall(ctx context.Context, r
 			h.log.Warn("helper uninstall could not revoke machine consent", "host", host, "error", rerr)
 			_ = h.r.TryError(req.ID, RPCError{
 				Code:    -32603,
-				Message: "machine consent could not be revoked, so helper files were not removed: " + rerr.Error(),
+				Message: fmt.Sprintf("machine consent could not be revoked, so helper files were not removed: %s", rerr),
 			})
 			return
 		}

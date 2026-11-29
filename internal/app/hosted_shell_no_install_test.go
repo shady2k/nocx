@@ -7,7 +7,10 @@ import (
 
 func TestHostedOpenWithoutInstalledHelperDoesNotInstall(t *testing.T) {
 	stand := startFarPaneStand(t)
-	provider := stand.reg.install.(*fakeLaneProvider)
+	provider, ok := stand.reg.install.(*fakeLaneProvider)
+	if !ok {
+		t.Fatalf("install provider = %T, want *fakeLaneProvider", stand.reg.install)
+	}
 	opened, selected, err := stand.reg.OpenHosted(context.Background(), farPaneConfig(), "no-install")
 	if opened.Session != nil {
 		t.Cleanup(func() { _ = opened.Session.Close() })

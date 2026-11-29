@@ -153,8 +153,8 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 		return farhelper.Installed{}, classifyFarHelperRefusal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if err := ctx.Err(); err != nil {
-		return farhelper.Installed{}, err
+	if canceled := ctx.Err(); canceled != nil {
+		return farhelper.Installed{}, canceled
 	}
 	home, err := conn.Home()
 	if err != nil {
@@ -164,11 +164,11 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 	var inflateUnconfirmed error
 	if i.inflate(ctx, target, "") == nil {
 		opts = append(opts, deploy.WithInflate(func(ctx context.Context, file string) error {
-			err := i.inflate(ctx, target, file)
-			if errors.Is(err, helperclient.ErrLost) {
-				inflateUnconfirmed = errors.Join(farhelper.ErrUnconfirmedRemoteEffect, err)
+			inflateErr := i.inflate(ctx, target, file)
+			if errors.Is(inflateErr, helperclient.ErrLost) {
+				inflateUnconfirmed = errors.Join(farhelper.ErrUnconfirmedRemoteEffect, inflateErr)
 			}
-			return err
+			return inflateErr
 		}))
 	}
 	command, hash, err := deploy.Ensure(ctx, installFS{conn}, i.source, home, deploy.Platform{
@@ -246,10 +246,14 @@ type farHelperDial struct {
 }
 
 func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, installed farhelper.Installed) (*helperclient.Client, error) {
-	// A withdrawn ssh.lane call can still have opened a bridge on the helper.
-	// Let the submitted request answer; FreezeFor bounds the caller's wait
-	// without mistaking an abandoned request for proof of no remote work.
-	lane, err := d.over.openLaneFor(context.WithoutCancel(ctx), proto.LaneParams{
+	dialCtx := ctx
+	if target.ConnectionID != "" {
+		// A withdrawn ssh.lane call can still have opened a bridge on the helper.
+		// FreezeFor bounds the caller's wait for background work without mistaking
+		// an abandoned request for proof of no remote work.
+		dialCtx = context.WithoutCancel(ctx)
+	}
+	lane, err := d.over.openLaneFor(dialCtx, proto.LaneParams{
 		HostKeyFingerprint: target.HostKeyFingerprint,
 		Destination:        target.Destination,
 		Machine:            proto.Machine{Dir: installed.Dir},
@@ -261,21 +265,18 @@ func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, insta
 		}
 		return nil, classifyFarHelperRefusal(err)
 	}
-	peer, err := d.dialLane(context.WithoutCancel(ctx), lane, installed.Generation)
+	peer, err := helperclient.Dial(dialCtx, helperclient.Config{Exec: lane, ExpectHash: installed.Generation, Log: d.log})
 	if err != nil {
-		if closeErr := helperclient.CloseLaneConfirmed(context.WithoutCancel(ctx), lane); closeErr != nil {
+		if closeErr := helperclient.CloseLaneConfirmed(dialCtx, lane); closeErr != nil {
 			return nil, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, closeErr)
 		}
 		return nil, classifyFarHelperDial(err)
 	}
-	if ctx.Err() == nil {
+	// An uninstall probe checks a recorded generation, not a live connection.
+	if target.ConnectionID != "" && ctx.Err() == nil {
 		d.reportStrandedTemporaries(ctx, target, peer)
 	}
 	return peer, nil
-}
-
-func (d *farHelperDial) dialLane(ctx context.Context, lane helperclient.HelperConn, generation string) (*helperclient.Client, error) {
-	return helperclient.Dial(ctx, helperclient.Config{Exec: lane, ExpectHash: generation, Log: d.log})
 }
 
 // reportStrandedTemporaries asks a freshly dialled helper what an earlier
@@ -331,9 +332,8 @@ func classifyFarHelperRefusal(err error) error {
 }
 
 // classifyFarHelperDial is classifyFarHelperRefusal plus the handshake states
-// only a dial can answer: a peer that is not our helper and one that never
-// answered are both "the host refused to run this", which is what a person
-// acts on.
+// only a dial can answer. The background axis reports these as exec refusals;
+// uninstall still needs to distinguish a bridge that confirms no helper is serving.
 func classifyFarHelperDial(err error) error {
 	switch {
 	case err == nil:
@@ -341,7 +341,7 @@ func classifyFarHelperDial(err error) error {
 	case errors.Is(err, helperclient.ErrNotOurHelper),
 		errors.Is(err, helperclient.ErrSentinelTimeout),
 		errors.Is(err, helperclient.ErrHelperNotServing):
-		return fmt.Errorf("%w: %v", farhelper.ErrExecForbidden, err)
+		return fmt.Errorf("%w: %w", farhelper.ErrExecForbidden, err)
 	}
 	return classifyFarHelperRefusal(err)
 }
@@ -784,7 +784,7 @@ type farHelperCloser struct {
 }
 
 func (c farHelperCloser) CloseHelpersFor(ctx context.Context, fingerprint string, route transport.HelperUninstallRoute) (err error) {
-	if err := c.reg.reserveHelperClose(fingerprint); err != nil {
+	if err = c.reg.reserveHelperClose(fingerprint); err != nil {
 		return err
 	}
 	farReserved := false
@@ -905,23 +905,10 @@ func (h *sshOverHelper) probeUninstallGeneration(ctx context.Context, fingerprin
 	if identity := fmt.Sprintf("%s@%s:%d", dest.User, dest.Host, dest.Port); install.Identity != identity {
 		return nil, fmt.Errorf("uninstall profile resolves to %s, not recorded route %s", identity, install.Identity)
 	}
-	lane, err := h.openLaneFor(ctx, proto.LaneParams{
+	return (&farHelperDial{over: h, log: h.log}).Dial(ctx, farhelper.Target{
 		HostKeyFingerprint: fingerprint,
 		Destination:        dest,
-		Machine:            proto.Machine{Dir: install.Path},
-		Generation:         proto.GenerationID(install.Hash),
-	})
-	if err != nil {
-		return nil, err
-	}
-	peer, err := (&farHelperDial{log: h.log}).dialLane(ctx, lane, install.Hash)
-	if err != nil {
-		if closeErr := helperclient.CloseLaneConfirmed(ctx, lane); closeErr != nil {
-			return nil, fmt.Errorf("confirm close after inventory dial failed: %w", closeErr)
-		}
-		return nil, err
-	}
-	return peer, nil
+	}, farhelper.Installed{Dir: install.Path, Generation: install.Hash})
 }
 
 // paneHelperAxis adapts internal/farhelper's per-connection axis to the source

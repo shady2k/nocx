@@ -696,8 +696,8 @@ func TestServingReturnsOnlyCurrentLeaseWithoutWaiting(t *testing.T) {
 	}
 	h.conns.update("c1", func(c *farhelper.Connection) { c.State = hostconn.Stalled })
 	h.want("c1", farhelper.StatePaused, farhelper.ReasonConnection, farhelper.ActionNone)
-	if lease, ok := h.reg.Serving("c1"); ok || lease != nil {
-		t.Fatalf("paused: got %v, %v", lease, ok)
+	if pausedLease, ok := h.reg.Serving("c1"); ok || pausedLease != nil {
+		t.Fatalf("paused: got %v, %v", pausedLease, ok)
 	}
 	select {
 	case <-lease.Ctx.Done():

@@ -145,8 +145,8 @@ func (b *attachReplyBarrier) Call(ctx context.Context, op string, params json.Ra
 	result, err := b.Service.Call(ctx, op, params)
 	if op == proto.OpAttach && err == nil && b.armed.CompareAndSwap(true, false) {
 		var p proto.AttachParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
+		if parseErr := json.Unmarshal(params, &p); parseErr != nil {
+			return nil, parseErr
 		}
 		b.reached <- p
 		<-b.release
@@ -183,9 +183,9 @@ func TestAttachDeadlineRollsBackOnlyAFreshShell(t *testing.T) {
 				cfg.Cols, cfg.Rows = 80, 24
 				return co.reg.OpenHosted(ctx, cfg, claim)
 			}
-			sibling, selected, err := open("")
-			if err != nil || !selected || sibling.Session == nil {
-				t.Fatalf("open sibling: %v, selected=%v", err, selected)
+			sibling, selected, siblingErr := open("")
+			if siblingErr != nil || !selected || sibling.Session == nil {
+				t.Fatalf("open sibling: %v, selected=%v", siblingErr, selected)
 			}
 			var original session.ID
 			if claim != "" {

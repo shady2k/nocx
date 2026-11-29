@@ -421,12 +421,7 @@ func newEntry(r *Registry, c Connection) *entry {
 	e.decisionState, _ = transition(e.decisionState, event{kind: eventObserve, conn: c})
 	return e
 }
-func (e *entry) start() { go e.run() }
-func (e *entry) fingerprint() string {
-	e.inboxMu.Lock()
-	defer e.inboxMu.Unlock()
-	return e.ingress.HostKeyFingerprint
-}
+func (e *entry) start()                { go e.run() }
 func (e *entry) connectedLocked() bool { return e.haveConn && e.conn.State == hostconn.Connected }
 func (e *entry) notify() {
 	select {

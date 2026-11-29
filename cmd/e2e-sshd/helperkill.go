@@ -100,13 +100,18 @@ func newHelperKillGate(path, home string) *helperKillGate {
 	}
 }
 
-// readCue answers the gate's current cue. Absent is no cue, and so is blank
-// content: the writer renames a complete file onto the gate, but a writer that
-// truncates in place leaves it empty while it writes, and a poll in that window
-// must not read the gap as a request. The cue is the trimmed content, so the
-// ordinary `echo nonce > cue` is a cue too.
-func (g *helperKillGate) readCue() (string, bool) {
-	data, err := os.ReadFile(g.path)
+// readCue answers the gate's current cue.
+func (g *helperKillGate) readCue() (string, bool) { return readCueFile(g.path) }
+
+// readCueFile answers the cue a gate file carries, and is the one reader both
+// cue gates use (-helper-kill-dir and -host-key-cue), so "what counts as a
+// request" is answered once. Absent is no cue, and so is blank content: the
+// writer renames a complete file onto the gate, but a writer that truncates in
+// place leaves it empty while it writes, and a poll in that window must not
+// read the gap as a request. The cue is the trimmed content, so the ordinary
+// `echo nonce > cue` is a cue too.
+func readCueFile(path string) (string, bool) {
+	data, err := os.ReadFile(path) //nolint:gosec // the cue path is the caller's own temporary directory.
 	if err != nil {
 		return "", false
 	}

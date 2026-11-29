@@ -37,8 +37,14 @@ import path from 'node:path'
 import { appReadyForInput, test, expect, resolveBackend, type Page } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import {
+  acceptedConnections,
+  authAttempts,
+  authenticatedConnections,
+  authenticatedConnectionsForUser,
+  failedHandshakes,
   hostKeyFingerprint,
   recordHostMethod,
+  rotateHostKey,
   startSshd,
   rpc,
   type SshdFixture,
@@ -51,6 +57,14 @@ const HEAD = '.pane.active [data-testid="connection-head"]'
 const RECONNECT = `${HEAD} .ui-button`
 const GRID = '.pane.active .terminal-live-grid'
 const QUICK_CONNECT = '.quick-connect__search input'
+const BOUNDARY = '[data-reconnect-boundary="true"]'
+const PANE = '.pane.active'
+
+/** The head's sentence for a changed host key (frontend/src/connection/
+ *  connection-head.tsx's FAILED_WORDS). Asserted by text because the cause is
+ *  what the person is told, and it is the one word C3's "stops and explains"
+ *  turns on. */
+const HOST_KEY_CHANGED = /the host key changed, and nothing signs in over a new one/
 
 function knownHostsFor(fixture: SshdFixture, port: number): string {
   const rest = fixture.knownHosts.slice(fixture.knownHosts.indexOf(' ') + 1)
@@ -70,8 +84,17 @@ interface Wired {
   profileName: string
 }
 
-async function wire(page: Page, home: string): Promise<Wired> {
-  const fixture = await startSshd({ home, cwd: home })
+interface WireOptions {
+  /** A directory whose `cue` file rotates the fixture's host key (Q8/C3). */
+  hostKeyCue?: string
+}
+
+async function wire(page: Page, home: string, opts: WireOptions = {}): Promise<Wired> {
+  const fixture = await startSshd({
+    home,
+    cwd: home,
+    args: opts.hostKeyCue === undefined ? [] : ['-host-key-cue', opts.hostKeyCue],
+  })
   const proxy = await startFaultProxy(fixture.host, fixture.port)
   trustHostKey(knownHostsFor(fixture, proxy.port))
 
@@ -140,6 +163,78 @@ async function runCommand(page: Page, command: string): Promise<void> {
       .locator('.pane.active .cmd-block', { hasText: command.split(' ').at(-1) ?? command })
       .first(),
   ).toBeVisible({ timeout: 30_000 })
+}
+
+/**
+ * Open the seeded profile in a pane of its OWN, and answer once that pane is the
+ * active one.
+ *
+ * `openConnection` only waits for a composer, and the stand's starter tab has
+ * one, so its wait is satisfied BEFORE the ssh open begins — measured here on
+ * 2026-11-29, where the line typed next went into the local starter shell. The
+ * pane's identity is the product's own statement that a different shell is in
+ * front of the person: a session that did not exist before the press, carried by
+ * the active pane.
+ */
+async function openConnectionPane(page: Page, profileName: string): Promise<void> {
+  const endpoint = await resolveBackend(page)
+  const live = async (): Promise<string[]> =>
+    (
+      await rpc<{ sessions: { sessionId: string }[] }>(page, endpoint, 'sessions.live', {})
+    ).sessions.map((session) => session.sessionId)
+  const before = new Set(await live())
+  await startConnection(page, profileName)
+  await expect
+    .poll(
+      async () => {
+        const fresh = (await live()).filter((id) => !before.has(id))
+        if (fresh.length === 0) return ''
+        const active = await page
+          .locator(PANE)
+          .getAttribute('data-session-id')
+          .catch(() => null)
+        return active !== null && fresh.includes(active) ? active : ''
+      },
+      { timeout: 180_000, message: 'the saved profile never opened a pane of its own' },
+    )
+    .not.toBe('')
+  // THE CONNECTION'S OWN WORD, before anything is typed: the renderer sends
+  // nothing while pane.connection is not usable (nocx-oalo1.5.1), so typing at
+  // an `opening` pane stages a race and not a shell. `connected` is the product
+  // saying input has somewhere to go, and the composer's focus is where it goes.
+  await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', { timeout: 120_000 })
+  await expect(page.locator(EDITOR)).toBeFocused({ timeout: 30_000 })
+}
+
+/**
+ * Type one line at the prompt and wait for its OUTPUT on the screen.
+ *
+ * The marker is split across the shell's own string concatenation, so the pty's
+ * echo of the typed line cannot be mistaken for the program's answer — the same
+ * trick e2e/auto-reconnect-readopt.spec.ts uses, and for the same reason.
+ *
+ * It deliberately does NOT wait for a command block. A block is the shell
+ * integration's answer, and integration arriving late is a different defect from
+ * the connection's — a spec about a connection that WORKS must not fail because
+ * an unrelated stage of the open is slow.
+ */
+async function runAtPrompt(page: Page, marker: string): Promise<void> {
+  const editor = page.locator(EDITOR)
+  await editor.click()
+  await editor.pressSequentially(`echo "NOCX""${marker}"`)
+  await editor.press('Enter')
+  await expect(page.locator(GRID)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
+}
+
+/**
+ * State the reconnect policy through the backend, which is where Settings
+ * writes it. It is read per decision, so the next loss obeys this value —
+ * and the stand's home is shared with every other spec in the run, so the value
+ * on arrival is whatever the last one left.
+ */
+async function setReconnectPolicy(page: Page, value: 'ask' | 'auto' | 'never'): Promise<void> {
+  const endpoint = await resolveBackend(page)
+  await rpc(page, endpoint, 'settings.set', { key: 'ssh.reconnect', value })
 }
 
 /** Every control-plane frame this window sent, in order. A `session.intent`
@@ -344,6 +439,299 @@ test('a lost connection sends nothing more and says so once (nocx-oalo1.5.1)', a
     await expect(page.locator(HEAD)).toHaveCount(1)
     await expect(page.getByText(/^The connection/)).toHaveCount(0)
   } finally {
+    await unwire(page, w)
+  }
+})
+
+/**
+ * Q8 + C3, the design's §5.3 "Changed key at reconnect": the host presents a key
+ * this machine has never trusted, at the moment the pane is coming back from a
+ * loss.
+ *
+ * ## What is asserted, and why each half is a fact rather than a habit
+ *
+ * **The reason reaches the person.** `failed` with the key's sentence, not a
+ * timeout and not an auth failure: the pane says what happened (C3's "stops and
+ * explains"), and a head that said `stalled` here would be describing a host
+ * that is merely quiet.
+ *
+ * **Zero signatures.** The criterion is written as a count AT THE SERVER — "zero
+ * signatures after a changed host key" — so it is read from the server: the
+ * fixture's `CONN=` line is printed when a client's first real userauth attempt
+ * arrives, which cannot happen before a host key is accepted. Its count must not
+ * move across the failed reconnect. A client that had signed with the new key
+ * would move it, and that is precisely the defect this check exists for.
+ *
+ * **It stops.** Nothing retries and no replacement shell opens: the tab count
+ * and the pane's session id are what they were, and no divider is drawn. The
+ * wait for the pane's own frames is the palette's round trip on the same socket
+ * — every frame the pane was going to send has been sent by the time its list
+ * answers — so this is an ordering, not a duration.
+ *
+ * ## Why the rotation is a cue and not a second fixture
+ *
+ * The profile and the relay name ONE endpoint, and a fixture that moved ports
+ * would be a different host. `-host-key-cue` swaps the key the next handshake
+ * presents and leaves the established flow alone, and the spec waits for
+ * `HOSTKEYROTATED=` before it cuts the flow: a cut that landed first would
+ * reconnect onto the OLD key and assert nothing.
+ */
+test('a host key that changed at reconnect stops the connection and signs in to nothing (Q8, C3)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000)
+  const home = testInfo.outputPath('key-change-home')
+  mkdirSync(home, { recursive: true })
+  const cueDir = testInfo.outputPath('key-change-cue')
+  mkdirSync(cueDir, { recursive: true })
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home, { hostKeyCue: cueDir })
+    const fixture = w.fixture
+    // `auto` is the journey: the panes come back by themselves, which is what
+    // makes them reach a host whose key changed without anybody asking.
+    await setReconnectPolicy(page, 'auto')
+
+    // Open TWO SSH tabs on the same host (tab 0 is the starter local tab, so
+    // the SSH tabs are indices 1 and 2) to prove every tab riding the host
+    // transitions to failed(host-key-changed), not just the active one.
+    await openConnectionPane(page, w.profileName)
+    await runAtPrompt(page, 'BEFORE-THE-KEY-CHANGE-1')
+    const sessionTab1 = await page.locator(PANE).getAttribute('data-session-id')
+    expect(sessionTab1).not.toBeNull()
+
+    await openConnectionPane(page, w.profileName)
+    await runAtPrompt(page, 'BEFORE-THE-KEY-CHANGE-2')
+    const sessionTab2 = await page.locator(PANE).getAttribute('data-session-id')
+    expect(sessionTab2).not.toBeNull()
+    expect(sessionTab2).not.toBe(sessionTab1)
+
+    const tabsBefore = await page.locator(TAB).count()
+    const acceptedBefore = acceptedConnections(fixture)
+    const failedBefore = failedHandshakes(fixture)
+    const authenticatedBefore = authenticatedConnections(fixture)
+    expect(authenticatedBefore).toBeGreaterThan(0)
+    const attemptsBefore = authAttempts(fixture)
+
+    // The host is restored from a backup with another key, while this machine
+    // still trusts the old record. Awaited, so the fault is in place before the
+    // flow dies.
+    await rotateHostKey(fixture, `key-change-${Date.now()}`)
+
+    // The flow dies — a real transport end, so both tabs notice the loss and
+    // their shared supervisor attempts a single reconnect.
+    w.proxy.cut()
+
+    // Check EVERY SSH tab on the host (tab 2 active first, then switch to tab 1).
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'failed', { timeout: 90_000 })
+    await expect(page.locator(HEAD)).toContainText(HOST_KEY_CHANGED)
+    await expect(page.locator(PANE)).toHaveAttribute('data-session-id', sessionTab2 ?? '')
+    await expect(page.locator(BOUNDARY)).toHaveCount(0)
+
+    await page.locator(TAB).nth(1).click()
+    await expect(page.locator(PANE)).toHaveAttribute('data-session-id', sessionTab1 ?? '')
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
+    await expect(page.locator(HEAD)).toContainText(HOST_KEY_CHANGED)
+    await expect(page.locator(BOUNDARY)).toHaveCount(0)
+
+    // Exactly ONE reconnect handshake reached the server, failed before
+    // userauth during key exchange, sent ZERO userauth attempts/logins, and
+    // left the tab count unchanged.
+    await expect.poll(() => failedHandshakes(fixture) - failedBefore, { timeout: 15_000 }).toBe(1)
+    expect(
+      acceptedConnections(fixture) - acceptedBefore,
+      'expected exactly one reconnect handshake after host-key rotation (no retry loop)',
+    ).toBe(1)
+    expect(authAttempts(fixture), 'a userauth attempt reached the host after its key changed').toBe(
+      attemptsBefore,
+    )
+    expect(authenticatedConnections(fixture)).toBe(authenticatedBefore)
+    await expect(page.locator(TAB)).toHaveCount(tabsBefore)
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'failed')
+  } finally {
+    await unwire(page, w)
+  }
+})
+
+/**
+ * The paired normal case: a connection that never drops performs no reconnect.
+ *
+ * It is paired with the loss journeys above because a reconnect policy that
+ * reconnects when nothing is wrong would satisfy every one of them — a new
+ * shell is a new shell, and the divider is only checked where a loss was
+ * staged. The evidence is the host's own counts plus the pane's identity: three
+ * command round trips, then exactly the one authentication the open cost and
+ * the one pane the open created.
+ */
+test('a connection that never drops performs no reconnect at all (paired normal)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000)
+  const home = testInfo.outputPath('steady-home')
+  mkdirSync(home, { recursive: true })
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home)
+    await setReconnectPolicy(page, 'auto')
+    await openConnectionPane(page, w.profileName)
+
+    const sessionId = await page.locator(PANE).getAttribute('data-session-id')
+    expect(sessionId).not.toBeNull()
+
+    // The baseline is taken AFTER the first round trip: an open may legitimately
+    // spend a second authentication (a discovery probe, a consent retry), and
+    // what this test is about is the window in which nothing is lost.
+    await runAtPrompt(page, 'STEADY-ONE')
+    const authenticatedAfterOpen = authenticatedConnections(w.fixture)
+    const attemptsAfterOpen = authAttempts(w.fixture)
+
+    // Two more round trips on the same shell. Each is a command whose block
+    // reached success, so the connection carried traffic in both directions; a
+    // reconnect anywhere in between would have re-opened the pane.
+    await runAtPrompt(page, 'STEADY-TWO')
+    await runAtPrompt(page, 'STEADY-THREE')
+
+    // The identity of the pane is the open's, and the host has not signed
+    // anybody in again.
+    await expect(page.locator(PANE)).toHaveAttribute('data-session-id', sessionId ?? '')
+    expect(authenticatedConnections(w.fixture)).toBe(authenticatedAfterOpen)
+    expect(authAttempts(w.fixture)).toBe(attemptsAfterOpen)
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected')
+    await expect(page.locator(BOUNDARY)).toHaveCount(0)
+  } finally {
+    await unwire(page, w)
+  }
+})
+
+/**
+ * Q6 + C4: six tabs on one account and route are ONE sign-in, and a tab on a
+ * different account is its own.
+ *
+ * ## Why the numbers come from the host
+ *
+ * "One sign-in per poolKey across six tabs" is a statement about what the far
+ * host was asked to do, so it is read from the host: `AUTH=<n>` is printed once
+ * per connection that COMPLETED authentication, and a delta across an action is
+ * the number of logins that action cost. Six panes sharing one pooled
+ * connection move it by one; six panes each dialling their own move it by six,
+ * which is the defect Q6 exists to refuse.
+ *
+ * ## Why the loss is staged and not assumed
+ *
+ * The criterion is written for the moment after a transport loss, because that
+ * is when a per-pane answer would show: six panes noticing one dead connection
+ * and each reconnecting. So the relay cuts every flow and the six reattach
+ * through the pool, which is one sign-in again — and the seventh, on another
+ * account, is a different pool key and therefore a second one.
+ *
+ * ## What this spec does NOT claim
+ *
+ * The credential PROMPT half of C4 (one vault prompt for six tabs) needs a
+ * sealed vault and a vault-held key, which is its own journey; this one proves
+ * the sign-in half on a profile whose key is a file.
+ */
+test('six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(600_000)
+  const home = testInfo.outputPath('six-tabs-home')
+  mkdirSync(home, { recursive: true })
+  let w: Wired | null = null
+  let otherProfileId = ''
+  try {
+    w = await wire(page, home)
+    await setReconnectPolicy(page, 'auto')
+    const endpoint = await resolveBackend(page)
+    const fixture = w.fixture
+    const authBefore = authenticatedConnections(fixture)
+    const e2eBefore = authenticatedConnectionsForUser(fixture, 'e2e')
+    const otherBefore = authenticatedConnectionsForUser(fixture, 'e2e-other')
+
+    // Six tabs on ONE saved profile: one destination, one pool key.
+    for (let n = 0; n < 6; n += 1) {
+      await openConnectionPane(page, w.profileName)
+    }
+    await expect
+      .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - e2eBefore, { timeout: 120_000 })
+      .toBe(1)
+    expect(authenticatedConnections(fixture) - authBefore).toBe(1)
+
+    // The seventh is another ACCOUNT on the same host, so it must not share the
+    // first six's pool key and must sign in for itself.
+    const otherName = `e2e-foundation-other-${Date.now()}`
+    const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: otherName,
+      options: {
+        host: '127.0.0.1',
+        port: w.proxy.port,
+        user: 'e2e-other',
+        keyPath: fixture.userKey,
+        keepaliveInterval: 2000,
+      },
+    })
+    otherProfileId = created.id
+    await openConnectionPane(page, otherName)
+    await expect
+      .poll(() => authenticatedConnectionsForUser(fixture, 'e2e-other') - otherBefore, {
+        timeout: 120_000,
+      })
+      .toBe(1)
+    expect(authenticatedConnections(fixture) - authBefore).toBe(2)
+
+    const e2eBeforeCut = authenticatedConnectionsForUser(fixture, 'e2e')
+    const otherBeforeCut = authenticatedConnectionsForUser(fixture, 'e2e-other')
+
+    // EVERY FLOW DIES AT ONCE — the shape that makes a per-pane answer visible.
+    w.proxy.cut()
+
+    // First wait for BOTH pool keys (`e2e` and `e2e-other`) to complete their
+    // post-cut re-authentication so we never read a stale `connected` state
+    // before the transport loss propagates to the panes.
+    await expect
+      .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - e2eBeforeCut, {
+        timeout: 180_000,
+      })
+      .toBe(1)
+    await expect
+      .poll(() => authenticatedConnectionsForUser(fixture, 'e2e-other') - otherBeforeCut, {
+        timeout: 180_000,
+      })
+      .toBe(1)
+
+    // WAIT FOR EVERY SINGLE ONE OF THE SEVEN SSH TABS (tab 0 is the local
+    // starter tab; SSH tabs are 1..7) to reconnect and actually answer a shell
+    // command before checking the final per-user login deltas.
+    await expect(page.locator(TAB)).toHaveCount(8)
+    for (let tabIdx = 1; tabIdx <= 7; tabIdx += 1) {
+      await page.locator(TAB).nth(tabIdx).click()
+      await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+        timeout: 180_000,
+      })
+      await runAtPrompt(page, `RECOVERED-TAB-${tabIdx}`)
+    }
+
+    // SIX SHARED TABS = EXACTLY 1 RE-SIGN-IN FOR `e2e`; 7TH TAB = EXACTLY 1
+    // INDEPENDENT RE-SIGN-IN FOR `e2e-other` (4 total across open + reconnect),
+    // and exercising all 7 tabs triggered ZERO additional sign-ins.
+    expect(
+      authenticatedConnectionsForUser(fixture, 'e2e') - e2eBeforeCut,
+      '6 shared tabs must re-authenticate exactly once for user e2e',
+    ).toBe(1)
+    expect(
+      authenticatedConnectionsForUser(fixture, 'e2e-other') - otherBeforeCut,
+      '7th tab must re-authenticate independently exactly once for user e2e-other',
+    ).toBe(1)
+    expect(authenticatedConnections(fixture) - authBefore).toBe(4)
+  } finally {
+    try {
+      const endpoint = await resolveBackend(page)
+      if (otherProfileId !== '') {
+        await rpc(page, endpoint, 'profiles.delete', { id: otherProfileId })
+      }
+    } catch {
+      // A cleanup that throws would replace the real failure with its own.
+    }
     await unwire(page, w)
   }
 })

@@ -27,7 +27,7 @@
 // inheritance means uploading into the checkout. The caller states it.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
@@ -71,6 +71,18 @@ export interface SshdFixture {
    * path the far side announced.
    */
   helperKillFile: string
+  /**
+   * The gate this fixture watches for a host-key rotation, when it was started
+   * with `-host-key-cue <dir>`: writing a new nonce to this path makes the NEXT
+   * connection present a different host key, while `knownHosts` keeps naming the
+   * original one. Empty when the switch is off.
+   *
+   * It exists for Q8/C3: the criterion is a count at the SERVER (zero
+   * signatures after the change), so the server is the one who must change.
+   * `rotateHostKey` is the protocol; this field is only the path the far side
+   * announced.
+   */
+  hostKeyCue: string
   /**
    * The directory of port-probe fixtures this run put in FRONT of the
    * session's PATH, or '' when it did not.
@@ -161,6 +173,10 @@ export async function stopSshd(fixture: SshdFixture): Promise<void> {
   if (fixture.portsTools !== '') {
     rmSync(fixture.portsTools, { recursive: true, force: true })
   }
+  if (fixture.hostKeyCue !== '') {
+    // Only delete the fixture's own cue file; the caller owns the parent directory.
+    rmSync(fixture.hostKeyCue, { force: true })
+  }
 }
 
 /**
@@ -227,6 +243,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
   let knownHosts = ''
   let helperKillFile = ''
   let portsTools = ''
+  let hostKeyCue = ''
   const lines: string[] = []
   // A line can split across pipe chunks; hold the partial tail so READY is
   // never missed (the same hazard nocxify-journey.spec.ts records).
@@ -249,6 +266,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       if (trimmed.startsWith('KNOWNHOSTS=')) knownHosts = trimmed.slice(11)
       if (trimmed.startsWith('HELPERKILL=')) helperKillFile = trimmed.slice(11)
       if (trimmed.startsWith('PORTSTOOLS=')) portsTools = trimmed.slice(11)
+      if (trimmed.startsWith('HOSTKEYCUE=')) hostKeyCue = trimmed.slice(11)
       if (trimmed === 'READY' && addr && userKey && knownHosts) {
         clearTimeout(timer)
         const [host, port] = addr.split(':')
@@ -264,6 +282,7 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
           knownHosts,
           helperKillFile,
           portsTools,
+          hostKeyCue,
           lines: () => lines,
         })
       }
@@ -274,6 +293,82 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
     reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`))
   })
   return promise
+}
+
+/**
+ * The number of connections that have COMPLETED authentication, counted one
+ * event per `AUTH=` line emitted by the fixture under stdoutMu.
+ */
+export function authenticatedConnections(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('AUTH=')).length
+}
+
+/**
+ * The number of connections that COMPLETED authentication as `user`, from the
+ * fixture's per-login `AUTH_USER=<user>` event stream (Q6/C4).
+ */
+export function authenticatedConnectionsForUser(fixture: SshdFixture, user: string): number {
+  const target = `AUTH_USER=${user}`
+  return fixture.lines().filter((line) => line === target).length
+}
+
+/**
+ * The number of TCP connections accepted by the fixture's SSH accept loop
+ * (`ACCEPT=`), including handshakes that fail during key exchange before
+ * userauth (Q8/C3 zero-retry proof).
+ */
+export function acceptedConnections(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('ACCEPT=')).length
+}
+
+/**
+ * The number of accepted connections whose SSH handshake failed before
+ * completing authentication (`HANDSHAKE_FAILED=`).
+ */
+export function failedHandshakes(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('HANDSHAKE_FAILED=')).length
+}
+
+/**
+ * The number of connections that reached USER AUTHENTICATION at all — one
+ * `CONN=` line each, printed when the client's first attempt of a real method
+ * arrives after key exchange.
+ */
+export function authAttempts(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('CONN=')).length
+}
+
+/**
+ * Replace the host key the fixture presents to the NEXT connection, and answer
+ * once the far side has answered THIS exact cue.
+ *
+ * Publishes the cue atomically (write temp + rename, matching far-helper-faults.ts)
+ * and matches only the trailing ` cue=<nonce>` field so an earlier rotation or
+ * failure can never be mistaken for this request's answer.
+ */
+export async function rotateHostKey(fixture: SshdFixture, nonce: string): Promise<void> {
+  if (fixture.hostKeyCue === '') {
+    throw new Error('this fixture was started without -host-key-cue')
+  }
+  const field = ` cue=${nonce}`
+  const beside = `${fixture.hostKeyCue}.${nonce}.tmp`
+  writeFileSync(beside, nonce + '\n', { mode: 0o600 })
+  renameSync(beside, fixture.hostKeyCue)
+  const deadline = Date.now() + 10_000
+  for (;;) {
+    for (const line of fixture.lines()) {
+      if (line.startsWith('HOSTKEYROTATED=') && line.endsWith(field)) return
+      if (line.startsWith('HOSTKEYROTATEFAILED=') && line.endsWith(field)) {
+        throw new Error(`the fixture could not rotate its host key: ${line}`)
+      }
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`the fixture did not answer the rotation cue ${nonce}`)
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 25)
+    await promise
+  }
 }
 
 /**

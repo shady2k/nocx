@@ -63,6 +63,15 @@
 //	HELPERKILL=<path>       printed ONLY under -helper-kill-dir: the gate this
 //	                        run watches for a kill cue, a new content there
 //	                        kills the far helper daemon (below)
+//	HOSTKEYCUE=<path>       printed ONLY under -host-key-cue: the gate this run
+//	                        watches for a key-rotation cue. Each new content
+//	                        makes the NEXT connection present a different host
+//	                        key, answering HOSTKEYROTATED=<n> cue=<cue>; the
+//	                        flows already open are untouched. KNOWNHOSTS= keeps
+//	                        naming the original key, so a client that trusts it
+//	                        is refused at the handshake — with no auth attempt,
+//	                        which is the count Q8/C3 is stated in
+//	                        (hostkeycue.go)
 //	PORTSTOOLS=<dir>        printed ONLY under -ports-tools: the directory of
 //	                        port-probe fixtures this run put in front of the
 //	                        session's PATH. `calls` inside it records every
@@ -225,6 +234,7 @@ func run() error {
 	signInDelay := flag.Duration("sign-in-delay", 0, "hold every real userauth answer this long (a Go duration such as 2s): a host that lets a person in late")
 	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
 	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
+	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)
@@ -273,6 +283,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
+	// THE RING the accept loop reads: -host-key-cue switches what the NEXT
+	// handshake presents and leaves every established flow as it was.
+	ring := newHostKeyRing(hostSigner)
 
 	userKeyPath, err := writeUserKey(userKey)
 	if err != nil {
@@ -354,6 +368,12 @@ func run() error {
 		printLine("PORTSTOOLS=" + dir)
 	}
 
+	// THE TWO CUE GATES. Both are announced before READY and armed after it, so
+	// a cue written the moment the fixture is up is never mistaken for a file
+	// that predates this run. Each is started only when its switch names a
+	// directory, because a gate is a poller and a fixture that rotates nothing
+	// should pay none of that.
+	var startGates []func()
 	if *helperKillDir != "" {
 		dir, err := filepath.Abs(*helperKillDir)
 		if err != nil {
@@ -366,23 +386,40 @@ func run() error {
 		printLine("HELPERKILL=" + helperKillPath)
 		helperKill := newHelperKillGate(helperKillPath, accountHome())
 		helperKill.seed()
-		printLine("READY")
-		go helperKill.watch()
-	} else {
-		printLine("READY")
+		startGates = append(startGates, helperKill.watch)
+	}
+	if *hostKeyCue != "" {
+		dir, err := filepath.Abs(*hostKeyCue)
+		if err != nil {
+			return fmt.Errorf("host key cue dir: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("host key cue dir %s: %w", dir, err)
+		}
+		cuePath := filepath.Join(dir, "cue")
+		printLine("HOSTKEYCUE=" + cuePath)
+		gate := newHostKeyGate(cuePath, ring, func() (gossh.Signer, error) {
+			next, _, _, mintErr := signer()
+			return next, mintErr
+		})
+		gate.seed()
+		startGates = append(startGates, gate.watch)
+	}
+	printLine("READY")
+	for _, start := range startGates {
+		go start()
 	}
 
-	acceptor(ln, f, func(conn net.Conn) *gossh.ServerConfig {
+	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
 		// CONN= is per connection: printed when the client's first userauth
 		// attempt reaches the server — key exchange done, one response before
 		// the client renders the password prompt. The journey waits for it
 		// before typing the password; without it the run is timed, not
 		// deterministic.
 		var once sync.Once
-		return buildConfig(connConfig{
+		return connConfig{
 			userSigner:    userSigner,
 			rsaUserSigner: rsaUserSigner,
-			hostSigner:    hostSigner,
 			banner:        *banner,
 			password:      *password,
 			algorithms:    *algorithms,
@@ -390,9 +427,22 @@ func run() error {
 			onAuthAttempt: func() {
 				once.Do(func() { printLine("CONN=" + conn.RemoteAddr().String()) })
 			},
-		})
-	})
+		}
+	}))
 	return nil // the listener was closed
+}
+
+// perConnection answers the configuration for each accepted connection, which
+// is the ONE place a connection is given the current host key: the ring is read
+// here rather than at startup, so a rotation applies to the NEXT dial and leaves
+// every established flow as it was. run() and the fixture tests build their
+// server through this, so neither can disagree about when a key is chosen.
+func perConnection(ring *hostKeyRing, configFor func(net.Conn) connConfig) func(net.Conn) *gossh.ServerConfig {
+	return func(conn net.Conn) *gossh.ServerConfig {
+		c := configFor(conn)
+		c.hostSigner = ring.signer()
+		return buildConfig(c)
+	}
 }
 
 // serverFaults are the conditions only the server can produce, because they
@@ -429,6 +479,7 @@ func acceptor(ln net.Listener, f serverFaults, newConfig func(conn net.Conn) *go
 			dropNewConnection(conn)
 			continue
 		}
+		printLine("ACCEPT=" + conn.RemoteAddr().String())
 		go serveConn(conn, newConfig(conn))
 	}
 }
@@ -626,19 +677,16 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig) {
 	defer func() { _ = conn.Close() }()
 	sshConn, chans, reqs, err := gossh.NewServerConn(conn, config)
 	if err != nil {
+		printLine("HANDSHAKE_FAILED=" + conn.RemoteAddr().String())
 		return
 	}
 	// AUTHENTICATED, and that is exactly where the count moves.
 	//
-	// NewServerConn returns only after the handshake AND the userauth exchange
-	// have both succeeded, so this line is one per connection a client
-	// actually got in on — not one per dial, and not one per connection that
-	// attempted. A refused client never reaches it, which is what makes the
-	// number usable as an assertion: e2e/ssh-helper-happy-path.spec.ts reads
-	// the count after a pane and Files have both been served and requires
-	// exactly 1, because one connection is what a shared pool means
-	// (nocx-50w7p.6).
-	printLine("AUTH=" + strconv.Itoa(noteAuthenticated()))
+	// Incrementing and printing under stdoutMu guarantees monotonic AUTH=<n>
+	// order even when two connections finish concurrently, and emits
+	// AUTH_USER=<user> in the same atomic section so callers can verify per-user
+	// sign-in deltas without racing.
+	printAuthenticated(sshConn.User())
 	defer func() { _ = sshConn.Close() }()
 	fwd := &forwards{conn: sshConn, listeners: map[string]net.Listener{}}
 	defer fwd.closeAll()
@@ -789,6 +837,18 @@ func noteAuthenticated() int {
 	defer authenticated.mu.Unlock()
 	authenticated.n++
 	return authenticated.n
+}
+
+// printAuthenticated increments the authenticated counter and writes both
+// AUTH=<n> and AUTH_USER=<user> under stdoutMu so concurrent logins cannot
+// reorder AUTH=<n> lines on stdout.
+func printAuthenticated(user string) {
+	stdoutMu.Lock()
+	defer stdoutMu.Unlock()
+	n := noteAuthenticated()
+	fmt.Println("AUTH=" + strconv.Itoa(n))
+	fmt.Println("AUTH_USER=" + oneLine(user))
+	_ = os.Stdout.Sync()
 }
 
 // pipe splices an SSH channel and a TCP connection, returning when either

@@ -92,3 +92,5 @@ zsh and its pinned plugins; already-passing packages reused Go's test cache.
 `go vet` returned no diagnostics. `gofumpt -l` returned no paths, both
 ratchets passed, and `git diff --check` was clean. No push, PR, tracker
 change, `make ci-full`, containerized e2e, or Stryker run.
+
+READY 7162eddcc0ad60fb02a545ad56e8a4859294e56a

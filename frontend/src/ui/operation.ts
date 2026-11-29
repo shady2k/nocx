@@ -36,11 +36,8 @@
  * not anything models it, and the bead this cost was about it not being
  * modelled.
  *
- * `install` is the fourth, and the first one the BACKEND starts inside a
- * call a person made (ADR-8eej3e66 §8): a first open's helper upload. It
- * has a size, so it draws a bar; it has stages, so its title changes while
- * the row stays one row; and it has a Cancel, which is the open's own.
- * `operations/install-operations.ts` is its source.
+ * `install` remains in the UI kit and operation catalogue for design §5.2.
+ * Its producer, the background helper installation, will arrive in .8.2b.
  */
 export type OperationKind = 'upload' | 'download' | 'call' | 'install'
 

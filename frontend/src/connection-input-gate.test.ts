@@ -321,4 +321,108 @@ describe('the connection input gate (nocx-oalo1.5.1)', () => {
     )
     expect(tab.pane.querySelector('[data-reconnect-boundary]')).not.toBeNull()
   })
+
+  // ── type-ahead across the open order (design §5.8; nocx-oalo1.8.4) ─────
+  //
+  // Keys pressed before a shell exists are held, and where they go is decided
+  // by the shell that wins: the composer draft of an integrated one, the stdin
+  // of a plain one (whose bytes are what the backend counts as "the person
+  // typed", so nothing is swapped underneath them), nowhere at all while a
+  // prompt owns the keyboard, and one notice when the connection fails first.
+
+  it('flushes held keys to a plain shell’s stdin in the order typed, never into a draft', async () => {
+    await mount()
+    const session = client._sessions[0]
+    session.intent.mockClear()
+    publish({ transport: { state: 'opening', stage: 'shell', stateMs: 0 } })
+    expect(press('a')).toBe(true)
+    expect(press('b')).toBe(true)
+
+    // The pause expired and the plain shell was shown; channel 1 is still
+    // trying behind it. The held keys belong to the shell the person has.
+    publish({
+      sessionId,
+      transport: { state: 'connected', stateMs: 10, plainShells: 1 },
+      attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+    })
+    await vi.waitFor(() => expect(session.intent).toHaveBeenCalledTimes(2))
+    expect(session.intent.mock.calls.map((call) => call[1])).toEqual(['a', 'b'])
+    const editor = (content as unknown as { editor: { getDoc(): string } }).editor
+    expect(editor.getDoc()).toBe('')
+  })
+
+  it('never replays held keys into a prompt, and they do not reach the shell after it', async () => {
+    await mount()
+    const session = client._sessions[0]
+    session.intent.mockClear()
+    publish({ transport: { state: 'opening', stage: 'sign-in', stateMs: 0 } })
+    expect(press('s')).toBe(true)
+    // The password prompt now owns the keyboard.
+    publish({ transport: { state: 'waiting_person', person: 'password', stateMs: 0 } })
+    expect(press('p')).toBe(false)
+    publish({ sessionId, transport: { state: 'connected', stateMs: 10, plainShells: 1 } })
+    await Promise.resolve()
+    expect(session.intent).not.toHaveBeenCalled()
+  })
+
+  it('drops held keys with one notice when the connection fails first', async () => {
+    await mount()
+    const session = client._sessions[0]
+    session.intent.mockClear()
+    publish({ transport: { state: 'opening', stage: 'tcp', stateMs: 0 } })
+    expect(press('x')).toBe(true)
+    publish({ transport: { state: 'failed', cause: 'auth-rejected', stateMs: 10 } })
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+    const dropped = vi
+      .mocked(showToast)
+      .mock.calls.filter(([arg]) =>
+        String((arg as { message?: string }).message ?? '').includes(
+          'before your keys could be sent',
+        ),
+      )
+    expect(dropped).toHaveLength(1)
+    expect(session.intent).not.toHaveBeenCalled()
+  })
+
+  // ── the quiet swap (design §5.2; nocx-oalo1.8.4) ────────────────────────
+  it('moves onto a proved shell the backend swapped in quietly, without asking for one', async () => {
+    await mount()
+    const plain = client._sessions[0]
+    publish({
+      sessionId: plain.sessionId,
+      transport: { state: 'connected', stateMs: 10, plainShells: 1 },
+      attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+    })
+
+    // Nobody typed, so the backend made the proved shell the pane’s and said so
+    // through the attempt alone: no pane.opened travels for a quiet swap.
+    const promoted = makeSession({ awaitsIntegration: true })
+    promoted.sessionId = 'promoted-shell'
+    client._sessions.push(promoted)
+    client._addLiveSession({
+      sessionId: 'promoted-shell',
+      instanceId: 'instance-gate',
+      sessionEpoch: 1,
+      paneId: 'pane-gate',
+      replayFrom: 0,
+      attached: false,
+    })
+    publish({
+      sessionId: 'promoted-shell',
+      transport: { state: 'connected', stateMs: 20, plainShells: 0 },
+      attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        (content as unknown as { session: { sessionId: string } | null }).session?.sessionId,
+      ).toBe('promoted-shell'),
+    )
+    // A rebind of a shell the backend already owns — the claim names the very
+    // session the observation did, and the pane never asks for a second shell.
+    expect(client.reclaimSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'promoted-shell' }),
+    )
+    expect(plain.close).not.toHaveBeenCalled()
+  })
 })

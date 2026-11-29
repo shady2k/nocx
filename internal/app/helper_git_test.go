@@ -423,7 +423,6 @@ type fakeLaneProvider struct {
 	fingerprint string
 	home        string // the install lease's home; default "/home/u"
 	probeFail   error  // when set, DiscoveryConn fails
-	installFail error  // when set, HelperInstallConn fails
 	installPin  string
 	// inflate, when set, is the install's decompression seam; nil refuses it, so
 	// every test that is not about the optimisation installs the plain way
@@ -545,9 +544,6 @@ func (p *fakeLaneProvider) HelperInstallConn(_ context.Context, _ string, opts .
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.installPin = cfg.HostKeyFingerprint
-	if p.installFail != nil {
-		return nil, p.installFail
-	}
 	home := p.home
 	if home == "" {
 		home = "/home/u"

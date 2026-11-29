@@ -145,35 +145,49 @@ func TestBrokenConnectionBetweenHoldAndPublishWritesNothing(t *testing.T) {
 	}
 }
 
-func TestHelperInstallMismatchOpensRawWithoutReusingHostMode(t *testing.T) {
-	stand := startPaneStand(t)
-	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeer(t), installFail: refusalWith(proto.ErrCodeHostKeyPinMismatch, nil)}
-	remote := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), "SHA256:fake"))
-	mustRecordHostMode(t, remote.modes, "SHA256:fake", hostmode.Helper)
+func TestHelperShellLaneMismatchOpensRawWithoutReusingHostMode(t *testing.T) {
+	service := &pinWireService{}
+	stand, channels := pinWireStand(t, service)
+	const approved = "SHA256:fake"
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeer(t), fingerprint: approved}
+	remote := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), approved))
+	remote.lanes = channels
+	binding := serveFarShellFixture(t, remote, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "dev"})
+	// A new local lease would authenticate a replacement with its own script
+	// record. The fallback must not use that record to attempt integration.
+	mustRecordHostMode(t, remote.modes, "SHA256:script", hostmode.Script)
 	stand.opener.modes = remote.modes
 	installer := &paneInstaller{daemon: stand.daemon}
 	cfg := stand.sshConfig("helper", installer)
 	opener := &hostedOpeners{local: stand.opener, remote: remote}
-	opened, selected, err := opener.OpenHosted(context.Background(), cfg, "install-replacement")
-	if err != nil || !selected {
-		t.Fatalf("selected=%v err=%v", selected, err)
+	ctx := context.WithValue(t.Context(), sshPaneBindingKey{}, binding)
+	opened, selected, err := opener.OpenHosted(ctx, cfg, "lane-replacement")
+	if err != nil || !selected || opened.Session == nil {
+		t.Fatalf("selected=%v session=%v err=%v", selected, opened.Session, err)
 	}
 	defer func() {
 		if closeErr := opened.Session.Close(); closeErr != nil {
 			t.Errorf("close session: %v", closeErr)
 		}
 	}()
-	if hosts, _ := installer.calls(); len(hosts) != 0 {
-		t.Fatalf("published after refused install: %v", hosts)
+	if len(service.lanes) != 1 || service.lanes[0].HostKeyFingerprint != approved {
+		t.Fatalf("expected one refused lane carrying the approved key: %+v", service.lanes)
 	}
-	if req := stand.daemon.spawner.sshSpawns()[0]; req.Mode != proto.SSHMode(hostmode.Raw) || req.HostKeyFingerprint != "" || req.Lifecycle != nil {
+	if len(service.leases) != 0 || len(service.opens) != 0 {
+		t.Fatalf("fallback retried integration: leases=%+v channels=%+v", service.leases, service.opens)
+	}
+	if hosts, _ := installer.calls(); len(hosts) != 0 {
+		t.Fatalf("published after refused lane: %v", hosts)
+	}
+	requests := stand.daemon.spawner.sshSpawns()
+	if len(requests) != 1 {
+		t.Fatalf("spawn requests = %+v, want exactly one fallback", requests)
+	}
+	if req := requests[0]; req.Mode != proto.SSHMode(hostmode.Raw) || req.HostKeyFingerprint != "" || req.Lifecycle != nil {
 		t.Fatalf("unsafe fallback: %+v", req)
 	}
 	if opened.IntegrationReason != ssh.ReasonHostKeyUnconfirmed || opened.IntegrationStatus != "conventional" {
-		t.Fatalf("invisible fallback: %q %q", opened.IntegrationStatus, opened.IntegrationReason)
-	}
-	if provider.install != nil || provider.laneCount() != 0 {
-		t.Fatal("replacement host received helper")
+		t.Fatalf("invisible fallback: %q %q", opened.IntegrationReason, opened.IntegrationStatus)
 	}
 }
 

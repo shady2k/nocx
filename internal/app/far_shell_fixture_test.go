@@ -29,12 +29,16 @@ func attachFarShellFixture(t *testing.T, reg *helperRegistry, source *farHelperC
 // found the installed helper. Its fingerprint matches the shell's own probe.
 func serveFarShellFixture(t *testing.T, reg *helperRegistry, provider *fakeLaneProvider, destination proto.SSHDestination) sshPaneBinding {
 	t.Helper()
+	return serveFarShellConnection(t, reg, provider, destination, "conn")
+}
+
+func serveFarShellConnection(t *testing.T, reg *helperRegistry, provider *fakeLaneProvider, destination proto.SSHDestination, id string) sshPaneBinding {
+	t.Helper()
 	fingerprint := (&fakeProbeConn{fingerprint: provider.fingerprint}).HostKeyFingerprint()
 	if reg.modes == nil {
 		reg.modes = newTestHostModes(t)
 	}
 	mustRecordHostMode(t, reg.modes, fingerprint, hostmode.Helper)
-	const id = "conn"
 	source := newFarHelperConnections()
 	source.Observe(farhelper.Connection{
 		ID: id, Destination: destination, HostKeyFingerprint: fingerprint,

@@ -56,10 +56,10 @@ import (
 // hostedShellRegistry and panedriver.Driver so `open` and `ReconnectPane` run
 // through the exact production admission + binding + adopt seam.
 type faultHostedOpener struct {
-	reg    *helperRegistry
-	driver *panedriver.Driver
-	connID string
-	cwd    string
+	reg     *helperRegistry
+	driver  *panedriver.Driver
+	binding sshPaneBinding
+	cwd     string
 }
 
 func (o *faultHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (transport.HostedSessionOpen, bool, error) {
@@ -69,13 +69,14 @@ func (o *faultHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 	if cfg.Remote == nil {
 		cfg.Remote = helperConnection("u")
 	}
-	generation := o.driver.Bind(cfg.PaneID, o.connID)
+	generation := o.driver.Bind(cfg.PaneID, o.binding.connectionID)
 	transport.BindPaneConnection(ctx, generation)
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, o.binding)
 	opened, selected, err := o.reg.OpenHosted(ctx, cfg, "")
 	if err != nil || !selected {
 		return opened, selected, err
 	}
-	o.driver.AdoptSession(cfg.PaneID, o.connID, string(opened.Session.ID()), "instance-1", generation)
+	o.driver.AdoptSession(cfg.PaneID, o.binding.connectionID, string(opened.Session.ID()), "instance-1", generation)
 	return opened, true, nil
 }
 
@@ -84,19 +85,20 @@ func (o *faultHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 // production so WSServer.openInto records the restored binding generation and
 // publishes pane.opened with NewShell=false.
 type bindingReattacher struct {
-	inner  *paneShellReattacher
-	driver *panedriver.Driver
-	connID string
+	inner   *paneShellReattacher
+	driver  *panedriver.Driver
+	binding sshPaneBinding
 }
 
 func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
+	ctx = context.WithValue(ctx, sshPaneBindingKey{}, b.binding)
 	taken, took, err := b.inner.ReattachPaneShell(ctx, spec, cfg)
 	if err != nil || !took {
 		return taken, took, err
 	}
-	gen := b.driver.Bind(cfg.PaneID, b.connID)
+	gen := b.driver.Bind(cfg.PaneID, b.binding.connectionID)
 	transport.BindPaneConnection(ctx, gen)
-	b.driver.AdoptSession(cfg.PaneID, b.connID, string(taken.Session.ID()), "instance-1", gen)
+	b.driver.AdoptSession(cfg.PaneID, b.binding.connectionID, string(taken.Session.ID()), "instance-1", gen)
 	return taken, true, nil
 }
 
@@ -160,13 +162,14 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 	proxy := sshtest.NewFaultProxy(t, ln.Addr().String())
 
 	provider := &fakeLaneProvider{owner: t.Name(), peer: relayedHelperPeer(t, svc, ln, proxy.Addr())}
-	first := newCoordinator(t, provider)
+	first := newCoordinatorWithoutFar(t, provider)
+	binding := serveFarShellConnection(t, first.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"}, connID)
 	driver := panedriver.New("fault-harness", log.NewSlogAdapter(discardLogger(t)))
 	opener := &faultHostedOpener{
-		reg:    first.reg,
-		driver: driver,
-		connID: connID,
-		cwd:    t.TempDir(),
+		reg:     first.reg,
+		driver:  driver,
+		binding: binding,
+		cwd:     t.TempDir(),
 	}
 
 	ws := transport.NewWSServer(log.NewSlogAdapter(discardLogger(t)), first.sess,
@@ -180,9 +183,9 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 		timeout:  reattachTimeout,
 	}
 	ws.SetPaneShellReattacher(&bindingReattacher{
-		inner:  reattacher,
-		driver: driver,
-		connID: connID,
+		inner:   reattacher,
+		driver:  driver,
+		binding: binding,
 	})
 
 	stand := &faultWSStand{

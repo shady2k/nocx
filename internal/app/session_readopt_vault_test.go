@@ -484,7 +484,7 @@ func TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMis
 }
 
 func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
-	second := newCoordinator(t, &fakeLaneProvider{owner: t.Name()})
+	second := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	pass := &readoptPass{registry: second.reg, routes: &stubRoutes{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -501,7 +501,7 @@ func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
 }
 
 func TestFailedReadoptDiscardsAnUnconsumedStagedHelper(t *testing.T) {
-	second := newCoordinator(t, &fakeLaneProvider{owner: t.Name()})
+	second := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	sid := session.ID("session")
 	second.reg.mu.Lock()
 	second.reg.pendingReadopts[sid] = &hostedShellCarrier{f: &hostedShellBinding{reg: second.reg, sid: sid}, lanes: second.reg.lanes, log: second.reg.log}

@@ -135,11 +135,9 @@ type blockStream struct {
 	// lastClosed remembers each session's most recently closed block so a
 	// mark that arrives after its close can still be attributed to it.
 	lastClosed map[session.ID]closedBlockRef
-	// outputStartMarks holds a mark that arrived before the authenticated
-	// lifecycle start opened its block. It contains position only, never
-	// authority to open a block.
-	outputStartMarks   map[session.ID]uint64
-	outputStartKnown   map[session.ID]bool
+	// outputStartMarks holds a mark that arrived before its block owned the
+	// rows. It carries both coordinates, but never authority to open a block.
+	outputStartMarks   map[session.ID]blockOutputStartMark
 	outputStartEnabled map[session.ID]bool
 	// current is the interval whose rows are currently being delivered. A
 	// later authenticated start has an open block too, but stays queued until
@@ -540,6 +538,9 @@ type openBlock struct {
 	outputStartMarked bool
 	outputStartRow    uint64
 	expectedFirstRow  uint64
+	// anchorReady belongs to the promotion that made this block current. Its
+	// first growth must not pass the cached anchor on the notification FIFO.
+	anchorReady chan struct{}
 	// successorMarked records that a LATER command's output-start mark has
 	// reached this stream after this block's own (nocx-atpw5.1.12). The shell
 	// writes exactly one OSC 133 C per command, by its preexec hook, before
@@ -911,7 +912,7 @@ func (bs *blockStream) adoptOpenBlock(sid session.ID, found content.OpenBlockRow
 			attempt: found.EntryID, entry: found.EntryID,
 			artifactID: found.ArtifactID, kept: true,
 		}
-		if bs.outputStartKnown[sid] {
+		if mark, ok := bs.outputStartMarks[sid]; ok {
 			// A mark seen before this adoption may be this interval's or the
 			// next one's — a replacement reader replays only the latest
 			// (nocx-4y82c.1.11 review 6) — so it is held as a candidate and
@@ -919,7 +920,7 @@ func (bs *blockStream) adoptOpenBlock(sid session.ID, found content.OpenBlockRow
 			// stays for the block that follows, where a mark below its first
 			// row is refused.
 			b.outputStartKnown = true
-			b.candidateMark = bs.outputStartMarks[sid]
+			b.candidateMark = mark.from
 			b.candidateMarkKnown = true
 		} else {
 			// No mark has been observed for this recovered interval. Keep
@@ -1270,7 +1271,6 @@ func (bs *blockStream) detachCoordinator(sid session.ID) {
 	delete(bs.flushing, sid)
 	delete(bs.opening, sid)
 	delete(bs.outputStartMarks, sid)
-	delete(bs.outputStartKnown, sid)
 	delete(bs.outputStartEnabled, sid)
 	delete(bs.lastClosed, sid)
 	delete(bs.pendingCloses, sid)
@@ -1331,6 +1331,9 @@ func (bs *blockStream) detach(ctx context.Context, store blockOutputStore, sid s
 	delete(bs.pending, sid)
 	delete(bs.flushing, sid)
 	delete(bs.opening, sid)
+	delete(bs.outputStartMarks, sid)
+	delete(bs.outputStartEnabled, sid)
+	delete(bs.lastClosed, sid)
 	delete(bs.pendingCloses, sid)
 	delete(bs.closing, sid)
 	delete(bs.closeTries, sid)
@@ -1456,41 +1459,41 @@ type blockOutputStartParams struct {
 	Rows           uint32 `json:"rows"`
 }
 
+// blockOutputStartMark keeps the optional screen position with the ordered
+// row-stream coordinate that attributes it to a block.
+type blockOutputStartMark struct {
+	from   uint64
+	anchor *proto.OutputStartScreenAnchor
+}
+
 // BlockOutputStartRowWithAnchor carries screen coordinates only when the
 // helper supplied an independently captured screen anchor. FromRow remains
 // the row-stream coordinate and is never used to derive the screen row.
-// The WSServer is this notification's owner; its closing event is the
-// lifecycle-frame commit or, outside a frame, the session subscriber closing.
 func (s *WSServer) BlockOutputStartRowWithAnchor(sid session.ID, fromRow uint64, anchor proto.OutputStartScreenAnchor) {
-	s.BlockOutputStartRow(sid, fromRow)
-	if anchor.Row > math.MaxInt64 || anchor.Row > 9007199254740991 || anchor.BufferInstance == "" || anchor.Cols == 0 || anchor.Rows == 0 || (anchor.BufferKind != "normal" && anchor.BufferKind != "alternate") {
-		return
+	mark := blockOutputStartMark{from: fromRow}
+	if anchor.Row <= 9007199254740991 && anchor.BufferInstance != "" && anchor.Cols != 0 && anchor.Rows != 0 && (anchor.BufferKind == "normal" || anchor.BufferKind == "alternate") {
+		mark.anchor = &anchor
 	}
-	bs := s.blockStream
-	bs.mu.Lock()
-	block := bs.current[sid]
-	entry := ""
-	if block != nil && block.entry != "" {
-		entry = block.entry
-	}
-	bs.mu.Unlock()
-	if entry == "" {
-		return
-	}
-	// The WSServer is this notification's owner; its closing event is the
-	// lifecycle-frame commit or the session subscriber closing.
-	s.notifyBlockSubscriber(context.Background(), sid, "block.outputStart", blockOutputStartParams{
-		EntryID: entry, Row: anchor.Row, FromRow: fromRow, ScreenRevision: anchor.ScreenRevision,
-		BufferKind: anchor.BufferKind, BufferInstance: anchor.BufferInstance,
-		Cols: anchor.Cols, Rows: anchor.Rows,
+	s.blockOutputStartRow(sid, mark)
+}
+
+func (s *WSServer) sendBlockOutputStart(ctx context.Context, sid session.ID, entry string, mark blockOutputStartMark) {
+	a := mark.anchor
+	s.sendBlockNotification(ctx, sid, "block.outputStart", blockOutputStartParams{
+		EntryID: entry, Row: a.Row, FromRow: mark.from, ScreenRevision: a.ScreenRevision,
+		BufferKind: a.BufferKind, BufferInstance: a.BufferInstance, Cols: a.Cols, Rows: a.Rows,
 	})
 }
 
-// BlockOutputStartRow carries a position mark on the ordered rows stream. It
-// cannot establish a block. Fresh authenticated starts ignore it and begin at
-// row zero; only an artifact adopted after reader replacement uses it to
-// delimit rows in the helper's already-ordered retained-window replay.
+// BlockOutputStartRow carries a position mark on the ordered rows stream.
+// It can refine a fresh block's output boundary or fence recovered replay,
+// but it cannot establish a block.
 func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
+	s.blockOutputStartRow(sid, blockOutputStartMark{from: fromRow})
+}
+
+func (s *WSServer) blockOutputStartRow(sid session.ID, mark blockOutputStartMark) {
+	fromRow := mark.from
 	// Owner: this stream, inside one mark of the helper's rows plane.
 	// Closing event: the mark's return — its one store write is the last
 	// write it causes.
@@ -1498,6 +1501,19 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 	bs := s.blockStream
 	bs.mu.Lock()
 	block := bs.current[sid]
+	var anchorEntry string
+	var priorAnchor <-chan struct{}
+	if block != nil {
+		priorAnchor = block.anchorReady
+	}
+	defer func() {
+		if mark.anchor != nil && anchorEntry != "" {
+			if priorAnchor != nil {
+				<-priorAnchor
+			}
+			s.sendBlockOutputStart(ctx, sid, anchorEntry, mark)
+		}
+	}()
 	if block == nil {
 		if last, ok := bs.lastClosed[sid]; ok && fromRow >= last.firstRow && fromRow < last.endRow {
 			// A mark that arrives after its interval's close still belongs
@@ -1513,25 +1529,20 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 		}
 	}
 	currentReplayMark := block != nil && block.recoveredOutputInterval && block.awaitingOutputReplay && (!block.outputStartMarked || fromRow == block.outputStartRow)
-	saveForNext := !currentReplayMark && (block == nil || bs.queued[sid] != "" || bs.opening[sid] != "")
+	saveForNext := !currentReplayMark && (block == nil || bs.queued[sid] != "" || bs.opening[sid] != "" ||
+		(block.outputStartMarked && fromRow > block.outputStartRow && !block.recoveredOutputInterval))
 	if saveForNext {
 		if block != nil && block.outputStartMarked && fromRow > block.outputStartRow {
 			// This mark is a later command's: the block on screen has its own
 			// already, and one command writes one (nocx-atpw5.1.12).
 			block.successorMarked = true
 		}
-		if bs.outputStartMarks == nil {
-			bs.outputStartMarks = make(map[session.ID]uint64)
-		}
-		if bs.outputStartKnown == nil {
-			bs.outputStartKnown = make(map[session.ID]bool)
-		}
-		bs.outputStartMarks[sid] = fromRow
-		bs.outputStartKnown[sid] = true
+		bs.cacheOutputStartMarkLocked(sid, mark)
 		bs.mu.Unlock()
 		return
 	}
 	if !block.recoveredOutputInterval {
+		anchorEntry = block.entry
 		// The authenticated start already owns this fresh block. Its first
 		// ordered output mark refines the open's row-zero boundary, but never
 		// moves it backwards or replaces a cursor already carried forward.
@@ -1549,18 +1560,12 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 			bs.mu.Unlock()
 			s.recordBlockOutputStart(ctx, sid, entry, artifact, start)
 			return
-		} else if fromRow > block.outputStartRow {
-			// A SECOND mark after this block's own is the next command's
-			// preexec hook — one mark per command, and this stream is ordered
-			// (nocx-atpw5.1.12). The block's interval is over for attribution
-			// even when the completion and the fence's sighting are still in
-			// flight, which is the window a type-ahead `clear` lands in.
-			block.successorMarked = true
 		}
 		bs.mu.Unlock()
 		return
 	}
 	if currentReplayMark {
+		anchorEntry = block.entry
 		block.outputStartKnown = true
 		block.outputStartMarked = true
 		block.outputStartRow = fromRow
@@ -1577,6 +1582,10 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 				startRow = block.rows
 			}
 			bs.mu.Unlock()
+			if mark.anchor != nil {
+				s.sendBlockOutputStart(ctx, sid, anchorEntry, mark)
+				anchorEntry = ""
+			}
 			for _, p := range pending {
 				rows, start, lost := outputRowsAfterStart(p, startRow)
 				if len(rows) == 0 && lost == 0 {
@@ -1595,14 +1604,9 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 	if block.outputStartKnown && block.outputStartMarked {
 		if fromRow > block.outputStartRow {
 			block.successorMarked = true
-			if bs.outputStartMarks == nil {
-				bs.outputStartMarks = make(map[session.ID]uint64)
-			}
-			if bs.outputStartKnown == nil {
-				bs.outputStartKnown = make(map[session.ID]bool)
-			}
-			bs.outputStartMarks[sid] = fromRow
-			bs.outputStartKnown[sid] = true
+			bs.cacheOutputStartMarkLocked(sid, mark)
+		} else {
+			anchorEntry = block.entry
 		}
 		bs.mu.Unlock()
 		return
@@ -1625,13 +1629,13 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 			}
 			return
 		}
-		bs.cacheOutputStartMarkLocked(sid, fromRow)
+		bs.cacheOutputStartMarkLocked(sid, mark)
 		bs.mu.Unlock()
 		return
 	}
 	block.candidateMark = fromRow
 	block.candidateMarkKnown = true
-	bs.cacheOutputStartMarkLocked(sid, fromRow)
+	bs.cacheOutputStartMarkLocked(sid, mark)
 	pending := block.preOutputStart
 	block.preOutputStart = nil
 	confirm := bs.confirmers[sid]
@@ -1649,15 +1653,14 @@ func (s *WSServer) BlockOutputStartRow(sid session.ID, fromRow uint64) {
 
 // cacheOutputStartMarkLocked stores a mark for the block that opens next.
 // The caller holds blockStream.mu.
-func (bs *blockStream) cacheOutputStartMarkLocked(sid session.ID, fromRow uint64) {
+func (bs *blockStream) cacheOutputStartMarkLocked(sid session.ID, mark blockOutputStartMark) {
 	if bs.outputStartMarks == nil {
-		bs.outputStartMarks = make(map[session.ID]uint64)
+		bs.outputStartMarks = make(map[session.ID]blockOutputStartMark)
 	}
-	if bs.outputStartKnown == nil {
-		bs.outputStartKnown = make(map[session.ID]bool)
+	if prev, ok := bs.outputStartMarks[sid]; ok && prev.from == mark.from && mark.anchor == nil {
+		return
 	}
-	bs.outputStartMarks[sid] = fromRow
-	bs.outputStartKnown[sid] = true
+	bs.outputStartMarks[sid] = mark
 }
 
 func pendingAfterOutputStart(in []pendingRows, start uint64) []pendingRows {
@@ -2058,9 +2061,7 @@ func (s *WSServer) BlockRowsArrived(sid session.ID, fromRow, lost uint64, rows [
 	bs.mu.Unlock()
 	if len(rows) > 0 {
 		// A loss-only delivery stored no row, so nothing grew.
-		s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-			EntryID: block.entry, From: fromRow, Count: uint64(len(rows)), //nolint:gosec // a row count, not a byte count
-		})
+		s.notifyBlockGrowth(ctx, sid, block, fromRow, uint64(len(rows))) //nolint:gosec // a row count, not a byte count
 	}
 	s.finishDirectDelivery(ctx, sid, block, rows)
 	bs.mu.Lock()
@@ -3157,9 +3158,7 @@ func (s *WSServer) closeBlockRowsNow(ctx context.Context, sid session.ID, attemp
 		block.closingIn = true
 		block.rows = cursor + uint64(len(closing)) //nolint:gosec // a row count, not a byte count
 		bs.mu.Unlock()
-		s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-			EntryID: block.entry, From: cursor, Count: uint64(len(closing)), //nolint:gosec // a row count, not a byte count
-		})
+		s.notifyBlockGrowth(ctx, sid, block, cursor, uint64(len(closing))) //nolint:gosec // a row count, not a byte count
 	}
 	if candidateKnown {
 		// The candidate mark's interval is decided by where this interval
@@ -3456,7 +3455,6 @@ func (bs *blockStream) releaseReservationLocked(sid session.ID, attempt string) 
 	if bs.current[sid] == nil && bs.waiting[sid] == "" && !bs.flushing[sid] {
 		delete(bs.pending, sid)
 		delete(bs.outputStartMarks, sid)
-		delete(bs.outputStartKnown, sid)
 	}
 }
 
@@ -3512,33 +3510,18 @@ func (bs *blockStream) openBlock(ctx context.Context, s *WSServer, sid session.I
 		return
 	}
 	if existing := bs.open[sid][attempt]; existing != nil {
+		var mark blockOutputStartMark
 		if bs.current[sid] == nil {
 			bs.current[sid] = existing
 			delete(bs.queued, sid)
 			if closed := bs.closedThrough[sid]; closed > existing.expectedFirstRow {
 				existing.expectedFirstRow = closed
 			}
-			if bs.outputStartKnown[sid] {
-				mark := bs.outputStartMarks[sid]
-				existing.outputStartKnown = true
-				existing.outputStartMarked = true
-				existing.outputStartRow = mark
-				if existing.recoveredOutputInterval {
-					// A recovered mark is a replay fence; the continuation's
-					// expected start remains the durable cursor it carried.
-					if existing.outputStartRow > existing.rows {
-						existing.outputStartRow = existing.rows
-					}
-				} else if mark > existing.expectedFirstRow {
-					existing.expectedFirstRow = mark
-					existing.outputStartRow = mark
-				}
-				delete(bs.outputStartKnown, sid)
-				delete(bs.outputStartMarks, sid)
-			}
+			mark = bs.takeOutputStartMarkLocked(sid, existing)
 		}
 		if bs.flushing[sid] {
 			bs.mu.Unlock()
+			s.publishCachedBlockOutputStart(ctx, sid, existing, mark)
 			return
 		}
 		pending := bs.takeForFlushLocked(sid, bs.flushBoundaryLocked(sid, existing.attempt))
@@ -3553,6 +3536,7 @@ func (bs *blockStream) openBlock(ctx context.Context, s *WSServer, sid session.I
 		// duplicate here and returned, stranding everything queued behind it.
 		next, kind, gen := bs.dequeueNextOpenLocked(sid, "")
 		bs.mu.Unlock()
+		s.publishCachedBlockOutputStart(ctx, sid, existing, mark)
 		if len(pending) > 0 {
 			bs.flushPendingRows(ctx, s, sid, existing, pending, confirm)
 		}
@@ -3733,20 +3717,11 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	b.outputStartKnown = true
 	b.expectedFirstRow = bs.closedThrough[sid]
 	b.outputStartRow = b.expectedFirstRow
-	markApplied := false
-	if bs.outputStartKnown[sid] {
-		b.outputStartMarked = true
-		if mark := bs.outputStartMarks[sid]; mark > b.expectedFirstRow {
-			b.expectedFirstRow = mark
-			b.outputStartRow = mark
-			markApplied = true
-		}
-	}
-	delete(bs.outputStartKnown, sid)
-	delete(bs.outputStartMarks, sid)
 	bs.open[sid][attempt] = b
+	var mark blockOutputStartMark
 	hadCurrent := bs.current[sid] != nil
 	if !hadCurrent {
+		mark = bs.takeOutputStartMarkLocked(sid, b)
 		bs.current[sid] = b
 	} else {
 		bs.queued[sid] = attempt
@@ -3767,11 +3742,7 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	confirm := bs.confirmers[sid]
 	next, kind, nextGen := bs.dequeueNextOpenLocked(sid, "")
 	bs.mu.Unlock()
-	if markApplied {
-		// The mark that beat this open is this block's output start, and a
-		// reader needs it recorded like any other (review 5).
-		s.recordBlockOutputStart(ctx, sid, b.entry, b.artifactID, b.outputStartRow)
-	}
+	s.publishCachedBlockOutputStart(ctx, sid, b, mark)
 	if len(pending) > 0 {
 		bs.flushPendingRows(ctx, s, sid, b, pending, confirm)
 	}
@@ -3782,6 +3753,57 @@ func (bs *blockStream) performOpen(ctx context.Context, s *WSServer, sid session
 	// the block already installed and only reconciles pending rows and
 	// current, never reopening the store.
 	bs.continueQueuedOpen(ctx, s, sid, next, kind, nextGen)
+}
+
+// takeOutputStartMarkLocked gives a cached mark to the block becoming current.
+// A mark before that interval's first possible row belongs to its predecessor.
+func (bs *blockStream) takeOutputStartMarkLocked(sid session.ID, block *openBlock) blockOutputStartMark {
+	mark, ok := bs.outputStartMarks[sid]
+	delete(bs.outputStartMarks, sid)
+	if !ok || (!block.recoveredOutputInterval && mark.from < block.expectedFirstRow) {
+		return blockOutputStartMark{}
+	}
+	block.outputStartKnown = true
+	block.outputStartMarked = true
+	if block.recoveredOutputInterval {
+		block.outputStartRow = mark.from
+		if block.outputStartRow > block.rows {
+			block.outputStartRow = block.rows
+		}
+		return blockOutputStartMark{}
+	}
+	block.expectedFirstRow = mark.from
+	block.outputStartRow = mark.from
+	if mark.anchor != nil {
+		block.anchorReady = make(chan struct{})
+	}
+	return mark
+}
+
+func (s *WSServer) publishCachedBlockOutputStart(ctx context.Context, sid session.ID, block *openBlock, mark blockOutputStartMark) {
+	if mark.from != 0 || mark.anchor != nil {
+		s.recordBlockOutputStart(ctx, sid, block.entry, block.artifactID, mark.from)
+	}
+	if mark.anchor == nil {
+		return
+	}
+	lifecyclecommit.After(ctx, nil, func(committed bool) {
+		defer close(block.anchorReady)
+		if committed {
+			s.sendBlockOutputStart(ctx, sid, block.entry, mark)
+		}
+	})
+}
+
+// notifyBlockGrowth waits only at the wire: a direct append can commit
+// after Start releases the writer but before Start enqueues its anchor.
+func (s *WSServer) notifyBlockGrowth(ctx context.Context, sid session.ID, block *openBlock, from, count uint64) {
+	lifecyclecommit.OnCommit(ctx, func() {
+		if block.anchorReady != nil {
+			<-block.anchorReady
+		}
+		s.sendBlockNotification(ctx, sid, "block.grew", blockGrewParams{EntryID: block.entry, From: from, Count: count})
+	})
 }
 
 // settleStaleOpenRow seals the store row a stale open's own call created —
@@ -3884,9 +3906,7 @@ func (bs *blockStream) flushPendingRows(ctx context.Context, s *WSServer, sid se
 		bs.flushingBytes[sid] -= heldRowsBytes(delivery.rows)
 		bs.mu.Unlock()
 		if len(delivery.rows) > 0 {
-			s.notifyBlockSubscriber(ctx, sid, "block.grew", blockGrewParams{
-				EntryID: block.entry, From: delivery.from, Count: uint64(len(delivery.rows)), //nolint:gosec // a row count, not a byte count
-			})
+			s.notifyBlockGrowth(ctx, sid, block, delivery.from, uint64(len(delivery.rows))) //nolint:gosec // a row count, not a byte count
 		}
 		if floor <= expectedFirstRow {
 			confirmPendingRows(ctx, confirm, delivery)

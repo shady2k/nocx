@@ -29,9 +29,9 @@ func TestAFrameThatCannotCommitLeavesItsRowsCursorAndNotificationUnchanged(t *te
 			return func() bool { return false }
 		},
 	}
-	db, err := content.Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	db, openErr := content.Open(ctx, cfg)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	const sid = "0123456789abcdef0123456789abcdef"
@@ -52,7 +52,7 @@ func TestAFrameThatCannotCommitLeavesItsRowsCursorAndNotificationUnchanged(t *te
 	type turnKey struct{}
 	turnCtx := context.WithValue(ctx, turnKey{}, true)
 	entrySession := sid
-	err = cursor.applyFrame(turnCtx, 20, lifecycle.KindStart, func(ctx context.Context) {
+	frameErr := cursor.applyFrame(turnCtx, 20, lifecycle.KindStart, func(ctx context.Context) {
 		if ctx.Value(turnKey{}) != true {
 			t.Error("the store's transaction context lost the frame's lane turn")
 		}
@@ -66,8 +66,8 @@ func TestAFrameThatCannotCommitLeavesItsRowsCursorAndNotificationUnchanged(t *te
 		lifecyclecommit.After(ctx, nil, func(committed bool) { verdicts = append(verdicts, committed) })
 	})
 	var expired *content.FrameExpiredError
-	if !errors.Is(err, content.ErrLifecycleFrameFailed) || !errors.As(err, &expired) {
-		t.Fatalf("applyFrame = %v, want the frame to fail at commit", err)
+	if !errors.Is(frameErr, content.ErrLifecycleFrameFailed) || !errors.As(frameErr, &expired) {
+		t.Fatalf("applyFrame = %v, want the frame to fail at commit", frameErr)
 	}
 	if told || len(verdicts) != 1 || verdicts[0] {
 		t.Fatalf("sent notification = %v; verdicts = %v, want no notification and one rollback verdict", told, verdicts)
@@ -78,9 +78,9 @@ func TestAFrameThatCannotCommitLeavesItsRowsCursorAndNotificationUnchanged(t *te
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := content.Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	reopened, openErr := content.Open(ctx, cfg)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
 	if row, err := reopened.Ledger().Entry(ctx, entry); err != nil || row != nil {

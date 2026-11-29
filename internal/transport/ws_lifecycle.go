@@ -752,7 +752,9 @@ func (s *WSServer) reconcileLifecycleLedger(ctx context.Context, f lifecyclepub.
 			if sessErr != nil {
 				return nil
 			}
-			s.recordAttemptEntry(ctx, f.Attempt.ID, f.Attempt.Command, "",
+			// The write logs its own failure. Read the row either way so a
+			// terminal fact can still produce a receipt without persisted history.
+			_ = s.recordAttemptEntry(ctx, f.Attempt.ID, f.Attempt.Command, "",
 				lifecycleShellLedgerClient, sess, f.Attempt.StartedAt, content.SourceUser)
 			row, err = ledger.Entry(ctx, f.Attempt.ID)
 			if err != nil {

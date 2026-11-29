@@ -93,4 +93,47 @@ zsh and its pinned plugins; already-passing packages reused Go's test cache.
 ratchets passed, and `git diff --check` was clean. No push, PR, tracker
 change, `make ci-full`, containerized e2e, or Stryker run.
 
-READY 7162eddcc0ad60fb02a545ad56e8a4859294e56a
+## PR #896 CI follow-up
+
+Run `46291602085` reported 11 unchecked-error and shadowing findings and
+found duplicate rows at the running block's live/stored join in both browsers
+and on local and SSH sessions. Its saved trace shows normal growth and
+artifact reads but does not capture the early output-start frame. The
+following backend test reproduces the missing notification without relying on
+timing or on the trace's retention window.
+
+The helper can deliver the output-start mark while authenticated Start is
+still opening its rows artifact. The coordinator saved the stream offset but
+dropped the screen anchor when there was no current block. Without a screen
+anchor, the renderer cannot hold the growing body at the painted grid's
+boundary, so a frame can show rows such as `007, 008, 009, 007, 008`.
+
+`TestBlockRowsEarlyOutputAnchorPrecedesStoredGrowth` parks the authenticated
+open, delivers the anchor and a departed row, then releases Start. On the PR's
+original implementation it failed because the first output notification was
+`block.grew`, not `block.outputStart`. The fix keeps the two coordinates in one
+mark, gives it to the block when it becomes current, and publishes the anchor
+after Start commits, before its first growth notification. The test also checks
+that the correct artifact stores the row once. No wire fields, timeout bounds,
+or rendering rules changed. Submit remains memory-only on the reply path;
+durable lifecycle work still runs in the lane FIFO, and app-owned `ledger.bind`
+still waits outside the content gate and lane queue.
+
+All 11 lint findings were addressed. The shell recovery path explicitly
+acknowledges the already-logged store failure and keeps its receipt fallback.
+The local linter scans used standalone shadow and errcheck instead of the
+preinstalled `golangci-lint`. Shadow reported no diagnostics. Errcheck found
+nothing in the 31 Go files changed since `c1a5738e4`; its nonzero exit was from
+117 existing findings outside those files, all on lines already marked
+`nolint:errcheck`.
+
+The focused transport race suite passed all five runs (391.151 seconds total),
+including the new regression. The app lifecycle cursor, environment entry, and
+prompt note race checks passed, as did the lifecycle publisher and channel race
+checks. The `gtk3 nocx_framecheck` suite passed for transport, lifecyclepub,
+lifecyclechannel, and app. `go vet -tags gtk3` passed for those packages and
+content with no diagnostics. `gofumpt -l` returned no paths, both Node ratchets
+passed, and `git diff --check` was clean. The browser specs were not rerun
+locally.
+
+Previous verified implementation: `7162eddcc0ad60fb02a545ad56e8a4859294e56a`.

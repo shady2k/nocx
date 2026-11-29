@@ -368,7 +368,7 @@ func TestOutputStartReplayMarkJoinsCurrentBlockAheadOfQueuedAttempt(t *testing.T
 	bs.mu.Lock()
 	awaitingReplay := current.awaitingOutputReplay
 	pending := len(current.preOutputStart)
-	queuedMark := bs.outputStartKnown[session.ID(sid)]
+	_, queuedMark := bs.outputStartMarks[session.ID(sid)]
 	bs.mu.Unlock()
 	if awaitingReplay || pending != 0 || queuedMark {
 		t.Fatalf("current replay state = awaiting %v, pending %d, queued mark %v", awaitingReplay, pending, queuedMark)
@@ -688,7 +688,11 @@ func (s observedRowsSubmission) TrySubmit(ctx context.Context, task control.Task
 	return nil
 }
 
-func (s observedRowsSubmission) Shutdown() { s.Submission.(control.Shutdownable).Shutdown() }
+func (s observedRowsSubmission) Shutdown() {
+	if shutdownable, ok := s.Submission.(control.Shutdownable); ok {
+		shutdownable.Shutdown()
+	}
+}
 
 func TestBlockRowsUnknownAttemptOnNestedDomainClose_DoesNotStickTheQueue(t *testing.T) {
 	testBlockRowsExitWhileSubmitIsHeld(t, false)
@@ -743,9 +747,9 @@ func testBlockRowsExitWhileSubmitIsHeld(t *testing.T, completed bool) {
 	waitFrame := func(what string, done <-chan error) {
 		t.Helper()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s: %v", what, err)
+		case frameErr := <-done:
+			if frameErr != nil {
+				t.Fatalf("%s: %v", what, frameErr)
 			}
 		case <-time.After(wantWithin):
 			t.Fatalf("%s did not finish", what)
@@ -2637,6 +2641,70 @@ func TestBlockClosed_EndsWithoutACompletionAreSaid(t *testing.T) {
 			t.Fatalf("block.closed = %+v, want entry %q not kept", got, sshID)
 		}
 	})
+}
+
+func TestBlockRowsEarlyOutputAnchorPrecedesStoredGrowth(t *testing.T) {
+	schema := loadSchema(t, "block.outputStart.schema.json")
+	e, pub, lane, h, sid, db := newLifecycleLedgerEnv(t, true)
+	id := session.ID(sid)
+	e.ws.AttachBlockRows(id)
+	gate := newStoreGate()
+	e.ws.blockRowsStore = &gatedBlockStore{LedgerRepository: db.Ledger(), gate: gate}
+	t.Cleanup(gate.open)
+
+	const command = "printf output"
+	submitted := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(h.Domain), command), 41))
+	done := make(chan error, 1)
+	go func() {
+		done <- pub.Ingest(t.Context(), "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(nil, command)))
+	}()
+	gate.waitEntered(t, "the authenticated Start's block open")
+
+	// The rows carrier is independent of the lifecycle frame. It can deliver
+	// the screen anchor and departed rows while Start still owns the open.
+	e.ws.BlockOutputStartRowWithAnchor(id, 20, proto.OutputStartScreenAnchor{
+		Row: 7, ScreenRevision: 12, BufferKind: "normal", BufferInstance: "1", Cols: 80, Rows: 24,
+	})
+	if up, ok := e.ws.BlockRowsArrived(id, 20, 0, []emulator.Row{aStreamRow("GET-001")}, ""); ok || up != 0 {
+		t.Fatalf("pending row = (%d, %v), want unconfirmed until the open", up, ok)
+	}
+	gate.open()
+	select {
+	case ingestErr := <-done:
+		if ingestErr != nil {
+			t.Fatalf("ingest Start: %v", ingestErr)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("Start did not finish after the open was released")
+	}
+
+	// Growth without the screen anchor releases every stored row into the
+	// running body, even when the painted live grid still shows that row.
+	raw, readErr := awaitFrame(e.conn, time.Now().Add(wantWithin), isAnyNotification("block.outputStart", "block.grew"))
+	if readErr != nil {
+		t.Fatalf("read anchor or growth: %v", readErr)
+	}
+	frame, ok := decodeFrame(raw)
+	if !ok {
+		t.Fatalf("invalid notification: %s", raw)
+	}
+	if frame.Method != "block.outputStart" {
+		t.Fatalf("first output notification = %s, want block.outputStart before block.grew", frame.Method)
+	}
+	validateJSON(t, schema, frame.Params, "cached block.outputStart params")
+	var anchor blockOutputStartParams
+	if err := json.Unmarshal(frame.Params, &anchor); err != nil {
+		t.Fatal(err)
+	}
+	if anchor.EntryID != submitted.ID || anchor.Row != 7 || anchor.FromRow != 20 || anchor.ScreenRevision != 12 {
+		t.Fatalf("wrong anchor for the started block: %+v", anchor)
+	}
+	readNotification(t, e.conn, "block.grew", wantWithin)
+	rows := streamRows(t, db, submitted.ID)
+	if len(rows) != 1 || rows[0].From != 20 || rows[0].Text != "GET-001" {
+		t.Fatalf("stored rows = %+v, want GET-001 once at row 20", rows)
+	}
 }
 
 func TestBlockOutputStart_OverTheWireConformsToContract(t *testing.T) {

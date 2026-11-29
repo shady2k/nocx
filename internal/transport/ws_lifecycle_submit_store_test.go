@@ -114,11 +114,11 @@ func attachSubmitTestPTY(t *testing.T) *client.AttachedSession {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	helper, err := client.Dial(ctx, client.Config{
+	helper, dialErr := client.Dial(ctx, client.Config{
 		Exec: newBoundsHelperConn(t), Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: 5 * time.Second,
 	})
-	if err != nil {
-		t.Fatalf("dial the helper: %v", err)
+	if dialErr != nil {
+		t.Fatalf("dial the helper: %v", dialErr)
 	}
 	t.Cleanup(func() { _ = helper.Close() })
 	var raw json.RawMessage
@@ -194,8 +194,8 @@ func TestLifecycleSubmitAttempt_AnswersWhileTheContentStoreIsStuck(t *testing.T)
 		t.Fatalf("IDToBytes: %v", err)
 	}
 	_, err = awaitFrame(e.conn, time.Now().Add(10*time.Second), func(msg []byte) bool {
-		frame, err := DecodeFrame(msg)
-		if err != nil || frame.MsgType != MsgTypeMetadata || frame.SessionID != wantSID {
+		frame, decodeErr := DecodeFrame(msg)
+		if decodeErr != nil || frame.MsgType != MsgTypeMetadata || frame.SessionID != wantSID {
 			return false
 		}
 		var screen sessionruntime.Frame

@@ -236,7 +236,8 @@ package coordinator
 // The helper's own connection-state contract carries the same value and is
 // outside this fingerprint deliberately: it is the helper<->coordinator wire,
 // versioned by the helper generation the coordinator installs.
-const ProtocolVersion = 49
+// 50 removes request-bound operation rows from the control surface.
+const ProtocolVersion = 50
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

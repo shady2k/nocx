@@ -261,11 +261,7 @@ func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, insta
 		}
 		return nil, classifyFarHelperRefusal(err)
 	}
-	peer, err := helperclient.Dial(context.WithoutCancel(ctx), helperclient.Config{
-		Exec:       lane,
-		ExpectHash: installed.Generation,
-		Log:        d.log,
-	})
+	peer, err := d.dialLane(context.WithoutCancel(ctx), lane, installed.Generation)
 	if err != nil {
 		if closeErr := helperclient.CloseLaneConfirmed(context.WithoutCancel(ctx), lane); closeErr != nil {
 			return nil, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, closeErr)
@@ -276,6 +272,10 @@ func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, insta
 		d.reportStrandedTemporaries(ctx, target, peer)
 	}
 	return peer, nil
+}
+
+func (d *farHelperDial) dialLane(ctx context.Context, lane helperclient.HelperConn, generation string) (*helperclient.Client, error) {
+	return helperclient.Dial(ctx, helperclient.Config{Exec: lane, ExpectHash: generation, Log: d.log})
 }
 
 // reportStrandedTemporaries asks a freshly dialled helper what an earlier
@@ -914,7 +914,7 @@ func (h *sshOverHelper) probeUninstallGeneration(ctx context.Context, fingerprin
 	if err != nil {
 		return nil, err
 	}
-	peer, err := helperclient.Dial(ctx, helperclient.Config{Exec: lane, ExpectHash: install.Hash, Log: h.log})
+	peer, err := (&farHelperDial{log: h.log}).dialLane(ctx, lane, install.Hash)
 	if err != nil {
 		if closeErr := helperclient.CloseLaneConfirmed(ctx, lane); closeErr != nil {
 			return nil, fmt.Errorf("confirm close after inventory dial failed: %w", closeErr)

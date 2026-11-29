@@ -175,7 +175,7 @@ type panelConnections struct {
 }
 
 func panelConnection(id string) farhelper.Connection {
-	return farhelper.Connection{ID: id, HostKeyFingerprint: id, State: hostconn.Connected, Generation: 1, Shells: 1}
+	return farhelper.Connection{ID: id, HostKeyFingerprint: id, State: hostconn.Connected, Generation: 1, ShellReady: true}
 }
 
 func (*panelConnections) List() []farhelper.Connection {

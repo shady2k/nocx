@@ -1092,9 +1092,7 @@ func TestARestartRebuildsEveryReportedConnection(t *testing.T) {
 	if status.State != farhelper.StateStarting {
 		t.Fatalf("zero-pane axis = %+v, want starting (no shell yet)", status)
 	}
-	if got := h.probe.count(); got != 2 {
-		t.Fatalf("probe calls = %d, want 2 (one per connection)", got)
-	}
+	waittest.WaitFor(t, "both connection probes", func() bool { return h.probe.count() == 2 })
 	if got := h.install.count(); got != 1 {
 		t.Fatalf("install calls = %d, want 1: the zero-pane one is gated by C9", got)
 	}

@@ -16,7 +16,7 @@ import (
 type panelConnections struct{}
 
 func (panelConnections) List() []farhelper.Connection {
-	return []farhelper.Connection{{ID: "panel", HostKeyFingerprint: "machine", State: hostconn.Connected, Generation: 1, Shells: 1}}
+	return []farhelper.Connection{{ID: "panel", HostKeyFingerprint: "machine", State: hostconn.Connected, Generation: 1, ShellReady: true}}
 }
 func (panelConnections) Watch(func(farhelper.Connection)) func() { return func() {} }
 

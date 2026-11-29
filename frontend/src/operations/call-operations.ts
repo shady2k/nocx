@@ -126,6 +126,6 @@ export function callOperations(
 }
 
 /** The row identity of a waiting invocation. */
-export function callRowID(id: number | string): string {
+function callRowID(id: number | string): string {
   return `call:${id}`
 }

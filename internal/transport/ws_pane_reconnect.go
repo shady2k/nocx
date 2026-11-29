@@ -230,23 +230,16 @@ func (s *WSServer) ReconnectPane(ctx context.Context, paneID string, expectedBin
 	rec.busy = true
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
-	defer func() { s.paneMu.Lock(); rec.busy = false; s.paneMu.Unlock() }()
-	if s.opener == nil {
-		return errOpenShuttingDown
-	}
-	s.paneMu.Lock()
-	if s.paneRecords[paneID] != rec || rec.bindingGeneration != expectedBinding || ctx.Err() != nil || rec.ctx.Err() != nil {
-		s.paneMu.Unlock()
-		return context.Canceled
-	}
+	notifyFailure := false
+	// Release rec.busy BEFORE notifying policy.ShellFailed (LIFO order in two
+	// separate defers previously invoked ShellFailed while rec.busy was still
+	// true, racing an immediate retry into errPaneReconnectBusy).
 	defer func() {
-		if resultErr == nil || ctx.Err() != nil || rec.ctx.Err() != nil {
-			return
-		}
 		s.paneMu.Lock()
-		live := s.paneRecords[paneID] == rec
+		rec.busy = false
+		live := notifyFailure && s.paneRecords[paneID] == rec
 		s.paneMu.Unlock()
-		if !live {
+		if !live || resultErr == nil || ctx.Err() != nil || rec.ctx.Err() != nil {
 			return
 		}
 		if policy, ok := s.paneConnectionPolicy.(paneShellPolicy); ok {
@@ -261,6 +254,15 @@ func (s *WSServer) ReconnectPane(ctx context.Context, paneID string, expectedBin
 			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable)
 		}
 	}()
+	if s.opener == nil {
+		return errOpenShuttingDown
+	}
+	s.paneMu.Lock()
+	if s.paneRecords[paneID] != rec || rec.bindingGeneration != expectedBinding || ctx.Err() != nil || rec.ctx.Err() != nil {
+		s.paneMu.Unlock()
+		return context.Canceled
+	}
+	notifyFailure = true
 	var replaced []session.Session
 	for _, sess := range s.registry.List() {
 		if sess.PaneID() == paneID {

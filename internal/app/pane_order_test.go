@@ -122,7 +122,10 @@ func TestABrokenRemoteIntegrationStillShowsAPlainShellThatTakesInput(t *testing.
 			orderPause: panedriver.DefaultOpenPause,
 		},
 	}
-	clock := stand.opener.orderClock.(*hostconntest.Clock)
+	clock, ok := stand.opener.orderClock.(*hostconntest.Clock)
+	if !ok {
+		t.Fatalf("the stand's order clock is %T, want *hostconntest.Clock: the pause is moved by the test, never by a sleep", stand.opener.orderClock)
+	}
 	var snapMu sync.Mutex
 	var snapshots []panedriver.Snapshot
 	driver.SetPublisher(func(s panedriver.Snapshot) {

@@ -818,6 +818,11 @@
       "text": "panic(\"notify: the shipped catalogue is malformed: \" + err.Error())"
     },
     {
+      "file": "internal/panedriver/order.go",
+      "line": 566,
+      "text": "return oneLineString(err.Error())"
+    },
+    {
       "file": "internal/reveal/reveal.go",
       "line": 66,
       "text": "msg := name + \": \" + err.Error()"

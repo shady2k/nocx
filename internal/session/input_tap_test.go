@@ -69,7 +69,10 @@ func TestTheInputTapCountsNothingWhenTheConditionRefusedTheWrite(t *testing.T) {
 	defer func() { _ = reg.Close(sess.ID()) }()
 
 	var observations int
-	tapper := sess.(interface{ SetInputTap(func(int)) })
+	tapper, ok := sess.(interface{ SetInputTap(func(int)) })
+	if !ok {
+		t.Fatalf("the session is %T, which offers no input tap; the order asks its shells whether a byte reached them", sess)
+	}
 	tapper.SetInputTap(func(int) { observations++ })
 
 	settled := make(chan bool, 1)

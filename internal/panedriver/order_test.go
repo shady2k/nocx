@@ -12,6 +12,7 @@ package panedriver_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -113,7 +114,11 @@ func (c *fakeCarrier) Plain(ctx context.Context) (panedriver.Candidate, error) {
 }
 
 func (c *fakeCarrier) Show(candidate panedriver.Candidate) error {
-	c.note("show:" + candidate.(*fakeShell).name)
+	shell, ok := candidate.(*fakeShell)
+	if !ok {
+		return fmt.Errorf("show: the carrier was given a %T, and only its own *fakeShell can be shown", candidate)
+	}
+	c.note("show:" + shell.name)
 	c.shown <- candidate
 	if c.show != nil {
 		return c.show(candidate)
@@ -122,7 +127,10 @@ func (c *fakeCarrier) Show(candidate panedriver.Candidate) error {
 }
 
 func (c *fakeCarrier) Close(_ context.Context, candidate panedriver.Candidate) error {
-	shell := candidate.(*fakeShell)
+	shell, ok := candidate.(*fakeShell)
+	if !ok {
+		return fmt.Errorf("close: the carrier was given a %T, and only its own *fakeShell can be closed", candidate)
+	}
 	shell.mu.Lock()
 	shell.closed = true
 	shell.mu.Unlock()
@@ -203,7 +211,11 @@ func waitClosed(t *testing.T, c *fakeCarrier, want *fakeShell) {
 	select {
 	case got := <-c.closed:
 		if got != want {
-			t.Fatalf("closed %q, want %q", got.(*fakeShell).name, want.name)
+			shell, ok := got.(*fakeShell)
+			if !ok {
+				t.Fatalf("closed a %T, want %q", got, want.name)
+			}
+			t.Fatalf("closed %q, want %q", shell.name, want.name)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("%q was never closed", want.name)
@@ -318,7 +330,11 @@ func TestThePauseShowsPlainAndAQuietSwapMovesToIntegrated(t *testing.T) {
 	select {
 	case got := <-carrier.shown:
 		if got != integrated {
-			t.Fatalf("showed %q, want integrated", got.(*fakeShell).name)
+			shell, ok := got.(*fakeShell)
+			if !ok {
+				t.Fatalf("showed a %T, want the integrated shell", got)
+			}
+			t.Fatalf("showed %q, want integrated", shell.name)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the quiet swap never showed the integrated shell")

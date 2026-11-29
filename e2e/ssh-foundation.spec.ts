@@ -1029,6 +1029,26 @@ standalone(
       stand.proxy.silenceEstablished()
       stand.proxy.reboot()
 
+      // AND THE FAR SHELL GOES WITH IT. The fixture's shell can outlive the
+      // flow it rode, so the shell is ended BY NAME — the pid the shell wrote
+      // is the process — and it is ended WHILE THE LINK IS DEAF, which is the
+      // case the criterion is about: the helper has to find a shell that is
+      // gone, not one it never lost.
+      const farPid = Number(pidBefore)
+      if (farPid > 0) {
+        try {
+          process.kill(farPid, 'SIGKILL')
+        } catch {
+          // The host had already taken the shell with the flow; that is the
+          // same fact, and the assertion below reads it either way.
+        }
+      }
+
+      // THE HOST COMES BACK. The bytes the silence held — the shell's own
+      // end among them — are delivered, and the flow that was rebooted is
+      // finished.
+      stand.proxy.pass()
+
       // THE PANE NOTICES THE LOSS BEFORE THE RETURN IS WAITED FOR. The head
       // still says "connected" for a moment after the reset, so a 'connected'
       // read on its own would be satisfied by the state from BEFORE the reboot

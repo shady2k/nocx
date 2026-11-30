@@ -329,11 +329,10 @@ func (f *retireRefusingSFTP) Read(p []byte) (int, error) {
 func (f *retireRefusingSFTP) Write(p []byte) (int, error) {
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
-	n, err := f.ReadWriteCloser.Write(p)
-	if n > 0 {
-		f.observeResponses(p[:n])
-	}
-	return n, err
+	// Delivery of a HANDLE lets the client immediately issue WRITE. Record the
+	// mapping first so that request cannot outrun its response's observation.
+	f.observeResponses(p)
+	return f.ReadWriteCloser.Write(p)
 }
 
 // judge decides one request: true forwards it, false answers it here.
@@ -377,8 +376,7 @@ func (f *retireRefusingSFTP) judge(frame []byte) bool {
 }
 
 // observeResponses learns the handles the server minted, and forgets the ids it
-// answered with a status instead. It only observes: the bytes are forwarded
-// whole by Write before this runs.
+// answered with a status instead. Write observes the frame before forwarding it.
 func (f *retireRefusingSFTP) observeResponses(p []byte) {
 	f.respPending = append(f.respPending, p...)
 	for {

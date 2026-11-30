@@ -17,6 +17,7 @@ package main
 // command that still runs. Nothing sleeps and then reads a value.
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -27,6 +28,39 @@ import (
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 )
+
+type handleObservationChannel struct {
+	onWrite func()
+}
+
+func (*handleObservationChannel) Read([]byte) (int, error) { return 0, io.EOF }
+func (*handleObservationChannel) Close() error             { return nil }
+func (c *handleObservationChannel) Write(p []byte) (int, error) {
+	c.onWrite()
+	return len(p), nil
+}
+
+func TestRetireRefusingSFTPObservesHandleBeforeDelivery(t *testing.T) {
+	channel := &handleObservationChannel{}
+	fault := newRetireRefusingSFTP(channel, "/home/test")
+	fault.openNames[1] = "/home/test/.nocx/shell-integration.bash"
+	handle := "handle"
+	body := append([]byte{sftpFxpHandle}, binary.BigEndian.AppendUint32(nil, 1)...)
+	body = binary.BigEndian.AppendUint32(body, uint32(len(handle)))
+	body = append(body, handle...)
+	frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+	channel.onWrite = func() {
+		fault.mu.Lock()
+		name := fault.handles[handle]
+		fault.mu.Unlock()
+		if name != "/home/test/.nocx/shell-integration.bash" {
+			t.Errorf("handle delivered before its target was recorded: %q", name)
+		}
+	}
+	if _, err := fault.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // homeWithAccount points HOME at a fresh directory for one test, which is where
 // the fixture resolves the account home (and therefore `.nocx`) from.

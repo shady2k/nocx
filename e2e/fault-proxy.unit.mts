@@ -4,7 +4,7 @@ import net from 'node:net'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 
-// The two faults a silently dead flow needs, and nothing else.
+// Fault switches used by the SSH foundation browser journeys.
 //
 // `silenceEstablished` and `reboot` are the e2e twins of the Go proxy's
 // switches of the same names (internal/sshtest/faultproxy.go), and they exist
@@ -167,6 +167,33 @@ function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = TEST_WAI
     )
   })
 }
+
+test('a held banner releases the same socket and leaves later connections open', async () => {
+  const echo = await startEcho()
+  const proxy = await startFaultProxy('127.0.0.1', echo.port)
+  try {
+    proxy.holdBanner()
+    const held = await connect(proxy.port)
+    held.socket.write('identification\n')
+    await waitUntil(
+      () => proxy.heldBytes() === Buffer.byteLength('identification\n'),
+      'held exchange',
+    )
+    assert.equal(echo.received(), '')
+    assert.equal(held.received(), '')
+
+    proxy.pass()
+    await waitFor(held.received, 'identification\n', held.closed())
+    assert.equal(proxy.heldChunks(), 0)
+
+    const later = await connect(proxy.port)
+    later.socket.write('later\n')
+    await waitFor(later.received, 'later\n', later.closed())
+  } finally {
+    await proxy.close()
+    await echo.close()
+  }
+})
 
 test('a silenced flow holds its bytes and delivers them in order when the host speaks again', async () => {
   const echo = await startEcho()

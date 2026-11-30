@@ -111,6 +111,20 @@ function recoveryButton(pane: ReturnType<typeof paneOf>) {
   return pane.locator(HEAD).getByRole('button', { name: /^(Reconnect|Retry shell)$/ })
 }
 
+/**
+ * Short disposable parent for `remoteHome`, mirroring `first-command-completes.spec.ts`.
+ *
+ * macOS `$TMPDIR` resolves under `/private/var/folders/.../T/` (~49 bytes before
+ * the temp dir name), which pushes `<remoteHome>/.nocx/run/<gen>-<hash>.sock`
+ * past the 103-byte `sun_path` limit in `internal/helper/endpoint/endpoint.go`
+ * (`ErrPathTooLong`). Using `/tmp` on darwin keeps the canonical `/private/tmp`
+ * socket path around 77 bytes while `realpathSync.native` keeps it aligned with
+ * process command lines for `endDaemonsUnder`.
+ */
+function disposableTempRoot(): string {
+  return process.platform === 'darwin' ? '/tmp' : tmpdir()
+}
+
 test.describe('first SSH connection: trust the key, then recover in the tab', () => {
   test('trusting the key, choosing Helper in the original tab, then reopening with the saved method', async ({
     page,
@@ -121,7 +135,7 @@ test.describe('first SSH connection: trust the key, then recover in the tab', ()
     // remove the stand's local helper and `endDaemonsUnder` matches the
     // resolved path on macOS too.
     const remoteHome = realpathSync.native(
-      mkdtempSync(path.join(tmpdir(), 'nocx-ssh-first-connect-')),
+      mkdtempSync(path.join(disposableTempRoot(), 'nocx-ssh-first-connect-')),
     )
     let fixture: SshdFixture | null = null
     let profileId: string | null = null

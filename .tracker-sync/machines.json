@@ -1,8 +1,9 @@
 {
   "ordinals": {
     "vm-agents": 1,
-    "homepc": 2
+    "homepc": 2,
+    "alx2249": 3
   },
-  "thisMachine": "vm-agents",
+  "thisMachine": "alx2249",
   "recordsNext": 63000
 }

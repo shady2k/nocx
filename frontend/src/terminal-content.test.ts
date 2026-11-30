@@ -26596,11 +26596,11 @@ describe('a first SSH open with no session channel', () => {
           observedAt: new Date().toISOString(),
         })
       }
-      client.openSSHSession.mockImplementation(async () => {
+      client.openSSHSession.mockImplementation(() => {
         if (when === 'before') offerReconnect()
-        throw new RpcError('the far side granted no session channel', -32603, {
-          reason: 'no-channel',
-        })
+        return Promise.reject(
+          new RpcError('the far side granted no session channel', -32603, { reason: 'no-channel' }),
+        )
       })
       const { content, tab, teardown } = await mountTerminal(
         makeClipboard(),

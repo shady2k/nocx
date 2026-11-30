@@ -26698,3 +26698,88 @@ describe('a reconnect whose own open needs the method answer', () => {
     }
   })
 })
+
+describe('a slow content store never holds a running command (nocx-oalo1.6.17)', () => {
+  // THE CLAIM: a running command's output reaches its pane within a moment,
+  // and a content store that answers nothing does not hold it.
+  //
+  // The renderer's live path is the pane's own cell model — the command's
+  // screen arrives on the frame carrier and is painted in the running
+  // block's own container. The store is on the DURABLE half only: the
+  // attempt's bind, and the block's rows, which the backend names with
+  // block.grew and the renderer fetches afterwards (ADR-0078, ADR-0091).
+  //
+  // The submit here is a PERSON'S submit — Enter in the composer — so the
+  // renderer opens its ledger record and mints the token the runtime's fact
+  // echoes, and the bind the projection makes is the one this test holds.
+  // A shell-originated fact binds no record and would ask the store
+  // nothing, which is why the token is what this fixture is about.
+  it('paints a running command while the store answers nothing (nocx-oalo1.6.17)', async () => {
+    const client = makeClient()
+    const outstanding = (): Promise<never> => new Promise<never>(() => {})
+    const asked = new Set<string>()
+    client.call.mockImplementation((method: string) => {
+      asked.add(method)
+      if (method === 'ledger.bind' || method === 'ledger.get' || method === 'ledger.artifact') {
+        return outstanding()
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = lifecycleHandler(client)
+    const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+    const session = sessionOf(content)
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-1',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      // THE BLOCK'S ROWS ARE NAMED; the rows themselves are a further fetch
+      // (ledger.get then ledger.artifact), and this test holds that too.
+      const blockGrew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(blockGrew).toBeDefined()
+      blockGrew?.({ entryId: 'att-1' })
+
+      // THE STORE ANSWERED NOTHING: the bind and the block's own read were
+      // asked for and are still outstanding.
+      await vi.waitFor(() => expect(asked.has('ledger.bind')).toBe(true))
+      expect(asked.has('ledger.get')).toBe(true)
+
+      // AND THE COMMAND'S OUTPUT IS ON SCREEN: the frame carrier delivers the
+      // command's own screen, and the running block paints it.
+      session.fireScreenFrame(screenFrame(3, ['make', 'OUTPUT WHILE THE STORE IS STUCK']))
+      await vi.waitFor(() =>
+        expect(scrollback.terminalLiveContainer.textContent).toContain(
+          'OUTPUT WHILE THE STORE IS STUCK',
+        ),
+      )
+      const block = scrollback.blockManager.blockForAttempt('att-1')
+      expect(block).not.toBeNull()
+      expect(block?.storedRows).toBeUndefined()
+      expect(block?.el.contains(scrollback.terminalLiveContainer)).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+})

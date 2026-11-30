@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 
@@ -33,8 +34,8 @@ type appliedLog struct {
 
 // scope is a FrameScope that applies the frame and then records where it
 // ends.
-func (l *appliedLog) scope(consumed uint64, _ lifecycle.EventKind, apply func(ctx context.Context)) error {
-	apply(context.Background())
+func (l *appliedLog) scope(ctx context.Context, consumed uint64, _ lifecycle.EventKind, apply func(ctx context.Context)) error {
+	apply(ctx)
 	l.report(consumed)
 	return nil
 }
@@ -96,6 +97,94 @@ func (k *observingKernel) Ingest(ctx context.Context, t lifecycle.TransportID, e
 	err := k.AdoptingKernel.Ingest(ctx, t, env)
 	k.log.note("ingested:" + string(env.Event.Kind))
 	return err
+}
+
+type orderedObservingKernel struct {
+	*observingKernel
+}
+
+type orderContextKey struct{}
+
+type closedFrameOrder struct{}
+
+func (closedFrameOrder) OrderLifecycleFrame(context.Context, lifecycle.LaneID, func(context.Context) error) error {
+	return context.Canceled
+}
+
+func (k *orderedObservingKernel) OrderLifecycleFrame(ctx context.Context, lane lifecycle.LaneID, apply func(context.Context) error) error {
+	k.log.note("order:" + string(lane))
+	err := apply(context.WithValue(ctx, orderContextKey{}, lane))
+	k.log.note("ordered frame finished")
+	return err
+}
+
+func (k *orderedObservingKernel) Ingest(ctx context.Context, transport lifecycle.TransportID, env lifecycle.Envelope) error {
+	if ctx.Value(orderContextKey{}) != env.Lane {
+		k.log.note("ingest lost its order context")
+	}
+	return k.observingKernel.Ingest(ctx, transport, env)
+}
+
+func TestEveryFrameEntersItsLaneTurnBeforeIngestOrCursorScope(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		name := "without cursor"
+		if scoped {
+			name = "with cursor"
+		}
+		t.Run(name, func(t *testing.T) {
+			applied := &appliedLog{}
+			k := &orderedObservingKernel{&observingKernel{AdoptingKernel: newTestKernel(), log: applied}}
+			var opts []Option
+			if scoped {
+				opts = append(opts, WithFrameScope(func(ctx context.Context, consumed uint64, kind lifecycle.EventKind, apply func(context.Context)) error {
+					applied.note("scope:" + string(kind))
+					return applied.scope(ctx, consumed, kind, apply)
+				}))
+			}
+			coordinator, shell := net.Pipe()
+			t.Cleanup(func() { _ = shell.Close() })
+			a, err := NewAdoptedStream(log.NewSlogAdapter(nil), k, coordinator, adoptedLaunch(), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = a.Close() })
+			id := lifecycle.AttemptID("shell-73")
+			start := encodedFrame(t, shellEnv(a, 73, lifecycle.Event{
+				Kind: lifecycle.KindStart, Start: &lifecycle.Start{AttemptID: &id, Command: "make"},
+			}))
+			wrongLane := shellEnv(a, 74, lifecycle.Event{
+				Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{},
+			})
+			wrongLane.Lane = "unrelated-lane"
+			code := 0
+			complete := encodedFrame(t, shellEnv(a, 75, lifecycle.Event{
+				Kind: lifecycle.KindComplete, Complete: &lifecycle.Complete{ExitCode: &code, Fence: lifecycle.FenceNonce{7}},
+			}))
+			stream := slices.Concat(start, encodedFrame(t, wrongLane), complete)
+			if _, err := shell.Write(stream); err != nil {
+				t.Fatal(err)
+			}
+			_ = shell.Close()
+			<-a.pumpDone
+			var want []string
+			for _, kind := range []string{"start", "prompt_ready", "complete"} {
+				want = append(want, "order:"+string(a.lane))
+				if scoped {
+					want = append(want, "scope:"+kind)
+				}
+				if kind != "prompt_ready" {
+					want = append(want, "ingested:"+kind)
+				}
+				if scoped {
+					want = append(want, "applied")
+				}
+				want = append(want, "ordered frame finished")
+			}
+			if _, _, got := applied.snapshot(); !slices.Equal(got, want) {
+				t.Fatalf("frame application order = %v, want %v", got, want)
+			}
+		})
+	}
 }
 
 func lastLocked(v []uint64) uint64 {
@@ -247,8 +336,8 @@ func TestAFrameTheStoreCouldNotRecordEndsTheLegUnapplied(t *testing.T) {
 	k := &observingKernel{AdoptingKernel: newTestKernel(), log: applied}
 	coordinator, shell := net.Pipe()
 	t.Cleanup(func() { _ = shell.Close() })
-	failing := func(consumed uint64, _ lifecycle.EventKind, apply func(ctx context.Context)) error {
-		apply(context.Background())
+	failing := func(ctx context.Context, consumed uint64, _ lifecycle.EventKind, apply func(ctx context.Context)) error {
+		apply(ctx)
 		return errors.New("the store refused the frame")
 	}
 	var lossMu sync.Mutex
@@ -291,6 +380,31 @@ func TestAFrameTheStoreCouldNotRecordEndsTheLegUnapplied(t *testing.T) {
 	}
 }
 
+func TestAFrameRefusedAdmissionDuringShutdownReportsNoLoss(t *testing.T) {
+	applied := &appliedLog{}
+	k := &observingKernel{AdoptingKernel: newTestKernel(), log: applied}
+	coordinator, shell := net.Pipe()
+	t.Cleanup(func() { _ = shell.Close() })
+	var losses []Loss
+	a, err := NewAdoptedStream(log.NewSlogAdapter(nil), k, coordinator, adoptedLaunch(),
+		WithFrameOrder(context.Background(), closedFrameOrder{}), WithFrameScope(applied.scope),
+		WithLossReporter(func(_ lifecycle.LaneID, loss Loss) { losses = append(losses, loss) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := lifecycle.AttemptID("shell-95")
+	start := encodedFrame(t, shellEnv(a, 95, lifecycle.Event{
+		Kind: lifecycle.KindStart, Start: &lifecycle.Start{AttemptID: &id, Command: "make"},
+	}))
+	if _, err := shell.Write(start); err != nil {
+		t.Fatal(err)
+	}
+	<-a.pumpDone
+	if _, _, events := applied.snapshot(); len(events) != 0 || len(losses) != 0 {
+		t.Fatalf("events = %v, losses = %v; want a quiet handover", events, losses)
+	}
+}
+
 // A FRAME LEFT FOR THE NEXT COORDINATOR (ADR-0077's teardown rule): the scope
 // answers ErrFrameLeftForNext because this coordinator is stopping. Nothing of
 // the frame reaches the kernel, nothing after it is applied, and nothing is
@@ -300,7 +414,9 @@ func TestAFrameLeftForTheNextCoordinatorIsNotAppliedAndReportsNothing(t *testing
 	k := &observingKernel{AdoptingKernel: newTestKernel(), log: applied}
 	coordinator, shell := net.Pipe()
 	t.Cleanup(func() { _ = shell.Close() })
-	stopping := func(uint64, lifecycle.EventKind, func(ctx context.Context)) error { return ErrFrameLeftForNext }
+	stopping := func(context.Context, uint64, lifecycle.EventKind, func(ctx context.Context)) error {
+		return ErrFrameLeftForNext
+	}
 	var lossMu sync.Mutex
 	var losses []LossCause
 	a, err := NewAdoptedStream(log.NewSlogAdapter(nil), k, coordinator, adoptedLaunch(), WithFrameScope(stopping),

@@ -164,6 +164,12 @@ func (s *gateService) Call(ctx context.Context, op string, params json.RawMessag
 	return result, err
 }
 
+// farHelperConnection is the connection id this stand's scripted ssh service
+// answers every bind with. It is also the id a served far helper has to name:
+// a cold open rides the connection its pane bound (C9), so the fixture's
+// serving lease and the product's own bind must agree on one spelling.
+const farHelperConnection = "connection-under-test"
+
 // fakeSSHService answers the ssh operations the coordinator's pre-selection
 // binding asks for. The session under test is still the real session service;
 // this only names the connection a pane rides.
@@ -193,7 +199,7 @@ func (fakeSSHService) ParamsSchema(op string) *helperhost.Schema {
 func (fakeSSHService) Call(_ context.Context, op string, _ json.RawMessage) (any, error) {
 	switch op {
 	case proto.OpConnection:
-		return proto.ConnectionResult{ConnectionID: "connection-under-test"}, nil
+		return proto.ConnectionResult{ConnectionID: farHelperConnection}, nil
 	case proto.OpConnections:
 		return proto.ConnectionsResult{}, nil
 	case proto.OpReconnect:
@@ -301,7 +307,7 @@ func newHelperOpenStand(t *testing.T, host string, remote bool, farMode hostmode
 	}
 	stand.app = app
 	installTestLocalHelper(t, app, localClient)
-	installTestFarHelper(t, app, stand.farSvc, stand.farGate, farMode)
+	installTestFarHelper(t, app, stand.farSvc, stand.farGate, farMode, host == hostOnFarHelper)
 
 	// Explicit shutdown is the subject of the test; the App's own cleanup is
 	// only a safety net for a fatal before it is reached.
@@ -334,7 +340,16 @@ func installTestLocalHelper(t *testing.T, a *App, client *helperclient.Client) {
 }
 
 // installTestFarHelper wires the registry's far route to the scripted lane.
-func installTestFarHelper(t *testing.T, a *App, svc *helpersession.Service, gate *helperGate, mode hostmode.Mode) {
+//
+// A COLD OPEN DOES NOT INSTALL A HELPER SINCE C9 (nocx-oalo1.8.2): it uses the
+// helper already serving the connection the pane bound, and falls back to this
+// machine's route otherwise. A row whose shell must land on the far helper
+// therefore has to PUBLISH a served connection, and the id it publishes is the
+// one the scripted ssh service answers every bind with — the same id the
+// product's own bind will carry. serveFarShellConnection waits for the
+// registry's own background decision, so the lease is there before the open
+// asks it anything.
+func installTestFarHelper(t *testing.T, a *App, svc *helpersession.Service, gate *helperGate, mode hostmode.Mode, served bool) {
 	t.Helper()
 	provider := &fakeLaneProvider{
 		owner: t.Name(),
@@ -351,6 +366,15 @@ func installTestFarHelper(t *testing.T, a *App, svc *helpersession.Service, gate
 	a.helperRegistry.modes = modes
 	a.helperRegistry.tools = nil
 	a.helperRegistry.lifecycle = nil
+	if served {
+		// The route the OPEN consults is replaced for this stand: its decisions
+		// run against the scripted seams, and its serving lease is the one the
+		// open finds. The shipped registry stays for the rest of the App (and
+		// is closed by App.Shutdown); it watches the App's own connection
+		// source, which no row here gives a granted machine.
+		serveFarShellConnection(t, a.helperRegistry, provider,
+			proto.SSHDestination{Host: "far.example", Port: 22, User: "dev"}, farHelperConnection)
+	}
 	endStandOnCleanup(t, provider, a.helperRegistry)
 }
 
@@ -417,6 +441,19 @@ func (s *helperOpenStand) openSpec(paneID string) transport.OpenSpec {
 		}
 	}
 	return transport.OpenSpec{Kind: "local", PaneID: paneID, Cols: 80, Rows: 24}
+}
+
+// openContext is the entry's context with the served far connection bound, in
+// the shape a pane's own bind produces. A BACKEND OPEN NAMES NO PANE, so the
+// product never binds one for it and a far open would read "no connection
+// rides this open" — which is the truth about the request and a gap in the
+// stand, not in the route. The fixture states the binding the local helper
+// would have answered, because it is the very connection this stand serves.
+func (s *helperOpenStand) openContext(ctx context.Context) context.Context {
+	if s.host != hostOnFarHelper {
+		return ctx
+	}
+	return context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: farHelperConnection})
 }
 
 // waitForAttach proves THIS helper is holding an attach, and answers the
@@ -892,7 +929,7 @@ func TestAnUnacceptedOpenLeavesNoLiveHelperSessionAfterShutdown(t *testing.T) {
 			attach := stand.gate().arm(proto.OpAttach)
 			defer attach.releaseNow()
 
-			openCtx, cancelOpen := context.WithCancel(context.Background())
+			openCtx, cancelOpen := context.WithCancel(stand.openContext(context.Background()))
 			defer cancelOpen()
 			done := make(chan error, 1)
 			go func() {
@@ -961,7 +998,7 @@ func TestAnAcceptedSessionRemainsLiveOnItsHelperAfterShutdown(t *testing.T) {
 	for _, host := range []string{hostOnThisMachine, hostOnFarHelper} {
 		t.Run(host, func(t *testing.T) {
 			stand := newHelperOpenStand(t, host, host == hostOnFarHelper, hostmode.Helper)
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			ctx, cancel := context.WithTimeout(stand.openContext(context.Background()), 60*time.Second)
 			defer cancel()
 			opened, err := stand.app.Transport.OpenSession(ctx, stand.openSpec(""))
 			if err != nil {

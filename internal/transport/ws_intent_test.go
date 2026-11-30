@@ -81,6 +81,62 @@ func TestSessionIntentOverTheWireForwardsStructuredInput(t *testing.T) {
 	}
 }
 
+// TestAnIntentsBytesCountAsThePersonsInput — the open order decides whether it
+// may replace a pane's shell from the session's input tap (design §5.2), and a
+// person typing in the composer produces `session.intent`, never a raw data
+// frame. The tap has to see what the runtime committed, or the order performs
+// the quiet swap over a shell somebody is typing into (nocx-oalo1.8.8).
+func TestAnIntentsBytesCountAsThePersonsInput(t *testing.T) {
+	source := &fakePaneIntentSource{result: proto.IntentResult{State: "executed", BytesWritten: 3, FenceAfter: 9}}
+	ws, _, _ := newPanesWS(t, WithPaneIntentSource(source))
+	conn := connectWS(t, ws)
+	sid := openSessionOnConn(t, ws, conn, 1)
+
+	sess, err := ws.registry.Get(session.ID(sid))
+	if err != nil {
+		t.Fatalf("the connection's own session: %v", err)
+	}
+	tapper, ok := sess.(interface{ SetInputTap(func(int)) })
+	if !ok {
+		t.Fatal("a real session does not answer SetInputTap")
+	}
+	var (
+		mu    sync.Mutex
+		bytes int
+	)
+	tapper.SetInputTap(func(n int) {
+		mu.Lock()
+		bytes += n
+		mu.Unlock()
+	})
+
+	jsonrpcCallWithID(t, conn, "session.intent", map[string]any{
+		"sessionId": sid, "accessEpoch": 1, "kind": "key", "payload": []byte("xyz"),
+	}, 2)
+
+	mu.Lock()
+	got := bytes
+	mu.Unlock()
+	if got != 3 {
+		t.Fatalf("the tap counted %d bytes for an intent that wrote 3: the order would read this pane "+
+			"as untouched and quietly replace its shell", got)
+	}
+
+	// AND A REFUSED INTENT WRITES NOTHING, so it is not input either.
+	source.mu.Lock()
+	source.result = proto.IntentResult{State: "refused", BytesWritten: 0}
+	source.mu.Unlock()
+	jsonrpcCallWithID(t, conn, "session.intent", map[string]any{
+		"sessionId": sid, "accessEpoch": 1, "kind": "key", "payload": []byte("abcd"),
+	}, 3)
+	mu.Lock()
+	got = bytes
+	mu.Unlock()
+	if got != 3 {
+		t.Fatalf("a refused intent counted %d more bytes; nothing reached the terminal", got-3)
+	}
+}
+
 func TestSessionIntentForwardsAccessRevocationRefusalOverTheWire(t *testing.T) {
 	source := &fakePaneIntentSource{result: proto.IntentResult{
 		State: "refused", BytesWritten: 0,

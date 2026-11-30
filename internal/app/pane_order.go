@@ -197,12 +197,29 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 	if !current {
 		return fmt.Errorf("open order: the pane %s is no longer bound to this open", c.cfg.PaneID)
 	}
-	if shown != "" && shown != sid && c.binder != nil {
-		// THE QUIET SWAP'S STORE HALF, in one transaction: the shell on screen
-		// loses the pane and stays as the row its teardown removes, and this
-		// one gains it. A failed write leaves the pane on the shell it has.
-		if err := c.binder.SwapSessionPane(c.context(), c.cfg.PaneID, shown, sid); err != nil {
-			return fmt.Errorf("open order: publish the proved shell on pane %s: %w", c.cfg.PaneID, err)
+	if shown != "" && shown != sid {
+		// THE QUIET SWAP HAS TWO HALVES, AND THE TRANSPORT'S GOES FIRST
+		// (ALX-2156 §2, nocx-oalo1.8.8). The winner was never the answer to an
+		// `open`, so until this call nothing in the transport had its receiver,
+		// its output pump, its exit monitor, its lifecycle lane or its
+		// integration axis. Anything published before that — the store's
+		// binding or the driver's adoption — names a session this process
+		// cannot serve, and the pane the person is looking at goes input-dead
+		// on a shell that is running perfectly well.
+		if c.opener != nil {
+			if err := c.opener.swapPaneShell(c.context(), c.cfg, session.ID(shown), shell.res); err != nil {
+				return fmt.Errorf("open order: hand the proved shell on pane %s to the transport: %w",
+					c.cfg.PaneID, err)
+			}
+		}
+		if c.binder != nil {
+			// THE QUIET SWAP'S STORE HALF, in one transaction: the shell on
+			// screen loses the pane and stays as the row its teardown removes,
+			// and this one gains it. A failed write leaves the pane on the shell
+			// it has.
+			if err := c.binder.SwapSessionPane(c.context(), c.cfg.PaneID, shown, sid); err != nil {
+				return fmt.Errorf("open order: publish the proved shell on pane %s: %w", c.cfg.PaneID, err)
+			}
 		}
 	}
 	// THE RENDERER'S HALF IS ITS OWN REBIND: a pane whose session id changed

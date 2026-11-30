@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { collectReport } from './refresh-e2e-shard-durations.mjs'
+import { DEFAULT_SHARD_COUNT, assertShardCount, assertShardNumber } from '../e2e/shard-files.mjs'
 
 export const REPEAT_BUDGET_SECONDS = 40 * 60
 export const MAX_REPEAT_EACH = 10
@@ -83,9 +84,11 @@ export function runChangedSpecRepeats(
 function run() {
   const files = (process.env.REPEAT_SPECS ?? '').trim().split(/\s+/).filter(Boolean)
   const shardNumber = Number(process.env.SHARD_NUMBER)
-  if (![1, 2].includes(shardNumber)) {
-    throw new Error(`SHARD_NUMBER must be 1 or 2, received ${shardNumber}`)
-  }
+  const rawTotal = process.env.SHARD_TOTAL ?? process.env.NOCX_E2E_SHARD_TOTAL
+  const shardTotal =
+    rawTotal === undefined || rawTotal === '' ? DEFAULT_SHARD_COUNT : Number(rawTotal)
+  assertShardCount(shardTotal)
+  assertShardNumber(shardNumber, shardTotal)
   const reportPath = `test-results/playwright-chromium-${shardNumber}.json`
   try {
     const report = JSON.parse(readFileSync(reportPath, 'utf8'))

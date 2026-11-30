@@ -47,7 +47,7 @@ func installedHelperBinary(t *testing.T, home string) string {
 		t.Fatalf("create the helper directory: %v", err)
 	}
 	path := filepath.Join(dir, "nocx-helper")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho the installed helper ran\n"), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho the installed helper ran\n"), 0o700); err != nil { //nolint:gosec // the execute bit is the fixture: a noexec mount is what the test refuses
 		t.Fatalf("write the helper binary: %v", err)
 	}
 	return path
@@ -94,7 +94,7 @@ func TestInstallFault_DiskFullRefusesEverySftpWriteAndKeepsTheShell(t *testing.T
 
 	// The read side is the host, not the fault: a file already there is served.
 	seeded := filepath.Join(home, "already-here")
-	if err := os.WriteFile(seeded, []byte("readable"), 0o600); err != nil {
+	if err = os.WriteFile(seeded, []byte("readable"), 0o600); err != nil {
 		t.Fatalf("seed a file to read: %v", err)
 	}
 	body, readErr := fs.Open(seeded)
@@ -160,7 +160,7 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 		t.Fatalf("new pty session: %v", err)
 	}
 	t.Cleanup(func() { _ = ptySess.Close() })
-	if err := ptySess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+	if err = ptySess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
 		t.Fatalf("request pty: %v", err)
 	}
 	var screen strings.Builder
@@ -247,9 +247,9 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	}
 	unchanged := func() {
 		t.Helper()
-		body, err := os.ReadFile(target)
-		if err != nil {
-			t.Fatalf("read the loader target: %v", err)
+		body, readErr := os.ReadFile(target) //nolint:gosec // a path the fixture just seeded under t.TempDir()
+		if readErr != nil {
+			t.Fatalf("read the loader target: %v", readErr)
 		}
 		if string(body) != legacy {
 			t.Fatalf("the loader target changed to %q; the refusal must leave the file alone", body)
@@ -271,17 +271,17 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	// 2. The retirement's own shape: the staged temporary file writes fine, and
 	// the RENAME onto the target is refused.
 	staged := filepath.Join(home, ".nocx", "tmp", "retired-shell-integration.bash.abc")
-	if err := os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
 		t.Fatalf("create the staging directory: %v", err)
 	}
 	stage, err := fs.Create(staged)
 	if err != nil {
 		t.Fatalf("the staged file must be creatable: %v", err)
 	}
-	if _, err := stage.Write([]byte("retired stub")); err != nil {
+	if _, err = stage.Write([]byte("retired stub")); err != nil {
 		t.Fatalf("the staged write must be served: %v", err)
 	}
-	if err := stage.Close(); err != nil {
+	if err = stage.Close(); err != nil {
 		t.Fatalf("close the staged file: %v", err)
 	}
 	denied("a rename onto the loader target", fs.Rename(staged, target))
@@ -292,7 +292,7 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	// destination with it (SSH_FXP_EXTENDED), not with SSH_FXP_RENAME. A mount
 	// that refused only the v3 request would let the real retirement through.
 	posixStaged := filepath.Join(home, ".nocx", "tmp", "retired-shell-integration.bash.def")
-	if err := os.WriteFile(posixStaged, []byte("retired stub"), 0o600); err != nil {
+	if err = os.WriteFile(posixStaged, []byte("retired stub"), 0o600); err != nil {
 		t.Fatalf("stage the posix-rename source: %v", err)
 	}
 	denied("a posix-rename onto the loader target", fs.PosixRename(posixStaged, target))
@@ -301,7 +301,7 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	// 3. Everything else under `.nocx` is served: the bundle publish writes the
 	// generation files this way, and the launch carrier is written the same.
 	other := filepath.Join(home, ".nocx", "integration", "gen-1", "nocx.bash")
-	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
 		t.Fatalf("create the generation directory: %v", err)
 	}
 	payload := "# the published generation\n"
@@ -309,10 +309,10 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	if err != nil {
 		t.Fatalf("the bundle write must be served: %v", err)
 	}
-	if _, err := bundle.Write([]byte(payload)); err != nil {
+	if _, err = bundle.Write([]byte(payload)); err != nil {
 		t.Fatalf("the bundle write must be served: %v", err)
 	}
-	if err := bundle.Close(); err != nil {
+	if err = bundle.Close(); err != nil {
 		t.Fatalf("close the bundle file: %v", err)
 	}
 	back, err := fs.Open(other)

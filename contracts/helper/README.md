@@ -897,7 +897,6 @@ are fenced at hello, and why each installs beside the other (D7).
 The schemas are frozen from here like every sibling's: a new op degrades, and a
 new FIELD on one of these shapes does not.
 
-
 ## What landed with `nocx-oalo1.8.7`, and why `Version` moved to 40
 
 The **`close-claimed-session`** op: the helper's half of restarting a

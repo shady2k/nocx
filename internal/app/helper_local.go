@@ -354,6 +354,14 @@ type localHelperOpener struct {
 	// the same reason publishScreen is (helper_block_rows.go). Nil wires
 	// nothing.
 	blockRows blockRowsSink
+	// adoptSwappedShell is the transport's half of the quiet swap (design §5.2,
+	// nocx-oalo1.8.8), bound late for the same reason publishScreen is. The
+	// winner was never the answer to an `open`, so nothing in the transport
+	// installed it: its receiver, output pump, exit monitor, lifecycle lane and
+	// integration axis are this call. Nil is a test opener driving the order
+	// directly, and then the swap publishes the store's binding and tells no
+	// transport.
+	adoptSwappedShell func(transport.PaneShellSwap) error
 	// rowBuffers carries the helper's row buffer setting to each spawn
 	// (nocx-2v80t.3.36). Nil sends zero, the helper's default.
 	rowBuffers *rowBuffers
@@ -977,24 +985,9 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		status string
 		reason ssh.RefusalReason
 	)
-	if remote != nil && res.IntegrationProved {
-		// THE ORDER SAW THE DOMAIN GO LIVE BEFORE THIS OPEN ANSWERED. The
-		// kernel's prompt_ready is the same fact the axis consumes, and it
-		// was published while the pane's lane had no session to route to
-		// (the order runs before the open can return), so reporting it here
-		// is not a second derivation: it is the one fact arriving on the one
-		// path that still has a listener. `starting` would make a working,
-		// integrated pane wait out the startup bound and then read as
-		// conventional.
-		status, reason = transport.IntegrationIntegrated, ssh.ReasonNone
-		shell = remote.Shell
-		if shell == "" {
-			shell = string(cfg.Remote.Shell)
-		}
-		if shell == "" {
-			shell = "unknown"
-		}
-	} else if remote == nil {
+	if remote != nil {
+		shell, shellVersion, status, reason = remoteIntegrationFacts(cfg, res)
+	} else {
 		// THE LOCAL BRANCH IS PRESENT EXACTLY WHEN THE PROCESS IS ON THIS
 		// MACHINE (nocx-s8mfn): the union carries one branch and the other is
 		// absent rather than zero-filled, so a session that described no
@@ -1014,15 +1007,6 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		}
 		status, reason = localIntegrationStatus(launch, res.LifecycleLane)
 		o.watchForReplacement(res.Session, launch.Pid, shell)
-	} else if res.IntegrationReason != ssh.ReasonNone {
-		status, reason = transport.IntegrationConventional, res.IntegrationReason
-		shell = remote.Shell
-		if shell == "" {
-			shell = string(cfg.Remote.Shell)
-		}
-		if shell == "" {
-			shell = "unknown"
-		}
 	}
 	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
 		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), remote == nil)
@@ -1124,6 +1108,99 @@ func paneAuthRejection(ctx context.Context, user, host string, err error) error 
 			"the server rejected the sign-in for %s@%s — the password or key it was offered was not accepted; check the password and the account, then try again",
 			user, host),
 	}
+}
+
+// remoteIntegrationFacts answers, for a remote shell, what the integration axis
+// reads and which shell it names.
+//
+// ONE OWNER, TWO CALLERS (AD-8). An ordinary open reports these as part of its
+// answer, and a quiet swap's winner enters the axis through this same function
+// (swapPaneShell below): both shells were spawned by the same hostedSpawn.run,
+// and nobody but this opener saw which binary the daemon started. Deriving the
+// facts twice is how a swapped pane would end up on an axis entry that
+// disagrees with the one its own open answered with.
+//
+// THE ORDER SAW THE DOMAIN GO LIVE BEFORE THE OPEN ANSWERED is the
+// `IntegrationProved` arm: the kernel's prompt_ready is the same fact the axis
+// consumes, and it was published while the pane's lane had no session to route
+// to, so `starting` would make a working, integrated pane wait out the startup
+// bound and then read as conventional.
+func remoteIntegrationFacts(cfg session.Config, res hostedSpawnResult) (shell, shellVersion, status string, reason ssh.RefusalReason) {
+	remote := res.Entry.RemoteLaunch
+	if remote == nil {
+		return "", "", "", ssh.ReasonNone
+	}
+	shell = remote.Shell
+	if shell == "" && cfg.Remote != nil {
+		shell = string(cfg.Remote.Shell)
+	}
+	if shell == "" {
+		shell = "unknown"
+	}
+	switch {
+	case res.IntegrationProved:
+		return shell, "", transport.IntegrationIntegrated, ssh.ReasonNone
+	case res.IntegrationReason != ssh.ReasonNone:
+		return shell, "", transport.IntegrationConventional, res.IntegrationReason
+	}
+	return shell, "", "", ssh.ReasonNone
+}
+
+// swapPaneShell hands the transport the shell a quiet swap has just made the
+// pane's (design §5.2, nocx-oalo1.8.8).
+//
+// THE TRANSPORT'S HALF COMES BEFORE THE STORE'S, and the order is the point
+// (ALX-2156 §2): the winner's receiver, output pump, exit monitor, lifecycle
+// lane and integration axis have to exist before anything publishes its id, or
+// the renderer adopts a session this process cannot serve and the pane sits on
+// its startup composer.
+//
+// NOTHING HERE IS A SECOND ADOPTION. The order adopted the shell through the
+// same hostedSpawn.run every hosted pane uses; what this adds is the facts the
+// transport would otherwise only have learned from an open answer that never
+// mentioned this session. A nil hook is a build or a test with no transport
+// watching, and the swap then publishes the store's binding alone.
+func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Config, shown session.ID, res hostedSpawnResult) error {
+	if res.Session == nil {
+		return nil
+	}
+	sid := res.Session.ID()
+	// THE SET THAT ANSWERS "WHO HOLDS THIS TERMINAL" (nocx-50w7p.5): the winner
+	// was hidden while it raced, so nothing had noted it yet, and a screen read
+	// or an inventory after the swap must find it by the same predicate as the
+	// shell it replaced.
+	o.noteHeld(sid)
+	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
+		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), false)
+	}
+	if o.adoptSwappedShell == nil {
+		return nil
+	}
+	shell, shellVersion, status, reason := remoteIntegrationFacts(cfg, res)
+	hosted := transport.HostedSessionOpen{
+		Session:                 res.Session,
+		Generation:              res.Entry.HostSessionID.Generation,
+		LifecycleLane:           res.LifecycleLane,
+		StartLifecycle:          res.StartLifecycle,
+		AbortLifecycle:          res.AbortLifecycle,
+		DetachLifecycle:         res.DetachLifecycle,
+		ObserveOutputHoles:      res.ObserveOutputHoles,
+		IntegrationShell:        shell,
+		IntegrationShellVersion: shellVersion,
+		IntegrationStatus:       status,
+		IntegrationReason:       reason,
+		PublishFailure:          res.PublishFailure,
+	}
+	if cfg.Remote != nil {
+		hosted.Host = cfg.Host
+		hosted.Account = cfg.Remote.User
+	}
+	if err := o.adoptSwappedShell(transport.PaneShellSwap{
+		PaneID: cfg.PaneID, Shown: shown, Hosted: hosted,
+	}); err != nil {
+		return fmt.Errorf("hand the proved shell to the transport: %w", err)
+	}
+	return nil
 }
 
 // openSSH hosts an ssh pane on this machine's helper: the daemon dials the far

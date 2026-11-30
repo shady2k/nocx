@@ -206,7 +206,7 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	// A consent-required attempt settles the provisional binding before the
 	// renderer retries the same pane after the person answers.
 	generation := driver.Bind(paneID, "pending:"+paneID)
-	driver.FailOpening(paneID, generation)
+	driver.FailOpening(paneID, generation, nil)
 	for len(observations) > 0 {
 		<-observations
 	}

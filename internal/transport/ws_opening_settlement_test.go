@@ -31,8 +31,8 @@ func (o openingOwner) PaneOpening(paneID string) uint64 {
 	return o.driver.Bind(paneID, "pending:"+paneID)
 }
 
-func (o openingOwner) PaneOpeningFailed(paneID string, generation uint64) {
-	o.driver.FailOpening(paneID, generation)
+func (o openingOwner) PaneOpeningFailed(paneID string, generation uint64, cause error) {
+	o.driver.FailOpening(paneID, generation, cause)
 }
 func (o openingOwner) PaneClosed(paneID string) { o.driver.PaneClosed(paneID) }
 

@@ -67,6 +67,10 @@ const FAILED_CAUSES = [
   'known-hosts-invalid',
   'plain-only',
   'profile-gone',
+  // THE HOST ANSWERED AND GRANTED NO SESSION CHANNEL (design §5.2,
+  // nocx-oalo1.8.8). It is a failed state and not a wait: nothing retries until
+  // a person presses, and that press is the pane's own open again.
+  'no-channel',
 ] as const
 const ENDED_CAUSES = ['released', 'silence', 'tainted', 'lost-link'] as const
 const SHOWN = ['none', 'integrated', 'plain'] as const

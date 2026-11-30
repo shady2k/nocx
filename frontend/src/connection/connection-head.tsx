@@ -120,11 +120,21 @@ const FAILED_WORDS: Record<string, string> = {
   'no-auth-method': 'nothing to sign in with \u2014 this connection has no key, agent or password',
   'plain-only': 'this connection needs plain ssh',
   'profile-gone': 'the saved connection is gone',
+  'no-channel': 'the server refused every session channel',
 }
 
 function failedReason(
   transport: Extract<PaneConnection['transport'], { state: 'failed' }>,
+  attemptReason?: string,
 ): string {
+  // THE HOST'S OWN WORDS WIN, when the order has them (design §5.2,
+  // nocx-oalo1.8.8): `failed(no-channel)` exists so a person reads the
+  // refusal the server gave, not our paraphrase of it. The order writes that
+  // sentence on the attempt frame it published for the same failure; a
+  // sentence about the same event is not a second opinion, it IS the answer.
+  if (transport.cause === 'no-channel' && attemptReason !== undefined && attemptReason !== '') {
+    return attemptReason
+  }
   if (transport.cause === 'known-hosts-invalid') {
     const kh = transport.knownHosts
     if (kh !== undefined && kh.line !== undefined) {
@@ -320,7 +330,10 @@ function factsFor(
     case 'failed':
       return {
         state: 'failed',
-        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(transport)}${ends}`,
+        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(
+          transport,
+          observation.attempt.reason,
+        )}${ends}`,
         tone: 'bad',
         busy: false,
         offer,

@@ -15,24 +15,30 @@
  * install returning to the open path — tens of seconds — and not the speed of
  * this machine.
  *
- * # Why the race rows of §5.2 are not here
+ * # The race rows of §5.2, and what makes them deterministic
  *
- * They were written and measured, and they cannot pass on this tree:
+ * The stimulus is a LINK SLOW ENOUGH THAT THE INTEGRATED ATTEMPT CANNOT PROVE
+ * ITSELF INSIDE THE PRODUCT'S OWN PAUSE (`fault-proxy.ts` at 1.5 s per
+ * direction, so a spawn and its launcher handshake cost several seconds against
+ * the three-second pause). Nothing here waits out that delay: the rows assert
+ * the ORDER the pane's `data-attempt` went through — `plain:*` first, then
+ * either `integrated:none` (the quiet swap) or `plain:ready` (kept for a press)
+ * — and the product's own transition is the fact. A fast machine makes the
+ * integrated attempt prove first, the history then has no `plain:*`, and the row
+ * says so instead of quietly passing.
  *
- *  - a person typing into the plain pane goes through `session.intent` (the
- *    renderer's composer), which the helper writes itself; `panedriver`'s
- *    `Typed()` reads `session.realSession`'s input tap, which only sees the
- *    local write loop, so the tap stays false and the order performs the QUIET
- *    SWAP over a shell somebody typed into (design §5.2's "one byte in it and
- *    the plain shell stays live" is not honoured);
- *  - after that quiet swap the pane is input-dead: the attempt frame is
- *    `integrated:none` and the far side confirms the plain channel closed, but
- *    the pane shows only its startup composer ("Checking this shell…"), the live
- *    grid is not rendered, and a submitted line is never delivered.
+ * The two rows are §5.2's two halves of the same race:
  *
- * Both are recorded with their reproductions in the task report
- * (`## Acceptance: the open order's race and Q10`); nothing here weakens the row
- * to match them.
+ *  - nothing typed → the proved shell replaces the plain one, quietly, and its
+ *    blocks work;
+ *  - typed → the plain shell STAYS (a replaced shell is never a quiet act), the
+ *    head offers "Switch to blocks", and the press opens a new shell over the
+ *    integration.
+ *
+ * TYPING GOES THROUGH `session.intent` (the composer), which is the path a
+ * person's keystrokes take in this pane and the path the order has to count
+ * (nocx-oalo1.8.8): the raw data plane's tap saw only what was written to the
+ * channel, never what the helper's own session owner wrote.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -275,6 +281,152 @@ test('a healthy host paints blocks, never a plain shell, and reopens near a seco
       `a plain shell was shown on a healthy host: ${JSON.stringify(history)}`,
     ).toEqual([])
     expect(secondDuration, `the repeat open printed ${secondDuration} ms`).toBeLessThan(5000)
+  } finally {
+    await stopRecordingAttempts(page).catch(() => {})
+    await closeRow(page, profileId, stand, proxy)
+  }
+})
+
+/**
+ * Row 4a — design §5.2's quiet swap: nothing was typed, so the shell that
+ * proved itself behind the plain one takes its place, and the pane the person
+ * is left with is the integrated one (nocx-oalo1.8.8).
+ *
+ * The delay is the stimulus and not the assertion: the integrated attempt
+ * cannot prove itself inside the product's own three-second pause, so the plain
+ * shell is shown first, and the pause expires with nothing typed. From there the
+ * row reads the order's own frames — `plain:*`, then `integrated:none` — and the
+ * block a submitted line becomes.
+ */
+test('a proved shell nobody typed into replaces the plain one and paints blocks (§5.2)', async ({
+  page,
+}) => {
+  test.setTimeout(300_000)
+  const name = `e2e-order-quiet-${Date.now()}`
+  let stand: Stand | null = null
+  let proxy: FaultProxy | null = null
+  let profileId: string | null = null
+  try {
+    stand = await startStand()
+    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
+    proxy.slow(1500)
+    trustHostKey(stand.sshd, proxy.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await recordAttempts(page)
+    profileId = await createProfile(page, {
+      name,
+      port: proxy.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'script')
+
+    await openSavedProfile(page, name)
+    // THE PLAIN SHELL IS WHAT THE PANE HAS FIRST: the attempt missed the pause.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
+      timeout: 180_000,
+    })
+    // NOTHING TYPED, so the order swaps quietly and nothing is offered.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none', {
+      timeout: 180_000,
+    })
+
+    // AND THE PANE IS THE PROVED SHELL: a submitted line becomes a block with
+    // its output, drawn from the session the swap adopted.
+    const marker = `quiet-swap-${Date.now()}`
+    await runAtComposer(page, `echo ${marker}`)
+    const block = page.locator(BLOCKS, { hasText: marker }).first()
+    await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 60_000 })
+    await expect(block.locator(':scope > .cmd-output')).toContainText(marker)
+
+    await stopRecordingAttempts(page)
+    const history = await attempts(page)
+    console.log('quiet swap attempt history', JSON.stringify(history))
+    expect(
+      history.some((value) => value.startsWith('plain:')),
+      JSON.stringify(history),
+    ).toBe(true)
+    expect(history, JSON.stringify(history)).toContain('integrated:none')
+  } finally {
+    await stopRecordingAttempts(page).catch(() => {})
+    await closeRow(page, profileId, stand, proxy)
+  }
+})
+
+/**
+ * Row 4b — design §5.2's other half: a person typed into the plain shell, so it
+ * STAYS, and the integration that proved itself behind it is offered as a new
+ * shell on request (nocx-oalo1.8.8).
+ *
+ * THE TYPING GOES THROUGH THE COMPOSER (`session.intent`). That is the path this
+ * pane's keystrokes take, and the one the order had to learn to count: the raw
+ * channel's input tap saw only what was written to the channel, so an order that
+ * read it alone performed the quiet swap over a shell somebody was typing into.
+ */
+test('a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)', async ({
+  page,
+}) => {
+  test.setTimeout(300_000)
+  const name = `e2e-order-typed-${Date.now()}`
+  let stand: Stand | null = null
+  let proxy: FaultProxy | null = null
+  let profileId: string | null = null
+  try {
+    stand = await startStand()
+    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
+    proxy.slow(1500)
+    trustHostKey(stand.sshd, proxy.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await recordAttempts(page)
+    profileId = await createProfile(page, {
+      name,
+      port: proxy.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'script')
+
+    await openSavedProfile(page, name)
+    // THE PLAIN SHELL IS SHOWN while the attempt is still racing.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
+      timeout: 180_000,
+    })
+
+    // THE PERSON TYPES, through the composer — the intent path the order counts.
+    const editor = page.locator(EDITOR)
+    await expect(editor).toBeVisible({ timeout: 90_000 })
+    await editor.click()
+    await editor.pressSequentially('echo typed-while-the-attempt-races')
+    await editor.press('Enter')
+
+    // THE SHELL STAYS PLAIN, and the proved integration is a PRESS away: the
+    // head says the blocks are ready and the button says what it does.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:ready', {
+      timeout: 180_000,
+    })
+    await expect(page.locator(HEAD)).toContainText('Blocks are ready')
+    const switchToBlocks = page.locator(`${HEAD} .ui-button`)
+    await expect(switchToBlocks).toHaveText('Switch to blocks')
+
+    // NOTHING SWAPPED UNDER THE PERSON: the history reached `plain:ready` and
+    // never an integrated shell on its own.
+    await stopRecordingAttempts(page)
+    const history = await attempts(page)
+    console.log('typed race attempt history', JSON.stringify(history))
+    expect(history, JSON.stringify(history)).toContain('plain:ready')
+    expect(
+      history.filter((value) => value.startsWith('integrated')),
+      `a quiet swap happened over a shell somebody typed into: ${JSON.stringify(history)}`,
+    ).toEqual([])
+    await recordAttempts(page)
+
+    // THE PRESS OPENS A NEW SHELL OVER THE INTEGRATION, and its blocks work.
+    await switchToBlocks.click()
+    const marker = `typed-then-blocks-${Date.now()}`
+    await runAtComposer(page, `echo ${marker}`)
+    const block = page.locator(BLOCKS, { hasText: marker }).first()
+    await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 90_000 })
+    await expect(block.locator(':scope > .cmd-output')).toContainText(marker)
   } finally {
     await stopRecordingAttempts(page).catch(() => {})
     await closeRow(page, profileId, stand, proxy)

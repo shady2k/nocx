@@ -2175,6 +2175,8 @@ type LedgerRepository interface {
 	// FinishExecution closes the run with its termination reason and
 	// closes the entry with its final status.
 	FinishExecution(ctx context.Context, executionID int64, end FinishExecution) error
+	// AbandonUnstarted closes an open intent as Unknown without inventing an execution.
+	AbandonUnstarted(ctx context.Context, entryID string, endedAt int64) error
 	// AppendArtifact creates one artifact of a BLOCK (never a BLOB: content
 	// arrives chunked). The entry owns it; the execution, when there was
 	// one, is the provenance of which attempt produced it.

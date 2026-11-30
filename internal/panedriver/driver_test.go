@@ -361,7 +361,7 @@ func TestFailOpeningSettlesOnlyTheProvisionalBinding(t *testing.T) {
 	if snap := out.last(); snap.Transport.State != proto.ConnectionOpening {
 		t.Fatalf("provisional bind published %+v", snap.Transport)
 	}
-	d.FailOpening("pane-1", generation)
+	d.FailOpening("pane-1", generation, nil)
 	snap := out.last()
 	if snap.Transport.State != proto.ConnectionEnded || snap.Transport.Cause != "lost-link" {
 		t.Fatalf("settle published %+v, want ended/lost-link", snap.Transport)
@@ -374,9 +374,53 @@ func TestFailOpeningSettlesOnlyTheProvisionalBinding(t *testing.T) {
 	// supervisor's to report and this must not overwrite it.
 	before := len(out.all())
 	d.Bind("pane-1", "conn-a")
-	d.FailOpening("pane-1", generation)
+	d.FailOpening("pane-1", generation, nil)
 	if got := len(out.all()); got != before+1 {
 		t.Fatalf("settling a real binding published %d extra notification(s)", got-before-1)
+	}
+}
+
+// TestAHostThatRefusedEveryChannelSaysSoAndOffersTheOpenAgain — the state
+// design §5.2 names `failed(no-channel)`: the far side granted no session
+// channel at all, so there is no shell and nothing to claim on the connection;
+// the server's refusal is the reason, and the pane's way out is its own open
+// run again (nocx-oalo1.8.8).
+func TestAHostThatRefusedEveryChannelSaysSoAndOffersTheOpenAgain(t *testing.T) {
+	d, out := newDriver(t)
+	generation := d.Bind("pane-1", "pending:pane-1")
+	refusal := errors.New("open failed: administratively prohibited")
+	d.FailOpening("pane-1", generation, &panedriver.NoChannelError{Refusal: refusal})
+
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("settled as %+v, want failed/%s — a bare ended/lost-link is not what a person "+
+			"whose host refused every channel is owed", snap.Transport, panedriver.CauseNoChannel)
+	}
+	if snap.Reconnect == nil {
+		t.Fatal("failed(no-channel) offered no Reconnect: the state exists for that one action")
+	}
+	if !snap.Reconnect.Reopens {
+		t.Fatalf("the offer is %+v; pressing it would ask a supervisor for a connection that "+
+			"never carried a shell — it has to be the pane's own open again", snap.Reconnect)
+	}
+	if snap.Attempt.Reason != "" {
+		// The order writes the reason on its own attempt frame; the driver does
+		// not invent a second sentence for the same fact.
+		t.Fatalf("the driver invented an attempt reason %q; the order's frame owns that sentence",
+			snap.Attempt.Reason)
+	}
+}
+
+// TestAFailedOpeningForAnyOtherReasonKeepsItsOwnEnding — the pair above: the
+// no-channel state is not a general relabelling of a failed open. A spawn that
+// never reached the far side is still ended/lost-link, and its press is not the
+// pane's open.
+func TestAFailedOpeningForAnyOtherReasonKeepsItsOwnEnding(t *testing.T) {
+	d, out := newDriver(t)
+	generation := d.Bind("pane-1", "pending:pane-1")
+	d.FailOpening("pane-1", generation, errors.New("the helper did not answer"))
+	if snap := out.last(); snap.Transport.State != proto.ConnectionEnded || snap.Transport.Cause != "lost-link" {
+		t.Fatalf("a helper that never answered settled as %+v, want ended/lost-link", snap.Transport)
 	}
 }
 
@@ -544,11 +588,11 @@ func TestOlderOpeningFailureCannotSettleNewerOpening(t *testing.T) {
 	older := d.Bind("pane-1", "pending:pane-1")
 	newer := d.Bind("pane-1", "pending:pane-1")
 	before := len(out.all())
-	d.FailOpening("pane-1", older)
+	d.FailOpening("pane-1", older, nil)
 	if len(out.all()) != before {
 		t.Fatal("stale failure settled newer opening")
 	}
-	d.FailOpening("pane-1", newer)
+	d.FailOpening("pane-1", newer, nil)
 	if out.last().Transport.State != proto.ConnectionEnded {
 		t.Fatal("current failure did not settle opening")
 	}

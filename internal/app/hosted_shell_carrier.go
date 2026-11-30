@@ -884,11 +884,13 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		coordinatorConn, peerConn := net.Pipe()
 		var lifecycleErr error
 		// The caller's exchange, for the reason helper_hosted.go gives.
-		cursor = newLifecycleCursor(ctx, r.lifecycleCursors, r.lifecycleStopping)
+		cursor = newLifecycleCursor(r.lifecycleCursors, r.lifecycleStopping)
 		endChannel := diagnostics.Stage(ctx, diagnostics.StageLifecycle)
+		order, _ := r.lifecycle.(lifecyclechannel.FrameOrder)
 		lifecycleAdapter, lifecycleErr = lifecyclechannel.NewStream(
 			log.NewSlogAdapter(r.log).WithContext(ctx), driveKernel, coordinatorConn,
 			lifecyclechannel.WithLossReporter(r.reportLifecycleLoss),
+			lifecyclechannel.WithFrameOrder(ctx, order),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 			lifecyclechannel.WithSetupTimeout(remoteShellSetupTimeout),
 		)
@@ -1019,11 +1021,15 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	endSpawn(err)
 	if err != nil {
 		endLifecycleLeg("open-rollback:attach")
-		// A claim can name an existing PTY. Closing this attempt's lane
-		// releases its writer without ending a shell we did not create.
-		if claim == "" {
-			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
-		}
+		// A SHELL A CLAIM NAMES IS STILL THIS OPEN'S TO END (design §5.4,
+		// C16). The claim is minted by this open before its spawn (L7), so a
+		// session the helper answers it with is one this open asked for — the
+		// repeat of its own spawn, never another open's pane. The re-attach
+		// half answers that question earlier and never reaches this spawn, so
+		// there is no shell here that somebody else showed. Reading the claim
+		// as "not mine" is what left far shells running after a shutdown
+		// (nocx-oalo1.8.2).
+		r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("attach", err)
 	}
 	sid := session.ID(entry.HostSessionID.Session)
@@ -1061,9 +1067,9 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		stopBlockRows()
 		_ = attached.Close()
 		endLifecycleLeg("open-rollback:adopt")
-		if claim == "" {
-			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
-		}
+		// The same close, and the same reason: the shell the spawn named is the
+		// one this open's claim asked for, and nobody else has shown it.
+		r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
 		return transport.HostedSessionOpen{}, true, err
 	}
 	bindBlockEndToSession(sess, attached, r.blockRows, sid, stopBlockRows)

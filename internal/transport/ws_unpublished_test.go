@@ -76,7 +76,10 @@ func TestAPublishedCandidateIsListedAndAttachable(t *testing.T) {
 	tap := newSocketTap(conn)
 	candidate, _ := adoptHiddenCandidate(t, ws, reclaimPane)
 
-	reg := ws.registry.(*session.Reg)
+	reg, ok := ws.registry.(*session.Reg)
+	if !ok {
+		t.Fatalf("the test stand's registry is %T, want *session.Reg", ws.registry)
+	}
 	if err := reg.Publish(candidate.ID()); err != nil {
 		t.Fatalf("publish the candidate the order showed: %v", err)
 	}

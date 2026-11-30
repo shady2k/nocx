@@ -279,8 +279,13 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		driveKernel := helperclient.NewCompletionObservingKernel(h.lifecycle, downlink)
 
 		coordinatorConn, peerConn := net.Pipe()
-		cursor = newLifecycleCursor(ctx, h.cursors, h.stopping)
+		cursor = newLifecycleCursor(h.cursors, h.stopping)
 		cursor.onPromptReady = h.promptReady
+		// THE ORDER'S FIFO IS THE SERVER'S, and a frame this leg applies is
+		// applied inside it: the kernel, the store and the pane's own history
+		// are one sequence, so a frame cannot pass another that was written
+		// before it (nocx-oalo1.6.17).
+		order, _ := h.lifecycle.(lifecyclechannel.FrameOrder)
 		// ONE SINK, TWO READERS: the connection's integration axis (h.loss)
 		// and, for an open-order candidate, the order itself. Neither replaces
 		// the other — the axis still states a loss to the pane, and the order
@@ -298,6 +303,7 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 			}
 		}
 		opts := []lifecyclechannel.Option{
+			lifecyclechannel.WithFrameOrder(ctx, order),
 			lifecyclechannel.WithLossReporter(lossReport),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 		}

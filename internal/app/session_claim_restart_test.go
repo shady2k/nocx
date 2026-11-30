@@ -291,12 +291,12 @@ func TestARestartRestoresOnlyTheRecordedWinner(t *testing.T) {
 			daemon := startFakeLocalEndpoint(t, endpoint.Dir(home), gen)
 			first := spawnUnderClaim(t, home, gen, "open-order-integrated")
 			second := spawnUnderClaim(t, home, gen, "open-order-plain")
-			winner := string(first.Session.Session)
-			other := string(second.Session.Session)
+			winner := first.Session.Session
+			other := second.Session.Session
 			if tc.plainWins {
 				// The first spawn in this shape is the integrated attempt; the
 				// second is the plain shell that is shown while it is alive.
-				winner, other = string(second.Session.Session), string(first.Session.Session)
+				winner, other = second.Session.Session, first.Session.Session
 			}
 			// Both shells are alive on the helper across the restart: that is
 			// the state a coordinator dies in.
@@ -310,7 +310,11 @@ func TestARestartRestoresOnlyTheRecordedWinner(t *testing.T) {
 			pass, reg, adopter := claimRestartPass(t, home, gen)
 			// The route records the attach, so "the cursor the previous
 			// coordinator stored" is read off what the re-adoption sent.
-			recording := &attachRecordingLocal{localHelperOpener: pass.local.(*localHelperOpener)}
+			local, ok := pass.local.(*localHelperOpener)
+			if !ok {
+				t.Fatalf("the pass holds %T, want *localHelperOpener", pass.local)
+			}
+			recording := &attachRecordingLocal{localHelperOpener: local}
 			pass.local = recording
 
 			reconcileSessions(context.Background(), db.Reconcile(), nil, pass,

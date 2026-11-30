@@ -73,17 +73,17 @@ func TestADurableSpawnClaimCarriesItsGenerationAndIsSettledAlone(t *testing.T) {
 	}
 
 	// SETTLED: the claim goes.
-	if err := reopened.Reconcile().DropSpawnClaim(ctx, claimID); err != nil {
+	if err = reopened.Reconcile().DropSpawnClaim(ctx, claimID); err != nil {
 		t.Fatalf("DropSpawnClaim(claim): %v", err)
 	}
 	// AND A BINDING IS NEVER DROPPED BY THE SAME CALL, even when a helper's
 	// answer named the same id: the claim it answered for no longer exists.
-	if err := reopened.Reconcile().DropSpawnClaim(ctx, bindingID); err != nil {
+	if err = reopened.Reconcile().DropSpawnClaim(ctx, bindingID); err != nil {
 		t.Fatalf("DropSpawnClaim(binding): %v", err)
 	}
 	// A repeat is not an error either: the caller's question is whether the
 	// request is over, and it is.
-	if err := reopened.Reconcile().DropSpawnClaim(ctx, claimID); err != nil {
+	if err = reopened.Reconcile().DropSpawnClaim(ctx, claimID); err != nil {
 		t.Fatalf("a repeated DropSpawnClaim: %v", err)
 	}
 

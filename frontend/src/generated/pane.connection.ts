@@ -136,10 +136,15 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Each needs a person, and nothing retries from here.
+         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.
          */
         cause:
-          'host-key-changed' | 'auth-rejected' | 'no-auth-method' | 'plain-only' | 'profile-gone'
+          | 'host-key-changed'
+          | 'auth-rejected'
+          | 'no-auth-method'
+          | 'plain-only'
+          | 'profile-gone'
+          | 'no-channel'
         stateMs: number
       }
     | {

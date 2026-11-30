@@ -454,7 +454,7 @@ func splitSFTPFrame(buf []byte) (frame, rest []byte, ok bool) {
 		return nil, buf, false
 	}
 	length := binary.BigEndian.Uint32(buf[:4])
-	if length < 5 || length > sftpMaxPacket || uint32(len(buf)-4) < length {
+	if length < 5 || length > sftpMaxPacket || len(buf)-4 < int(length) {
 		return nil, buf, false
 	}
 	return buf[4 : 4+length], buf[4+length:], true

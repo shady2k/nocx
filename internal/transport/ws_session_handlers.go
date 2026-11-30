@@ -662,7 +662,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// counting "Connecting" beside a startup error.
 		if machine, ok := h.sess.(*WSServer); ok && params.Kind == "ssh" &&
 			ctx.Value(paneReconnectOpenKey{}) == nil {
-			machine.settlePaneOpening(params.PaneID, openingGeneration)
+			machine.settlePaneOpening(params.PaneID, openingGeneration, err)
 		}
 		return openResult{}, err
 	}

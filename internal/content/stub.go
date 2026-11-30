@@ -368,6 +368,10 @@ func (s *ledgerStub) FinishExecution(_ context.Context, executionID int64, end F
 	return ErrNotImplemented
 }
 
+func (s *ledgerStub) AbandonUnstarted(_ context.Context, _ string, _ int64) error {
+	return ErrNotImplemented
+}
+
 func (s *ledgerStub) AppendArtifact(_ context.Context, in AppendArtifact) (string, error) {
 	s.log.Info("content stub: LedgerRepository.AppendArtifact", "id", in.ID)
 	return "", ErrNotImplemented

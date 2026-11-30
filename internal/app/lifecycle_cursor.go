@@ -72,7 +72,6 @@ type cursorWait struct {
 // adapter (its report is an adapter option), bound to its session once the
 // helper has named it, and fed by the bridge.
 type lifecycleCursor struct {
-	ctx      context.Context
 	store    lifecycleCursorStore
 	stopping *atomic.Bool
 
@@ -88,10 +87,8 @@ type lifecycleCursor struct {
 	onPromptReady func()
 }
 
-// newLifecycleCursor builds a cursor whose writes run under ctx's values and
-// never under its cancellation: the leg outlives the request that opened it.
-func newLifecycleCursor(ctx context.Context, store lifecycleCursorStore, stopping *atomic.Bool) *lifecycleCursor {
-	return &lifecycleCursor{ctx: context.WithoutCancel(ctx), store: store, stopping: stopping}
+func newLifecycleCursor(store lifecycleCursorStore, stopping *atomic.Bool) *lifecycleCursor {
+	return &lifecycleCursor{store: store, stopping: stopping}
 }
 
 // bind names the session the cursor is stored under and the helper stream
@@ -135,7 +132,7 @@ func (c *lifecycleCursor) relayed(n int, streamEnd proto.StreamOffset) {
 // makes at it (content.ApplyLifecycleFrame), returns the error: nothing of
 // it — rows or cursor — was stored, the adapter halts the leg and reports
 // the loss, and the next coordinator resumes before it.
-func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, apply func(ctx context.Context)) error {
+func (c *lifecycleCursor) applyFrame(ctx context.Context, consumed uint64, kind lifecycle.EventKind, apply func(ctx context.Context)) error {
 	if c.isStopping() {
 		return lifecyclechannel.ErrFrameLeftForNext
 	}
@@ -154,7 +151,7 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 			return
 		}
 		noted = true
-		diagnostics.NoteFirstPrompt(c.ctx)
+		diagnostics.NoteFirstPrompt(ctx)
 	}
 	// THE ORDER'S READINESS IS THE COMMIT, NOT THE FRAME (design §5.2,
 	// nocx-oalo1.8.3). A prompt_ready from the accepted domain, past HELLO
@@ -173,14 +170,14 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 		// A FRAME OUTSIDE EVERY RELAYED STRETCH IS APPLIED BUT NOT STORED:
 		// there is no stream offset to record, so there is nothing to resume
 		// from and nothing to call proved.
-		log.From(c.ctx).Warn("lifecycle cursor: a frame ends outside every relayed stretch; it is applied and the cursor stays where it was",
+		log.From(ctx).Warn("lifecycle cursor: a frame ends outside every relayed stretch; it is applied and the cursor stays where it was",
 			"session", sid, "consumed", consumed)
-		apply(c.ctx)
+		apply(ctx)
 		notePrompt()
 		return nil
 	}
 	if store != nil && sid != "" {
-		err := store.ApplyLifecycleFrame(c.ctx, sid, offset, func(ctx context.Context) error {
+		err := store.ApplyLifecycleFrame(ctx, sid, offset, func(ctx context.Context) error {
 			apply(ctx)
 			// Stopping began while the frame's projection ran: what it wrote
 			// — or answered, finding the sessions closing — is not what the
@@ -202,7 +199,7 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 			if errors.As(err, &failed) {
 				attempts, held = failed.Attempts, failed.Held
 			}
-			log.From(c.ctx).Error("lifecycle cursor: the frame's effect could not be stored on any attempt; nothing of it was, the cursor has not moved, and the leg halts",
+			log.From(ctx).Error("lifecycle cursor: the frame's effect could not be stored on any attempt; nothing of it was, the cursor has not moved, and the leg halts",
 				"session", sid, "kind", kind, "attempts", attempts, "held_ms", held.Milliseconds(), "offset", offset, "error", err)
 			return err
 		}
@@ -213,7 +210,7 @@ func (c *lifecycleCursor) applyFrame(consumed uint64, kind lifecycle.EventKind, 
 		// this leg has no record any later coordinator resumes — a candidate
 		// shown on a readiness nobody stored would be one the next coordinator
 		// cannot reproduce.
-		apply(c.ctx)
+		apply(ctx)
 		notePrompt()
 	}
 	c.mu.Lock()

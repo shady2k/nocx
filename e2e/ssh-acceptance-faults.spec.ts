@@ -34,11 +34,10 @@
  * 4. a full disk — the background install fails, the shell runs (Q7, C2);
  * 5. a noexec home — the far side refuses the helper's exec, the shell runs;
  * 6. a slow host — no install at all, the shell runs (C9);
- * 7. design §10's "MaxSessions" line is NOT here: with `-max-sessions 1` the
- *    open can reach `failed(no-channel)`, and a failed FIRST open arrives as a
- *    bare RPC error — no `pane.connection` failure, no offer, no Reconnect — so
- *    there is nothing for a person to press. That is a product defect, not a
- *    row: the reproduction and the expectation are in the task report.
+ * 7. design §10's "MaxSessions" line — one slot, so the integrated attempt and
+ *    the plain fallback contend for it. The person gets a shell either way: the
+ *    plain one when the fallback opens, or `failed(no-channel)` with the
+ *    server's refusal and a Reconnect that opens one (nocx-oalo1.8.8).
  *
  * # Nothing is waited out
  *
@@ -1019,5 +1018,118 @@ test('a slow host opens a shell that takes input and installs no helper (C9)', a
     await stopRecordingOperations(page).catch(() => {})
     await stopRecordingHeadTexts(page).catch(() => {})
     await closeRow(page, profileId, stand, proxy)
+  }
+})
+
+/**
+ * Design §5.2's "Second channel refused (MaxSessions)", with Q7/C2 and C15.
+ *
+ * `-max-sessions 1` gives the nocx connection one session channel at a time and
+ * the host's method is `helper`, so channel 1 and the plain fallback contend for
+ * the same slot. `-bashrc hang` keeps the plain shell from ever finishing
+ * starting (the integrated attempt's own rcfile does not read `.bashrc`, so a
+ * shell that does start is the launcher's), and `-install-fault noexec` keeps
+ * the far helper from being runnable here.
+ *
+ * THE ROW'S FLOOR IS DESIGN §5.2's SENTENCE, NOT ONE ENDING. Losing the slot
+ * race leaves the person one of two states, and both are the design's:
+ *
+ *  - a PLAIN shell (`data-attempt` reads `plain:*`) that takes the typed line,
+ *    with the far side's `KIND=shell` channel holding those bytes; or
+ *  - `failed(no-channel)` — both asks refused in the same instant — which says
+ *    the server's own refusal on the head and offers Reconnect, and the press
+ *    opens a shell the person can type into.
+ *
+ * WHICH ENDING THE SERVER CHOSE IS THE SERVER'S, and the row reads it from the
+ * pane's own statement rather than asserting one. A run that reached neither is
+ * a bare error with nothing to press, which is the defect this row exists to
+ * keep out (nocx-oalo1.8.8): a failed first open used to arrive as an RPC
+ * `-32603` and leave the head counting "Connecting".
+ */
+test('MaxSessions leaves a shell the person can use, or a no-channel offer whose Reconnect opens one (C2, C15)', async ({
+  page,
+}) => {
+  test.setTimeout(240_000)
+  const name = `e2e-fault-maxsessions-${Date.now()}`
+  let stand: Stand | null = null
+  let profileId: string | null = null
+  try {
+    stand = await startStand(
+      ['-max-sessions', '1', '-install-fault', 'noexec', '-bashrc', 'hang'],
+      { inputLog: true },
+    )
+    expect(stand.sshd.lines()).toContain('INSTALLFAULT=noexec')
+    expect(stand.sshd.lines().some((line) => line.startsWith('BASHRC='))).toBe(true)
+    trustHostKey(stand.sshd, stand.sshd.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await recordHeadTexts(page)
+    profileId = await createProfile(page, {
+      name,
+      port: stand.sshd.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'helper')
+    await openSavedProfile(page, name)
+
+    // WHICH ENDING, read from the pane's own statement of the order.
+    const ending = async (): Promise<'plain' | 'failed' | 'none'> => {
+      const head = page.locator(HEAD)
+      const attempt = (await head.getAttribute('data-attempt').catch(() => null)) ?? ''
+      if (attempt.startsWith('plain')) return 'plain'
+      const state = (await head.getAttribute('data-state').catch(() => null)) ?? ''
+      if (state === 'failed') return 'failed'
+      return 'none'
+    }
+    await expect
+      .poll(ending, {
+        timeout: 180_000,
+        message: 'the open never ended in a state a person can act on',
+      })
+      .not.toBe('none')
+
+    if ((await ending()) === 'failed') {
+      // THE SERVER'S REFUSAL IS ON THE LINE, and the one action that gets a
+      // shell is offered beside it.
+      await expect(page.locator(HEAD)).toContainText('no-channel')
+      const reconnect = page.locator(`${HEAD} .ui-button`)
+      await expect(reconnect).toHaveText('Reconnect')
+      await reconnect.click()
+      // A PRESS IS ONE ATTEMPT (design §5.2): the slot race may refuse both asks
+      // again, and pressing is what a person does about that. The second press
+      // is the same action, not a retry by time.
+      await expect
+        .poll(ending, { timeout: 180_000, message: 'Reconnect did not reach a shell' })
+        .toMatch(/^(plain|failed)$/)
+      if ((await ending()) === 'failed') {
+        await page.locator(`${HEAD} .ui-button`).click()
+      }
+      await expect
+        .poll(ending, { timeout: 180_000, message: 'the pane never reached a shell' })
+        .toBe('plain')
+    }
+
+    // THE PERSON'S SHELL TAKES THE LINE. `$((6*7))` rather than a literal: the
+    // echo of the typed line carries the formula, so the answer can only appear
+    // if a shell executed it.
+    const typed = 'echo "NOCX""-MAXSESS-$((6*7))"'
+    const shown = await typeAtShownShell(page, typed)
+    await expectInputLogged(stand.sshd, shown === 'plain' ? 'shell' : 'exec', typed)
+    if (shown === 'plain') {
+      // The hung rc keeps bash inside itself: the line is echoed and never
+      // executed, which is the state Q7 is stated in.
+      await expect(page.locator(PANE)).toContainText('NOCX""-MAXSESS')
+      await expect(page.locator(PANE)).not.toContainText('NOCX-MAXSESS-42')
+      await expect(page.locator(BLOCKS)).toHaveCount(0)
+      expect(await headTexts(page)).not.toContain('Blocks are ready')
+    } else {
+      // The integrated shell's rcfile does not read `.bashrc`, so it runs.
+      const block = page.locator(BLOCKS, { hasText: 'NOCX-MAXSESS-42' }).first()
+      await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 60_000 })
+      await expect(block.locator(':scope > .cmd-output')).toContainText('NOCX-MAXSESS-42')
+    }
+  } finally {
+    await stopRecordingHeadTexts(page).catch(() => {})
+    await closeRow(page, profileId, stand)
   }
 })

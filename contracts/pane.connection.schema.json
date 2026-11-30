@@ -377,21 +377,22 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["state", "cause", "stateMs"],
-          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Nothing retries from here.",
+          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Nothing retries from here; no-channel is the one a person's own press continues, because the host granted no session channel and there is no shell to claim (design \u00a75.2).",
           "properties": {
             "state": {
               "type": "string",
               "const": "failed"
             },
             "cause": {
-              "description": "host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Each needs a person, and nothing retries from here.",
+              "description": "host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.",
               "type": "string",
               "enum": [
                 "host-key-changed",
                 "auth-rejected",
                 "no-auth-method",
                 "plain-only",
-                "profile-gone"
+                "profile-gone",
+                "no-channel"
               ]
             },
             "stateMs": {

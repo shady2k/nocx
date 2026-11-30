@@ -77,8 +77,8 @@ func TestARemoteOpensClaimRecordsTheGenerationItsSpawnWillRide(t *testing.T) {
 		ledger: db.Ledger(),
 		helper: claimNamingHelper{generation: "generation-of-this-install"},
 	}
-	key, err := o.claimSpawn(context.Background(), session.Config{
-		Kind: session.KindRemote, Host: "host.example", PaneID: reclaimPane,
+	key, err := o.claimSpawn(context.Background(), OpenSpec{
+		Kind: "ssh", Host: "host.example", PaneID: reclaimPane,
 	}, content.DefaultWorkspaceID)
 	if err != nil {
 		t.Fatalf("claimSpawn: %v", err)
@@ -125,8 +125,8 @@ func TestAnOpenerThatCannotNameItsGenerationWritesNoClaimGeneration(t *testing.T
 		ledger: db.Ledger(),
 		helper: namelessHelper{},
 	}
-	key, err := o.claimSpawn(context.Background(), session.Config{
-		Kind: session.KindRemote, Host: "host.example", PaneID: reclaimPane,
+	key, err := o.claimSpawn(context.Background(), OpenSpec{
+		Kind: "ssh", Host: "host.example", PaneID: reclaimPane,
 	}, content.DefaultWorkspaceID)
 	if err != nil {
 		t.Fatalf("claimSpawn: %v", err)

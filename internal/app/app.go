@@ -2202,6 +2202,11 @@ func New(opts ...Option) (*App, error) {
 	// built before the transport existed — the same late-binding every other
 	// opener seam below gets (nocx-zg3k3.2.2's publish).
 	localOpener.publishScreen = tp.PublishScreenFrame
+	// THE QUIET SWAP'S TRANSPORT HALF (design §5.2, nocx-oalo1.8.8): bound here
+	// for the same reason every other opener seam is — the opener is built
+	// before the transport exists, and the swap runs after the open has
+	// answered.
+	localOpener.adoptSwappedShell = tp.AdoptSwappedShell
 	helperReg.publishScreen = tp.PublishScreenFrame
 	localOpener.publishEffect = tp.PublishSessionEffect
 	localOpener.blockRows = tp
@@ -2272,7 +2277,7 @@ func New(opts ...Option) (*App, error) {
 	// environment-entry observation (nocx-2v80t.3.21): every other Emitter
 	// method still reaches tp unchanged, so this changes nothing else that
 	// already depends on tp being the registered emitter.
-	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, lifecyclePub, envEntryRegistry))
+	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, envEntryRegistry))
 
 	// Where a pane's classification goes, bound post-construction for the
 	// same reason as the emitter above. Without this line the backend would

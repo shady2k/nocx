@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -21,24 +22,15 @@ func (r *environmentEntryRegistry) retained() int {
 	return len(r.byLane)
 }
 
-// fixedStacks answers every lane's stack at the depth the test set for it.
-type fixedStacks map[lifecycle.LaneID]int
-
-func (f fixedStacks) State(lane lifecycle.LaneID) (lifecycle.LaneSnapshot, error) {
-	stack := make([]lifecycle.DomainID, f[lane])
-	for i := range stack {
-		stack[i] = lifecycle.DomainID(fmt.Sprintf("dom-%s-%d", lane, i))
-	}
-	return lifecycle.LaneSnapshot{Lane: lane, Stack: stack}, nil
-}
-
 // Opens five panes, lets each integrate and enter a child, closes them, and
 // then lets a late fact arrive for every closed lane — the domain-closed a
 // kernel publishes after the pane is gone. Nothing may be left behind.
 func TestPanesThatOpenAndCloseLeaveNothingInTheEntryRegistry(t *testing.T) {
 	registry := newEnvironmentEntryRegistry()
-	stacks := fixedStacks{}
-	emitter := newEnvironmentEntryEmitter(noopEmitter{}, stacks, registry)
+	emitter := newEnvironmentEntryEmitter(noopEmitter{}, registry)
+	publish := func(lane lifecycle.LaneID, depth int) {
+		emitter.PublishLifecycle(context.Background(), lifecyclepub.Fact{Lane: string(lane), StackDepth: depth})
+	}
 
 	var lanes []lifecycle.LaneID
 	for i := range 5 {
@@ -48,17 +40,14 @@ func TestPanesThatOpenAndCloseLeaveNothingInTheEntryRegistry(t *testing.T) {
 		obs := &fakeEnvEntryObserver{}
 		registry.register(ctx, lane, obs)
 
-		stacks[lane] = 1
-		emitter.checkGrowth(context.Background(), lane)
-		stacks[lane] = 2
-		emitter.checkGrowth(context.Background(), lane)
+		publish(lane, 1)
+		publish(lane, 2)
 		if obs.n != 1 {
 			t.Fatalf("pane %d: its live lane fired %d entries, want 1", i, obs.n)
 		}
 
 		closePane()
-		stacks[lane] = 1
-		emitter.checkGrowth(context.Background(), lane) // the late fact, after the pane is gone
+		publish(lane, 1) // the late fact, after the pane is gone
 	}
 
 	// A pane's end is its context's, and the registration is dropped when
@@ -68,7 +57,7 @@ func TestPanesThatOpenAndCloseLeaveNothingInTheEntryRegistry(t *testing.T) {
 	})
 	// And a fact arriving after the drop does not bring a lane back.
 	for _, lane := range lanes {
-		emitter.checkGrowth(context.Background(), lane)
+		publish(lane, 2)
 	}
 	if n := registry.retained(); n != 0 {
 		t.Fatalf("a late fact put %d lanes back into the registry, want 0", n)

@@ -1405,11 +1405,7 @@ func (s *realSession) startWriteLoop() {
 					continue
 				}
 				n, err := s.ch.Write(job.p)
-				if n > 0 {
-					if tap := s.inputTap.Load(); tap != nil {
-						(*tap)(n)
-					}
-				}
+				s.noteInput(n)
 				if job.settle != nil {
 					// The caller that must not wait is told HERE, on this
 					// goroutine: this is the only place a queued payload's
@@ -1452,6 +1448,29 @@ func (s *realSession) startWriteLoop() {
 // asks (design §5.2, nocx-oalo1.8.3), and a session constructed by a test or a
 // channel with no order beside it has no reason to carry a field it will never
 // fill. nil removes it.
+// NoteInput records input that reached this terminal on a path that is not
+// this session's write loop — today the bytes a structured intent committed
+// (session.intent, which the helper's own session owner writes against the
+// program's modes and never hands to the channel's queue here).
+//
+// ONE COUNTER, TWO PATHS. The write loop calls noteInput for every byte it
+// hands the channel; this is the same counter for a byte the helper wrote on
+// the person's behalf. They are one method so a second reader of "the person
+// typed" cannot be added that counts only one of them: the open order read a
+// pane somebody was typing into as untouched, and quietly replaced the shell
+// under them (nocx-oalo1.8.8).
+func (s *realSession) NoteInput(n int) { s.noteInput(n) }
+
+// noteInput is the one place the tap is told a byte reached the terminal.
+func (s *realSession) noteInput(n int) {
+	if n <= 0 {
+		return
+	}
+	if tap := s.inputTap.Load(); tap != nil {
+		(*tap)(n)
+	}
+}
+
 func (s *realSession) SetInputTap(fn func(int)) {
 	if fn == nil {
 		s.inputTap.Store(nil)

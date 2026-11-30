@@ -660,13 +660,26 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 	return generation
 }
 
+// CauseNoChannel is the transport cause design §5.2 names for the one open that
+// reached a signed-in connection and got no session channel at all: channel 1
+// was closed and the plain shell in its place was refused too. There is no
+// shell, which is why the way out is the pane's own open and not a reconnect.
+const CauseNoChannel = "no-channel"
+
 // FailOpening settles the provisional opening a bind published before the
 // opener was asked anything. If the opener fails before the real Bind — a
 // helper that will not answer, a destination that does not resolve, a
 // connection the helper will not name — the pane is left with the opening
 // forever unless somebody closes it here. Only the provisional binding is
 // settled: a real connection already owns its own failure.
-func (d *Driver) FailOpening(paneID string, generation uint64) {
+//
+// THE CAUSE IS READ HERE, because this is the owner of the state a pane reads.
+// A `NoChannelError` is not a lost link: the far side answered, refused both
+// channels, and there is no shell to claim — design §5.2 names that
+// `failed(no-channel)` and gives the person one action, their pane's own open
+// again. Everything else stays ended/lost-link, which is the honest shape of an
+// open that never reached a connection.
+func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 	if d == nil || paneID == "" {
 		return
 	}
@@ -681,10 +694,22 @@ func (d *Driver) FailOpening(paneID string, generation uint64) {
 		d.mu.Unlock()
 		return
 	}
-	c.transport = Transport{State: proto.ConnectionEnded, Cause: "lost-link"}
+	if refusedEveryChannel(cause) {
+		c.transport = Transport{State: proto.ConnectionFailed, Cause: CauseNoChannel}
+	} else {
+		c.transport = Transport{State: proto.ConnectionEnded, Cause: "lost-link"}
+	}
 	snap := d.snapshotLocked(paneID, b, c)
 	d.mu.Unlock()
 	d.emit(snap)
+}
+
+// refusedEveryChannel reports whether an open ended in the state design §5.2
+// names failed(no-channel): the far side granted no session channel, which is
+// the order's own verdict and never a guess made from an error's prose.
+func refusedEveryChannel(cause error) bool {
+	var noChannel *NoChannelError
+	return errors.As(cause, &noChannel)
 }
 
 // CurrentSession answers which session this pane is showing, and whether the
@@ -1139,7 +1164,7 @@ func offerFor(t Transport) *Reconnect {
 		if t.HasPlainShells {
 			ends = t.PlainShells
 		}
-		return &Reconnect{EndsShells: ends, Reopens: releasedRest(t)}
+		return &Reconnect{EndsShells: ends, Reopens: reopensPane(t)}
 	}
 	return nil
 }
@@ -1148,6 +1173,22 @@ func offerFor(t Transport) *Reconnect {
 // go, which is the one state in which nothing can be claimed on it.
 func releasedRest(t Transport) bool {
 	return t.State == proto.ConnectionEnded && t.Cause == "released"
+}
+
+// reopensPane answers whether pressing Reconnect is the PANE's own open again
+// rather than a claim on the connection's transport, which is what decides
+// which of the transport's two actions the press runs.
+//
+// TWO ENDINGS HAVE NOTHING TO CLAIM. `released` is the last holder letting go
+// (nocx-oalo1.25), and `no-channel` is a host that refused every session
+// channel of a first open (design §5.2, nocx-oalo1.8.8): no supervisor holds a
+// connection there, so a press that asked one would be answered with nothing.
+// The person's work is that pane, so the press is the pane's open.
+func reopensPane(t Transport) bool {
+	if releasedRest(t) {
+		return true
+	}
+	return t.State == proto.ConnectionFailed && t.Cause == CauseNoChannel
 }
 
 // fromEvent converts the helper protocol's event into this package's neutral

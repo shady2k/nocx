@@ -43,10 +43,13 @@ func (o paneConnectionOwner) PaneOpening(paneID string) uint64 {
 }
 
 // PaneOpeningFailed settles a provisional opening whose opener failed before
-// the real bind, so the pane is not left counting "Connecting".
-func (o paneConnectionOwner) PaneOpeningFailed(paneID string, generation uint64) {
+// the real bind, so the pane is not left counting "Connecting". The cause goes
+// with it: the driver is the owner of the state a pane reads, and a host that
+// refused every session channel is design §5.2's failed(no-channel) rather than
+// a lost link (nocx-oalo1.8.8).
+func (o paneConnectionOwner) PaneOpeningFailed(paneID string, generation uint64, cause error) {
 	if o.Driver != nil {
-		o.Driver.FailOpening(paneID, generation)
+		o.Driver.FailOpening(paneID, generation, cause)
 	}
 }
 

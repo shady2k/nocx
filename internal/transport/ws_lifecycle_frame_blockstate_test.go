@@ -25,6 +25,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 )
@@ -36,6 +37,7 @@ type holdSwitch struct {
 	mu            sync.Mutex
 	armed         func()
 	expireAtBirth bool
+	beforeCommit  func()
 }
 
 func (h *holdSwitch) timer(d time.Duration, fire func()) func() bool {
@@ -54,6 +56,9 @@ func (h *holdSwitch) timer(d time.Duration, fire func()) func() bool {
 		return func() bool { return false }
 	}
 	return func() bool {
+		if h.beforeCommit != nil {
+			h.beforeCommit()
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.armed = nil
@@ -149,12 +154,16 @@ func storedBlock(t *testing.T, db content.ContentDB, sid string) content.OpenBlo
 	return open
 }
 
-// applyFrame applies one frame the way the coordinator does: the kernel's
-// ingest inside the store's own frame, the cursor at offset.
-func applyFrame(db content.ContentDB, sid string, offset uint64, ingest func(ctx context.Context) error) (ingestErr, frameErr error) {
-	frameErr = db.Ledger().ApplyLifecycleFrame(context.Background(), sid, offset, func(ctx context.Context) error {
-		ingestErr = ingest(ctx)
-		return nil
+// applyFrame takes the lane's durable turn before opening the transaction,
+// the same order as the channel reader and coordinator cursor.
+func applyFrame(db content.ContentDB, sid string, offset uint64, pub *lifecyclepub.Publisher,
+	tID lifecycle.TransportID, env lifecycle.Envelope,
+) (ingestErr, frameErr error) {
+	frameErr = pub.OrderLifecycleFrame(context.Background(), env.Lane, func(ctx context.Context) error {
+		return db.Ledger().ApplyLifecycleFrame(ctx, sid, offset, func(ctx context.Context) error {
+			ingestErr = pub.Ingest(ctx, tID, env)
+			return nil
+		})
 	})
 	return ingestErr, frameErr
 }
@@ -173,15 +182,12 @@ func TestAWriteThatFailsOnceLeavesTheBlockAsIfItHadNotAndItSealsNormally(t *test
 	e.ws.AttachBlockRows(session.ID(sid))
 
 	r := repeatFrames{lane: lane, h: h}
-	ingest := func(env lifecycle.Envelope) func(ctx context.Context) error {
-		return func(ctx context.Context) error { return pub.Ingest(ctx, "T", env) }
-	}
-	if ierr, ferr := applyFrame(db, sid, 100, ingest(r.prompt(2))); ierr != nil || ferr != nil {
+	if ierr, ferr := applyFrame(db, sid, 100, pub, "T", r.prompt(2)); ierr != nil || ferr != nil {
 		t.Fatalf("the prompt frame: ingest %v, frame %v", ierr, ferr)
 	}
 	// The start frame: the block's open fails on the frame's first attempt
 	// and succeeds on its second.
-	if ierr, ferr := applyFrame(db, sid, 220, ingest(r.start(3, 0, "make build"))); ierr != nil || ferr != nil {
+	if ierr, ferr := applyFrame(db, sid, 220, pub, "T", r.start(3, 0, "make build")); ierr != nil || ferr != nil {
 		t.Fatalf("the start frame, whose open failed once: ingest %v, frame %v — want it applied", ierr, ferr)
 	}
 	const entry = "s-dom-repeat-0"
@@ -198,7 +204,7 @@ func TestAWriteThatFailsOnceLeavesTheBlockAsIfItHadNotAndItSealsNormally(t *test
 		[]emulator.Row{aStreamRow("row-0"), aStreamRow("row-1"), aStreamRow("row-2")}, ""); !confirm || written != 3 {
 		t.Fatalf("rows ack = (%d, %v), want rows 0..2 stored", written, confirm)
 	}
-	if ierr, ferr := applyFrame(db, sid, 340, ingest(r.complete(4, 0))); ierr != nil || ferr != nil {
+	if ierr, ferr := applyFrame(db, sid, 340, pub, "T", r.complete(4, 0)); ierr != nil || ferr != nil {
 		t.Fatalf("the complete frame: ingest %v, frame %v", ierr, ferr)
 	}
 	e.ws.BlockIntervalEnded(session.ID(sid), lifecycleFence(0x50), 3, nil, false)
@@ -241,16 +247,10 @@ func frameThatFailsEveryAttempt(t *testing.T, endFirst bool) {
 	e.ws.AttachBlockRows(session.ID(sid))
 
 	r := repeatFrames{lane: lane, h: h}
-	ingest := func(pub interface {
-		Ingest(context.Context, lifecycle.TransportID, lifecycle.Envelope) error
-	}, tID lifecycle.TransportID, env lifecycle.Envelope,
-	) func(ctx context.Context) error {
-		return func(ctx context.Context) error { return pub.Ingest(ctx, tID, env) }
-	}
-	if ierr, ferr := applyFrame(db, sid, 100, ingest(pub, "T", r.prompt(2))); ierr != nil || ferr != nil {
+	if ierr, ferr := applyFrame(db, sid, 100, pub, "T", r.prompt(2)); ierr != nil || ferr != nil {
 		t.Fatalf("the prompt frame: ingest %v, frame %v", ierr, ferr)
 	}
-	if ierr, ferr := applyFrame(db, sid, 220, ingest(pub, "T", r.start(3, 0, "make build"))); ierr != nil || ferr != nil {
+	if ierr, ferr := applyFrame(db, sid, 220, pub, "T", r.start(3, 0, "make build")); ierr != nil || ferr != nil {
 		t.Fatalf("the start frame: ingest %v, frame %v", ierr, ferr)
 	}
 	const entry = "s-dom-repeat-0"
@@ -268,7 +268,7 @@ func frameThatFailsEveryAttempt(t *testing.T, endFirst bool) {
 	// The complete frame: every transaction it begins is rolled back by its
 	// bound as it begins, so all four attempts fail.
 	holds.setExpireAtBirth(true)
-	_, ferr := applyFrame(db, sid, 340, ingest(pub, "T", r.complete(4, 0)))
+	_, ferr := applyFrame(db, sid, 340, pub, "T", r.complete(4, 0))
 	var failed *content.FrameFailedError
 	if !errors.As(ferr, &failed) || failed.Attempts != 4 {
 		t.Fatalf("the complete frame = %v, want a FrameFailedError after 4 attempts", ferr)
@@ -289,7 +289,7 @@ func frameThatFailsEveryAttempt(t *testing.T, endFirst bool) {
 	// The next coordinator re-adopts the session from the store and applies
 	// the same frame: once.
 	fresh := newFreshCoordinator(t, db, sid, lane, h)
-	ierr, ferr := applyFrame(db, sid, 340, ingest(fresh.pub, "T2", r.complete(4, 0)))
+	ierr, ferr := applyFrame(db, sid, 340, fresh.pub, "T2", r.complete(4, 0))
 	if ierr != nil || ferr != nil {
 		t.Fatalf("the next coordinator's complete frame: ingest %v, frame %v", ierr, ferr)
 	}
@@ -340,19 +340,29 @@ func renderedUntilSentinel(t *testing.T, e *lifecycleTestEnv, sid string, n int)
 // A FRAME THAT IS NEVER STORED TELLS THE RENDERER NOTHING (codex review of
 // the run, findings 4 and 5; ADR-0077 decision 12). The completion's frame
 // runs its whole projection — the entry closes, the fence resolves the end
-// marker that came first, the block seals — and then its cursor cannot be
-// written, on every attempt. Nothing of it is stored, the block is open
+// marker that came first, the block seals — and then its transaction is
+// rolled back before the cursor. Nothing of it is stored, the block is open
 // again in memory, and the renderer, which would otherwise have been told
 // the command finished and its block closed, was told nothing.
 func TestAFrameThatIsNeverStoredTellsTheRendererNothing(t *testing.T) {
-	db := newLedgerStore(t)
+	path := filepath.Join(t.TempDir(), "content.db")
+	db := newRetryingLedgerStoreAt(t, path)
 	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithStore(t, db)
-	// The binding records no cursor, so every frame's last write fails.
-	createSessionRow(t, db, sid)
+	zero := uint64(0)
+	if err := db.Ledger().CreateSession(context.Background(), content.Session{
+		ID: sid, WorkspaceID: "ws-lifecycle", LifecycleApplied: &zero,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
 	e.ws.AttachBlockRows(session.ID(sid))
 	r := repeatFrames{lane: lane, h: h}
-	mustLifecycleIngest(t, pub, "T", r.prompt(2))
-	mustLifecycleIngest(t, pub, "T", r.start(3, 0, "make build"))
+	if ierr, ferr := applyFrame(db, sid, 100, pub, "T", r.prompt(2)); ierr != nil || ferr != nil {
+		t.Fatalf("the prompt frame: ingest %v, frame %v", ierr, ferr)
+	}
+	const startCursor = 220
+	if ierr, ferr := applyFrame(db, sid, startCursor, pub, "T", r.start(3, 0, "make build")); ierr != nil || ferr != nil {
+		t.Fatalf("the start frame: ingest %v, frame %v", ierr, ferr)
+	}
 	const entry = "s-dom-repeat-0"
 	if written, confirm := e.ws.BlockRowsArrived(session.ID(sid), 0, 0,
 		[]emulator.Row{aStreamRow("row-0"), aStreamRow("row-1"), aStreamRow("row-2")}, ""); !confirm || written != 3 {
@@ -361,11 +371,16 @@ func TestAFrameThatIsNeverStoredTellsTheRendererNothing(t *testing.T) {
 	e.ws.BlockIntervalEnded(session.ID(sid), lifecycleFence(0x50), 3, nil, false)
 	_ = renderedUntilSentinel(t, e, sid, 1)
 
-	ferr := db.Ledger().ApplyLifecycleFrame(context.Background(), sid, 340, func(ctx context.Context) error {
-		return pub.Ingest(ctx, "T", r.complete(4, 0))
+	ferr := pub.OrderLifecycleFrame(context.Background(), lane, func(ctx context.Context) error {
+		return db.Ledger().ApplyLifecycleFrame(ctx, sid, 340, func(ctx context.Context) error {
+			if err := pub.Ingest(ctx, "T", r.complete(4, 0)); err != nil {
+				return err
+			}
+			return content.ErrFrameAbandoned
+		})
 	})
-	if !errors.Is(ferr, content.ErrLifecycleCursorMissing) {
-		t.Fatalf("the complete frame = %v, want it failed at its cursor", ferr)
+	if !errors.Is(ferr, content.ErrFrameAbandoned) {
+		t.Fatalf("the complete frame = %v, want rollback", ferr)
 	}
 	for _, m := range renderedUntilSentinel(t, e, sid, 2) {
 		switch m {
@@ -378,5 +393,11 @@ func TestAFrameThatIsNeverStoredTellsTheRendererNothing(t *testing.T) {
 	}
 	if mem, ok := memoryBlock(e.ws, session.ID(sid), entry); !ok || !mem.Current {
 		t.Fatalf("the block in memory after the frame failed: %+v (present %v), want open and current", mem, ok)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("closing the store: %v", err)
+	}
+	if _, got := storedCursor(t, path, sid); got != startCursor {
+		t.Fatalf("cursor moved after the complete frame rolled back: got %d, want %d", got, startCursor)
 	}
 }

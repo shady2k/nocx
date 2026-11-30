@@ -117,6 +117,20 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprintf("session.intent: %v", err)})
 		return
 	}
+	// THE PERSON'S INPUT IS INPUT, WHICHEVER PATH WROTE IT (design §5.2,
+	// nocx-oalo1.8.8). An intent's bytes are written by the helper's session
+	// owner and never pass this session's own write loop, so the tap — the one
+	// owner of "a byte went to this terminal" — is told what the runtime
+	// committed. The open order reads that tap before it may replace a shell,
+	// and a quiet swap over a pane somebody was typing into is the defect this
+	// closes.
+	if result.BytesWritten > 0 {
+		if sess, ok := h.state.get(session.ID(p.SessionID)); ok {
+			if noter, ok := sess.(interface{ NoteInput(int) }); ok {
+				noter.NoteInput(result.BytesWritten)
+			}
+		}
+	}
 	raw, err := json.Marshal(sessionIntentResult{
 		State: result.State, BytesWritten: result.BytesWritten,
 		FenceAfter: result.FenceAfter, RetryAfterMs: result.RetryAfterMs,

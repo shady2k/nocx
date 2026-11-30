@@ -164,14 +164,17 @@ test('only this leg owns its reported changed specs and all retry results count'
   assert.equal(plan.repeatEach, 6)
 })
 
-function invoke(t, fixture, specs = changed, planOnly = false) {
+function invoke(t, fixture, specs = changed, planOnly = false, { number = 2, total } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'nocx-repeat-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   mkdirSync(join(cwd, 'test-results'))
-  const path = join(cwd, 'test-results/playwright-chromium-2.json')
+  const path = join(cwd, `test-results/playwright-chromium-${number}.json`)
   if (fixture !== undefined)
     writeFileSync(path, typeof fixture === 'string' ? fixture : JSON.stringify(fixture))
   const summary = join(cwd, 'summary.md')
+  const env = { ...process.env }
+  delete env.SHARD_TOTAL
+  delete env.NOCX_E2E_SHARD_TOTAL
   const result = spawnSync(
     process.execPath,
     [resolve('scripts/repeat-changed-specs.mjs'), ...(planOnly ? ['--plan'] : [])],
@@ -179,15 +182,42 @@ function invoke(t, fixture, specs = changed, planOnly = false) {
       cwd,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         REPEAT_SPECS: specs.join(' '),
-        SHARD_NUMBER: '2',
+        SHARD_NUMBER: String(number),
+        ...(total === undefined ? {} : { SHARD_TOTAL: String(total) }),
         GITHUB_STEP_SUMMARY: summary,
       },
     },
   )
   return { ...result, path, summary: result.status === 0 ? readFileSync(summary, 'utf8') : '' }
 }
+
+test('every chromium shard up to the total is a leg of its own', (t) => {
+  for (const number of [3, 4]) {
+    const result = invoke(t, report([30]), changed, true, { number })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, new RegExp(`Repeat plan chromium-${number}`))
+    assert.match(result.summary, /1 specs x 10 repeats/)
+  }
+})
+
+test('a shard number outside 1..SHARD_TOTAL is refused', (t) => {
+  for (const number of [0, 5]) {
+    const result = invoke(t, report([30]), changed, true, { number })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /shard must be between 1 and 4, received/)
+  }
+})
+
+test('SHARD_TOTAL from the step is what the shard range is checked against', (t) => {
+  const wider = invoke(t, report([30]), changed, true, { number: 5, total: 5 })
+  assert.equal(wider.status, 0, wider.stderr)
+  assert.match(wider.stdout, /Repeat plan chromium-5/)
+  const invalid = invoke(t, report([30]), changed, true, { number: 1, total: 0 })
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.stderr, /shard count must be a positive integer/)
+})
 
 test('small PR still gets ten repeats without a warning', (t) => {
   const result = invoke(t, report([30]), changed, true)

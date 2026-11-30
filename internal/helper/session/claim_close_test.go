@@ -173,7 +173,7 @@ func TestCloseClaimedSessionWaitsForAnInFlightSpawn(t *testing.T) {
 
 	// The spawn finishes, and the close now settles the session it made.
 	close(spawner.release)
-	if err := <-spawned; err != nil {
+	if err = <-spawned; err != nil {
 		t.Fatalf("the spawn: %v", err)
 	}
 	outcome, err = closeClaim(t, svc, callCtx(), "gen-under-test", "in-flight")

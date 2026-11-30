@@ -339,7 +339,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// L7 — THE PANE'S CLAIM IS DURABLE BEFORE THE SPAWN. Written here, before
 	// either phase, because the point of it is to precede the first
 	// irreversible effect and a resolve can already cost a password prompt.
-	claim, claimErr := o.claimSpawn(ctx, cfg, workspaceID)
+	claim, claimErr := o.claimSpawn(ctx, spec, workspaceID)
 	if claimErr != nil {
 		return OpenedSession{}, claimErr
 	}
@@ -790,22 +790,29 @@ type ClaimGenerationNamer interface {
 // by — that is the whole reason it exists — and a claim whose identity were a
 // pane could not tell two spawns of one pane apart.
 //
-// LOCAL ONLY, and that is a scope statement rather than a rule. A remote
-// hosted open has exactly the same hole between its spawn and its binding; it
-// is not closed here because closing it changes the remote path's behaviour,
-// which nocx-ie23r.3 is explicitly not allowed to do. The seam is the same one
-// and the key travels the same way when that bead is taken.
-func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, workspaceID string) (string, error) {
+// AN OPEN THAT RUNS THE ORDER CLAIMS; ONE THAT DOES NOT, DOES NOT. A local
+// open always runs one — it claims. So does an ssh open with a pane, because
+// that is what runs the open order (design §5.2, nocx-oalo1.8.3): its two
+// spawns are two irreversible effects on somebody else's machine, and the key
+// is what makes a repeat of either answer with the shell it already made
+// rather than fork a second one. An ssh open with no pane runs no order, has
+// exactly the same hole between its spawn and its binding, and leaves it open
+// as it always has (nocx-ie23r.3): the seam is the same one and the key
+// travels the same way when that bead is taken.
+//
+// THE REQUEST'S KIND IS THE ANSWER, and it is read from the SPEC rather than
+// from cfg: cfg.Kind is KindLocal until the resolve in phase one names the
+// destination, so a check against it claimed every ssh open — the opposite of
+// the paragraph above. That claim then reached the far route's rollback, which
+// reads a non-empty claim as "this spawn may name a shell I did not make" and
+// so never closed an unaccepted far shell (nocx-oalo1.8.2). The pane is read
+// from the spec for the same reason: it is the request's, and cfg has not seen
+// the resolve either.
+func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspaceID string) (string, error) {
 	if o.helper == nil || o.ledger == nil {
 		return "", nil
 	}
-	// A LOCAL OPEN ALWAYS CLAIMS, AND SO DOES A REMOTE ONE WITH A PANE. The
-	// remote half is the open order's (design §5.2, nocx-oalo1.8.3): its two
-	// spawns are two irreversible effects on somebody else's machine, and the
-	// key is what makes a repeat of either answer with the shell it already
-	// made rather than fork a second one. A remote open with no pane runs no
-	// order, and keeps the single-spawn path's behaviour exactly.
-	if cfg.Kind != session.KindLocal && !(cfg.Kind == session.KindRemote && cfg.PaneID != "") {
+	if spec.Kind == "ssh" && spec.PaneID == "" {
 		return "", nil
 	}
 	var raw [16]byte
@@ -837,7 +844,7 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 	if err := o.ledger.CreateSession(ctx, content.Session{
 		ID:              key,
 		WorkspaceID:     workspaceID,
-		PaneID:          cfg.PaneID,
+		PaneID:          spec.PaneID,
 		ClaimGeneration: claimGeneration,
 	}); err != nil {
 		// The claim is not optional and a failure is not a degrade: without
@@ -845,7 +852,7 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 		// exactly the state L7 exists to make unreachable.
 		return "", fmt.Errorf("recording the pane's claim on this session: %w", err)
 	}
-	if cfg.Kind == session.KindRemote {
+	if spec.Kind == "ssh" {
 		// TWO CHANNELS ARE TWO REQUESTS, and each has its own durable key
 		// before its own spawn: the integrated attempt carries key, the plain
 		// fallback carries key + "-plain". A key that named the wrong attempt
@@ -854,7 +861,7 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 		if err := o.ledger.CreateSession(ctx, content.Session{
 			ID:              key + "-plain",
 			WorkspaceID:     workspaceID,
-			PaneID:          cfg.PaneID,
+			PaneID:          spec.PaneID,
 			ClaimGeneration: claimGeneration,
 		}); err != nil {
 			o.releaseClaim(ctx, key)

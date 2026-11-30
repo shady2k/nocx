@@ -282,6 +282,33 @@ describe('the connection head', () => {
     expect(button?.textContent).toBe('Retry shell')
   })
 
+  // DESIGN §5.2's failed(no-channel): the host refused every session channel,
+  // so there is no shell — and the answer a person must read is the SERVER'S
+  // refusal, with the one action that gets them a shell (nocx-oalo1.8.8).
+  it('says the server refused every channel in its own words and offers the pane’s open again', () => {
+    const onReconnect = vi.fn()
+    mount(onReconnect)
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'failed', cause: 'no-channel', stateMs: 900 },
+        attempt: {
+          shown: 'none',
+          candidate: 'failed',
+          reason: 'no-channel: open failed: administratively prohibited',
+        },
+        reconnect: { endsShells: 0 },
+      }),
+    )
+    expect(line()).toBe('Failed · no-channel: open failed: administratively prohibited')
+    const header = target.querySelector('[data-testid="connection-head"]')
+    expect(header?.getAttribute('data-state')).toBe('failed')
+    const button = target.querySelector('.ui-button')
+    expect(button?.textContent).toBe('Reconnect')
+    ;(button as HTMLButtonElement | null)?.click()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
   it('says the host record it could not remember in the same line, and marks the state a warning', () => {
     mount()
     wire.deliver(

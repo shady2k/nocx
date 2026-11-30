@@ -509,6 +509,10 @@ func (s *session) loop() {
 	var stopStart context.CancelFunc
 	var settleCancel context.CancelFunc
 	idleAt := time.Now().Add(idle)
+	// idleDeferred records that the current idle bound was already published as
+	// deferred, so a pending approval is reported once rather than once per
+	// tick while it stays open.
+	idleDeferred := false
 	starts := make(chan incarnationStart)
 	settlements := make(chan settlement)
 	cleanups := make(chan cleanupResult)
@@ -789,6 +793,7 @@ func (s *session) loop() {
 			acknowledged = nil
 			queueRecovered = false
 			idleAt = time.Now().Add(idle)
+			idleDeferred = false
 		}
 		if closing && current == nil && (process != nil || starting) && !retiring {
 			retire(false)
@@ -1178,9 +1183,23 @@ func (s *session) loop() {
 			if process != nil && !retiring && !exitBy.IsZero() && !now.Before(exitBy) {
 				retire(false)
 			}
+			// THE OBSERVATION IS THE DECISION. A passed idle bound retires the
+			// generation unless an approval is still open; deciding first and
+			// publishing the decision is what makes the two outcomes tellable
+			// apart. Published before the decision, they differ only by a
+			// re-read of the endpoint's state after the fact, and a test that
+			// settles the approval in that same instant cannot say which one
+			// happened — which is how the harness suite failed once in CI with
+			// "waiting for idle-expired occurrence 2" (nocx-a62cl.16).
 			if current == nil && process != nil && !retiring && !now.Before(idleAt) {
-				observe("idle-expired", nil)
-				if tools == nil || !tools.Pending() {
+				switch {
+				case tools != nil && tools.Pending():
+					if !idleDeferred {
+						idleDeferred = true
+						observe("idle-deferred", nil)
+					}
+				default:
+					observe("idle-expired", nil)
 					retire(false)
 				}
 			}

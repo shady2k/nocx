@@ -417,8 +417,11 @@ func TestApprovalSurvivesConfirmedIdleExpiry(t *testing.T) {
 	if _, err = turn.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !trace.await(ctx, "idle-expired") {
-		t.Fatal("idle expiry not observed")
+	// The deferral is the decision, published as its own transition: waiting on
+	// it is what keeps this assertion from racing the loop's re-read of
+	// Pending() (nocx-a62cl.16).
+	if !trace.await(ctx, "idle-deferred") {
+		t.Fatal("deferred idle expiry not observed")
 	}
 	if !tools.Pending() {
 		t.Fatal("approval lost across idle expiry")

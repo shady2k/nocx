@@ -681,6 +681,177 @@ test('an unretired legacy loader leaves a fallback that takes input (C15)', asyn
 })
 
 /**
+ * Design §5.2's "Second channel refused (MaxSessions)", with Q7/C2 and C15.
+ *
+ * `-max-sessions 1` gives the nocx connection one session channel at a time and
+ * the host's method is `helper`, so the open asks for an integrated attempt with
+ * no slot to put it in. `-bashrc hang` keeps that attempt from proving itself if
+ * it does get the channel (its rc never returns), so the pane can never come up
+ * integrated behind this stimulus. `-install-fault noexec` keeps the far helper
+ * from being runnable here as well.
+ *
+ * WHAT THE ROW ASSERTS IS WHAT THE PERSON GETS: a plain shell — the attempt
+ * frame reads `plain:*` — that takes the typed line, with the far side's
+ * `KIND=shell` channel holding those bytes, and no block over a domain nobody
+ * accepted. WHICH internal ending produced it is the server's to choose and is
+ * NOT asserted: with one slot, the open's own publish and its attempt ask for it
+ * in the same instant, so the order either closes an unproven candidate and
+ * reopens plain (fixture: `KIND=exec`, `PTY_EXIT`, `KIND=shell`, frame
+ * `plain:none`) or finds the attempt refused and opens plain at once (frame
+ * `plain:failed` + the server's "administratively prohibited"). Both are design
+ * §5.2's, both were measured, and the person-visible result is one: a shell that
+ * takes the line. The ending neither branch reaches — both asks refused, read as
+ * `failed(no-channel)` — is pinned deterministically in internal/panedriver
+ * (`TestAFailedFirstChannelWithARefusedPlainIsNoChannel`,
+ * `TestASecondRefusalIsTheNoChannelState`).
+ *
+ * The command does not RUN in this state: the fault that keeps the candidate
+ * unproven is the account's rc never returning, and the plain shell meets the
+ * same file. The positive facts are the far side's bytes and the tty's echo; a
+ * plain shell's execution under the same `noexec` host is the "noexec" row's.
+ */
+test('MaxSessions leaves a plain shell that takes the line (C2, C15)', async ({ page }) => {
+  test.setTimeout(180_000)
+  const name = `e2e-fault-maxsessions-${Date.now()}`
+  let stand: Stand | null = null
+  let profileId: string | null = null
+  try {
+    stand = await startStand(
+      ['-max-sessions', '1', '-install-fault', 'noexec', '-bashrc', 'hang'],
+      {
+        inputLog: true,
+      },
+    )
+    expect(stand.sshd.lines()).toContain('INSTALLFAULT=noexec')
+    expect(stand.sshd.lines().some((line) => line.startsWith('BASHRC='))).toBe(true)
+    trustHostKey(stand.sshd, stand.sshd.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await recordHeadTexts(page)
+    profileId = await createProfile(page, {
+      name,
+      port: stand.sshd.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'helper')
+    await openSavedProfile(page, name)
+
+    // THE PERSON'S SHELL IS THE PLAIN ONE, whichever ending produced it.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
+      timeout: 120_000,
+    })
+    await expect
+      .poll(() => lastLogOf(stand!.sshd, 'shell') !== undefined, {
+        timeout: 90_000,
+        message: `no plain shell was opened; channels: ${JSON.stringify(inputLogs(stand!.sshd))}`,
+      })
+      .toBe(true)
+
+    const typed = 'echo "NOCX""-MAXSESS-$((6*7))"'
+    expect(await typeAtShownShell(page, typed)).toBe('plain')
+    await expectInputLogged(stand.sshd, 'shell', typed)
+    await expect(page.locator(PANE)).toContainText('NOCX""-MAXSESS', { timeout: 30_000 })
+    await expect(page.locator(PANE)).not.toContainText('NOCX-MAXSESS-42')
+
+    console.log(
+      'MAXSESSIONS branch',
+      JSON.stringify({
+        attempt: await page.locator(HEAD).getAttribute('data-attempt'),
+        channels: inputLogs(stand.sshd),
+        head: (await page.locator(HEAD).textContent()) ?? '',
+      }),
+    )
+
+    await expect(page.locator(BLOCKS)).toHaveCount(0)
+    expect(await headTexts(page)).not.toContain('Blocks are ready')
+  } finally {
+    await stopRecordingHeadTexts(page).catch(() => {})
+    await closeRow(page, profileId, stand)
+  }
+})
+
+/**
+ * A host whose installer-era loader cannot be retired (`-legacy-integration`
+ * plus `-install-fault refuse-retire`), and what the product does with it.
+ *
+ * WHAT THE FIXTURE STAGES, and the far side proves: the publishing open TRIES to
+ * neutralise the old loader and the write/rename of `<home>/.nocx/
+ * shell-integration.*` is refused as a read-only path — `INSTALLFAULTREFUSED`
+ * counts up — so the file the rc gate sources is still generation 43 after the
+ * open. That is the difference from `e2e/ssh-legacy-integration.spec.ts`, where
+ * the same open leaves a neutralised stub behind.
+ *
+ * WHAT THE PRODUCT DOES WITH IT, measured: the shell integrates through the
+ * launcher's OWN hooks anyway (the rcfile sources `.bashrc` with
+ * `__nocx_loaded=launcher` set, and the old loader returns at its first guard —
+ * it opens no lifecycle channel and sends no HELLO), so the person's command
+ * runs and its block is the accepted domain's. There is no fallback and no
+ * HELLO in this state, which is why this row does NOT claim C15's
+ * "HELLO-then-refused leaves the plain shell": the report records that the
+ * product cannot produce that state behind the launcher guard, and the row
+ * asserts the state it does produce, with the far side's refusal as the
+ * premise and the command's own output as the positive fact.
+ */
+test('a legacy loader that cannot be retired still leaves a shell that runs (C15)', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const name = `e2e-fault-retire-${Date.now()}`
+  let stand: Stand | null = null
+  let profileId: string | null = null
+  try {
+    stand = await startStand(['-legacy-integration', '-install-fault', 'refuse-retire'], {
+      inputLog: true,
+    })
+    // The fixture's own guards that the state it claims is the state it made.
+    expect(stand.sshd.lines()).toContain('LEGACY_INTEGRATION=43')
+    expect(stand.sshd.lines()).toContain('INSTALLFAULT=refuse-retire')
+    trustHostKey(stand.sshd, stand.sshd.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await recordHeadTexts(page)
+    profileId = await createProfile(page, {
+      name,
+      port: stand.sshd.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'script')
+    await openSavedProfile(page, name)
+
+    // THE RETIREMENT WAS ATTEMPTED AND REFUSED, in the far side's own record.
+    await expect
+      .poll(
+        () => stand!.sshd.lines().filter((line) => line.startsWith('INSTALLFAULTREFUSED=')).length,
+        { timeout: 60_000, message: 'the open never tried to retire the legacy loader' },
+      )
+      .toBeGreaterThan(0)
+
+    // THE SHELL THE PERSON HAS RUNS THEIR LINE, and the lane is the integrated
+    // one the launcher's hooks proved — asserted as exactly that.
+    const typed = 'echo "NOCX""-RETIRE-$((6*7))"'
+    expect(await typeAtShownShell(page, typed)).toBe('integrated')
+    await expect(page.locator(PANE)).toContainText('NOCX-RETIRE-42', { timeout: 60_000 })
+    const block = page.locator(BLOCKS).first()
+    await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 30_000 })
+    await expect(block.locator(':scope > .cmd-output')).toContainText('NOCX-RETIRE-42')
+    // One block, and it is the command's: nothing was painted by the refused
+    // retirement or by the old loader.
+    await expect(page.locator(BLOCKS)).toHaveCount(1)
+    expect(await headTexts(page)).not.toContain('Blocks are ready')
+
+    // THE LOADER IS STILL GENERATION 43 — not retired, not neutralised.
+    const legacyFile = path.join(stand.home, '.nocx', 'shell-integration.bash')
+    expect(existsSync(legacyFile)).toBe(true)
+    const legacy = readFileSync(legacyFile, 'utf8')
+    expect(legacy).toContain('__nocx_script_version=43')
+    expect(legacy).not.toContain('neutralised by generation')
+  } finally {
+    await stopRecordingHeadTexts(page).catch(() => {})
+    await closeRow(page, profileId, stand)
+  }
+})
+
+/**
  * Design §10's Shell row, "full disk", and Q7/C2 with C9's neighbourhood: the
  * account's own install cannot happen while its shell still can.
  *

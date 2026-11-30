@@ -174,10 +174,20 @@ func TestRealBindingNoChannelReopensOverTheWire(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ws.Stop(ctx) })
 
-	h := openHandlers{opener: ws.opener, sess: ws, log: logger}
+	conn := connectWS(t, ws)
+	defer func() { _ = conn.Close() }()
 	params := openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24}
-	if _, err := h.openInto(ctx, &wsConn{}, newConnState(), params, func(openResult) error { return nil }); err == nil {
-		t.Fatal("the open was not refused")
+	var reply struct {
+		Error *struct {
+			Code int
+			Data struct{ Reason string }
+		}
+	}
+	if err := json.Unmarshal(jsonrpcCallWithID(t, conn, "open", params, 1), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Error == nil || reply.Error.Code != -32603 || reply.Error.Data.Reason != panedriver.CauseNoChannel {
+		t.Fatalf("first open answered %+v, want error -32603 with reason %s", reply.Error, panedriver.CauseNoChannel)
 	}
 	last := sink.all()[len(sink.all())-1]
 	if last.Transport.State != "failed" || last.Transport.Cause != panedriver.CauseNoChannel {

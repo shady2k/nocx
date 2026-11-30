@@ -662,7 +662,12 @@ export function mountConnectionHead(
     // name which half of the promise moved (design §5.2). `none` is the pane no
     // order has reached, and saying it out loud would be a claim about a race
     // that does not exist.
-    const attempt = observation()?.attempt
+    const observed = observation()
+    // A new connection event can repeat the same refusal. The generation
+    // identifies the open attempt the head is showing.
+    if (observed === null) delete frame.header.dataset.connectionGeneration
+    else frame.header.dataset.connectionGeneration = String(observed.generation)
+    const attempt = observed?.attempt
     if (attempt === undefined || attempt.shown === 'none') {
       delete frame.header.dataset.attempt
     } else {

@@ -203,16 +203,8 @@ async function answerHostMethod(
   await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), method)
 }
 
-/**
- * Open the saved connection from the palette and wait for the pane it produced
- * to be the ACTIVE one.
- *
- * The starter tab already has a session, so the new session's id is the proof
- * that the press opened something: a wait on the composer alone is satisfied by
- * the starter pane before the ssh open begins.
- */
-async function openSavedProfile(page: Page, name: string): Promise<string> {
-  const before = new Set(await liveSessions(page))
+/** Select the saved connection in Quick Connect to open its pane. */
+async function selectSavedProfile(page: Page, name: string): Promise<void> {
   await page.keyboard.press('Control+Shift+P')
   const search = page.locator(QUICK_CONNECT)
   await expect(search).toBeVisible()
@@ -223,6 +215,12 @@ async function openSavedProfile(page: Page, name: string): Promise<string> {
   await expect(row).toBeVisible({ timeout: 10_000 })
   await expect(row).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Enter')
+}
+
+/** Wait for the selected profile to open a live session in the active pane. */
+async function openSavedProfile(page: Page, name: string): Promise<string> {
+  const before = new Set(await liveSessions(page))
+  await selectSavedProfile(page, name)
   await expect
     .poll(
       async () => {
@@ -1070,44 +1068,62 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'helper')
-    await openSavedProfile(page, name)
+    const starter = await page.locator(PANE).getAttribute('id')
+    const before = new Set(await liveSessions(page))
+    await selectSavedProfile(page, name)
 
-    // WHICH ENDING, read from the pane's own statement of the order.
-    const ending = async (): Promise<'plain' | 'failed' | 'none'> => {
-      const head = page.locator(HEAD)
-      const attempt = (await head.getAttribute('data-attempt').catch(() => null)) ?? ''
-      if (attempt.startsWith('plain')) return 'plain'
-      const state = (await head.getAttribute('data-state').catch(() => null)) ?? ''
-      if (state === 'failed') return 'failed'
-      return 'none'
-    }
-    await expect
-      .poll(ending, {
-        timeout: 180_000,
-        message: 'the open never ended in a state a person can act on',
-      })
-      .not.toBe('none')
+    const pane = page.locator(`${PANE}:not([id="${starter}"])`)
+    const head = pane.getByTestId('connection-head')
+    const plain = pane.filter({
+      has: page.locator('[data-testid="connection-head"][data-attempt^="plain:"]'),
+    })
+    const failed = head.and(page.locator('[data-state="failed"]')).filter({ hasText: 'no-channel' })
+    const readyReconnect = failed
+      .getByRole('button', { name: 'Reconnect' })
+      .and(page.locator('button:enabled'))
 
-    if ((await ending()) === 'failed') {
-      // THE SERVER'S REFUSAL IS ON THE LINE, and the one action that gets a
-      // shell is offered beside it.
-      await expect(page.locator(HEAD)).toContainText('no-channel')
-      const reconnect = page.locator(`${HEAD} .ui-button`)
-      await expect(reconnect).toHaveText('Reconnect')
-      await reconnect.click()
-      // A PRESS IS ONE ATTEMPT (design §5.2): the slot race may refuse both asks
-      // again, and pressing is what a person does about that. The second press
-      // is the same action, not a retry by time.
+    type Ending = 'plain' | 'pending' | { refusedGeneration: string }
+    const waitForEnding = async (message: string, previousGeneration?: string): Promise<Ending> => {
+      let outcome: Ending = 'pending'
       await expect
-        .poll(ending, { timeout: 180_000, message: 'Reconnect did not reach a shell' })
-        .toMatch(/^(plain|failed)$/)
-      if ((await ending()) === 'failed') {
-        await page.locator(`${HEAD} .ui-button`).click()
-      }
-      await expect
-        .poll(ending, { timeout: 180_000, message: 'the pane never reached a shell' })
-        .toBe('plain')
+        .poll(
+          async () => {
+            const sid = await plain.evaluateAll(([pane]) => pane?.getAttribute('data-session-id'))
+            if (sid && !before.has(sid) && (await liveSessions(page)).includes(sid)) {
+              outcome = 'plain'
+            } else {
+              // Other connection events can repeat a refusal. A new
+              // refusal has a different open generation.
+              const generation = await readyReconnect.evaluateAll(([button]) =>
+                button
+                  ?.closest('[data-connection-generation]')
+                  ?.getAttribute('data-connection-generation'),
+              )
+              outcome =
+                generation && generation !== previousGeneration
+                  ? { refusedGeneration: generation }
+                  : 'pending'
+            }
+            return outcome
+          },
+          { timeout: 180_000, message },
+        )
+        .not.toBe('pending')
+      await expect(pane.locator('.pane-error')).toHaveCount(0)
+      return outcome
     }
+
+    let outcome = await waitForEnding('the saved connection never reached a shell or Reconnect')
+    // One press starts one attempt. If that attempt is refused, the new
+    // offer lets the person press again.
+    for (let press = 0; press < 2 && typeof outcome === 'object'; press++) {
+      await readyReconnect.click()
+      outcome = await waitForEnding(
+        'Reconnect never reached a shell or a fresh refusal',
+        outcome.refusedGeneration,
+      )
+    }
+    expect(outcome).toBe('plain')
 
     // THE PERSON'S SHELL TAKES THE LINE. `$((6*7))` rather than a literal: the
     // echo of the typed line carries the formula, so the answer can only appear

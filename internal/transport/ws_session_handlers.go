@@ -23,6 +23,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -453,11 +454,13 @@ func (h openHandlers) answerOpenFailure(ctx context.Context, r Responder, req js
 		msg = err.Error() // unclassifiable — use the raw wrapped error
 	}
 	resp := newJSONRPCError(req.ID, -32603, msg)
-	// For host-key errors, attach the evidence so the renderer can
-	// offer the accept-on-first-use dialog (the same one the probe
-	// path raises). Without this, open shows "Terminal failed to
-	// start" and the user has no way to accept the key (nocx-shat).
-	if hk := hostKeyInfoFromError(err); hk != nil {
+	// The response queue can overtake pane.connection. Carry the order's
+	// typed refusal so the renderer can mount for Reconnect in either order.
+	var noChannel *panedriver.NoChannelError
+	if errors.As(err, &noChannel) {
+		resp.Error.Data = map[string]string{"reason": panedriver.CauseNoChannel}
+	} else if hk := hostKeyInfoFromError(err); hk != nil {
+		// The renderer uses this evidence to offer accept-on-first-use.
 		resp.Error.Data = hk
 	}
 	_ = respond(r, resp)

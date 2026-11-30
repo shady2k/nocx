@@ -29,6 +29,25 @@ const MODULE = /(?<![$\w])[\w.-]+(?:\/[\w.-]+)+\.mjs\b/g
 
 const referenced = (text) => [...text.matchAll(MODULE)].map((match) => match[0])
 
+test('CI cancels running checks only on pull requests', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  assert.match(
+    workflow,
+    /^concurrency:\n {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m,
+  )
+})
+
+test('each changed Go test pass in CI repeats five times', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const counts = [
+    ...workflow.matchAll(/node scripts\/changed-tests\.mjs run [^\n]*--count (\d+)\b/g),
+  ]
+  assert.deepEqual(
+    counts.map(([, count]) => Number(count)),
+    [5, 5, 5, 5, 5],
+  )
+})
+
 test('every module a workflow names exists in the tree', () => {
   const missing = []
   for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith('.yml'))) {

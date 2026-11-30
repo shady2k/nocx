@@ -7,7 +7,7 @@ import { collectReport } from './refresh-e2e-shard-durations.mjs'
 import { DEFAULT_SHARD_COUNT, assertShardCount, assertShardNumber } from '../e2e/shard-files.mjs'
 
 export const REPEAT_BUDGET_SECONDS = 40 * 60
-export const MAX_REPEAT_EACH = 10
+export const MAX_REPEAT_EACH = 3
 
 export function planChangedSpecRepeats(files, report) {
   const durations = new Map()

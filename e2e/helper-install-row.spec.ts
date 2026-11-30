@@ -99,7 +99,8 @@ function trustHostKey(fixture: Fixture): void {
   writeFileSync(path.join(sshDir, 'known_hosts'), fixture.sshd.knownHosts + '\n')
 }
 
-async function openProfile(page: Page, name: string): Promise<void> {
+/** Put the saved connection in the palette and press Enter. */
+async function openFromPalette(page: Page, name: string): Promise<void> {
   await page.keyboard.press('Control+Shift+P')
   const search = page.locator('.quick-connect__search input')
   await expect(search).toBeVisible()
@@ -108,16 +109,44 @@ async function openProfile(page: Page, name: string): Promise<void> {
     timeout: 10_000,
   })
   await page.keyboard.press('Enter')
+}
 
-  // The connect-time ask (ADR-0069), with the host key already trusted: the
-  // only question left is the method. Helper is chosen and confirmed, which is
-  // what lets the background decision install.
+/**
+ * The FIRST open: the connect-time ask (ADR-0069), with the host key already
+ * trusted so the only question left is the method. Helper is chosen and
+ * confirmed, which is what lets the background decision install.
+ */
+async function openProfileAnsweringMethod(page: Page, name: string): Promise<void> {
+  await openFromPalette(page, name)
   const dialog = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
   await expect(dialog).toBeVisible({ timeout: 30_000 })
   await dialog.getByRole('radio', { name: 'Helper' }).click()
   await dialog.getByRole('button', { name: 'Continue' }).click()
   await expect(dialog).not.toBeVisible()
   await promptReady(page)
+}
+
+/**
+ * A RE-OPEN whose method is the host's (ADR-727g63tr decision 1): the open
+ * never asks, so its shell is the observable and the absence of the ask is
+ * read on the state that shell proves. Waiting for the dialog here was the
+ * spec's own defect — it asked the person a question the product correctly
+ * does not.
+ */
+async function openProfileWithSavedMethod(page: Page, name: string): Promise<void> {
+  const before = await page.locator('.nocx-tab').count()
+  await openFromPalette(page, name)
+  await expect(page.locator('.nocx-tab')).toHaveCount(before + 1, { timeout: 30_000 })
+  const paneId = await page.locator('.nocx-tab[aria-selected="true"]').getAttribute('data-pane-id')
+  if (paneId === null) throw new Error('the reopened tab has no pane id')
+  // THE SHELL OF THE TAB THIS OPEN MADE, not whichever editor is on screen:
+  // the pane's own editor is the product's statement that a shell is there.
+  await expect(page.locator(`#pane-${paneId} .nocx-editor-input`)).toBeVisible({
+    timeout: 120_000,
+  })
+  await expect(
+    page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' }),
+  ).toHaveCount(0)
 }
 
 test.use({ viewport: { width: 1280, height: 800 } })
@@ -148,7 +177,7 @@ test('the install shows one row that goes, while the shell keeps working', async
     profileId = created.id ?? null
     expect(profileId).not.toBeNull()
 
-    await openProfile(page, name)
+    await openProfileAnsweringMethod(page, name)
     await expect(page.locator('.nocx-tab')).toHaveCount(2, { timeout: 30_000 })
 
     // THE ROW. It names the catalogue's sentence because it is the row for
@@ -190,7 +219,7 @@ test('the install shows one row that goes, while the shell keeps working', async
     // is answered through the far helper's axis on a remote pane, so its
     // appearance says the decision ran and chose serving — the state that
     // would otherwise have been an install row.
-    await openProfile(page, name)
+    await openProfileWithSavedMethod(page, name)
     await expect(page.locator('.nocx-tab')).toHaveCount(3, { timeout: 30_000 })
     await showSidebarView(page, 'files')
     await expect(

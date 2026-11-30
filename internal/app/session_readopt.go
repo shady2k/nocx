@@ -328,7 +328,24 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		return nil, nil
 	}
 	if !resumable(p) {
-		return nil, nil
+		// A LOCAL BINDING NOBODY SHOWED IS STILL A QUESTION (nocx-oalo1.8.7,
+		// correcting the gate .8.3.1 introduced). A row with a generation and
+		// no pane is a hidden candidate of a race that died or a shell a quiet
+		// swap replaced: it must never be TAKEN BACK, and it is not — the
+		// local half stops before the adoption when the row records no pane —
+		// but its daemon can still say whether the session exists, and that
+		// answer is what turns the recording's `unknown` into the truth. The
+		// alternative, answering noInventory for every pane-less local row,
+		// tells a person a command may still be running while nobody was ever
+		// asked.
+		if rp.local == nil || !isLocalBinding(p) {
+			return nil, nil
+		}
+		inv, _, err := rp.readoptLocal(ctx, p)
+		if err != nil && !errors.Is(err, errLocalReattachRefused) {
+			return inv, err
+		}
+		return inv, nil
 	}
 	// THIS MACHINE'S OWN SESSIONS ARE ASKED OVER A SOCKET (nocx-ie23r.2), and
 	// the branch comes FIRST because everything below it would refuse this
@@ -716,6 +733,13 @@ func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.Pendi
 		// would go on routing the pane to a terminal that is gone and the
 		// refusal a person reads would name the wrong helper.
 		rp.local.forgetHeld(session.ID(p.SessionID))
+	}
+	if p.PaneID == "" {
+		// JUDGED, NEVER ADOPTED (design §5.2). The row records no pane, so no
+		// pane may own it: the open order's loser and a replaced plain shell
+		// are both sessions whose recording still needs a verdict, and taking
+		// one back would recreate a race nobody is running.
+		return inv, nil, nil
 	}
 	if mine == nil || rp.adopter == nil || rp.registry == nil || rp.registry.registry == nil {
 		// Either the daemon answered and does not hold it — the one path to

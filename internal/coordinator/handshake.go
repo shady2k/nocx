@@ -247,7 +247,9 @@ package coordinator
 // is precisely the defect those columns end (nocx-yrgxc). A contract's text is
 // part of this surface (ADR-0104), so the number moves.
 // Version 55 adds the system SSH reason and explicit reconnect action.
-const ProtocolVersion = 55
+// Version 56 includes stored-route restores, plain SSH exits and ambiguous
+// profile matches from the unified resolver review.
+const ProtocolVersion = 56
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

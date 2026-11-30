@@ -272,12 +272,13 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 	if err := proc.Resize(t.Context(), 103, 41, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(proc, "stty size\n"); err != nil {
+	const sizeProbe = `printf 'NOCX-PTY-SIZE=%s\n' "$(stty size)"`
+	if _, err := io.WriteString(proc, sizeProbe+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	waittest.WaitForTimeoutDetail(t, "resized remote terminal", 8*time.Second,
 		func() string { return output.String() + "\n" + fx.logBuf.String() },
-		func() bool { return strings.Contains(output.String(), "\r41 103\r\n") })
+		func() bool { return strings.Contains(output.String(), "NOCX-PTY-SIZE=41 103\r\n") })
 	if _, err := io.WriteString(proc, "exit\n"); err != nil {
 		t.Fatal(err)
 	}

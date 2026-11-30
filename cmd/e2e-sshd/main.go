@@ -173,8 +173,11 @@ func main() {
 	}
 }
 
-// fixtureLoginShell affects the account shell advertised to remote launchers,
-// not the explicit interpreter that executes the SSH command itself.
+// fixtureLoginShell is the account's login shell: what a remote launcher is
+// told the host has, and what a bare `shell` request runs — RFC 4254 §6.5 says
+// that request runs the account's login shell, and a real sshd takes it from
+// passwd. It is NOT the explicit interpreter that executes an `exec` command's
+// string, which is always bash here.
 var fixtureLoginShell string
 
 // inputLogDir is where -input-log records THE BYTES THE REMOTE PROGRAM RECEIVED
@@ -239,7 +242,7 @@ func (w recordingWriter) Write(p []byte) (int, error) {
 }
 
 func run() error {
-	flag.StringVar(&fixtureLoginShell, "shell", "", "account shell advertised to the remote launcher")
+	flag.StringVar(&fixtureLoginShell, "shell", "", "the account's login shell: announced to remote launchers as SHELL and run by a bare `shell` request, the way sshd runs the entry from passwd (empty keeps `exec bash -i`)")
 	banner := flag.String("banner", "", "sshd banner sent before authentication")
 	password := flag.String("password", "", "require password auth; accepts exactly this password and refuses every key")
 	rsaKey := flag.Bool("rsa-key", false, "mint an RSA user key, accept it beside the ed25519 one, and print RSAKEY=<path>: the credential shape whose key TYPE is not the algorithm a modern sshd negotiates (nocx-1ebrs.17)")
@@ -1176,7 +1179,7 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request, faults serverFa
 				_ = req.Reply(true, nil)
 			case "shell":
 				_ = req.Reply(true, nil)
-				startCommand(ch, st, "exec bash -i", "shell")
+				startCommand(ch, st, shellRequestCommand(), "shell")
 			case "exec":
 				var e struct{ Command string }
 				if gossh.Unmarshal(req.Payload, &e) != nil {
@@ -1415,6 +1418,31 @@ func sftpUploadRate() int {
 		return 0
 	}
 	return sftpUploadBps
+}
+
+// shellRequestCommand is what a bare `shell` request runs: the account's login
+// shell when the fixture was told one, and a plain interactive bash otherwise.
+//
+// IT USED TO BE `exec bash -i` UNCONDITIONALLY, whatever `-shell` said, and
+// that made the stand lie about the far program (nocx-oalo1.8.8). bash's
+// readline announces bracketed paste — DECSET 2004, `\x1b[?2004h` — as it
+// starts, so a spec that configured an account shell of /bin/sh (which never
+// announces the mode) was in fact driving a program that had asked for
+// bracketed paste. nocx frames a composer submit by the program's OWN mode on
+// a pane with no shell integration (frontend/src/terminal-content.ts's
+// submitPasteFraming answers 'auto'; internal/sessionruntime encodes through
+// emulator.Paste, ADR-0004), so the submit such a spec expected to read as
+// bare text with CR line endings arrived as `\x1b[200~…\x1b[201~` with the
+// LF line endings a bracketed paste keeps. The product was right about the
+// program it was talking to; the fixture ran a different one.
+//
+// Under a pty a shell with no command is interactive, so no `-i` is added,
+// and none is invented for an account shell the caller named.
+func shellRequestCommand() string {
+	if fixtureLoginShell != "" {
+		return "exec " + shellQuote(fixtureLoginShell)
+	}
+	return "exec bash -i"
 }
 
 func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {

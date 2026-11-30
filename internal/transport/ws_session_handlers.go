@@ -1240,7 +1240,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		// identity alone says nothing about whether its helper shell survived.
 		err := h.live.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
 			for _, sess := range svc.List() {
-				if sess.ID() == sid {
+				if sess.ID() == sid && sessionPublished(sess) {
 					_ = r.TryError(req.ID, foreignInstanceRefusal())
 					return nil
 				}
@@ -1263,6 +1263,14 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 	err = op.Run(ctx, func(ctx context.Context, svc capability.SessionService) error {
 		sess, gerr := svc.Get(sid)
 		if gerr != nil {
+			sess = nil
+		}
+		if sess != nil && !sessionPublished(sess) {
+			// A SESSION NOBODY MAY SEE YET IS NOT ADDRESSABLE, and it is
+			// answered as unknown rather than as a new refusal: the caller has
+			// no id it is entitled to use, and the open order has not chosen
+			// this shell. Handing it over here would let a client race the
+			// order and attach to a candidate that is about to lose.
 			sess = nil
 		}
 		if refusal := judgeClaim(h.instance, params.InstanceID, params.claimedEpoch(), sess); refusal != nil {

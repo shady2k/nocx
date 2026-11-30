@@ -103,7 +103,13 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 		// the integration axis, not to this race.
 		shell.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
 	}
-	res, err := spawn.run(ctx, c.cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+	// HIDDEN UNTIL SHOWN (nocx-oalo1.8.7, design §5.2): a candidate is a real
+	// helper session with a real lifecycle leg, and it is NOT a session any
+	// client may see or attach to until Show makes it the pane's. The registry
+	// records that fact at adoption, so no second list has to be kept.
+	hiddenCfg := c.cfg
+	hiddenCfg.Hidden = true
+	res, err := spawn.run(ctx, hiddenCfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
 		p := params
 		// THE GATE TRAVELS WITH THE LAUNCH, exactly as the single-spawn path
 		// has always had it: spawnFunc receives the leg's identity and only the
@@ -129,8 +135,14 @@ func (c *paneOrderCarrier) Plain(ctx context.Context) (panedriver.Candidate, err
 	c.mu.Unlock()
 	shell := newOrderedShell()
 	spawn := c.plain
+	// A HIDDEN CANDIDATE IS ONE THAT HAS NOT BEEN SHOWN, and this is the second
+	// of the order's two (nocx-oalo1.8.7). The plain shell is often shown within
+	// the same call — but it is still adopted by the order and published by
+	// Show, so its visibility has the one owner both attempts share.
+	hiddenCfg := c.cfg
+	hiddenCfg.Hidden = true
 	spawnPlain := func(params proto.SSHSpawnParams) (hostedSpawnResult, error) {
-		return spawn.run(ctx, c.cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+		return spawn.run(ctx, hiddenCfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
 			p := params
 			p.Lifecycle = life
 			return spawn.client.SpawnSSH(ctx, p)
@@ -198,7 +210,28 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 	// says which way it went.
 	c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
 		sid, string(shell.res.Session.Identity().InstanceID), c.generation)
+	// AND NOW IT IS A SESSION ANYBODY MAY SEE. The driver has recorded this
+	// shell as the pane's current one, so the registry may publish it: a client
+	// asking what is alive, or attaching to an id, reaches the same shell the
+	// pane is about to draw. Publishing before the driver would advertise a
+	// session the pane has not accepted; publishing after it keeps the order
+	// (adopt, then reveal) that the rest of this function already follows.
+	if err := c.publish(sid); err != nil {
+		return fmt.Errorf("open order: make the proved shell visible on pane %s: %w", c.cfg.PaneID, err)
+	}
 	return nil
+}
+
+// publish makes the shell Show has just adopted a session every client-facing
+// surface may see (nocx-oalo1.8.7). An opener with no registry is a test that
+// wired no product and has nothing to publish to; a registry that no longer
+// holds the id answers so, and the order treats that as a failed show rather
+// than leaving an invisible shell somebody believes is on screen.
+func (c *paneOrderCarrier) publish(sid string) error {
+	if c.opener == nil || c.opener.registry == nil {
+		return nil
+	}
+	return c.opener.registry.Publish(session.ID(sid))
 }
 
 // context is the open's exchange without its cancellation, or a background

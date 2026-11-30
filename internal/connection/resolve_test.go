@@ -745,7 +745,8 @@ func TestSavedProfileMatchingUsesOnlyProvenOpenSSHDefaults(t *testing.T) {
 	}
 	config := filepath.Join(dir, "config")
 	if err := os.WriteFile(config, []byte(
-		"Host work-alias\n  HostName work.example\n  User fixture-deploy\n  Port 2222\n"+
+		"Match originalhost match-alias user fixture-deploy\n  Port 3333\n"+
+			"Host work-alias match-alias\n  HostName work.example\n  User fixture-deploy\n  Port 2222\n"+
 			"Host other-alias\n  HostName other.example\n  User "+account.Username+"\n  Port 22\n"+
 			"Host other.example\n  User other-deploy\n  Port 3333\n",
 	), 0o600); err != nil {
@@ -758,6 +759,12 @@ func TestSavedProfileMatchingUsesOnlyProvenOpenSSHDefaults(t *testing.T) {
 			Options: profile.StoredSSHProfileOptions{Host: host, Auth: auth(profile.AuthPublicKey), KeySecret: "vault-key"},
 		})
 	}
+	savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "match-alias", Name: "Match user profile"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "match-alias", User: str("fixture-deploy"), Auth: auth(profile.AuthPublicKey), KeySecret: "vault-key",
+		},
+	})
 	for _, tc := range []struct {
 		name                  string
 		req                   Request
@@ -766,6 +773,10 @@ func TestSavedProfileMatchingUsesOnlyProvenOpenSSHDefaults(t *testing.T) {
 	}{
 		{"saved open", Request{ProfileID: "work-alias"}, "work-alias", "fixture-deploy", 2222},
 		{"same alias", Request{Destination: &Destination{Host: "work-alias"}}, "work-alias", "fixture-deploy", 2222},
+		{"same explicit endpoint", Request{Destination: &Destination{Host: "work-alias", User: "fixture-deploy", Port: 2222}}, "work-alias", "fixture-deploy", 2222},
+		{"Match user saved open", Request{ProfileID: "match-alias"}, "match-alias", "fixture-deploy", 3333},
+		{"Match user ad hoc open", Request{Destination: &Destination{Host: "match-alias"}}, "", "fixture-deploy", 2222},
+		{"Match user equivalent arguments", Request{Destination: &Destination{Host: "match-alias", User: "fixture-deploy"}}, "match-alias", "fixture-deploy", 3333},
 		{"overridden user", Request{Destination: &Destination{Host: "work-alias", User: account.Username}}, "", account.Username, 2222},
 		{"overridden port", Request{Destination: &Destination{Host: "work-alias", Port: 22}}, "", "fixture-deploy", 22},
 		{"overridden endpoint", Request{Destination: &Destination{Host: "work-alias", User: account.Username, Port: 22}}, "", account.Username, 22},
@@ -780,6 +791,106 @@ func TestSavedProfileMatchingUsesOnlyProvenOpenSSHDefaults(t *testing.T) {
 				cfg.ProfileID != tc.wantProfile || (cfg.KeySecretID == "vault-key") != (tc.wantProfile != "") {
 				t.Fatalf("resolved route/credential = %+v, err = %v; want %s:%d with credential profile %q",
 					cfg, err, tc.wantUser, tc.wantPort, tc.wantProfile)
+			}
+		})
+	}
+}
+
+type countingMatchStore struct {
+	*stubProfileStore
+	profiles, groups int
+}
+
+func (s *countingMatchStore) LoadProfiles() ([]profile.SSHProfile, error) {
+	s.profiles++
+	return s.stubProfileStore.LoadProfiles()
+}
+
+func (s *countingMatchStore) LoadGroups() ([]profile.ProfileGroup, error) {
+	s.groups++
+	return s.stubProfileStore.LoadGroups()
+}
+
+type countingMatchOracle struct {
+	*oracleStub
+	launches int
+}
+
+func (o *countingMatchOracle) ResolveLaunchConfig(ctx context.Context, _ []string, host string) (*ssh.HostConfig, error) {
+	o.launches++
+	return o.oracleStub.ResolveConfig(ctx, host)
+}
+
+func TestExplicitAliasChecksDefaultsOnceAcrossMatchingProfiles(t *testing.T) {
+	store := &countingMatchStore{stubProfileStore: newStubProfileStore()}
+	for _, id := range []string{"first", "second"} {
+		savedProfile(t, store.stubProfileStore, profile.SSHProfile{
+			Base:    profile.Base{ID: id, Name: id},
+			Options: profile.StoredSSHProfileOptions{Host: "prod", KeySecret: "vault-key"},
+		})
+	}
+	oracle := &countingMatchOracle{oracleStub: fixtureOracle()}
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(t.Context(), Request{
+		Destination: &Destination{Host: "prod", User: "deploy", Port: 2222},
+	})
+	if err != nil || !reflect.DeepEqual(answer.Ambiguous, []string{"first", "second"}) ||
+		answer.Config == nil || answer.Config.KeySecretID != "" {
+		t.Fatalf("ambiguous alias applied a credential or lost a match: %+v, %v", answer, err)
+	}
+	if oracle.launches != 1 || !reflect.DeepEqual(oracle.hostsAsked, []string{"prod", "prod"}) {
+		t.Errorf("ssh -G asked about %v (%d exact launches); want one launch and one base question", oracle.hostsAsked, oracle.launches)
+	}
+	if store.profiles != 1 || store.groups != 1 {
+		t.Errorf("loaded profiles %d times and groups %d times; want one read of each", store.profiles, store.groups)
+	}
+}
+
+func TestProxyJumpMatchesAProfileWithAnOpenSSHPort(t *testing.T) {
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config")
+	store := newStubProfileStore()
+	savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "bastion", Name: "Bastion"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "bastion", User: str("pilot"), Auth: auth(profile.AuthPublicKey), KeySecret: "jump-key",
+		},
+	})
+	for _, tc := range []struct {
+		name, config string
+		wantCarrier  string
+	}{
+		{"default port", "", CarrierOurs},
+		{"conflicting port", "Host bastion\n  Port 2222\n", CarrierPlain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(config, []byte("Host target\n  ProxyJump pilot@bastion:22\n"+tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			oracle := ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), config, sshBin)
+			r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+			answer, err := r.ResolveConnection(t.Context(), Request{Destination: &Destination{Host: "target"}})
+			if err != nil || answer.Carrier != tc.wantCarrier {
+				t.Fatalf("ProxyJump carrier = %q, reason = %q, err = %v; want %q", answer.Carrier, answer.Reason, err, tc.wantCarrier)
+			}
+			if answer.Carrier == CarrierPlain {
+				if answer.Reason != PlainReasonProxyJump {
+					t.Fatalf("plain reason = %q, want %q", answer.Reason, PlainReasonProxyJump)
+				}
+				return
+			}
+			jump := answer.Config.JumpConfig
+			if jump == nil || jump.KeySecretID != "jump-key" || jump.User != "pilot" || jump.Port != 22 {
+				t.Fatalf("wrong ProxyJump endpoint or credential: %+v", jump)
 			}
 		})
 	}

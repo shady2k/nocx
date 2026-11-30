@@ -731,10 +731,11 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 	}
 	route := &content.SessionRoute{Host: cfg.Host, ProfileID: cfg.ProfileID}
 	if plain := cfg.PlainSSH; plain != nil {
-		// Keep the requested alias for restore, with the account and port
-		// OpenSSH selected for it. Launch arguments can leave both unset.
+		// The live session keeps the alias. A profile's pane records the
+		// address OpenSSH used for a new open after profile deletion.
 		route.Port, route.User = plain.Port, plain.User
 		if hc := cfg.PlainSSHHostConfig; hc != nil {
+			route.EffectiveHost = hc.HostName
 			if route.Port == 0 {
 				route.Port = hc.Port
 			}
@@ -748,6 +749,9 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 		}
 	}
 	if remote := cfg.Remote; remote != nil {
+		if hc := remote.HostConfigSnapshot; hc != nil {
+			route.EffectiveHost = hc.HostName
+		}
 		route.Port = remote.Port
 		route.User = remote.User
 		route.JumpHost = remote.JumpHost

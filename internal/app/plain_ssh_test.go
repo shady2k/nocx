@@ -392,15 +392,15 @@ func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.
 		t.Fatal(err)
 	}
 	const alias, profileID = "plain-box", "ssh:custom:plain-profile:0001"
-	writeConfig := func(user string, port int) {
+	writeConfig := func(hostName, user string, port int) {
 		t.Helper()
-		config := fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  Port %d\n  IdentityAgent none\n  IdentityFile %q\n  UserKnownHostsFile %q\n  StrictHostKeyChecking yes\n  BatchMode yes\n",
-			alias, host, user, port, fx.clientKey, hosts)
+		config := fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  Port %d\nHost %s %s\n  IdentityAgent none\n  IdentityFile %q\n  UserKnownHostsFile %q\n  StrictHostKeyChecking yes\n  BatchMode yes\n",
+			alias, hostName, user, port, alias, host, fx.clientKey, hosts)
 		if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeConfig(fx.user, port)
+	writeConfig(host, fx.user, port)
 
 	first := bootLocalAppOn(t, src)
 	conn := dialAppWS(t, first)
@@ -473,13 +473,13 @@ func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.
 	if deleted.Error != nil {
 		t.Fatalf("delete SSH profile: %+v", deleted.Error)
 	}
-	writeConfig("changed", 22)
+	writeConfig("127.0.0.2", "changed", 22)
 	spec.Restore = true
 	restored, err := second.Transport.OpenSession(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch := restored.Config.PlainSSH; launch == nil || launch.Alias != alias || launch.User != fx.user || launch.Port != port {
+	if launch := restored.Config.PlainSSH; launch == nil || launch.Alias != host || launch.User != fx.user || launch.Port != port {
 		t.Fatalf("restored pane did not launch on the recorded route: %+v", launch)
 	}
 	waitFor(t, "a second OpenSSH sign-in on the saved route", func() bool {

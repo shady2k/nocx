@@ -15,6 +15,7 @@ package content
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -152,7 +153,7 @@ func (s *sqliteContent) BindSpawnedSession(ctx context.Context, sess Session, cl
 				    AND EXISTS (SELECT 1 FROM sessions WHERE id = ?
 				                AND json_extract(payload, '$.pane') = panes.id
 				                AND json_extract(payload, '$.profile') = ?)`,
-				route.ProfileID, route.Host, route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
+				route.ProfileID, cmp.Or(route.EffectiveHost, route.Host), route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
 				return err
 			}
 		}

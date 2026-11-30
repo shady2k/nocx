@@ -128,6 +128,7 @@ type resolutionAttempt struct {
 	forcePlain bool
 	profiles   func() ([]profile.SSHProfile, error)
 	groups     func() ([]profile.ProfileGroup, error)
+	oracle     map[oracleQuery]oracleAnswer
 }
 
 func (r *Resolver) loadProfiles() ([]profile.SSHProfile, error) {
@@ -182,13 +183,13 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	if err != nil {
 		return nil, err
 	}
-	hc, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), eff.ResolvedOptions.KeyPath)
+	oracle, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), eff.ResolvedOptions.KeyPath)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := r.buildConfigForHost(prof, visited, hc, nil)
+	cfg, err := r.buildConfigForHost(prof, visited, oracle.config, nil)
 	if cfg != nil {
-		cfg.HostConfigSnapshot = hc
+		cfg.HostConfigSnapshot = oracle.config
 	}
 	return cfg, err
 }

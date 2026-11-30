@@ -145,17 +145,19 @@ type Answer struct {
 	Reason PlainReason
 }
 
-// ResolveConnection is the one entry (design §5.7). It asks `ssh -G` at most
-// once for the connection it answers — never a second time about the
-// HostName the first answer produced, which is how an alias's own Port and
-// IdentityFile were lost (nocx-u0yy1).
+// ResolveConnection is the one entry (design §5.7). It asks `ssh -G` about
+// the alias the user names. Matching can also ask about the alias without
+// overrides, or about options for a ProxyJump hop. The resolved HostName
+// never replaces the alias in those questions (nocx-u0yy1).
 //
 // An oracle that cannot answer degrades rather than refuses: the answer is
 // built from what is known, with a warning, because a host has to open
 // somehow. Only an oracle that answers lets the refusal table decide.
 func (r *Resolver) ResolveConnection(ctx context.Context, req Request) (Answer, error) {
 	attempt := *r
-	attempt.open = &resolutionAttempt{ctx: ctx, forcePlain: req.OpenPlain}
+	attempt.open = &resolutionAttempt{
+		ctx: ctx, forcePlain: req.OpenPlain, oracle: make(map[oracleQuery]oracleAnswer),
+	}
 	r = &attempt
 	var answer Answer
 	var err error
@@ -188,11 +190,11 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 		return Answer{}, err
 	}
 	dest := profileDestination(eff, prof.Options.Host)
-	hc, err := r.oracleConfig(ctx, dest, eff.ResolvedOptions.KeyPath)
+	oracle, err := r.oracleConfig(ctx, dest, eff.ResolvedOptions.KeyPath)
 	if err != nil {
 		return Answer{}, err
 	}
-	answer, err := r.answerForSaved(&prof, hc, dest, true)
+	answer, err := r.answerForSaved(&prof, oracle.config, dest, true)
 	if err == nil {
 		answer.ProfileID = prof.ID
 	}
@@ -203,19 +205,20 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 // alias, and the credential of a saved connection only when exactly one
 // matches the destination by host, account and port (design §5.7).
 func (r *Resolver) resolveDestination(ctx context.Context, dest Destination, matchProfiles bool) (Answer, error) {
-	hc, err := r.oracleConfig(ctx, dest, "")
+	oracle, err := r.oracleConfig(ctx, dest, "")
 	if err != nil {
 		return Answer{}, err
 	}
-	return r.answerForDestination(dest, hc, matchProfiles)
+	return r.answerForDestination(dest, oracle, matchProfiles)
 }
 
-func (r *Resolver) answerForDestination(dest Destination, hc *ssh.HostConfig, matchProfiles bool) (Answer, error) {
+func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, matchProfiles bool) (Answer, error) {
+	hc := oracle.config
 	resolved := effectiveDestination(dest, hc)
 	var matched []string
 	if matchProfiles {
 		var matchErr error
-		matched, matchErr = r.matchSaved(dest, hc)
+		matched, matchErr = r.matchSaved(dest, oracle, false)
 		if matchErr != nil {
 			return Answer{}, matchErr
 		}
@@ -243,11 +246,8 @@ func (r *Resolver) resolveTyped(ctx context.Context, plan TypedPlan) (Answer, er
 	if err := validateDestination(plan.Destination.Host); err != nil {
 		return Answer{}, err
 	}
-	hc, err := r.oracleArgv(ctx, plan.Argv)
-	if err != nil {
-		return Answer{}, err
-	}
-	answer, err := r.answerForDestination(plan.Destination, hc, plan.IdentityFile == "")
+	oracle := r.oracleArgv(ctx, plan.Argv)
+	answer, err := r.answerForDestination(plan.Destination, oracle, plan.IdentityFile == "")
 	if err != nil || plan.IdentityFile == "" {
 		return answer, err
 	}
@@ -383,7 +383,11 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 		return jumpRoute{reason: PlainReasonProxyJump}, nil
 	}
 	hop := hops[0]
-	matched, err := r.matchSaved(hop, nil)
+	oracle, err := r.oracleConfig(r.open.ctx, hop, "")
+	if err != nil {
+		return jumpRoute{reason: PlainReasonProxyJump}, nil
+	}
+	matched, err := r.matchSaved(hop, oracle, true)
 	if err != nil {
 		return jumpRoute{}, err
 	}
@@ -395,16 +399,11 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 	}
 }
 
-// matchSaved finds the profiles whose host, account and port match the
-// requested endpoint. The oracle can supply defaults only for the alias it
-// was asked about and only for fields its invocation did not override.
-func (r *Resolver) matchSaved(dest Destination, hc *ssh.HostConfig) ([]string, error) {
-	resolved := dest
-	var canonicalHost string
-	if hc != nil {
-		resolved = effectiveDestination(dest, hc)
-		canonicalHost = hc.HostName
-	}
+// matchSaved finds profiles that can supply credentials for the requested
+// endpoint. OpenSSH defaults must come from a successful query for the
+// candidate's own alias and explicit options.
+func (r *Resolver) matchSaved(dest Destination, oracle oracleAnswer, hop bool) ([]string, error) {
+	resolved := effectiveDestination(dest, oracle.config)
 	profs, err := r.loadProfiles()
 	if err != nil {
 		return nil, fmt.Errorf("load profiles: %w", err)
@@ -415,39 +414,51 @@ func (r *Resolver) matchSaved(dest Destination, hc *ssh.HostConfig) ([]string, e
 	}
 	var matched []string
 	for _, p := range profs {
-		if !hostMatches(p.Options.Host, dest.Host, canonicalHost) {
+		if !hostMatches(p.Options.Host, dest.Host, oracle.config.HostName) {
 			continue
 		}
 		eff, err := profile.ResolveEffectiveProfile(p, groups, profile.SparseSSHOptions{})
 		if err != nil {
-			// A profile the cascade cannot resolve cannot be the one this
-			// destination means: matching reads stored options only, and a
-			// broken profile is refused by its own resolution, not turned
-			// into a second answer here.
+			// A broken cascade cannot establish a matching route.
 			continue
 		}
 		candidate := profileDestination(eff, p.Options.Host)
-		if candidate.User == "" || candidate.Port == 0 {
-			// A degraded oracle can still report the local user. Only a
-			// complete endpoint can establish OpenSSH's defaults.
-			if hc == nil || hc.User == "" || hc.Port <= 0 || !strings.EqualFold(candidate.Host, dest.Host) {
-				continue
-			}
-			if candidate.User == "" && dest.User != "" {
-				continue
-			}
-			if candidate.Port == 0 && dest.Port != 0 {
-				continue
-			}
-			candidate = effectiveDestination(candidate, hc)
-		}
-		if candidate.User != resolved.User || candidate.Port != resolved.Port {
+		if (candidate.User != "" && candidate.User != resolved.User) ||
+			(candidate.Port != 0 && candidate.Port != resolved.Port) {
 			continue
 		}
-		matched = append(matched, p.ID)
+		if candidate.User != "" && candidate.Port != 0 ||
+			r.matchesOpenSSHDefaults(candidate, dest, resolved, oracle, hop) {
+			matched = append(matched, p.ID)
+		}
 	}
 	sort.Strings(matched)
 	return matched, nil
+}
+
+func (r *Resolver) matchesOpenSSHDefaults(candidate, dest, resolved Destination, oracle oracleAnswer, hop bool) bool {
+	if !oracle.proven() || candidate.Host != dest.Host {
+		return false
+	}
+	defaults := oracle
+	if candidate != dest {
+		// Quick Connect can ask once about the bare alias. A ProxyJump hop
+		// can also check defaults with a subset of the hop's explicit
+		// options. Cache each distinct question for the entire open.
+		base := candidate.User == "" && candidate.Port == 0
+		subset := (candidate.User == "" || candidate.User == dest.User) &&
+			(candidate.Port == 0 || candidate.Port == dest.Port)
+		if !base && !(hop && subset) {
+			return false
+		}
+		var err error
+		defaults, err = r.oracleConfig(r.open.ctx, candidate, "")
+		if err != nil || !defaults.proven() || !strings.EqualFold(defaults.config.HostName, oracle.config.HostName) {
+			return false
+		}
+	}
+	candidate = effectiveDestination(candidate, defaults.config)
+	return candidate.User == resolved.User && candidate.Port == resolved.Port
 }
 
 // plainRefusal is the closed table of §5.7, in one place, asked of one oracle
@@ -497,54 +508,77 @@ func securityKeyIdentity(identities []string) bool {
 	return false
 }
 
-// oracleConfig asks the oracle about one host: the alias as given, once.
-func (r *Resolver) oracleConfig(ctx context.Context, dest Destination, identity string) (*ssh.HostConfig, error) {
+type oracleQuery struct {
+	dest     Destination
+	identity string
+}
+
+type oracleAnswer struct {
+	config *ssh.HostConfig
+	exact  bool
+}
+
+func (a oracleAnswer) proven() bool {
+	return a.exact && a.config.HostName != "" && a.config.User != "" && a.config.Port > 0
+}
+
+// oracleConfig reuses questions within one open, including a hop's
+// configuration when its matching profile becomes the jump route.
+func (r *Resolver) oracleConfig(ctx context.Context, dest Destination, identity string) (oracleAnswer, error) {
+	query := oracleQuery{dest: dest, identity: identity}
+	if answer, ok := r.open.oracle[query]; ok {
+		return answer, nil
+	}
+	answer, err := r.askOracleConfig(ctx, dest, identity)
+	if err == nil {
+		r.open.oracle[query] = answer
+	}
+	return answer, err
+}
+
+func (r *Resolver) askOracleConfig(ctx context.Context, dest Destination, identity string) (oracleAnswer, error) {
 	host := dest.Host
 	if err := validateDestination(host); err != nil {
-		return nil, err
+		return oracleAnswer{}, err
 	}
 	if r.configResolver == nil {
-		return &ssh.HostConfig{HostName: host}, nil
+		return oracleAnswer{config: &ssh.HostConfig{HostName: host}}, nil
 	}
 	resolve := r.configResolver.ResolveConfig
-	oracle, exact := r.configResolver.(interface {
+	oracle, exactLaunch := r.configResolver.(interface {
 		ResolveLaunchConfig(context.Context, []string, string) (*ssh.HostConfig, error)
 	})
-	forcePlain := r.open != nil && r.open.forcePlain
-	if exact && (dest.User != "" || dest.Port != 0 || identity != "" || forcePlain) {
+	forcePlain := r.open.forcePlain
+	exact := dest.User == "" && dest.Port == 0
+	if exactLaunch && (!exact || identity != "" || forcePlain) {
 		args, argsErr := plainssh.LaunchArgs(proto.PlainSSHLaunch{
 			Alias: host, User: dest.User, Port: dest.Port, IdentityFile: identity,
 		})
 		if argsErr == nil {
+			exact = true
 			resolve = func(ctx context.Context, host string) (*ssh.HostConfig, error) {
 				return oracle.ResolveLaunchConfig(ctx, args, host)
 			}
 		} else if forcePlain {
-			return nil, argsErr
+			return oracleAnswer{}, argsErr
 		}
-		// The helper's argv rules also cover OpenSSH's proxy command
-		// expansion. The built-in transport can still use its host lookup
-		// for a destination outside those rules.
+		// The built-in transport can still open with a host-only lookup.
 	}
 	hc, err := resolve(ctx, host)
 	if err != nil {
-		// A degraded oracle is not a refusal: the connection still opens,
-		// and the refusal table simply has nothing to say about it. The
-		// resolver's own logger reports the condition once; this line names
-		// the destination it was about.
 		log.From(ctx).Warn("ssh -G could not answer for a destination; resolving without the refusal table",
 			"host", host, "error", err)
 	}
 	if hc == nil {
-		return &ssh.HostConfig{HostName: host}, nil
+		return oracleAnswer{config: &ssh.HostConfig{HostName: host}}, nil
 	}
-	return hc, nil
+	return oracleAnswer{config: hc, exact: exact && err == nil}, nil
 }
 
 // oracleArgv asks the oracle about one typed argv, once.
-func (r *Resolver) oracleArgv(ctx context.Context, argv []string) (*ssh.HostConfig, error) {
+func (r *Resolver) oracleArgv(ctx context.Context, argv []string) oracleAnswer {
 	if r.configResolver == nil {
-		return &ssh.HostConfig{HostName: oracleHostOf(argv)}, nil
+		return oracleAnswer{config: &ssh.HostConfig{HostName: oracleHostOf(argv)}}
 	}
 	hc, err := r.configResolver.ResolveArgv(ctx, argv)
 	if err != nil {
@@ -552,9 +586,9 @@ func (r *Resolver) oracleArgv(ctx context.Context, argv []string) (*ssh.HostConf
 			"error", err)
 	}
 	if hc == nil {
-		return &ssh.HostConfig{HostName: oracleHostOf(argv)}, nil
+		return oracleAnswer{config: &ssh.HostConfig{HostName: oracleHostOf(argv)}}
 	}
-	return hc, nil
+	return oracleAnswer{config: hc, exact: err == nil}
 }
 
 // effective resolves a profile through the cascade the profile door uses.
@@ -670,9 +704,6 @@ func proxyJumpHops(chain string) []Destination {
 			if n, err := strconv.Atoi(port); err == nil {
 				dest.Port = n
 			}
-		}
-		if dest.Port <= 0 {
-			dest.Port = defaultSSHPort
 		}
 		hops = append(hops, dest)
 	}

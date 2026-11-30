@@ -259,8 +259,14 @@ test('a submit during a plain sh startup stays in the composer until the person 
     const logLine = () => fixture.lines().find((line) => line.startsWith('INPUTLOG=')) ?? ''
     await expect.poll(logLine, { timeout: 60_000 }).not.toBe('')
     const logPath = logLine().slice('INPUTLOG='.length).split(' ')[0]
-    // The settled-conventional card: the startup is over.
-    await expect(page.locator(`${PANE} .nocx-integration-notice`)).toBeVisible({ timeout: 60_000 })
+    // THE SETTLED PLAIN, from the pane's own frame: the candidate that could
+    // never prove has failed, and the head names why the blocks are not there.
+    // A card here would be the hidden candidate's failure announced on the
+    // plain session, which is exactly the second owner this row removed
+    // (nocx-oalo1.8.8).
+    const head = page.locator(`${PANE} [data-testid="connection-head"]`)
+    await expect(head).toHaveAttribute('data-attempt', 'plain:failed', { timeout: 60_000 })
+    await expect(head).toContainText('Blocks unavailable')
 
     // THE LINE IS STILL THE PERSON'S: no prompt mark is coming, so the queue
     // returned it to the composer, and the far side read nothing.

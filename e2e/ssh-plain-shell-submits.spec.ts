@@ -49,8 +49,16 @@
  * # Nothing else is waited out
  *
  * The waits are on product state — the composer the startup interval shows,
- * the empty draft an accepted Enter leaves behind, the settled-conventional
- * notice — and on the fixture's own announcement of its input log.
+ * the empty draft an accepted Enter leaves behind, the pane's settled plain
+ * frame — and on the fixture's own announcement of its input log.
+ *
+ * THE SETTLED PLAIN IS A FRAME, NOT A CARD (nocx-oalo1.8.8). The card the row
+ * used to wait for is the plain session's own integration notice, and a hidden
+ * candidate never sends that fact to the plain SID — so the card was an
+ * expectation about the candidate's failure arriving on the wrong session. What
+ * says the startup is over is the pane's own `data-attempt`, which the order
+ * alone writes: `plain:failed` once the candidate could not prove, with the
+ * reason the head prints beside `Blocks unavailable`.
  */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,9 +76,8 @@ import {
 
 const PANE = '.pane.active'
 const EDITOR = `${PANE} .nocx-editor-input`
-/** The settled-conventional card: the integration check is over and the held
- *  lines are released. */
-const NOTICE = `${PANE} .nocx-integration-notice`
+/** The pane's own statement that the order settled on the plain shell. */
+const HEAD = `${PANE} [data-testid="connection-head"]`
 /** How many submits the report names. */
 const SUBMITS = 5
 
@@ -239,7 +246,14 @@ test('an ssh pane on a non-integrated sh writes none of its held submits before 
       .find((line) => line.startsWith('INPUTLOG='))!
       .slice('INPUTLOG='.length)
       .split(' ')[0]
-    await expect(page.locator(NOTICE)).toBeVisible({ timeout: 60_000 })
+    // THE SETTLED PLAIN, from the pane's own frame: the candidate that could
+    // never prove has failed, and the head names why the blocks are not there.
+    // A card here would be the hidden candidate's failure announced on the
+    // plain session, which is exactly the second owner this row removed.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:failed', {
+      timeout: 60_000,
+    })
+    await expect(page.locator(HEAD)).toContainText('Blocks unavailable')
     // The composer holds the lines the queue could not deliver — the whole
     // draft, in the order the person made it.
     await expect

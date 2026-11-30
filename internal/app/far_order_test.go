@@ -120,6 +120,7 @@ func (*farOrderConnectionService) ParamsSchema(op string) *helperhost.Schema {
 	}
 	return nil
 }
+
 func (*farOrderConnectionService) Call(context.Context, string, json.RawMessage) (any, error) {
 	return proto.ConnectionResult{ConnectionID: "conn"}, nil
 }

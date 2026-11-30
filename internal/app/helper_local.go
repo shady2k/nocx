@@ -1175,7 +1175,8 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 	connectionID string, generation uint64,
 	commit func(func() error) (func(), bool, error),
 	store func(context.Context, string, string, string) error, reveal func() error,
-	res hostedSpawnResult) error {
+	res hostedSpawnResult,
+) error {
 	if res.Session == nil {
 		return nil
 	}

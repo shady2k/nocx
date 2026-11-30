@@ -789,7 +789,8 @@ func refusedEveryChannel(cause error) bool {
 // fence and the publisher takes it again; emitting here would take one mutex
 // under another, so the caller emits after it has released its own.
 func (d *Driver) CommitSwap(paneID, connectionID string, generation uint64,
-	fromSession, toSession, instanceID string, store func() error) (func(), bool, error) {
+	fromSession, toSession, instanceID string, store func() error,
+) (func(), bool, error) {
 	if d == nil || paneID == "" || connectionID == "" || fromSession == "" || toSession == "" || fromSession == toSession {
 		return nil, false, nil
 	}

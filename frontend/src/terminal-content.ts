@@ -2231,7 +2231,10 @@ export class TerminalContent extends BasePaneContent {
     // what lets the deferred decision see it (ALX-2174).
     if (swapped && this.session === null) {
       if (observation !== null && observation.sessionId !== undefined) {
-        this._pendingOpenOrder = { sessionId: observation.sessionId, generation: observation.generation }
+        this._pendingOpenOrder = {
+          sessionId: observation.sessionId,
+          generation: observation.generation,
+        }
       }
       return
     }

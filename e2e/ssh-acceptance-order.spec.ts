@@ -15,32 +15,42 @@
  * install returning to the open path — tens of seconds — and not the speed of
  * this machine.
  *
- * # The race rows of §5.2, and what makes them deterministic
+ * # The race rows' stimulus, and what makes them deterministic
  *
- * The stimulus is a LINK SLOW ENOUGH THAT THE INTEGRATED ATTEMPT CANNOT PROVE
- * ITSELF INSIDE THE PRODUCT'S OWN PAUSE (`fault-proxy.ts` at 1.5 s per
- * direction, so a spawn and its launcher handshake cost several seconds against
- * the three-second pause). Nothing here waits out that delay: the rows assert
- * the ORDER the pane's `data-attempt` went through — `plain:*` first, then
- * either `integrated:none` (the quiet swap) or `plain:ready` (kept for a press)
- * — and the product's own transition is the fact. A fast machine makes the
- * integrated attempt prove first, the history then has no `plain:*`, and the row
- * says so instead of quietly passing.
+ * The stimulus is THE ACCOUNT'S OWN RC HOLDING THE INTEGRATED BOOTSTRAP, not a
+ * slowed link. `fault-proxy.ts` at 1.5 s per direction used to be the delay,
+ * and it staged something else: the SFTP bundle publish and the lifecycle
+ * handshake crossed the same slowed link, the publish answered
+ * `write-refused`, and the candidate failed for a reason that has nothing to
+ * do with the race — `plain:failed` was honest but beside the point (CI run
+ * 46362852343: `duration_ms=63048`, `publish=failed:write-refused`,
+ * `cause=hello-timeout`). Slowing the link and then asserting which shell won
+ * measures the link, not the order.
  *
- * The two rows are §5.2's two halves of the same race:
+ * So each row holds the one thing the race is about: the INTEGRATED shell's
+ * startup. The remote home's `.bashrc` waits for a file the spec creates and
+ * writes a marker when it runs — a STATE the spec waits for, never a duration
+ * — and the wait is guarded by `__nocx_loaded=launcher`, the variable the
+ * launcher sets before it sources the file (the bash rcfile template in
+ * internal/shellintegration). The plain shell is an ordinary `bash -i`, does
+ * not carry it, and therefore reaches its prompt and stays the person's
+ * working shell. The pause expires with the integrated attempt genuinely
+ * mid-bootstrap, and the spec's own release is what lets it finish.
  *
- *  - nothing typed → the proved shell replaces the plain one, quietly, and its
- *    blocks work;
- *  - typed → the plain shell STAYS (a replaced shell is never a quiet act), the
- *    head offers "Switch to blocks", and the press opens a new shell over the
- *    integration.
+ * The rows assert the ORDER the pane's `data-attempt` went through:
  *
- * TYPING GOES THROUGH `session.intent` (the composer), which is the path a
- * person's keystrokes take in this pane and the path the order has to count
- * (nocx-oalo1.8.8): the raw data plane's tap saw only what was written to the
- * channel, never what the helper's own session owner wrote.
+ *  - nothing typed → the proved shell replaces the plain one, quietly
+ *    (`plain:*`, then `integrated:none`), and its blocks work;
+ *  - typed → the plain shell STAYS (a replaced shell is never a quiet act),
+ *    the head offers "Switch to blocks", and the press opens a new shell over
+ *    the integration.
+ *
+ * THE TYPED ROW TYPES AT THE GRID, because the plain shell is what the pane
+ * shows: its bytes go through `session.intent` — the path the order counts
+ * (nocx-oalo1.8.8) — and the fixture's input log is the far program's own
+ * account that they were delivered before anything was released.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -65,16 +75,79 @@ const QUICK_CONNECT = '.quick-connect__search input'
 interface Stand {
   readonly root: string
   readonly home: string
+  /** Where the fixture records what its shell channels received, when the row
+   *  asked for it with `inputLog`. */
+  readonly logRoot: string | null
   readonly sshd: SshdFixture
 }
 
+interface StandOptions {
+  /** Runs against the disposable home before the fixture starts. */
+  prepare?: (home: string) => void
+  /** Record each shell channel's input, announced by the fixture as
+   *  `INPUTLOG=<path> KIND=<shell|exec>`. */
+  inputLog?: boolean
+}
+
 /** Start a fixture on its own disposable home, recording its pty input. */
-async function startStand(): Promise<Stand> {
+async function startStand(options: StandOptions = {}): Promise<Stand> {
   const root = mkdtempSync(path.join(tmpdir(), 'nocx-order-'))
   const home = path.join(root, 'home')
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  const sshd = await startSshd({ home, cwd: home })
-  return { root, home, sshd }
+  const logRoot = path.join(root, 'input')
+  if (options.inputLog === true) mkdirSync(logRoot, { recursive: true, mode: 0o700 })
+  options.prepare?.(home)
+  const sshd = await startSshd({
+    home,
+    cwd: home,
+    args: options.inputLog === true ? ['-input-log', logRoot] : [],
+  })
+  return { root, home, logRoot: options.inputLog === true ? logRoot : null, sshd }
+}
+
+/** Single-quote a path for the account's bash, the way a shell would. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+interface ShellHold {
+  /** Writing this file lets the login shell's rc finish. */
+  readonly release: string
+  /** Written by the rc itself: the state that says it ran. */
+  readonly started: string
+}
+
+/**
+ * Hold the INTEGRATED shell in the account's own rc, before its prompt, and
+ * let the spec's file end the hold.
+ *
+ * THE GUARD IS THE WHOLE POINT: the launcher sets `__nocx_loaded=launcher`
+ * before it sources the user's `~/.bashrc` (internal/shellintegration's bash
+ * rcfile template), while the plain shell is an ordinary `bash -i` and has no
+ * such variable. So the file holds exactly the attempt the race is about: the
+ * integrated one stands in its startup, the plain one reaches its prompt and
+ * stays the person's working shell. A hold on both would be a broken account
+ * rather than a slow integration, and the typed row could never type into the
+ * shell it is given.
+ *
+ * `started` is the launcher's own account of having run the rc — inside the
+ * guarded branch, before the wait — so the spec waits for a state rather than
+ * a duration.
+ */
+function plantShellHold(home: string): ShellHold {
+  const release = path.join(home, '.startup-release')
+  const started = path.join(home, '.startup-started')
+  const hold = [
+    // The marker is the rc's FIRST act inside the branch, so it proves the
+    // launcher really ran the file and is waiting.
+    `  printf 'started\\n' > ${shellQuote(started)}`,
+    `  while [ ! -e ${shellQuote(release)} ]; do sleep 0.02; done`,
+  ]
+  writeFileSync(
+    path.join(home, '.bashrc'),
+    [`if [ "\${__nocx_loaded:-}" = launcher ]; then`, ...hold, 'fi', ''].join('\n'),
+  )
+  return { release, started }
 }
 
 /** Put the fixture's host key where the backend reads it, for the port the
@@ -292,11 +365,12 @@ test('a healthy host paints blocks, never a plain shell, and reopens near a seco
  * proved itself behind the plain one takes its place, and the pane the person
  * is left with is the integrated one (nocx-oalo1.8.8).
  *
- * The delay is the stimulus and not the assertion: the integrated attempt
- * cannot prove itself inside the product's own three-second pause, so the plain
- * shell is shown first, and the pause expires with nothing typed. From there the
- * row reads the order's own frames — `plain:*`, then `integrated:none` — and the
- * block a submitted line becomes.
+ * The held login shell is the stimulus and not the assertion: the account's
+ * rc keeps the integrated attempt from reaching its prompt inside the
+ * product's own three-second pause, so the plain shell is shown first, and the
+ * pause expires with nothing typed. The spec's release then lets the launcher
+ * finish; the row reads the order's own frames — `plain:*`, then
+ * `integrated:none` — and the block a submitted line becomes.
  */
 test('a proved shell nobody typed into replaces the plain one and paints blocks (§5.2)', async ({
   page,
@@ -304,29 +378,49 @@ test('a proved shell nobody typed into replaces the plain one and paints blocks 
   test.setTimeout(300_000)
   const name = `e2e-order-quiet-${Date.now()}`
   let stand: Stand | null = null
-  let proxy: FaultProxy | null = null
+  const proxy: FaultProxy | null = null
   let profileId: string | null = null
   try {
-    stand = await startStand()
-    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
-    proxy.slow(1500)
-    trustHostKey(stand.sshd, proxy.port)
+    // THE HOLD IS PLANTED BEFORE THE FIXTURE STARTS: the account's own rc is
+    // what the launcher sources, so the state exists before the first shell
+    // does.
+    let hold: ShellHold | null = null
+    stand = await startStand({
+      prepare: (home) => {
+        hold = plantShellHold(home)
+      },
+    })
+    // THE RELAY IS NOT THE STIMULUS HERE, and this row does not dial through
+    // one: a slowed link starved the bundle publish on the way to the race.
+    trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
     await appReadyForInput(page)
     await recordAttempts(page)
     profileId = await createProfile(page, {
       name,
-      port: proxy.port,
+      port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'script')
 
     await openSavedProfile(page, name)
-    // THE PLAIN SHELL IS WHAT THE PANE HAS FIRST: the attempt missed the pause.
+    // THE PLAIN SHELL IS WHAT THE PANE HAS FIRST: the held rc kept the
+    // integrated attempt from proving inside the pause.
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
       timeout: 180_000,
     })
-    // NOTHING TYPED, so the order swaps quietly and nothing is offered.
+    // THE INTEGRATED ATTEMPT IS REALLY IN ITS STARTUP — the account rc ran and
+    // is waiting — not merely slow. The line is a state the fixture's own rc
+    // writes, so nothing here waits out a delay.
+    await expect
+      .poll(() => existsSync(hold!.started), {
+        timeout: 60_000,
+        message: 'the login shell never reached the account rc that holds it',
+      })
+      .toBe(true)
+    // NOTHING TYPED, so the release is the only thing left to end the race.
+    writeFileSync(hold!.release, '')
+    // THE QUIET SWAP: the proved shell takes the pane and nothing is offered.
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none', {
       timeout: 180_000,
     })
@@ -358,49 +452,104 @@ test('a proved shell nobody typed into replaces the plain one and paints blocks 
  * STAYS, and the integration that proved itself behind it is offered as a new
  * shell on request (nocx-oalo1.8.8).
  *
- * THE TYPING GOES THROUGH THE COMPOSER (`session.intent`). That is the path this
- * pane's keystrokes take, and the one the order had to learn to count: the raw
- * channel's input tap saw only what was written to the channel, so an order that
- * read it alone performed the quiet swap over a shell somebody was typing into.
+ * THE TYPED SURFACE IS THE GRID, because the plain shell is what the pane
+ * shows: the composer belongs to the startup interval a shell that is still
+ * proving itself opens, and the plain shell here has proved nothing to wait
+ * for — its prompt is its own. The bytes are typed at the live terminal, and
+ * the fixture's own input log is what says they were DELIVERED to the far pty
+ * before the spec releases anything.
+ *
+ * THE HOLD IS THE INTEGRATED SHELL'S ALONE (`plantShellHold`): the launcher's
+ * rc sources the account's `.bashrc` with `__nocx_loaded=launcher` set, so the
+ * guarded wait keeps the attempt mid-startup while the plain shell reaches its
+ * prompt and stays usable. Without the guard the row would hold the person's
+ * shell too and could never type into it.
+ *
+ * The order counts the person's input on the plain channel (the helper's tap),
+ * not the bytes the renderer wrote, so the proof that lands after the release
+ * finds the shell typed into and keeps it: `plain:ready`, the head's "Blocks
+ * are ready", and the press opens a new shell over the integration.
  */
 test('a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)', async ({
   page,
 }) => {
   test.setTimeout(300_000)
   const name = `e2e-order-typed-${Date.now()}`
+  const typed = 'echo typed-while-the-attempt-races'
   let stand: Stand | null = null
-  let proxy: FaultProxy | null = null
+  const proxy: FaultProxy | null = null
   let profileId: string | null = null
   try {
-    stand = await startStand()
-    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
-    proxy.slow(1500)
-    trustHostKey(stand.sshd, proxy.port)
+    // THE HOLD IS PLANTED BEFORE THE FIXTURE STARTS, and the fixture records
+    // each shell channel's input: the typed row's proof is the far program's
+    // own account of what arrived.
+    let hold: ShellHold | null = null
+    stand = await startStand({
+      inputLog: true,
+      prepare: (home) => {
+        hold = plantShellHold(home)
+      },
+    })
+    // THE RELAY IS NOT THE STIMULUS, exactly as in the quiet-swap row: a
+    // slowed link starves the bundle publish before the race begins.
+    trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
     await appReadyForInput(page)
     await recordAttempts(page)
     profileId = await createProfile(page, {
       name,
-      port: proxy.port,
+      port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'script')
 
     await openSavedProfile(page, name)
-    // THE PLAIN SHELL IS SHOWN while the attempt is still racing.
+    // THE PLAIN SHELL IS SHOWN while the attempt is still racing: the held rc
+    // kept the integrated shell inside its startup through the pause.
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
       timeout: 180_000,
     })
+    // AND THE ATTEMPT IS REALLY THERE — the launcher ran the guarded rc and is
+    // waiting — which is a state, not a delay.
+    await expect
+      .poll(() => existsSync(hold!.started), {
+        timeout: 60_000,
+        message: 'the integrated shell never reached the account rc that holds it',
+      })
+      .toBe(true)
 
-    // THE PERSON TYPES, through the composer — the intent path the order counts.
-    const editor = page.locator(EDITOR)
-    await expect(editor).toBeVisible({ timeout: 90_000 })
-    await editor.click()
-    await editor.pressSequentially('echo typed-while-the-attempt-races')
-    await editor.press('Enter')
+    // THE PERSON TYPES AT THE SHELL THEY HAVE: the plain one's grid, not the
+    // startup composer.
+    const live = page.locator(`${PANE} .terminal-live-container`)
+    await expect(live).toBeVisible({ timeout: 180_000 })
+    await live.click()
+    await page.keyboard.type(typed)
+    await page.keyboard.press('Enter')
 
-    // THE SHELL STAYS PLAIN, and the proved integration is a PRESS away: the
-    // head says the blocks are ready and the button says what it does.
+    // DELIVERED BEFORE ANYTHING IS RELEASED, from the fixture's own record of
+    // the plain channel. The launcher's channel is `KIND=exec`, and the plain
+    // login shell's is `KIND=shell`; a plain channel has no bootstrap frames,
+    // so the file is the bytes the pty received.
+    const plainLog = (): string => {
+      const lines = stand!.sshd.lines()
+      const line = lines
+        .filter((value) => value.startsWith('INPUTLOG=') && value.endsWith(' KIND=shell'))
+        .at(-1)
+      if (line === undefined) return ''
+      const file = line.slice('INPUTLOG='.length).split(' ')[0]
+      return existsSync(file) ? readFileSync(file, 'utf8') : ''
+    }
+    await expect
+      .poll(plainLog, {
+        timeout: 60_000,
+        intervals: [100],
+        message: 'the plain shell never received the typed line',
+      })
+      .toContain(typed)
+
+    // ONLY NOW DOES THE ATTEMPT GET TO FINISH. The shell it finds is one
+    // somebody typed into, so it is kept and offered, never swapped in.
+    writeFileSync(hold!.release, '')
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:ready', {
       timeout: 180_000,
     })

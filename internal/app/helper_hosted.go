@@ -47,6 +47,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 // remoteShellSetupTimeout is a deliberate spawn-to-first-PTY-output budget,
@@ -128,6 +129,12 @@ type hostedSpawn struct {
 	// Nil leaves the binding to the open's own recordHostedBinding, which is
 	// every single-spawn route.
 	bindSpawned func(ctx context.Context, entry helperclient.SessionEntry) error
+	// claimKey is the idempotency key THIS attempt carries, and writeClaim
+	// records its durable claim row immediately before the spawn RPC
+	// (ALX-2174). Two attempts of one open carry two keys, and each writes its
+	// own row with the generation of the helper that will run it.
+	claimKey   string
+	writeClaim func(ctx context.Context) error
 	// unbindSpawned removes the row bindSpawned wrote when the shell it names
 	// could not be adopted. Called only after the far side CONFIRMED the end:
 	// an unconfirmed end leaves the row for reconciliation, never a live
@@ -150,6 +157,14 @@ type hostedSpawnResult struct {
 	// result is an existing shell, not one this open made, and the open's
 	// rollback must not end it (nocx-oalo1.8.8).
 	Reused bool
+	// Claim is the key this shell's spawn carried. The binding completes THIS
+	// key's row and leaves the sibling attempt's claim to its own helper.
+	Claim string
+	// Hosted is the ready open answer for a candidate the far helper opened.
+	// The far route builds the whole shape itself (helper command, generation,
+	// address, lifecycle), and rebuilding it from local metadata would name a
+	// machine that is not there.
+	Hosted *transport.HostedSessionOpen
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter
@@ -383,6 +398,17 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		lifecycleAdapter.BeginSetup()
 	}
 	endSpawn := diagnostics.Stage(ctx, diagnostics.StageSpawn)
+	// THE CLAIM PRECEDES THE IRREVERSIBLE EFFECT. It is written here, after the
+	// destination and the lifecycle leg exist and immediately before the op
+	// that spends the key, so its ClaimGeneration names the helper that will
+	// actually run the request.
+	if h.writeClaim != nil {
+		if cerr := h.writeClaim(ctx); cerr != nil {
+			endSpawn(cerr)
+			abortLifecycleNow("open-rollback:claim")
+			return hostedSpawnResult{}, fmt.Errorf("record the pane's claim on this spawn: %w", cerr)
+		}
+	}
 	entry, err := spawn(ctx, life)
 	if err != nil {
 		endSpawn(err)
@@ -538,6 +564,7 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 
 	out := hostedSpawnResult{
 		Session: sess, Entry: entry, Reused: entry.Reused,
+		Claim:              h.claimKey,
 		ObserveOutputHoles: attached.OnOutputHole,
 	}
 	if lifecycleAdapter != nil {

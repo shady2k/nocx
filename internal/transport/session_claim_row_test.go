@@ -77,14 +77,24 @@ func TestARemoteOpensClaimRecordsTheGenerationItsSpawnWillRide(t *testing.T) {
 		ledger: db.Ledger(),
 		helper: claimNamingHelper{generation: "generation-of-this-install"},
 	}
-	key, err := o.claimSpawn(context.Background(), OpenSpec{
+	key, claim, err := o.claimSpawn(context.Background(), OpenSpec{
 		Kind: "ssh", Host: "host.example", PaneID: reclaimPane,
 	}, content.DefaultWorkspaceID)
 	if err != nil {
 		t.Fatalf("claimSpawn: %v", err)
 	}
-	if key == "" {
+	if key == "" || claim == nil {
 		t.Fatal("a remote open with a pane minted no claim")
+	}
+	// THE CARRIER'S WRITE, exactly as a spawn does immediately before its RPC:
+	// both attempts are two requests, each with its own row.
+	ctx := withDurableSpawnClaim(context.Background(), claim)
+	for _, id := range []string{key, key + "-plain"} {
+		if err := WriteSpawnClaim(ctx, content.Session{
+			ID: id, ClaimGeneration: "generation-of-this-install",
+		}); err != nil {
+			t.Fatalf("WriteSpawnClaim(%s): %v", id, err)
+		}
 	}
 
 	pending := claimsWritten(t, db, path)
@@ -125,11 +135,17 @@ func TestAnOpenerThatCannotNameItsGenerationWritesNoClaimGeneration(t *testing.T
 		ledger: db.Ledger(),
 		helper: namelessHelper{},
 	}
-	key, err := o.claimSpawn(context.Background(), OpenSpec{
+	key, claim, err := o.claimSpawn(context.Background(), OpenSpec{
 		Kind: "ssh", Host: "host.example", PaneID: reclaimPane,
 	}, content.DefaultWorkspaceID)
 	if err != nil {
 		t.Fatalf("claimSpawn: %v", err)
+	}
+	ctx := withDurableSpawnClaim(context.Background(), claim)
+	for _, id := range []string{key, key + "-plain"} {
+		if err := WriteSpawnClaim(ctx, content.Session{ID: id}); err != nil {
+			t.Fatalf("WriteSpawnClaim(%s): %v", id, err)
+		}
 	}
 	pending := claimsWritten(t, db, path)
 	for _, p := range pending {

@@ -339,10 +339,13 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// L7 — THE PANE'S CLAIM IS DURABLE BEFORE THE SPAWN. Written here, before
 	// either phase, because the point of it is to precede the first
 	// irreversible effect and a resolve can already cost a password prompt.
-	claim, claimErr := o.claimSpawn(ctx, spec, workspaceID)
+	claim, durableClaim, claimErr := o.claimSpawn(ctx, spec, workspaceID)
 	if claimErr != nil {
 		return OpenedSession{}, claimErr
 	}
+	// THE CLAIM TRAVELS WITH THE OPEN'S CONTEXT so whichever carrier spends a
+	// key writes its row immediately before the RPC, with its own generation.
+	ctx = withDurableSpawnClaim(ctx, durableClaim)
 
 	// PHASE ONE — resolve, under [config, session]. Store and vault reads
 	// only.
@@ -358,7 +361,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		// THE CLAIM GOES WITH THE OPEN THAT NEVER SPAWNED. A remote open
 		// resolves far enough to write its claim, and a refusal here is the
 		// same interval-end the failed dial names below.
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durableClaim)
 		return OpenedSession{}, prepareErr
 	}
 
@@ -443,7 +446,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		// The claim goes with it: a key left standing would name a session
 		// nothing produced, and the next open of this pane would replay it.
 		endDial(dialErr)
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durableClaim)
 		return OpenedSession{}, dialErr
 	}
 	endDial(nil)
@@ -469,10 +472,10 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		// A TAKEN-BACK SHELL NEEDS NO BINDING AND OWES NO CLAIM. The row was
 		// written by the open that spawned it; the claim this open minted
 		// before asking names a spawn that never happened.
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durableClaim)
 	}
 	if !reattached {
-		if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim); err != nil {
+		if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim, durableClaim); err != nil {
 			// The shell this open showed exists, and the open is refused. The
 			// hidden candidate that may still be racing is the order's, and
 			// nothing else would end it (see endOpenOrder).
@@ -683,10 +686,18 @@ func (o *sessionOpener) endOpenOrder(paneID string, generation uint64) {
 // its id space, so the interval in which that is possible must be empty. A
 // failed write therefore REFUSES the open and closes the helper session,
 // rather than returning a session no inventory may safely judge.
-func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Session, cfg session.Config, hosted *HostedSessionOpen, workspaceID, claim string) error {
+func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Session, cfg session.Config, hosted *HostedSessionOpen, workspaceID, claim string, durable *DurableSpawnClaim) error {
 	if hosted == nil || o.ledger == nil {
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durable)
 		return nil
+	}
+	// THE WINNER'S KEY, NOT THE OPEN'S (ALX-2174). An open that raced two
+	// carriers wrote two rows, and the one this binding completes is the
+	// attempt that became the pane's shell. Using the open's key would delete
+	// the OTHER carrier's live claim and leave the winner's row standing.
+	winnerClaim := claim
+	if hosted.Claim != "" {
+		winnerClaim = hosted.Claim
 	}
 	err := o.ledger.BindSpawnedSession(ctx, content.Session{
 		ID:          string(sess.ID()),
@@ -718,17 +729,16 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 		// adapter's pump moves it forward, and a coordinator that takes the
 		// session back resumes the helper's lifecycle stream exactly there.
 		LifecycleApplied: new(uint64),
-	}, claim)
+	}, winnerClaim)
 	if err == nil {
-		// THE CLOSING END OF L7'S INTERVAL, and it is this line rather than
-		// the spawn: the claim stands from before the spawn until the row
-		// naming the session that spawn produced exists. Dropped after the
-		// binding and never before it, so a crash between the two leaves the
-		// binding AND the claim rather than neither.
-		o.releaseClaim(ctx, claim)
+		// THE WINNER'S CLAIM CLOSES WITH ITS ROW, in BindSpawnedSession's own
+		// transaction. The other attempt's key is left alone: its helper is
+		// still the party that settles it.
 		return nil
 	}
-	o.releaseClaim(ctx, claim)
+	// A FAILED WRITE IS NOT A CONFIRMED END. The row stays, and so does every
+	// claim this open wrote: reconciliation asks the helper that would have
+	// run the request. The shell this open made is the caller's rollback.
 	if hosted.AbortLifecycle != nil {
 		hosted.AbortLifecycle()
 	}
@@ -808,67 +818,31 @@ type ClaimGenerationNamer interface {
 // so never closed an unaccepted far shell (nocx-oalo1.8.2). The pane is read
 // from the spec for the same reason: it is the request's, and cfg has not seen
 // the resolve either.
-func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspaceID string) (string, error) {
+func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspaceID string) (string, *DurableSpawnClaim, error) {
 	if o.helper == nil || o.ledger == nil {
-		return "", nil
+		return "", nil, nil
 	}
 	if spec.Kind == "ssh" && spec.PaneID == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", refuse(-32603, "the pane's claim on this session could not be minted: "+err.Error())
+		return "", nil, refuse(-32603, "the pane's claim on this session could not be minted: "+fmt.Sprint(err))
 	}
 	key := "spawn-" + hex.EncodeToString(raw[:])
-	// THE GENERATION THE CLAIM IS ASKED ABOUT BY (nocx-oalo1.8.7). A restart
-	// that inherits this row must ask the generation whose key table holds it,
-	// and that is a fact only available here, before the spawn: the helper may
-	// be replaced (or the build updated) before anybody comes back for the
-	// claim. Empty when the opener cannot name one — a build with no local
-	// helper installed — and such a claim is never asked about, because no
-	// generation can be asked on its behalf.
-	claimGeneration := ""
-	if namer, ok := o.helper.(ClaimGenerationNamer); ok {
-		claimGeneration = namer.ClaimGeneration()
-	}
-	// Host, Account and Generation are deliberately EMPTY. They say which
-	// helper owns an id space, and this row names no session id at all — it
-	// names a request. Filling them in with this machine's own generation
-	// would make a claim look like a binding to every reader of the table,
-	// which is the one thing reconciliation must be able to tell apart.
+	// ONE KEY, ONE WRITER, AND THE WRITER RUNS LATE (ALX-2174). The row is
+	// written by the carrier immediately before the spawn that spends it, so
+	// it records the generation of the helper that actually runs the request
+	// and the route that reaches that helper. Writing both rows here, before
+	// the destination is resolved, could only name the generation this build
+	// installed — which is the wrong machine for a far helper.
 	//
-	// THE WORKSPACE IS CARRIED ON THE CLAIM so the row a spawn produces can
-	// take it from here (content.BindSpawnedSession): the claim is written by
-	// the open that resolved the pane's workspace, and re-deriving it later
-	// would be a second answer to which workspace a session belongs to.
-	if err := o.ledger.CreateSession(ctx, content.Session{
-		ID:              key,
-		WorkspaceID:     workspaceID,
-		PaneID:          spec.PaneID,
-		ClaimGeneration: claimGeneration,
-	}); err != nil {
-		// The claim is not optional and a failure is not a degrade: without
-		// it the spawn below would be the live PTY nothing claims, which is
-		// exactly the state L7 exists to make unreachable.
-		return "", fmt.Errorf("recording the pane's claim on this session: %w", err)
-	}
-	if spec.Kind == "ssh" {
-		// TWO CHANNELS ARE TWO REQUESTS, and each has its own durable key
-		// before its own spawn: the integrated attempt carries key, the plain
-		// fallback carries key + "-plain". A key that named the wrong attempt
-		// would make the helper answer the fallback with the shell the
-		// integrated attempt already made.
-		if err := o.ledger.CreateSession(ctx, content.Session{
-			ID:              key + "-plain",
-			WorkspaceID:     workspaceID,
-			PaneID:          spec.PaneID,
-			ClaimGeneration: claimGeneration,
-		}); err != nil {
-			o.releaseClaim(ctx, key)
-			return "", fmt.Errorf("recording the pane's claim on the plain shell: %w", err)
-		}
-	}
-	return key, nil
+	// Host, Account and Generation are deliberately EMPTY on the row the
+	// carrier writes: they say which helper owns an id space, and a claim names
+	// a request. ClaimGeneration is the one generation a claim carries, and it
+	// is the helper whose key table settles the request.
+	claim := newDurableSpawnClaim(key, workspaceID, spec.PaneID, o.ledger.CreateSession)
+	return key, claim, nil
 }
 
 // hostedKindName spells cfg.Kind the way session.Reg.Open's own "session
@@ -892,15 +866,25 @@ func hostedKindName(k session.Kind) string {
 // construction: the claim's purpose is served the moment the binding exists,
 // and a delete that fails leaves a row reconciliation already knows how to
 // judge — one naming no session any inventory can report.
-func (o *sessionOpener) releaseClaim(ctx context.Context, claim string) {
+func (o *sessionOpener) releaseClaim(ctx context.Context, claim string, durable *DurableSpawnClaim) {
 	if claim == "" || o.ledger == nil {
 		return
 	}
-	// BOTH KEYS AN OPEN MINTED, because claimSpawn writes the fallback's too:
-	// a plain key left standing names a spawn nobody will ever ask for.
-	for _, key := range []string{claim, claim + "-plain"} {
+	// ONLY A KEY THAT NEVER REACHED A HELPER IS DELETED HERE (ALX-2174). A
+	// written claim names a request whose helper may be running it, and the
+	// party that must confirm the request is over is that helper — through
+	// reconciliation, at the next start. Deleting it now would turn a live
+	// shell into one nothing can settle.
+	keys := []string{claim}
+	if durable != nil {
+		keys = []string{durable.Key(), durable.PlainKey()}
+	}
+	for _, key := range keys {
+		if key == "" || (durable != nil && durable.Written(key)) {
+			continue
+		}
 		if err := o.ledger.DeleteSession(ctx, key); err != nil {
-			log.From(ctx).Warn("the pane's spawn claim outlived its spawn", "claim", key, "error", err)
+			log.From(ctx).Warn("an unsent spawn claim could not be removed", "claim", key, "error", err)
 		}
 	}
 }

@@ -40,6 +40,7 @@ import (
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 // paneOrderCarrier is one pane's open order over this machine's helper.
@@ -72,6 +73,12 @@ type paneOrderCarrier struct {
 	// no accepted domain to prove.
 	integrated hostedSpawn
 	plain      hostedSpawn
+	// integratedOpen and plainOpen are the far route's carriers (ALX-2174).
+	// The far helper's shell has its own attach, adoption and lifecycle, and
+	// this machine's helper supplies the plain shell; neither is spawn.run on
+	// the local carrier. Nil keeps the local script/raw arms above.
+	integratedOpen func(ctx context.Context, shell *orderedShell) (transport.HostedSessionOpen, error)
+	plainOpen      func(ctx context.Context) (transport.HostedSessionOpen, error)
 
 	mu               sync.Mutex
 	integratedParams proto.SSHSpawnParams
@@ -103,9 +110,30 @@ var _ panedriver.OrderCarrier = (*paneOrderCarrier)(nil)
 func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate, error) {
 	c.mu.Lock()
 	params := c.integratedParams
+	open := c.integratedOpen
 	c.mu.Unlock()
 	shell := newOrderedShell()
 	shell.proven = true
+	shell.claim = string(params.IdempotencyKey)
+	if open != nil {
+		// THE FAR HELPER'S CARRIER. Its proof and its loss are wired into the
+		// cursor the spawn builds, so this call only starts the leg and keeps
+		// the candidate's lifetime.
+		hosted, err := open(ctx, shell)
+		if err != nil {
+			if farIntegrationFatal(err) {
+				return nil, &panedriver.FatalError{Err: err}
+			}
+			return nil, err
+		}
+		shell.claim = hosted.Claim
+		shell.res = hostedSpawnResult{Session: hosted.Session, Hosted: &hosted, Claim: hosted.Claim}
+		if hosted.StartLifecycle != nil {
+			hosted.StartLifecycle()
+		}
+		go shell.watchSession()
+		return shell, nil
+	}
 	spawn := c.integrated
 	// READINESS AND LOSS ARE PER CANDIDATE, not per connection: two channels
 	// on one connection have two lifecycle legs, and the one that matters is
@@ -146,8 +174,21 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 func (c *paneOrderCarrier) Plain(ctx context.Context) (panedriver.Candidate, error) {
 	c.mu.Lock()
 	params := c.plainParams
+	open := c.plainOpen
 	c.mu.Unlock()
 	shell := newOrderedShell()
+	shell.claim = string(params.IdempotencyKey)
+	if open != nil {
+		hosted, err := open(ctx)
+		if err != nil {
+			return nil, err
+		}
+		shell.claim = hosted.Claim
+		shell.res = hostedSpawnResult{Session: hosted.Session, Hosted: &hosted, Claim: hosted.Claim}
+		shell.proved()
+		shell.tapInput()
+		return shell, nil
+	}
 	spawn := c.plain
 	// A HIDDEN CANDIDATE IS ONE THAT HAS NOT BEEN SHOWN, and this is the second
 	// of the order's two (nocx-oalo1.8.7). The plain shell is often shown within
@@ -375,6 +416,17 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 	if err := c.opener.registry.EndSession(sid); err != nil {
 		return fmt.Errorf("end the %s candidate: %w", sid, err)
 	}
+	// THE FAR CANDIDATE'S OWN CARRIER GOES WITH IT. Its lane, tools and client
+	// belong to this shell alone; the serving lease other panes share is not
+	// touched (ALX-2174).
+	if shell.res.Hosted != nil {
+		if shell.res.Hosted.AbortLifecycle != nil {
+			shell.res.Hosted.AbortLifecycle()
+		}
+		if shell.res.Hosted.AbortCarrier != nil {
+			shell.res.Hosted.AbortCarrier()
+		}
+	}
 	// THE ROW GOES WITH THE CONFIRMED END. A hidden candidate or a replaced
 	// plain shell has no pane and nobody who will ever show it, so its restore
 	// key is removed once the far side has confirmed the channel is gone —
@@ -424,6 +476,9 @@ func (c *paneOrderCarrier) result(shown panedriver.Shown) hostedSpawnResult {
 		return hostedSpawnResult{}
 	}
 	res := shell.res
+	if res.Claim == "" {
+		res.Claim = shell.claim
+	}
 	// THE ORDER ONLY SHOWS THE INTEGRATED SHELL AFTER ITS DOMAIN PROVED
 	// ITSELF, so the fact is the returned channel and not a second reading.
 	res.IntegrationProved = shown.Channel == panedriver.ShownIntegrated
@@ -480,6 +535,30 @@ func (c *paneOrderCarrier) isChannelRefusal(err error) bool {
 	return errors.As(err, &refusal) && refusal.Code == proto.ErrCodeChannelRefused
 }
 
+// farIntegrationFatal answers whether a far candidate's failure is one a plain
+// shell would meet too: a host key nobody accepted, a refused credential, a
+// consent decision the person has not given. A far helper PROCESS that timed
+// out or died is not one of those, and the plain channel is exactly the shell
+// that gives the person a prompt (ALX-2174).
+func farIntegrationFatal(err error) bool {
+	if err == nil {
+		return false
+	}
+	if hostKeyPinMismatch(err) || definitiveAuthRejection(err) {
+		return true
+	}
+	var knownHosts *ssh.ErrKnownHostsParse
+	if errors.As(err, &knownHosts) {
+		return true
+	}
+	var rejected *ssh.ErrAuthRejected
+	if errors.As(err, &rejected) {
+		return true
+	}
+	var ask *transport.ErrHelperConsentNeeded
+	return errors.As(err, &ask)
+}
+
 // orderedShell is one candidate: a real helper-hosted shell, plus the two
 // channels the order reads it through.
 type orderedShell struct {
@@ -498,6 +577,9 @@ type orderedShell struct {
 	// that proved rather than inferred from the order's answer: a quiet swap
 	// happens while the open is still watching.
 	proven bool
+	// claim is the idempotency key this candidate's spawn carried. The binding
+	// completes this key's row, not the open's first key (ALX-2174).
+	claim string
 	// gate is the admission lock this shell shares with its input writers while
 	// it is the pane's plain shell. It is installed on the session so the
 	// transport's intent path takes the same lock the order takes.

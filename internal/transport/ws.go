@@ -1963,6 +1963,16 @@ type HostedSessionOpen struct {
 	// the act publishes the winner and opens the order's first-bind barrier.
 	// Nil is an opener with no order racing.
 	AcceptFirst func() error
+	// AbortCarrier ends the carrier a CANDIDATE used when its open lost and
+	// the shell is closed. A served far helper's lane, client and tools belong
+	// to the candidate, and the serving lease other panes share is not touched.
+	// Nil for the ordinary path, whose carrier the transport's teardown owns.
+	AbortCarrier func()
+	// Claim is the idempotency key THIS shell's spawn carried, when the opener
+	// knows it (ALX-2174). An open that raced two carriers has two keys, and
+	// the binding must complete the winner's row — deleting the sibling's key
+	// would settle a request another helper is still running.
+	Claim string
 	// BindingGeneration is the driver binding this open was made under, when
 	// one exists. Zero is an open no driver bound. It rides here so a refused
 	// open can end THIS order and not a newer one for the same pane

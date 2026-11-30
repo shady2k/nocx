@@ -310,8 +310,63 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 // route has nothing to ask on this machine's behalf and says so with unknown,
 // which leaves the claim standing — the same conservative answer every other
 // failure produces.
-func (rp *readoptPass) CloseClaimedSession(ctx context.Context, generation, key string) (client.ClaimOutcome, error) {
-	if rp == nil || rp.local == nil {
+func (rp *readoptPass) CloseClaimedSession(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp == nil {
+		return client.ClaimUnknown, nil
+	}
+	// WHICH MACHINE RUNS THE REQUEST (ALX-2174). A local claim names this
+	// machine's helper and no installed command; a far claim carries the
+	// command the bridge execs there. The row is the only fact that can tell
+	// them apart at a restart, and asking the wrong one would judge somebody
+	// else's id space.
+	if p.HelperCommand == "" {
+		return rp.closeLocalClaim(ctx, p)
+	}
+	return rp.closeFarClaim(ctx, p)
+}
+
+func (rp *readoptPass) closeFarClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.registry == nil || p.ClaimGeneration == "" {
+		return client.ClaimUnknown, nil
+	}
+	// THE SAME PINNED ROUTE, NO INSTALL AND NO SPAWN (ALX-2174). The claim is
+	// settled by the helper that would have run the request: its installed
+	// binary, on the host and account the row recorded, with the host key the
+	// open verified. An install here would write to somebody's machine to ask
+	// a question about a request that may already be over.
+	host, cfg, err := rp.routeFor(p)
+	if err != nil {
+		return client.ClaimUnknown, err
+	}
+	opts := session.SSHOptionsFromConfig(cfg)
+	if p.Fingerprint != "" {
+		opts = append(opts, ssh.WithHostKeyPin(p.Fingerprint))
+	}
+	installed := installedHelper{
+		dir:        path.Dir(p.HelperCommand),
+		generation: p.ClaimGeneration,
+		command:    p.HelperCommand,
+	}
+	f := &hostedShellBinding{
+		reg: rp.registry, sid: session.NewID(), host: host,
+		account: cfg.User, fp: p.Fingerprint, opts: opts, install: installed,
+	}
+	h := &hostedShellCarrier{f: f, lanes: rp.registry.lanes, log: rp.registry.log}
+	c, outcome, cerr := h.connectLocked(ctx)
+	if cerr != nil {
+		return client.ClaimUnknown, cerr
+	}
+	if outcome.State != "" {
+		return client.ClaimUnknown, errors.New(outcome.Message)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer h.closeLocked()
+	return c.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
+}
+
+func (rp *readoptPass) closeLocalClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.local == nil {
 		return client.ClaimUnknown, nil
 	}
 	closer, ok := rp.local.(interface {
@@ -320,7 +375,7 @@ func (rp *readoptPass) CloseClaimedSession(ctx context.Context, generation, key 
 	if !ok {
 		return client.ClaimUnknown, nil
 	}
-	return closer.CloseClaimedSession(ctx, generation, key)
+	return closer.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
 }
 
 func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (sessionInventory, error) {

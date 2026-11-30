@@ -96,3 +96,56 @@ func TestADurableSpawnClaimCarriesItsGenerationAndIsSettledAlone(t *testing.T) {
 			pending, bindingID)
 	}
 }
+
+// TestBindSpawnedSession is the atomic consume the two-carrier open needs
+// (ALX-2174): the binding completes the WINNER's claim row and leaves the
+// sibling attempt's key alone. Deleting both would settle a request whose
+// helper is still running it.
+func TestBindSpawnedSession(t *testing.T) {
+	db, led, path := newLedgerAt(t)
+	ctx := context.Background()
+	const key = "spawn-winner"
+	const sibling = "spawn-winner-plain"
+	const sid = "0123456789abcdef0123456789abcdef"
+
+	for _, claim := range []string{key, sibling} {
+		if err := led.CreateSession(ctx, content.Session{
+			ID: claim, WorkspaceID: content.DefaultWorkspaceID, PaneID: "pane-1",
+			ClaimGeneration: "generation-of-the-carrier",
+		}); err != nil {
+			t.Fatalf("CreateSession(%s): %v", claim, err)
+		}
+	}
+	zero := uint64(0)
+	if err := led.BindSpawnedSession(ctx, content.Session{
+		ID: sid, WorkspaceID: content.DefaultWorkspaceID, PaneID: "pane-1",
+		Generation: "generation-of-the-session", LifecycleApplied: &zero,
+	}, key); err != nil {
+		t.Fatalf("BindSpawnedSession: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := content.Open(ctx, content.Config{Path: path, Key: testKey(), Budget: testBudget})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	pending, err := reopened.Reconcile().Pending(ctx)
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	byID := make(map[string]content.PendingSession, len(pending))
+	for _, p := range pending {
+		byID[p.SessionID] = p
+	}
+	if _, ok := byID[key]; ok {
+		t.Fatal("the winner's claim row outlived the binding that superseded it")
+	}
+	if _, ok := byID[sibling]; !ok {
+		t.Fatalf("the sibling attempt's claim was deleted by the winner's binding: %+v", pending)
+	}
+	if bound, ok := byID[sid]; !ok || bound.PaneID != "pane-1" || bound.Generation == "" {
+		t.Fatalf("the winner's binding row is %+v, want the pane and the session generation", bound)
+	}
+}

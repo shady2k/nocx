@@ -58,7 +58,11 @@ type sessionInventory interface {
 // readopter built without a local route has nothing to ask on this machine's
 // behalf, which is the state every double that predates the claims is in.
 type claimedSessionCloser interface {
-	CloseClaimedSession(ctx context.Context, generation, key string) (helperclient.ClaimOutcome, error)
+	// CloseClaimedSession asks the helper the ROW names, at the generation it
+	// names. The whole row travels because a claim is settled on ONE machine:
+	// this machine's helper for a local claim, the far helper's installed
+	// command for a far one, and only the row says which (ALX-2174).
+	CloseClaimedSession(ctx context.Context, p content.PendingSession) (helperclient.ClaimOutcome, error)
 }
 
 // isSpawnClaim reports whether a carried-over row names a REQUEST rather than a
@@ -100,7 +104,7 @@ func reconcileSpawnClaims(
 			return
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, readoptAttemptTimeout)
-		outcome, err := closer.CloseClaimedSession(attemptCtx, p.ClaimGeneration, p.SessionID)
+		outcome, err := closer.CloseClaimedSession(attemptCtx, p)
 		cancel()
 		switch {
 		case err != nil:

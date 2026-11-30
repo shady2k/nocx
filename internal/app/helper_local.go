@@ -899,7 +899,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	}
 	var res hostedSpawnResult
 	if cfg.Kind == session.KindRemote {
-		res, err = o.openSSH(ctx, spawn, cfg, claim)
+		res, err = o.openSSH(ctx, spawn, cfg, claim, generation)
 	} else {
 		// The shell, the argv and the environment are all the daemon's: D3
 		// refuses any op whose params carry a free-form []string, and the helper
@@ -909,6 +909,10 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		// NOCX_PROMPT_MODE and NOCX_SESSION_ID into the script it hands the
 		// shell on an inherited descriptor, which is where an integrated shell
 		// has always exported them from.
+		spawn.claimKey = claim
+		spawn.writeClaim = func(ctx context.Context) error {
+			return o.writeSpawnClaim(ctx, cfg, generation, claim)
+		}
 		res, err = spawn.run(ctx, cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
 			return c.Spawn(ctx, proto.SpawnParams{
 				Cwd: cfg.Cwd, Cols: cfg.Cols, Rows: cfg.Rows,
@@ -1051,6 +1055,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		// one (nocx-oalo1.8.8).
 		AcceptFirst:       res.AcceptFirst,
 		BindingGeneration: res.BindingGeneration,
+		Claim:             res.Claim,
 	}
 	if remote != nil {
 		out.Host = remote.Host
@@ -1268,7 +1273,7 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 // forking a second far shell (proto.SSHSpawnParams' comment on the field). That
 // is why the key is a parameter rather than minted below, and why the empty
 // string is not passed: an open with no claim is an open owed no promise.
-func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg session.Config, claim string) (hostedSpawnResult, error) {
+func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg session.Config, claim, helperGeneration string) (hostedSpawnResult, error) {
 	if cfg.Remote == nil {
 		// Unreachable from the wire — resolveRemote builds this before Kind is
 		// set to Remote — and named rather than panicked on, because the two
@@ -1470,80 +1475,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	} else {
 		diagnostics.NotePublish(ctx, "failed:"+string(publishFailure))
 	}
-	params := proto.SSHSpawnParams{
-		// The person's row buffer setting, as it reads now (nocx-2v80t.3.36).
-		RowBufferBytes:  o.rowBuffers.helperBytes(),
-		SessionIdleDays: o.lifetime.daysPtr(),
-		// The person's scrollback budget, as it reads now (nocx-zg3k3.10.1):
-		// the budget a pane is born with, while a change reaches the panes
-		// already running through the watch.
-		ScrollbackLines: o.scrollback.linesPtr(),
-		// ConnectionName and ProfileID ride on WireDestination itself now
-		// (internal/ssh's resolveDialEndpoint reads them off the resolved
-		// config), so every destination this coordinator builds — this
-		// spawn, the shell-integration publish before it, a probe lease, a
-		// proxied channel — carries the SAME identity from ONE resolution,
-		// rather than each caller stamping its own copy (nocx-y6fh7 item 4,
-		// round 3: the publish's own destination was the one that reached a
-		// person first, and it had no such stamp until this moved here).
-		Destination: ssh.WireDestination(target),
-		// Refuse a replacement connection presenting a different key.
-		HostKeyFingerprint: authenticatedFingerprint,
-		// The two facts the far launcher is built for, read off the config the
-		// registry accepted rather than off the caller's spec: the shell pin a
-		// profile may carry (nocx-pu4.1) and the integration mode the host
-		// record answered. Their vocabularies are the same closed sets, and an
-		// EMPTY mode is not a gap to fill in here — it means "this destination
-		// was never asked", which hostmode.Mode's own gate answers as the
-		// default does (AD-8, one owner for that question).
-		Shell:           proto.SSHShellKind(cfg.Remote.Shell),
-		IntegrationMode: proto.SSHMode(cfg.Remote.IntegrationMode),
-
-		Cols:   cfg.Cols,
-		Rows:   cfg.Rows,
-		XPixel: cfg.XPixel,
-		YPixel: cfg.YPixel,
-		// NO Cwd, and the absence is the wire's rule rather than an omission:
-		// this generation cannot move a far login shell, so `spawn-ssh` refuses a
-		// non-empty cwd by name instead of accepting a value nothing acts on. The
-		// launch record keeps the `cwd` key and reports it empty for the same
-		// reason.
-		IdempotencyKey: claim,
-		// THIS backend's endpoint, per spawn, for the reason the local arm gives:
-		// the pane's tools belong to the coordinator that opened it, and one
-		// account's daemon serves several coordinators (D12). The two FAR-HOST
-		// paths are deliberately left empty, and since the owner's decision of
-		// 2026-09-14 that is a POLICY rather than a gap (nocx-e2bws): agent
-		// orchestration works where a nocx helper is INSTALLED on the machine,
-		// the bridge the agent runs IS that helper, and the integration bundle
-		// carries no executable — so a pane this machine's helper carries on a
-		// host with no helper of its own has no tool surface at all, and the
-		// shape that says so is the one that names no path.
-		//
-		// It arrives at this opener exactly in the case the reason describes:
-		// the far host's own helper declined or is not installed (the registry
-		// asks it first), so there is nothing there for the pane's agent to
-		// reach.
-		AgentToolEndpoint: o.toolEndpoint(),
-		// AND THAT IS SAID OUT LOUD, as a code the far shell renders into the
-		// sentence a person reads: "path is not configured" would send them
-		// looking for a setting no host has.
-		AgentToolsAbsent: string(shellintegration.AgentToolsNoHelperOnHost),
-		// THE PANE'S BEARER, MINTED WITH THE LAUNCH (nocx-50w7p.16). It has to
-		// travel with the spawn because the far launcher renders it into the
-		// frame the shell reads — and the shell is running before a person has
-		// answered anything about this pane, which is why the interval that
-		// gives it meaning cannot be what mints it.
-		AgentToolToken: mintToolToken(),
-		// THE HELPER IS THE PARTY HOLDING THIS CONNECTION (ADR-0057), so it is
-		// the only party that can arm a prober against it — nocx-y6fh7 item 6.
-		// Read off the same resolved config sshOptionsFromConfig already
-		// carried these two fields onto (session.go's own comment on why
-		// KeepaliveInterval is the one that "cost a person their session"
-		// when it was silently dropped once already); a profile with none
-		// configured sends zero, honestly, and this helper starts no prober.
-		KeepaliveIntervalMS: cfg.Remote.KeepaliveInterval.Milliseconds(),
-	}
+	params := o.sshSpawnParams(cfg, target, claim, hostmode.Mode(cfg.Remote.IntegrationMode), authenticatedFingerprint)
 	// THE SHELL IS OPENED THROUGH THE OPEN ORDER WHEN THERE IS ONE TO RACE
 	// (design §5.2, nocx-oalo1.8.3). A destination this build can integrate
 	// gets channel 1 and, when it has not proved itself inside the pause, the
@@ -1579,8 +1511,19 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// records no pane: the pane is the winner's, published by Show.
 		spawn.bindSpawned = o.bindSpawnedSession(cfg, claim)
 		spawn.unbindSpawned = o.unbindSpawnedSession()
+		// EACH ATTEMPT WRITES ITS OWN CLAIM, with the generation this
+		// machine's helper speaks for: the two shells are two requests, and
+		// the binding later completes the winner's row (ALX-2174).
+		spawn.claimKey = claim
+		spawn.writeClaim = func(ctx context.Context) error {
+			return o.writeSpawnClaim(ctx, cfg, helperGeneration, claim)
+		}
 		plainSpawn.bindSpawned = o.bindSpawnedSession(cfg, plainParams.IdempotencyKey)
 		plainSpawn.unbindSpawned = spawn.unbindSpawned
+		plainSpawn.claimKey = plainParams.IdempotencyKey
+		plainSpawn.writeClaim = func(ctx context.Context) error {
+			return o.writeSpawnClaim(ctx, cfg, helperGeneration, plainParams.IdempotencyKey)
+		}
 		carrier := &paneOrderCarrier{
 			opener: o, driver: orderDriver, cfg: cfg,
 			ctx:        context.WithoutCancel(ctx),
@@ -1601,6 +1544,10 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	} else {
 		// The spawn and the adoption are staged INSIDE hostedSpawn.run, which
 		// both routes share: a second pair here would name one wait twice.
+		spawn.claimKey = claim
+		spawn.writeClaim = func(ctx context.Context) error {
+			return o.writeSpawnClaim(ctx, cfg, helperGeneration, claim)
+		}
 		res, err = spawn.run(ctx, cfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
 			params.Lifecycle = life
 			return spawn.client.SpawnSSH(ctx, params)
@@ -1679,6 +1626,161 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		}
 	}
 	return res, nil
+}
+
+// sshSpawnParams is the ONE constructor of an ssh pane's spawn request.
+//
+// ONE CONSTRUCTOR, TWO CARRIERS (ALX-2174). The local order's plain shell and
+// the far order's plain shell are the same request: the same destination, the
+// same credential reference, the same pin, the same geometry and the same
+// per-pane limits. A second copy would agree on the day it was written and
+// disagree the first time either moved, and the disagreement would be a shell
+// on a host the person did not choose.
+func (o *localHelperOpener) sshSpawnParams(cfg session.Config, target ssh.DialTarget, claim string, mode hostmode.Mode, pin string) proto.SSHSpawnParams {
+	return proto.SSHSpawnParams{
+		// The person's row buffer setting, as it reads now (nocx-2v80t.3.36).
+		RowBufferBytes:  o.rowBuffers.helperBytes(),
+		SessionIdleDays: o.lifetime.daysPtr(),
+		// The person's scrollback budget, as it reads now (nocx-zg3k3.10.1):
+		// the budget a pane is born with, while a change reaches the panes
+		// already running through the watch.
+		ScrollbackLines: o.scrollback.linesPtr(),
+		// ConnectionName and ProfileID ride on WireDestination itself now
+		// (internal/ssh's resolveDialEndpoint reads them off the resolved
+		// config), so every destination this coordinator builds — this
+		// spawn, the shell-integration publish before it, a probe lease, a
+		// proxied channel — carries the SAME identity from ONE resolution,
+		// rather than each caller stamping its own copy (nocx-y6fh7 item 4,
+		// round 3: the publish's own destination was the one that reached a
+		// person first, and it had no such stamp until this moved here).
+		Destination: ssh.WireDestination(target),
+		// Refuse a replacement connection presenting a different key.
+		HostKeyFingerprint: pin,
+		// The two facts the far launcher is built for, read off the config the
+		// registry accepted rather than off the caller's spec: the shell pin a
+		// profile may carry (nocx-pu4.1) and the integration mode the host
+		// record answered. Their vocabularies are the same closed sets, and an
+		// EMPTY mode is not a gap to fill in here — it means "this destination
+		// was never asked", which hostmode.Mode's own gate answers as the
+		// default does (AD-8, one owner for that question).
+		Shell:           proto.SSHShellKind(cfg.Remote.Shell),
+		IntegrationMode: proto.SSHMode(mode),
+
+		Cols:   cfg.Cols,
+		Rows:   cfg.Rows,
+		XPixel: cfg.XPixel,
+		YPixel: cfg.YPixel,
+		// NO Cwd, and the absence is the wire's rule rather than an omission:
+		// this generation cannot move a far login shell, so `spawn-ssh` refuses a
+		// non-empty cwd by name instead of accepting a value nothing acts on. The
+		// launch record keeps the `cwd` key and reports it empty for the same
+		// reason.
+		IdempotencyKey: claim,
+		// THIS backend's endpoint, per spawn, for the reason the local arm gives:
+		// the pane's tools belong to the coordinator that opened it, and one
+		// account's daemon serves several coordinators (D12). The two FAR-HOST
+		// paths are deliberately left empty, and since the owner's decision of
+		// 2026-09-14 that is a POLICY rather than a gap (nocx-e2bws): agent
+		// orchestration works where a nocx helper is INSTALLED on the machine,
+		// the bridge the agent runs IS that helper, and the integration bundle
+		// carries no executable — so a pane this machine's helper carries on a
+		// host with no helper of its own has no tool surface at all, and the
+		// shape that says so is the one that names no path.
+		//
+		// It arrives at this opener exactly in the case the reason describes:
+		// the far host's own helper declined or is not installed (the registry
+		// asks it first), so there is nothing there for the pane's agent to
+		// reach.
+		AgentToolEndpoint: o.toolEndpoint(),
+		// AND THAT IS SAID OUT LOUD, as a code the far shell renders into the
+		// sentence a person reads: "path is not configured" would send them
+		// looking for a setting no host has.
+		AgentToolsAbsent: string(shellintegration.AgentToolsNoHelperOnHost),
+		// THE PANE'S BEARER, MINTED WITH THE LAUNCH (nocx-50w7p.16). It has to
+		// travel with the spawn because the far launcher renders it into the
+		// frame the shell reads — and the shell is running before a person has
+		// answered anything about this pane, which is why the interval that
+		// gives it meaning cannot be what mints it.
+		AgentToolToken: mintToolToken(),
+		// THE HELPER IS THE PARTY HOLDING THIS CONNECTION (ADR-0057), so it is
+		// the only party that can arm a prober against it — nocx-y6fh7 item 6.
+		// Read off the same resolved config sshOptionsFromConfig already
+		// carried these two fields onto (session.go's own comment on why
+		// KeepaliveInterval is the one that "cost a person their session"
+		// when it was silently dropped once already); a profile with none
+		// configured sends zero, honestly, and this helper starts no prober.
+		KeepaliveIntervalMS: cfg.Remote.KeepaliveInterval.Milliseconds(),
+	}
+}
+
+// farOrderPlainCandidate opens the far order's channel 2: ONE raw shell on
+// THIS machine's helper, over the SAME resolved destination and the same pooled
+// connection the open already holds (ALX-2174, design §5.2).
+//
+// IT IS NOT A SECOND OPEN. session.spawn-ssh is the helper's own raw arm: no
+// integration mode is chosen again, no order is started, no second connection
+// is dialled for a healthy host. The shell is hidden until the order shows it,
+// it carries its own "-plain" claim, and its use of the pool takes the same
+// existing reference the serving far helper's lane already holds.
+func (o *localHelperOpener) farOrderPlainCandidate(ctx context.Context, cfg session.Config, client *helperclient.Client, target ssh.DialTarget, helperGeneration, claim string) (transport.HostedSessionOpen, error) {
+	if client == nil {
+		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no helper client")
+	}
+	if cfg.Remote == nil {
+		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no destination")
+	}
+	key := claimPlainKey(claim)
+	hiddenCfg := cfg
+	hiddenCfg.Hidden = true
+	spawn := hostedSpawn{client: client, registry: o.registry, log: o.log}
+	spawn.claimKey = key
+	spawn.writeClaim = func(ctx context.Context) error {
+		return o.writeSpawnClaim(ctx, cfg, helperGeneration, key)
+	}
+	spawn.bindSpawned = o.bindSpawnedSession(hiddenCfg, key)
+	spawn.unbindSpawned = o.unbindSpawnedSession()
+	res, err := spawn.run(ctx, hiddenCfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+		params := o.sshSpawnParams(cfg, target, key, hostmode.Raw, cfg.Remote.HostKeyFingerprint)
+		params.Lifecycle = life
+		return client.SpawnSSH(ctx, params)
+	})
+	if err != nil {
+		return transport.HostedSessionOpen{}, err
+	}
+	o.noteHeld(res.Session.ID())
+	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
+		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(res.Session.ID()), false)
+	}
+	return transport.HostedSessionOpen{
+		Session: res.Session, Generation: helperGeneration,
+		Host: cfg.Host, Account: cfg.Remote.User, Fingerprint: cfg.Remote.HostKeyFingerprint,
+		LifecycleLane:      res.LifecycleLane,
+		StartLifecycle:     res.StartLifecycle,
+		AbortLifecycle:     res.AbortLifecycle,
+		ObserveOutputHoles: res.ObserveOutputHoles,
+		Claim:              key,
+	}, nil
+}
+
+// writeSpawnClaim records the durable claim row for one spawn immediately
+// before its RPC. A context with no claim (a test, a caller that minted none)
+// makes it a no-op, which is the same answer the helper gives for an empty key.
+func (o *localHelperOpener) writeSpawnClaim(ctx context.Context, cfg session.Config, generation, id string) error {
+	if id == "" {
+		return nil
+	}
+	sess := content.Session{
+		ID:              id,
+		ClaimGeneration: generation,
+		Host:            cfg.Host,
+		ProfileID:       cfg.ProfileID,
+		Route:           transport.SessionRouteOf(cfg),
+	}
+	if cfg.Remote != nil {
+		sess.Account = cfg.Remote.User
+		sess.Fingerprint = cfg.Remote.HostKeyFingerprint
+	}
+	return transport.WriteSpawnClaim(ctx, sess)
 }
 
 // endOpenOrder ends the open order this machine's opener is racing for a pane.
@@ -2548,10 +2650,15 @@ func (o *localHelperOpener) close() {
 }
 
 type sshPaneBinding struct {
-	client         *helperclient.Client
-	connectionID   string
-	generation     uint64
-	confirmHostKey func(string)
+	client       *helperclient.Client
+	connectionID string
+	generation   uint64
+	// helperGeneration is the install generation this client speaks for. It is
+	// the generation a CLAIM row written by this machine's helper records, and
+	// it is NOT the driver's binding generation above: one names a helper's id
+	// space, the other names one open (ALX-2174).
+	helperGeneration string
+	confirmHostKey   func(string)
 }
 
 type sshPaneBindingKey struct{}
@@ -2706,7 +2813,7 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 	}
 	var binding sshPaneBinding
 	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
-		client, _, err := h.local.connect(ctx)
+		client, helperGeneration, err := h.local.connect(ctx)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
@@ -2714,9 +2821,21 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
+		// THE GENERATION THIS MACHINE'S HELPER SPEAKS FOR, carried beside the
+		// binding so a claim row written by the plain arm records the helper
+		// that can settle it and not this open's driver generation.
+		binding.helperGeneration = helperGeneration
 		ctx = context.WithValue(ctx, sshPaneBindingKey{}, binding)
 	}
-	opened, hold, selected, err := h.remote.openHoldingLease(ctx, cfg, claim)
+	// THE FAR ROUTE'S ORDER NEEDS BOTH MACHINES (ALX-2174): this machine's
+	// helper is the plain channel, and the binding is the one connection the
+	// open rides. A binding with no pane driver is no order, and the far
+	// helper answers one shell exactly as it always did.
+	var order *farOrderContext
+	if binding.generation != 0 && binding.client != nil {
+		order = &farOrderContext{local: h.local, binding: binding}
+	}
+	opened, hold, selected, err := h.remote.openHoldingLeaseWith(ctx, cfg, claim, order)
 	defer hold.release()
 	if hostKeyPinMismatch(err) {
 		return h.local.OpenHosted(context.WithValue(ctx, sshIntegrationRefusalKey{}, err), cfg, claim)

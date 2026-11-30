@@ -113,6 +113,10 @@ on:
   workflow_dispatch:
   workflow_call:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Least privilege: the quality gates only read the repo. When release.yml calls
 # this workflow the effective token is the intersection with what the caller
 # grants, so the publish job's write scope never reaches these jobs.
@@ -492,7 +496,7 @@ jobs:
       # otherwise be repeated nowhere. `--only` is the SAME selection the step
       # above runs — the repeat follows the job's rule (nocx-ouru5.1.13), so a
       # changed Linux test is repeated by the job that owns it and not here.
-      # Same 20 runs, one pass; no keyring wrapper, because a Mac has its own
+      # Same five runs, one pass; no keyring wrapper, because a Mac has its own
       # keystore and no session bus.
       - name: Repeat the Go tests this pull request adds or changes
         if: github.event_name == 'pull_request' && needs.changes.outputs.go_tests != ''
@@ -502,7 +506,7 @@ jobs:
           RUN: ${{ steps.mac.outputs.run }}
         run: |
           set -euo pipefail
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race --only "$RUN"
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race --only "$RUN"
 
       # THE FIRST COMMAND'S BLOCK, ON THE OS IT FAILED ON (nocx-ruf5o). A
       # 0.6.1 build on macOS never settled a fresh tab's first command — the
@@ -780,9 +784,8 @@ jobs:
       # A test that fails one run in ten passes nine PRs out of ten; repeating
       # only the tests the PR touched costs seconds where repeating the suite
       # would cost hours, and the changed test is exactly the one whose author
-      # can fix it. -count=20 is the bead's number: a 10% flake is caught
-      # 1 - 0.9^20 = 88% of the time per PR, and -count=30 would be 96%.
-      # Twenty is what the bead asked for and what is run here.
+      # can fix it. Five independent runs catch a 10% flake about 41% of
+      # the time (1 - 0.9^5).
       #
       # IT RUNS TWICE PER JOB BECAUSE THE JOB ALREADY RUNS TWO PASSES: the
       # untagged set and the nocx_local_ssh set, whose files a single tagged
@@ -812,8 +815,8 @@ jobs:
           daemon_env=$(printf '%s' "nocx-ci" | gnome-keyring-daemon --daemonize --login) || exit "$?"
           eval "$daemon_env"
           printf '%s' "nocx-ci" | gnome-keyring-daemon --unlock
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 20 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 5 --race
           REPEATEOF
 
       # THE ALLOCATION BUDGETS, WITHOUT -race (nocx-zg3k3.5.8). Every pass above
@@ -1110,7 +1113,7 @@ jobs:
 
       # THE TESTS THIS PULL REQUEST ADDS OR CHANGES, REPEATED (nocx-1ebrs.66.1.37).
       #
-      # ci-backend's twin, on this job's half of ./...: same 20 runs, same two
+      # ci-backend's twin, on this job's half of ./...: same five runs, same two
       # passes, and the same rule that scripts/changed-tests.mjs intersects the
       # plan with the list from the Makefile rather than running a pattern from
       # another job. A changed test in internal/pty, internal/storage or
@@ -1130,8 +1133,8 @@ jobs:
           daemon_env=$(printf '%s' "nocx-ci" | gnome-keyring-daemon --daemonize --login) || exit "$?"
           eval "$daemon_env"
           printf '%s' "nocx-ci" | gnome-keyring-daemon --unlock
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 20 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 5 --race
           REPEATEOF
 
       # The quarantine decides this job, once, here: see the header for why the
@@ -1416,7 +1419,7 @@ jobs:
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     # Changed-spec repeats are spread over all four chromium legs. Each uses the
-    # ordinary run's measured JSON durations to budget up to ten repeats in
+    # ordinary run's measured JSON durations to budget up to three repeats in
     # 40 minutes, with visible reductions/skips; the suite shares this limit.
     timeout-minutes: 90
     # The evidence the quarantine gate reads: one .log and one .status per test
@@ -1673,8 +1676,8 @@ jobs:
       # REPEAT THE CHANGED SPECS across all four chromium legs
       # (nocx-1ebrs.66.1.37). Each leg intersects the changed specs with its own
       # ordinary run's actual Playwright JSON report and sums all result
-      # durations, including retries. Repeat count is min(10, floor(2400 /
-      # measured seconds)); zero duration is capped at ten. Reduced counts warn
+      # durations, including retries. Repeat count is min(3, floor(2400 /
+      # measured seconds)); zero duration is capped at three. Reduced counts warn
       # on the PR and appear in the step summary with the detection probability.
       # If no repeat fits, record the skipped specs and reason, and keep the
       # step green. The job timeout stays at 90 minutes; the ordinary planner

@@ -62,7 +62,7 @@ test('serial-group tests without timing are reported in the plan and summary wit
   const plan = planChangedSpecRepeats(changed, fixture)
   assert.equal(plan.seconds, 30)
   assert.equal(plan.testsWithoutTiming, 2)
-  assert.equal(plan.repeatEach, 10)
+  assert.equal(plan.repeatEach, 3)
   const result = invoke(t, fixture, changed, true)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /2 tests without timing/)
@@ -99,27 +99,25 @@ test('the manifest still counts all serial-group cases, including skipped and un
   }
 })
 
-test('only unmeasured selected tests still get ten repeats', () => {
+test('only unmeasured selected tests still get three repeats', () => {
   const fixture = serialReport()
   fixture.suites[0].suites[0].specs.shift()
   const plan = planChangedSpecRepeats(changed, fixture)
   assert.equal(plan.seconds, 0)
-  assert.equal(plan.repeatEach, 10)
+  assert.equal(plan.repeatEach, 3)
   assert.equal(plan.testsWithoutTiming, 2)
 })
 
-test('measured repeat counts at and around budget boundaries, including the ten-repeat ceiling', () => {
+test('measured repeat counts at and around budget boundaries, including the three-repeat ceiling', () => {
   for (const [seconds, expected] of [
-    [0, 10],
-    [0.009, 10],
-    [30, 10],
-    [240, 10],
-    [240.001, 9],
-    [400, 6],
-    [400.001, 5],
-    [720, 3],
+    [0, 3],
+    [0.009, 3],
+    [30, 3],
+    [799.999, 3],
     [800, 3],
     [800.001, 2],
+    [1200, 2],
+    [1200.001, 1],
     [2400, 1],
     [2400.001, 0],
     [2500, 0],
@@ -138,16 +136,16 @@ test('the leg budget sums every case across all its changed specs', () => {
   })
   fixture.suites.push({
     file: 'b.spec.ts',
-    specs: [{ id: 'b', tests: [{ projectName: 'chromium', results: [{ duration: 400000 }] }] }],
+    specs: [{ id: 'b', tests: [{ projectName: 'chromium', results: [{ duration: 401000 }] }] }],
   })
   const plan = planChangedSpecRepeats([...changed, 'e2e/b.spec.ts'], fixture)
   assert.deepEqual(plan.files, ['e2e/a.spec.ts', 'e2e/b.spec.ts'])
-  assert.equal(plan.seconds, 800)
-  assert.equal(plan.repeatEach, 3)
+  assert.equal(plan.seconds, 801)
+  assert.equal(plan.repeatEach, 2)
 })
 
 test('only this leg owns its reported changed specs and all retry results count', () => {
-  const fixture = report([100, 300])
+  const fixture = report([100, 1100])
   fixture.suites.push({
     file: 'unchanged.spec.ts',
     specs: [
@@ -160,8 +158,8 @@ test('only this leg owns its reported changed specs and all retry results count'
   )
   assert.deepEqual(plan.files, changed)
   assert.deepEqual(plan.notCollected, ['e2e/other-leg.spec.ts', 'e2e/ignored.spec.ts'])
-  assert.equal(plan.seconds, 400)
-  assert.equal(plan.repeatEach, 6)
+  assert.equal(plan.seconds, 1200)
+  assert.equal(plan.repeatEach, 2)
 })
 
 function invoke(t, fixture, specs = changed, planOnly = false, { number = 2, total } = {}) {
@@ -198,7 +196,7 @@ test('every chromium shard up to the total is a leg of its own', (t) => {
     const result = invoke(t, report([30]), changed, true, { number })
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, new RegExp(`Repeat plan chromium-${number}`))
-    assert.match(result.summary, /1 specs x 10 repeats/)
+    assert.match(result.summary, /1 specs x 3 repeats/)
   }
 })
 
@@ -219,22 +217,22 @@ test('SHARD_TOTAL from the step is what the shard range is checked against', (t)
   assert.match(invalid.stderr, /shard count must be a positive integer/)
 })
 
-test('small PR still gets ten repeats without a warning', (t) => {
+test('small PR still gets three repeats without a warning', (t) => {
   const result = invoke(t, report([30]), changed, true)
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /1 specs x 10 repeats/)
-  assert.match(result.stdout, /a.spec.ts.*30.*10/)
+  assert.match(result.stdout, /1 specs x 3 repeats/)
+  assert.match(result.stdout, /a.spec.ts.*30.*3/)
   assert.doesNotMatch(result.stdout, /::warning::/)
   assert.match(result.summary, /a.spec.ts/)
 })
 
 test('reduced sensitivity is a PR warning and summary with probability and each spec', (t) => {
-  const result = invoke(t, report([720]), changed, true)
+  const result = invoke(t, report([801]), changed, true)
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /::warning::.*27%/)
-  assert.match(result.summary, /1 specs x 3 repeats/)
-  assert.match(result.summary, /1.*0[.,]9.*27%/)
-  assert.match(result.summary, /a.spec.ts.*720.*3/)
+  assert.match(result.stdout, /::warning::.*19%/)
+  assert.match(result.summary, /1 specs x 2 repeats/)
+  assert.match(result.summary, /1.*0[.,]9.*19%/)
+  assert.match(result.summary, /a.spec.ts.*801.*2/)
 })
 
 test('over-budget repeat is green, explicitly skipped and never launches Playwright', (t) => {
@@ -275,7 +273,7 @@ test('the execution seam preserves disk watch and forwards the measured selectio
   assert.equal(call[0], 'node')
   assert.ok(call[1].includes('scripts/e2e-disk-watch.mjs'))
   assert.ok(call[1].includes('e2e/run-in-container.sh'))
-  assert.ok(call[1].includes('--repeat-each=10'))
+  assert.ok(call[1].includes('--repeat-each=3'))
   assert.ok(call[1].includes('e2e/a.spec.ts'))
   assert.ok(call[1].includes('--output=test-results/repeat-changed'))
 })

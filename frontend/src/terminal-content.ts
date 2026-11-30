@@ -2327,6 +2327,11 @@ export class TerminalContent extends BasePaneContent {
       this.session?.cancelPendingIntents()
     }
     this._maybeAskForTheReopensMethod(observation)
+    // A failed candidate cannot prove the prompt promised to startup submits.
+    // The plain shell stays, so no integration verdict or rebind will settle them.
+    if (this._bind.phase === 'live' && this._plainCandidateFailed()) {
+      this._settleDeferredShellSubmissions()
+    }
     this._promoteOpenOrderCandidate(observation)
     this._applyTypeAhead(previous)
     if (this._connectionGate() === 'send') void this.drainSessionCallQueue()
@@ -8271,7 +8276,13 @@ export class TerminalContent extends BasePaneContent {
    *  and the dropped grid keystroke still read `isAwaitingIntegration`
    *  alone: the grid IS live once integration is proven; only the composer
    *  the person was already typing into stays theirs until its prompt. */
+  private _plainCandidateFailed(): boolean {
+    const attempt = this._connectionStore.current()?.observation.attempt
+    return attempt?.shown === 'plain' && attempt.candidate === 'failed'
+  }
+
   private _awaitsFirstPrompt(): boolean {
+    if (this._bind.phase === 'live' && this._plainCandidateFailed()) return false
     if (isAwaitingIntegration(this._integration, this._awaitsIntegration)) return true
     return (
       this._enteredIntegrationStartup &&
@@ -8418,6 +8429,7 @@ export class TerminalContent extends BasePaneContent {
     if (this._bind.phase === 'opening') {
       this._bind.phase = 'live'
       if (this._startupCanHold()) this._releaseDeferredShellSubmissions()
+      else if (this._plainCandidateFailed()) this._settleDeferredShellSubmissions()
       else if (this._bind.integration === null && !this._bind.awaitsIntegration) {
         // THIS SESSION NEVER ASKED FOR A PROMPT MARK, so none is coming and
         // the queue's promise cannot be kept.

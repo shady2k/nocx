@@ -3297,6 +3297,51 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  it.each([1, 5])('restores %i startup submits when the plain candidate fails', async (count) => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      integrationHandler(
+        client,
+        session,
+      )({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      session.intent.mockClear()
+      session.send.mockClear()
+      const lines = Array.from({ length: count }, (_, i) => `echo plain-${i}`)
+      for (const line of lines) {
+        ed.insertText(line)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        expect(ed.getDoc()).toBe('')
+      }
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'failed', reason: 'unsupported' },
+      })
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(lines.join('\n')))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'echo new-command' } })
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo new-command'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
   // nocx-oalo1.8.8 (ALX-2189): the quiet swap rebinds while a startup submit
   // is still held. Nothing settles the old bind — the integrated shell was
   // proved before the swap, so no `conventional` fact and no prompt for the

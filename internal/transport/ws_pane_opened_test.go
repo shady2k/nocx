@@ -23,7 +23,7 @@ func TestPaneOpened_OverTheWireConformsToContract(t *testing.T) {
 	driver := panedriver.New("instance", logger)
 	first := newExitEndableChannel()
 	helper := &fixdHostedOpener{reg: reg, driver: driver, replacement: first}
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}))
 	if err := ws.Start(ctx); err != nil {
@@ -221,7 +221,7 @@ func TestReplacementNotificationRefusalClosesSession(t *testing.T) {
 	sched := discovery.NewScheduler(nil, logger, nil)
 	defer func() { _ = sched.Close() }()
 	helper := &refusedDeliveryOpener{fixcHostedOpener: fixcHostedOpener{reg: reg, id: sid, driver: panedriver.New("instance", logger)}, lane: lane}
-	ws := NewWSServer(logger, reg, WithDiscoveryScheduler(sched), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithDiscoveryScheduler(sched), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}))
 	if err := ws.Start(ctx); err != nil {

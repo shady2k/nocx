@@ -44,7 +44,7 @@ export interface Base {
   isTemplate?: boolean
 }
 
-export interface SSHProfileOptions {
+interface SSHProfileOptions {
   host: string
   port?: number
   // Secret bindings (ADR-0017 §1): the vault row handles this connection

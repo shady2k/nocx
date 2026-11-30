@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/pane.connection.schema.json",
   "title": "PaneConnection",
-  "description": "The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; no producer in this stage emits it, and the enum is the contract the later carrier fills.",
+  "description": "The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; the reason identifies why it was selected.",
   "type": "object",
   "allOf": [
     {
@@ -77,6 +77,34 @@
       },
       "then": {
         "required": ["reconnect"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "transport": {
+            "properties": { "state": { "const": "plain" } }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            { "required": ["quality"] },
+            { "required": ["reconnect"] },
+            { "required": ["shellFailure"] }
+          ]
+        },
+        "properties": {
+          "helper": {
+            "properties": {
+              "state": { "const": "unavailable" },
+              "reason": { "const": "plain-ssh" },
+              "action": { "const": "none" }
+            },
+            "required": ["state", "reason", "action"]
+          }
+        }
       }
     },
     {
@@ -212,6 +240,7 @@
                 "install-failed",
                 "exec-forbidden",
                 "version-mismatch",
+                "plain-ssh",
                 "connection"
               ]
             },
@@ -462,12 +491,25 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["state", "stateMs"],
-          "description": "The system's own ssh process: nocx sees only the process and its exit status. OpenSSH's 255 covers sign-in and configuration as well as a lost connection, so it reads as 'ssh ended with an error', never as a drop nocx observed. No producer in this stage reaches it; the contract declares it so the carrier that will need no new shape.",
+          "required": ["state", "stateMs", "reason"],
+          "description": "The system's own ssh process: nocx sees only the process and its exit status. OpenSSH's 255 covers sign-in and configuration as well as a lost connection, so it reads as 'ssh ended with an error', never as a drop nocx observed. The reason describes why system SSH owns this pane.",
           "properties": {
             "state": {
               "type": "string",
               "const": "plain"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "typed-option",
+                "proxy-command",
+                "proxy-jump-unresolvable",
+                "certificate-file",
+                "pkcs11-provider",
+                "identity-agent",
+                "sk-identity-file",
+                "user-requested"
+              ]
             },
             "stateMs": {
               "type": "integer",
@@ -529,6 +571,10 @@
         "candidate": {
           "type": "string",
           "enum": ["trying", "ready", "failed", "none"]
+        },
+        "profileMatchAmbiguous": {
+          "const": true,
+          "description": "Several saved connections matched this pane's address. The destination used its own OpenSSH configuration."
         },
         "reason": {
           "description": "Why the candidate is where it is, in the backend's own words. Empty when there is nothing to say.",

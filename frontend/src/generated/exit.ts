@@ -31,6 +31,10 @@ export type Exit =
        */
       cause: 'exited'
       /**
+       * The system OpenSSH process supplied this exit status.
+       */
+      plainSSH?: true
+      /**
        * The shell's exit status (0-255; the sign-extended form of a signal death is not an exit status and is not sent as one).
        */
       status: number

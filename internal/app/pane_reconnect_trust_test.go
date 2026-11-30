@@ -86,12 +86,11 @@ func TestTrustingAHostKeyThenReconnectAsksForTheMethod(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	ws := transport.NewWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry,
+	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry, liveHostedCwdResolver{host: srv.addr, config: &ssh.ConnectConfig{
+		User: filesFixtureUser, AuthMode: "password", Secrets: secrets, SecretID: filesFixtureSecret,
+		AuthorizedEndpoint: srv.addr, IntegrationMode: string(hostmode.Auto), Shell: "bash",
+	}},
 		transport.WithHelperSessionOpener(hosted),
-		transport.WithProfileResolver(liveHostedCwdResolver{host: srv.addr, config: &ssh.ConnectConfig{
-			User: filesFixtureUser, AuthMode: "password", Secrets: secrets, SecretID: filesFixtureSecret,
-			AuthorizedEndpoint: srv.addr, IntegrationMode: string(hostmode.Auto), Shell: "bash",
-		}}),
 		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: driver, opener: stand.opener}))
 	driver.SetPublisher(func(s panedriver.Snapshot) {
 		publishedMu.Lock()

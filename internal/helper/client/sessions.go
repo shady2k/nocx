@@ -23,6 +23,7 @@ type HostSessionID struct {
 }
 
 type LaunchRecord struct {
+	PlainSSH           bool   `json:"plainSSH,omitempty"`
 	Shell              string `json:"shell"`
 	IntegrationRefusal string `json:"integrationRefusal,omitempty"`
 	ShellVersion       string `json:"shellVersion,omitempty"`
@@ -305,7 +306,8 @@ func mapSessionEntry(in proto.SessionEntry) SessionEntry {
 	switch {
 	case in.Launch.Local != nil:
 		out.Launch = &LaunchRecord{
-			Shell: in.Launch.Local.Shell, Cwd: in.Launch.Local.Cwd, Pid: in.Launch.Local.Pid,
+			PlainSSH: in.Launch.Local.PlainSSH,
+			Shell:    in.Launch.Local.Shell, Cwd: in.Launch.Local.Cwd, Pid: in.Launch.Local.Pid,
 			IntegrationRefusal: in.Launch.Local.IntegrationRefusal,
 			ShellVersion:       in.Launch.Local.ShellVersion,
 			Pgid:               in.Launch.Local.Pgid, Cols: in.Launch.Local.Cols, Rows: in.Launch.Local.Rows,

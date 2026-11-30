@@ -18,15 +18,41 @@
     "cwd": { "type": "string", "maxLength": 4096 },
     "kind": { "type": "string", "enum": ["local", "ssh"] },
     "endpoint": { "type": ["string", "null"], "maxLength": 512 },
+    "profileId": {
+      "type": ["string", "null"],
+      "maxLength": 256,
+      "minLength": 1,
+      "description": "The saved connection this pane was opened from, or null when it was not opened from one (nocx-oalo1.9.2, carrying nocx-yrgxc). It is STORED because re-deriving it from `endpoint` is wrong for a bare IPv6 address, for two connections on one host told apart by port, and for a connection that was deleted and made again — and the last case would silently re-bind a pane to whatever now shares the address. An ssh fact: refused on a local pane."
+    },
+    "sshHost": {
+      "type": ["string", "null"],
+      "maxLength": 512,
+      "pattern": ".*\\S.*",
+      "description": "The host this pane applies at, as it was given — `::1` stays `::1` rather than becoming the `[::1]` an endpoint forces on it. Null when it was never stated, never an empty string. An ssh fact: refused on a local pane."
+    },
+    "sshPort": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "The port this pane applies at, or null when the person stated none and ssh's own default decides. 0 is not 'the default': it is the zero value of an int, and a route naming port 0 names nothing. An ssh fact: refused on a local pane."
+    },
+    "sshUser": {
+      "type": ["string", "null"],
+      "maxLength": 256,
+      "description": "The account this pane applies as, or null when the person stated none and the local account name is what ssh uses. An ssh fact: refused on a local pane."
+    },
     "sizeShare": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
   },
   "oneOf": [
     {
-      "properties": { "kind": { "const": "local" } },
-      "anyOf": [
-        { "not": { "required": ["endpoint"] } },
-        { "required": ["endpoint"], "properties": { "endpoint": { "type": "null" } } }
-      ]
+      "properties": {
+        "kind": { "const": "local" },
+        "endpoint": { "type": "null" },
+        "profileId": { "type": "null" },
+        "sshHost": { "type": "null" },
+        "sshPort": { "type": "null" },
+        "sshUser": { "type": "null" }
+      }
     },
     {
       "required": ["endpoint"],

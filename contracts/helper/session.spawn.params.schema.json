@@ -15,7 +15,67 @@
     "windowBytes",
     "rowBufferBytes"
   ],
+  "allOf": [
+    {
+      "if": { "required": ["plainSSH"] },
+      "then": {
+        "not": {
+          "anyOf": [
+            { "required": ["env"] },
+            { "required": ["lifecycle"] },
+            { "required": ["agents"] },
+            { "required": ["agentToolEndpoint"] },
+            { "required": ["agentToolToken"] }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "host": { "type": "string", "pattern": "^[a-zA-Z0-9.:_][a-zA-Z0-9.:_-]*$" },
+    "user": { "type": "string", "pattern": "^[a-zA-Z0-9._][a-zA-Z0-9._-]*$" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+  },
   "properties": {
+    "plainSSH": {
+      "description": "A local helper launches system SSH to this structured destination using its own OpenSSH configuration. The remote helper refuses this branch.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alias"],
+      "properties": {
+        "alias": { "$ref": "#/$defs/host" },
+        "user": { "$ref": "#/$defs/user" },
+        "port": { "$ref": "#/$defs/port" },
+        "identityFile": { "type": "string" },
+        "jumps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host"],
+            "properties": {
+              "host": { "$ref": "#/$defs/host" },
+              "user": { "$ref": "#/$defs/user" },
+              "port": { "$ref": "#/$defs/port" }
+            }
+          }
+        },
+        "hostKeyCheck": {
+          "description": "Pins the direct destination and the local primary known_hosts after a changed-key refusal.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host", "user", "port"],
+          "properties": {
+            "host": { "$ref": "#/$defs/host" },
+            "user": { "$ref": "#/$defs/user" },
+            "port": { "$ref": "#/$defs/port" }
+          }
+        }
+      },
+      "not": { "required": ["jumps", "hostKeyCheck"] }
+    },
+    "scrollbackLines": { "type": "integer", "minimum": 0 },
+    "agents": { "type": "object", "additionalProperties": { "type": "boolean" } },
     "sessionIdleDays": {
       "description": "Unattached lifetime in 24-hour days, fixed at spawn. Omitted defaults to 3; zero disables expiry.",
       "type": "integer",

@@ -228,6 +228,11 @@ Owner, 2026-11-06: the SSH transport must be replaceable by any other implementa
 
 The seam has two real implementations: x/crypto, and the system's `ssh` **where nocx starts the process itself**, which is an SSH tab whose resolver answered `plain` or whose head offered "Open with plain ssh". There `Dial` checks that the program exists, `OpenShell` starts it in a PTY through an interface the package declares (`internal/pty` already takes a `Command`), `Done` is its exit, and a `Link` holds one shell. **A typed `ssh` on the plain path is not a carrier and does not pretend to be.** That process is a child of the local shell, inside its PTY, and is the master and the session at once (`internal/app/typed_line.go:45`, ADR-0049), so nobody owns a `Dial` or an exit status to adapt. It keeps today's path; the pane reads `plain` and no supervisor exists for it. What exists: `session.Channel` and `ssh.SSH` hide the channel, but the state, the prober and the pool are x/crypto's, and `gossh.ExitError` is read in `internal/session/session.go:1575`.
 
+A system SSH tab uses the local helper's PTY. Helper protocol 42 adds a typed
+destination to `spawn`. The helper builds the OpenSSH invocation from the alias,
+account, port, file identity and jump route. The remote helper refuses this
+launch. The same PTY owner handles resize, attach and process exit.
+
 ```go
 // internal/hostconn/carrier.go, the shape rather than the final text
 type Carrier interface {
@@ -395,6 +400,13 @@ Reconnect is the head button:
 - Pane rows hold `profileId`, and a restored pane binds by it. This retires the string match (nocx-yrgxc).
 
 **Bent on purpose.** The agreed shape was "three axes in one notification". Integration stays on `lifecycle.changed`, because the authenticated kernel is its one owner (ADR-0024) and a second published copy is two derivations of one concept. The renderer's one fold reads both, so surfaces still have one source. `attempt` only describes the open order's candidates; it asserts nothing about whether a shell is integrated.
+
+WebSocket protocol 55 carries a closed `transport.reason` on `plain`, with the
+helper unavailable for `plain-ssh`. An explicit `pane.reconnect` action
+`open-plain` names the current failed observation. The new process owns its
+connection and performs its own host-key check without reusing a control master.
+After a changed host key, the action requires OpenSSH to check the same host and
+port against the same trust store.
 
 ### 5.7 The resolver and typed `ssh`
 

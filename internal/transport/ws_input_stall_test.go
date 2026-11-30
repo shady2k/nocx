@@ -133,7 +133,7 @@ func stallServer(t *testing.T, channels ...session.Channel) *WSServer {
 		next++
 		return ch
 	}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh panes every test on this stand opens are this machine's
 		// helper's (nocx-50w7p.5). These tests measure resize admission, close
 		// lanes and input flow — all downstream of the pane existing — so the

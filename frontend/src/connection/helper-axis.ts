@@ -107,6 +107,8 @@ function sentenceFor(
       return t('helper.execForbidden', 'The host refused to run the nocx helper.')
     case 'version-mismatch':
       return t('helper.versionMismatch', 'The nocx helper on this host is a different version.')
+    case 'plain-ssh':
+      return t('helper.plainSSH', 'System SSH does not use the nocx helper.')
     case 'connection':
       return t('helper.connection', 'The nocx helper is unavailable while the connection is down.')
   }

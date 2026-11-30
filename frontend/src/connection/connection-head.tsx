@@ -38,6 +38,7 @@ import { t } from '../i18n/locale-model'
 import { helperAxis, withSavedConnection, type HelperAxis } from './helper-axis'
 
 export interface ConnectionHeadHandle {
+  setPlainExitStatus(status: number): void
   /** The strip itself, so the pane can place it once its scrollback exists. */
   readonly element: HTMLElement
   /** A sentence the backend's answer left behind, in its own words — today the
@@ -204,6 +205,29 @@ function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
   return facts
 }
 
+function plainReason(
+  reason: Extract<PaneConnection['transport'], { state: 'plain' }>['reason'],
+): string {
+  switch (reason) {
+    case 'typed-option':
+      return t('connection.plain.typedOption', 'SSH forwarding or an option requires OpenSSH')
+    case 'proxy-command':
+      return t('connection.plain.proxyCommand', 'The host uses ProxyCommand')
+    case 'proxy-jump-unresolvable':
+      return t('connection.plain.proxyJump', 'The jump route is configured in OpenSSH')
+    case 'certificate-file':
+      return t('connection.plain.certificate', 'The host uses a certificate file')
+    case 'pkcs11-provider':
+      return t('connection.plain.pkcs11', 'The host uses a PKCS#11 provider')
+    case 'identity-agent':
+      return t('connection.plain.identityAgent', 'The host specifies an identity agent')
+    case 'sk-identity-file':
+      return t('connection.plain.securityKey', 'The host uses a security key')
+    case 'user-requested':
+      return t('connection.plain.requested', 'Opened on request')
+  }
+}
+
 /** mm:ss, the clock the design draws for a state that lasts. */
 function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -351,7 +375,7 @@ function factsFor(
     case 'plain':
       return {
         state: 'plain',
-        text: `plain ssh \u00b7 ${clock(elapsed)}`,
+        text: `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
         tone: 'muted',
         busy: false,
         offer,
@@ -397,6 +421,7 @@ export interface ConnectionHeadDeps {
   /** Called on every press. The press's epoch is read from the store at the
    *  moment of the press, never captured at mount. */
   readonly onReconnect: () => void
+  readonly onOpenPlain?: (paneId: string, connectionEpoch: number) => void
   /** The helper axis's one action: redial a helper that was serving and is
    *  gone. The connectionEpoch is the observation's own — the one whose
    *  button the person pressed. */
@@ -440,6 +465,7 @@ export function mountConnectionHead(
     deps.store.current()?.observation ?? null,
   )
   const [note, setNote] = createSignal<string | null>(null)
+  const [plainExitStatus, setPlainExit] = createSignal<number | null>(null)
   const [restartEnded, setRestartEnded] = createSignal(deps.store.restartEnded())
   const [pressed, setPressed] = createSignal(false)
   const startedAt = Date.now()
@@ -453,8 +479,14 @@ export function mountConnectionHead(
   // that was healthy reads as a warning when there is something to warn about;
   // a failure keeps its own tone, because the failure is the larger fact.
   const withNote = (facts: HeadFacts): HeadFacts => {
-    const sentence = note()
-    if (sentence === null || sentence === '') return facts
+    const profileMatch = observation()?.attempt.profileMatchAmbiguous
+      ? t(
+          'connection.profileMatchAmbiguous',
+          'Multiple saved connections match. Using OpenSSH settings.',
+        )
+      : null
+    const sentence = [profileMatch, note()].filter(Boolean).join(' \u00b7 ')
+    if (sentence === '') return facts
     return {
       ...facts,
       text: `${facts.text} \u00b7 ${sentence}`,
@@ -463,6 +495,18 @@ export function mountConnectionHead(
   }
 
   const facts = (): HeadFacts => {
+    const status = plainExitStatus()
+    if (status !== null && !restartEnded()) {
+      return {
+        state: 'ended',
+        text: t('connection.plain.exitStatus', 'System SSH exited with status {status}', {
+          status,
+        }),
+        tone: 'bad',
+        busy: false,
+        offer: null,
+      }
+    }
     if (restartEnded())
       return withNote({
         state: 'ended',
@@ -479,7 +523,7 @@ export function mountConnectionHead(
         : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
     )
     const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
-    return withAxis(base, axis)
+    return base.state === 'plain' ? base : withAxis(base, axis)
   }
 
   const unsubscribe = deps.store.onChange(() => {
@@ -572,6 +616,29 @@ export function mountConnectionHead(
     actionHost,
   )
 
+  const plainActionHost = document.createElement('span')
+  frame.status.appendChild(plainActionHost)
+  const disposePlainAction = render(
+    () => (
+      <Show when={facts().state === 'failed' && deps.onOpenPlain !== undefined}>
+        <Button
+          variant="default"
+          size="sm"
+          disabled={pressed()}
+          onClick={() => {
+            const offer = deps.store.plainOffer()
+            if (pressed() || offer === null) return
+            setPressed(true)
+            deps.onOpenPlain?.(offer.paneId, offer.connectionEpoch)
+          }}
+        >
+          {t('connection.openPlain', 'Open with plain ssh')}
+        </Button>
+      </Show>
+    ),
+    plainActionHost,
+  )
+
   // The frame declares its state and tone for the stylesheet and for a spec
   // that has to say WHICH part of the promise failed. The effect tracks the
   // signals `facts()` reads — a new observation and the one-second clock — so
@@ -611,6 +678,7 @@ export function mountConnectionHead(
 
   return {
     element: frame.header,
+    setPlainExitStatus: setPlainExit,
     note(sentence: string | null): void {
       setNote(sentence)
     },
@@ -622,6 +690,7 @@ export function mountConnectionHead(
       disposeMark()
       disposeText()
       disposeButton()
+      disposePlainAction()
       frame.header.remove()
     },
   }

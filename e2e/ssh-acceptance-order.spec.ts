@@ -449,8 +449,7 @@ test('a proved shell nobody typed into replaces the plain one and paints blocks 
 
 /**
  * Row 4b — design §5.2's other half: a person typed into the plain shell, so it
- * STAYS, and the integration that proved itself behind it is offered as a new
- * shell on request (nocx-oalo1.8.8).
+ * stays until the person requests the proved shell waiting behind it.
  *
  * THE TYPED SURFACE IS THE GRID, because the plain shell is what the pane
  * shows: the composer belongs to the startup interval a shell that is still
@@ -468,7 +467,7 @@ test('a proved shell nobody typed into replaces the plain one and paints blocks 
  * The order counts the person's input on the plain channel (the helper's tap),
  * not the bytes the renderer wrote, so the proof that lands after the release
  * finds the shell typed into and keeps it: `plain:ready`, the head's "Blocks
- * are ready", and the press opens a new shell over the integration.
+ * are ready", and the press adopts the proved shell.
  */
 test('a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)', async ({
   page,
@@ -569,13 +568,14 @@ test('a shell somebody typed into keeps the plain shell and offers the blocks on
     ).toEqual([])
     await recordAttempts(page)
 
-    // THE PRESS OPENS A NEW SHELL OVER THE INTEGRATION, and its blocks work.
+    // The confirmed press shows the proved shell before the next command.
     await switchToBlocks.click()
     const confirm = page
       .getByRole('dialog')
       .filter({ hasText: 'Switch to blocks and end 1 shell(s)?' })
     await expect(confirm).toBeVisible()
     await confirm.getByRole('button', { name: 'Switch to blocks', exact: true }).click()
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none')
     const marker = `typed-then-blocks-${Date.now()}`
     await runAtComposer(page, `echo ${marker}`)
     const block = page.locator(BLOCKS, { hasText: marker }).first()

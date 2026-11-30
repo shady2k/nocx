@@ -65,7 +65,7 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	var sealed atomic.Bool
 	sealed.Store(true)
 	driver := panedriver.New("instance-1", logger)
-	ws := NewWSServer(logger, reg, WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		if sealed.Load() {
 			return "", nil, vault.ErrVaultSealed
 		}
@@ -219,7 +219,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	driver := panedriver.New("instance", logger)
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		close(entered)
 		<-release
 		return "", nil, vault.ErrVaultSealed
@@ -267,7 +267,7 @@ func TestFailedFirstOpenRecoversToFirstOwnedShell(t *testing.T) {
 	reg := session.New(logger, nil)
 	driver := panedriver.New("instance", logger)
 	const firstID = session.ID("33333333333333333333333333333339")
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}), WithHelperSessionOpener(&fixcHostedOpener{reg: reg, id: firstID, driver: driver}))
 	if err := ws.Start(ctx); err != nil {
@@ -311,7 +311,7 @@ func TestFailedFirstOpenRecoversToFirstOwnedShell(t *testing.T) {
 func TestIndependentOpenCannotEnterBusyReconnectLifetime(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := session.New(logger, nil)
-	ws := NewWSServer(logger, reg)
+	ws := newSSHTestServer(logger, reg)
 	ws.lifetimeCtx = ctx
 	wc := &wsConn{}
 	state := newConnState()

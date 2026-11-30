@@ -167,7 +167,12 @@ export type SessionIntentKind = 'key' | 'text' | 'paste' | 'mouse' | 'focus'
  */
 export type OpenWatch = (call: PendingCallView) => void
 
+export type SSHOpenDestination =
+  { profileId: string } | { host: string; user?: string; port?: number }
+
 export interface OpenAnchor {
+  /** An address-only pane being opened from its saved layout. */
+  restore?: boolean
   /**
    * The pane this session is the pipe of: the renderer-minted UUIDv7 the
    * layout chain stores (design §7). The renderer is the only end that knows
@@ -1086,8 +1091,10 @@ export class WSClient {
       const cause = raw.cause
       const wellFormed =
         cause === 'exited'
-          ? Number.isInteger(raw.status)
-          : (cause === 'interrupted' || cause === 'backend-restarted') && !('status' in raw)
+          ? Number.isInteger(raw.status) && (!('plainSSH' in raw) || raw.plainSSH === true)
+          : (cause === 'interrupted' || cause === 'backend-restarted') &&
+            !('status' in raw) &&
+            !('plainSSH' in raw)
       if (!wellFormed) return
       const exit = { ...raw, sessionId: sid, instanceId, sessionEpoch } as unknown as Exit
       this._flushAck(sid)

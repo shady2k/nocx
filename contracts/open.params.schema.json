@@ -12,6 +12,10 @@
     "xpixel": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "ypixel": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "kind": { "type": "string", "enum": ["local", "ssh"] },
+    "restore": {
+      "type": "boolean",
+      "description": "An SSH open restoring a stored pane. An address-only route keeps its own credentials and does not match a saved connection by endpoint."
+    },
     "profileId": { "type": "string", "maxLength": 128 },
     "host": {
       "type": "string",
@@ -47,6 +51,10 @@
     }
   },
   "allOf": [
+    {
+      "if": { "required": ["restore"], "properties": { "restore": { "const": true } } },
+      "then": { "required": ["kind", "paneId"], "properties": { "kind": { "const": "ssh" } } }
+    },
     {
       "description": "A port belongs to a direct-host destination: the caller chose it for the host it named. A saved connection's port is part of the connection, and a local session has no destination at all. The test is the presence of the KEY, so `profileId: \"\"` beside a port is refused too — an empty id is still the caller naming a profile branch.",
       "if": { "required": ["port"] },

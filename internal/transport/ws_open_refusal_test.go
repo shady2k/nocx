@@ -106,7 +106,7 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
+			ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
 			if err := ws.Start(ctx); err != nil {
 				t.Fatalf("start: %v", err)
 			}
@@ -147,7 +147,7 @@ func TestOpenRefusesBeforeDialingWithAReasonAUserCanAct(t *testing.T) {
 func TestARefusedOpenLeavesNoSession(t *testing.T) {
 	ctx := context.Background()
 	reg := newRegWithStub(log.NewSlogAdapter(nil))
-	ws := NewWSServer(log.NewSlogAdapter(nil), reg)
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg)
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestTheBackendOpensASessionWithNoClientAttached(t *testing.T) {
 // the extraction would have bought nothing.
 func TestTheBackendCallerMeetsTheSameRefusals(t *testing.T) {
 	ctx := context.Background()
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}

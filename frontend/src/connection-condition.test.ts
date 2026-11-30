@@ -44,7 +44,9 @@ describe('connectionCondition', () => {
     expect(
       connectionCondition(observation({ state: 'reconnecting', attempt: 2, stateMs: 10 })),
     ).toBe('reachable')
-    expect(connectionCondition(observation({ state: 'plain', stateMs: 10 }))).toBe('reachable')
+    expect(
+      connectionCondition(observation({ state: 'plain', stateMs: 10, reason: 'user-requested' })),
+    ).toBe('reachable')
   })
 
   it('takes the slow grade from the backend rather than the milliseconds', () => {

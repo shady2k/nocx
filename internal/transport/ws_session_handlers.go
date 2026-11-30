@@ -557,11 +557,17 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		YPixel: params.YPixel,
 
 		ProfileID: params.ProfileID,
+		Restore:   params.Restore,
 		Host:      params.Host,
 		User:      params.User,
 		Port:      portOrZero(params.Port),
 		Shell:     params.Shell,
 		Cwd:       params.Cwd,
+	}
+	if plain, ok := ctx.Value(panePlainOpenKey{}).(plainOpen); ok {
+		spec.OpenPlain = true
+		spec.FailedCause = plain.cause
+		spec.PreviousTarget = plain.target
 	}
 	if params.Parent != nil {
 		spec.Parent = &session.Ref{
@@ -577,10 +583,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// knows which far session this pane had, because a transport loss takes
 	// the session with it — and a pane that never adopted a helper-held shell
 	// asks for nothing, which is the ordinary local or plain replacement.
-	if rec, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); rec != nil {
+	if rec, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); rec != nil && !spec.OpenPlain {
 		if machine, ok := h.sess.(*WSServer); ok {
 			machine.paneMu.Lock()
 			spec.Reattach = rec.reconnectShell()
+			spec.PreviousTarget = rec.sshTarget
 			machine.paneMu.Unlock()
 		} else {
 			spec.Reattach = rec.reconnectShell()
@@ -612,7 +619,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// opening notice is the pane's own attempt at `resolve`; the real
 		// bind replaces it, with the helper's connection id, before a dial.
 		// A local pane has no connection to be opening.
-		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil {
 			openingGeneration = machine.notePaneOpening(params.PaneID)
 		}
 		bindCtx := ctx
@@ -628,6 +635,18 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 				paneRecord.bindingGeneration = generation
 			}
 		})
+		if openingGeneration != 0 {
+			BindPaneConnection(ctx, openingGeneration)
+			ctx = context.WithValue(ctx, paneOpeningGenerationKey{}, openingGeneration)
+		}
+		ctx = context.WithValue(ctx, paneTargetKey{}, func(target ssh.DialTarget) {
+			machine.paneMu.Lock()
+			defer machine.paneMu.Unlock()
+			if machine.paneRecords[params.PaneID] == paneRecord && bindCtx.Err() == nil {
+				paneRecord.sshTarget = &target
+			}
+		})
+
 	}
 	// takenBack records what the opener's dial answered for the rollback
 	// below: only a shell this open MADE is its to end.
@@ -661,7 +680,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// only this one, so the pane must be told the attempt ended instead of
 		// counting "Connecting" beside a startup error.
 		if machine, ok := h.sess.(*WSServer); ok && params.Kind == "ssh" &&
-			ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+			ctx.Value(paneReconnectOpenKey{}) == nil {
 			// A REFUSAL THAT ARRIVED AFTER THE REAL BIND IS ABOUT THAT
 			// BINDING (PR #900, review item 6). The provisional opening was
 			// already replaced, so settling it would leave the real one
@@ -1621,7 +1640,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 	// state, and the backend's own callers reach the same instance
 	// (nocx-dkawo.6).
 	s.opener = &sessionOpener{
-		op: openOp, resolver: s.resolver,
+		op:       openOp,
 		launcher: s.remoteLauncher, installer: s.remoteInstaller,
 		lifecycle: s.remoteLifecycle, panes: s.layoutReader(),
 		ledger: sessionLedger, helper: s.helperSessionOpener,
@@ -1760,7 +1779,7 @@ const maxShellPinRunes = 32
 // epoch is a press about a state nobody named — and neither may be null.
 func validatePaneReconnectRaw(raw json.RawMessage) string {
 	var p paneReconnectParams
-	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch"); msg != "" {
+	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch", "action"); msg != "" {
 		return msg
 	}
 	if msg := requireFields(raw, "paneId", "connectionEpoch"); msg != "" {
@@ -1775,12 +1794,15 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 	if p.ConnectionEpoch < 1 {
 		return "connectionEpoch must be at least 1"
 	}
+	if p.Action != nil && *p.Action != "open-plain" {
+		return "action must be open-plain"
+	}
 	return ""
 }
 
 func validateOpenRaw(raw json.RawMessage) string {
 	var p openParams
-	if msg := decodeObject(raw, &p, "cols", "rows", "port"); msg != "" {
+	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore"); msg != "" {
 		return msg
 	}
 	if p.Cols == 0 {
@@ -1802,6 +1824,9 @@ func validateOpenRaw(raw json.RawMessage) string {
 	// happens to branch on.
 	if p.Kind != "" && p.Kind != "ssh" && p.Kind != "local" {
 		return `kind must be "ssh", "local", or absent`
+	}
+	if p.Restore && (p.Kind != "ssh" || p.PaneID == "") {
+		return "restore requires an ssh pane"
 	}
 	if p.Kind == "ssh" && p.ProfileID == "" && p.Host == "" {
 		return "profileId or host is required for an ssh session"

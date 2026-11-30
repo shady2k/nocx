@@ -1,6 +1,32 @@
 package main
 
-import "testing"
+import (
+	"go/parser"
+	"go/token"
+	"strconv"
+	"testing"
+)
+
+func TestResolverCandidates(t *testing.T) {
+	for _, c := range []struct {
+		importPath string
+		expr       string
+		want       bool
+	}{
+		{"example.com/bridge", "bridge.Resolver().ResolveConnection", true},
+		{connectionPath, "resolver.Resolve", true},
+		{"example.com/bridge", "bridge.Resolver().Resolve", false},
+	} {
+		src := "package candidate\nimport " + strconv.Quote(c.importPath) + "\nvar open = " + c.expr
+		file, err := parser.ParseFile(token.NewFileSet(), "candidate.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mentionsTarget(file); got != c.want {
+			t.Errorf("mentionsTarget(%s with %s) = %t, want %t", c.expr, c.importPath, got, c.want)
+		}
+	}
+}
 
 // farhelperPath is the whole fence of the Ports exemption, and every way it went
 // wrong was in this one comparison: a bare prefix admitted

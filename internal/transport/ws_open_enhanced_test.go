@@ -91,7 +91,7 @@ func TestWSServer_Open_SSHProfile_RequestsIntegration(t *testing.T) {
 	opener := stubHelper(reg)
 	opener.onOpen = func(cfg session.Config) { handed = cfg }
 
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(_ string) (string, *ssh.ConnectConfig, error) {
@@ -129,7 +129,7 @@ func TestWSServer_Open_SSHDirectHost_RequestsIntegration(t *testing.T) {
 	resolver := newLauncherTestResolver()
 	resolver.add("pi@192.0.2.93", ssh.HostConfig{User: "pi", HostName: "192.0.2.93", Port: 22})
 
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithSSHConfigResolver(resolver, "/nonexistent/config"))
 	ctx := context.Background()
@@ -154,7 +154,7 @@ func TestWSServer_Open_SSHDirectHost_RejectsOptionLikeHost(t *testing.T) {
 	reg := newRegWithStub(logger)
 
 	resolver := newLauncherTestResolver()
-	ws := NewWSServer(logger, reg, WithSSHConfigResolver(resolver, "/nonexistent/config"))
+	ws := newSSHTestServer(logger, reg, WithSSHConfigResolver(resolver, "/nonexistent/config"))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

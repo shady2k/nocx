@@ -3411,6 +3411,7 @@ type openParams struct {
 	// inside the SSH auth chain from the credential store.
 	Kind      string `json:"kind,omitempty"`
 	ProfileID string `json:"profileId,omitempty"`
+	Restore   bool   `json:"restore,omitempty"`
 	// Host opens a direct SSH connection without a saved profile, and is the
 	// name the person CHOSE — a host name, an IP, or an ~/.ssh/config alias.
 	// The one resolution of what that name means (its HostName, Port,
@@ -5087,8 +5088,12 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	}
 
 	var statusPtr *int
+	var plainSSH bool
 	if cause == session.ExitExited {
 		statusPtr = &status
+		if carrier, ok := sess.(interface{ PlainSSH() bool }); ok {
+			plainSSH = carrier.PlainSSH()
+		}
 	}
 	ident := sess.Identity()
 	if err := wconn.TryNotify("exit", mustMarshal(exitNotificationParams{
@@ -5097,6 +5102,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		SessionEpoch: ident.Epoch,
 		Cause:        string(cause),
 		Status:       statusPtr,
+		PlainSSH:     plainSSH,
 	})); err != nil {
 		s.log.Debug("write exit notification", "error", err)
 	}
@@ -5132,6 +5138,7 @@ type exitNotificationParams struct {
 	SessionEpoch uint64 `json:"sessionEpoch"`
 	Cause        string `json:"cause"`
 	Status       *int   `json:"status,omitempty"`
+	PlainSSH     bool   `json:"plainSSH,omitempty"`
 }
 
 // notifyInputStalled tells the tab that its keystrokes are being dropped:

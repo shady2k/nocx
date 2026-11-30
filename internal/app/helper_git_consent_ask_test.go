@@ -11,7 +11,7 @@ package app
 // These tests exercise the decision at the seam helperGitFactory's own
 // tests already use (fakeLaneProvider, stubArtifacts): openHoldingLease
 // itself, and the pure functions it delegates to for the host-key-failure
-// half (helperConsentAskForProbeFailure, offeredHostKeyFingerprint). The
+// half (probeConsentForTest, offeredHostKeyFingerprint). The
 // wire encoding of what these return is proved separately, over the real
 // socket, in internal/transport/ws_contract_test.go.
 
@@ -322,7 +322,7 @@ func TestHelperConsentAskForProbeFailure_UnknownKeyAsksOnce(t *testing.T) {
 	modes := newTestHostModes(t)
 	probeErr := &ssh.ErrUnknownHostKey{Addr: "h:22", Fingerprint: "SHA256:offered", KeyAlgo: "ssh-ed25519"}
 
-	err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
+	err := probeConsentForTest("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
 	var ask *transport.ErrHelperConsentNeeded
 	if !errors.As(err, &ask) {
 		t.Fatalf("err = %v, want *transport.ErrHelperConsentNeeded", err)
@@ -347,7 +347,7 @@ func TestHelperConsentAskForProbeFailure_ChangedKeyAsksToo(t *testing.T) {
 	modes := newTestHostModes(t)
 	probeErr := &ssh.ErrHostKeyMismatch{Addr: "h:22", Fingerprint: "SHA256:new", Expected: "SHA256:old"}
 
-	err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
+	err := probeConsentForTest("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
 	var ask *transport.ErrHelperConsentNeeded
 	if !errors.As(err, &ask) {
 		t.Fatalf("err = %v, want *transport.ErrHelperConsentNeeded", err)
@@ -369,7 +369,7 @@ func TestHelperConsentAskForProbeFailure_AHostRecordedRawOrScriptNeverAsks(t *te
 			modes := newTestHostModes(t)
 			mustRecordHostMode(t, modes, "SHA256:offered", recorded)
 
-			if err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes); err != nil {
+			if err := probeConsentForTest("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes); err != nil {
 				t.Errorf("a host recorded %q: err = %v, want nil — it answered, so it may not be asked", recorded, err)
 			}
 		})
@@ -385,7 +385,7 @@ func TestHelperConsentAskForProbeFailure_AHostWithNoRecordAsks(t *testing.T) {
 	modes := newTestHostModes(t)
 	probeErr := &ssh.ErrUnknownHostKey{Addr: "h:22", Fingerprint: "SHA256:offered", KeyAlgo: "ssh-ed25519"}
 
-	err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
+	err := probeConsentForTest("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes)
 	var ask *transport.ErrHelperConsentNeeded
 	if !errors.As(err, &ask) {
 		t.Fatalf("err = %v, want *transport.ErrHelperConsentNeeded — a host with no record is auto, and auto is the ask", err)
@@ -402,7 +402,7 @@ func TestHelperConsentAskForProbeFailure_AHostWithNoRecordAsks(t *testing.T) {
 func TestHelperConsentAskForProbeFailure_NonHostKeyFailureNeverAsks(t *testing.T) {
 	store := consent.NewStore(log.NewSlogAdapter(discardLogger(t)), storage.NewDocumentStore(t.TempDir()), "consent.json")
 	modes := newTestHostModes(t)
-	if err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", "", errors.New("dial tcp: connection refused"), store, modes); err != nil {
+	if err := probeConsentForTest("ssh:prod-db", "h:22", "", errors.New("dial tcp: connection refused"), store, modes); err != nil {
 		t.Errorf("err = %v, want nil for a non-host-key probe failure", err)
 	}
 }
@@ -417,7 +417,11 @@ func TestHelperConsentAskForProbeFailure_AlreadyAnsweredFingerprintNeverAsksAgai
 	modes := newTestHostModes(t)
 	probeErr := &ssh.ErrUnknownHostKey{Addr: "h:22", Fingerprint: "SHA256:offered"}
 
-	if err := helperConsentAskForProbeFailure("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes); err != nil {
+	if err := probeConsentForTest("ssh:prod-db", "h:22", offeredHostKeyFingerprint(probeErr), probeErr, store, modes); err != nil {
 		t.Errorf("err = %v, want nil — this fingerprint already has an answer", err)
 	}
+}
+
+func probeConsentForTest(profileID, host, fingerprint string, probeErr error, store *consent.Store, modes *hostmode.Store) error {
+	return helperConsentAskForProbeFailure(profileID, host, fingerprint, probeErr, store, hostModeFor(modes, fingerprint))
 }

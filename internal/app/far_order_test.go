@@ -437,10 +437,9 @@ func TestDispatchClaimsSurvivePlainWinAndSettleOnTheirOwnHelper(t *testing.T) {
 	}
 
 	ops := &hostedOpeners{local: stand.local, remote: stand.remote}
-	ws := transport.NewWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry,
+	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
 		transport.WithContentDB(stand.db),
 		transport.WithHelperSessionOpener(ops),
-		transport.WithProfileResolver(farOrderResolver{}),
 		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: stand.driver, opener: stand.local}),
 	)
 	if err := ws.Start(ctx); err != nil {

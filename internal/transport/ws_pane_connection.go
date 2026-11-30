@@ -34,6 +34,7 @@ import (
 	"context"
 
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // PaneShellFailure carries the same actionable refusal as the open RPC.
@@ -106,6 +107,7 @@ type PaneConnectionKnownHosts struct {
 // this struct is the carrier.
 type PaneConnectionTransport struct {
 	State          string                    `json:"state"`
+	Reason         string                    `json:"reason,omitempty"`
 	Stage          string                    `json:"stage,omitempty"`
 	Person         string                    `json:"person,omitempty"`
 	Cause          string                    `json:"cause,omitempty"`
@@ -128,9 +130,10 @@ type PaneConnectionQuality struct {
 // every member is the backend's `none`, and the object is present so a reader
 // has one shape to read.
 type PaneConnectionAttempt struct {
-	Shown     string `json:"shown"`
-	Candidate string `json:"candidate"`
-	Reason    string `json:"reason"`
+	ProfileMatchAmbiguous bool   `json:"profileMatchAmbiguous,omitempty"`
+	Shown                 string `json:"shown"`
+	Candidate             string `json:"candidate"`
+	Reason                string `json:"reason"`
 }
 
 // PaneConnectionReconnect is the one action a person may take on this pane
@@ -190,6 +193,9 @@ type paneRecord struct {
 	busy               bool
 	registering        chan struct{}
 	connectionSequence uint64
+	failedGeneration   uint64
+	failedCause        string
+	sshTarget          *ssh.DialTarget
 	// Filled only by this open's binding callback, never by delayed notifications.
 	bindingGeneration uint64
 	// socketGone says the cancellation below came from the connection's
@@ -290,7 +296,24 @@ func (s *WSServer) bindPane(paneID string, wconn *wsConn, state *connState, para
 	_, _ = s.bindPaneForOpen(s.lifetimeCtx, paneID, wconn, state, params)
 }
 
-type paneBindingKey struct{}
+type (
+	paneBindingKey           struct{}
+	paneTargetKey            struct{}
+	paneOpeningGenerationKey struct{}
+)
+
+// NotePaneSSHTarget records the destination bound to the SSH supervisor.
+func NotePaneSSHTarget(ctx context.Context, target ssh.DialTarget) {
+	if note, ok := ctx.Value(paneTargetKey{}).(func(ssh.DialTarget)); ok {
+		note(target)
+	}
+}
+
+// PaneOpeningGeneration is the binding that the open may replace.
+func PaneOpeningGeneration(ctx context.Context) uint64 {
+	generation, _ := ctx.Value(paneOpeningGenerationKey{}).(uint64)
+	return generation
+}
 
 // BindPaneConnection associates the driver's binding with the exact open that created it.
 func BindPaneConnection(ctx context.Context, generation uint64) {
@@ -310,15 +333,14 @@ func (s *WSServer) bindPaneForOpen(ctx context.Context, paneID string, wconn *ws
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if expected, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); expected != nil && s.paneRecords[paneID] != expected {
+		return nil, errPaneNotBound
+	}
 	if s.paneRecords == nil {
 		s.paneRecords = make(map[string]*paneRecord)
 	}
 	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn == wconn && rec.busy {
-		// A FRESH SHELL FOR THIS PANE IS THIS PANE'S OWN OPEN TOO. The
-		// reconnect and "Switch to blocks" share the busy guard and the record;
-		// a fresh shell that the guard mistook for a second open would be
-		// refused with "a reconnect is already running" for work it is.
-		if ctx.Value(paneReconnectOpenKey{}) != rec && ctx.Value(paneFreshShellOpenKey{}) == nil {
+		if ctx.Value(paneReconnectOpenKey{}) != rec {
 			return nil, errPaneReconnectBusy
 		}
 		rec.params = params
@@ -460,6 +482,12 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 		rec.helperRefresh = helperRefreshOffered(p.Helper)
 		rec.reopen = p.Reconnect != nil && p.Reconnect.ReopensPane
 		rec.connectionSequence = p.ConnectionSequence
+		rec.failedGeneration = 0
+		rec.failedCause = ""
+		if p.Transport.State == "failed" {
+			rec.failedGeneration = p.Generation
+			rec.failedCause = p.Transport.Cause
+		}
 	}
 	s.paneMu.Unlock()
 }

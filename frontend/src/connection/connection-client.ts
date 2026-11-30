@@ -23,6 +23,7 @@ import type {
   OpenWatch,
   SessionHandle,
   SessionSize,
+  SSHOpenDestination,
   WSClient,
 } from '../ipc'
 import type { PaneReconnect } from '../generated/pane.reconnect'
@@ -45,14 +46,7 @@ export class ConnectionClient {
     anchor: OpenAnchor = {},
     watch?: OpenWatch,
   ): Promise<SessionHandle> {
-    return this.client.dispatcher
-      .call<OpenResult>(
-        'open',
-        { ...size, kind: 'ssh', profileId, ...paneParam(anchor) },
-        undefined,
-        { announced: watch },
-      )
-      .then((result) => this.client.adoptOpen(result, size))
+    return this.open(size, { profileId }, anchor, watch)
   }
 
   /** Open an SSH session by host or alias, resolved through ~/.ssh/config.
@@ -77,16 +71,29 @@ export class ConnectionClient {
     anchor: OpenAnchor = {},
     watch?: OpenWatch,
   ): Promise<SessionHandle> {
+    return this.open(
+      size,
+      { host, ...(user === undefined ? {} : { user }), ...(port === undefined ? {} : { port }) },
+      anchor,
+      watch,
+    )
+  }
+
+  private open(
+    size: SessionSize,
+    destination: SSHOpenDestination,
+    anchor: OpenAnchor,
+    watch?: OpenWatch,
+  ): Promise<SessionHandle> {
     return this.client.dispatcher
       .call<OpenResult>(
         'open',
         {
           ...size,
           kind: 'ssh',
-          host,
-          user,
-          ...(port !== undefined ? { port } : {}),
+          ...destination,
           ...paneParam(anchor),
+          ...(anchor.restore ? { restore: true } : {}),
         },
         undefined,
         { announced: watch },
@@ -107,10 +114,15 @@ export class ConnectionClient {
    * A press carrying anything else is about a state the person is no longer
    * looking at, and the backend refuses it with `stale connectionEpoch`.
    */
-  async reconnectPane(paneId: string, connectionEpoch: number): Promise<void> {
+  async reconnectPane(
+    paneId: string,
+    connectionEpoch: number,
+    action?: 'open-plain',
+  ): Promise<void> {
     const result = await this.client.dispatcher.call<PaneReconnect>('pane.reconnect', {
       paneId,
       connectionEpoch,
+      ...(action === undefined ? {} : { action }),
     })
     if (
       typeof result !== 'object' ||

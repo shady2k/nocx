@@ -79,7 +79,7 @@ func newTunnelHarness(t *testing.T, connector tunnel.Connector) *tunnelHarness {
 		conn = tunnelTestConnector(t, srv)
 	}
 	resolver := &fixedProfileResolver{host: srv.addr, cfg: tunnelResolveConfig(srv)}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithTunnelConnector(conn),
 		WithProfileResolver(resolver),

@@ -39,6 +39,7 @@ import (
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/diagnostics"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
@@ -111,6 +112,28 @@ type OpenSpec struct {
 	// each of those is answered by the reattacher, and a nil here means
 	// "nothing to take back" rather than "the same shell".
 	Reattach *PaneShellRef
+	// OpenPlain is set only by a press on the current failed observation.
+	OpenPlain      bool
+	FailedCause    string
+	PreviousTarget *ssh.DialTarget
+	StoredRoute    *content.SessionRoute
+	Restore        bool
+}
+
+// SSHOpenPlan is the composition root's prepared answer for one SSH open.
+type SSHOpenPlan struct {
+	Host                  string
+	ProfileID             string
+	Config                *ssh.ConnectConfig
+	HostConfig            *ssh.HostConfig
+	Plain                 *proto.PlainSSHLaunch
+	PlainReason           string
+	ProfileMatchAmbiguous bool
+}
+
+// SetSSHOpenPreparer wires the composition root before the server starts.
+func (s *WSServer) SetSSHOpenPreparer(prepare func(context.Context, OpenSpec) (SSHOpenPlan, error)) {
+	s.opener.prepareSSHOpen = prepare
 }
 
 // OpenedSession is a session that exists, together with the facts a caller
@@ -186,9 +209,9 @@ func refuseWithCause(code int, cause error) error {
 // connection and no request id, which is what makes the second caller
 // possible rather than merely intended.
 type sessionOpener struct {
-	op       capability.OpenOperation
-	resolver *resolverHolder
-	launcher ssh.RemoteLauncher
+	prepareSSHOpen func(context.Context, OpenSpec) (SSHOpenPlan, error)
+	op             capability.OpenOperation
+	launcher       ssh.RemoteLauncher
 	// installer publishes the bundle over SFTP on the direct-host path,
 	// which is the only thing that installs it now that the command carries
 	// no payload.
@@ -350,11 +373,11 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// PHASE ONE — resolve, under [config, session]. Store and vault reads
 	// only.
 	endAuth := diagnostics.Stage(ctx, diagnostics.StageAuth)
-	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, svc capability.OpenService) error {
+	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, _ capability.OpenService) error {
 		if spec.Kind != "ssh" {
 			return nil
 		}
-		return o.resolveRemote(ctx, svc, spec, &cfg)
+		return o.prepareSSH(ctx, spec, &cfg)
 	})
 	endAuth(prepareErr)
 	if prepareErr != nil {
@@ -383,7 +406,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		// does not hold it" falls through to the open below, which is the one
 		// case that justifies a replacement; "nobody could be asked" refuses
 		// the open entire, so nothing is ended, spawned or drawn.
-		if spec.Reattach != nil && o.reattacher != nil {
+		if cfg.PlainSSH == nil && spec.Reattach != nil && o.reattacher != nil {
 			taken, took, rerr := o.reattacher.ReattachPaneShell(ctx, spec, cfg)
 			if rerr != nil {
 				return rerr
@@ -532,105 +555,51 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 
 // resolveRemote fills cfg's remote half. It is phase one's whole ssh body and
 // it writes nothing outside cfg, so a refusal here has dialed nothing.
-func (o *sessionOpener) resolveRemote(ctx context.Context, svc capability.OpenService, spec OpenSpec, cfg *session.Config) error {
-	var remote *ssh.ConnectConfig
-
-	switch {
-	case spec.ProfileID != "":
-		// Profile-based resolution: look up the stored profile, resolve
-		// credentials and jump hosts through the profile resolver.
-		if _, ok := o.resolver.get(); !ok {
-			return refuse(-32603, "SSH sessions not available (no profile resolver wired)")
-		}
-		host, resolved, err := svc.Resolve(spec.ProfileID)
+func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *session.Config) error {
+	if o.prepareSSHOpen == nil {
+		return refuse(-32603, "SSH sessions not available (no connection resolver wired)")
+	}
+	if layout, ok := o.panes.(interface {
+		SSHRouteForPane(context.Context, string) (*content.SessionRoute, error)
+	}); ok && spec.PaneID != "" {
+		route, err := layout.SSHRouteForPane(ctx, spec.PaneID)
 		if err != nil {
-			log.From(ctx).Error("profile resolve failed", "profileId", spec.ProfileID, "error", err)
-			// Resolving reads the stored password, so a sealed vault
-			// surfaces here — the caller needs the reason to offer an
-			// unlock.
 			return refuseWithCause(-32603, err)
 		}
-		remote = resolved
-		// The size is deliberately NOT set here (nocx-eidfb.1): the spec
-		// carries what the caller MEASURED, and the session registry is what
-		// decides the size the channel opens at. Writing it onto the
-		// ConnectConfig as well would put the caller's number back on the
-		// path the registry's conclusion travels.
-		remote.RemoteLauncher = o.launcher
-		remote.RemoteLifecycle = o.lifecycle
-
-		log.From(ctx).Info("SSH open via profile", "profileId", spec.ProfileID, "host", host, "user", remote.User)
-
-		cfg.Kind = session.KindRemote
-		cfg.Host = host
-		cfg.Remote = remote
-		// Recorded here and nowhere else: the resolver has just accepted this
-		// id, so the association is the backend's own conclusion rather than
-		// the caller's claim.
-		cfg.ProfileID = spec.ProfileID
-		// CredentialID from the resolver: scoped revocation matches sessions
-		// by credential. Empty for sessions with no linked credential.
-		cfg.CredentialID = remote.CredentialID
-
-	case spec.Host != "":
-		// Direct host: the caller named a destination and NOTHING here
-		// decides what that name means.
-		//
-		// THERE IS NO ssh -G IN THIS BRANCH, and that is the fix rather than
-		// an omission (nocx-u0yy1). It used to resolve the name here and write
-		// the answer back into cfg.Host — so the ONE resolution that builds
-		// the dial target (ssh.RealClient.ResolveTarget, through the helper
-		// that dials) was asked about the resolved HostName instead of the
-		// alias. It answered for the ADDRESS, which has no `Port`, no
-		// `IdentityFile` and no `IdentitiesOnly` of its own, and an alias whose
-		// key or port was the whole reason it existed opened on 22 with
-		// whatever keys the machine happened to have. A second answer to "what
-		// does this name mean" was possible only because two places asked.
-		//
-		// So what travels from here is what the caller SAID: the name, the
-		// account when one was typed, and the port when one was chosen. The
-		// destination's own directives arrive from the same resolution that
-		// dials — once, about the alias.
-		remote = &ssh.ConnectConfig{
-			User: spec.User,
-			Port: spec.Port,
-			// No size: see the profile branch above — the registry decides
-			// it, and this struct carries what the caller supplied.
-			RemoteLauncher:  o.launcher,
-			RemoteInstaller: o.installer,
-			RemoteLifecycle: o.lifecycle,
-			// THE PROMPT RUNG REACHES AN UNSAVED HOST TOO (nocx-1ebrs.44).
-			// Without this line the helper's resolution saw a password-capable
-			// connection with nothing to offer: discovered keys followed by
-			// "no supported methods remain", and the connect UI showed the
-			// raw ssh error where typing `ssh` to the same host would have
-			// prompted. The saved-profile path has carried its asker since
-			// the resolver learned to (resolver.go's buildConfig); this is
-			// the same wiring at the same layer for the open that names no
-			// profile. A probe that borrows these options takes the rung
-			// back off with ssh.WithoutPasswordPrompt, appended last, so
-			// "ask a person" stays a dial's ability and never a probe's.
-			PasswordRequester: o.passwordAsk,
-		}
-
-		log.From(ctx).Info("SSH open via direct host", "host", spec.Host, "user", spec.User, "port", spec.Port)
-
-		cfg.Kind = session.KindRemote
-		cfg.Host = spec.Host
-		cfg.Remote = remote
-		// No ProfileID — this is not a saved profile. The usage tracker does
-		// not record it.
-
-	default:
-		// Unreachable from the wire: validateOpenRaw refuses an ssh open that
-		// names neither, with "profileId or host is required for an ssh
-		// session", and that is the sentence a person actually sees
-		// (ws_open_refusal_test.go). A second answer here would be a second
-		// owner of one question — so this one names the first rather than
-		// restating it, and exists only because a backend caller does not
-		// pass through the wire validator.
-		return refuse(-32602, "Invalid params: profileId or host is required for an ssh session")
+		spec.StoredRoute = route
 	}
+	plan, err := o.prepareSSHOpen(ctx, spec)
+	if err != nil {
+		var failure *openRefusal
+		if errors.As(err, &failure) {
+			return err
+		}
+		return refuseWithCause(-32603, err)
+	}
+	cfg.Kind = session.KindRemote
+	cfg.Host = plan.Host
+	cfg.ProfileID = plan.ProfileID
+	cfg.Remote = plan.Config
+	cfg.PlainSSH = plan.Plain
+	cfg.PlainSSHReason = plan.PlainReason
+	cfg.ProfileMatchAmbiguous = plan.ProfileMatchAmbiguous
+	if plan.Plain != nil {
+		cfg.PlainSSHHostConfig = plan.HostConfig
+		if !spec.OpenPlain && ctx.Value(paneReconnectOpenKey{}) != nil {
+			return refuse(-32603, "this destination needs system SSH; use Open with plain ssh or open a new tab")
+		}
+		cfg.Enhanced = false
+		return nil
+	}
+	remote := plan.Config
+	remote.HostConfigSnapshot = plan.HostConfig
+	remote.RemoteLauncher = o.launcher
+	remote.RemoteLifecycle = o.lifecycle
+	if remote.ProfileID == "" && plan.ProfileID == "" {
+		remote.RemoteInstaller = o.installer
+		remote.PasswordRequester = o.passwordAsk
+	}
+	cfg.CredentialID = remote.CredentialID
 
 	// Shell pin (nocx-pu4.1): the open may name the far shell the launcher
 	// must target. A pin beats auto-detection — a user who knows their host
@@ -761,15 +730,33 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 		return nil
 	}
 	route := &content.SessionRoute{Host: cfg.Host, ProfileID: cfg.ProfileID}
+	if plain := cfg.PlainSSH; plain != nil {
+		// The live session keeps the alias. A profile's pane records the
+		// address OpenSSH used for a new open after profile deletion.
+		route.Port, route.User = plain.Port, plain.User
+		if hc := cfg.PlainSSHHostConfig; hc != nil {
+			route.EffectiveHost = hc.HostName
+			if route.Port == 0 {
+				route.Port = hc.Port
+			}
+			if route.User == "" {
+				route.User = hc.User
+			}
+		}
+		if len(plain.Jumps) > 0 {
+			first := plain.Jumps[0]
+			route.JumpHost, route.JumpPort, route.JumpUser = first.Host, first.Port, first.User
+		}
+	}
 	if remote := cfg.Remote; remote != nil {
+		if hc := remote.HostConfigSnapshot; hc != nil {
+			route.EffectiveHost = hc.HostName
+		}
 		route.Port = remote.Port
 		route.User = remote.User
 		route.JumpHost = remote.JumpHost
 		route.JumpPort = remote.JumpPort
 		route.JumpUser = remote.JumpUser
-		if route.ProfileID == "" {
-			route.ProfileID = remote.ProfileID
-		}
 	}
 	return route
 }

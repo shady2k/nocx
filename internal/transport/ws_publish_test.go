@@ -194,7 +194,7 @@ func TestSessionPublishFailed_OverTheWireConformsToContract(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcde1")
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 				return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -240,7 +240,7 @@ func TestSessionPublishFailed_IsSilentWhenTheCopyLanded(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcde2")
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 				return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -287,7 +287,7 @@ func TestSessionPublishFailed_ReachesARendererThatAttachesLater(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcde3")
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 				return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil

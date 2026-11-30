@@ -45,6 +45,7 @@ var forbiddenSSHPackages = []string{
 	"github.com/shady2k/nocx/internal/ssh",
 	"github.com/shady2k/nocx/internal/helper/sshconn",
 	"github.com/shady2k/nocx/internal/hostconn",
+	"github.com/shady2k/nocx/internal/plainssh",
 	// The wake source and its SDK-free Darwin bridge belong only to the
 	// local helper, never the artifact written to somebody else's host.
 	"github.com/shady2k/nocx/internal/wakesource",
@@ -81,7 +82,7 @@ func TestDeployedHelperDependencyGraphHasNoSSHClient(t *testing.T) {
 // while the build does something else.
 func TestLocalHelperDependencyGraphReachesSSHClient(t *testing.T) {
 	deps := helperDependencies(t, "nocx_local_ssh")
-	for _, pkg := range []string{"golang.org/x/crypto/ssh", "github.com/shady2k/nocx/internal/ssh"} {
+	for _, pkg := range []string{"golang.org/x/crypto/ssh", "github.com/shady2k/nocx/internal/ssh", "github.com/shady2k/nocx/internal/plainssh"} {
 		if !deps[pkg] {
 			t.Fatalf("a helper built with nocx_local_ssh does not reach %s: the local artifact would link no ssh client and refuse every ssh pane", pkg)
 		}

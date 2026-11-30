@@ -11,7 +11,14 @@ package transport
 // pressed, and an unknown pane belongs to another window.
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
+
+	"github.com/gorilla/websocket"
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/session"
 )
 
 // bindTestPane gives the server a pane record for the one connection it has.
@@ -163,5 +170,104 @@ func TestPaneReconnectRefusesABadEpochShape(t *testing.T) {
 				t.Fatalf("answer = %+v, want -32602", resp)
 			}
 		})
+	}
+}
+
+func TestPaneReconnectActionShape(t *testing.T) {
+	for _, action := range []string{`null`, `""`, `"reconnect"`, `true`, `{}`} {
+		raw := json.RawMessage(`{"paneId":"pane-1","connectionEpoch":1,"action":` + action + `}`)
+		if got := validatePaneReconnectRaw(raw); got == "" {
+			t.Errorf("accepted action %s", action)
+		}
+	}
+	if got := validatePaneReconnectRaw(json.RawMessage(`{"paneId":"pane-1","connectionEpoch":1,"action":"open-plain"}`)); got != "" {
+		t.Errorf("refused open-plain: %s", got)
+	}
+}
+
+type plainPressOpener struct {
+	helperOpenTestOpener
+	call chan session.Config
+}
+
+func (o *plainPressOpener) OpenHosted(ctx context.Context, cfg session.Config, claim string) (HostedSessionOpen, bool, error) {
+	o.call <- cfg
+	BindPaneConnection(ctx, 2)
+	return o.helperOpenTestOpener.OpenHosted(ctx, cfg, claim)
+}
+
+func TestOpenPlainPressValidatesOwnerEpochAndActionOverTheWire(t *testing.T) {
+	ws, stop := newPaneConnectionServer(t)
+	defer stop()
+	registry, ok := ws.registry.(*session.Reg)
+	if !ok {
+		t.Fatal("test server registry is not a session.Reg")
+	}
+	helper := &plainPressOpener{
+		helperOpenTestOpener: helperOpenTestOpener{
+			reg: registry, id: session.ID("0123456789abcdef0123456789abcdef"),
+		},
+		call: make(chan session.Config, 2),
+	}
+	ws.opener.helper = helper
+	ws.SetSSHOpenPreparer(func(_ context.Context, spec OpenSpec) (SSHOpenPlan, error) {
+		if !spec.OpenPlain {
+			return SSHOpenPlan{}, errors.New("ordinary reconnect has no bound supervisor")
+		}
+		return SSHOpenPlan{
+			Host: spec.Host, PlainReason: "user-requested",
+			Plain: &proto.PlainSSHLaunch{Alias: spec.Host, Port: spec.Port},
+		}, nil
+	})
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+	wc := soleWSConn(t, ws)
+	foreign := connectWS(t, ws)
+	t.Cleanup(func() { _ = foreign.Close() })
+	ws.bindPane(helperOpenPane, wc, newConnState(), openParams{
+		PaneID: helperOpenPane, Kind: "ssh", Host: "workbox", Port: new(float64(2222)), Cols: 80, Rows: 24,
+	})
+	ws.paneMu.Lock()
+	ws.paneRecords[helperOpenPane].bindingGeneration = 1
+	ws.paneMu.Unlock()
+	publishTestConnection(ws, helperOpenPane, 4, "failed", nil)
+
+	params := func(epoch int, action any) map[string]any {
+		return map[string]any{"paneId": helperOpenPane, "connectionEpoch": epoch, "action": action}
+	}
+	for i, call := range []struct {
+		socket *websocket.Conn
+		params map[string]any
+	}{
+		{foreign, params(4, "open-plain")},
+		{conn, params(3, "open-plain")},
+		{conn, params(4, nil)},
+		{conn, params(4, "other")},
+		{conn, map[string]any{"paneId": helperOpenPane, "connectionEpoch": 4}},
+	} {
+		resp := vaultCall(t, call.socket, "pane.reconnect", call.params, i+10)
+		if resp.Error == nil || resp.Error.Code != -32602 {
+			t.Fatalf("unadmitted press %d: %+v", i, resp)
+		}
+	}
+	if len(helper.call) != 0 {
+		t.Fatal("an unadmitted press spawned a shell")
+	}
+	resp := vaultCall(t, conn, "pane.reconnect", params(4, "open-plain"), 20)
+	if resp.Error != nil {
+		t.Fatalf("explicit press: %+v", resp.Error)
+	}
+	validateJSON(t, loadSchema(t, "pane.reconnect.schema.json"), resp.Result, "wire system SSH registration")
+	select {
+	case cfg := <-helper.call:
+		if cfg.Kind != session.KindRemote || cfg.PlainSSH == nil || cfg.PlainSSH.Port != 2222 {
+			t.Fatalf("spawn config lost the SSH route: %+v", cfg)
+		}
+	default:
+		t.Fatal("the accepted press did not spawn a process")
+	}
+	resp = vaultCall(t, conn, "pane.reconnect", params(4, "open-plain"), 21)
+	if resp.Error == nil || resp.Error.Code != -32602 || len(helper.call) != 0 {
+		t.Fatalf("duplicate press: %+v", resp)
 	}
 }

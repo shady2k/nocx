@@ -116,6 +116,22 @@ export interface Pane {
    */
   endpoint: string | null
   /**
+   * The saved connection this pane was opened from, or null when it was not opened from one (nocx-oalo1.9.2, carrying nocx-yrgxc). A RESTORE BINDS BY THIS: the alternative is re-deriving a profile from the endpoint string, which fails for a bare IPv6 address, picks the wrong one of two connections on a host told apart by port, and silently re-binds a pane to whatever now shares the address of a profile that was deleted. A NON-NULL ID THAT NAMES NO SAVED CONNECTION IS A REAL STATE — the profile was deleted — and the reader falls back to the route beside it rather than to any other profile.
+   */
+  profileId: string | null
+  /**
+   * The host this pane applies at, as it was given: `::1` stays `::1` rather than the `[::1]` an endpoint forces on it. Null on a local pane and null where the fact was never stated — the route is stored beside the endpoint because parsing it back loses exactly this.
+   */
+  sshHost: string | null
+  /**
+   * The port this pane applies at, or null when the person stated none and ssh's own default decides. 0 is never a value here: it is the zero value of an int, not a port.
+   */
+  sshPort: number | null
+  /**
+   * The account this pane applies as, or null when the person stated none and the local account name is what ssh uses.
+   */
+  sshUser: string | null
+  /**
    * This pane's share of its tab's extent. Size is a property of the MEMBER, direction a property of the set (§5).
    */
   sizeShare: number

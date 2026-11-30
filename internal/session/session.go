@@ -20,7 +20,6 @@ import (
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/sessionid"
 	"github.com/shady2k/nocx/internal/ssh"
-	gossh "golang.org/x/crypto/ssh"
 )
 
 // ID is a session's identity. It is an ALIAS rather than a defined type
@@ -146,11 +145,18 @@ const (
 )
 
 type Config struct {
-	Kind   Kind
-	Cwd    string
-	Host   string
-	Local  *pty.Config
-	Remote *ssh.ConnectConfig
+	Kind     Kind
+	Cwd      string
+	Host     string
+	Local    *pty.Config
+	Remote   *ssh.ConnectConfig
+	PlainSSH *proto.PlainSSHLaunch
+	// PlainSSHHostConfig holds the effective route of a fresh launch.
+	PlainSSHHostConfig *ssh.HostConfig
+	// AdoptedPlainSSH comes from the helper's record for an already-running process.
+	AdoptedPlainSSH       bool
+	PlainSSHReason        string
+	ProfileMatchAmbiguous bool
 	// Cols/Rows/XPixel/YPixel are the geometry the opening CLIENT REPORTED
 	// (nocx-eidfb.1). They are a measurement, not an instruction: only a
 	// webview knows its own font metrics and pane geometry, so the client
@@ -706,7 +712,8 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	s := &realSession{
 		id: id, openedAt: openedAt, identity: Identity{InstanceID: r.instanceID, Epoch: epoch},
 		parent: cfg.Parent, kind: cfg.Kind, host: cfg.Host, cwd: resolveSessionCwd(cfg.Cwd),
-		paneID: cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
+		plainSSH: cfg.PlainSSH != nil || cfg.AdoptedPlainSSH,
+		paneID:   cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),
 	}
@@ -1157,6 +1164,7 @@ type realSession struct {
 	parent       Ref      // who opened this session; zero for a root. Written once, at construction, and never again — there is no setter, and Parent hands out a copy
 	kind         Kind
 	host         string // empty for local sessions; the remote hostname for SSH
+	plainSSH     bool
 	cwd          string
 	paneID       string    // the pane this session is the pipe of; empty for none. Written once, at construction
 	openedAt     time.Time // when the pipe was opened. Written once, at construction; see Session.OpenedAt
@@ -1285,8 +1293,10 @@ func (s *realSession) Parent() (Ref, bool) { return s.parent, !s.parent.Zero() }
 func (s *realSession) Kind() Kind          { return s.kind }
 func (s *realSession) PaneID() string      { return s.paneID }
 func (s *realSession) OpenedAt() time.Time { return s.openedAt }
-func (s *realSession) Host() string        { return s.host }
-func (s *realSession) Cwd() string         { return s.cwd }
+func (s *realSession) PlainSSH() bool      { return s.plainSSH }
+
+func (s *realSession) Host() string { return s.host }
+func (s *realSession) Cwd() string  { return s.cwd }
 
 // OwnedProcessPID exposes the launch fact to transport projections without
 // exposing a mutator on Session.
@@ -1662,7 +1672,7 @@ func (s *realSession) ShellIntegrationReason() ssh.RefusalReason {
 // (nocx-ictcq). The mapping is owned here, never by the transport, so no
 // second owner can decide what an *exec.ExitError means. Only an exit the
 // process itself reported — nil status 0, *exec.ExitError for a local shell,
-// *gossh.ExitError for a remote one — is authoritative; everything else,
+// or the helper's exit status — is authoritative; everything else,
 // including a channel that was closed before its watcher recorded, is a
 // loss, and a loss never carries a fabricated status.
 func (s *realSession) ExitOutcome() (ExitCause, int) {
@@ -1680,10 +1690,6 @@ func (s *realSession) ExitOutcome() (ExitCause, int) {
 	var ee *exec.ExitError
 	if errors.As(waitErr, &ee) {
 		return ExitExited, ee.ExitCode()
-	}
-	var se *gossh.ExitError
-	if errors.As(waitErr, &se) {
-		return ExitExited, se.ExitStatus()
 	}
 	// The helper client carries the same process code in its existing
 	// ExitStatus DTO, which implements ExitCode. This extends the established

@@ -653,28 +653,35 @@ func (rp *readoptPass) routeFor(p content.PendingSession) (string, *ssh.ConnectC
 	if cfg == nil {
 		return "", nil, errors.New("the connection this session was opened on resolved to nothing")
 	}
+	if err := checkRecordedRoute(p, host, cfg); err != nil {
+		return "", nil, err
+	}
+	return host, cfg, nil
+}
+
+func checkRecordedRoute(p content.PendingSession, host string, cfg *ssh.ConnectConfig) error {
 	// THE ROUTE MUST STILL LEAD WHERE IT LED. Host and account are compared to
 	// the binding, and the port to the route the binding recorded — a profile
 	// edited from port 22 to 2222 is a different endpoint on the same
 	// hostname, and it is exactly the edit a host-only comparison lets through.
 	if host != p.Host || cfg.User != p.Account {
-		return "", nil, fmt.Errorf(
+		return fmt.Errorf(
 			"re-adopt the session on %s: the saved connection now resolves to %s@%s, and this session is on %s@%s — refusing to adopt it against a destination nobody recorded, so its host was not asked",
 			p.Host, cfg.User, host, p.Account, p.Host)
 	}
 	if p.Route != nil && (p.Route.Port != 0 || cfg.Port != 0) && effectiveSSHPort(cfg.Port) != effectiveSSHPort(p.Route.Port) {
-		return "", nil, fmt.Errorf(
+		return fmt.Errorf(
 			"the saved connection now resolves to port %d and this session was opened on port %d, so its host was not asked",
 			effectiveSSHPort(cfg.Port), effectiveSSHPort(p.Route.Port))
 	}
 	if p.Route != nil && (cfg.JumpHost != p.Route.JumpHost ||
 		(p.Route.JumpHost != "" && (effectiveSSHPort(cfg.JumpPort) != effectiveSSHPort(p.Route.JumpPort) ||
 			(p.Route.JumpUser != "" && cfg.JumpUser != "" && cfg.JumpUser != p.Route.JumpUser)))) {
-		return "", nil, fmt.Errorf(
+		return fmt.Errorf(
 			"the saved connection now resolves through jump %q and this session was opened through %q, so its host was not asked",
 			cfg.JumpHost, p.Route.JumpHost)
 	}
-	return host, cfg, nil
+	return nil
 }
 
 // errLocalReattachRefused marks the one local failure that is NOT a failed ask:
@@ -722,14 +729,10 @@ type readoptTook struct {
 // it with a session nobody can attach. The cold path ignores the second value;
 // both are consequences of the ONE answer this function captured.
 func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSession) (sessionInventory, *readoptTook, error) {
-	return rp.readoptLocalWithMode(ctx, p, false)
+	return rp.readoptLocalWithMode(ctx, p, false, nil)
 }
 
-func (rp *readoptPass) readoptLocalLive(ctx context.Context, p content.PendingSession) (sessionInventory, *readoptTook, error) {
-	return rp.readoptLocalWithMode(ctx, p, true)
-}
-
-func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.PendingSession, liveOnly bool) (sessionInventory, *readoptTook, error) {
+func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.PendingSession, liveOnly bool, prepared *session.Config) (sessionInventory, *readoptTook, error) {
 	if rp.local == nil {
 		// No local route is wired. The caller's own `noInventory` stands, and
 		// the session is not deleted on the strength of a missing collaborator.
@@ -828,14 +831,26 @@ func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.Pendi
 		// A remote destination, carried locally. Its remote half resolves the
 		// way the remote route resolves one, because the registry adopts a
 		// KindRemote session against a ConnectConfig.
-		host, resolved, rerr := rp.routeFor(p)
+		var rerr error
+		if prepared != nil && prepared.Remote != nil && prepared.Remote.HostConfigSnapshot != nil {
+			cfg.Host, cfg.Remote, cfg.ProfileID = prepared.Host, prepared.Remote, prepared.ProfileID
+			rerr = checkRecordedRoute(p, cfg.Host, cfg.Remote)
+		} else {
+			cfg.Host, cfg.Remote, rerr = rp.routeFor(p)
+			cfg.ProfileID = p.ProfileID
+		}
 		if rerr != nil {
 			return nil, nil, rerr
 		}
 		cfg.Kind = session.KindRemote
-		cfg.Host = host
-		cfg.Remote = resolved
-		cfg.ProfileID = p.ProfileID
+	}
+	if mine.Launch != nil && p.Route != nil {
+		// A locally forked system SSH process still belongs to the saved SSH
+		// pane. The daemon owns its PTY and there is no far shell to resolve.
+		cfg.Kind = session.KindRemote
+		cfg.Host = p.Route.Host
+		cfg.ProfileID = p.Route.ProfileID
+		cfg.AdoptedPlainSSH = mine.Launch.PlainSSH
 	}
 	taken, err := rp.readopt(ctx, p, cfg, nil, rp.local, *mine)
 	if err != nil {
@@ -1256,7 +1271,7 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if cfg.Remote == nil {
 		return errors.New("re-adopted ssh pane carries no destination")
 	}
-	target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
+	target, err := o.resolvePaneTarget(ctx, cfg)
 	if err != nil {
 		return err
 	}

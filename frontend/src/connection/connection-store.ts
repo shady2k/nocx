@@ -72,10 +72,21 @@ const FAILED_CAUSES = [
   // a person presses, and that press is the pane's own open again.
   'no-channel',
 ] as const
+const PLAIN_REASONS = [
+  'typed-option',
+  'proxy-command',
+  'proxy-jump-unresolvable',
+  'certificate-file',
+  'pkcs11-provider',
+  'identity-agent',
+  'sk-identity-file',
+  'user-requested',
+] as const
 const ENDED_CAUSES = ['released', 'silence', 'tainted', 'lost-link'] as const
 const SHOWN = ['none', 'integrated', 'plain'] as const
 const CANDIDATE = ['trying', 'ready', 'failed', 'none'] as const
 const HELPER_DECIDED_REASONS = [
+  'plain-ssh',
   'consent-pending',
   'consent-denied',
   'unsupported-platform',
@@ -153,15 +164,32 @@ export function parsePaneConnection(value: unknown): PaneConnection | null {
   if (!parseShellFailure(value.shellFailure)) return null
   if (!parseTransport(value.transport)) return null
   if (!shellFailureRelations(value)) return null
+  const transport = value.transport as PaneConnection['transport']
+  if (transport.state === 'plain') {
+    const helper = value.helper as PaneConnection['helper']
+    if (
+      helper.state !== 'unavailable' ||
+      helper.reason !== 'plain-ssh' ||
+      value.quality !== undefined ||
+      value.reconnect !== undefined ||
+      value.shellFailure !== undefined
+    )
+      return null
+  }
   return value as unknown as PaneConnection
 }
 
 function parseAttempt(value: unknown): boolean {
-  if (!isRecord(value) || !onlyKeys(value, ['shown', 'candidate', 'reason'])) return false
+  if (
+    !isRecord(value) ||
+    !onlyKeys(value, ['shown', 'candidate', 'reason', 'profileMatchAmbiguous'])
+  )
+    return false
   return (
     isEnum(value.shown, SHOWN) &&
     isEnum(value.candidate, CANDIDATE) &&
-    typeof value.reason === 'string'
+    typeof value.reason === 'string' &&
+    (value.profileMatchAmbiguous === undefined || value.profileMatchAmbiguous === true)
   )
 }
 
@@ -301,7 +329,7 @@ function parseTransport(value: unknown): boolean {
     case 'ended':
       return allowedFor(['cause']) && isEnum(value.cause, ENDED_CAUSES)
     case 'plain':
-      return allowedFor([])
+      return allowedFor(['reason']) && isEnum(value.reason, PLAIN_REASONS)
     default:
       return false
   }
@@ -427,6 +455,12 @@ export class ConnectionStore {
       connectionEpoch: observation.connectionEpoch,
       endsShells: observation.reconnect.endsShells,
     }
+  }
+
+  plainOffer(): { paneId: string; connectionEpoch: number } | null {
+    const observation = this.state?.observation
+    if (this.endedAfterRestart || observation?.transport.state !== 'failed') return null
+    return { paneId: observation.paneId, connectionEpoch: observation.connectionEpoch }
   }
 
   /** Whether this store's current offer ends plain shells the head has not yet

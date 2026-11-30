@@ -158,3 +158,42 @@ func TestSwapSessionPaneMovesThePaneAndLeavesTheOldRowForTeardown(t *testing.T) 
 		t.Fatal("a swap from a row that no longer names the pane succeeded")
 	}
 }
+
+func TestBindSpawnedSessionKeepsTheExplicitProfileForPaneRestore(t *testing.T) {
+	db, led, _ := newLedgerAt(t)
+	ctx := t.Context()
+	seedWorkspace(t, db.Layout(), "ws-ssh", "tab-ssh", "initial-pane")
+	pane := content.Pane{
+		ID: "pane-ssh", TabID: "tab-ssh", Cwd: "/", Kind: content.PaneSSH, SizeShare: 1,
+		Endpoint: str("deploy@workbox"), SSHHost: str("workbox"), ProfileID: str("original-profile"),
+	}
+	if _, err := db.Layout().CreatePane(ctx, pane); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(id, profile string, port int) {
+		t.Helper()
+		if err := led.BindSpawnedSession(ctx, content.Session{
+			ID: id, PaneID: pane.ID, ProfileID: profile,
+			Route: &content.SessionRoute{Host: "workbox", ProfileID: profile, User: "deploy", Port: port},
+		}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind("first", "original-profile", 2222)
+	bind("replacement", "different-profile", 3333)
+	panes, err := db.Layout().Panes(ctx, pane.TabID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, saved := range panes {
+		if saved.ID != pane.ID {
+			continue
+		}
+		if saved.ProfileID == nil || *saved.ProfileID != "original-profile" ||
+			saved.SSHPort == nil || *saved.SSHPort != 2222 {
+			t.Fatalf("restore identity changed: %+v", saved)
+		}
+		return
+	}
+	t.Fatal("missing SSH pane")
+}

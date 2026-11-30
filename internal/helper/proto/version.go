@@ -520,4 +520,5 @@ package proto
 // spawned. The field is optional on the wire and the reply says which it is,
 // which is why only a generation that knows the key can be trusted with the
 // rollback — hence the bump.
-const Version = "41"
+// Version 42 adds the local helper's typed system SSH launch to spawn.
+const Version = "42"

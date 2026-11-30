@@ -27,6 +27,10 @@
           "type": "string",
           "const": "exited"
         },
+        "plainSSH": {
+          "description": "The system OpenSSH process supplied this exit status.",
+          "const": true
+        },
         "status": {
           "description": "The shell's exit status (0-255; the sign-extended form of a signal death is not an exit status and is not sent as one).",
           "type": "integer"

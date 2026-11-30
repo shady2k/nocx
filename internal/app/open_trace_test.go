@@ -105,8 +105,7 @@ func TestAFarOpenThatNeverAnswersNamesItsStageAndWhoClosedIt(t *testing.T) {
 	reg.tools = &fakeFarTools{}
 
 	rec := diagnostics.NewRecorder()
-	ws := transport.NewWSServer(appLog, reg.registry,
-		transport.WithProfileResolver(traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))}),
+	ws := newSSHTestWSServer(appLog, reg.registry, traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))},
 		transport.WithHelperSessionOpener(registryOpener{reg: reg, binding: binding}),
 		transport.WithLifecyclePublisher(pub),
 		transport.WithDiagnostics(rec, traceProvider{}),
@@ -281,8 +280,7 @@ func TestAFarOpensRecordNamesTheProbeAndTheHold(t *testing.T) {
 	reg.tools = &fakeFarTools{}
 	destination := proto.SSHDestination{Host: traceHost, Port: tracePort, User: traceUser}
 	binding := serveFarShellFixture(t, reg, provider, destination)
-	ws := transport.NewWSServer(appLog, reg.registry,
-		transport.WithProfileResolver(traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))}),
+	ws := newSSHTestWSServer(appLog, reg.registry, traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))},
 		transport.WithHelperSessionOpener(registryOpener{reg: reg, binding: binding}),
 	)
 	if err := ws.Start(t.Context()); err != nil {

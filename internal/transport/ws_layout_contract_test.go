@@ -209,10 +209,14 @@ func TestLayoutOverTheWireConformsToContract(t *testing.T) {
 
 	// The SPLIT: a second pane into a tab that already exists. A tab's first
 	// pane arrives with the tab, so this is the only shape panes.create has.
+	// It carries the saved connection and the route beside the endpoint
+	// (nocx-oalo1.9.2), so the schema is driven with every non-null value a
+	// restored pane depends on rather than with the plainest ssh row.
 	validateJSON(t, loadSchema(t, "panes.create.schema.json"),
 		mustLayoutCall(t, conn, "panes.create", map[string]any{
 			"id": paneID4, "tabId": tabID1, "cwd": "/srv", "kind": "ssh",
-			"endpoint": "deploy@srv-01:22", "sizeShare": 0.5,
+			"endpoint": "deploy@srv-01:2222", "profileId": "profile-srv-01",
+			"sshHost": "srv-01", "sshPort": 2222, "sshUser": "deploy", "sizeShare": 0.5,
 		}, 13),
 		"panes.create result (ssh)")
 	validateJSON(t, loadSchema(t, "panes.move.schema.json"),

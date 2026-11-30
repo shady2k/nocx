@@ -126,10 +126,9 @@ func newPortsFarStand(t *testing.T, mode hostmode.Mode, absent bool) *portsFarSt
 	reg := session.New(logger, nil)
 	sched := discovery.NewScheduler(far, logger, nil)
 	t.Cleanup(func() { _ = sched.Close() })
-	ws := transport.NewWSServer(logger, reg,
+	ws := newSSHTestWSServer(logger, reg, traceResolver{host: "far.example"},
 		transport.WithDiscoveryScheduler(sched),
 		transport.WithHelperSessionOpener(portsShellOpener{reg: reg}),
-		transport.WithProfileResolver(traceResolver{host: "far.example"}),
 		transport.WithSSHConfigResolver(refusingOracle{cfg: ssh.HostConfig{HostName: "far.example", User: "tester", Port: 22}}, ""),
 		transport.WithGitRegistry(gitregistry.New()),
 		transport.WithGitRepoFactory(gitlocal.NewFactory()),

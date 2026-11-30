@@ -67,6 +67,7 @@ type ProcessGroupSignaller interface {
 // command — host.Register refuses argv-shaped params, and this is the same
 // rule one layer in.
 type SpawnRequest struct {
+	PlainSSH *proto.PlainSSHLaunch
 	// Agents is the enabled agent set the launched shell's wrappers are
 	// generated from (nocx-t5e7d), carried from the request that asked for the
 	// pane and never resolved here: this process must not read the app

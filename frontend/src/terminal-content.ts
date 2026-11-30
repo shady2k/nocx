@@ -127,7 +127,6 @@ import {
 } from './scrollback/blocks'
 import { KIND_LABELS } from './secret-kind'
 import { NATIVE_RESTORE_COMMAND } from './native-mode'
-import { isInteractiveTransition, extractDestination } from './ssh-transition'
 import { shouldCopy, type ClipboardAccess, type ClipboardGate } from './clipboard'
 import { attachTerminalLinks, type TerminalLinksHandle } from './terminal-links'
 import type { ClipboardBanner } from './banner'
@@ -2639,6 +2638,7 @@ export class TerminalContent extends BasePaneContent {
        *  (nocx-ouru5.1.2). It names the tab and the composer's place line
        *  beside the host; absent keeps the host alone. */
       name?: string
+      restore?: boolean
     },
     /** The optional host callbacks, NAMED. They used to be four trailing
      *  positional parameters, and a caller that skipped the middle two put
@@ -2729,8 +2729,17 @@ export class TerminalContent extends BasePaneContent {
    * Read-only and unparsed: the caller hands it straight back to buildSSHPane,
    * which is the one place that decides what an ssh pane is opened with.
    */
-  sshOptions(): { profileId: string; host: string; user?: string; port?: number } | null {
-    return this.sshOpts ?? null
+  sshOptions(): {
+    profileId: string
+    host: string
+    user?: string
+    port?: number
+    name?: string
+  } | null {
+    if (!this.sshOpts) return null
+    const route = { ...this.sshOpts }
+    delete route.restore
+    return route
   }
 
   get portsTargetId(): string | null {
@@ -3466,7 +3475,7 @@ export class TerminalContent extends BasePaneContent {
         // not decide which one was meant — the parser and the endpoint kept
         // them apart (ALX-999/ALX-1005).
         this.sshOpts.port,
-        anchor,
+        { ...anchor, ...(anchor.paneId && this.sshOpts.restore ? { restore: true } : {}) },
         this._watchOpeningCall,
       )
     } finally {
@@ -3654,6 +3663,7 @@ export class TerminalContent extends BasePaneContent {
     this._connectionHead = mountConnectionHead(target, {
       store: this._connectionStore,
       onReconnect: () => void this.reconnectFromHead(),
+      onOpenPlain: (paneId, epoch) => void this.openPlainFromHead(paneId, epoch),
       // The axis action is the backend's offer; this layer only presses it
       // with the epoch the button was drawn from, and the redial is observed
       // on the next pane.connection. A refusal is a stale press — the newer
@@ -5629,6 +5639,21 @@ export class TerminalContent extends BasePaneContent {
     }
   }
 
+  private async openPlainFromHead(paneId: string, epoch: number): Promise<void> {
+    if (this._disposed) return
+    try {
+      await this._connectionClient.reconnectPane(paneId, epoch, 'open-plain')
+    } catch (err) {
+      const offer = this._connectionStore.plainOffer()
+      if (offer?.connectionEpoch === epoch) {
+        this._connectionHead?.note(err instanceof Error ? err.message : String(err))
+        this._connectionHead?.releasePress()
+      } else {
+        showToast({ level: 'danger', message: err instanceof Error ? err.message : String(err) })
+      }
+    }
+  }
+
   /**
    * The one question a Reconnect press may have to ask (design §5.4).
    *
@@ -6540,6 +6565,8 @@ export class TerminalContent extends BasePaneContent {
       this.hooks.onPaneObservationChange?.(observation.state, observation.children ?? [])
     })
     session.onExit((exit) => {
+      // The previous shell may finish tearing down after a pane swap.
+      if (this._bind !== sessionBind || this.session !== session || this._disposed) return
       // The handle delivers the backend's session end. The store keeps the
       // explicit restart verdict separate from connection observations, so
       // the head can offer ordinary open again without inventing a binding.
@@ -6568,6 +6595,11 @@ export class TerminalContent extends BasePaneContent {
       this.hooks.onActiveOriginChange?.()
       this._projections?.reset()
       this.lifecycle.reset()
+      if (exit.cause === 'exited' && exit.plainSSH === true && exit.status !== 0) {
+        this.scrollback?.blockManager.releaseHeldRows()
+        this._connectionHead?.setPlainExitStatus(exit.status)
+        return
+      }
       if (exit.cause === 'interrupted' || exit.cause === 'backend-restarted') {
         // AND THE HELD ROWS COME BACK (nocx-djx1u). The running block's body
         // holds the rows its painted screen has not passed; the screen that
@@ -6604,9 +6636,7 @@ export class TerminalContent extends BasePaneContent {
       this._projections?.reset()
       this.lifecycle.reset()
     })
-    // A LIVE SESSION MEANS THE PANE IS NOT EXITED, whatever an old handle's
-    // late exit said while this bind was wiring. The recovery guard belongs to
-    // the bind that opened it, so the new bind starts with none.
+    // The recovery guard belongs to the session binding that opened it.
     this._sessionExited = false
     this._recoveryAcking = false
     this._recoveryAckClaim = null
@@ -12973,163 +13003,5 @@ export class TerminalContent extends BasePaneContent {
       level: 'danger',
       message: failure.message ?? 'Could not resolve the command. It was not sent.',
     })
-  }
-
-  // ── Connection offer on hand-typed ssh block (nocx-pu4.7) ─────────────
-
-  /** After a block freezes, offer to save the destination as a managed
-   *  connection — but only for an interactive ssh to a host that is NOT
-   *  already a saved profile and NOT previously dismissed. The receipt
-   *  follows the BlockReceipt contract: block-attached, non-modal, no
-   *  focus steal, no expiry. */
-  private async _maybeOfferConnection(): Promise<void> {
-    if (!this.profileClient) return
-    const blocks = this.scrollback?.blockManager.blocks
-    if (!blocks || blocks.length === 0) return
-
-    const last = blocks[blocks.length - 1]
-    if (!isInteractiveTransition(last.command)) return
-
-    const dest = extractDestination(last.command)
-    if (!dest) return
-
-    // Already a saved profile? No offer.
-    if (await this._isKnownProfile(dest)) return
-
-    // Already dismissed? No offer.
-    if (await this._isDismissed(dest)) return
-
-    // Already showing for this destination on another block? No duplicate.
-    for (const [, r] of this.receipts) {
-      if (r instanceof BlockReceipt) continue
-    }
-
-    const hostPart = dest.includes('@') ? dest.split('@')[1] : dest
-
-    const receipt = BlockReceipt.forConnection(
-      dest,
-      hostPart,
-      {
-        onSave: (name) => void this._saveConnection(dest, name, last.el, receipt),
-        onDismiss: () => void this._dismissConnectionOffer(dest, last.el, receipt),
-      },
-      blockReceiptLabels(),
-    )
-
-    this.receipts.set(last.el, receipt)
-    this.receiptBlockEl = last.el
-    receipt.mount(last.el)
-  }
-
-  /** Check whether a destination already has a saved SSH profile. */
-  private async _isKnownProfile(dest: string): Promise<boolean> {
-    if (!this.profileClient) return false
-    try {
-      const profiles = await this.profileClient.listProfiles()
-      // A destination "user@host" matches a profile whose host equals the
-      // host part, or user@host equals host (quick-connect profiles).
-      const hostPart = dest.includes('@') ? dest.split('@')[1] : dest
-      return profiles.some(
-        (p) => p.type === 'ssh' && (p.options.host === dest || p.options.host === hostPart),
-      )
-    } catch {
-      // Fail-open: if we cannot list profiles, do not nag.
-      return true
-    }
-  }
-
-  // ── Dismissal persistence via settings (nocx-pu4.7) ──────────────────
-
-  private static readonly DISMISSED_KEY = 'nocx.connectionOffers.dismissed'
-  private _dismissedCache: Set<string> | null = null
-
-  /** Load dismissed destinations from settings. Cached per tab: a new tab
-   *  picks up the latest value at its first ssh. */
-  private async _loadDismissed(): Promise<Set<string>> {
-    if (this._dismissedCache) return this._dismissedCache
-    if (!this.profileClient) return new Set()
-    try {
-      const snap = await this.profileClient.getSnapshot()
-      const raw = snap.values[TerminalContent.DISMISSED_KEY]
-      if (typeof raw === 'string') {
-        this._dismissedCache = new Set(JSON.parse(raw) as string[])
-        return this._dismissedCache
-      }
-    } catch {
-      // Settings unavailable — no persisted dismissals, but the offer
-      // can still be made and dismissed for this session.
-    }
-    this._dismissedCache = new Set()
-    return this._dismissedCache
-  }
-
-  private async _isDismissed(dest: string): Promise<boolean> {
-    const dismissed = await this._loadDismissed()
-    return dismissed.has(dest)
-  }
-
-  private async _persistDismissal(dest: string): Promise<void> {
-    if (!this.profileClient) return
-    const dismissed = await this._loadDismissed()
-    dismissed.add(dest)
-    try {
-      await this.profileClient.setSetting(
-        TerminalContent.DISMISSED_KEY,
-        JSON.stringify([...dismissed]),
-      )
-    } catch {
-      // Settings write failed — the destination is still dismissed for
-      // this session, but will be offered again on restart.
-    }
-  }
-
-  private async _dismissConnectionOffer(
-    dest: string,
-    blockEl: HTMLElement,
-    receipt: BlockReceipt,
-  ): Promise<void> {
-    await this._persistDismissal(dest)
-    receipt.destroy()
-    this.receipts.delete(blockEl)
-    if (this.receiptBlockEl === blockEl) this.receiptBlockEl = null
-    showToast({
-      level: 'info',
-      message: `Dismissed — ${dest} will not be offered again as a connection.`,
-    })
-  }
-
-  private async _saveConnection(
-    dest: string,
-    name: string,
-    blockEl: HTMLElement,
-    receipt: BlockReceipt,
-  ): Promise<void> {
-    if (!this.profileClient) return
-    try {
-      const hostPart = dest.includes('@') ? dest.split('@')[1] : dest
-      const userPart = dest.includes('@') ? dest.split('@')[0] : undefined
-      const profile = await this.profileClient.createProfile({
-        id: '',
-        type: 'ssh',
-        name,
-        options: {
-          host: hostPart,
-          ...(userPart ? { user: userPart } : {}),
-        },
-      })
-      receipt.destroy()
-      this.receipts.delete(blockEl)
-      if (this.receiptBlockEl === blockEl) this.receiptBlockEl = null
-      showToast({
-        level: 'success',
-        message: `Saved "${profile.name}" as a connection.`,
-      })
-    } catch (err) {
-      showToast({
-        level: 'danger',
-        message: `Could not save connection: ${err instanceof Error ? err.message : String(err)}`,
-      })
-      receipt.markFailed(`conn-offer:${dest}`, 'could not save — try again')
-    }
   }
 }

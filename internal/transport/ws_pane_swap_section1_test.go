@@ -5,8 +5,7 @@ package transport
 // The open order keeps its first winner hidden until the transport accepts the
 // answer; a refused open ends ITS order and nothing else; a pane whose shell
 // died before a channel was granted answers failed(no-channel) on the real
-// binding and accepts the pane's own reopen; and "Switch to blocks" opens a new
-// shell without claiming the running one back.
+// binding and accepts the pane's own reopen.
 
 import (
 	"context"
@@ -74,7 +73,7 @@ func TestPlainWinnerSurvivesWebSocketReattach(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
 	opener := &plainAcceptOpener{reg: reg}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -164,7 +163,7 @@ func TestRealBindingNoChannelReopensOverTheWire(t *testing.T) {
 	sink := &snapshotSink{}
 	driver.SetPublisher(sink.add)
 	opener := &noChannelBindingOpener{driver: driver}
-	ws := NewWSServer(logger, session.New(logger, nil),
+	ws := newSSHTestServer(logger, session.New(logger, nil),
 		WithHelperSessionOpener(opener),
 		WithPaneConnectionPolicy(openingOwner{driver: driver}),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -198,103 +197,6 @@ func TestRealBindingNoChannelReopensOverTheWire(t *testing.T) {
 	opener.mu.Unlock()
 	if calls != 2 {
 		t.Fatalf("the reopen asked the host %d times, want the second attempt", calls)
-	}
-}
-
-// freshShellOpener adopts a NEW shell for the pane and never asks the running
-// one back.
-type freshShellOpener struct {
-	reg    *session.Reg
-	driver *panedriver.Driver
-	mu     sync.Mutex
-}
-
-func (o *freshShellOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
-	generation := o.driver.Bind(cfg.PaneID, "conn-a")
-	BindPaneConnection(ctx, generation)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	sess, err := o.reg.Adopt(ctx, cfg, "fedcba9876543210fedcba9876543299", &helperOpenTestChannel{done: make(chan struct{})})
-	if err != nil {
-		return HostedSessionOpen{}, true, err
-	}
-	return HostedSessionOpen{Session: sess, Generation: "gen-fresh"}, true, nil
-}
-
-// countingReattacher fails the test if a fresh shell asks for the running one.
-type countingReattacher struct {
-	mu    sync.Mutex
-	calls int
-}
-
-func (r *countingReattacher) ReattachPaneShell(context.Context, OpenSpec, session.Config) (PaneShellReattach, bool, error) {
-	r.mu.Lock()
-	r.calls++
-	r.mu.Unlock()
-	return PaneShellReattach{}, false, nil
-}
-
-// TestSwitchToBlocksSpawnsAndClosesOnlyTheOldPlainSID is ADR-bdq2sbjy's action:
-// the shell on screen is alive, so the press must NOT claim it back — it opens
-// a new shell and ends only the old plain one once the replacement is accepted.
-func TestSwitchToBlocksSpawnsAndClosesOnlyTheOldPlainSID(t *testing.T) {
-	ctx, logger := logtest.New(t)
-	reg := newRegWithStub(logger)
-	driver := panedriver.New("instance-1", logger)
-	opener := &freshShellOpener{reg: reg, driver: driver}
-	ws := NewWSServer(logger, reg,
-		WithHelperSessionOpener(opener),
-		WithPaneConnectionPolicy(openingOwner{driver: driver}),
-		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
-			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
-		}}))
-	if err := ws.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ws.Stop(ctx) })
-	reattacher := &countingReattacher{}
-	ws.SetPaneShellReattacher(reattacher)
-
-	// THE SHELL ON SCREEN: adopted for this pane, recorded by the pane record.
-	oldID := session.ID("0123456789abcdef0123456789abcd01")
-	old, err := reg.Adopt(ctx, session.Config{Kind: session.KindLocal, PaneID: helperOpenPane, Cols: 80, Rows: 24}, oldID, &helperOpenTestChannel{done: make(chan struct{})})
-	if err != nil {
-		t.Fatalf("adopt the shell on screen: %v", err)
-	}
-	const generation = uint64(7)
-	conn := connectWS(t, ws)
-	defer func() { _ = conn.Close() }()
-	wconn := soleWSConn(t, ws)
-	ws.paneMu.Lock()
-	if ws.paneRecords == nil {
-		ws.paneRecords = make(map[string]*paneRecord)
-	}
-	ws.paneRecords[helperOpenPane] = &paneRecord{
-		wconn: wconn, state: newConnState(), params: openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24},
-		ctx: context.Background(), connectionID: "conn-1", bindingGeneration: generation,
-	}
-	ws.paneMu.Unlock()
-
-	if openErr := ws.OpenNewShellPane(ctx, helperOpenPane, generation); openErr != nil {
-		t.Fatalf("Switch to blocks: %v", openErr)
-	}
-	// THE OLD PLAIN SHELL IS THE ONLY ONE ENDED.
-	if _, getErr := reg.Get(old.ID()); getErr == nil {
-		t.Fatal("the shell on screen survived the switch: the press opened a second shell beside it")
-	}
-	newSess, err := reg.Get("fedcba9876543210fedcba9876543299")
-	if err != nil {
-		t.Fatalf("the new shell is not in the registry: %v", err)
-	}
-	if pub, ok := newSess.(interface{ Published() bool }); ok && !pub.Published() {
-		t.Fatal("the new shell is hidden")
-	}
-	// AND THE RUNNING SHELL WAS NEVER CLAIMED BACK.
-	reattacher.mu.Lock()
-	calls := reattacher.calls
-	reattacher.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("Switch to blocks asked the helper to take the running shell back %d times", calls)
 	}
 }
 

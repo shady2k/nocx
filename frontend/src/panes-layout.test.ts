@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { NameColourDraft } from './name-colour-dialog'
 import { applyRestoreOnStartup } from './restore-setting'
+// Load the pane UI during collection, before measuring restore behavior.
+import './panes'
 import { LayoutStore } from './layout/layout-store'
 import {
   resetSessionCounter,
@@ -10,6 +12,7 @@ import {
   makeLayoutBackend,
   makeLayoutStore,
   makeUIStateBackend,
+  noRoute,
 } from './test-support/panes-fixtures'
 import type { SSHProfile } from './profiles'
 import type { Tab as LayoutTab } from './generated/layout.read'
@@ -71,12 +74,26 @@ async function seededBackend({ decorate = true } = {}): Promise<
   await backend.createTab({
     id: 'tab-a',
     workspaceId: 'workspace:default',
-    firstPane: { id: 'pane-a', cwd: '/repos/nocx', kind: 'local', endpoint: null, sizeShare: 1 },
+    firstPane: {
+      id: 'pane-a',
+      cwd: '/repos/nocx',
+      kind: 'local',
+      endpoint: null,
+      ...noRoute,
+      sizeShare: 1,
+    },
   })
   await backend.createTab({
     id: 'tab-b',
     workspaceId: 'workspace:default',
-    firstPane: { id: 'pane-b', cwd: '/srv', kind: 'local', endpoint: null, sizeShare: 1 },
+    firstPane: {
+      id: 'pane-b',
+      cwd: '/srv',
+      kind: 'local',
+      endpoint: null,
+      ...noRoute,
+      sizeShare: 1,
+    },
   })
   if (decorate) {
     await backend.renameTab('tab-b', 'release')
@@ -873,16 +890,37 @@ describe('restore.onStartup decides what the window opens with', () => {
 // it always was, and a reconnect that fails keeps its pane and says why.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** A chain holding one stored connection at `endpoint`, plus a local tab. */
+/** A chain holding one stored connection: `endpoint`, plus the saved
+ *  connection and route the row now carries (nocx-oalo1.9.2). The default row
+ *  is a pane opened from `savedProfile()` below; pass `noRoute` alone for a
+ *  hand-typed destination, and a different `profileId` for the deleted-profile
+ *  case. */
 async function backendWithAnSSHRow(
   endpoint = 'deploy@srv-01:22',
   id = 'pane-ssh',
+  route: {
+    profileId?: string | null
+    sshHost?: string | null
+    sshPort?: number | null
+    sshUser?: string | null
+  } = {},
 ): Promise<ReturnType<typeof makeLayoutBackend>> {
   const backend = makeLayoutBackend()
   await backend.createTab({
     id: `tab-${id}`,
     workspaceId: 'workspace:default',
-    firstPane: { id, cwd: '/srv', kind: 'ssh', endpoint, sizeShare: 1 },
+    firstPane: {
+      id,
+      cwd: '/srv',
+      kind: 'ssh',
+      endpoint,
+      profileId: 'profile-srv-01',
+      sshHost: 'srv-01',
+      sshPort: 22,
+      sshUser: 'deploy',
+      ...route,
+      sizeShare: 1,
+    },
   })
   return backend
 }
@@ -908,7 +946,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     applyRestoreOnStartup(true)
   })
 
-  it('reconnects through the saved connection its endpoint names', async () => {
+  it('reconnects through the saved connection the row names', async () => {
     const backend = await backendWithAnSSHRow()
     const { bar, client } = await mountPaneManager(
       undefined,
@@ -922,9 +960,9 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
 
     // The tab is on screen — the row used to be adopted by nothing at all.
     await vi.waitFor(() => expect(stripTabs(bar)).toHaveLength(1))
-    // Through the PROFILE, so the port, the auth bindings and the jump host
-    // the connection was opened with come back with it. The chain stores an
-    // endpoint and no profile; this is where the two are matched.
+    // THROUGH THE PROFILE THE ROW NAMED — not one this code found by matching
+    // the endpoint string (nocx-yrgxc). The row is the record; the id is the
+    // only part of it a second profile on the same host cannot imitate.
     await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
     const [, profileId, anchor] = client.openSSHSession.mock.calls[0] as unknown[]
     expect(profileId).toBe('profile-srv-01')
@@ -936,8 +974,39 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect(client.openSession).not.toHaveBeenCalled()
   })
 
-  it('reconnects through the host when no saved connection is that endpoint', async () => {
-    const backend = await backendWithAnSSHRow('ops@srv-02:22')
+  it('reopens a bare IPv6 host the way it was opened, and binds the profile by id', async () => {
+    // `::1` and `[::1]` are one host spelled twice: the endpoint carries the
+    // bracketed form and the profile was saved against the bare one, so the
+    // string match never found it and the pane came back without its key.
+    const backend = await backendWithAnSSHRow('deploy@[::1]:2222', 'pane-v6', {
+      profileId: 'profile-srv-01',
+      sshHost: '::1',
+      sshPort: 2222,
+      sshUser: 'deploy',
+    })
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile({ host: '::1', port: 2222 })],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
+    expect(client.openSSHSession.mock.calls[0][1]).toBe('profile-srv-01')
+    expect(client.openSSHSessionByHost).not.toHaveBeenCalled()
+  })
+
+  it('reconnects through the host when the row names no connection', async () => {
+    // A hand-typed destination, and a row recorded before the column existed:
+    // `profileId` is null and the route is what was typed, or — when even that
+    // is absent — what the endpoint still says.
+    const backend = await backendWithAnSSHRow('ops@srv-02:22', 'pane-ssh', {
+      ...noRoute,
+      sshHost: 'srv-02',
+    })
     const { client } = await mountPaneManager(
       undefined,
       undefined,
@@ -948,8 +1017,6 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       [savedProfile()],
     )
 
-    // An alias or a bare host never had a profile — it is reopened the way it
-    // was opened, through ~/.ssh/config on the backend.
     await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
     const [, host, user, anchor] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
     expect(host).toBe('srv-02')
@@ -964,7 +1031,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
   // out of it, but the open used to carry the host and the account only, so
   // the pane came back on 22 (ALX-999/ALX-1005).
   it('reopens on the port the stored endpoint names', async () => {
-    const backend = await backendWithAnSSHRow('ops@srv-02:2222')
+    const backend = await backendWithAnSSHRow('ops@srv-02:2222', 'pane-ssh', { ...noRoute })
     const { client } = await mountPaneManager(
       undefined,
       undefined,
@@ -987,7 +1054,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
   // the synthetic endpoint older rows carry for every destination, so nobody
   // could tell the person's 22 from the default.
   it('reopens a prefixed destination with no port key when it names none', async () => {
-    const backend = await backendWithAnSSHRow('ssh://workbox')
+    const backend = await backendWithAnSSHRow('ssh://workbox', 'pane-ssh', { ...noRoute })
     const { client } = await mountPaneManager(
       undefined,
       undefined,
@@ -1006,7 +1073,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
   })
 
   it('reopens a prefixed :22 as the chosen port, never as a saved profile', async () => {
-    const backend = await backendWithAnSSHRow('ssh://deploy@workbox:22')
+    const backend = await backendWithAnSSHRow('ssh://deploy@workbox:22', 'pane-ssh', { ...noRoute })
     const { client } = await mountPaneManager(
       undefined,
       undefined,
@@ -1029,7 +1096,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
   })
 
   it('does not invent a port for an older row that spells none', async () => {
-    const backend = await backendWithAnSSHRow('workbox')
+    const backend = await backendWithAnSSHRow('workbox', 'pane-ssh', { ...noRoute })
     const { client } = await mountPaneManager(undefined, undefined, undefined, undefined, {
       store: makeLayoutStore(backend).store,
       backend,
@@ -1041,12 +1108,17 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect('port' in (params as Record<string, unknown>)).toBe(false)
   })
 
-  it('does not take a profile that merely shares the host', async () => {
-    // `srv-01:22` and `deploy@srv-01:22` are two destinations. A profile is
-    // the one this pane was opened from only when its canonical identity IS
-    // the stored endpoint — otherwise the reconnect would log in as somebody
-    // the pane never logged in as.
-    const backend = await backendWithAnSSHRow('srv-01:22')
+  it('does not take a connection that merely shares the address', async () => {
+    // A row with no `profileId` was not opened from a connection, whatever
+    // sits in the store at that address — `srv-01:22` and `deploy@srv-01:22`
+    // are two destinations, and borrowing either one's credentials would log
+    // in as somebody the pane never logged in as.
+    const backend = await backendWithAnSSHRow('srv-01:22', 'pane-ssh', {
+      profileId: null,
+      sshHost: 'srv-01',
+      sshPort: 22,
+      sshUser: null,
+    })
     const { client } = await mountPaneManager(
       undefined,
       undefined,
@@ -1058,6 +1130,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     )
 
     await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    expect(client.openSSHSessionByHost.mock.calls[0][0]).toMatchObject({ restore: true })
     expect(client.openSSHSessionByHost.mock.calls[0][1]).toBe('srv-01')
     expect(client.openSSHSessionByHost.mock.calls[0][2]).toBeUndefined()
     expect(client.openSSHSession).not.toHaveBeenCalled()
@@ -1067,7 +1140,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
   // prefix exists so a restore can tell a chosen 22 from the default; a toast
   // that repeated it would be showing our storage format where a host belongs.
   it('does not show the storage prefix when a direct-host reopen fails', async () => {
-    const backend = await backendWithAnSSHRow('ssh://deploy@srv-01:22')
+    const backend = await backendWithAnSSHRow('ssh://deploy@srv-01:22', 'pane-ssh', { ...noRoute })
     const client = makeClient()
     const down = new Error('ssh: connect to host srv-01 port 22: no route to host')
     client.openSSHSessionByHost.mockRejectedValue(down)
@@ -1093,6 +1166,86 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       (call) => (call[0] as { message?: string }).message ?? '',
     )
     expect(messages.join('\n')).not.toContain('ssh://')
+  })
+
+  it('falls back to the stored route when the connection it names was deleted, never to a lookalike', async () => {
+    // The third regression the column exists for: `prod` was deleted and
+    // `staging` was made on the same host. A string match would hand the pane
+    // `staging`'s credentials and say nothing about it.
+    const backend = await backendWithAnSSHRow('deploy@srv-01:22', 'pane-ssh', {
+      profileId: 'profile-deleted',
+      sshHost: 'srv-01',
+      sshPort: 22,
+      sshUser: 'deploy',
+    })
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      // The lookalike: same host, same user, same port — a different id.
+      [{ ...savedProfile(), id: 'profile-staging', name: 'staging' }],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    const [, host, user, anchor] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+    expect(host).toBe('srv-01')
+    expect(user).toBe('deploy')
+    expect(anchor).toEqual({ paneId: 'pane-ssh' })
+    expect(client.openSSHSession).not.toHaveBeenCalled()
+    // And the row is untouched: the deleted id stays on it, so the fact is
+    // still there for whoever restores it next.
+    expect(backend.rows().panes.map((p) => p.profileId)).toEqual(['profile-deleted'])
+  })
+  it('gives two connections on one host with different ports their own panes back', async () => {
+    // One address, two services: the endpoint string told them apart only by
+    // the port it happened to carry, and a restore that matched on host and
+    // user alone was right about the host and wrong about which connection.
+    const backend = makeLayoutBackend()
+    for (const [id, port, profileId] of [
+      ['pane-a', 2201, 'profile-a'],
+      ['pane-b', 2202, 'profile-b'],
+    ] as const) {
+      await backend.createTab({
+        id: `tab-${id}`,
+        workspaceId: 'workspace:default',
+        firstPane: {
+          id,
+          cwd: '/srv',
+          kind: 'ssh',
+          endpoint: `deploy@127.0.0.1:${port}`,
+          profileId,
+          sshHost: '127.0.0.1',
+          sshPort: port,
+          sshUser: 'deploy',
+          sizeShare: 1,
+        },
+      })
+    }
+    const { client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [
+        { ...savedProfile({ host: '127.0.0.1', port: 2201 }), id: 'profile-a', name: 'a' },
+        { ...savedProfile({ host: '127.0.0.1', port: 2202 }), id: 'profile-b', name: 'b' },
+      ],
+    )
+
+    await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(2))
+    const calls = client.openSSHSession.mock.calls.map(
+      ([, profileId, anchor]) => [profileId, (anchor as { paneId: string }).paneId] as const,
+    )
+    expect(calls).toEqual([
+      ['profile-a', 'pane-a'],
+      ['profile-b', 'pane-b'],
+    ])
+    expect(client.openSSHSessionByHost).not.toHaveBeenCalled()
   })
 
   it('reads the saved connections BEFORE the chain, or the tab in front is missed', async () => {
@@ -1165,6 +1318,8 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
         cwd: '/srv',
         kind: 'ssh',
         endpoint: 'deploy@srv-02:22',
+        ...noRoute,
+        sshHost: 'srv-02',
         sizeShare: 1,
       },
     })

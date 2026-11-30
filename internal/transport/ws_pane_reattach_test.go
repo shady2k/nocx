@@ -248,7 +248,7 @@ func newReattachEnv(t *testing.T, serverOpts ...WSServerOption) *reattachEnv {
 			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 		}}),
 	}, serverOpts...)
-	ws := NewWSServer(logger, reg, serverOpts...)
+	ws := newSSHTestServer(logger, reg, serverOpts...)
 	double.ws = ws
 	ws.SetPaneShellReattacher(double)
 	if err := ws.Start(ctx); err != nil {

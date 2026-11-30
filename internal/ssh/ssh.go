@@ -441,6 +441,9 @@ type RemoteLauncher interface {
 type ConnectOption func(*ConnectConfig)
 
 type ConnectConfig struct {
+	// HostConfigSnapshot is the oracle answer for a jump resolved as part of a pane open.
+	HostConfigSnapshot *HostConfig
+
 	// HostKeyFingerprint pins each acquired connection to the host identity
 	// approved for this operation, including reuse of a warm pooled connection.
 	HostKeyFingerprint string

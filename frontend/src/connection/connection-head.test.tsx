@@ -58,6 +58,7 @@ let store: ConnectionStore
 let head: ConnectionHeadHandle | null
 
 interface MountOpts {
+  onOpenPlain?: (paneId: string, connectionEpoch: number) => void
   onRefreshHelper?: (paneId: string, connectionEpoch: number) => void
   onHostSettings?: () => void
   profileId?: string | null
@@ -71,6 +72,7 @@ function mount(onReconnect = vi.fn(), opts: MountOpts = {}): void {
   head = mountConnectionHead(target, {
     store,
     onReconnect,
+    ...(opts.onOpenPlain === undefined ? {} : { onOpenPlain: opts.onOpenPlain }),
     onRefreshHelper: opts.onRefreshHelper ?? vi.fn(),
     onHostSettings: opts.onHostSettings ?? vi.fn(),
     profileId: opts.profileId === undefined ? 'profile-1' : opts.profileId,
@@ -560,4 +562,49 @@ describe('the connection head', () => {
     )
     expect(target.querySelector<HTMLButtonElement>('.ui-button')?.disabled).toBe(false)
   })
+})
+
+it('opens system SSH only on a failed head press and shows the process reason', () => {
+  const openPlain = vi.fn()
+  mount(vi.fn(), { onOpenPlain: openPlain })
+  const button = () =>
+    Array.from(target.querySelectorAll('button')).find((candidate) =>
+      candidate.textContent?.includes('Open with plain ssh'),
+    )
+  expect(button()).toBeUndefined()
+  wire.deliver(
+    'pane.connection',
+    observation({
+      connectionEpoch: 8,
+      transport: { state: 'failed', stateMs: 0, cause: 'auth-rejected' },
+    }),
+  )
+  expect(openPlain).not.toHaveBeenCalled()
+  expect(button()).toBeDefined()
+  button()?.click()
+  expect(openPlain).toHaveBeenCalledExactlyOnceWith('pane-1', 8)
+  wire.deliver(
+    'pane.connection',
+    observation({
+      generation: 2,
+      connectionEpoch: 9,
+      connectionId: 'plain-1',
+      helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+      transport: { state: 'plain', stateMs: 0, reason: 'user-requested' },
+    }),
+  )
+  expect(button()).toBeUndefined()
+  expect(line()).toBe('Plain SSH · Opened on request')
+})
+
+it('shows when more than one saved connection matches the pane address', () => {
+  mount()
+  wire.deliver(
+    'pane.connection',
+    observation({
+      transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+      attempt: { shown: 'none', candidate: 'none', reason: '', profileMatchAmbiguous: true },
+    }),
+  )
+  expect(line()).toContain('Multiple saved connections match. Using OpenSSH settings.')
 })

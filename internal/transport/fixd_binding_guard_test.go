@@ -19,7 +19,7 @@ func (o *bindingContextOpener) OpenHosted(ctx context.Context, _ session.Config,
 func TestOldOpenCannotBindReplacementPaneRecord(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	helper := &bindingContextOpener{}
-	ws := NewWSServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}))
 	if err := ws.Start(ctx); err != nil {

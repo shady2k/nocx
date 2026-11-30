@@ -16,6 +16,11 @@
       "description": "The epoch from the pane.connection observation that offered the button. Monotonic per pane and minted at observation; a press carrying an older one is refused as stale.",
       "type": "integer",
       "minimum": 1
+    },
+    "action": {
+      "description": "Explicitly start system SSH from the failed observation. Omit for ordinary Reconnect.",
+      "type": "string",
+      "const": "open-plain"
     }
   }
 }

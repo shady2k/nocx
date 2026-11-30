@@ -219,6 +219,10 @@ func (staticSSHTarget) ResolveTarget(_ context.Context, host string, _ ...ssh.Co
 	return ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: host, Port: 22, User: "dev"}}, nil
 }
 
+func (target staticSSHTarget) ResolveTargetFromConfig(ctx context.Context, host string, _ *ssh.ConnectConfig, _ *ssh.HostConfig) (ssh.DialTarget, error) {
+	return target.ResolveTarget(ctx, host)
+}
+
 // helperOpenStand is the shipped App backed by a real in-process helper
 // service. localSvc is reached through the App's own local opener; farSvc is
 // reached through the App's far-helper registry and its scripted lane. Each
@@ -578,7 +582,7 @@ func (s *scriptedSpawner) exitSession(sid string) {
 // notification arrives for sessionID. monitorExit emits it LAST, after the
 // pane forgot the shell, so a reconnect begun after this read is a reconnect
 // of a pane with nothing to take back.
-func (s *helperOpenStand) waitForExitNotification(conn *websocket.Conn, sessionID string) {
+func (s *helperOpenStand) waitForExitNotification(conn *websocket.Conn, sessionID string) json.RawMessage {
 	s.t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	_ = conn.SetReadDeadline(deadline)
@@ -601,7 +605,7 @@ func (s *helperOpenStand) waitForExitNotification(conn *websocket.Conn, sessionI
 			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(env.Params, &params) == nil && params.SessionID == sessionID {
-			return
+			return env.Params
 		}
 	}
 }

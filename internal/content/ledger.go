@@ -365,9 +365,8 @@ const (
 // ProfileID and its keys stay in the vault, and a typed host is named by the
 // host `ssh` resolves, whose keys are that machine's own configuration.
 //
-// Every field here is one the resolver PRODUCED, not one it was handed: the
-// canonical hostname, the effective port and account, and the first jump hop.
-// That matters for the one comparison this type exists to make possible — a
+// The host preserves its alias for live-session re-adoption. The effective
+// port, account and first jump hop come from the open. A
 // profile edited to another endpoint between the open and the re-adoption
 // resolves to a route that differs from this one, and the difference is the
 // refusal ("the shell is out of reach"), never a silent replacement.
@@ -375,6 +374,9 @@ type SessionRoute struct {
 	Host string
 	Port int
 	User string
+	// EffectiveHost belongs to the profile-bound pane's fallback route.
+	// Live re-adoption uses the alias in Host.
+	EffectiveHost string `json:"-"`
 	// The first hop, when the route was dialled through one. It is a REFERENCE
 	// (host/port/account) and not a credential store: the hop's own keys are
 	// the profile's or the host's, exactly as the target's are.

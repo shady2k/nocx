@@ -422,11 +422,9 @@ func TestAProvedIntegratedShellQuietlyTakesThePaneFromThePlainOne(t *testing.T) 
 	driver.PaneClosed(cfg.PaneID)
 }
 
-// TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves is the ordered
-// shell's rule at the store: one byte released to the plain shell and the
-// swap does not happen — the candidate is kept for a person's explicit
-// request, and no row moves.
-func TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves(t *testing.T) {
+// The plain shell keeps the pane until the person presses Switch to blocks.
+// The press binds the already-proved session and ends the shown plain shell.
+func TestSwitchToBlocksKeepsTheProvedSessionAndMovesItsBinding(t *testing.T) {
 	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}, writes: make(chan string, 4)}
 	stand := startOrderBindingStand(t, spawner)
 	cfg := stand.sshConfig()
@@ -444,6 +442,13 @@ func TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves(t *testing.T) {
 	})
 
 	plain := openOrder(t, stand, spawner, cfg, claim)
+	connectionID, bound := driver.ConnectionID(cfg.PaneID)
+	if !bound {
+		t.Fatal("the plain shell has no connection binding")
+	}
+	driver.ApplyFrom("", proto.ConnectionStateEvent{
+		ConnectionID: connectionID, Seq: 1, State: proto.ConnectionConnected, PlainShells: 1,
+	})
 	plainSID := string(plain.Session.ID())
 	zero := uint64(0)
 	if err := stand.db.Ledger().BindSpawnedSession(context.Background(), content.Session{
@@ -465,12 +470,14 @@ func TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves(t *testing.T) {
 	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
 	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
 
+	var ready panedriver.Snapshot
 	waittest.WaitFor(t, "the head to say the proved candidate is ready behind the typed shell", func() bool {
 		snapMu.Lock()
 		defer snapMu.Unlock()
 		for _, s := range snapshots {
-			if s.PaneID == cfg.PaneID && s.SessionID == plainSID &&
+			if s.PaneID == cfg.PaneID && s.SessionID == plainSID && s.Reconnect != nil &&
 				s.Attempt == (panedriver.Attempt{Shown: panedriver.ShownPlain, Candidate: panedriver.CandidateReady}) {
+				ready = s
 				return true
 			}
 		}
@@ -480,13 +487,29 @@ func TestATypedPlainShellKeepsThePaneWhenTheIntegratedOneProves(t *testing.T) {
 	if got := rows[plainSID].PaneID; got != cfg.PaneID {
 		t.Fatalf("the typed plain shell no longer records the pane: %q", got)
 	}
-	if got := rows[spawner.sshSpawns()[0].SessionID].PaneID; got != "" {
+	integratedSID := spawner.sshSpawns()[0].SessionID
+	if got := rows[integratedSID].PaneID; got != "" {
 		t.Fatalf("the proved candidate took pane %q although the person had typed", got)
 	}
 
-	if err := plain.Session.Close(); err != nil {
-		t.Logf("closing the plain shell: %v", err)
+	if err := driver.RequestReopen(context.Background(), cfg.PaneID, ready.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing Switch to blocks: %v", err)
 	}
+	waittest.WaitFor(t, "the pane to move to the session that proved integration", func() bool {
+		return stand.rows(t)[integratedSID].PaneID == cfg.PaneID
+	})
+	waittest.WaitFor(t, "the replaced plain shell to end", func() bool {
+		_, err := stand.opener.registry.Get(session.ID(plainSID))
+		return err != nil
+	})
+	if count := len(spawner.sshSpawns()); count != 2 {
+		t.Fatalf("Switch to blocks spawned another shell: %d total spawns", count)
+	}
+	integrated, err := stand.opener.registry.Get(session.ID(integratedSID))
+	if err != nil {
+		t.Fatalf("the pane lost its proved shell: %v", err)
+	}
+	_ = integrated.Close()
 	driver.PaneClosed(cfg.PaneID)
 }
 

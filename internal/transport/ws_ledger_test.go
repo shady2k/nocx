@@ -36,7 +36,7 @@ import (
 func newLedgerWSServer(t *testing.T, logger log.Logger, db content.ContentDB) (*WSServer, func()) {
 	t.Helper()
 	ctx := context.Background()
-	ws := NewWSServer(logger, newRegWithStub(logger), WithContentDB(db))
+	ws := newSSHTestServer(logger, newRegWithStub(logger), WithContentDB(db))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1167,7 +1167,7 @@ func TestLedgerEntry_SaysWhichHostItRanOn(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	db := newLedgerStore(t)
 	reg := newRegWithStub(logger)
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// Same reason as the host-rung test: the ssh pane is a helper's, and
 		// this test measures which host a ledger entry reports.
 		sshHelperOpt(reg),

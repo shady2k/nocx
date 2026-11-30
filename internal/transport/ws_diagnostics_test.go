@@ -68,7 +68,7 @@ func newDiagnosticsWSServer(t *testing.T, rec *diagnostics.Recorder, opener Help
 	if opener != nil {
 		opts = append(opts, WithHelperSessionOpener(opener))
 	}
-	ws := NewWSServer(logger, newRegWithStub(logger), opts...)
+	ws := newSSHTestServer(logger, newRegWithStub(logger), opts...)
 	ctx := t.Context()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

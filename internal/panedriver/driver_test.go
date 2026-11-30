@@ -9,11 +9,13 @@ package panedriver_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
@@ -920,16 +922,7 @@ func TestAWorkingConnectionThatEndedIsNotReopened(t *testing.T) {
 	}
 }
 
-// TestAProvedShellBehindAPlainOneOffersTheNewShell is design §5.2's "a new shell
-// only on request" (nocx-oalo1.8.4).
-//
-// A person typed into the plain shell before channel 1 proved itself, so the
-// swap must not happen quietly: the candidate is kept, the attempt says
-// `plain`/`ready`, and the one action the pane is offered is a NEW shell over
-// the integration that proved itself. The press ends this pane's own shell — a
-// number the surface says before the press — and the order that was holding the
-// candidate ends with it, so nothing hidden outlives the layout.
-func TestAProvedShellBehindAPlainOneOffersTheNewShell(t *testing.T) {
+func TestSwitchToBlocksPromotesTheReadyCandidate(t *testing.T) {
 	d, out := newDriver(t)
 	actions := make(chan string, 4)
 	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
@@ -983,101 +976,16 @@ func TestAProvedShellBehindAPlainOneOffersTheNewShell(t *testing.T) {
 	if err := d.RequestReopen(context.Background(), "pane-1", ready.ConnectionEpoch); err != nil {
 		t.Fatalf("pressing the offer: %v", err)
 	}
-	waittest.WaitFor(t, "the pane's new shell", func() bool { return len(actions) == 1 })
-	// The order that held the candidate ends with the press.
-	waitClosed(t, carrier, integrated)
-}
-
-// TestASwitchToBlocksPressAsksForANewShell is the same press one verb further
-// (ADR-bdq2sbjy; review item 7 of PR #900). "Switch to blocks" is not a
-// reconnect: the shell on screen is alive, so claiming it back would return the
-// same session and the new-spawn branch would never run. The press must ask for
-// a NEW shell, which is a different action from the one a lost transport or a
-// refused shell uses.
-func TestASwitchToBlocksPressAsksForANewShell(t *testing.T) {
-	d, out := newDriver(t)
-	reconnects := make(chan string, 4)
-	newShells := make(chan string, 4)
-	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
-		reconnects <- pane
-		return nil
+	waitClosed(t, carrier, plain)
+	waittest.WaitFor(t, "the pane shows blocks", func() bool {
+		return out.last().Attempt == (panedriver.Attempt{Shown: panedriver.ShownIntegrated, Candidate: panedriver.CandidateNone})
 	})
-	d.SetOpenNewShellAction(func(_ context.Context, pane string, _ uint64) error {
-		newShells <- pane
-		return nil
-	})
-	apply(d, connected(1, 1))
-	d.Bind("pane-1", "conn-a")
-
-	clock := hostconntest.New()
-	carrier := newCarrier()
-	integrated := newShell("integrated")
-	plain := readyShell("plain")
-	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
-	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
-	run := make(chan error, 1)
-	go func() {
-		_, err := d.StartOrder(context.Background(), "pane-1", carrier, clock, panedriver.DefaultOpenPause)
-		run <- err
-	}()
-	waitOpened(t, carrier, "integrated")
-	clock.Advance(panedriver.DefaultOpenPause)
-	if err := <-run; err != nil {
-		t.Fatalf("the order failed: %v", err)
-	}
-	plain.typeByte()
-	integrated.prove()
-	waittest.WaitFor(t, "the ready candidate", func() bool {
-		return out.last().Attempt.Candidate == panedriver.CandidateReady
-	})
-	ready := out.last()
-	if ready.Reconnect == nil || !ready.Reconnect.Reopens {
-		t.Fatalf("a proved shell behind the plain one offers no press: %+v", ready.Reconnect)
-	}
-	if err := d.RequestReopen(context.Background(), "pane-1", ready.ConnectionEpoch); err != nil {
-		t.Fatalf("pressing Switch to blocks: %v", err)
-	}
-	waittest.WaitFor(t, "the new-shell action", func() bool { return len(newShells) == 1 })
-	if got := <-newShells; got != "pane-1" {
-		t.Fatalf("asked for a new shell on pane %q", got)
+	if got := carrier.actionsSeen(); !slices.Equal(got, []string{"integrated", "plain", "show:integrated", "close:plain"}) {
+		t.Fatalf("shell actions = %v", got)
 	}
 	select {
-	case got := <-reconnects:
-		t.Fatalf("Switch to blocks asked the generic reconnect for pane %q: the shell on screen is alive and would come back as the same session", got)
-	default:
-	}
-	// The order that held the candidate still ends with the press.
-	waitClosed(t, carrier, integrated)
-}
-
-// TestAReleasedConnectionAsksForTheOrdinaryReopen is the pair above: a press on
-// a connection nobody holds is the pane's own open run, not a new shell over a
-// proved integration, and it must keep using the action it always did.
-func TestAReleasedConnectionAsksForTheOrdinaryReopen(t *testing.T) {
-	d, out := newDriver(t)
-	reconnects := make(chan string, 4)
-	newShells := make(chan string, 4)
-	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
-		reconnects <- pane
-		return nil
-	})
-	d.SetOpenNewShellAction(func(_ context.Context, pane string, _ uint64) error {
-		newShells <- pane
-		return nil
-	})
-	apply(d, endedReleased(1))
-	d.Bind("pane-1", "conn-a")
-
-	if err := d.RequestReopen(context.Background(), "pane-1", out.last().ConnectionEpoch); err != nil {
-		t.Fatalf("pressing Reconnect on a released connection: %v", err)
-	}
-	waittest.WaitFor(t, "the ordinary reopen", func() bool { return len(reconnects) == 1 })
-	if got := <-reconnects; got != "pane-1" {
-		t.Fatalf("reopened pane %q", got)
-	}
-	select {
-	case got := <-newShells:
-		t.Fatalf("a released connection asked for a new shell on pane %q; there is no proved candidate behind it", got)
+	case pane := <-actions:
+		t.Fatalf("switch redialed pane %q", pane)
 	default:
 	}
 }
@@ -1252,5 +1160,33 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 	})
 	if len(out.all()) != before {
 		t.Fatalf("refused malformed knownHosts events still emitted snapshots: before=%d after=%d", before, len(out.all()))
+	}
+}
+
+func TestSelectPlainPublishesBeforeAndAfterAdoptionAndFencesTheOldBinding(t *testing.T) {
+	d, out := newDriver(t)
+	before := d.Bind("pane-1", "conn-a")
+	if !d.SelectPlain("pane-1", before, hostconn.PlainReasonIdentityAgent) {
+		t.Fatal("current binding refused system SSH")
+	}
+	first := out.last()
+	if first.Transport.State != "plain" || first.Transport.Reason != hostconn.PlainReasonIdentityAgent ||
+		first.SessionID != "" || first.Quality != nil || first.Reconnect != nil ||
+		first.Helper.State != panedriver.HelperUnavailable || first.Helper.Reason != "plain-ssh" ||
+		first.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("before spawn: %+v", first)
+	}
+	id, gen, ok := d.PlainBinding("pane-1", before)
+	if !ok || gen == before {
+		t.Fatalf("process binding: %q/%d, %v", id, gen, ok)
+	}
+	d.ShellFailed(t.Context(), "pane-1", before, -1, "late refusal", nil, false)
+	apply(d, opening(19, "tcp"))
+	if got := out.last(); got.ConnectionEpoch != first.ConnectionEpoch {
+		t.Fatalf("old binding changed the process state: %+v", got)
+	}
+	d.AdoptSession("pane-1", id, "process-session", "instance-1", gen)
+	if got := out.last(); got.SessionID != "process-session" || got.Transport.State != "plain" {
+		t.Fatalf("adopted process: %+v", got)
 	}
 }

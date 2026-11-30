@@ -52,7 +52,7 @@ func agentAccessConnection(t *testing.T, store AgentAccessStore) (*websocket.Con
 	if store != nil {
 		opts = append(opts, WithAgentAccess(store))
 	}
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), opts...)
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), opts...)
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

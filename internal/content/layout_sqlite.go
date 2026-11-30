@@ -45,6 +45,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1375,6 +1376,11 @@ func (s *sqliteContent) SSHRouteForPane(ctx context.Context, paneID string) (*Se
 	route := &SessionRoute{Host: *row.SSHHost}
 	if row.ProfileID != nil {
 		route.ProfileID = *row.ProfileID
+		if row.Endpoint != nil {
+			if alias := paneEndpointHost(*row.Endpoint); alias != "" {
+				route.Host, route.EffectiveHost = alias, route.Host
+			}
+		}
 	}
 	if row.SSHPort != nil {
 		route.Port = *row.SSHPort
@@ -1383,6 +1389,23 @@ func (s *sqliteContent) SSHRouteForPane(ctx context.Context, paneID string) (*Se
 		route.User = *row.SSHUser
 	}
 	return route, nil
+}
+
+// paneEndpointHost reads the host from a profile pane's user@host:port
+// endpoint. Older pane rows can contain a bare IPv6 host before the port.
+func paneEndpointHost(endpoint string) string {
+	endpoint = strings.TrimPrefix(endpoint, "ssh://")
+	if _, address, ok := strings.Cut(endpoint, "@"); ok {
+		endpoint = address
+	}
+	separator := strings.LastIndexByte(endpoint, ':')
+	if separator == -1 {
+		return endpoint
+	}
+	if _, err := strconv.ParseUint(endpoint[separator+1:], 10, 16); err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(endpoint[:separator], "["), "]")
 }
 
 // TabForPane is the rung between PaneCwd and WorkspaceForPane: the tab a pane

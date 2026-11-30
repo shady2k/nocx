@@ -106,11 +106,17 @@ type Request struct {
 	// Typed is a rendered typed-ssh plan.
 	Typed *TypedPlan
 	// StoredRoute is used only when the named profile has been deleted.
-	StoredRoute *Destination
+	StoredRoute *StoredRoute
 	// Restore keeps a stored destination independent of profiles created since it was opened.
 	Restore bool
 	// OpenPlain is the explicit action on a failed pane.
 	OpenPlain bool
+}
+
+// StoredRoute is the pane's original destination and the host it reached.
+type StoredRoute struct {
+	Destination
+	EffectiveHost string
 }
 
 // Answer is the resolver's verdict for one request.
@@ -165,7 +171,7 @@ func (r *Resolver) ResolveConnection(ctx context.Context, req Request) (Answer, 
 	case req.ProfileID != "" && req.Destination == nil && req.Typed == nil:
 		answer, err = r.resolveSaved(ctx, req.ProfileID)
 		if errors.Is(err, ErrProfileNotFound) && req.StoredRoute != nil {
-			answer, err = r.resolveDestination(ctx, *req.StoredRoute, false)
+			answer, err = r.resolveStoredRoute(ctx, *req.StoredRoute)
 		}
 	case req.Typed != nil && req.ProfileID == "" && req.Destination == nil:
 		answer, err = r.resolveTyped(ctx, *req.Typed)
@@ -199,6 +205,29 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 		answer.ProfileID = prof.ID
 	}
 	return answer, err
+}
+
+// resolveStoredRoute keeps the alias's OpenSSH directives when the stored
+// account and port still resolve it to the host the pane reached.
+func (r *Resolver) resolveStoredRoute(ctx context.Context, route StoredRoute) (Answer, error) {
+	dest := route.Destination
+	if route.EffectiveHost == "" {
+		return r.resolveDestination(ctx, dest, false)
+	}
+	oracle, err := r.oracleConfig(ctx, dest, "")
+	if err == nil && oracle.proven() && strings.EqualFold(oracle.config.HostName, route.EffectiveHost) {
+		return r.answerForDestination(dest, oracle, false)
+	}
+
+	dest.Host = route.EffectiveHost
+	oracle, err = r.oracleConfig(ctx, dest, "")
+	if err != nil {
+		return Answer{}, err
+	}
+	if !oracle.proven() || !strings.EqualFold(oracle.config.HostName, route.EffectiveHost) {
+		return Answer{}, fmt.Errorf("OpenSSH could not confirm the stored host %q for the deleted profile", route.EffectiveHost)
+	}
+	return r.answerForDestination(dest, oracle, false)
 }
 
 // resolveDestination answers an ad-hoc host: the oracle's own reading of the
@@ -414,6 +443,11 @@ func (r *Resolver) matchSaved(dest Destination, oracle oracleAnswer, hop bool) (
 	}
 	var matched []string
 	for _, p := range profs {
+		// A jump profile is resolved again under its own Host. A different
+		// name can match the hop's HostName and still resolve elsewhere.
+		if hop && p.Options.Host != dest.Host {
+			continue
+		}
 		if !hostMatches(p.Options.Host, dest.Host, oracle.config.HostName) {
 			continue
 		}

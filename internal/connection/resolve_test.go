@@ -671,7 +671,7 @@ func TestDeletedProfileUsesTheStoredRouteWithoutMatchingAnotherProfile(t *testin
 	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
 	answer, err := r.ResolveConnection(context.Background(), Request{
 		ProfileID:   "deleted",
-		StoredRoute: &Destination{Host: "prod", User: "deploy", Port: 3333},
+		StoredRoute: &StoredRoute{Destination: Destination{Host: "prod", User: "deploy", Port: 3333}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -893,6 +893,44 @@ func TestProxyJumpMatchesAProfileWithAnOpenSSHPort(t *testing.T) {
 				t.Fatalf("wrong ProxyJump endpoint or credential: %+v", jump)
 			}
 		})
+	}
+}
+
+func TestProxyJumpDoesNotMatchAProfileWhoseHostNamePointsElsewhere(t *testing.T) {
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config")
+	if err := os.WriteFile(config, []byte(`Host target
+  ProxyJump pilot@jump-alias:22
+Host jump-alias
+  HostName hop.example
+Host hop.example
+  HostName other.example
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newStubProfileStore()
+	savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "hop", Name: "Hop"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "hop.example", User: str("pilot"), Port: port(22),
+			Auth: auth(profile.AuthPublicKey), KeySecret: "jump-key",
+		},
+	})
+	oracle := ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), config, sshBin)
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(t.Context(), Request{Destination: &Destination{Host: "target"}})
+	if err != nil || answer.Carrier != CarrierPlain || answer.Reason != PlainReasonProxyJump ||
+		answer.Config != nil || answer.Plain == nil || answer.Plain.Alias != "target" || len(answer.Plain.Jumps) != 0 {
+		t.Fatalf("OpenSSH must own the original ProxyJump route: %+v, %v", answer, err)
 	}
 }
 

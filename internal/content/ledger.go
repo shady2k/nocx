@@ -374,8 +374,8 @@ type SessionRoute struct {
 	Host string
 	Port int
 	User string
-	// EffectiveHost is written to the profile-bound pane for a fresh open
-	// if the profile is deleted. It is only needed when binding the pane.
+	// EffectiveHost belongs to the profile-bound pane's fallback route.
+	// Live re-adoption uses the alias in Host.
 	EffectiveHost string `json:"-"`
 	// The first hop, when the route was dialled through one. It is a REFERENCE
 	// (host/port/account) and not a credential store: the hop's own keys are

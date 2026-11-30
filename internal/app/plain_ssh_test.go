@@ -369,6 +369,14 @@ func TestPlainSSHOpenUsesTheLocalHelperAndPublishesTheProcessBinding(t *testing.
 }
 
 func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.T) {
+	testReadoptPlainSSHAndRestore(t, false)
+}
+
+func TestPlainSSHRestoresDeletedProfileThroughItsAliasProxyCommand(t *testing.T) {
+	testReadoptPlainSSHAndRestore(t, true)
+}
+
+func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 	ctx := t.Context()
 	fx := startLiveSshd(t, false, func(cfg *liveSshdConfig) { cfg.clientKeyFile = true })
 	host, rawPort, err := net.SplitHostPort(fx.addr)
@@ -388,19 +396,38 @@ func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.
 		t.Fatal(err)
 	}
 	hosts := filepath.Join(sshDir, "known_hosts")
-	if err := os.WriteFile(hosts, []byte(knownhosts.Line([]string{fx.addr}, fx.hostKey)+"\n"), 0o600); err != nil {
+	configPath := filepath.Join(sshDir, "config")
+	const alias, profileID = "work-alias", "ssh:custom:plain-profile:0001"
+	targetHost, targetAddress := host, fx.addr
+	var proxyConfig, jumpConfig, jumpKnownHost string
+	if proxyOnly {
+		jump := startLiveSshd(t, true, func(cfg *liveSshdConfig) { cfg.clientKeyFile = true })
+		jumpHost, jumpPort, err := net.SplitHostPort(jump.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The target sshd listens on 127.0.0.1. Only the alias's proxy
+		// reaches it when OpenSSH is connecting to 127.0.0.2.
+		targetHost = "127.0.0.2"
+		targetAddress = net.JoinHostPort(targetHost, rawPort)
+		proxyConfig = fmt.Sprintf("  ProxyCommand ssh -F %q -W %s work-jump\n", configPath, fx.addr)
+		jumpConfig = fmt.Sprintf("Host work-jump\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile %q\n",
+			jumpHost, jump.user, jumpPort, jump.clientKey)
+		jumpKnownHost = knownhosts.Line([]string{jump.addr}, jump.hostKey) + "\n"
+	}
+	keys := knownhosts.Line([]string{targetAddress}, fx.hostKey) + "\n" + jumpKnownHost
+	if err := os.WriteFile(hosts, []byte(keys), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const alias, profileID = "plain-box", "ssh:custom:plain-profile:0001"
 	writeConfig := func(hostName, user string, port int) {
 		t.Helper()
-		config := fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  Port %d\nHost %s %s\n  IdentityAgent none\n  IdentityFile %q\n  UserKnownHostsFile %q\n  StrictHostKeyChecking yes\n  BatchMode yes\n",
-			alias, hostName, user, port, alias, host, fx.clientKey, hosts)
-		if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o600); err != nil {
+		config := fmt.Sprintf("Host %s\n  HostName %s\n  User %s\n  Port %d\n%sHost %s %s\n  IdentityAgent none\n  IdentityFile %q\n%sHost *\n  UserKnownHostsFile %q\n  StrictHostKeyChecking yes\n  BatchMode yes\n",
+			alias, hostName, user, port, proxyConfig, alias, targetHost, fx.clientKey, jumpConfig, hosts)
+		if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeConfig(host, fx.user, port)
+	writeConfig(targetHost, fx.user, port)
 
 	first := bootLocalAppOn(t, src)
 	conn := dialAppWS(t, first)
@@ -416,7 +443,7 @@ func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.
 		"id": "0198f2b0-0000-7000-8000-0000000000c1", "name": "Plain SSH", "position": 0,
 		"firstTab": map[string]any{"id": "0198f2b0-0000-7000-8000-0000000000b1", "position": 0, "layout": "row"},
 		"firstPane": map[string]any{
-			"id": paneID, "cwd": "/", "kind": "ssh", "sizeShare": 1, "profileId": profileID, "sshHost": alias, "endpoint": alias,
+			"id": paneID, "cwd": "/", "kind": "ssh", "sizeShare": 1, "profileId": profileID, "sshHost": alias, "endpoint": alias + ":22",
 		},
 	}, 1)
 	if created.Error != nil {
@@ -473,13 +500,19 @@ func TestReadoptPlainSSHRetainsExitStatusAndRestoresTheRecordedRoute(t *testing.
 	if deleted.Error != nil {
 		t.Fatalf("delete SSH profile: %+v", deleted.Error)
 	}
-	writeConfig("127.0.0.2", "changed", 22)
-	spec.Restore = true
+	wantRestoreAlias := alias
+	if !proxyOnly {
+		writeConfig("127.0.0.2", "changed", 22)
+		wantRestoreAlias = targetHost
+	}
+	// A renderer restoring this pane no longer has the deleted profile.
+	spec.Restore, spec.ProfileID = true, ""
+	spec.Host, spec.User, spec.Port = targetHost, fx.user, port
 	restored, err := second.Transport.OpenSession(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch := restored.Config.PlainSSH; launch == nil || launch.Alias != host || launch.User != fx.user || launch.Port != port {
+	if launch := restored.Config.PlainSSH; launch == nil || launch.Alias != wantRestoreAlias || launch.User != fx.user || launch.Port != port {
 		t.Fatalf("restored pane did not launch on the recorded route: %+v", launch)
 	}
 	waitFor(t, "a second OpenSSH sign-in on the saved route", func() bool {

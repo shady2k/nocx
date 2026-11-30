@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,16 +146,25 @@ func (s *sqliteContent) BindSpawnedSession(ctx context.Context, sess Session, cl
 				return err
 			}
 		}
-		// Refresh the route of an explicitly bound profile when its winning
-		// session is recorded. An address-only pane keeps its own identity.
+		// Keep the winning session's alias in endpoint and its effective
+		// address in ssh_host for restore after profile deletion.
 		if route := sess.Route; sess.PaneID != "" && route != nil && route.ProfileID != "" && route.Host != "" {
+			var endpoint string
+			if route.Port > 0 {
+				host := strings.TrimSuffix(strings.TrimPrefix(route.Host, "["), "]")
+				endpoint = net.JoinHostPort(host, strconv.Itoa(route.Port))
+				if route.User != "" {
+					endpoint = route.User + "@" + endpoint
+				}
+			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE panes SET profile_id = ?, ssh_host = ?, ssh_port = NULLIF(?, 0), ssh_user = NULLIF(?, '')
+				`UPDATE panes SET profile_id = ?, endpoint = COALESCE(NULLIF(?, ''), endpoint),
+				                  ssh_host = ?, ssh_port = NULLIF(?, 0), ssh_user = NULLIF(?, '')
 				  WHERE id = ? AND kind = 'ssh' AND closed_at IS NULL AND profile_id = ?
 				    AND EXISTS (SELECT 1 FROM sessions WHERE id = ?
 				                AND json_extract(payload, '$.pane') = panes.id
 				                AND json_extract(payload, '$.profile') = ?)`,
-				route.ProfileID, cmp.Or(route.EffectiveHost, route.Host), route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
+				route.ProfileID, endpoint, cmp.Or(route.EffectiveHost, route.Host), route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
 				return err
 			}
 		}

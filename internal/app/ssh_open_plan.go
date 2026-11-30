@@ -15,8 +15,18 @@ import (
 func prepareSSHOpen(resolver *connection.Resolver) func(context.Context, transport.OpenSpec) (transport.SSHOpenPlan, error) {
 	return func(ctx context.Context, spec transport.OpenSpec) (transport.SSHOpenPlan, error) {
 		req := connection.Request{ProfileID: spec.ProfileID, OpenPlain: spec.OpenPlain, Restore: spec.Restore}
-		if route := spec.StoredRoute; route != nil && req.ProfileID != "" && req.ProfileID == route.ProfileID {
-			req.StoredRoute = &connection.Destination{Host: route.Host, User: route.User, Port: route.Port}
+		if route := spec.StoredRoute; route != nil && route.ProfileID != "" {
+			// A cold restore can arrive with an address because the deleted
+			// profile is already absent from the renderer's catalog.
+			if req.Restore && req.ProfileID == "" {
+				req.ProfileID = route.ProfileID
+			}
+			if req.ProfileID == route.ProfileID {
+				req.StoredRoute = &connection.StoredRoute{
+					Destination:   connection.Destination{Host: route.Host, User: route.User, Port: route.Port},
+					EffectiveHost: route.EffectiveHost,
+				}
+			}
 		}
 		if req.ProfileID == "" {
 			req.Destination = &connection.Destination{Host: spec.Host, User: spec.User, Port: spec.Port}

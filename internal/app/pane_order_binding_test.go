@@ -722,12 +722,17 @@ func TestQuietSwapBinderRefusalKeepsRecoverySID(t *testing.T) {
 	if current, ok := driver.CurrentSession(cfg.PaneID, boundConn, boundGen); ok && current != plainSID {
 		t.Fatalf("the pane moved to %q after a refused store transaction, want %q", current, plainSID)
 	}
+	// THE END AND THE ROW ARE TWO STEPS OF ONE CLOSE (ALX-2176): the registry
+	// is asked to end the shell first, and its restore key is removed after
+	// the far side confirms. A single read between them sees a row whose shell
+	// is already gone.
+	waittest.WaitFor(t, "the refused candidate's restore row to be removed", func() bool {
+		_, ok := stand.rows(t)[integratedSID]
+		return !ok
+	})
 	rows := stand.rows(t)
 	if got := rows[plainSID].PaneID; got != cfg.PaneID {
 		t.Fatalf("the plain shell no longer records the pane: %q", got)
-	}
-	if _, ok := rows[integratedSID]; ok {
-		t.Fatalf("the refused candidate's restore row survived the close")
 	}
 
 	_ = plain.Session.Close()

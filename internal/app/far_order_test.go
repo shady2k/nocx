@@ -151,7 +151,7 @@ func farOnlyPeer(t testing.TB, spawner helpersession.Spawner) func(in io.Reader,
 // machine's helper at once.
 type farOrderStand struct {
 	local           *localHelperOpener
-	spawner         *scriptedSpawner
+	spawner         *orderRecordingSpawner
 	remote          *helperRegistry
 	registry        *session.Reg
 	driver          *panedriver.Driver
@@ -167,8 +167,8 @@ func startFarOrderStand(t *testing.T, spawner *blockingFarSpawner) *farOrderStan
 	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	localGen := fakeArtifacts{payload: syntheticPayload}.hash()
-	localSpawner := &scriptedSpawner{}
-	startLocalEndpointWith(t, endpoint.Dir(home), localGen, localSpawner, localSpawner, &farOrderConnectionService{})
+	localSpawner := &orderRecordingSpawner{scriptedSpawner: &scriptedSpawner{}, writes: make(chan string, 8)}
+	startLocalEndpointWith(t, endpoint.Dir(home), localGen, localSpawner, localSpawner.scriptedSpawner, &farOrderConnectionService{})
 
 	provider := &fakeLaneProvider{owner: t.Name(), peer: farOnlyPeer(t, spawner), fingerprint: "SHA256:test-host"}
 	c := newCoordinator(t, provider)
@@ -360,9 +360,20 @@ func TestServingFarSpawnTimeoutShowsLocalPlain(t *testing.T) {
 		}, "spawn-far-order-plain"); err != nil {
 			t.Fatalf("record the plain binding: %v", err)
 		}
-		// THE PERSON TYPED: the proved far shell is announced, never swapped in.
+		// THE PERSON TYPED: the proved far shell is announced, never swapped
+		// in. The byte must have REACHED the shell before the proof, so the
+		// write is waited for at the far end of the helper's own wire rather
+		// than assumed to have run (ALX-2176).
 		if _, err := plain.Session.Write([]byte("x")); err != nil {
 			t.Fatalf("typing into the plain shell: %v", err)
+		}
+		select {
+		case got := <-stand.spawner.writes:
+			if got != "x" {
+				t.Fatalf("the plain shell received %q, want %q", got, "x")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the plain shell never received the keystroke")
 		}
 		close(spawner.release)
 		shell := spawner.shellSide()

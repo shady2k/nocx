@@ -612,7 +612,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// opening notice is the pane's own attempt at `resolve`; the real
 		// bind replaces it, with the helper's connection id, before a dial.
 		// A local pane has no connection to be opening.
-		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil {
+		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
 			openingGeneration = machine.notePaneOpening(params.PaneID)
 		}
 		bindCtx := ctx
@@ -637,7 +637,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// outlives a successful open (a quiet swap may still arrive) and
 		// never outlives a refused one: its hidden candidate must not adopt a
 		// shell onto a pane the person was told a sentence about instead.
-		h.opener.endOpenOrder(params.PaneID)
+		h.opener.endOpenOrder(params.PaneID, bindingGeneration)
 		if !h.sess.claimClose(sess) {
 			h.sess.discardLateOpenRegistrations(sess.ID(), sess)
 			return
@@ -661,8 +661,17 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// only this one, so the pane must be told the attempt ended instead of
 		// counting "Connecting" beside a startup error.
 		if machine, ok := h.sess.(*WSServer); ok && params.Kind == "ssh" &&
-			ctx.Value(paneReconnectOpenKey{}) == nil {
-			machine.settlePaneOpening(params.PaneID, openingGeneration, err)
+			ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+			// A REFUSAL THAT ARRIVED AFTER THE REAL BIND IS ABOUT THAT
+			// BINDING (PR #900, review item 6). The provisional opening was
+			// already replaced, so settling it would leave the real one
+			// counting "Connecting" with no button; the generation the
+			// opener actually bound is the one the verdict belongs to.
+			generation := openingGeneration
+			if bindingGeneration != 0 {
+				generation = bindingGeneration
+			}
+			machine.settlePaneOpening(params.PaneID, generation, err)
 		}
 		return openResult{}, err
 	}
@@ -970,6 +979,19 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		rx.monitorOnce.Do(func() {})
 	}
 	monitored = true
+
+	// THE FIRST SHOWN SHELL BECOMES A SESSION NOW (nocx-oalo1.8.8). The
+	// answer is committed, the receiver exists, the pump is reading and the
+	// exit is watched — which is the interval the order's publication must
+	// follow. The act publishes the winner and opens the first-bind barrier a
+	// late proof waits on; it happens before the subscriber's replay so a
+	// renderer that was told the session id finds the same session here.
+	if hosted != nil && hosted.AcceptFirst != nil {
+		if err := hosted.AcceptFirst(); err != nil {
+			log.From(ctx).Warn("the first shown shell could not be published",
+				"pane", params.PaneID, "session", string(sess.ID()), "error", err)
+		}
+	}
 
 	sidBytes, _ := session.IDToBytes(sess.ID())
 	// The pump is session/connection-owned, not request-owned: the request

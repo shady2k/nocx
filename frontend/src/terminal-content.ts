@@ -2059,6 +2059,12 @@ export class TerminalContent extends BasePaneContent {
   /** The promoted session an adoption is in flight for, so one swap cannot
    *  start two binds. */
   private _promotingSession: string | null = null
+  /** The quiet swap seen while the FIRST bind was still in flight (ALX-2174,
+   *  nocx-oalo1.8.8). The transition is not consumed there: the pane has no
+   *  session yet, so taking the proved shell then would be a second owner of
+   *  the first adoption. It is remembered with the generation it was seen at
+   *  and applied when that first bind lands. */
+  private _pendingOpenOrder: { sessionId: string; generation: number } | null = null
   /** One refusal line per loss, not one per keystroke (nocx-oalo1.5.1). */
   private _inputRefusalAnnounced = false
   /** THE REFUSAL WHOSE METHOD QUESTION WAS ALREADY ASKED (nocx-oalo1.25).
@@ -2217,18 +2223,45 @@ export class TerminalContent extends BasePaneContent {
   private _promoteOpenOrderCandidate(observation: PaneConnection | null): void {
     const shown = observation?.attempt.shown ?? 'none'
     const swapped = this._shownAttempt === 'plain' && shown === 'integrated'
+    // A PANE WITH NO SESSION HAS A BIND IN FLIGHT and will adopt the shell the
+    // open answered with; taking it here would be the second owner of one
+    // adoption (AD-8). AND THE TRANSITION IS NOT CONSUMED: the first bind may
+    // complete after this observation, and the proof it must then apply is the
+    // same move. Keeping `_shownAttempt` at `plain` until a session exists is
+    // what lets the deferred decision see it (ALX-2174).
+    if (swapped && this.session === null) {
+      if (observation !== null && observation.sessionId !== undefined) {
+        this._pendingOpenOrder = { sessionId: observation.sessionId, generation: observation.generation }
+      }
+      return
+    }
+    this._pendingOpenOrder = null
     this._shownAttempt = shown
     if (!swapped || observation === null) return
     const sessionId = observation.sessionId
-    // A PANE WITH NO SESSION HAS A BIND IN FLIGHT and will adopt the shell the
-    // open answered with; taking it here would be the second owner of one
-    // adoption (AD-8).
     if (sessionId === undefined || this.session === null) return
     if (this.session.sessionId === sessionId || this._promotingSession !== null) return
     this._promotingSession = sessionId
     void this._adoptPromotedShell(sessionId).finally(() => {
       this._promotingSession = null
     })
+  }
+
+  /** Apply the quiet swap a first bind deferred (ALX-2174, nocx-oalo1.8.8).
+   *
+   *  The observation that carried the transition may have been the last one:
+   *  a pane whose open answered `plain` and whose proved candidate followed
+   *  while the bind was in flight would otherwise keep the plain shell for
+   *  ever. Only the SAME move is applied — the stored generation refuses a
+   *  decision that belongs to a binding the pane has left. */
+  private _resumePendingOpenOrderSwap(): void {
+    const pending = this._pendingOpenOrder
+    if (pending === null || this.session === null) return
+    const current = this._connectionStore.current()?.observation ?? null
+    if (current === null) return
+    if (current.sessionId !== pending.sessionId || current.generation < pending.generation) return
+    this._pendingOpenOrder = null
+    this._promoteOpenOrderCandidate(current)
   }
 
   /** Take the shell a quiet swap adopted. The inventory is the only place that
@@ -6566,7 +6599,11 @@ export class TerminalContent extends BasePaneContent {
     // an integrated one waits for prompt_ready (the lifecycle handler below
     // releases them into the composer then).
     if (!this._bind.awaitsIntegration) this._applyTypeAhead(this._connectionCondition)
-    return this._finishBind('bound')
+    const bound = this._finishBind('bound')
+    // THE FIRST BIND IS THE BARRIER A LATE PROOF WAITS ON (ALX-2174): only now
+    // is a quiet swap seen before it allowed to take the pane.
+    this._resumePendingOpenOrderSwap()
+    return bound
   }
 
   // ── Live-region sizing ────────────────────────────────────────────────

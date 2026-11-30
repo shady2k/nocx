@@ -83,6 +83,19 @@ type paneOrderCarrier struct {
 
 	connectionID string
 	generation   uint64
+
+	// plainBound closes when the transport has ACCEPTED the first shown
+	// shell. The order's delayed half waits on it before it may swap a proved
+	// candidate in: until the open answer is committed and the transport has
+	// installed the shell's machinery, a swap would move a pane onto a session
+	// nothing can serve, and it would also close the shell the open is about
+	// to return (nocx-oalo1.8.8).
+	plainBound chan struct{}
+	boundOnce  sync.Once
+	// firstSID is the first shell the order answered with, and acceptOnce
+	// makes its publication one act no matter how many callers ask.
+	firstSID   string
+	acceptOnce sync.Once
 }
 
 var _ panedriver.OrderCarrier = (*paneOrderCarrier)(nil)
@@ -92,6 +105,7 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 	params := c.integratedParams
 	c.mu.Unlock()
 	shell := newOrderedShell()
+	shell.proven = true
 	spawn := c.integrated
 	// READINESS AND LOSS ARE PER CANDIDATE, not per connection: two channels
 	// on one connection have two lifecycle legs, and the one that matters is
@@ -197,46 +211,127 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 	if !current {
 		return fmt.Errorf("open order: the pane %s is no longer bound to this open", c.cfg.PaneID)
 	}
-	if shown != "" && shown != sid {
-		// THE QUIET SWAP HAS TWO HALVES, AND THE TRANSPORT'S GOES FIRST
-		// (ALX-2156 §2, nocx-oalo1.8.8). The winner was never the answer to an
-		// `open`, so until this call nothing in the transport had its receiver,
-		// its output pump, its exit monitor, its lifecycle lane or its
-		// integration axis. Anything published before that — the store's
-		// binding or the driver's adoption — names a session this process
-		// cannot serve, and the pane the person is looking at goes input-dead
-		// on a shell that is running perfectly well.
-		if c.opener != nil {
-			if err := c.opener.swapPaneShell(c.context(), c.cfg, session.ID(shown), shell.res); err != nil {
-				return fmt.Errorf("open order: hand the proved shell on pane %s to the transport: %w",
-					c.cfg.PaneID, err)
-			}
-		}
-		if c.binder != nil {
-			// THE QUIET SWAP'S STORE HALF, in one transaction: the shell on
-			// screen loses the pane and stays as the row its teardown removes,
-			// and this one gains it. A failed write leaves the pane on the shell
-			// it has.
-			if err := c.binder.SwapSessionPane(c.context(), c.cfg.PaneID, shown, sid); err != nil {
-				return fmt.Errorf("open order: publish the proved shell on pane %s: %w", c.cfg.PaneID, err)
-			}
-		}
+	// THE FIRST SHOWN SHELL IS ADOPTED HERE AND PUBLISHED ELSEWHERE. Its
+	// publication waits for the transport's acceptance (AcceptFirst), because
+	// a registry that names a session before the open answer is committed is
+	// a session a client may attach to while the open that made it is still
+	// deciding not to return it (nocx-oalo1.8.8). A fast integrated win takes
+	// this branch too, so both outcomes of the race are revealed by the same
+	// act.
+	if shown == "" {
+		c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
+			sid, string(shell.res.Session.Identity().InstanceID), c.generation)
+		return nil
 	}
-	// THE RENDERER'S HALF IS ITS OWN REBIND: a pane whose session id changed
-	// takes the new shell, and the attempt frame that accompanies this call
-	// says which way it went.
-	c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
-		sid, string(shell.res.Session.Identity().InstanceID), c.generation)
-	// AND NOW IT IS A SESSION ANYBODY MAY SEE. The driver has recorded this
-	// shell as the pane's current one, so the registry may publish it: a client
-	// asking what is alive, or attaching to an id, reaches the same shell the
-	// pane is about to draw. Publishing before the driver would advertise a
-	// session the pane has not accepted; publishing after it keeps the order
-	// (adopt, then reveal) that the rest of this function already follows.
-	if err := c.publish(sid); err != nil {
-		return fmt.Errorf("open order: make the proved shell visible on pane %s: %w", c.cfg.PaneID, err)
+	if shown == sid {
+		// A candidate that is already the pane's shell has nothing to move.
+		return nil
+	}
+	// THE QUIET SWAP IS ONE COMMIT AND THE TRANSPORT OWNS IT (design §5.2;
+	// nocx-oalo1.8.8). The winner was never the answer to an `open`, so the
+	// transport must install its receiver, pump, monitor, lane and axis
+	// BEFORE anything publishes the id — and the store's move, the driver's
+	// adoption and the publication must be one transaction, or a pane this
+	// process cannot serve outlives a refusal.
+	//
+	// The proof fact travels on the COPY: the opener converts it into the
+	// integration axis, and a conversion that read the stale value would
+	// register `starting` for a shell that proved itself before the swap. A
+	// carrier with no opener is a test that wired no transport, and then the
+	// driver's own commit is all there is to do.
+	proven := shell.proven
+	if c.opener == nil {
+		emit, ok, err := c.driver.CommitSwap(c.cfg.PaneID, c.connectionID, c.generation,
+			shown, sid, string(shell.res.Session.Identity().InstanceID), nil)
+		if err != nil {
+			return fmt.Errorf("open order: move pane %s to the proved shell: %w", c.cfg.PaneID, err)
+		}
+		if !ok {
+			return fmt.Errorf("open order: the pane %s is no longer bound to this open", c.cfg.PaneID)
+		}
+		emit()
+		return nil
+	}
+	res := shell.res
+	res.IntegrationProved = proven
+	if err := c.opener.swapPaneShell(c.context(), c.cfg, session.ID(shown),
+		c.connectionID, c.generation, c.commitSwap(shell, session.ID(shown), session.ID(sid)),
+		c.swapStore(), c.reveal(sid), res); err != nil {
+		return fmt.Errorf("open order: hand the proved shell on pane %s to the transport: %w",
+			c.cfg.PaneID, err)
 	}
 	return nil
+}
+
+// commitSwap is the driver's conditional commit, closed over the binding this
+// order raced under. The transport runs the store transaction inside it.
+func (c *paneOrderCarrier) commitSwap(shell *orderedShell, shown, to session.ID) func(func() error) (func(), bool, error) {
+	if c.driver == nil {
+		return nil
+	}
+	instanceID := ""
+	if shell != nil && shell.res.Session != nil {
+		instanceID = string(shell.res.Session.Identity().InstanceID)
+	}
+	return func(run func() error) (func(), bool, error) {
+		return c.driver.CommitSwap(c.cfg.PaneID, c.connectionID, c.generation,
+			string(shown), string(to), instanceID, run)
+	}
+}
+
+// swapStore is the store's half of a quiet swap, or nil for a carrier wired
+// without one. It is a callback because the transport runs it INSIDE the one
+// commit: a transaction that ran outside the fence could move a pane this
+// process had already stopped serving.
+func (c *paneOrderCarrier) swapStore() func(context.Context, string, string, string) error {
+	if c.binder == nil {
+		return nil
+	}
+	return func(ctx context.Context, paneID, fromID, toID string) error {
+		return c.binder.SwapSessionPane(ctx, paneID, fromID, toID)
+	}
+}
+
+// reveal publishes the swapped shell. It runs under the transport's pane fence
+// and BEFORE the driver's snapshot is emitted, so the observation that names
+// the new shell never arrives ahead of the session it names.
+func (c *paneOrderCarrier) reveal(sid string) func() error {
+	if c.opener == nil || c.opener.registry == nil {
+		return nil
+	}
+	return func() error { return c.publish(sid) }
+}
+
+// PlainBound is the order's InitialBinding. It closes when the transport has
+// accepted the first shown shell; see the field's comment.
+func (c *paneOrderCarrier) PlainBound() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.plainBound == nil {
+		c.plainBound = make(chan struct{})
+	}
+	return c.plainBound
+}
+
+// AcceptFirst is the transport's acceptance of the first shown shell: it
+// publishes the winner and opens the order's first-bind barrier. It is
+// idempotent because both open paths call it once and a retry must not publish
+// twice.
+func (c *paneOrderCarrier) AcceptFirst() error {
+	var err error
+	c.acceptOnce.Do(func() {
+		if c.firstSID != "" {
+			err = c.publish(c.firstSID)
+		}
+		c.mu.Lock()
+		if c.plainBound == nil {
+			c.plainBound = make(chan struct{})
+		}
+		bound := c.plainBound
+		c.mu.Unlock()
+		c.boundOnce.Do(func() { close(bound) })
+	})
+	return err
 }
 
 // publish makes the shell Show has just adopted a session every client-facing
@@ -299,6 +394,27 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 
 func (c *paneOrderCarrier) Refused(err error) bool { return c.isChannelRefusal(err) }
 
+// CloseUnproven retires a candidate that did not prove itself, atomically with
+// the proof it races (design §5.2; nocx-oalo1.8.8).
+//
+// THE TWO OUTCOMES ARE ONE INSTANT. The order asks this when the far side
+// refused the plain channel and the candidate's slot stands in the way: a
+// candidate that proved before the question must NOT be closed, because it is
+// the shell the pane should be shown, and a check made before a close that then
+// waited on the far side would leave a window in which the proof arrives and is
+// thrown away. The retirement is recorded under the same lock as the proof, and
+// only a candidate that wins that race is closed.
+func (c *paneOrderCarrier) CloseUnproven(ctx context.Context, candidate panedriver.Candidate) (bool, error) {
+	shell, ok := candidate.(*orderedShell)
+	if !ok || shell == nil {
+		return false, errors.New("open order: close a candidate this carrier did not open")
+	}
+	if !shell.retire() {
+		return false, nil
+	}
+	return true, c.Close(ctx, candidate)
+}
+
 // result answers the spawn result of the shell the order showed. The order's
 // Shown carries the candidate, and this carrier is the one that made it, so the
 // mapping is a type assertion and never a lookup that could disagree.
@@ -311,6 +427,11 @@ func (c *paneOrderCarrier) result(shown panedriver.Shown) hostedSpawnResult {
 	// THE ORDER ONLY SHOWS THE INTEGRATED SHELL AFTER ITS DOMAIN PROVED
 	// ITSELF, so the fact is the returned channel and not a second reading.
 	res.IntegrationProved = shown.Channel == panedriver.ShownIntegrated
+	// THE OPEN ANSWER IS THE ONE PLACE A FIRST WINNER IS REVEALED. The
+	// transport calls this once it has committed the answer and installed the
+	// shell's machinery, and it closes the barrier a late proof waits on.
+	c.firstSID = string(shell.res.Session.ID())
+	res.AcceptFirst = c.AcceptFirst
 	return res
 }
 
@@ -372,11 +493,24 @@ type orderedShell struct {
 	endOnce   sync.Once
 	ended     chan struct{}
 
-	// stateMu orders "proved" against a failure that arrives at the same
-	// moment: a leg that proved itself and then lost its domain is the
-	// shown shell's integration, never a candidate that failed.
+	// proven says which channel this candidate is. It is the fact the opener
+	// converts into the integration axis, and it must be read from the shell
+	// that proved rather than inferred from the order's answer: a quiet swap
+	// happens while the open is still watching.
+	proven bool
+	// gate is the admission lock this shell shares with its input writers while
+	// it is the pane's plain shell. It is installed on the session so the
+	// transport's intent path takes the same lock the order takes.
+	gate sync.Locker
+
+	// stateMu orders "proved" against a failure or a retirement that arrives at
+	// the same moment: a leg that proved itself and then lost its domain is the
+	// shown shell's integration, never a candidate that failed — and a candidate
+	// that proved before a retirement is never closed for a slot it no longer
+	// needs.
 	stateMu sync.Mutex
 	provedF bool
+	retired bool
 }
 
 func newOrderedShell() *orderedShell {
@@ -398,6 +532,19 @@ func (s *orderedShell) proved() {
 		s.stateMu.Unlock()
 		close(s.ready)
 	})
+}
+
+// retire records that the order is ending this candidate for a slot the plain
+// channel needs. It answers false when the proof won the same instant: that
+// shell is the pane's, not the order's to close.
+func (s *orderedShell) retire() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.provedF {
+		return false
+	}
+	s.retired = true
+	return true
 }
 
 // failedWith records this candidate's first failure. The second is dropped: a
@@ -433,9 +580,26 @@ func (s *orderedShell) watchSession() {
 	case <-s.res.Session.Done():
 		select {
 		case <-s.ready:
+			// THE READY CANDIDATE'S OWN END IS NOT DROPPED. A shell that
+			// proved itself and exited before the person asked for it is not
+			// "ready" for anybody, and the order reports that on the same
+			// channel it reports every other candidate failure. failedWith
+			// deliberately drops a failure after the proof because that is the
+			// SHOWN shell's integration loss; this is the hidden shell's end,
+			// and it has no other reporter.
+			s.reportAfterReady(errors.New("the proved shell ended before it was shown"))
 		default:
 			s.failedWith(errors.New("the shell ended before its integration proved itself"))
 		}
+	}
+}
+
+// reportAfterReady sends an end that happened AFTER this candidate proved
+// itself. It bypasses the proof guard on purpose; see watchSession.
+func (s *orderedShell) reportAfterReady(err error) {
+	select {
+	case s.failed <- err:
+	default:
 	}
 }
 
@@ -444,6 +608,16 @@ func (s *orderedShell) watchSession() {
 // resize — control, not input — cannot make the order keep a shell the person
 // never typed into.
 func (s *orderedShell) tapInput() {
+	// ONE LOCK ORDERS ADMISSION AGAINST THE SWAP (nocx-oalo1.8.8). The writer
+	// holds it from before the byte is written until the tap has recorded it;
+	// the order holds it from before Typed is read until the replaced shell is
+	// closed. Installing it HERE is what makes both sides one lock: the
+	// transport reaches the same mutex through the session's InputGate.
+	gate := &sync.Mutex{}
+	s.gate = gate
+	if gated, ok := s.res.Session.(interface{ SetInputGate(sync.Locker) }); ok {
+		gated.SetInputGate(gate)
+	}
 	tapper, ok := s.res.Session.(interface{ SetInputTap(func(int)) })
 	if !ok {
 		return
@@ -454,3 +628,7 @@ func (s *orderedShell) tapInput() {
 		}
 	})
 }
+
+// InputGate is the GatedCandidate half: the lock the order and the input writer
+// share, or nil for a shell nothing may type into yet.
+func (s *orderedShell) InputGate() sync.Locker { return s.gate }

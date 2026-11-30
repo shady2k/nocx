@@ -1956,6 +1956,18 @@ type HostedSessionOpen struct {
 	// byte before the hole and the first byte after it, which is what lets
 	// the ring place it at an offset that is actually the hole's.
 	ObserveOutputHoles func(func(lost uint64, reason string))
+	// AcceptFirst is the open order's acceptance of the first shown shell
+	// (nocx-oalo1.8.8). The order keeps that shell hidden until the open that
+	// raced for it is accepted; the transport calls this after committing the
+	// answer and installing the shell's receiver, pump and exit monitor, and
+	// the act publishes the winner and opens the order's first-bind barrier.
+	// Nil is an opener with no order racing.
+	AcceptFirst func() error
+	// BindingGeneration is the driver binding this open was made under, when
+	// one exists. Zero is an open no driver bound. It rides here so a refused
+	// open can end THIS order and not a newer one for the same pane
+	// (nocx-oalo1.8.8).
+	BindingGeneration uint64
 }
 
 // HelperSessionOpener is "this destination's helper opens the session".

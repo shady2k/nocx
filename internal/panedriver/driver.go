@@ -461,6 +461,30 @@ func (d *Driver) EndOrder(paneID string) {
 	}
 }
 
+// EndOrderAt ends the open order THIS binding generation started, and only it.
+//
+// THE OPEN THAT FAILED IS NOT THE PANE'S IDENTITY. EndOrder cancels whatever
+// order the pane holds now, which is wrong when a refused open and a newer open
+// for the same pane overlap: the older caller would cancel the newer order and
+// end a shell nobody had refused. The generation the open was bound under is the
+// fact that tells the two apart, and zero means the open never reached a real
+// binding, so it started no order at all.
+func (d *Driver) EndOrderAt(paneID string, generation uint64) {
+	if d == nil || paneID == "" || generation == 0 {
+		return
+	}
+	d.mu.Lock()
+	b := d.panes[paneID]
+	var cancel context.CancelFunc
+	if b != nil && b.generation == generation {
+		cancel, b.orderCancel = b.orderCancel, nil
+	}
+	d.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // attemptChanged records one open-order state on the pane and tells every pane
 // bound to its connection — which is the one this state describes — on a frame
 // of its own. An unchanged state is not republished: a state that did not move
@@ -748,6 +772,56 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 func refusedEveryChannel(cause error) bool {
 	var noChannel *NoChannelError
 	return errors.As(cause, &noChannel)
+}
+
+// CommitSwap moves the pane onto the shell a quiet swap proved, under ONE
+// driver lock and one store transaction.
+//
+// THE STALE ANSWER IS THE REASON THIS EXISTS. AdoptSession rejects a stale
+// binding SILENTLY, which is right for an open whose shell nobody is waiting
+// for and wrong for a swap that has to decide whether to move the store too:
+// here the caller must know whether the pane still shows fromSession before it
+// writes anything. The check and the memory change happen under one lock, and
+// the store callback runs between them so a refused transaction leaves the
+// driver exactly as it was.
+//
+// THE SNAPSHOT IS RETURNED, NOT EMITTED. The caller holds the transport's pane
+// fence and the publisher takes it again; emitting here would take one mutex
+// under another, so the caller emits after it has released its own.
+func (d *Driver) CommitSwap(paneID, connectionID string, generation uint64,
+	fromSession, toSession, instanceID string, store func() error) (func(), bool, error) {
+	if d == nil || paneID == "" || connectionID == "" || fromSession == "" || toSession == "" || fromSession == toSession {
+		return nil, false, nil
+	}
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil || b.connectionID != connectionID || b.generation != generation || b.sessionID != fromSession {
+		d.mu.Unlock()
+		return nil, false, nil
+	}
+	if store != nil {
+		if err := store(); err != nil {
+			d.mu.Unlock()
+			return nil, false, err
+		}
+	}
+	b.sessionID = toSession
+	if instanceID != "" && d.instance == "" {
+		d.instance = instanceID
+	}
+	b.openingFailure = false
+	b.shellFailure = nil
+	b.lost = false
+	b.replacing = false
+	d.stopRetryLocked(b)
+	c := d.conns[b.connectionID]
+	if c == nil || c.transport.State == "" {
+		d.mu.Unlock()
+		return func() {}, true, nil
+	}
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	return func() { d.emit(snap) }, true, nil
 }
 
 // CurrentSession answers which session this pane is showing, and whether the

@@ -1045,6 +1045,12 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		// this to the pane as its own fact, which is why it rides beside the
 		// axis rather than inside it.
 		PublishFailure: res.PublishFailure,
+		// THE ORDER'S ACCEPTANCE AND ITS BINDING. The first shown shell is
+		// hidden until the transport commits this answer, and the generation
+		// is what lets a refused open end its own order rather than a newer
+		// one (nocx-oalo1.8.8).
+		AcceptFirst:       res.AcceptFirst,
+		BindingGeneration: res.BindingGeneration,
 	}
 	if remote != nil {
 		out.Host = remote.Host
@@ -1160,7 +1166,11 @@ func remoteIntegrationFacts(cfg session.Config, res hostedSpawnResult) (shell, s
 // transport would otherwise only have learned from an open answer that never
 // mentioned this session. A nil hook is a build or a test with no transport
 // watching, and the swap then publishes the store's binding alone.
-func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Config, shown session.ID, res hostedSpawnResult) error {
+func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Config, shown session.ID,
+	connectionID string, generation uint64,
+	commit func(func() error) (func(), bool, error),
+	store func(context.Context, string, string, string) error, reveal func() error,
+	res hostedSpawnResult) error {
 	if res.Session == nil {
 		return nil
 	}
@@ -1174,6 +1184,33 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), false)
 	}
 	if o.adoptSwappedShell == nil {
+		// NO TRANSPORT IS WATCHING (a backend with none wired, or a test that
+		// wired only the opener). The commit is still one act: the driver's
+		// conditional adoption runs the store transaction inside it and the
+		// winner is revealed after it, which is the same order the transport
+		// enforces when it is present.
+		if commit == nil {
+			return fmt.Errorf("hand the proved shell to the transport: no pane driver is wired")
+		}
+		emit, ok, err := commit(func() error {
+			if store == nil {
+				return nil
+			}
+			return store(ctx, cfg.PaneID, string(shown), string(res.Session.ID()))
+		})
+		if err != nil {
+			return fmt.Errorf("hand the proved shell to the transport: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("hand the proved shell to the transport: the pane no longer shows %s", shown)
+		}
+		if reveal != nil {
+			if rerr := reveal(); rerr != nil {
+				emit()
+				return fmt.Errorf("hand the proved shell to the transport: %w", rerr)
+			}
+		}
+		emit()
 		return nil
 	}
 	shell, shellVersion, status, reason := remoteIntegrationFacts(cfg, res)
@@ -1195,9 +1232,12 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 		hosted.Host = cfg.Host
 		hosted.Account = cfg.Remote.User
 	}
-	if err := o.adoptSwappedShell(transport.PaneShellSwap{
+	swap := transport.PaneShellSwap{
 		PaneID: cfg.PaneID, Shown: shown, Hosted: hosted,
-	}); err != nil {
+		ConnectionID: connectionID, BindingGeneration: generation,
+		Commit: commit, Store: store, Reveal: reveal,
+	}
+	if err := o.adoptSwappedShell(swap); err != nil {
 		return fmt.Errorf("hand the proved shell to the transport: %w", err)
 	}
 	return nil
@@ -1644,9 +1684,9 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 // endOpenOrder ends the open order this machine's opener is racing for a pane.
 // It is the transport's seam for "the open this order served failed after its
 // shell existed", which the order itself cannot see: its lifetime is the pane's.
-func (o *localHelperOpener) endOpenOrder(paneID string) {
+func (o *localHelperOpener) endOpenOrder(paneID string, generation uint64) {
 	if driver := o.paneConnections(); driver != nil {
-		driver.EndOrder(paneID)
+		driver.EndOrderAt(paneID, generation)
 	}
 }
 
@@ -2599,11 +2639,11 @@ type hostedOpeners struct {
 // dispatch gave the pane to. Only this machine's opener runs one today (the
 // order races the local helper's two channels); the far host's own helper
 // answers a single shell and has nothing to end.
-func (h *hostedOpeners) EndOpenOrder(paneID string) {
+func (h *hostedOpeners) EndOpenOrder(paneID string, generation uint64) {
 	if h == nil || h.local == nil {
 		return
 	}
-	h.local.endOpenOrder(paneID)
+	h.local.endOpenOrder(paneID, generation)
 }
 
 // OpenHosted asks the far host's own helper first when the destination is

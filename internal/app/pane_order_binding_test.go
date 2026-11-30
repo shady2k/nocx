@@ -324,6 +324,15 @@ func openOrder(t *testing.T, stand *orderBindingStand, spawner *orderLifecycleSS
 	if got.err != nil {
 		t.Fatalf("opening the pane: %v", got.err)
 	}
+	// THE TRANSPORT'S ACCEPTANCE, exactly as openInto runs it: the answer is
+	// committed and the shell's machinery exists, so the first-bind barrier is
+	// opened and a later proof may swap. Without this call the order is still
+	// waiting for a bind that only the transport can confirm.
+	if got.opened.AcceptFirst != nil {
+		if err := got.opened.AcceptFirst(); err != nil {
+			t.Fatalf("accepting the first shown shell: %v", err)
+		}
+	}
 	return got.opened
 }
 
@@ -519,4 +528,222 @@ func TestACancelledOrderClosesItsHiddenCandidateAndRemovesTheRow(t *testing.T) {
 		_, ok := stand.rows(t)[integratedSID]
 		return !ok
 	})
+}
+
+// TestLateProofWaitsForPlainOpenCommit is the first-bind barrier (design §5.2;
+// nocx-oalo1.8.8). A proof that lands while the plain shell the order answered
+// with is still waiting for its open to be committed must not move the pane:
+// the transport has not installed the proved shell's machinery yet, and the
+// plain shell is the one the open is about to return.
+func TestLateProofWaitsForPlainOpenCommit(t *testing.T) {
+	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}}
+	stand := startOrderBindingStand(t, spawner)
+	cfg := stand.sshConfig()
+	cfg.PaneID = "pane-order-late-proof"
+	claim := "spawn-order-late-proof"
+	stand.claimTheOrder(t, claim, cfg.PaneID)
+
+	driver := stand.opener.paneConnections()
+	var snapMu sync.Mutex
+	var snapshots []panedriver.Snapshot
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		snapMu.Lock()
+		snapshots = append(snapshots, s)
+		snapMu.Unlock()
+	})
+
+	type answer struct {
+		opened transport.HostedSessionOpen
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		opened, selected, err := stand.opener.OpenHosted(context.Background(), cfg, claim)
+		if !selected {
+			answered <- answer{err: errors.New("this machine's opener declined its own destination")}
+			return
+		}
+		answered <- answer{opened: opened, err: err}
+	}()
+	waittest.WaitFor(t, "the integrated attempt to be spawned", func() bool {
+		return len(spawner.sshSpawns()) == 1
+	})
+	clock := stand.opener.orderClock.(*hostconntest.Clock)
+	clock.Advance(panedriver.DefaultOpenPause)
+	var got answer
+	select {
+	case got = <-answered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the open never answered after the pause")
+	}
+	if got.err != nil {
+		t.Fatalf("opening the pane: %v", got.err)
+	}
+	plainSID := string(got.opened.Session.ID())
+	integratedSID := spawner.sshSpawns()[0].SessionID
+	boundConn, boundGen, bound := lastBinding(snapshots, &snapMu, cfg.PaneID)
+	if !bound {
+		t.Fatal("the open bound no connection the driver observed")
+	}
+	// THE TRANSPORT'S OWN RECORD STEP, exactly as recordHostedBinding runs it:
+	// the shown shell's row carries the pane before the order may move it.
+	zero := uint64(0)
+	if err := stand.db.Ledger().BindSpawnedSession(context.Background(), content.Session{
+		ID: plainSID, WorkspaceID: content.DefaultWorkspaceID, PaneID: cfg.PaneID, LifecycleApplied: &zero,
+	}, claim+"-plain"); err != nil {
+		t.Fatalf("recording the plain binding: %v", err)
+	}
+
+	// THE FIRST WINNER IS HIDDEN UNTIL THE OPEN IS ACCEPTED. A client asking
+	// what is alive cannot see it, and the driver still shows it because the
+	// adoption is what the answer carries — the publication is the separate
+	// act.
+	if pub, ok := got.opened.Session.(interface{ Published() bool }); ok && pub.Published() {
+		t.Fatal("the first shown shell was published before its open was accepted")
+	}
+	if current, ok := driver.CurrentSession(cfg.PaneID, boundConn, boundGen); ok && current != plainSID {
+		t.Fatalf("the pane shows %q before the first bind is accepted, want the plain shell %q", current, plainSID)
+	}
+
+	// THE PROOF ARRIVES WHILE THE BIND IS STILL IN FLIGHT.
+	shell := spawner.theShell(t, 0)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+	// Wait on the observable the proof produces: its frame committed. That is
+	// the instant after which a barrier-less order would have swapped.
+	waittest.WaitFor(t, "the proof to be committed", func() bool {
+		cursor, ok, err := stand.db.Ledger().LifecycleCursor(context.Background(), integratedSID)
+		return err == nil && ok && cursor > 0
+	})
+	if pub, ok := got.opened.Session.(interface{ Published() bool }); ok && pub.Published() {
+		t.Fatal("the first shown shell was published by a proof that landed before its open was accepted")
+	}
+	snapMu.Lock()
+	for _, s := range snapshots {
+		if s.PaneID == cfg.PaneID && s.SessionID == integratedSID {
+			snapMu.Unlock()
+			t.Fatalf("the pane moved to the proved shell before the first bind was accepted: %+v", s.Attempt)
+		}
+	}
+	snapMu.Unlock()
+
+	// ACCEPTING THE OPEN RELEASES THE BARRIER, and only then does the quiet
+	// swap happen.
+	if got.opened.AcceptFirst == nil {
+		t.Fatal("the first shown shell carries no acceptance: the transport can never open the barrier")
+	}
+	if err := got.opened.AcceptFirst(); err != nil {
+		t.Fatalf("accepting the first shown shell: %v", err)
+	}
+	if pub, ok := got.opened.Session.(interface{ Published() bool }); ok && !pub.Published() {
+		t.Fatal("the accepted first shell is still hidden from client-facing surfaces")
+	}
+	waittest.WaitFor(t, "the pane to be told it moved to the proved shell", func() bool {
+		snapMu.Lock()
+		defer snapMu.Unlock()
+		for _, s := range snapshots {
+			if s.PaneID == cfg.PaneID && s.SessionID == integratedSID &&
+				s.Attempt == (panedriver.Attempt{Shown: panedriver.ShownIntegrated, Candidate: panedriver.CandidateNone}) {
+				return true
+			}
+		}
+		return false
+	})
+	if current, ok := driver.CurrentSession(cfg.PaneID, boundConn, boundGen); ok && current != integratedSID {
+		t.Fatalf("the pane shows %q after the swap, want %q", current, integratedSID)
+	}
+
+	_ = got.opened.Session.Close()
+	if sess, err := stand.opener.registry.Get(session.ID(integratedSID)); err == nil {
+		_ = sess.Close()
+	}
+	driver.PaneClosed(cfg.PaneID)
+}
+
+// failingSwapBinder refuses only the quiet swap's transaction; every other
+// ledger call is the real store.
+type failingSwapBinder struct {
+	content.LedgerRepository
+}
+
+func (failingSwapBinder) SwapSessionPane(context.Context, string, string, string) error {
+	return errors.New("the store refused the pane move")
+}
+
+// TestQuietSwapBinderRefusalKeepsRecoverySID is the store's arm of the quiet
+// swap's fence (design §5.2; nocx-oalo1.8.8): a transaction that refused leaves
+// the pane on the shell it has, keeps that shell's recovery reference, and
+// closes the proved candidate instead of publishing a shell the pane does not
+// own.
+func TestQuietSwapBinderRefusalKeepsRecoverySID(t *testing.T) {
+	spawner := &orderLifecycleSSHSpawner{scriptedSpawner: &scriptedSpawner{}}
+	stand := startOrderBindingStand(t, spawner)
+	stand.opener.binder = failingSwapBinder{stand.db.Ledger()}
+	cfg := stand.sshConfig()
+	cfg.PaneID = "pane-order-refused-swap"
+	claim := "spawn-order-refused-swap"
+	stand.claimTheOrder(t, claim, cfg.PaneID)
+
+	driver := stand.opener.paneConnections()
+	var snapMu sync.Mutex
+	var snapshots []panedriver.Snapshot
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		snapMu.Lock()
+		snapshots = append(snapshots, s)
+		snapMu.Unlock()
+	})
+	plain := openOrder(t, stand, spawner, cfg, claim)
+	plainSID := string(plain.Session.ID())
+	integratedSID := spawner.sshSpawns()[0].SessionID
+	boundConn, boundGen, bound := lastBinding(snapshots, &snapMu, cfg.PaneID)
+	if !bound {
+		t.Fatal("the open bound no connection the driver observed")
+	}
+	zero := uint64(0)
+	if err := stand.db.Ledger().BindSpawnedSession(context.Background(), content.Session{
+		ID: plainSID, WorkspaceID: content.DefaultWorkspaceID, PaneID: cfg.PaneID, LifecycleApplied: &zero,
+	}, claim+"-plain"); err != nil {
+		t.Fatalf("recording the plain binding: %v", err)
+	}
+
+	shell := spawner.theShell(t, 0)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+
+	// THE PROVED CANDIDATE IS CLOSED BY THE ORDER THAT COULD NOT PUBLISH IT.
+	waittest.WaitFor(t, "the proved candidate to be closed after the refused move", func() bool {
+		_, err := stand.opener.registry.Get(session.ID(integratedSID))
+		return err != nil
+	})
+	// AND THE PANE STILL HAS THE SHELL IT SHOWED: one session, the plain one,
+	// and the recovery reference still names it.
+	if current, ok := driver.CurrentSession(cfg.PaneID, boundConn, boundGen); ok && current != plainSID {
+		t.Fatalf("the pane moved to %q after a refused store transaction, want %q", current, plainSID)
+	}
+	rows := stand.rows(t)
+	if got := rows[plainSID].PaneID; got != cfg.PaneID {
+		t.Fatalf("the plain shell no longer records the pane: %q", got)
+	}
+	if _, ok := rows[integratedSID]; ok {
+		t.Fatalf("the refused candidate's restore row survived the close")
+	}
+
+	_ = plain.Session.Close()
+	driver.PaneClosed(cfg.PaneID)
+}
+
+// lastBinding reads the newest observation for a pane, which is where the
+// binding an open made is named. The lock is the test's own recorder.
+func lastBinding(snapshots []panedriver.Snapshot, mu *sync.Mutex, paneID string) (string, uint64, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	for i := len(snapshots) - 1; i >= 0; i-- {
+		s := snapshots[i]
+		if s.PaneID == paneID && s.ConnectionID != "" && s.Generation != 0 {
+			return s.ConnectionID, s.Generation, true
+		}
+	}
+	return "", 0, false
 }

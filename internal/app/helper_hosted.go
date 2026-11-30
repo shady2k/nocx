@@ -179,6 +179,13 @@ type hostedSpawnResult struct {
 	PublishFailure shellintegration.PublishFailureReason
 	// IntegrationReason is a coordinator-side refusal before delivery.
 	IntegrationReason ssh.RefusalReason
+	// AcceptFirst is the open order's acceptance of the first shown shell
+	// (nocx-oalo1.8.8). The order keeps that shell hidden — a candidate is not
+	// a session until the open that raced for it is accepted — so the
+	// transport calls this after it has committed the answer and installed the
+	// shell's receiver, pump and exit monitor. Nil is an opener with no order
+	// racing, and then nothing waits for it.
+	AcceptFirst func() error
 	// IntegrationProved says this shell's accepted domain reached
 	// prompt_ready BEFORE the open returned (design §5.2, nocx-oalo1.8.3). It
 	// exists because the open order pumps the integrated candidate's

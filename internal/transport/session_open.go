@@ -476,7 +476,7 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 			// The shell this open showed exists, and the open is refused. The
 			// hidden candidate that may still be racing is the order's, and
 			// nothing else would end it (see endOpenOrder).
-			o.endOpenOrder(spec.PaneID)
+			o.endOpenOrder(spec.PaneID, hosted.BindingGeneration)
 			endFailedOpen(sess)
 			return OpenedSession{}, err
 		}
@@ -666,12 +666,12 @@ func publishNote(hosted *HostedSessionOpen) string {
 // the store would not take) must say so here, or a watcher would later adopt a
 // shell onto a pane nobody accepted. The helper seam is optional because a
 // build that wires no local helper (and every test opener) has no order to end.
-func (o *sessionOpener) endOpenOrder(paneID string) {
-	if o == nil || paneID == "" || o.helper == nil {
+func (o *sessionOpener) endOpenOrder(paneID string, generation uint64) {
+	if o == nil || paneID == "" || generation == 0 || o.helper == nil {
 		return
 	}
-	if ender, ok := o.helper.(interface{ EndOpenOrder(string) }); ok {
-		ender.EndOpenOrder(paneID)
+	if ender, ok := o.helper.(interface{ EndOpenOrder(string, uint64) }); ok {
+		ender.EndOpenOrder(paneID, generation)
 	}
 }
 
@@ -1073,6 +1073,19 @@ func (s *WSServer) OpenSession(ctx context.Context, spec OpenSpec) (OpenedSessio
 		rx.monitorOnce.Do(func() {
 			go s.monitorExit(rx, opened.Session)
 		})
+	}
+	// AND ONLY NOW IS THE FIRST SHOWN SHELL A SESSION ANY CLIENT MAY SEE
+	// (nocx-oalo1.8.8). A backend caller has no ack to order against, so the
+	// registrations above are its commit: the receiver exists, the pump is
+	// reading, the exit is watched. The acceptance publishes the winner and
+	// opens the order's first-bind barrier; a failure here is a session the
+	// registry no longer holds, which is the session's own end and not this
+	// open's refusal.
+	if opened.Hosted != nil && opened.Hosted.AcceptFirst != nil {
+		if err := opened.Hosted.AcceptFirst(); err != nil {
+			log.From(ctx).Warn("backend open: the first shown shell could not be published",
+				"pane_id", spec.PaneID, "session", string(opened.Session.ID()), "error", err)
+		}
 	}
 	return opened, nil
 }

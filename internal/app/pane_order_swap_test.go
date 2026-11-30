@@ -13,6 +13,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -95,6 +96,28 @@ func TestAQuietSwapInstallsTheTransportBeforeItPublishesTheShell(t *testing.T) {
 			}
 			events = append(events, "transport")
 			swaps = append(swaps, swap)
+			// THE TRANSPORT'S ONE COMMIT, in the order the real one runs it:
+			// the driver rechecks and runs the store transaction inside its
+			// lock, the winner is revealed, and only then is the snapshot
+			// emitted — after the transport has released its own fence.
+			emit, ok, err := swap.Commit(func() error {
+				if swap.Store == nil {
+					return nil
+				}
+				return swap.Store(context.Background(), swap.PaneID, string(swap.Shown), string(swap.Hosted.Session.ID()))
+			})
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errors.New("the pane moved on")
+			}
+			if swap.Reveal != nil {
+				if rerr := swap.Reveal(); rerr != nil {
+					return rerr
+				}
+			}
+			emit()
 			return nil
 		},
 	}

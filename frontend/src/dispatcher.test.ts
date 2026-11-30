@@ -1505,3 +1505,40 @@ describe('credit window (ADR-8eej3e66 §7)', () => {
     await expect(mutation).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
+
+it.each(['cancelled', 'accepted'] as const)(
+  'keeps the authoritative parked open outcome when cancellation is %s',
+  async (outcome) => {
+    const dispatcher = new Dispatcher(new TestEndpointProvider())
+    await connected(dispatcher)
+    try {
+      const cancel = new AbortController()
+      const result = dispatcher.call('open', {}, cancel.signal, { awaitCancelAnswer: true })
+      const openId = socket()
+        .requests()
+        .find((request) => request.method === 'open')!.id!
+      const queuedAnswer = { jsonrpc: '2.0', id: openId, result: { sessionId: 'remote' } }
+      const delivered = result.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      )
+      // The server may already have queued its open result. The abort is
+      // delivered first on this side, while the response is still held.
+      cancel.abort()
+      const withdrawal = socket()
+        .requests()
+        .find((request) => request.method === 'rpc.cancel')!
+      expect(typeof withdrawal.id).toBe('number')
+      if (outcome === 'accepted') socket().deliverText(queuedAnswer)
+      socket().deliverText({ jsonrpc: '2.0', id: withdrawal.id, result: {} })
+      const settled = await delivered
+      if (outcome === 'accepted') {
+        expect(settled).toEqual({ value: queuedAnswer.result })
+      } else {
+        expect(settled).toHaveProperty('error.name', 'AbortError')
+      }
+    } finally {
+      dispatcher.close()
+    }
+  },
+)

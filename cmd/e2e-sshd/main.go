@@ -47,6 +47,8 @@
 //	                        HTTP request through this server waits for it to
 //	                        know the bytes went over the connection rather
 //	                        than out of this machine's own interface.
+//	KEY_OFFER=<sha256>      the fingerprint of each public key considered by
+//	                        the server, including refused candidates.
 //	AUTH=<n>                the running count of connections that have
 //	                        COMPLETED authentication, printed as each one
 //	                        does. It is a counter, not an event log: a reader
@@ -162,6 +164,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/pkg/sftp"
+	"github.com/shady2k/nocx/internal/sshtest"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -621,6 +624,7 @@ func buildConfig(c connConfig) *gossh.ServerConfig {
 		}
 	} else {
 		config.PublicKeyCallback = func(_ gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
+			printLine("KEY_OFFER=" + sshtest.KeyFingerprint(key))
 			holdSignIn(c.faults.signInDelay)
 			// Compare the wire blob (algorithm + key), not the raw key: the
 			// client sends key.Marshal(), which for ed25519 carries the

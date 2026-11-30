@@ -249,7 +249,9 @@ package coordinator
 // Version 55 adds the system SSH reason and explicit reconnect action.
 // Version 56 includes stored-route restores, plain SSH exits and ambiguous
 // profile matches from the unified resolver review.
-// Version 57 adds pane parking and local session restoration.
+// Version 57 adds pane parking and restoration, even when no shell status is
+// available, and the typed SSH open plan, refusal and cancellation. Typed SSH
+// options use the frame budget.
 const ProtocolVersion = 57
 
 // RequestHello is the one request this socket answers today. Naming it

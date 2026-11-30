@@ -79,23 +79,18 @@ type Destination struct {
 	Port int
 }
 
-// TypedPlan is the renderer's reading of an interactive `ssh` line, which is
-// the only place the line's grammar is understood (frontend/src/ssh-transition.ts
-// keeps those refusals, design §5.7).
+// TypedPlan is the renderer's reading of an interactive SSH line. Shell
+// grammar is handled at the editor boundary; the resolver owns option policy.
 type TypedPlan struct {
-	// Destination is the host, account and port the line named, with the
-	// typed -p and -l already folded in.
 	Destination Destination
-	// IdentityFile is the key the line named with -i, and it is EMPTY when
-	// the line named none. An explicit identity WINS over a saved
-	// connection's credential and yields no profile id (design §5.7).
-	IdentityFile string
-	// Argv is the `ssh -G` oracle argv the line's plan built:
-	// ["ssh", "-G", ...options, destination]. It is the exact question the
-	// line asks of ssh, so the answer describes the configuration the line
-	// will actually run (nocx-c5az).
-	Argv []string
+	Options     []string
 }
+
+const (
+	PlainReasonNoSavedProfile    PlainReason = "no-saved-profile"
+	PlainReasonAmbiguousProfiles PlainReason = "ambiguous-profiles"
+	PlainReasonTypedConfig       PlainReason = "typed-config-unavailable"
+)
 
 // Request is one ask of the resolver. Exactly one field is set.
 type Request struct {
@@ -162,7 +157,7 @@ type Answer struct {
 func (r *Resolver) ResolveConnection(ctx context.Context, req Request) (Answer, error) {
 	attempt := *r
 	attempt.open = &resolutionAttempt{
-		ctx: ctx, forcePlain: req.OpenPlain, oracle: make(map[oracleQuery]oracleAnswer),
+		ctx: ctx, forcePlain: req.OpenPlain, typed: req.Typed != nil, oracle: make(map[oracleQuery]oracleAnswer),
 	}
 	r = &attempt
 	var answer Answer
@@ -243,11 +238,17 @@ func (r *Resolver) resolveDestination(ctx context.Context, dest Destination, mat
 
 func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, matchProfiles bool) (Answer, error) {
 	hc := oracle.config
-	resolved := effectiveDestination(dest, hc)
+	matchDest := dest
+	if r.open.typed {
+		// The oracle saw all user and port spellings, including -l and
+		// -o User. Keep these effective values out of the launch arguments.
+		matchDest.User, matchDest.Port = hc.User, hc.Port
+	}
+	resolved := effectiveDestination(matchDest, hc)
 	var matched []string
 	if matchProfiles {
 		var matchErr error
-		matched, matchErr = r.matchSaved(dest, oracle, false)
+		matched, matchErr = r.matchSaved(matchDest, oracle, false)
 		if matchErr != nil {
 			return Answer{}, matchErr
 		}
@@ -265,6 +266,21 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 		// snapshot belongs to the name the person opened.
 		return r.answerForSaved(&prof, hc, dest, false)
 	}
+	if r.open.typed && matchProfiles {
+		reason := PlainReasonNoSavedProfile
+		if len(matched) > 1 {
+			reason = PlainReasonAmbiguousProfiles
+		}
+		// A jump that cannot use our saved route remains the more specific
+		// explanation, even when there is no saved destination.
+		if route, err := r.routeJumpFor(hc); err != nil {
+			return Answer{}, err
+		} else if route.reason != "" {
+			reason = route.reason
+		}
+		answer, err := r.plainAnswer(dest, hc, reason, nil)
+		return answer.withAmbiguity(matched), err
+	}
 	answer, err := r.answerForAdHoc(hc, dest, resolved)
 	return answer.withAmbiguity(matched), err
 }
@@ -272,20 +288,101 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 // resolveTyped uses the oracle answer for the exact typed argv. An explicit
 // identity takes precedence over a saved credential.
 func (r *Resolver) resolveTyped(ctx context.Context, plan TypedPlan) (Answer, error) {
-	if err := validateDestination(plan.Destination.Host); err != nil {
+	dest := plan.Destination
+	if err := validateDestination(dest.Host); err != nil {
 		return Answer{}, err
 	}
-	oracle := r.oracleArgv(ctx, plan.Argv)
-	answer, err := r.answerForDestination(plan.Destination, oracle, plan.IdentityFile == "")
-	if err != nil || plan.IdentityFile == "" {
+	argv, identity, explicitJump, supported := typedOracleArgs(plan)
+	if !supported {
+		return r.plainAnswer(dest, &ssh.HostConfig{}, PlainReasonTypedOption, nil)
+	}
+	oracle, err := r.oracleArgv(ctx, argv)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Answer{}, ctx.Err()
+		}
+		return r.plainAnswer(dest, oracle.config, PlainReasonTypedConfig, nil)
+	}
+	r.open.explicitJump = explicitJump
+	answer, err := r.answerForDestination(dest, oracle, identity == "")
+	if err != nil || identity == "" {
 		return answer, err
 	}
 	if answer.Plain != nil {
-		answer.Plain.IdentityFile = plan.IdentityFile
+		answer.Plain.IdentityFile = identity
 	} else {
-		answer.Config.KeyFile = plan.IdentityFile
+		answer.Config.KeyFile = identity
 	}
 	return answer, nil
+}
+
+// typedOracleArgs admits only options we can honour or explain from the
+// oracle's snapshot. In particular the wire cannot name another config file.
+// A value stays in its own argument and can never become an option to ssh.
+func typedOracleArgs(plan TypedPlan) (argv []string, identity string, explicitJump, supported bool) {
+	argv = []string{"ssh", "-G"}
+	for _, option := range plan.Options {
+		if len(option) < 2 || option[0] != '-' {
+			return nil, "", false, false
+		}
+		flag, value := option[:2], option[2:]
+		switch flag {
+		case "-t":
+			if value != "" {
+				return nil, "", false, false
+			}
+			argv = append(argv, flag)
+			continue
+		case "-i":
+			if identity != "" {
+				return nil, "", false, false
+			}
+			identity = value
+		case "-J":
+			explicitJump = true
+		case "-l", "-p":
+		case "-o":
+			directive := strings.TrimSpace(value)
+			separator := strings.IndexAny(directive, "= \t")
+			if separator < 0 {
+				return nil, "", false, false
+			}
+			optionValue := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(directive[separator:]), "="))
+			if optionValue == "" {
+				return nil, "", false, false
+			}
+			switch strings.ToLower(directive[:separator]) {
+			case "identityfile":
+				if identity != "" {
+					return nil, "", false, false
+				}
+				identity = optionValue
+			case "proxyjump":
+				explicitJump = true
+			case "user", "port", "proxycommand", "certificatefile", "pkcs11provider", "identityagent":
+			default:
+				return nil, "", false, false
+			}
+		default:
+			return nil, "", false, false
+		}
+		if value == "" {
+			return nil, "", false, false
+		}
+		argv = append(argv, flag, value)
+	}
+	if identity != "" && !path.IsAbs(identity) && !strings.HasPrefix(identity, "~/") {
+		return nil, "", false, false
+	}
+	dest := plan.Destination
+	if dest.Port != 0 {
+		argv = append(argv, "-p", strconv.Itoa(dest.Port))
+	}
+	host := dest.Host
+	if dest.User != "" {
+		host = dest.User + "@" + host
+	}
+	return append(argv, "--", host), identity, explicitJump, true
 }
 
 // effectiveDestination fills the endpoint fields the caller left to OpenSSH.
@@ -319,7 +416,7 @@ func (r *Resolver) answerForSaved(prof *profile.SSHProfile, hc *ssh.HostConfig, 
 		return r.plainAnswer(dest, hc, reason, prof)
 	}
 	resolveJump := r.routeJumpFor
-	if ownsRoute {
+	if ownsRoute || r.open.typed {
 		resolveJump = func(hc *ssh.HostConfig) (jumpRoute, error) { return r.routeJump(prof, hc) }
 	}
 	route, err := resolveJump(hc)
@@ -388,6 +485,9 @@ type jumpRoute struct {
 // about it; a profile that names none takes the configuration's ProxyJump when
 // it resolves to a saved connection.
 func (r *Resolver) routeJump(prof *profile.SSHProfile, hc *ssh.HostConfig) (jumpRoute, error) {
+	if r.open.explicitJump {
+		return r.routeJumpFor(hc)
+	}
 	eff, err := r.effective(*prof)
 	if err != nil {
 		return jumpRoute{}, err
@@ -476,13 +576,13 @@ func (r *Resolver) matchesOpenSSHDefaults(candidate, dest, resolved Destination,
 	}
 	defaults := oracle
 	if candidate != dest {
-		// Quick Connect can ask once about the bare alias. A ProxyJump hop
-		// can also check defaults with a subset of the hop's explicit
-		// options. Cache each distinct question for the entire open.
+		// Quick Connect can ask once about the bare alias. A typed line
+		// or a ProxyJump hop can also check defaults with a subset of the
+		// explicit options. Cache each distinct question for the entire open.
 		base := candidate.User == "" && candidate.Port == 0
 		subset := (candidate.User == "" || candidate.User == dest.User) &&
 			(candidate.Port == 0 || candidate.Port == dest.Port)
-		if !base && !(hop && subset) {
+		if !base && !((hop || r.open.typed) && subset) {
 			return false
 		}
 		var err error
@@ -609,20 +709,24 @@ func (r *Resolver) askOracleConfig(ctx context.Context, dest Destination, identi
 	return oracleAnswer{config: hc, exact: exact && err == nil}, nil
 }
 
-// oracleArgv asks the oracle about one typed argv, once.
-func (r *Resolver) oracleArgv(ctx context.Context, argv []string) oracleAnswer {
+// oracleArgv asks the oracle about one typed argv, once. A failed query
+// leaves the original line with the shell.
+func (r *Resolver) oracleArgv(ctx context.Context, argv []string) (oracleAnswer, error) {
+	fallback := oracleAnswer{config: &ssh.HostConfig{HostName: oracleHostOf(argv)}}
 	if r.configResolver == nil {
-		return oracleAnswer{config: &ssh.HostConfig{HostName: oracleHostOf(argv)}}
+		return fallback, ssh.ErrSSHConfigFailed
 	}
 	hc, err := r.configResolver.ResolveArgv(ctx, argv)
 	if err != nil {
-		log.From(ctx).Warn("ssh -G could not answer for a typed line; resolving without the refusal table",
-			"error", err)
+		log.From(ctx).Warn("ssh -G could not answer for a typed line", "error", err)
 	}
 	if hc == nil {
-		return oracleAnswer{config: &ssh.HostConfig{HostName: oracleHostOf(argv)}}
+		if err == nil {
+			err = ssh.ErrSSHConfigFailed
+		}
+		return fallback, err
 	}
-	return oracleAnswer{config: hc, exact: err == nil}
+	return oracleAnswer{config: hc, exact: err == nil}, err
 }
 
 // effective resolves a profile through the cascade the profile door uses.
@@ -643,12 +747,20 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig) PlainReason {
 		return hostconn.PlainReasonUserRequested
 	}
 	reason, _ := plainRefusal(hc)
+	if reason == "" && r.open.typed && hc.RemoteCommand != "" {
+		return PlainReasonTypedOption
+	}
 	return reason
 }
 
 func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason PlainReason, prof *profile.SSHProfile) (Answer, error) {
 	launch := &proto.PlainSSHLaunch{Alias: dest.Host, User: dest.User, Port: dest.Port}
 	answer := Answer{Carrier: CarrierPlain, Host: dest.Host, Reason: reason, HostConfig: hc, Plain: launch}
+	if r.open.typed && !r.open.forcePlain {
+		// The original shell runs the original line. Its plain verdict needs
+		// no profile credentials and the helper must never launch it.
+		return answer, nil
+	}
 	visited := make(map[string]bool)
 	var jump string
 	if prof != nil {

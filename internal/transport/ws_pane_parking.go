@@ -12,15 +12,22 @@ import (
 // local one. paneMu guards its binding and owner. teardown orders a natural
 // exit against a tab close even after the registry has retired the top ID.
 type parkedPane struct {
-	stack       session.PaneStack
-	local       session.Ref
-	remote      session.Ref
-	localRx     *sessionRx
-	localParams openParams
-	owner       *connState
-	teardown    sync.Mutex
-	closeDone   chan struct{}
-	closeErr    error
+	stack        session.PaneStack
+	local        session.Ref
+	remote       session.Ref
+	localRx      *sessionRx
+	localParams  openParams
+	owner        *connState
+	teardown     sync.Mutex
+	closeDone    chan struct{}
+	closeErr     error
+	openedRemote session.ID
+	cancelOpen   *parkedOpenCancellation
+}
+
+type parkedOpenCancellation struct {
+	remote session.Ref
+	done   chan struct{}
 }
 
 type parkingOpen struct {
@@ -107,6 +114,7 @@ func (s *WSServer) commitParking(open *parkingOpen, remoteRx *sessionRx, remote 
 		s.parkedPanes[params.PaneID] = parked
 	}
 	parked.remote, parked.owner, parked.stack = next, state, stack
+	parked.openedRemote = next.ID
 	remoteRx.parking.Store(parked)
 	open.rx.parkingGeneration.Add(1)
 	// Remove only the renderer's subscription. The PTY keeps its current
@@ -121,8 +129,8 @@ func (s *WSServer) commitParking(open *parkingOpen, remoteRx *sessionRx, remote 
 	return nil
 }
 
-// commitParkingReplacement runs under the pane fence as the existing SSH
-// reconnect publishes its replacement. The parked base stays underneath it.
+// commitParkingReplacement runs under the pane fence when reconnect or the
+// open order replaces the visible remote session. The parked base stays put.
 func (s *WSServer) commitParkingReplacement(paneID string, rx *sessionRx, sess session.Session, ack func() error) error {
 	parked := s.parkedPanes[paneID]
 	if parked == nil {
@@ -130,7 +138,7 @@ func (s *WSServer) commitParkingReplacement(paneID string, rx *sessionRx, sess s
 	}
 	stack := parked.stack
 	next := refOf(sess)
-	if !stack.Replace(parked.remote, next) {
+	if parked.cancelOpen != nil || !stack.Replace(parked.remote, next) {
 		return context.Canceled
 	}
 	if err := ack(); err != nil {
@@ -141,9 +149,8 @@ func (s *WSServer) commitParkingReplacement(paneID string, rx *sessionRx, sess s
 	return nil
 }
 
-// settleParkedExit runs after the remote helper has finished teardown. The
-// exit carries the restored incarnation so the renderer can reclaim its
-// existing handle through the normal attach and screen snapshot path.
+// settleParkedExitLocked moves the stack under the same fence as inventory
+// and attach. The exit carries the incarnation the renderer can reclaim.
 func (s *WSServer) settleParkedExitLocked(parked *parkedPane, sess session.Session, clean bool) *sessionWireRef {
 	paneID := sess.PaneID()
 	if s.parkedPanes[paneID] != parked {
@@ -177,7 +184,7 @@ func (s *WSServer) settleParkedExitLocked(parked *parkedPane, sess session.Sessi
 // that have parked a session, including one waiting to complete restoration.
 func (s *WSServer) findParkingForOwner(owner *connState, id session.ID) string {
 	for paneID, parked := range s.parkedPanes {
-		if (parked.remote.ID == id || parked.local.ID == id) &&
+		if (parked.openedRemote == id || parked.remote.ID == id || parked.local.ID == id) &&
 			(parked.owner == owner || owner.has(id)) {
 			return paneID
 		}
@@ -229,16 +236,90 @@ func (s *WSServer) closeParkedPane(paneID string, owner *connState, id session.I
 	return true, closeErr
 }
 
-func (s *WSServer) recordStackAttachment(rx *sessionRx, sess session.Session, owner *connState) {
-	parked := rx.parking.Load()
-	if parked == nil {
-		return
-	}
+// Attach and exit use the same pane fence so a claim either subscribes in
+// time to hear the exit or sees that the stack has already moved.
+func (s *WSServer) attachPaneSession(rx *sessionRx, sess session.Session, wconn *wsConn, owner *connState) (prev *wsConn, prevState *connState, historyAvailable, active bool) {
+	paneID := sess.PaneID()
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
+	parked := rx.parking.Load()
+	if parked != nil {
+		ref, _ := parked.stack.Active()
+		if ref != refOf(sess) {
+			return nil, nil, false, false
+		}
+	}
+	prev, prevState, historyAvailable = rx.setSubscriberIfGapHistoryAvailable(wconn, owner)
+	if historyAvailable {
+		owner.add(sess)
+		if parked != nil {
+			parked.owner = owner
+		}
+		if paneID != "" && sess.Kind() == session.KindLocal {
+			s.attachLocalPaneLocked(paneID, parked, wconn, owner)
+		}
+	}
+	return prev, prevState, historyAvailable, true
+}
+
+// A new socket can attach before the old socket's cleanup reaches the pane
+// record. Transfer the local binding in either order, preserving its open.
+func (s *WSServer) attachLocalPaneLocked(paneID string, parked *parkedPane, wconn *wsConn, owner *connState) {
+	params := openParams{Kind: "local", PaneID: paneID}
+	if rec := s.paneRecords[paneID]; rec != nil {
+		if rec.wconn == wconn || rec.params.Kind == "ssh" {
+			return
+		}
+		params = rec.params
+		rec.cancel()
+	}
+	if parked != nil {
+		params = parked.localParams
+	}
+	if s.paneRecords == nil {
+		s.paneRecords = make(map[string]*paneRecord)
+	}
+	ctx, cancel := context.WithCancel(s.lifetimeCtx)
+	s.paneRecords[paneID] = &paneRecord{wconn: wconn, state: owner, params: params, ctx: ctx, cancel: cancel}
+}
+
+// cancelParkedOpen ends the accepted SSH shell alone. Its monitor resolves
+// the same stack transition as a clean exit, leaving the original PTY alive.
+func (s *WSServer) cancelParkedOpen(ctx context.Context, owner *connState, sid session.ID) (bool, error) {
+	s.paneMu.Lock()
+	parked := s.parkedPanes[s.findParkingForOwner(owner, sid)]
+	if parked == nil || parked.owner != owner || parked.local.ID == sid || parked.closeDone != nil {
+		s.paneMu.Unlock()
+		return false, nil
+	}
 	active, _ := parked.stack.Active()
-	if active == refOf(sess) {
-		parked.owner = owner
+	if active == parked.local {
+		s.paneMu.Unlock()
+		return true, nil
+	}
+	cancel := parked.cancelOpen
+	if cancel == nil {
+		// The open-order winner may already have replaced the shell the
+		// cancelled response named. The stack owns that successor too.
+		sess, err := s.registry.Get(active.ID)
+		if err != nil || refOf(sess) != active {
+			s.paneMu.Unlock()
+			return false, nil
+		}
+		cancel = &parkedOpenCancellation{remote: active, done: make(chan struct{})}
+		parked.cancelOpen = cancel
+		s.paneMu.Unlock()
+		if err := s.endPaneSession(sess); err != nil {
+			return true, err
+		}
+	} else {
+		s.paneMu.Unlock()
+	}
+	select {
+	case <-cancel.done:
+		return true, nil
+	case <-ctx.Done():
+		return true, ctx.Err()
 	}
 }
 

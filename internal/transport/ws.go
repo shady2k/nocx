@@ -3468,6 +3468,9 @@ type openParams struct {
 	Parent *sessionWireRef `json:"parent,omitempty"`
 	// Park names the local incarnation a hosted open is to cover in this pane.
 	Park *sessionWireRef `json:"park,omitempty"`
+	// TypedOptions is present (even when empty) for an interactive command
+	// from the local composer, and absent for ordinary SSH opens.
+	TypedOptions []string `json:"typedOptions,omitempty"`
 	// PaneID names the PANE this session is the pipe of (nocx-isoph.2). It
 	// is the durable identity — client-minted, UUIDv7, and UNTRUSTED like
 	// every other id in the layout chain (design §7) — and it is what the
@@ -3511,7 +3514,8 @@ type resizeParams struct {
 
 // closeParams is the payload of the "close" RPC method.
 type closeParams struct {
-	SessionID string `json:"sessionId"`
+	SessionID    string `json:"sessionId"`
+	RestoreLocal bool   `json:"restoreLocal,omitempty"`
 }
 
 // attachParams is the payload of the "attach" RPC method: the AD-9 reconnect
@@ -4917,7 +4921,30 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		s.dropSessionEndHold(sess.ID())
 	}
 
-	if finish := s.retireExitedSession(rx, sess); finish != nil {
+	var restored *sessionWireRef
+	var paneSubscriber *wsConn
+	if parking != nil {
+		s.paneMu.Lock()
+	}
+	finish := s.retireExitedSession(rx, sess)
+	if parking != nil {
+		cause, _ := sess.ExitOutcome()
+		cancel := parking.cancelOpen
+		cancelled := cancel != nil && cancel.remote == refOf(sess)
+		if !s.stopping() {
+			clean := cause == session.ExitExited && !rx.closeRequested.Load()
+			restored = s.settleParkedExitLocked(parking, sess, clean || cancelled)
+			if rec := s.paneRecords[sess.PaneID()]; rec != nil {
+				paneSubscriber = rec.wconn
+			}
+		}
+		if cancelled {
+			parking.cancelOpen = nil
+			close(cancel.done)
+		}
+		s.paneMu.Unlock()
+	}
+	if finish != nil {
 		_ = finish()
 	}
 
@@ -5105,13 +5132,17 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 			plainSSH = carrier.PlainSSH()
 		}
 	}
-	var restored *sessionWireRef
-	if parking != nil {
-		// Closing and publishing a restored binding have one order. There
-		// is no window in which BeginClose can precede the restoration offer.
+	if restored != nil {
+		// An explicit pane close may have started during helper teardown.
 		s.paneMu.Lock()
 		defer s.paneMu.Unlock()
-		restored = s.settleParkedExitLocked(parking, sess, cause == session.ExitExited && !requested)
+		active, _ := parking.stack.Active()
+		if s.parkedPanes[sess.PaneID()] != parking || active != restored.ref() {
+			restored = nil
+		} else if wconn == nil {
+			// A cancelled open may not yet have installed its subscriber.
+			wconn = paneSubscriber
+		}
 	}
 	if wconn == nil {
 		return

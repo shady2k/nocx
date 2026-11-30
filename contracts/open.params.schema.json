@@ -50,6 +50,11 @@
         "sessionEpoch": { "type": "integer", "minimum": 1 }
       }
     },
+    "typedOptions": {
+      "description": "Option words from a typed interactive SSH login, bounded by the open request frame budget. An empty array still selects the typed path.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "parent": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -65,6 +70,14 @@
     {
       "if": { "required": ["restore"], "properties": { "restore": { "const": true } } },
       "then": { "required": ["kind", "paneId"], "properties": { "kind": { "const": "ssh" } } }
+    },
+    {
+      "if": { "required": ["typedOptions"] },
+      "then": {
+        "required": ["host", "park"],
+        "properties": { "host": { "minLength": 1 } },
+        "not": { "required": ["profileId"] }
+      }
     },
     {
       "if": { "required": ["park"] },

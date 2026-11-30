@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -125,6 +126,11 @@ type parkingStand struct {
 
 func newParkingStand(t *testing.T, beforeEnd ...func(session.ID)) *parkingStand {
 	t.Helper()
+	return newParkingStandWithSSHPlan(t, nil, beforeEnd...)
+}
+
+func newParkingStandWithSSHPlan(t *testing.T, prepare func(context.Context, OpenSpec) (SSHOpenPlan, error), beforeEnd ...func(session.ID)) *parkingStand {
+	t.Helper()
 	ctx, logger := logtest.New(t)
 	h := &parkingHelper{Client: inProcessOutputHelper(t), reg: session.New(logger, nil)}
 	if len(beforeEnd) > 0 {
@@ -134,6 +140,9 @@ func newParkingStand(t *testing.T, beforeEnd ...func(session.ID)) *parkingStand 
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "parking.test", &ssh.ConnectConfig{User: "test"}, nil
 		}}))
+	if prepare != nil {
+		ws.SetSSHOpenPreparer(prepare)
+	}
 	parkedPublication := make(chan bool, 1)
 	h.publish = func(id session.ID, revision uint64, doc []byte) bool {
 		published := ws.PublishScreenFrame(id, revision, doc)
@@ -546,4 +555,285 @@ func parkingWorkerCounts(symbols []string) []int {
 		}
 	}
 	return counts
+}
+
+func TestTypedSSHPlain_OverTheWireConformsToContract(t *testing.T) {
+	s := newParkingStandWithSSHPlan(t, func(_ context.Context, spec OpenSpec) (SSHOpenPlan, error) {
+		if spec.TypedOptions == nil || spec.Host != "unmatched" {
+			return SSHOpenPlan{}, fmt.Errorf("typed open plan was lost: %+v", spec)
+		}
+		reason := "no-saved-profile"
+		if len(spec.TypedOptions) > 0 {
+			reason = "typed-option"
+		}
+		return SSHOpenPlan{Plain: &proto.PlainSSHLaunch{Alias: spec.Host}, PlainReason: reason}, nil
+	})
+	local := s.open("local")
+	params := map[string]any{
+		"kind": "ssh", "paneId": helperOpenPane, "cols": 92, "rows": 27,
+		"host": "unmatched", "typedOptions": []string{},
+		"park": map[string]any{
+			"sessionId": local.SessionID, "instanceId": local.InstanceID, "sessionEpoch": local.SessionEpoch,
+		},
+	}
+	validateJSON(t, loadSchema(t, "open.params.schema.json"), mustMarshal(params), "typed SSH open params")
+	long := make([]string, 70)
+	for i := range long {
+		long[i] = "-t"
+	}
+	long[len(long)-1] = "-oUnsupported=" + strings.Repeat("a", 5000)
+	for _, row := range []struct {
+		want    string
+		options []string
+	}{
+		{"local-integration-required", []string{}},
+		{"no-saved-profile", []string{}},
+		{"typed-option", long},
+	} {
+		want := row.want
+		params["typedOptions"] = row.options
+		validateJSON(t, loadSchema(t, "open.params.schema.json"), mustMarshal(params), "typed SSH option list")
+		if want == "no-saved-profile" {
+			s.ws.RegisterIntegration(session.ID(local.SessionID), "/bin/bash", IntegrationIntegrated, ssh.ReasonNone, "")
+		}
+		s.nextID++
+		raw := jsonrpcCallWithID(t, s.conn, "open", params, s.nextID)
+		var envelope struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		validateJSON(t, loadSchema(t, "open.typedPlain.schema.json"), envelope.Error, "typed SSH plain answer")
+		var refusal struct {
+			Data typedSSHPlainData `json:"data"`
+		}
+		if err := json.Unmarshal(envelope.Error, &refusal); err != nil || refusal.Data.Reason != want {
+			t.Fatalf("plain SSH answer = %s (%v), want %q", envelope.Error, err, want)
+		}
+	}
+	s.command(local, "printf 'local prompt was kept\\n'")
+}
+
+func TestPaneParkingQuietSwapStillRestoresLocalOnExit(t *testing.T) {
+	for _, path := range []string{"attached winner", "winner exits before attach", "cancelled original open"} {
+		t.Run(path, func(t *testing.T) { checkParkingQuietSwapExit(t, path) })
+	}
+}
+
+func checkParkingQuietSwapExit(t *testing.T, path string) {
+	s := newParkingStand(t)
+	local := s.open("local")
+	shown := s.openOver(local)
+
+	hosted, selected, err := s.helper.OpenHosted(t.Context(), session.Config{
+		Kind: session.KindRemote, Host: "parking.test", PaneID: helperOpenPane, Cols: 92, Rows: 27,
+	}, "")
+	if err != nil || !selected {
+		t.Fatalf("spawn the open order's candidate: %v", err)
+	}
+	const connectionID = "parking-swap"
+	const generation = 1
+	s.ws.paneMu.Lock()
+	record := s.ws.paneRecords[helperOpenPane]
+	record.connectionID, record.bindingGeneration = connectionID, generation
+	s.ws.paneMu.Unlock()
+	if err := s.ws.AdoptSwappedShell(PaneShellSwap{
+		PaneID: helperOpenPane, Shown: session.ID(shown.SessionID), Hosted: hosted,
+		ConnectionID: connectionID, BindingGeneration: generation,
+		Commit: func(store func() error) (func(), bool, error) {
+			return func() {}, true, store()
+		},
+	}); err != nil {
+		t.Fatalf("switch the visible remote shell to the candidate: %v", err)
+	}
+	var inventory sessionsLiveResult
+	s.call("sessions.live", map[string]any{}, &inventory)
+	var foreground []string
+	for _, entry := range inventory.Sessions {
+		if entry.PaneID != nil && *entry.PaneID == helperOpenPane {
+			foreground = append(foreground, entry.SessionID)
+		}
+	}
+	if !reflect.DeepEqual(foreground, []string{string(hosted.Session.ID())}) {
+		t.Fatalf("quiet swap foreground = %v, want only the winner %s", foreground, hosted.Session.ID())
+	}
+	known, err := s.ws.registry.Get(session.ID(shown.SessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ws.endPaneSession(known); err != nil {
+		t.Fatal(err)
+	}
+
+	active := refOf(hosted.Session)
+	candidate := openResult{
+		SessionID: string(active.ID), InstanceID: string(active.Identity.InstanceID), SessionEpoch: active.Identity.Epoch,
+	}
+	switch path {
+	case "winner exits before attach":
+		if _, err := hosted.Session.Write([]byte("exit 0\r")); err != nil {
+			t.Fatal(err)
+		}
+		s.awaitLocalForeground(local, candidate.SessionID)
+		return
+	case "cancelled original open":
+		var empty struct{}
+		s.call("close", closeParams{SessionID: shown.SessionID, RestoreLocal: true}, &empty)
+		s.awaitLocalForeground(local, candidate.SessionID)
+		return
+	}
+	s.restore(candidate)
+	candidate.AccessEpoch, err = s.helper.AccessEpoch(t.Context(), candidate.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.command(candidate, "exit")
+	var clean exitNotificationParams
+	_, err = awaitFrame(s.conn, time.Now().Add(wantWithin), func(raw []byte) bool {
+		var frame struct {
+			Method string                 `json:"method"`
+			Params exitNotificationParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &frame); err == nil && frame.Method == "exit" &&
+			frame.Params.SessionID == candidate.SessionID {
+			clean = frame.Params
+			return true
+		}
+		return false
+	})
+	if err != nil {
+		t.Fatalf("wait for the candidate to exit: %v", err)
+	}
+	want := sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch}
+	if clean.Cause != "exited" || clean.Restored == nil || *clean.Restored != want {
+		t.Fatalf("candidate exit = %+v; want restoration of %+v", clean, want)
+	}
+	s.restore(local)
+}
+
+func TestPaneParkingAfterLocalSocketReconnect(t *testing.T) {
+	s := newParkingStandWithSSHPlan(t, func(_ context.Context, spec OpenSpec) (SSHOpenPlan, error) {
+		if spec.Host != "parking.test" || spec.TypedOptions == nil {
+			return SSHOpenPlan{}, fmt.Errorf("received the wrong typed SSH plan: %+v", spec)
+		}
+		return SSHOpenPlan{Host: spec.Host, Config: &ssh.ConnectConfig{User: "test"}}, nil
+	})
+	local := s.open("local")
+	s.ws.RegisterIntegration(session.ID(local.SessionID), "/bin/bash", IntegrationIntegrated, ssh.ReasonNone, "")
+	_ = s.conn.Close()
+	waittest.WaitFor(t, "the original pane connection to be unbound", func() bool {
+		s.ws.paneMu.Lock()
+		defer s.ws.paneMu.Unlock()
+		return s.ws.paneRecords[helperOpenPane] == nil
+	})
+	s.conn = connectWS(t, s.ws)
+	t.Cleanup(func() { _ = s.conn.Close() })
+	s.restore(local)
+	var remote openResult
+	s.call("open", map[string]any{
+		"kind": "ssh", "host": "parking.test", "typedOptions": []string{},
+		"paneId": helperOpenPane, "cols": 92, "rows": 27,
+		"park": sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch},
+	}, &remote)
+	awaitSubscriber(t, s.ws, session.ID(remote.SessionID))
+	s.command(remote, "printf '"+shellPrintfOctalForOutputGapTest("AFTER_RECONNECT")+"\n'")
+	s.awaitFrame(remote, "AFTER_RECONNECT", "")
+}
+
+func (s *parkingStand) awaitLocalForeground(local openResult, remoteID string) {
+	s.t.Helper()
+	waittest.WaitFor(s.t, "sessions.live to name the restored local shell as the foreground session", func() bool {
+		var inventory sessionsLiveResult
+		s.call("sessions.live", map[string]any{}, &inventory)
+		for _, entry := range inventory.Sessions {
+			if entry.SessionID == remoteID {
+				return false
+			}
+		}
+		for _, entry := range inventory.Sessions {
+			if entry.SessionID == local.SessionID {
+				return entry.PaneID != nil && *entry.PaneID == helperOpenPane &&
+					entry.InstanceID == local.InstanceID && entry.SessionEpoch == local.SessionEpoch
+			}
+		}
+		return false
+	})
+	s.restore(local)
+	s.command(local, "printf '"+shellPrintfOctalForOutputGapTest("RESTORED_LOCAL")+"\n'")
+	s.awaitFrame(local, "RESTORED_LOCAL", "")
+}
+
+func TestPaneParkingExitWhileSocketIsDownLeavesLocalForeground(t *testing.T) {
+	s := newParkingStand(t)
+	local := s.open("local")
+	remote := s.openOver(local)
+	rx := s.ws.getRx(session.ID(remote.SessionID))
+	sess, err := s.ws.registry.Get(session.ID(remote.SessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.conn.Close()
+	waittest.WaitFor(t, "the disconnected remote subscriber to be removed", func() bool {
+		conn, _ := rx.getSubscriber()
+		return conn == nil
+	})
+	if _, err := sess.Write([]byte("exit 0\r")); err != nil {
+		t.Fatal(err)
+	}
+	<-sess.Done()
+	s.conn = connectWS(t, s.ws)
+	t.Cleanup(func() { _ = s.conn.Close() })
+	s.awaitLocalForeground(local, remote.SessionID)
+}
+
+func TestPaneParkingCancelBeforeOrAfterAnswerAdmission(t *testing.T) {
+	for _, step := range []string{"before-register", "before-socket-check"} {
+		t.Run(step, func(t *testing.T) {
+			s := newParkingStand(t)
+			steps := newOpenSteps()
+			var armed atomic.Bool
+			s.ws.openStep = func(name string) {
+				if armed.Load() {
+					steps.step(name)
+				}
+			}
+			local := s.open("local")
+			hold := steps.holdAt(step)
+			release := sync.OnceFunc(func() { close(hold) })
+			defer release()
+			armed.Store(true)
+			s.nextID++
+			openID := s.nextID
+			openOverTheWire(t, s.conn, openID, map[string]any{
+				"kind": "ssh", "profileId": "parking-test", "paneId": helperOpenPane, "cols": 92, "rows": 27,
+				"park": sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch},
+			})
+			steps.wait(t, step)
+			var empty struct{}
+			// The client has not read the open answer. The cancellation reply
+			// is the fence that proves the server processed the request.
+			s.call("rpc.cancel", map[string]any{"id": openID}, &empty)
+			release()
+			steps.wait(t, "done")
+			if step == "before-register" {
+				s.command(local, "printf '"+shellPrintfOctalForOutputGapTest("LOCAL_UNPARKED")+"\n'")
+				s.awaitFrame(local, "LOCAL_UNPARKED", "")
+				return
+			}
+
+			remote := readAnswer(t, s.conn, openID)
+			params := closeParams{SessionID: remote.SessionID, RestoreLocal: true}
+			validateJSON(t, loadSchema(t, "close.params.schema.json"), mustMarshal(params), "cancel an accepted parked open")
+			s.call("close", params, &empty)
+			raw := readNotification(t, s.conn, "exit", wantWithin)
+			validateJSON(t, loadSchema(t, "exit.schema.json"), raw, "cancelled parked open exit")
+			var exit exitNotificationParams
+			if err := json.Unmarshal(raw, &exit); err != nil || exit.SessionID != remote.SessionID ||
+				exit.Restored == nil || exit.Restored.SessionID != local.SessionID {
+				t.Fatalf("cancelled parked open exit = %s (%v)", raw, err)
+			}
+			s.awaitLocalForeground(local, remote.SessionID)
+		})
+	}
 }

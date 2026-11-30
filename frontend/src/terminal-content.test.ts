@@ -311,6 +311,16 @@ const viewOf = (ed: CommandEditor): EditorView => {
   return withView.view
 }
 
+/** Type one line into the composer and press Enter; the line leaves for the
+ *  host's queue, so the draft must be empty afterwards. */
+const holdOne = (editor: CommandEditor, view: EditorView, line: string): void => {
+  editor.insertText(line)
+  view.contentDOM.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+  )
+  expect(view.state.doc.toString()).toBe('')
+}
+
 /** Mount options. */
 interface MountOpts {
   /** Append the tab's pane to document.body. The document-level keydown
@@ -3563,16 +3573,6 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
-  /** Type one line into the composer and press Enter; the line leaves for the
-   *  host's queue, so the draft must be empty afterwards. */
-  const holdOne = (editor: CommandEditor, view: EditorView, line: string): void => {
-    editor.insertText(line)
-    view.contentDOM.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-    )
-    expect(view.state.doc.toString()).toBe('')
-  }
-
   /** The dispatcher's lifecycle.submitAttempt seam, programmed per call: the
    *  release has to survive one attempt landing late while the next is refused
    *  (sequence 2 of the review). */
@@ -5924,7 +5924,212 @@ describe('lifecycle kernel transition table (ADR-0024 §6)', () => {
   })
 })
 
-it('reattaches the parked local handle after a hosted shell exits', async () => {
+function typedInput(session: SessionFake) {
+  return session.intent.mock.calls.filter(
+    ([kind]) => kind === 'text' || kind === 'paste' || kind === 'key',
+  )
+}
+
+async function mountTypedSSHRegression() {
+  const client = makeClient()
+  const terminal = await mountTerminal(makeClipboard(), { attachToDocument: true }, client)
+  const { content, ed, tab } = terminal
+  tab.setActive(true)
+  const local = sessionOf(content)
+  const ref = { sessionId: local.sessionId, instanceId: CONNECTION_INSTANCE, sessionEpoch: 1 }
+  const localHandle = Object.assign(local, {
+    paneRef: () => ref,
+    parkPane: vi.fn(),
+    resumePane: vi.fn().mockResolvedValue('resumed'),
+    forgetParkedPane: vi.fn(),
+  })
+  integrationHandler(
+    client,
+    local,
+  )({
+    sessionId: local.sessionId,
+    status: 'integrated',
+    shell: '/bin/bash',
+  })
+  lifecycleHandler(
+    client,
+    local.sessionId,
+  )({
+    lane: 'local',
+    lifecycle: 'prompt_ready',
+    domain: 'local',
+    epoch: 1,
+  })
+
+  let accept!: (remote: SessionFake) => void
+  let reject!: (error: Error) => void
+  const pending = new Promise<SessionFake>((resolve, refuse) => {
+    accept = resolve
+    reject = refuse
+  })
+  const open = vi.fn(() => pending)
+  const call = client.dispatcher.call
+  const original = call.getMockImplementation()
+  call.mockImplementation((method, ...args) =>
+    method === 'open' ? open() : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+  )
+  holdOne(ed, editorViewOf(ed), 'ssh saved-host')
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+  return { ...terminal, client, local: localHandle, ref, accept, reject, open }
+}
+
+it.each(['auth-rejected', 'host-key-changed'] as const)(
+  'offers explicit OpenSSH after a typed SSH %s failure',
+  async (cause) => {
+    const { client, content, local, open, reject, tab, teardown } = await mountTypedSSHRegression()
+    try {
+      publishConnection(client, content, { transport: { state: 'failed', cause, stateMs: 0 } })
+      const refuseOpen = (): void => reject(new RpcError(cause, -32603))
+      if (cause === 'auth-rejected') refuseOpen()
+      const plain = (): HTMLButtonElement | undefined =>
+        [...tab.pane.querySelectorAll('button')].find(
+          (button) => button.textContent?.trim() === 'Open with plain ssh',
+        )
+      await vi.waitFor(() => expect(plain()?.disabled).toBe(false))
+      expect(typedInput(local)).toEqual([])
+      expect(local.parkPane).not.toHaveBeenCalled()
+      plain()!.click()
+      if (cause === 'host-key-changed') {
+        expect(typedInput(local)).toEqual([])
+        refuseOpen()
+      }
+      await vi.waitFor(() =>
+        expect(local.intent).toHaveBeenCalledWith('paste', 'ssh saved-host', 'bare'),
+      )
+      expect(open).toHaveBeenCalledOnce()
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it.each(['integrated', 'conventional'] as const)(
+  'holds typed SSH input until the shell is confirmed %s',
+  async (verdict) => {
+    const { client, content, ed, accept, teardown } = await mountTypedSSHRegression()
+    const remote = makeSession({ awaitsIntegration: true })
+    try {
+      typeIntoPane(content, 'echo', '\r')
+      accept(remote)
+      await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+      publishConnection(client, content)
+      typeIntoPane(content, 'later', '\r')
+      expect(typedInput(remote)).toEqual([])
+
+      const integration = integrationHandler(client, remote)
+      if (verdict === 'integrated') {
+        integration({ sessionId: remote.sessionId, status: verdict, shell: '/bin/bash' })
+        expect(typedInput(remote)).toEqual([])
+        client._fireNotification('lifecycle.changed', {
+          sessionId: remote.sessionId,
+          lane: 'remote',
+          lifecycle: 'prompt_ready',
+          domain: 'remote',
+          epoch: 1,
+        })
+        await vi.waitFor(() => expect(ed.getDoc()).toBe('echolater'))
+        expect(typedInput(remote)).toEqual([])
+      } else {
+        integration({
+          sessionId: remote.sessionId,
+          status: verdict,
+          reason: 'handshake-timeout',
+          shell: '/bin/bash',
+        })
+        await vi.waitFor(() =>
+          expect(
+            typedInput(remote)
+              .map(([kind, payload]) => (kind === 'key' && payload === 'enter' ? '\n' : payload))
+              .join(''),
+          ).toBe('echo\nlater\n'),
+        )
+        expect(ed.getDoc()).toBe('')
+      }
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it('does not release typed SSH type-ahead from before or during a password question', async () => {
+  const { client, content, accept, teardown } = await mountTypedSSHRegression()
+  const remote = makeSession()
+  try {
+    typeIntoPane(content, 'before the question', '\r')
+    publishConnection(client, content, {
+      transport: { state: 'waiting_person', person: 'password', stateMs: 0 },
+    })
+    typeIntoPane(content, 'during the question', '\r')
+    accept(remote)
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    publishConnection(client, content, {
+      attempt: { shown: 'plain', candidate: 'none', reason: '' },
+    })
+    typeIntoPane(content, 'a')
+    await vi.waitFor(() => expect(typedInput(remote)).toEqual([['text', 'a']]))
+  } finally {
+    teardown()
+  }
+})
+
+it('closes an accepted typed SSH open when Ctrl+C arrived before the answer', async () => {
+  const { content, local, ref, accept, teardown } = await mountTypedSSHRegression()
+  const remote = Object.assign(makeSession(), {
+    cancelParkedOpen: vi.fn().mockResolvedValue({}),
+  })
+  try {
+    typeIntoPane(content, 'discard', '\x03')
+    accept(remote)
+    await vi.waitFor(() => expect(remote.cancelParkedOpen).toHaveBeenCalledOnce())
+    expect(typedInput(remote)).toEqual([])
+    const exit = remote.onExit.mock.calls[0]?.[0] as (event: unknown) => void
+    exit({ sessionId: remote.sessionId, cause: 'interrupted', restored: ref })
+    await vi.waitFor(() => expect(local.resumePane).toHaveBeenCalledOnce())
+    expect(sessionOf(content)).toBe(local)
+    typeIntoPane(content, 'x')
+    await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+  } finally {
+    teardown()
+  }
+})
+
+it.each(['reconnect', 'quiet swap'] as const)(
+  'recovers the parked local shell from inventory after a %s misses its exit notification',
+  async (path) => {
+    const { client, content, local, ref, accept, teardown } = await mountTypedSSHRegression()
+    const remote = Object.assign(makeSession(), { forgetEndedSession: vi.fn() })
+    try {
+      accept(remote)
+      await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      client._addLiveSession({ ...ref, paneId: paneIdOf(content), replayFrom: 0, attached: false })
+      if (path === 'reconnect') {
+        remote.fireAttachment({ kind: 'attaching' })
+        remote.fireAttachment({ kind: 'unavailable', message: 'The SSH session ended' })
+      } else {
+        publishConnection(client, content, {
+          sessionId: 'quiet-winner',
+          attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+        })
+      }
+      await vi.waitFor(() => expect(local.resumePane).toHaveBeenCalledOnce())
+      expect(sessionOf(content)).toBe(local)
+      typeIntoPane(content, 'x')
+      await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it('opens a typed SSH block and reattaches the parked local prompt on exit', async () => {
   const client = makeClient()
   const { content, ed, tab, teardown } = await mountTerminal(
     makeClipboard(),
@@ -5940,7 +6145,13 @@ it('reattaches the parked local handle after a hosted shell exits', async () => 
     resumePane: vi.fn().mockResolvedValue('resumed'),
     forgetParkedPane: vi.fn(),
   })
-  const open = vi.fn().mockResolvedValue(remote)
+  const ask = client.dispatcher.call
+  const original = ask.getMockImplementation()
+  ask.mockImplementation((method, ...args) =>
+    method === 'open'
+      ? Promise.resolve(remote)
+      : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+  )
   const close = vi.fn()
   tab.onCloseRequested = close
 
@@ -5957,11 +6168,42 @@ it('reattaches the parked local handle after a hosted shell exits', async () => 
     expect(sessionOf(content)).toBe(local)
     expect(localHandle.parkPane).not.toHaveBeenCalled()
 
-    expect(await content.openHostedOverLocal(open)).toBe(true)
-    expect(open).toHaveBeenCalledWith(expect.anything(), {
-      paneId: paneIdOf(content),
-      park: ref,
+    integrationHandler(
+      client,
+      local,
+    )({
+      sessionId: local.sessionId,
+      status: 'integrated',
+      shell: '/bin/bash',
     })
+    lifecycleHandler(
+      client,
+      local.sessionId,
+    )({
+      lane: 'local',
+      lifecycle: 'prompt_ready',
+      domain: 'local',
+      epoch: 1,
+    })
+    holdOne(ed, editorViewOf(ed), 'ssh saved-host')
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    expect(ask).toHaveBeenCalledWith(
+      'open',
+      expect.objectContaining({
+        kind: 'ssh',
+        host: 'saved-host',
+        typedOptions: [],
+        paneId: paneIdOf(content),
+        park: ref,
+      }),
+      expect.any(AbortSignal),
+      expect.anything(),
+    )
+    expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).toContain(
+      'ssh saved-host',
+    )
+    expect(local.intent).not.toHaveBeenCalledWith('paste', 'ssh saved-host', 'bare')
+    expect(content.activeOrigin()?.kind).toBe('ssh')
     expect(localHandle.parkPane).toHaveBeenCalledOnce()
     remote.fireScreenFrame(screenFrame(2, ['remote prompt']))
     await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('remote prompt'))
@@ -5972,6 +6214,8 @@ it('reattaches the parked local handle after a hosted shell exits', async () => 
     exit({ sessionId: remote.sessionId, cause: 'exited', status: 0, restored: ref })
     await vi.waitFor(() => expect(localHandle.resumePane).toHaveBeenCalledOnce())
     expect(sessionOf(content)).toBe(local)
+    expect(content.activeOrigin()?.kind).toBe('local')
+    expect(tab.pane.querySelector('[data-testid="connection-head"]')).toBeNull()
     expect(close).not.toHaveBeenCalled()
 
     local.fireScreenFrame(screenFrame(3, ['parked local output', 'local prompt']))
@@ -6008,6 +6252,69 @@ it('reattaches the parked local handle after a hosted shell exits', async () => 
     teardown()
   }
 })
+
+it.each(['plain', 'remote'] as const)(
+  'submits the original SSH line at a %s prompt',
+  async (route) => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSession.mockResolvedValue(session)
+    const ask = client.dispatcher.call
+    const original = ask.getMockImplementation()
+    ask.mockImplementation((method, ...args) =>
+      method === 'open' && route === 'plain'
+        ? Promise.reject(new RpcError('Run locally', -32015, { reason: 'proxy-command' }))
+        : method === 'open'
+          ? Promise.resolve(session)
+          : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+    )
+    const { ed, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      route === 'remote' ? { ssh: { host: 'outer', profileId: '' } } : {},
+      client,
+    )
+    const line = 'ssh -o ProxyCommand=false inner'
+    try {
+      tab.setActive(true)
+      Object.assign(session, {
+        paneRef: () => ({ sessionId: session.sessionId, instanceId: 'backend', sessionEpoch: 1 }),
+      })
+      integrationHandler(
+        client,
+        session,
+      )({
+        sessionId: session.sessionId,
+        status: 'integrated',
+        shell: '/bin/bash',
+      })
+      lifecycleHandler(
+        client,
+        session.sessionId,
+      )({
+        lane: 'current',
+        lifecycle: 'prompt_ready',
+        domain: 'current',
+        epoch: 1,
+      })
+      const opensBefore = ask.mock.calls.filter(([method]) => method === 'open').length
+      vi.mocked(showToast).mockClear()
+      holdOne(ed, editorViewOf(ed), line)
+      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', line, 'bare'))
+      const opens = ask.mock.calls.filter(([method]) => method === 'open')
+      expect(opens.length - opensBefore).toBe(route === 'plain' ? 1 : 0)
+      if (route === 'plain') {
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'info',
+          message: 'Running with OpenSSH: The host uses ProxyCommand',
+        })
+      } else {
+        expect(showToast).not.toHaveBeenCalled()
+      }
+    } finally {
+      teardown()
+    }
+  },
+)
 
 describe('the lifecycle fact wires editor ownership (ADR-0024 §6)', () => {
   // The registration seam, which is the half of nocx-upqz the renderer owns:

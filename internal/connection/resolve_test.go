@@ -12,6 +12,7 @@ package connection
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -67,7 +68,14 @@ func (o *oracleStub) ResolveArgv(_ context.Context, argv []string) (*ssh.HostCon
 	if o.argvAnswer != nil {
 		return o.argvAnswer, nil
 	}
-	return &ssh.HostConfig{HostName: "typed.example.com", User: "dev", Port: 22}, nil
+	host := argv[len(argv)-1]
+	if at := strings.LastIndexByte(host, '@'); at >= 0 {
+		host = host[at+1:]
+	}
+	if hc := o.answers[host]; hc != nil {
+		return hc, nil
+	}
+	return &ssh.HostConfig{HostName: host, User: "dev", Port: 22}, nil
 }
 
 // savedProfile stores one profile in the stub store and answers its id.
@@ -306,21 +314,20 @@ func TestAnExplicitTypedIdentityWinsAndYieldsNoProfile(t *testing.T) {
 	savedProfile(t, ps, profile.SSHProfile{
 		Base: profile.Base{ID: "p_typed", Name: "typed"},
 		Options: profile.StoredSSHProfileOptions{
-			Host: "typed.example.com", Port: port(22), User: str("dev"),
+			Host: "typed.example.com", Port: port(2222), User: str("dev"),
 			KeyPath: str("/home/dev/.ssh/profile_key"),
 		},
 	})
 	oracle := newOracleStub(map[string]*ssh.HostConfig{
-		"typed.example.com": {HostName: "typed.example.com", User: "dev", Port: 22},
+		"typed.example.com": {HostName: "typed.example.com", User: "dev", Port: 2222},
 	})
 	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
 
-	argv := []string{"ssh", "-G", "-i", "/home/dev/.ssh/typed_key", "-p", "2222", "dev@typed.example.com"}
+	argv := []string{"ssh", "-G", "-i", "/home/dev/.ssh/typed_key", "-p", "2222", "--", "dev@typed.example.com"}
 	answer, err := r.ResolveConnection(context.Background(), Request{
 		Typed: &TypedPlan{
-			Destination:  Destination{Host: "typed.example.com", User: "dev", Port: 2222},
-			IdentityFile: "/home/dev/.ssh/typed_key",
-			Argv:         argv,
+			Destination: Destination{Host: "typed.example.com", User: "dev", Port: 2222},
+			Options:     []string{"-i/home/dev/.ssh/typed_key"},
 		},
 	})
 	if err != nil {
@@ -361,8 +368,7 @@ func TestATypedLineMatchesOneSavedConnectionWithoutAnIdentity(t *testing.T) {
 
 	answer, err := r.ResolveConnection(context.Background(), Request{
 		Typed: &TypedPlan{
-			Destination: Destination{Host: "typed.example.com", User: "dev", Port: 2222},
-			Argv:        []string{"ssh", "-G", "dev@typed.example.com"},
+			Destination: Destination{Host: "typed.example.com"},
 		},
 	})
 	if err != nil {
@@ -1015,6 +1021,149 @@ func TestResolveConnectionChecksTheRefusalTableWithOpenSSH(t *testing.T) {
 			if err != nil || answer.Reason != tc.reason || (answer.Plain == nil) != (tc.reason == "") ||
 				answer.HostConfig == nil || answer.HostConfig.HostName != "work.example" {
 				t.Fatalf("OpenSSH resolution with %q = %+v, %v", tc.option, answer, err)
+			}
+		})
+	}
+}
+
+func TestTypedSSHWithoutExplicitIdentityFallsBackForZeroOrSeveralProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		profiles int
+		reason   string
+	}{
+		{"no saved connection", 0, "no-saved-profile"},
+		{"several saved connections", 2, "ambiguous-profiles"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := newStubProfileStore()
+			for i := 0; i < tc.profiles; i++ {
+				savedProfile(t, ps, profile.SSHProfile{
+					Base:    profile.Base{ID: fmt.Sprintf("p_%d", i), Name: fmt.Sprintf("profile %d", i)},
+					Options: profile.StoredSSHProfileOptions{Host: "fixture", User: str("dev"), Port: port(22)},
+				})
+			}
+			oracle := newOracleStub(map[string]*ssh.HostConfig{
+				"fixture": {HostName: "fixture", User: "dev", Port: 22},
+			})
+			r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+			got, err := r.ResolveConnection(t.Context(), Request{Typed: &TypedPlan{
+				Destination: Destination{Host: "fixture"},
+			}})
+			if err != nil || got.Carrier != CarrierPlain || string(got.Reason) != tc.reason || got.Config != nil {
+				t.Fatalf("typed verdict = %+v, %v; want plain %s", got, err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestTypedSSHUnsupportedOptionsLeaveTheOriginalLineToOpenSSH(t *testing.T) {
+	for _, tc := range []struct {
+		option      string
+		reason      PlainReason
+		oracleCalls int
+	}{
+		{"-F/another/config", PlainReasonTypedOption, 0},
+		{"-oProxyCommand=false", PlainReasonProxyCommand, 1},
+	} {
+		t.Run(tc.option, func(t *testing.T) {
+			ps := newStubProfileStore()
+			oracle := newOracleStub(nil)
+			oracle.argvAnswer = &ssh.HostConfig{HostName: "fixture", User: "dev", Port: 22, ProxyCommand: "false"}
+			r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+			got, err := r.ResolveConnection(t.Context(), Request{Typed: &TypedPlan{
+				Destination: Destination{Host: "fixture"},
+				Options:     []string{tc.option},
+			}})
+			if err != nil || got.Carrier != CarrierPlain || got.Config != nil || got.Reason != tc.reason {
+				t.Fatalf("typed verdict = %+v, %v; want plain %s", got, err, tc.reason)
+			}
+			if got := len(oracle.argvsAsked); got != tc.oracleCalls {
+				t.Fatalf("oracle got %d calls, want %d", got, tc.oracleCalls)
+			}
+		})
+	}
+}
+
+func TestTypedSSHMatchesAProfileWithAProvenOpenSSHDefault(t *testing.T) {
+	store := newStubProfileStore()
+	id := savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "work", Name: "Work"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "work-alias", User: str("pilot"), KeyPath: str("/home/dev/.ssh/profile_key"),
+		},
+	})
+	oracle := &countingMatchOracle{oracleStub: newOracleStub(map[string]*ssh.HostConfig{
+		"work-alias": {HostName: "work.example", User: "pilot", Port: 22},
+	})}
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(t.Context(), Request{Typed: &TypedPlan{
+		Destination: Destination{Host: "work-alias"}, Options: []string{"-lpilot"},
+	}})
+	if err != nil || answer.Config == nil || answer.Config.ProfileID != id || answer.Config.Port != 22 {
+		t.Fatalf("typed SSH lost the matching profile with a proven default port: %+v, %v", answer, err)
+	}
+	if oracle.launches != 1 {
+		t.Fatalf("profile defaults were queried with %d exact launches, want one", oracle.launches)
+	}
+}
+
+func TestTypedSSHExplicitJumpOverridesMatchedProfileRoute(t *testing.T) {
+	for _, tc := range []struct {
+		jump    string
+		route   string
+		queries int
+		exact   int
+	}{
+		{jump: "bastion-b", route: "bastion-b", queries: 2, exact: 1},
+		{jump: "pilot@bastion-b:22", route: "bastion-b", queries: 1, exact: 1},
+		{jump: "none"},
+		{jump: "jump-alias"},
+		{jump: "unknown-bastion"},
+	} {
+		t.Run(tc.jump, func(t *testing.T) {
+			ps := newStubProfileStore()
+			for _, name := range []string{"bastion-a", "bastion-b"} {
+				savedProfile(t, ps, profile.SSHProfile{
+					Base:    profile.Base{ID: name, Name: name},
+					Options: profile.StoredSSHProfileOptions{Host: name, User: str("pilot"), Port: port(22)},
+				})
+			}
+			id := savedProfile(t, ps, profile.SSHProfile{
+				Base: profile.Base{ID: "destination", Name: "destination"},
+				Options: profile.StoredSSHProfileOptions{
+					Host: "target", User: str("dev"), Port: port(22),
+					JumpHost: str("bastion-a"), KeyPath: str("/home/dev/.ssh/profile_key"),
+				},
+			})
+			oracle := &countingMatchOracle{oracleStub: newOracleStub(map[string]*ssh.HostConfig{
+				"bastion-b":  {HostName: "bastion-b", User: "pilot", Port: 22},
+				"jump-alias": {HostName: "bastion-b", User: "pilot", Port: 22},
+			})}
+			oracle.argvAnswer = &ssh.HostConfig{HostName: "target", User: "dev", Port: 22}
+			if tc.jump != "none" {
+				oracle.argvAnswer.ProxyJump = tc.jump
+			}
+			r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(oracle))
+			got, err := r.ResolveConnection(t.Context(), Request{Typed: &TypedPlan{
+				Destination: Destination{Host: "target"}, Options: []string{"-J" + tc.jump},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.jump == "unknown-bastion" || tc.jump == "jump-alias" {
+				if got.Carrier != CarrierPlain || got.Reason != PlainReasonProxyJump {
+					t.Fatalf("unresolved explicit jump: %+v", got)
+				}
+				return
+			}
+			if got.Carrier != CarrierOurs || got.ProfileID != "" || got.Config == nil || got.Config.ProfileID != id ||
+				got.Config.JumpHost != tc.route || got.Config.KeyFile != "/home/dev/.ssh/profile_key" {
+				t.Fatalf("answer = %+v, config = %+v; want jump %q and the matched profile's key", got, got.Config, tc.route)
+			}
+			if len(oracle.hostsAsked) != tc.queries || oracle.launches != tc.exact {
+				t.Fatalf("hop config lookups = %v (%d exact), want %d (%d exact)",
+					oracle.hostsAsked, oracle.launches, tc.queries, tc.exact)
 			}
 		})
 	}

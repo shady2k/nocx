@@ -535,6 +535,10 @@ export class SessionHandle {
     this.client.detachSession(this.sessionId)
   }
 
+  cancelParkedOpen(): Promise<unknown> {
+    return this.client.dispatcher.call('close', { sessionId: this.sessionId, restoreLocal: true })
+  }
+
   paneRef(): NonNullable<OpenAnchor['park']> | null {
     return this.client.paneSessionRef(this.sessionId)
   }
@@ -552,6 +556,10 @@ export class SessionHandle {
 
   forgetParkedPane(): void {
     this.client.forgetParkedPaneSession(this.sessionId)
+  }
+
+  forgetEndedSession(): void {
+    this.client.forgetEndedSession(this.sessionId)
   }
 
   onAttachment(cb: (attachment: SessionAttachment) => void): void {
@@ -1120,7 +1128,8 @@ export class WSClient {
       if (!wellFormed) return
       const exit = { ...raw, sessionId: sid, instanceId, sessionEpoch } as unknown as Exit
       this._flushAck(sid)
-      if (cause === 'interrupted' && state) {
+      const restoresLocal = 'restored' in exit && exit.restored !== undefined
+      if (cause === 'interrupted' && state && !restoresLocal) {
         // A lost helper channel does not prove the shell ended. Retain its
         // identity for the next backend claim, but never its input access.
         state.protocolBlocked = true
@@ -1130,7 +1139,7 @@ export class WSClient {
         })
       }
       state?.exitCallback?.(exit)
-      if (cause !== 'interrupted') this.sessions.delete(sid)
+      if (cause !== 'interrupted' || restoresLocal) this.sessions.delete(sid)
     })
 
     // The backend revised what it believes about reaching a session
@@ -1735,7 +1744,12 @@ export class WSClient {
   }
 
   forgetParkedPaneSession(sessionId: string): void {
-    if (this.sessions.get(sessionId)?.parked) this.sessions.delete(sessionId)
+    if (this.sessions.get(sessionId)?.parked) this.forgetEndedSession(sessionId)
+  }
+
+  forgetEndedSession(sessionId: string): void {
+    this._flushAck(sessionId)
+    this.sessions.delete(sessionId)
   }
 
   private _reattachSession(

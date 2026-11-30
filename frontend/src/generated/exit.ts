@@ -64,6 +64,14 @@ export type Exit =
        * A loss: the channel is gone, the host is unreachable, a handshake expired, a reattach failed, or the session was torn down without an authoritative status. The word is the content ledger's (internal/content/ledger.go) — a state chosen rather than an assertion of liveness. No status is carried: a loss must never be dressed up as an exit. The granular detail is deliberately NOT on this wire: internal/lifecyclechannel.LossCause (hello-timeout, end-of-stream, read-error, closed) names losses of the authenticated lifecycle channel and is that vocabulary's single owner (nocx-viil.1), while this notification fires for every session — plain non-integrated ssh and local shells included — where no lifecycle channel may ever have existed. The axis that knows the detail (session.integrationChanged, carrying ssh.RefusalReason) already says it for the sessions that have one; this discriminator's job is mark-vs-close.
        */
       cause: 'interrupted'
+      /**
+       * The local incarnation revealed by this exit. Reattach it for a fresh screen and lifecycle projection.
+       */
+      restored?: {
+        sessionId: string
+        instanceId: string
+        sessionEpoch: number
+      }
     }
   | {
       /**

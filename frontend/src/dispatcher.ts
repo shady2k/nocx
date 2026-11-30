@@ -133,6 +133,8 @@ export interface CallOptions {
    * and not called twice.
    */
   announced?: (call: PendingCallView) => void
+  /** Keep listening for an accepted result until the ordered cancel reply. */
+  awaitCancelAnswer?: boolean
 }
 
 /**
@@ -253,6 +255,8 @@ interface CallSlot {
    *  unlock. A sealed retry sends under a fresh id. */
   wireID: number | null
   sealedRetried: boolean
+  awaitCancelAnswer: boolean
+  cancelling: boolean
   /** The `turn` deadline while this slot waits here for credit. */
   deadline: ReturnType<typeof setTimeout> | null
   /** The identity this mutating call carries (ADR-8eej3e66 §4). Minted once
@@ -795,6 +799,8 @@ export class Dispatcher {
         state: 'queued',
         wireID: null,
         sealedRetried: false,
+        awaitCancelAnswer: options.awaitCancelAnswer === true,
+        cancelling: false,
         deadline: null,
         // A MUTATION MINTS ITS IDENTITY HERE, once per call — not per attempt,
         // so a sanctioned retry names the same work (ADR-8eej3e66 §4).
@@ -1044,6 +1050,23 @@ export class Dispatcher {
   private withdraw(slot: CallSlot, last: CallMember[] = []): void {
     const wireID = slot.wireID
     const onTheWire = wireID !== null && !this.isExempt(slot.method)
+    if (slot.awaitCancelAnswer && onTheWire && wireID !== null) {
+      for (const member of last) slot.members.add(member)
+      if (slot.cancelling) return
+      slot.cancelling = true
+      // The backend orders cancellation against queue admission of the open
+      // result. Both replies share the same FIFO, so the cancel response can
+      // settle an open still awaiting its result without losing a winner.
+      void this.call('rpc.cancel', { id: wireID }, undefined, { origin: 'background' }).then(
+        () => {
+          if (slot.state !== 'done') this.settleSlot(slot, abortError())
+        },
+        (error: Error) => {
+          if (slot.state !== 'done') this.settleSlot(slot, error, undefined, 'no-answer')
+        },
+      )
+      return
+    }
     if (slot.mutation !== undefined) {
       this.withdrawMutation(slot, onTheWire, wireID, last)
       return
@@ -1299,7 +1322,7 @@ export class Dispatcher {
       this.releaseCredit(slot)
       slot.wireID = null
       if (msg.error) {
-        if (this.retrySealed(slot, msg.error)) return
+        if (!slot.cancelling && this.retrySealed(slot, msg.error)) return
         this.settleSlot(slot, this.errorFor(slot, msg.error))
         return
       }

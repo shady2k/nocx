@@ -358,6 +358,19 @@ func isLineageRefusal(err error) bool {
 // given to a subscriber, so it is closed and named.
 var errOpenShuttingDown = errors.New("server shutting down")
 
+const typedSSHPlainCode = -32015
+
+type typedSSHPlainData struct {
+	Reason string `json:"reason"`
+}
+
+func typedSSHPlain(reason string) error {
+	return &openRefusal{
+		code: typedSSHPlainCode, message: "The local shell should run this SSH command",
+		data: typedSSHPlainData{Reason: reason},
+	}
+}
+
 func (h openHandlers) answerOpenFailure(ctx context.Context, r Responder, req jsonrpcRequest, err error) {
 	if errors.Is(err, errOpenShuttingDown) {
 		_ = respond(r, newJSONRPCError(req.ID, -32603, "Internal error: server shutting down"))
@@ -556,13 +569,14 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		XPixel: params.XPixel,
 		YPixel: params.YPixel,
 
-		ProfileID: params.ProfileID,
-		Restore:   params.Restore,
-		Host:      params.Host,
-		User:      params.User,
-		Port:      portOrZero(params.Port),
-		Shell:     params.Shell,
-		Cwd:       params.Cwd,
+		ProfileID:    params.ProfileID,
+		Restore:      params.Restore,
+		Host:         params.Host,
+		User:         params.User,
+		Port:         portOrZero(params.Port),
+		Shell:        params.Shell,
+		Cwd:          params.Cwd,
+		TypedOptions: params.TypedOptions,
 	}
 	if plain, ok := ctx.Value(panePlainOpenKey{}).(plainOpen); ok {
 		spec.OpenPlain = true
@@ -620,6 +634,9 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		paneRecord = parking.record
 		bindingGeneration = parking.generation
 		defer func() { machine.finishParkingOpen(parking, parked) }()
+		if params.TypedOptions != nil && !machine.sessionHasIntegration(parking.local.ID()) {
+			return openResult{}, typedSSHPlain("local-integration-required")
+		}
 	} else if machine, ok := h.sess.(*WSServer); ok && params.PaneID != "" && wconn != nil {
 		var bindErr error
 		paneRecord, bindErr = machine.bindPaneForOpen(ctx, params.PaneID, wconn, state, params)
@@ -1196,6 +1213,21 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 
 	sid := session.ID(params.SessionID)
 	owned, ok := state.get(sid)
+	if params.RestoreLocal {
+		machine, _ := h.machine.(*WSServer)
+		if machine != nil {
+			if closed, err := machine.cancelParkedOpen(ctx, state, sid); closed {
+				if err != nil {
+					_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "Session termination failed"})
+				} else {
+					_ = h.r.TryResult(req.ID, json.RawMessage(`{}`))
+				}
+				return
+			}
+		}
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no active parked open to cancel"})
+		return
+	}
 	if machine, isServer := h.machine.(*WSServer); isServer {
 		// The ordinary close and parking commit share the pane fence.
 		// Once close claims the local identity, that open must roll back.
@@ -1445,17 +1477,28 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			return nil
 		}
 
-		prev, prevState, historyAvailable := rx.setSubscriberIfGapHistoryAvailable(wconn, state)
+		var prev *wsConn
+		var prevState *connState
+		var historyAvailable bool
+		if machine, ok := h.machine.(*WSServer); ok {
+			var active bool
+			prev, prevState, historyAvailable, active = machine.attachPaneSession(rx, sess, wconn, state)
+			if !active {
+				_ = r.TryError(req.ID, refuseClaim(reasonUnknownSession, "The pane's active session changed"))
+				return nil
+			}
+		} else {
+			prev, prevState, historyAvailable = rx.setSubscriberIfGapHistoryAvailable(wconn, state)
+			if historyAvailable {
+				state.add(sess)
+			}
+		}
 		if !historyAvailable {
 			_ = r.TryError(req.ID, RPCError{
 				Code:    -32000,
 				Message: fmt.Sprintf("session output gap history exceeded %d ranges; cannot safely attach", maxSessionOutputGapRecords),
 			})
 			return nil
-		}
-		state.add(sess)
-		if machine, ok := h.machine.(*WSServer); ok {
-			machine.recordStackAttachment(rx, sess, state)
 		}
 		if prev != nil && prev != wconn {
 			// The take, before this connection is answered: the loser is told,
@@ -1774,7 +1817,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 			h := connectionHelperRefreshHandlers{machine: s, r: r, w: w}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handle(ctx, req) }
 		}),
-		keyedBySession(reg(ordered, catalog.OpDetach, params(validateCloseRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+		keyedBySession(reg(ordered, catalog.OpDetach, params(validateDetachRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := sessionOpsHandlers{ops: sessionOps, r: r, instance: instance, conn: w, machine: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleDetach(ctx, state, req) }
 		})),
@@ -1806,7 +1849,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		// different admission than the claim it feeds would be a list that can
 		// be admitted while every claim it names is refused.
 		regResponder(sessionSub, catalog.OpSessionsLive, noParams(), func(r Responder) handlerFunc {
-			h := sessionsLiveHandlers{op: liveOp, rings: s, r: r, log: s.log}
+			h := sessionsLiveHandlers{op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleSessionsLive(ctx, req) }
 		}),
 
@@ -1869,7 +1912,7 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 
 func validateOpenRaw(raw json.RawMessage) string {
 	var p openParams
-	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore", "park"); msg != "" {
+	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore", "park", "typedOptions"); msg != "" {
 		return msg
 	}
 	if p.Cols == 0 {
@@ -1994,6 +2037,20 @@ func validateOpenRaw(raw json.RawMessage) string {
 		}
 	}
 
+	if p.TypedOptions != nil {
+		if p.Park == nil || p.Host == "" || requireFields(raw, "profileId") == "" {
+			return "typedOptions requires a host and a parked local session"
+		}
+		// The open frame's existing transport budget bounds the complete
+		// option list. The resolver returns a plain verdict for unsupported
+		// argv instead of rejecting the person's original command here.
+		for _, option := range p.TypedOptions {
+			if option == "" {
+				return "typedOptions must contain nonempty option words"
+			}
+		}
+	}
+
 	if p.Parent != nil {
 		if msg := validateSessionIDShape(p.Parent.SessionID); msg != "" {
 			return "parent.sessionId " + msg
@@ -2040,11 +2097,27 @@ func validateResizeRaw(raw json.RawMessage) string {
 	return ""
 }
 
+func validateDetachRaw(raw json.RawMessage) string {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if msg := decodeObject(raw, &p, "sessionId"); msg != "" {
+		return msg
+	}
+	if p.SessionID == "" {
+		return "sessionId is required"
+	}
+	if msg := validateSessionIDShape(p.SessionID); msg != "" {
+		return "sessionId " + msg
+	}
+	return ""
+}
+
 // validateCloseRaw is the registered validator for "close": the sessionId
 // must be a real server-minted id.
 func validateCloseRaw(raw json.RawMessage) string {
 	var p closeParams
-	if msg := decodeObject(raw, &p, "sessionId"); msg != "" {
+	if msg := decodeObject(raw, &p, "sessionId", "restoreLocal"); msg != "" {
 		return msg
 	}
 	if p.SessionID == "" {

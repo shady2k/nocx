@@ -98,8 +98,13 @@ import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
 import { ConnectionClient } from './connection/connection-client'
 import type { PaneConnection } from './generated/pane.connection'
+import type { LiveSession } from './generated/sessions.live'
 import { ConnectionStore, type ConnectionOffer } from './connection/connection-store'
-import { mountConnectionHead, type ConnectionHeadHandle } from './connection/connection-head'
+import {
+  mountConnectionHead,
+  plainReason,
+  type ConnectionHeadHandle,
+} from './connection/connection-head'
 import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource, BranchRequest } from './where/branch-source'
@@ -127,6 +132,8 @@ import {
 } from './scrollback/blocks'
 import { KIND_LABELS } from './secret-kind'
 import { NATIVE_RESTORE_COMMAND } from './native-mode'
+import { typedSSHPlan, type TypedSSHPlan } from './ssh-transition'
+import type { OpenTypedPlain } from './generated/open.typedPlain'
 import { shouldCopy, type ClipboardAccess, type ClipboardGate } from './clipboard'
 import { attachTerminalLinks, type TerminalLinksHandle } from './terminal-links'
 import type { ClipboardBanner } from './banner'
@@ -2228,7 +2235,7 @@ export class TerminalContent extends BasePaneContent {
     // complete after this observation, and the proof it must then apply is the
     // same move. Keeping `_shownAttempt` at `plain` until a session exists is
     // what lets the deferred decision see it (ALX-2174).
-    if (swapped && this.session === null) {
+    if (swapped && (this.session === null || (this._typedSSHOpening && !this._parkedLocal))) {
       if (observation !== null && observation.sessionId !== undefined) {
         this._pendingOpenOrder = {
           sessionId: observation.sessionId,
@@ -2270,21 +2277,31 @@ export class TerminalContent extends BasePaneContent {
    *  names a session's identity and the offset its bytes resume at, which is
    *  why the claim starts there rather than with a bare id. */
   private async _adoptPromotedShell(sessionId: string): Promise<void> {
+    const shown = this.session
     try {
-      const entry = (await this.client.listLiveSessions()).find(
+      const inventory = await this.client.listLiveSessions()
+      if (this._disposed || this.session !== shown || shown === null) return
+      const entry = inventory.find(
         (session) => session.sessionId === sessionId && session.paneId === this.pane.paneId,
       )
-      if (entry === undefined || this._disposed) return
+      if (entry === undefined) {
+        await this._restoreIfLocalIsActive(shown, inventory)
+        return
+      }
       // The open answer may have won the race and bound this very session.
       if (this.session?.sessionId === sessionId) return
       const handle = await this.client.reclaimSession(entry)
-      if (this._disposed) return
+      if (this._disposed || this.session !== shown) {
+        if (this.session?.sessionId !== handle.sessionId) handle.detach()
+        return
+      }
       const outcome = await this._bindSession(new AbortController().signal, 'rebind', handle, false)
       if (outcome !== 'bound') return
       // Keys held for this pane belong to the shell that is now on screen; the
       // bind's own wiring published nothing, so the flush is asked for here.
       this._applyTypeAhead(this._connectionCondition)
     } catch (err) {
+      if (shown !== null && (await this._restoreIfLocalIsActive(shown))) return
       // A swap the pane could not take is not a lost shell: the plain one is
       // still on screen and the head keeps saying what it says. One line in the
       // log names the session, and nothing is invented for the person.
@@ -2367,6 +2384,11 @@ export class TerminalContent extends BasePaneContent {
     this.hooks.onActiveOriginChange?.()
   }
 
+  private _typedSSH: TypedSSHPlan | null = null
+  private _typedSSHOpening: AbortController | null = null
+  private _typedSSHPlainAction: (() => void) | null = null
+  private _typedSSHPlainPressed = false
+
   private _parkedLocal: {
     handle: SessionHandle
     ref: NonNullable<OpenAnchor['park']>
@@ -2377,6 +2399,7 @@ export class TerminalContent extends BasePaneContent {
    * usable. The connection client continues to own how the shell opens. */
   async openHostedOverLocal(
     open: (size: SessionSize, anchor: OpenAnchor) => Promise<SessionHandle>,
+    typed?: TypedSSHPlan,
   ): Promise<boolean> {
     const local = this.session
     if (this._disposed || !local || this._parkedLocal || this.sshOpts) return false
@@ -2386,7 +2409,9 @@ export class TerminalContent extends BasePaneContent {
     try {
       remote = await open(this._reportedSize(), { paneId: this.pane.paneId, park: ref })
     } catch (error) {
-      if (!this._disposed && this.session === local) this._connectionStore.beginOpen()
+      if (typed === undefined && !this._disposed && this.session === local) {
+        this._connectionStore.beginOpen()
+      }
       throw error
     }
     if (this._disposed || this.session !== local) {
@@ -2396,7 +2421,35 @@ export class TerminalContent extends BasePaneContent {
     }
     local.parkPane()
     this._parkedLocal = { handle: local, ref }
+    this._typedSSH = typed ?? null
     return (await this._bindSession(new AbortController().signal, 'rebind', remote)) === 'bound'
+  }
+
+  private async _restoreIfLocalIsActive(
+    remote: SessionHandle,
+    inventory?: readonly LiveSession[],
+  ): Promise<boolean> {
+    const parked = this._parkedLocal
+    if (parked === null || this.session !== remote || this._disposed) return false
+    try {
+      const entries = inventory ?? (await this.client.listLiveSessions())
+      if (this._parkedLocal !== parked || this.session !== remote || this._disposed) return false
+      const { ref } = parked
+      const active = entries.some(
+        (entry) =>
+          entry.paneId === this.pane.paneId &&
+          entry.sessionId === ref.sessionId &&
+          entry.instanceId === ref.instanceId &&
+          entry.sessionEpoch === ref.sessionEpoch,
+      )
+      if (!active) return false
+      remote.forgetEndedSession()
+      this._restoreParkedLocal(ref)
+      return true
+    } catch (err) {
+      log.warn('nocx: could not read the pane’s active session', { error: String(err) })
+      return false
+    }
   }
 
   private _restoreParkedLocal(restored: NonNullable<OpenAnchor['park']>): void {
@@ -2405,9 +2458,15 @@ export class TerminalContent extends BasePaneContent {
       ref.sessionId === restored.sessionId &&
       ref.instanceId === restored.instanceId &&
       ref.sessionEpoch === restored.sessionEpoch
-    if (parked && !matches(parked.ref)) return
+    if (parked ? !matches(parked.ref) : this._sessionExited) return
 
+    this._discardConnectionTypeAhead()
     this._parkedLocal = null
+    if (this._typedSSH !== null) {
+      this._typedSSH = null
+      this._connectionHead?.dispose()
+      this._connectionHead = null
+    }
     const hadFocus = this._active && this._paneTarget?.contains(document.activeElement)
     const bind = this._bind
     const signal = new AbortController().signal
@@ -2483,46 +2542,58 @@ export class TerminalContent extends BasePaneContent {
   private _applyTypeAhead(previous: ConnectionCondition): void {
     const observation = this._connectionStore.current()?.observation
     const state = observation?.transport.state
-    if (this._heldTypeAhead.length === 0) return
-    // THE INTENDED SHELL, NOT JUST A HANDLE, AND ITS OWN VERDICT. A further
-    // connected observation can arrive after a bind but before the shell has
-    // proved integration; a retained old handle during a replacement is not
-    // the session the observation names. Release only when the bound session
-    // IS the observed one, and either the shell was raw (no integration was
-    // awaited) or its own prompt has arrived.
-    const intended =
-      observation?.sessionId !== undefined &&
-      this.session !== null &&
-      this.session.sessionId === observation.sessionId
-    const verdictSettled =
-      !this._bind.awaitsIntegration || this.lifecycle.state.kind === 'prompt_ready'
     if (
       observation?.shellFailure !== undefined ||
       state === 'failed' ||
       state === 'ended' ||
       this._connectionCondition === 'lost'
     ) {
-      this._heldTypeAhead = []
-      showToast({
-        level: 'warning',
-        message: t(
-          'connection.typedNotSent',
-          'The connection ended before your keys could be sent. Nothing was delivered.',
-        ),
-      })
+      this._discardConnectionTypeAhead()
       return
     }
+    if (state === 'waiting_person' && previous !== 'lost') {
+      // The question owns the keyboard while it waits for its answer.
+      this._heldTypeAhead = []
+      if (this._typedSSHOpening && this._heldRaw) this._heldRaw.keys = []
+      return
+    }
+    if (this._typedSSHOpening || this._heldTypeAhead.length === 0) return
+    const intended =
+      observation?.sessionId !== undefined && this.session?.sessionId === observation.sessionId
+    const verdictSettled = this._typedSSH
+      ? this._typedSSHInputReady()
+      : !this._bind.awaitsIntegration || this.lifecycle.state.kind === 'prompt_ready'
     if ((state === 'connected' || state === 'plain') && intended && verdictSettled) {
       const held = this._heldTypeAhead
       this._heldTypeAhead = []
       this._releaseTypeAhead(held)
-      return
     }
-    if (state === 'waiting_person' && previous !== 'lost') {
-      // Keys never go to a password dialog from a buffer. The prompt that
-      // asked has the keyboard; this is the same "said once" surface.
-      this._heldTypeAhead = []
-    }
+  }
+
+  private _discardConnectionTypeAhead(): void {
+    const held = this._typedSSHOpening ? this._heldRaw : null
+    if (this._heldTypeAhead.length === 0 && !held?.keys.length) return
+    this._heldTypeAhead = []
+    if (held) held.keys = []
+    showToast({
+      level: 'warning',
+      message: t(
+        'connection.typedNotSent',
+        'The connection ended before your keys could be sent. Nothing was delivered.',
+      ),
+    })
+  }
+
+  private _typedSSHInputReady(): boolean {
+    const observation = this._connectionStore.current()?.observation
+    return (
+      this.session !== null &&
+      observation?.sessionId === this.session.sessionId &&
+      (this.lifecycle.state.kind === 'prompt_ready' ||
+        this._integration?.status === 'conventional' ||
+        (observation.attempt.shown === 'plain' &&
+          !isAwaitingIntegration(this._integration, this._awaitsIntegration)))
+    )
   }
 
   /**
@@ -2537,7 +2608,9 @@ export class TerminalContent extends BasePaneContent {
       for (const intent of held) {
         if (intent.kind === 'text' || intent.kind === 'paste') typed += intent.payload
         else if (intent.kind === 'key' && intent.payload.length === 1) typed += intent.payload
-        else this.sendIntent(intent)
+        else if (this._typedSSH === null || intent.kind !== 'key' || intent.payload !== 'enter') {
+          this.sendIntent(intent)
+        }
       }
       if (typed !== '') this.editor.insertText(typed)
       return
@@ -2547,7 +2620,7 @@ export class TerminalContent extends BasePaneContent {
 
   /** What an intent may do at this moment, from the backend's own state. */
   private _connectionGate(): 'send' | 'hold' | 'drop' {
-    if (this.sshOpts === undefined) return 'send'
+    if (this.sshOpts === undefined && this._typedSSH === null) return 'send'
     const observation = this._connectionStore.current()?.observation
     // A CONNECTED TRANSPORT WITH NO SHELL TAKES NO INPUT: the backend said the
     // shell failed and there is nothing to write to until its retry succeeds.
@@ -2558,13 +2631,13 @@ export class TerminalContent extends BasePaneContent {
       // attached to — the backend's first observation is on its way, and
       // holding keystrokes until it lands would type into a buffer nobody
       // asked for. A pane with NO handle is still opening: keys are held.
-      return this.session === null ? 'hold' : 'send'
+      return this.session === null || this._typedSSH !== null ? 'hold' : 'send'
     }
     switch (state) {
       case 'connected':
       case 'plain':
       case 'stalled':
-        return 'send'
+        return this._typedSSH !== null && !this._typedSSHInputReady() ? 'hold' : 'send'
       case 'opening':
         return 'hold'
       case 'waiting_person':
@@ -2871,15 +2944,16 @@ export class TerminalContent extends BasePaneContent {
   activeOrigin(): Omit<ActiveOrigin, 'paneId'> | null {
     if (this.session === null || this._sessionExited) return null
     const observation = this._connectionStore.current()?.observation ?? null
+    const remote = this.sshOpts !== undefined || this._typedSSH !== null
     return {
       sessionId: this.session.sessionId,
-      kind: this.sshOpts === undefined ? 'local' : 'ssh',
+      kind: remote ? 'ssh' : 'local',
       // The axis rides the origin only for a pane that HAS a connection: a
       // local tab has none, and an SSH tab speaks for its connection only
       // after the backend has described it (ADR-ba6xet1b). The member is
       // copied verbatim; this layer decides nothing about it.
       connection:
-        this.sshOpts !== undefined && observation !== null
+        remote && observation !== null
           ? {
               paneId: observation.paneId,
               connectionId: observation.connectionId,
@@ -3125,6 +3199,7 @@ export class TerminalContent extends BasePaneContent {
    *  command being typed will run — the same rule the ports scope and the
    *  composer's place line keep. */
   private connectionTitle(): string {
+    if (this._typedSSH !== null) return `ssh ${this._typedSSH.host}`
     if (!this.sshOpts) return ''
     const host = this._host || this.sshOpts.host
     if (this._paneWalkedToRemoteChild) return host
@@ -3696,10 +3771,13 @@ export class TerminalContent extends BasePaneContent {
     }
   }
 
-  private async openSessionWithHostKeyRecovery(signal: AbortSignal): Promise<SessionHandle> {
+  private async openSessionWithHostKeyRecovery(
+    signal: AbortSignal,
+    open: () => Promise<SessionHandle> = () => this.openRequestedSession(),
+  ): Promise<SessionHandle> {
     for (;;) {
       try {
-        return await this.openRequestedSession()
+        return await open()
       } catch (err) {
         // The connect-time ask (ADR-0069) is checked FIRST: its shape is a
         // superset of the plain host-key failure — it carries the same
@@ -3739,9 +3817,10 @@ export class TerminalContent extends BasePaneContent {
     }
   }
 
-  private _mountConnectionHead(target: HTMLElement): void {
+  private _mountConnectionHead(target: HTMLElement, command?: string): void {
     this._connectionHead = mountConnectionHead(target, {
       store: this._connectionStore,
+      ...(command === undefined ? {} : { command }),
       onReconnect: () => void this.reconnectFromHead(),
       onOpenPlain: (paneId, epoch) => void this.openPlainFromHead(paneId, epoch),
       // The axis action is the backend's offer; this layer only presses it
@@ -4135,7 +4214,11 @@ export class TerminalContent extends BasePaneContent {
           onHover: (index) => this.completion?.select(index),
           onPick: (index) => this.completion?.acceptIndex(index),
         }),
-        env: () => ({ isLocal: !this.sshOpts, cwd: this._cwd, host: this._host }),
+        env: () => ({
+          isLocal: !this.sshOpts && this._typedSSH === null,
+          cwd: this._cwd,
+          host: this._host,
+        }),
         recallIsOpen: () => this.recall?.isOpen ?? false,
         // Accepting a snippet row resolves the body at THAT moment and
         // delivers it through the fire path; the dropdown never inserts the
@@ -5721,6 +5804,15 @@ export class TerminalContent extends BasePaneContent {
 
   private async openPlainFromHead(paneId: string, epoch: number): Promise<void> {
     if (this._disposed) return
+    if (this._typedSSHPlainAction !== null) {
+      this._typedSSHPlainAction()
+      return
+    }
+    if (this._typedSSHOpening !== null && this._typedSSH === null) {
+      // The failed observation can reach the head before the open refusal.
+      this._typedSSHPlainPressed = true
+      return
+    }
     try {
       await this._connectionClient.reconnectPane(paneId, epoch, 'open-plain')
     } catch (err) {
@@ -6222,6 +6314,7 @@ export class TerminalContent extends BasePaneContent {
     session.onAttachment((attachment) => {
       if (!isCurrent()) return
       sessionBind.attachmentRevision++
+      if (attachment.kind === 'unavailable') void this._restoreIfLocalIsActive(session)
       if (attachment.kind !== 'attached') return
       sessionBind.callHeld = false
       this._releaseDeferredShellSubmissions()
@@ -6355,9 +6448,9 @@ export class TerminalContent extends BasePaneContent {
     this.env.seedLane({
       cwd: carriedEnv?.cwd ?? (session.cwd || ''),
       cwdVerified: carriedEnv?.cwdVerified ?? false,
-      host: this.sshOpts?.host || '',
-      user: this.sshOpts?.user ?? '',
-      isLocal: !this.sshOpts,
+      host: this.sshOpts?.host ?? this._typedSSH?.host ?? '',
+      user: this.sshOpts?.user ?? this._typedSSH?.user ?? '',
+      isLocal: this.sshOpts === undefined && this._typedSSH === null,
       // '' — not the host. This field is the PROGRAM's own OSC 0/2 title, and
       // it used to be seeded with the host as a stand-in for "the tab has a
       // name"; the tab now names itself (`connectionTitle` below), so the
@@ -6656,7 +6749,7 @@ export class TerminalContent extends BasePaneContent {
     session.onExit((exit) => {
       // The previous shell may finish tearing down after a pane swap.
       if (!isCurrent()) return
-      if (exit.cause === 'exited' && exit.restored) {
+      if ('restored' in exit && exit.restored) {
         this._restoreParkedLocal(exit.restored)
         return
       }
@@ -8190,6 +8283,7 @@ export class TerminalContent extends BasePaneContent {
     this._releaseDeferredShellSubmissions()
     if (isDegraded(fact)) this._settleDeferredShellSubmissions()
     this._syncLifecycleOwnership()
+    if (this._typedSSH !== null) this._applyTypeAhead(this._connectionCondition)
     if (!isDegraded(fact)) {
       // Recovered, or never failed. The card belongs to the state that
       // raised it and goes with it — and the terminal gets the space back,
@@ -10561,6 +10655,15 @@ export class TerminalContent extends BasePaneContent {
     // THE SAME GATE AS sendIntent (design §5.8, task 5.1), asked here so a key
     // pressed before the shell exists is HELD rather than refused by a missing
     // handle. A dropped connection returns false and the head is the notice.
+    if (this._typedSSHOpening && this._heldRaw) {
+      if (intent.kind === 'key' && intent.payload === INTERRUPT_KEY) {
+        return this.sendInterrupt(intent)
+      }
+      const state = this._connectionStore.current()?.observation?.transport.state
+      if (this._heldRaw.cancelled || state === 'waiting_person' || state === 'failed') return false
+      this._heldRaw.keys.push(intent)
+      return true
+    }
     const gate = this._connectionGate()
     if (gate === 'hold') {
       this._heldTypeAhead.push(intent)
@@ -10649,6 +10752,10 @@ export class TerminalContent extends BasePaneContent {
     // sent them anyway and raised a danger toast per refused keystroke — the
     // flood the owner saw on 2026-11-13.
     const gate = this._connectionGate()
+    if (gate === 'hold' && this._typedSSH !== null) {
+      this._heldTypeAhead.push(intent)
+      return true
+    }
     if (gate === 'drop') return false
     const session = this.session
     if (!session) return false
@@ -10681,6 +10788,13 @@ export class TerminalContent extends BasePaneContent {
    *  when SIGINT arrives; what is not dropped is the interrupt, which is why it
    *  cannot be held behind any wait. */
   private sendInterrupt(intent: SessionIntent): boolean {
+    this._heldTypeAhead = []
+    if (this._typedSSHOpening && this._heldRaw) {
+      this._heldRaw.keys = []
+      this._heldRaw.cancelled = true
+      this._typedSSHOpening.abort()
+      return true
+    }
     this._discardQueuedIntents()
     const session = this.session
     if (!this._hasUsableSession || !session) return false
@@ -11192,6 +11306,7 @@ export class TerminalContent extends BasePaneContent {
 
   dispose(reason?: 'end-session'): void {
     this._disposed = true
+    this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
     this._endOpeningStatement()
     this._cancelDeferredShellSubmissions()
@@ -11573,50 +11688,188 @@ export class TerminalContent extends BasePaneContent {
         .finally(() => onDelivered?.())
       return
     }
-    // The atomic handoff transfers input ownership to the grid at
-    // the moment the editor gives it up — not when the running fact
-    // lands (an RPC round trip later). The editor already released the
-    // keys in commit; a grid that is not yet the keyboard's owner
-    // drops keys typed into the gap, so a program waiting on stdin
-    // (read, ssh, less) starves with no editor and no input surface
-    // (nocx-u7uh.23, nocx-yb5y).
-    // _syncLifecycleOwnership reconciles this on every fact.
-    //
-    // THE BOX KEEPS ITS PLACE UNTIL THE COMMAND'S OWN LENGTH SAYS
-    // OTHERWISE (ADR-tqjt5rkk). Armed HERE, on the person's own shell
-    // submit and nowhere else: this is the only call that took the
-    // composer off the screen, and the only one that has a composer to
-    // take down. The bound covers a command that never reports its
-    // completion at all — no attempt, or no prompt — so the box cannot
-    // wait forever on a fact that is not coming.
-    this._armDeparture('measuring', SUBMIT_GRACE_MS)
-    //
-    // Both lines, always in this order and never one without the
-    // other: the keyboard changes hands HERE, and from here until
-    // the command's own bytes have gone out the grid's bytes queue
-    // behind them (holdRawUntilSubmitted). Handing the keyboard over
-    // without the queue is what turned a dropped keystroke into a
-    // reordered one — measured, the letters of the next input
-    // arriving at the pty ahead of the command that was going to
-    // read them.
-    // The ONE shell submit orchestration (submitShellCommand):
-    // the keyboard handoff (a person's submit takes the grid; the
-    // agent's never does — ADR-0020 decision 1), the ledger record
-    // and the lifecycle attempt all run in one place, and this call
-    // differs from the agent's by exactly the author, the handoff
-    // and the byte route (nocx-tjppv). Neither opens a card: the
-    // block is the projection of the runtime's authenticated start
-    // (nocx-2v80t.3.2).
-    this.submitShellCommand({
-      doc,
-      recordLine: plan?.recordLine ?? doc,
-      author: active.author,
-      takeKeys: true,
-      framing,
-      sendLine: (d) => void active.submit(d, { targetId: active.id, framing }),
-      onDelivered,
-      origin,
+    if (this._typedSSHPlainAction !== null) this._dismissTypedSSHHead()
+    const submit = (notifyDelivered = true): void => {
+      // The atomic handoff transfers input ownership to the grid at
+      // the moment the editor gives it up — not when the running fact
+      // lands (an RPC round trip later). The editor already released the
+      // keys in commit; a grid that is not yet the keyboard's owner
+      // drops keys typed into the gap, so a program waiting on stdin
+      // (read, ssh, less) starves with no editor and no input surface
+      // (nocx-u7uh.23, nocx-yb5y).
+      // _syncLifecycleOwnership reconciles this on every fact.
+      //
+      // THE BOX KEEPS ITS PLACE UNTIL THE COMMAND'S OWN LENGTH SAYS
+      // OTHERWISE (ADR-tqjt5rkk). Armed HERE, on the person's own shell
+      // submit and nowhere else: this is the only call that took the
+      // composer off the screen, and the only one that has a composer to
+      // take down. The bound covers a command that never reports its
+      // completion at all — no attempt, or no prompt — so the box cannot
+      // wait forever on a fact that is not coming.
+      this._armDeparture('measuring', SUBMIT_GRACE_MS)
+      //
+      // Both lines, always in this order and never one without the
+      // other: the keyboard changes hands HERE, and from here until
+      // the command's own bytes have gone out the grid's bytes queue
+      // behind them (holdRawUntilSubmitted). Handing the keyboard over
+      // without the queue is what turned a dropped keystroke into a
+      // reordered one — measured, the letters of the next input
+      // arriving at the pty ahead of the command that was going to
+      // read them.
+      // The ONE shell submit orchestration (submitShellCommand):
+      // the keyboard handoff (a person's submit takes the grid; the
+      // agent's never does — ADR-0020 decision 1), the ledger record
+      // and the lifecycle attempt all run in one place, and this call
+      // differs from the agent's by exactly the author, the handoff
+      // and the byte route (nocx-tjppv). Neither opens a card: the
+      // block is the projection of the runtime's authenticated start
+      // (nocx-2v80t.3.2).
+      this.submitShellCommand({
+        doc,
+        recordLine: plan?.recordLine ?? doc,
+        author: active.author,
+        takeKeys: true,
+        framing,
+        sendLine: (d) => void active.submit(d, { targetId: active.id, framing }),
+        onDelivered: notifyDelivered ? onDelivered : undefined,
+        origin,
+      })
+    }
+    const local =
+      !this.sshOpts &&
+      !this._parkedLocal &&
+      !this._typedSSH &&
+      !this.hasRunningCommand() &&
+      this.lifecycle.domainStack.length <= 1
+    const typed =
+      local && (plan === undefined || plan.recordLine === doc) ? typedSSHPlan(doc) : null
+    if (typed && this._bindIsCurrent(origin)) {
+      if (
+        this.lifecycle.state.kind === 'prompt_ready' &&
+        !this.nativeMode &&
+        this.session?.paneRef() &&
+        this._paneTarget
+      ) {
+        void this._submitTypedSSH(typed, origin, submit, onDelivered)
+        return
+      }
+      this._showPlainTypedSSH(
+        t(
+          'connection.plain.localIntegrationRequired',
+          'The local shell has no command integration',
+        ),
+      )
+    }
+    submit()
+  }
+
+  private _showPlainTypedSSH(reason: string): void {
+    showToast({
+      level: 'info',
+      message: t('connection.typedPlain', 'Running with OpenSSH: {reason}', { reason }),
     })
+  }
+
+  private _dismissTypedSSHHead(): void {
+    this._typedSSHPlainAction = null
+    this._typedSSHPlainPressed = false
+    this._connectionHead?.dispose()
+    this._connectionHead = null
+    this._connectionStore.beginOpen()
+  }
+
+  private async _submitTypedSSH(
+    typed: TypedSSHPlan,
+    origin: BindIdentity,
+    submit: (notifyDelivered?: boolean) => void,
+    onDelivered?: () => void,
+  ): Promise<void> {
+    const target = this._paneTarget
+    if (!target || this._typedSSHOpening !== null) {
+      onDelivered?.()
+      return
+    }
+    this._dismissTypedSSHHead()
+    this._mountConnectionHead(target, `ssh ${typed.host}`)
+    this.takeKeyboardToGrid()
+    const held = this.holdRawUntilSubmitted()
+    const opening = new AbortController()
+    this._typedSSHOpening = opening
+    let runPlain = false
+    let bound = false
+    try {
+      const registered = await this.pane.registered
+      if (opening.signal.aborted || !this._bindIsCurrent(origin)) return
+      if (registered) {
+        bound = await this.openHostedOverLocal(
+          (size, anchor) =>
+            this.openSessionWithHostKeyRecovery(opening.signal, () =>
+              this._connectionClient.openTyped(size, typed, anchor, opening.signal),
+            ),
+          typed,
+        )
+        if (bound && opening.signal.aborted && this.session && this._parkedLocal) {
+          const remote = this.session
+          try {
+            await remote.cancelParkedOpen()
+            if (this.session !== null) await this._restoreIfLocalIsActive(this.session)
+          } catch (err) {
+            if (this._parkedLocal && !(await this._restoreIfLocalIsActive(remote))) {
+              showToast({ level: 'danger', message: String(err) })
+            }
+          }
+        }
+      } else {
+        this._showPlainTypedSSH(
+          t('connection.plain.noPaneBinding', 'This pane cannot park its local shell'),
+        )
+        runPlain = true
+      }
+    } catch (err) {
+      if (!opening.signal.aborted && this._bindIsCurrent(origin)) {
+        const data =
+          err instanceof RpcError && err.code === -32015
+            ? (err.data as Partial<OpenTypedPlain['data']> | null)
+            : null
+        if (data?.reason) {
+          this._showPlainTypedSSH(plainReason(data.reason))
+          runPlain = true
+        } else {
+          this._discardConnectionTypeAhead()
+          if (this._connectionStore.plainOffer() !== null) {
+            this._typedSSHPlainAction = () => {
+              this._dismissTypedSSHHead()
+              if (this._bindIsCurrent(origin)) submit(false)
+            }
+          }
+          showToast({
+            level: 'danger',
+            message: t('connection.typedOpenFailed', 'Could not open SSH: {error}', {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          })
+        }
+      }
+    } finally {
+      this._typedSSHOpening = null
+      if (!bound && this._typedSSH === null && this._typedSSHPlainAction === null) {
+        this._dismissTypedSSHHead()
+      }
+      if (!runPlain) {
+        if (this._heldRaw === held) this.takeHeldWindow()
+        if (bound && !held.cancelled && this._parkedLocal !== null) {
+          this._heldTypeAhead = held.keys.concat(this._heldTypeAhead)
+          this._applyTypeAhead(this._connectionCondition)
+        }
+        if (!bound && this._bindIsCurrent(origin)) this._syncLifecycleOwnership()
+        onDelivered?.()
+      }
+    }
+    if (runPlain) submit()
+    else if (this._typedSSHPlainPressed) {
+      // A press that beat the refusal still runs the same one-shot action.
+      this._typedSSHPlainAction?.()
+    }
   }
 
   // ── the shell submit orchestration (nocx-tjppv) ────────────────────────

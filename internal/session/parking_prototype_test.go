@@ -30,11 +30,11 @@ func TestParkingPrototypeRegistryKeepsLocalIncarnation(t *testing.T) {
 	if local.PaneID() != pane || remote.PaneID() != pane || len(reg.List()) != 2 {
 		t.Fatalf("same-pane sessions did not coexist: local pane %q, remote pane %q, inventory %v", local.PaneID(), remote.PaneID(), reg.List())
 	}
-	if err := remote.Resize(ctx, Size{Cols: 110, Rows: 35}); err != nil {
-		t.Fatal(err)
+	if resizeErr := remote.Resize(ctx, Size{Cols: 110, Rows: 35}); resizeErr != nil {
+		t.Fatal(resizeErr)
 	}
-	if err := reg.EndSession(remote.ID()); err != nil {
-		t.Fatal(err)
+	if endErr := reg.EndSession(remote.ID()); endErr != nil {
+		t.Fatal(endErr)
 	}
 	select {
 	case <-remote.Done():

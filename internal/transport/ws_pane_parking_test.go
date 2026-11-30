@@ -286,11 +286,18 @@ func TestPaneParkingRestoredExit_OverTheWireConformsToContract(t *testing.T) {
 
 	// A job started before parking produces output only after the test
 	// releases it. The local shell itself can remain at its prompt.
-	path := filepath.Join(t.TempDir(), "release-output")
+	dir := t.TempDir()
+	const fifo = "release-output"
+	path := filepath.Join(dir, fifo)
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	release, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	release, err := root.OpenFile(fifo, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +317,7 @@ func TestPaneParkingRestoredExit_OverTheWireConformsToContract(t *testing.T) {
 		Kind: "local", PaneID: helperOpenPane, Cols: 92, Rows: 27,
 	}, s.nextID)
 	var refusal struct{ Error *jsonrpcErrorObj }
-	if err := json.Unmarshal(replacement, &refusal); err != nil || refusal.Error == nil || refusal.Error.Code != -32602 {
+	if decodeErr := json.Unmarshal(replacement, &refusal); decodeErr != nil || refusal.Error == nil || refusal.Error.Code != -32602 {
 		t.Fatalf("open over an occupied pane = %s, want invalid params refusal", replacement)
 	}
 
@@ -323,7 +330,7 @@ func TestPaneParkingRestoredExit_OverTheWireConformsToContract(t *testing.T) {
 		s.nextID++
 		var envelope struct{ Error *jsonrpcErrorObj }
 		raw := jsonrpcCallWithID(t, s.conn, method, params, s.nextID)
-		if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Error == nil || envelope.Error.Code != -32602 {
+		if decodeErr := json.Unmarshal(raw, &envelope); decodeErr != nil || envelope.Error == nil || envelope.Error.Code != -32602 {
 			t.Fatalf("parked %s = %s, want unknown session refusal", method, raw)
 		}
 	}
@@ -351,8 +358,8 @@ func TestPaneParkingRestoredExit_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatalf("remote runtime size = %dx%d, want 110x35", remoteBefore.Cols, remoteBefore.Rows)
 	}
 
-	if _, err := release.WriteString("go\n"); err != nil {
-		t.Fatal(err)
+	if _, writeErr := release.WriteString("go\n"); writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	waittest.WaitFor(t, "the parked runtime to ingest its background output", func() bool {
 		return parkingScreenContains(s.screen(local.SessionID), parkingOutputMarker)
@@ -638,14 +645,14 @@ func checkParkingQuietSwapExit(t *testing.T, path string) {
 	record := s.ws.paneRecords[helperOpenPane]
 	record.connectionID, record.bindingGeneration = connectionID, generation
 	s.ws.paneMu.Unlock()
-	if err := s.ws.AdoptSwappedShell(PaneShellSwap{
+	if swapErr := s.ws.AdoptSwappedShell(PaneShellSwap{
 		PaneID: helperOpenPane, Shown: session.ID(shown.SessionID), Hosted: hosted,
 		ConnectionID: connectionID, BindingGeneration: generation,
 		Commit: func(store func() error) (func(), bool, error) {
 			return func() {}, true, store()
 		},
-	}); err != nil {
-		t.Fatalf("switch the visible remote shell to the candidate: %v", err)
+	}); swapErr != nil {
+		t.Fatalf("switch the visible remote shell to the candidate: %v", swapErr)
 	}
 	var inventory sessionsLiveResult
 	s.call("sessions.live", map[string]any{}, &inventory)
@@ -662,8 +669,8 @@ func checkParkingQuietSwapExit(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ws.endPaneSession(known); err != nil {
-		t.Fatal(err)
+	if endErr := s.ws.endPaneSession(known); endErr != nil {
+		t.Fatal(endErr)
 	}
 
 	active := refOf(hosted.Session)
@@ -672,8 +679,8 @@ func checkParkingQuietSwapExit(t *testing.T, path string) {
 	}
 	switch path {
 	case "winner exits before attach":
-		if _, err := hosted.Session.Write([]byte("exit 0\r")); err != nil {
-			t.Fatal(err)
+		if _, writeErr := hosted.Session.Write([]byte("exit 0\r")); writeErr != nil {
+			t.Fatal(writeErr)
 		}
 		s.awaitLocalForeground(local, candidate.SessionID)
 		return
@@ -695,7 +702,7 @@ func checkParkingQuietSwapExit(t *testing.T, path string) {
 			Method string                 `json:"method"`
 			Params exitNotificationParams `json:"params"`
 		}
-		if err := json.Unmarshal(raw, &frame); err == nil && frame.Method == "exit" &&
+		if decodeErr := json.Unmarshal(raw, &frame); decodeErr == nil && frame.Method == "exit" &&
 			frame.Params.SessionID == candidate.SessionID {
 			clean = frame.Params
 			return true

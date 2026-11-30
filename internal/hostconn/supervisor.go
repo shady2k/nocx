@@ -1102,7 +1102,7 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 		}
 		// AN EDGE THAT ARRIVED WHILE THIS CONNECTION WAS BEING DIALED IS NOT
 		// LOST (design §5.3): a wake makes it prove itself at once, with the
-		// wake's own five seconds; a sleep with no later wake publishes the
+		// wake probe's own deadline; a sleep with no later wake publishes the
 		// connection suspended, so it asks a sleeping machine nothing.
 		if s.wakeAt != 0 && s.wakeAt >= dialStarted && s.wakeAt >= s.sleepAt {
 			live.initialWoke = s.wakeAt

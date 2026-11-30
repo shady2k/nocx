@@ -53,9 +53,9 @@ const (
 	// stays silent: five minutes, from the owner's "three minutes and then it
 	// connected". A plain-shell connection has no such budget.
 	SilenceCloseBudget = 5 * time.Minute
-	// WakeProbeDeadline is how long a connection may take to answer the probe a
-	// WAKE sent before it reads stalled: Q4's "within 5 s of the wake signal".
-	WakeProbeDeadline = 5 * time.Second
+	// WakeProbeDeadline leaves a second of Q4's five-second wake budget for
+	// delivering the stalled observation to the renderer and painting it.
+	WakeProbeDeadline = 4 * time.Second
 	// WakeCloseAfter is how long a helper-owned connection may stay unanswered
 	// after a wake before the policy ends it: a socket that crossed a sleep is
 	// usually dead, and reattaching loses nothing.

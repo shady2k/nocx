@@ -191,7 +191,7 @@ func (s *WSServer) closePaneSessions(paneID string) {
 		if sess.PaneID() != paneID {
 			continue
 		}
-		s.endPaneSession(sess)
+		_ = s.endPaneSession(sess) // The closer logs failures.
 	}
 }
 
@@ -356,7 +356,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		// lock: ending one waits on its own teardown. A new pane with the same
 		// id can open while an external Close is waiting.
 		for _, sess := range replaced {
-			s.endPaneSession(sess)
+			_ = s.endPaneSession(sess) // The closer logs failures.
 		}
 		replaced = nil
 	}
@@ -401,7 +401,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			// typing into.
 			continue
 		}
-		s.endPaneSession(sess)
+		_ = s.endPaneSession(sess) // The closer logs failures after the replacement is committed.
 	}
 	return nil
 }

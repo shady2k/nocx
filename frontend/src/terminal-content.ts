@@ -2586,10 +2586,13 @@ export class TerminalContent extends BasePaneContent {
 
   private _typedSSHInputReady(): boolean {
     const observation = this._connectionStore.current()?.observation
+    // The backend publishes running before it acknowledges a composer
+    // submission. Its command bytes still need to pass through this gate.
     return (
       this.session !== null &&
       observation?.sessionId === this.session.sessionId &&
       (this.lifecycle.state.kind === 'prompt_ready' ||
+        this.lifecycle.state.kind === 'running' ||
         this._integration?.status === 'conventional' ||
         (observation.attempt.shown === 'plain' &&
           !isAwaitingIntegration(this._integration, this._awaitsIntegration)))
@@ -5118,11 +5121,10 @@ export class TerminalContent extends BasePaneContent {
         if (this.inputTargets?.active().id === this.agentTarget?.id) this.refreshReadiness()
       })
 
-      // The kernel starts Native and onChange may not fire for the initial
-      // state: present the session with the terminal visible from the first
-      // byte, and the editor hidden (a conventional terminal, no ownership).
+      // Keep a new SSH pane collapsed under its connection head while the
+      // open has no shell. A local terminal presents its grid from the start.
       this._syncLifecycleOwnership()
-      this.scrollback?.setUnstructured()
+      if (this.sshOpts === undefined) this.scrollback?.setUnstructured()
 
       // ── Focus bounce (P0-4) ────────────────────────────────────────────
       target.addEventListener('focusin', () => {
@@ -6586,6 +6588,7 @@ export class TerminalContent extends BasePaneContent {
             refusal: result.refusal,
           })
         } else {
+          this._showInitialRemoteGrid()
           // Latest-value metadata is consumed only with an accepted frame:
           // its title/cwd and cell rows belong to the same backend revision.
           this._resetFrameMetadataSession(session.sessionId)
@@ -8281,10 +8284,14 @@ export class TerminalContent extends BasePaneContent {
     this._updateCapability()
     this._syncIntegrationWaiting()
     this._releaseDeferredShellSubmissions()
-    if (isDegraded(fact)) this._settleDeferredShellSubmissions()
+    const degraded = isDegraded(fact)
+    if (degraded) {
+      this._showInitialRemoteGrid()
+      this._settleDeferredShellSubmissions()
+    }
     this._syncLifecycleOwnership()
     if (this._typedSSH !== null) this._applyTypeAhead(this._connectionCondition)
-    if (!isDegraded(fact)) {
+    if (!degraded) {
       // Recovered, or never failed. The card belongs to the state that
       // raised it and goes with it — and the terminal gets the space back,
       // so the live region is re-measured on the way out too.
@@ -8777,6 +8784,23 @@ export class TerminalContent extends BasePaneContent {
     this._keepRestoredShellDraft()
     if (!active || editor === null) return
     editor.replaceDoc(next)
+  }
+
+  private _showInitialRemoteGrid(): void {
+    const scrollback = this.scrollback
+    // Open and attach replay the session's lifecycle and integration before
+    // its first screen. A conventional session can then show its actual
+    // output, or reveal a frame it received while the startup card was up.
+    if (
+      this.sshOpts !== undefined &&
+      scrollback?.mode === 'idle' &&
+      this.lifecycle.state.kind === 'native' &&
+      this.lifecycle.domainStack.length === 0 &&
+      this._integration?.status !== 'integrated' &&
+      !this._awaitsFirstPrompt()
+    ) {
+      scrollback.setUnstructured()
+    }
   }
 
   private _syncIntegrationWaiting(): void {

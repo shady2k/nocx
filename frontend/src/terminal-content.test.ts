@@ -6056,6 +6056,64 @@ it.each(['integrated', 'conventional'] as const)(
   },
 )
 
+it('delivers a typed SSH command when the running fact precedes the attempt reply', async () => {
+  const { client, content, ed, view, local, accept, teardown } = await mountTypedSSHRegression()
+  const remote = makeSession({ awaitsIntegration: true })
+  try {
+    accept(remote)
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    publishConnection(client, content)
+    integrationHandler(
+      client,
+      remote,
+    )({
+      sessionId: remote.sessionId,
+      status: 'integrated',
+      shell: '/bin/bash',
+    })
+    const domain = { sessionId: remote.sessionId, lane: 'remote', domain: 'remote', epoch: 1 }
+    client._fireNotification('lifecycle.changed', { ...domain, lifecycle: 'prompt_ready' })
+    expect(content.shellState).toBe('integrated')
+    expect(ed.isVisible).toBe(true)
+
+    const call = client.dispatcher.call
+    const original = call.getMockImplementation()
+    const command = 'echo first remote command'
+    call.mockImplementation((method, ...args) => {
+      if (method !== 'lifecycle.submitAttempt') {
+        return original?.(method, ...args) ?? Promise.resolve(undefined)
+      }
+      const attempt = {
+        id: 'remote-attempt',
+        state: 'open',
+        origin: 'app',
+        submitId: submitToken(client),
+        command,
+        startedAt: new Date().toISOString(),
+      }
+      client._fireNotification('lifecycle.changed', {
+        ...domain,
+        lifecycle: 'running',
+        attempt,
+      })
+      return Promise.resolve(attempt)
+    })
+    holdOne(ed, view, command)
+    await vi.waitFor(() =>
+      expect(scrollbackFor(content).blockManager.runningBlock?.command).toBe(command),
+    )
+    await vi.waitFor(() =>
+      expect(typedInput(remote)).toEqual([
+        ['paste', command, 'bare'],
+        ['key', 'enter'],
+      ]),
+    )
+    expect(typedInput(local)).toEqual([])
+  } finally {
+    teardown()
+  }
+})
+
 it('does not release typed SSH type-ahead from before or during a password question', async () => {
   const { client, content, accept, teardown } = await mountTypedSSHRegression()
   const remote = makeSession()
@@ -27035,6 +27093,38 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
       },
     }
   }
+
+  it('keeps the SSH grid structured while opening and reveals raw output on refusal', async () => {
+    let resolve!: (session: SessionFake) => void
+    const pending = new Promise<SessionFake>((done) => {
+      resolve = done
+    })
+    const session = makeSession({ awaitsIntegration: true })
+    const { clientFake, content, tab, started, teardown } = mountOpeningSsh(pending, vi.fn())
+    try {
+      await vi.waitFor(() => expect(clientFake.openSSHSessionByHost).toHaveBeenCalledOnce())
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
+      resolve(session)
+      await started
+      const integration = integrationHandler(clientFake, session)
+      integration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('none')
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
+
+      integration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'handshake-timeout',
+        shell: '/bin/bash',
+      })
+      session.fireScreenFrame(screenFrame(1, ['remote prompt']))
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('')
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).not.toBeNull()
+    } finally {
+      resolve(session)
+      teardown()
+    }
+  })
 
   it('mounts no card until the open outlives the grace, then names the terminal being opened', async () => {
     // Promise.withResolvers needs ES2024 and this project targets ES2021.

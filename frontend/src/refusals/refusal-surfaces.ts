@@ -464,4 +464,12 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       where: 'nothing shown: the pane’s own interactivity report, fire-and-forget',
     },
   },
+  {
+    methods: ['rpc.cancel'],
+    origin: 'background',
+    report: {
+      kind: 'background',
+      where: 'nothing shown: the dispatcher has already rejected the cancelled call locally',
+    },
+  },
 ]

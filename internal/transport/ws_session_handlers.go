@@ -887,7 +887,10 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// entire.
 	enqueue := func() error { return ack(result) }
 	if parking != nil {
-		machine := h.sess.(*WSServer)
+		machine, ok := h.sess.(*WSServer)
+		if !ok {
+			return openResult{}, &openRefusal{code: -32602, message: "Parking requires an attached pane"}
+		}
 		enqueue = func() error {
 			err := machine.commitParking(parking, rx, sess, hosted, params, func() error { return ack(result) })
 			parked = err == nil

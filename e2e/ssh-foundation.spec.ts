@@ -461,7 +461,8 @@ standalone('a wake rereads healthy and silent SSH tabs (Q4)', async ({ browser }
     const silentHead = silentPane.getByTestId('connection-head')
 
     // Hold the two existing links. The healthy one returns its probe as
-    // soon as we see it. The other remains silent through the wake budget.
+    // soon as we see it. The other remains silent through the wake budget,
+    // which includes delivering the backend's stalled observation to the UI.
     silent.silenceEstablished()
     healthy.silenceEstablished()
     const deadline = performance.now() + 5_000

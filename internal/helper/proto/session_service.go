@@ -267,8 +267,10 @@ type CloseClaimedSessionParams struct {
 	// it, and only the one it was written to may say so.
 	Generation GenerationID `json:"generation"`
 	// Key is the caller's idempotency key, opaque here as it is on `spawn`.
-	// The bound is the same one the spawn enforces, for the same reason: a key
-	// this helper can be asked about lives in the same map a spawn writes.
+	// The schema bounds it to the same length a spawn enforces: a key longer
+	// than that can never have been taken, so the lookup would only miss — and
+	// a miss is `absent`, which is a truthful answer about a request no spawn
+	// could have made.
 	Key string `json:"key"`
 }
 

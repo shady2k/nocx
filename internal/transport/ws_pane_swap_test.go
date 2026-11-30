@@ -51,8 +51,8 @@ func TestASwappedShellIsServableBeforeAnythingPublishesIt(t *testing.T) {
 		ConnectionID:      "conn-1",
 		BindingGeneration: generation,
 		Commit: func(run func() error) (func(), bool, error) {
-			if err := run(); err != nil {
-				return nil, false, err
+			if runErr := run(); runErr != nil {
+				return nil, false, runErr
 			}
 			return func() {}, true, nil
 		},
@@ -212,8 +212,8 @@ func TestQuietSwapBinderRefusalKeepsRecoverySID(t *testing.T) {
 			return errors.New("the store refused the move")
 		},
 		Commit: func(run func() error) (func(), bool, error) {
-			if err := run(); err != nil {
-				return nil, false, err
+			if runErr := run(); runErr != nil {
+				return nil, false, runErr
 			}
 			return func() {}, true, nil
 		},

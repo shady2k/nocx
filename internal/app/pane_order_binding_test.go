@@ -568,7 +568,10 @@ func TestLateProofWaitsForPlainOpenCommit(t *testing.T) {
 	waittest.WaitFor(t, "the integrated attempt to be spawned", func() bool {
 		return len(spawner.sshSpawns()) == 1
 	})
-	clock := stand.opener.orderClock.(*hostconntest.Clock)
+	clock, ok := stand.opener.orderClock.(*hostconntest.Clock)
+	if !ok {
+		t.Fatalf("the order's clock is %T", stand.opener.orderClock)
+	}
 	clock.Advance(panedriver.DefaultOpenPause)
 	var got answer
 	select {

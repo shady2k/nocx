@@ -1801,6 +1801,16 @@ func New(opts ...Option) (*App, error) {
 	// so it is not handed out as a place to keep one.
 	if _, stubbed := contentDB.(*content.Stub); !stubbed {
 		helperReg.lifecycleCursors = contentDB.Ledger()
+		helperReg.bindings = contentDB.Ledger()
+		// The far route's binding writer is the same ledger as its cursor
+		// store, and it must be the same ledger for the same reason the local
+		// route's binder is: a spawned far helper's session row is what the
+		// cursor's prompt_ready frame applies to, so the row has to exist
+		// before the lifecycle leg starts (design §5.2, nocx-oalo1.8.8). With
+		// this nil the far spawn's BindSpawnedSession was never called in a
+		// shipped build at all — the field existed, the wiring did not, and
+		// every serving far helper's open fell back to plain SSH three seconds
+		// after it had already proven its domain.
 		localOpener.lifecycleCursors = contentDB.Ledger()
 		// THE OPEN ORDER'S BINDING WRITES, on the same store and only here
 		// (design §5.2, nocx-oalo1.8.3): the hidden candidate's row must exist

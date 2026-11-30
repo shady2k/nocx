@@ -114,7 +114,7 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 	c.mu.Unlock()
 	shell := newOrderedShell()
 	shell.proven = true
-	shell.claim = string(params.IdempotencyKey)
+	shell.claim = params.IdempotencyKey
 	if open != nil {
 		// THE FAR HELPER'S CARRIER. Its proof and its loss are wired into the
 		// cursor the spawn builds, so this call only starts the leg and keeps
@@ -177,7 +177,7 @@ func (c *paneOrderCarrier) Plain(ctx context.Context) (panedriver.Candidate, err
 	open := c.plainOpen
 	c.mu.Unlock()
 	shell := newOrderedShell()
-	shell.claim = string(params.IdempotencyKey)
+	shell.claim = params.IdempotencyKey
 	if open != nil {
 		hosted, err := open(ctx)
 		if err != nil {

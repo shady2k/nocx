@@ -22,7 +22,11 @@ func TestQueuedInputIsDiscardedAfterSessionEnds(t *testing.T) {
 	ch := newRecordingChannel()
 	reg, sess := openWith(t, ch)
 	gate := &observedGate{attempt: make(chan struct{})}
-	sess.(interface{ SetInputGate(sync.Locker) }).SetInputGate(gate)
+	setter, ok := sess.(interface{ SetInputGate(sync.Locker) })
+	if !ok {
+		t.Fatalf("the session does not accept an input gate: %T", sess)
+	}
+	setter.SetInputGate(gate)
 	gate.mu.Lock()
 	settled := make(chan bool, 1)
 	if !sess.EnqueueInputIf([]byte("x"), func() bool { return true }, func(written bool, _ error) { settled <- written }) {

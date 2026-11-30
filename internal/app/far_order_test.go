@@ -377,9 +377,8 @@ func TestServingFarSpawnTimeoutShowsLocalPlain(t *testing.T) {
 			t.Fatal("the plain shell never received the keystroke")
 		}
 		close(spawner.release)
-		shell := spawner.shellSide()
 		waittest.WaitFor(t, "the far shell side", func() bool { return spawner.shellSide() != nil })
-		shell = spawner.shellSide()
+		shell := spawner.shellSide()
 		shell.drain()
 		shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
 		shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})

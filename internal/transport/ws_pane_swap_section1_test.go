@@ -275,11 +275,11 @@ func TestSwitchToBlocksSpawnsAndClosesOnlyTheOldPlainSID(t *testing.T) {
 	}
 	ws.paneMu.Unlock()
 
-	if err := ws.OpenNewShellPane(ctx, helperOpenPane, generation); err != nil {
-		t.Fatalf("Switch to blocks: %v", err)
+	if openErr := ws.OpenNewShellPane(ctx, helperOpenPane, generation); openErr != nil {
+		t.Fatalf("Switch to blocks: %v", openErr)
 	}
 	// THE OLD PLAIN SHELL IS THE ONLY ONE ENDED.
-	if _, err := reg.Get(old.ID()); err == nil {
+	if _, getErr := reg.Get(old.ID()); getErr == nil {
 		t.Fatal("the shell on screen survived the switch: the press opened a second shell beside it")
 	}
 	newSess, err := reg.Get("fedcba9876543210fedcba9876543299")
@@ -355,6 +355,7 @@ func TestQuietSwapWaitsForCommittedIntentReply(t *testing.T) {
 	decided := make(chan struct{}, 1)
 	go func() {
 		gate.Lock()
+		//nolint:staticcheck // an empty critical section: the wait for the writer's gate IS the point
 		gate.Unlock()
 		decided <- struct{}{}
 	}()

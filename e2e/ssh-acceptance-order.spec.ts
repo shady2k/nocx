@@ -55,8 +55,6 @@ const HEAD = `${PANE} [data-testid="connection-head"]`
 const EDITOR = `${PANE} .nocx-editor-input`
 const BLOCKS = `${PANE} .cmd-block`
 const QUICK_CONNECT = '.quick-connect__search input'
-/** The rc the attempt blocks in and the plain shell ignores. */
-const RELEASE = '.order-release'
 
 interface Stand {
   readonly root: string
@@ -64,40 +62,12 @@ interface Stand {
   readonly sshd: SshdFixture
 }
 
-/**
- * Start a fixture whose attempt can be held and released.
- *
- * `holdAttempt` writes `.bashrc` so the launcher's own sourcing of it blocks
- * until `<home>/.order-release` exists. It must run before the first open: the
- * shells read the file when they start.
- */
-async function startStand(
-  options: { holdAttempt: boolean; inputLog?: boolean } = { holdAttempt: false },
-): Promise<Stand> {
+/** Start a fixture on its own disposable home, recording its pty input. */
+async function startStand(): Promise<Stand> {
   const root = mkdtempSync(path.join(tmpdir(), 'nocx-order-'))
   const home = path.join(root, 'home')
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  const logRoot = path.join(root, 'input')
-  mkdirSync(logRoot, { recursive: true, mode: 0o700 })
-  if (options.holdAttempt) {
-    writeFileSync(
-      path.join(home, '.bashrc'),
-      [
-        '# The launcher sources this file with __nocx_loaded=launcher set; the',
-        '# plain login shell sources it with nothing set. Only the attempt waits,',
-        '# so the plain shell reaches a prompt while channel 1 cannot prove.',
-        'if [ -n "${__nocx_loaded:-}" ]; then',
-        `  while [ ! -e "$HOME/${RELEASE}" ]; do sleep 0.05; done`,
-        'fi',
-        '',
-      ].join('\n'),
-    )
-  }
-  const sshd = await startSshd({
-    home,
-    cwd: home,
-    args: options.inputLog === true ? ['-input-log', logRoot] : [],
-  })
+  const sshd = await startSshd({ home, cwd: home })
   return { root, home, sshd }
 }
 
@@ -263,7 +233,7 @@ test('a healthy host paints blocks, never a plain shell, and reopens near a seco
   let proxy: FaultProxy | null = null
   let profileId: string | null = null
   try {
-    stand = await startStand({ holdAttempt: false })
+    stand = await startStand()
     proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
     trustHostKey(stand.sshd, proxy.port)
     await page.goto('/')

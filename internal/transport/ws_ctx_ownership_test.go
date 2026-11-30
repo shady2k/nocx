@@ -67,7 +67,7 @@ func (p *probeCallRecorder) ProbeWithResult(ctx context.Context, _ string, _ *ss
 func newProbeTestServerWithProber(t *testing.T, prober Prober, resolver ProfileResolver) *WSServer {
 	t.Helper()
 	logger := log.NewSlogAdapter(nil)
-	srv := NewWSServer(logger, newRegWithStub(logger),
+	srv := newSSHTestServer(logger, newRegWithStub(logger),
 		WithProfileResolver(resolver),
 		WithProber(prober),
 	)

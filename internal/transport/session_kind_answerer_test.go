@@ -193,7 +193,7 @@ func testHelperIsTheOnlyAnswererForKind(t *testing.T, kind kindUnderTest) {
 		params["profileId"] = "p1"
 	}
 
-	ws := NewWSServer(logger, reg, opts...)
+	ws := newSSHTestServer(logger, reg, opts...)
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

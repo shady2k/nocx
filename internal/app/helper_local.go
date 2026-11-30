@@ -875,6 +875,9 @@ func (o *localHelperOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 			if !ok {
 				return transport.HostedSessionOpen{}, true, context.Canceled
 			}
+			if cfg.ProfileMatchAmbiguous {
+				driver.NoteAmbiguousProfileMatch(cfg.PaneID, selected)
+			}
 			transport.BindPaneConnection(ctx, selected)
 			ctx = context.WithValue(ctx, plainSSHBindingKey{}, plainSSHBinding{id: id, generation: selected})
 		}
@@ -2773,6 +2776,9 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 	}}
 	if driver := o.paneConnections(); driver != nil {
 		binding.generation = driver.Bind(cfg.PaneID, id)
+		if cfg.ProfileMatchAmbiguous {
+			driver.NoteAmbiguousProfileMatch(cfg.PaneID, binding.generation)
+		}
 		transport.BindPaneConnection(ctx, binding.generation)
 	}
 	return binding, nil

@@ -572,6 +572,10 @@
           "type": "string",
           "enum": ["trying", "ready", "failed", "none"]
         },
+        "profileMatchAmbiguous": {
+          "const": true,
+          "description": "Several saved connections matched this pane's address. The destination used its own OpenSSH configuration."
+        },
         "reason": {
           "description": "Why the candidate is where it is, in the backend's own words. Empty when there is nothing to say.",
           "type": "string"

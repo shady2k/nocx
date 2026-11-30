@@ -88,7 +88,13 @@ export class ConnectionClient {
     return this.client.dispatcher
       .call<OpenResult>(
         'open',
-        { ...size, kind: 'ssh', ...destination, ...paneParam(anchor) },
+        {
+          ...size,
+          kind: 'ssh',
+          ...destination,
+          ...paneParam(anchor),
+          ...(anchor.restore ? { restore: true } : {}),
+        },
         undefined,
         { announced: watch },
       )

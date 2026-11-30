@@ -47,7 +47,7 @@ func TestQueuedReplacementCannotCloseNewIndependentShell(t *testing.T) {
 	reg := session.New(logger, nil)
 	driver := panedriver.New("instance", logger)
 	helper := &fixdHostedOpener{reg: reg, driver: driver, replacement: newExitEndableChannel()}
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}), WithHelperSessionOpener(helper))
 	if err := ws.Start(ctx); err != nil {

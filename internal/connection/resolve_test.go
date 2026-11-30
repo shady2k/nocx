@@ -13,11 +13,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -202,8 +204,8 @@ func TestExactlyOneSavedConnectionTakesTheCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConnection: %v", err)
 	}
-	if answer.ProfileID != id {
-		t.Fatalf("ProfileID = %q, want %q — the one saved connection that matches host, account and port", answer.ProfileID, id)
+	if answer.ProfileID != "" || answer.Config == nil || answer.Config.ProfileID != id {
+		t.Fatalf("the address must own the pane while the matching profile supplies the credential: %+v", answer)
 	}
 	if len(answer.Ambiguous) != 0 {
 		t.Errorf("Ambiguous = %v, want none for a single match", answer.Ambiguous)
@@ -244,8 +246,8 @@ func TestAMatchedConnectionIsNeverASecondOracleQuestion(t *testing.T) {
 	if got, want := oracle.hostsAsked, []string{"prod.example.com"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ssh -G was asked about %v, want exactly %v — the saved connection is not a second question", got, want)
 	}
-	if answer.ProfileID != id {
-		t.Errorf("ProfileID = %q, want %q matched through the canonical host", answer.ProfileID, id)
+	if answer.ProfileID != "" || answer.Config == nil || answer.Config.ProfileID != id {
+		t.Fatalf("the alias must own the pane while the canonical match supplies the credential: %+v", answer)
 	}
 	if answer.Config.KeyFile != "/home/dev/.ssh/alias" {
 		t.Errorf("KeyFile = %q, want the matched profile's credential", answer.Config.KeyFile)
@@ -365,8 +367,8 @@ func TestATypedLineMatchesOneSavedConnectionWithoutAnIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConnection: %v", err)
 	}
-	if answer.ProfileID != id {
-		t.Errorf("ProfileID = %q, want %q", answer.ProfileID, id)
+	if answer.ProfileID != "" || answer.Config == nil || answer.Config.ProfileID != id {
+		t.Fatalf("the typed destination must own the pane while the matching profile supplies the credential: %+v", answer)
 	}
 	if answer.Config.KeyFile != "/home/dev/.ssh/profile_key" {
 		t.Errorf("KeyFile = %q, want the matched profile's key", answer.Config.KeyFile)
@@ -694,5 +696,100 @@ func TestSystemSSHRefusesAVaultOnlyProfileWithoutReadingTheSecret(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "configure its identity in OpenSSH") ||
 		strings.Contains(err.Error(), "vault:private") {
 		t.Fatalf("unexpected refusal: %v", err)
+	}
+}
+
+func TestProfileWithoutUserOrPortKeepsAliasConfiguration(t *testing.T) {
+	for _, system := range []bool{false, true} {
+		store := newStubProfileStore()
+		id := savedProfile(t, store, profile.SSHProfile{
+			Base:    profile.Base{ID: "alias-profile", Name: "Alias profile"},
+			Options: profile.StoredSSHProfileOptions{Host: "work-alias"},
+		})
+		hc := &ssh.HostConfig{HostName: "work.example", User: "remote", Port: 4022}
+		if system {
+			hc.IdentityAgent = "none"
+		}
+		oracle := newOracleStub(map[string]*ssh.HostConfig{"work-alias": hc})
+		r := NewResolver(store, store, nil, WithConfigResolver(oracle))
+		answer, err := r.ResolveConnection(t.Context(), Request{ProfileID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if system {
+			if answer.Plain == nil || answer.Plain.User != "" || answer.Plain.Port != 0 {
+				t.Fatalf("plain launch supplied a user or port the profile did not choose: %+v", answer.Plain)
+			}
+		} else if answer.Config == nil || answer.Config.User != "remote" || answer.Config.Port != 4022 ||
+			answer.Config.AuthorizedEndpoint != "work.example:4022" {
+			t.Fatalf("profile lost the alias configuration: %+v", answer.Config)
+		}
+	}
+}
+
+func TestProfileInheritsExplicitUserAndPortOverAliasConfiguration(t *testing.T) {
+	store := newStubProfileStore()
+	group := profile.ProfileGroup{
+		ID: "ops", Name: "Operations",
+		Defaults: &profile.ProfileDefaults{SparseSSHOptions: profile.SparseSSHOptions{
+			User: str("group-user"), Port: port(5555),
+		}},
+	}
+	if err := store.CreateGroup(group); err != nil {
+		t.Fatal(err)
+	}
+	id := savedProfile(t, store, profile.SSHProfile{
+		Base:    profile.Base{ID: "group-profile", Name: "Grouped profile", Group: group.ID},
+		Options: profile.StoredSSHProfileOptions{Host: "work-alias"},
+	})
+	hc := &ssh.HostConfig{HostName: "work.example", User: "ssh-user", Port: 4022}
+	r := NewResolver(store, store, nil, WithConfigResolver(newOracleStub(map[string]*ssh.HostConfig{"work-alias": hc})))
+	ours, err := r.ResolveConnection(t.Context(), Request{ProfileID: id})
+	if err != nil || ours.Config == nil || ours.Config.User != "group-user" || ours.Config.Port != 5555 {
+		t.Fatalf("integrated SSH lost explicit group settings: %+v, %v", ours, err)
+	}
+	plain, err := r.ResolveConnection(t.Context(), Request{ProfileID: id, OpenPlain: true})
+	if err != nil || plain.Plain == nil || plain.Plain.User != "group-user" || plain.Plain.Port != 5555 {
+		t.Fatalf("system SSH lost explicit group settings: %+v, %v", plain, err)
+	}
+}
+
+func TestResolveConnectionChecksTheRefusalTableWithOpenSSH(t *testing.T) {
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	dir := t.TempDir()
+	sk := filepath.Join(dir, "external_sk")
+	if err := os.WriteFile(sk, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		option string
+		reason PlainReason
+	}{
+		{"ProxyCommand /bin/false", PlainReasonProxyCommand},
+		{"ProxyJump jump.example", PlainReasonProxyJump},
+		{"CertificateFile " + filepath.Join(dir, "user-cert.pub"), PlainReasonCertificateFile},
+		{"PKCS11Provider " + filepath.Join(dir, "provider.so"), PlainReasonPKCS11Provider},
+		{"IdentityAgent none", PlainReasonIdentityAgent},
+		{"IdentityFile " + sk, PlainReasonSecurityKey},
+		{"LocalForward 4444 localhost:80", PlainReasonTypedOption},
+		{"", ""},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "config")
+			if err := os.WriteFile(config, []byte("Host work-alias\n  HostName work.example\n  "+tc.option+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := newStubProfileStore()
+			oracle := ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), config, sshBin)
+			r := NewResolver(store, store, nil, WithConfigResolver(oracle))
+			answer, err := r.ResolveConnection(t.Context(), Request{Destination: &Destination{Host: "work-alias"}})
+			if err != nil || answer.Reason != tc.reason || (answer.Plain == nil) != (tc.reason == "") ||
+				answer.HostConfig == nil || answer.HostConfig.HostName != "work.example" {
+				t.Fatalf("OpenSSH resolution with %q = %+v, %v", tc.option, answer, err)
+			}
+		})
 	}
 }

@@ -38,6 +38,7 @@ import { t } from '../i18n/locale-model'
 import { helperAxis, withSavedConnection, type HelperAxis } from './helper-axis'
 
 export interface ConnectionHeadHandle {
+  setPlainExitStatus(status: number): void
   /** The strip itself, so the pane can place it once its scrollback exists. */
   readonly element: HTMLElement
   /** A sentence the backend's answer left behind, in its own words — today the
@@ -464,6 +465,7 @@ export function mountConnectionHead(
     deps.store.current()?.observation ?? null,
   )
   const [note, setNote] = createSignal<string | null>(null)
+  const [plainExitStatus, setPlainExit] = createSignal<number | null>(null)
   const [restartEnded, setRestartEnded] = createSignal(deps.store.restartEnded())
   const [pressed, setPressed] = createSignal(false)
   const startedAt = Date.now()
@@ -477,8 +479,14 @@ export function mountConnectionHead(
   // that was healthy reads as a warning when there is something to warn about;
   // a failure keeps its own tone, because the failure is the larger fact.
   const withNote = (facts: HeadFacts): HeadFacts => {
-    const sentence = note()
-    if (sentence === null || sentence === '') return facts
+    const profileMatch = observation()?.attempt.profileMatchAmbiguous
+      ? t(
+          'connection.profileMatchAmbiguous',
+          'Multiple saved connections match. Using OpenSSH settings.',
+        )
+      : null
+    const sentence = [profileMatch, note()].filter(Boolean).join(' \u00b7 ')
+    if (sentence === '') return facts
     return {
       ...facts,
       text: `${facts.text} \u00b7 ${sentence}`,
@@ -487,6 +495,18 @@ export function mountConnectionHead(
   }
 
   const facts = (): HeadFacts => {
+    const status = plainExitStatus()
+    if (status !== null && !restartEnded()) {
+      return {
+        state: 'ended',
+        text: t('connection.plain.exitStatus', 'System SSH exited with status {status}', {
+          status,
+        }),
+        tone: 'bad',
+        busy: false,
+        offer: null,
+      }
+    }
     if (restartEnded())
       return withNote({
         state: 'ended',
@@ -658,6 +678,7 @@ export function mountConnectionHead(
 
   return {
     element: frame.header,
+    setPlainExitStatus: setPlainExit,
     note(sentence: string | null): void {
       setNote(sentence)
     },

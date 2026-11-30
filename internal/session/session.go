@@ -145,13 +145,14 @@ const (
 )
 
 type Config struct {
-	Kind           Kind
-	Cwd            string
-	Host           string
-	Local          *pty.Config
-	Remote         *ssh.ConnectConfig
-	PlainSSH       *proto.PlainSSHLaunch
-	PlainSSHReason string
+	Kind                  Kind
+	Cwd                   string
+	Host                  string
+	Local                 *pty.Config
+	Remote                *ssh.ConnectConfig
+	PlainSSH              *proto.PlainSSHLaunch
+	PlainSSHReason        string
+	ProfileMatchAmbiguous bool
 	// Cols/Rows/XPixel/YPixel are the geometry the opening CLIENT REPORTED
 	// (nocx-eidfb.1). They are a measurement, not an instruction: only a
 	// webview knows its own font metrics and pane geometry, so the client
@@ -707,7 +708,8 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	s := &realSession{
 		id: id, openedAt: openedAt, identity: Identity{InstanceID: r.instanceID, Epoch: epoch},
 		parent: cfg.Parent, kind: cfg.Kind, host: cfg.Host, cwd: resolveSessionCwd(cfg.Cwd),
-		paneID: cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
+		plainSSH: cfg.PlainSSH != nil,
+		paneID:   cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),
 	}
@@ -1158,6 +1160,7 @@ type realSession struct {
 	parent       Ref      // who opened this session; zero for a root. Written once, at construction, and never again — there is no setter, and Parent hands out a copy
 	kind         Kind
 	host         string // empty for local sessions; the remote hostname for SSH
+	plainSSH     bool
 	cwd          string
 	paneID       string    // the pane this session is the pipe of; empty for none. Written once, at construction
 	openedAt     time.Time // when the pipe was opened. Written once, at construction; see Session.OpenedAt
@@ -1286,8 +1289,10 @@ func (s *realSession) Parent() (Ref, bool) { return s.parent, !s.parent.Zero() }
 func (s *realSession) Kind() Kind          { return s.kind }
 func (s *realSession) PaneID() string      { return s.paneID }
 func (s *realSession) OpenedAt() time.Time { return s.openedAt }
-func (s *realSession) Host() string        { return s.host }
-func (s *realSession) Cwd() string         { return s.cwd }
+func (s *realSession) PlainSSH() bool      { return s.plainSSH }
+
+func (s *realSession) Host() string { return s.host }
+func (s *realSession) Cwd() string  { return s.cwd }
 
 // OwnedProcessPID exposes the launch fact to transport projections without
 // exposing a mutator on Session.

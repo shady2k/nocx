@@ -159,13 +159,13 @@ func TestSwapSessionPaneMovesThePaneAndLeavesTheOldRowForTeardown(t *testing.T) 
 	}
 }
 
-func TestBindSpawnedSessionKeepsTheResolvedProfileForPaneRestore(t *testing.T) {
+func TestBindSpawnedSessionKeepsTheExplicitProfileForPaneRestore(t *testing.T) {
 	db, led, _ := newLedgerAt(t)
 	ctx := t.Context()
 	seedWorkspace(t, db.Layout(), "ws-ssh", "tab-ssh", "initial-pane")
 	pane := content.Pane{
 		ID: "pane-ssh", TabID: "tab-ssh", Cwd: "/", Kind: content.PaneSSH, SizeShare: 1,
-		Endpoint: str("ssh://deploy@workbox"), SSHHost: str("workbox"),
+		Endpoint: str("deploy@workbox"), SSHHost: str("workbox"), ProfileID: str("original-profile"),
 	}
 	if _, err := db.Layout().CreatePane(ctx, pane); err != nil {
 		t.Fatal(err)

@@ -214,6 +214,10 @@ export type PaneConnection = {
     shown: 'none' | 'integrated' | 'plain'
     candidate: 'trying' | 'ready' | 'failed' | 'none'
     /**
+     * Several saved connections matched this pane's address. The destination used its own OpenSSH configuration.
+     */
+    profileMatchAmbiguous?: true
+    /**
      * Why the candidate is where it is, in the backend's own words. Empty when there is nothing to say.
      */
     reason: string

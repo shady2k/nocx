@@ -176,13 +176,17 @@ func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
 // resolution, effective profile inheritance, and jump host recursion.
 func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool) (*ssh.ConnectConfig, error) {
 	if r.open == nil {
-		return r.buildConfigForHost(prof, visited, "", "")
+		return r.buildConfigForHost(prof, visited, nil, nil)
 	}
-	hc, err := r.oracleConfig(r.open.ctx, prof.Options.Host)
+	eff, err := r.effective(*prof)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := r.buildConfigForHost(prof, visited, hc.HostName, "")
+	hc, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), eff.ResolvedOptions.KeyPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := r.buildConfigForHost(prof, visited, hc, nil)
 	if cfg != nil {
 		cfg.HostConfigSnapshot = hc
 	}
@@ -192,13 +196,11 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 // buildConfigForHost is buildConfig with the destination's canonical hostname
 // and route already decided by the caller.
 //
-// canonicalHost is what the ONE oracle call a unified resolution is allowed
-// answered for prof.Options.Host. Empty means "resolve it here", which is the
-// profile door's own behaviour and is kept for the callers that predate
-// ResolveConnection. jumpProfileID is a route the caller resolved from the
+// hc is the unified resolver's oracle answer. Nil preserves the legacy
+// profile resolution used by callers outside pane opens. jumpProfileID is a route the caller resolved from the
 // configuration's ProxyJump; empty means the profile's own jump host decides,
 // as it always has.
-func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[string]bool, canonicalHost, jumpProfileID string) (*ssh.ConnectConfig, error) {
+func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[string]bool, hc *ssh.HostConfig, jumpProfileID *string) (*ssh.ConnectConfig, error) {
 	cfg := &ssh.ConnectConfig{}
 
 	// Resolve effective profile (profile + group inheritance + defaults).
@@ -245,6 +247,10 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 	// authenticates with.
 	o := eff.ResolvedOptions
 	cfg.User = o.User
+	if hc != nil {
+		dest := effectiveDestination(profileDestination(eff, prof.Options.Host), hc)
+		cfg.User, cfg.Port = dest.User, dest.Port
+	}
 	cfg.AuthMode = string(o.Auth)
 	cfg.KeyFile = o.KeyPath
 
@@ -253,8 +259,10 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 	// stored as the authorization identity. At connect time, the same
 	// resolution is applied to the dial target, so an alias connects and
 	// a HostName change (drift) is detected as a mismatch.
-	authHost := canonicalHost
-	if authHost == "" {
+	var authHost string
+	if hc != nil {
+		authHost = hc.HostName
+	} else {
 		var err error
 		authHost, err = r.resolveProfileHost(prof.Options.Host)
 		if err != nil {
@@ -310,8 +318,8 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 
 	// Resolve jump host if set (from effective profile, which may inherit it).
 	jumpHostID := eff.ResolvedOptions.JumpHost
-	if jumpProfileID != "" {
-		jumpHostID = jumpProfileID
+	if jumpProfileID != nil {
+		jumpHostID = *jumpProfileID
 	}
 	if jumpHostID != "" {
 		if err := r.attachJumpRoute(cfg, jumpHostID, visited, prof.ID); err != nil {

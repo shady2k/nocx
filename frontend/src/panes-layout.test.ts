@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { NameColourDraft } from './name-colour-dialog'
 import { applyRestoreOnStartup } from './restore-setting'
+// Load the pane UI during collection, before measuring restore behavior.
+import './panes'
 import { LayoutStore } from './layout/layout-store'
 import {
   resetSessionCounter,
@@ -1128,6 +1130,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     )
 
     await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+    expect(client.openSSHSessionByHost.mock.calls[0][0]).toMatchObject({ restore: true })
     expect(client.openSSHSessionByHost.mock.calls[0][1]).toBe('srv-01')
     expect(client.openSSHSessionByHost.mock.calls[0][2]).toBeUndefined()
     expect(client.openSSHSession).not.toHaveBeenCalled()

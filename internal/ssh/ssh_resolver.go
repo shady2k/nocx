@@ -311,13 +311,10 @@ func (r *sshConfigResolver) ResolveConfig(ctx context.Context, host string) (*Ho
 	return cfg, nil
 }
 
-// ResolveFreshConfig reads the current file (including its Include files) for
-// a deliberate change of carrier after a failed SSH attempt.
-func (r *sshConfigResolver) ResolveFreshConfig(ctx context.Context, host string) (*HostConfig, error) {
-	if IsOptionLikeHost(host) {
-		return nil, fmt.Errorf("%w: host must not begin with a dash", ErrSSHConfigFailed)
-	}
-	return r.runSSHG(ctx, host)
+// ResolveLaunchConfig reads the current configuration for the exact local
+// OpenSSH invocation. Fresh reads also see changes in Include files.
+func (r *sshConfigResolver) ResolveLaunchConfig(ctx context.Context, args []string, host string) (*HostConfig, error) {
+	return r.execSSHG(ctx, append([]string{"-G"}, args...), host)
 }
 
 // ResolveArgv implements ConfigResolver: the typed-argv oracle. ssh -G is

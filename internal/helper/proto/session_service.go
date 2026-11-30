@@ -395,11 +395,20 @@ type WorkspaceID string
 
 // PlainSSHLaunch names a system SSH destination for the local helper.
 type PlainSSHLaunch struct {
-	Alias        string         `json:"alias"`
-	User         string         `json:"user,omitempty"`
-	Port         int            `json:"port,omitempty"`
-	IdentityFile string         `json:"identityFile,omitempty"`
-	Jumps        []PlainSSHJump `json:"jumps,omitempty"`
+	Alias        string                `json:"alias"`
+	User         string                `json:"user,omitempty"`
+	Port         int                   `json:"port,omitempty"`
+	IdentityFile string                `json:"identityFile,omitempty"`
+	Jumps        []PlainSSHJump        `json:"jumps,omitempty"`
+	HostKeyCheck *PlainSSHHostKeyCheck `json:"hostKeyCheck,omitempty"`
+}
+
+// PlainSSHHostKeyCheck pins the direct route and the local trust store for a
+// retry after nocx refused a changed host key.
+type PlainSSHHostKeyCheck struct {
+	Host string `json:"host"`
+	User string `json:"user"`
+	Port int    `json:"port"`
 }
 
 // PlainSSHJump is one OpenSSH jump destination, in login order.

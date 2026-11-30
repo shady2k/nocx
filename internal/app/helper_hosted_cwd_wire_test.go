@@ -174,8 +174,8 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		KeySecretID: liveFixtureKeyRef, AuthorizedEndpoint: fx.addr,
 		Shell: ssh.ShellBash, RemoteInstaller: installer,
 	}
-	ws := transport.NewWSServer(sshLog, registry,
-		transport.WithProfileResolver(liveHostedCwdResolver{host: fx.addr, config: resolverConfig}),
+	ws := newSSHTestWSServer(sshLog, registry, liveHostedCwdResolver{host: fx.addr, config: resolverConfig},
+
 		transport.WithHelperSessionOpener(hosted),
 		transport.WithLifecyclePublisher(lifePub),
 		transport.WithRemoteLauncher(&remoteLauncherAdapter{inner: shellintegration.NewRemoteLauncher(), logger: sshLog}),

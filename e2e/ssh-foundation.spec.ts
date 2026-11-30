@@ -890,7 +890,11 @@ for (const changedKey of [false, true]) {
         await ask(endpoint, 'profiles.create', {
           type: 'ssh',
           name,
-          options: { host: alias, keyPath: fixture.userKey },
+          options: {
+            host: alias,
+            keyPath: fixture.userKey,
+            ...(changedKey ? { user: 'e2e', port: fixture.port } : {}),
+          },
         })
         const client = await c4Client(browser, endpoint)
         context = client.context
@@ -937,6 +941,8 @@ for (const changedKey of [false, true]) {
           expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(1)
           expect(authAttempts(fixture), 'OpenSSH must stop before user authentication').toBe(0)
           expect(authenticatedConnections(fixture)).toBe(0)
+          await expect(head).toContainText('System SSH exited with status 255')
+          await expect(page.locator(TAB)).toHaveCount(2)
           expect(readFileSync(hosts, 'utf8')).toBe(`${fixture.knownHosts}\n`)
         } else {
           await expect(head).toHaveAttribute('data-state', 'plain', { timeout: 45_000 })

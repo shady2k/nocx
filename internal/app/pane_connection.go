@@ -44,9 +44,10 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 			PlainShells: plainShellsOf(s),
 		},
 		Attempt: transport.PaneConnectionAttempt{
-			Shown:     s.Attempt.Shown,
-			Candidate: s.Attempt.Candidate,
-			Reason:    s.Attempt.Reason,
+			Shown:                 s.Attempt.Shown,
+			Candidate:             s.Attempt.Candidate,
+			Reason:                s.Attempt.Reason,
+			ProfileMatchAmbiguous: s.ProfileMatchAmbiguous,
 		},
 		ObservedAt: s.ObservedAt.UTC().Format(time.RFC3339),
 	}

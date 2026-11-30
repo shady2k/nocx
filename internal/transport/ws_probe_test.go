@@ -417,7 +417,7 @@ func TestConnectionsTest_NoProber(t *testing.T) {
 	// A WSServer WITHOUT a prober wired should return an error.
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
-	srv := NewWSServer(logger, reg, WithProfileResolver(&fakeResolver{
+	srv := newSSHTestServer(logger, reg, WithProfileResolver(&fakeResolver{
 		resolveFn: func(profileID string) (string, *ssh.ConnectConfig, error) {
 			return "host.example.com", &ssh.ConnectConfig{User: "test"}, nil
 		},
@@ -544,7 +544,7 @@ func TestConnectionsTest_StoresResult(t *testing.T) {
 		},
 	}
 
-	srv := NewWSServer(
+	srv := newSSHTestServer(
 		logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(profileID string) (string, *ssh.ConnectConfig, error) {
@@ -790,7 +790,7 @@ func newProbeTestServer(t *testing.T, probeReturn error, resolver ProfileResolve
 		},
 	}
 
-	srv := NewWSServer(
+	srv := newSSHTestServer(
 		logger, reg,
 		WithProfileResolver(resolver),
 		WithProber(prober),

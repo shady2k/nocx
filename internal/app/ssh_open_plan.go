@@ -8,15 +8,14 @@ import (
 	"strings"
 
 	"github.com/shady2k/nocx/internal/connection"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/transport"
 )
 
 func prepareSSHOpen(resolver *connection.Resolver) func(context.Context, transport.OpenSpec) (transport.SSHOpenPlan, error) {
 	return func(ctx context.Context, spec transport.OpenSpec) (transport.SSHOpenPlan, error) {
-		req := connection.Request{ProfileID: spec.ProfileID, OpenPlain: spec.OpenPlain}
-		if route := spec.StoredRoute; route != nil && route.ProfileID != "" &&
-			(req.ProfileID == route.ProfileID || (req.ProfileID == "" && spec.Host == route.Host)) {
-			req.ProfileID = route.ProfileID
+		req := connection.Request{ProfileID: spec.ProfileID, OpenPlain: spec.OpenPlain, Restore: spec.Restore}
+		if route := spec.StoredRoute; route != nil && req.ProfileID != "" && req.ProfileID == route.ProfileID {
 			req.StoredRoute = &connection.Destination{Host: route.Host, User: route.User, Port: route.Port}
 		}
 		if req.ProfileID == "" {
@@ -34,14 +33,17 @@ func prepareSSHOpen(resolver *connection.Resolver) func(context.Context, transpo
 			// can carry forward this particular refusal.
 			if target == nil || len(target.Route) != 0 || len(answer.Plain.Jumps) != 0 ||
 				hc == nil || hc.ProxyJump != "" || hc.ProxyCommand != "" || hc.HostKeyAlias != "" ||
-				!hc.ChecksDefaultKnownHosts() ||
-				!strings.EqualFold(target.KnownHostsAddr, net.JoinHostPort(hc.HostName, strconv.Itoa(answer.Plain.Port))) {
+				!hc.ChecksDefaultKnownHosts() || hc.User == "" || hc.Port == 0 ||
+				!strings.EqualFold(target.KnownHostsAddr, net.JoinHostPort(hc.HostName, strconv.Itoa(hc.Port))) ||
+				target.User != hc.User {
 				return transport.SSHOpenPlan{}, errors.New("system SSH cannot verify this route against the same known_hosts entry; correct the host key in nocx before retrying")
 			}
+			answer.Plain.HostKeyCheck = &proto.PlainSSHHostKeyCheck{Host: hc.HostName, User: hc.User, Port: hc.Port}
 		}
 		return transport.SSHOpenPlan{
 			Host: answer.Host, ProfileID: answer.ProfileID, Config: answer.Config,
 			HostConfig: answer.HostConfig, Plain: answer.Plain, PlainReason: string(answer.Reason),
+			ProfileMatchAmbiguous: len(answer.Ambiguous) > 1,
 		}, nil
 	}
 }

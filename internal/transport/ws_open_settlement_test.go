@@ -543,7 +543,7 @@ func settlementServer(t *testing.T, ctx context.Context, reg session.Registry, o
 			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 		}}),
 	}, extra...)
-	ws := NewWSServer(logger, reg, opts...)
+	ws := newSSHTestServer(logger, reg, opts...)
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

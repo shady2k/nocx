@@ -172,9 +172,8 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 		cwd:     t.TempDir(),
 	}
 
-	ws := transport.NewWSServer(log.NewSlogAdapter(discardLogger(t)), first.sess,
+	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), first.sess, faultProfileResolver{host: "host.example"},
 		transport.WithHelperSessionOpener(opener),
-		transport.WithProfileResolver(faultProfileResolver{host: "host.example"}),
 		transport.WithPaneConnectionPolicy(driver),
 	)
 	reattacher := &paneShellReattacher{

@@ -557,6 +557,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		YPixel: params.YPixel,
 
 		ProfileID: params.ProfileID,
+		Restore:   params.Restore,
 		Host:      params.Host,
 		User:      params.User,
 		Port:      portOrZero(params.Port),
@@ -1639,7 +1640,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 	// state, and the backend's own callers reach the same instance
 	// (nocx-dkawo.6).
 	s.opener = &sessionOpener{
-		op: openOp, resolver: s.resolver,
+		op:       openOp,
 		launcher: s.remoteLauncher, installer: s.remoteInstaller,
 		lifecycle: s.remoteLifecycle, panes: s.layoutReader(),
 		ledger: sessionLedger, helper: s.helperSessionOpener,
@@ -1801,7 +1802,7 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 
 func validateOpenRaw(raw json.RawMessage) string {
 	var p openParams
-	if msg := decodeObject(raw, &p, "cols", "rows", "port"); msg != "" {
+	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore"); msg != "" {
 		return msg
 	}
 	if p.Cols == 0 {
@@ -1823,6 +1824,9 @@ func validateOpenRaw(raw json.RawMessage) string {
 	// happens to branch on.
 	if p.Kind != "" && p.Kind != "ssh" && p.Kind != "local" {
 		return `kind must be "ssh", "local", or absent`
+	}
+	if p.Restore && (p.Kind != "ssh" || p.PaneID == "") {
+		return "restore requires an ssh pane"
 	}
 	if p.Kind == "ssh" && p.ProfileID == "" && p.Host == "" {
 		return "profileId or host is required for an ssh session"

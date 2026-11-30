@@ -180,11 +180,16 @@ export function parsePaneConnection(value: unknown): PaneConnection | null {
 }
 
 function parseAttempt(value: unknown): boolean {
-  if (!isRecord(value) || !onlyKeys(value, ['shown', 'candidate', 'reason'])) return false
+  if (
+    !isRecord(value) ||
+    !onlyKeys(value, ['shown', 'candidate', 'reason', 'profileMatchAmbiguous'])
+  )
+    return false
   return (
     isEnum(value.shown, SHOWN) &&
     isEnum(value.candidate, CANDIDATE) &&
-    typeof value.reason === 'string'
+    typeof value.reason === 'string' &&
+    (value.profileMatchAmbiguous === undefined || value.profileMatchAmbiguous === true)
   )
 }
 

@@ -139,7 +139,7 @@ func TestPaneReconnectReleasesItsGuardBeforeAnswering(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, logger := logtest.New(t)
-			ws := NewWSServer(logger, session.New(logger, nil))
+			ws := newSSHTestServer(logger, session.New(logger, nil))
 			ws.lifetimeCtx = ctx
 			wc := &wsConn{}
 			ws.bindPane(paneID, wc, newConnState(), openParams{PaneID: paneID, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24})
@@ -157,9 +157,9 @@ func TestPaneReconnectReleasesItsGuardBeforeAnswering(t *testing.T) {
 			}
 			ws.opener = &sessionOpener{
 				op: &reconnectProbeOpenOp{err: tt.openErr},
-				resolver: &resolverHolder{r: &fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
-					return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
-				}}},
+				prepareSSHOpen: func(context.Context, OpenSpec) (SSHOpenPlan, error) {
+					return SSHOpenPlan{Host: "remote.example", ProfileID: "saved", Config: &ssh.ConnectConfig{User: "alice"}}, nil
+				},
 				helper: &reconnectProbeHelper{err: tt.helperErr},
 			}
 

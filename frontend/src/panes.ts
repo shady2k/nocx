@@ -2071,7 +2071,14 @@ export class PaneManager {
    *  than "a local pane" may (see buildLocalPane). */
   private buildSSHPane(
     identity: PaneIdentity,
-    sshOpts: { profileId: string; host: string; user?: string; port?: number; name?: string },
+    sshOpts: {
+      profileId: string
+      host: string
+      user?: string
+      port?: number
+      name?: string
+      restore?: boolean
+    },
     title: string,
     activateNow = true,
     /** As buildLocalPane's: the claim that takes back a connection the
@@ -3633,7 +3640,8 @@ export class PaneManager {
     // by the rule above, so a saved connection keeps the port it was opened
     // at and a prefixed row keeps the one it names — never an invented 22.
     const port =
-      row.sshPort ?? (direct || profileId !== '' ? dest.port : dest.port === 22 ? undefined : dest.port)
+      row.sshPort ??
+      (direct || profileId !== '' ? dest.port : dest.port === 22 ? undefined : dest.port)
     const profileName = saved?.name
     log.info('nocx: reopening a stored connection', {
       pane: row.id,
@@ -3646,7 +3654,7 @@ export class PaneManager {
     })
     const pane = this.buildSSHPane(
       { paneId: row.id, registered: Promise.resolve(true) },
-      { profileId, host, user, port, name: profileName },
+      { profileId, host, user, port, name: profileName, restore: true },
       // The tab is named after the endpoint when the host cannot be read,
       // and after the connection's name beside its host otherwise — exactly
       // as a connection opened by hand is named.

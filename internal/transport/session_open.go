@@ -117,16 +117,18 @@ type OpenSpec struct {
 	FailedCause    string
 	PreviousTarget *ssh.DialTarget
 	StoredRoute    *content.SessionRoute
+	Restore        bool
 }
 
 // SSHOpenPlan is the composition root's prepared answer for one SSH open.
 type SSHOpenPlan struct {
-	Host        string
-	ProfileID   string
-	Config      *ssh.ConnectConfig
-	HostConfig  *ssh.HostConfig
-	Plain       *proto.PlainSSHLaunch
-	PlainReason string
+	Host                  string
+	ProfileID             string
+	Config                *ssh.ConnectConfig
+	HostConfig            *ssh.HostConfig
+	Plain                 *proto.PlainSSHLaunch
+	PlainReason           string
+	ProfileMatchAmbiguous bool
 }
 
 // SetSSHOpenPreparer wires the composition root before the server starts.
@@ -209,7 +211,6 @@ func refuseWithCause(code int, cause error) error {
 type sessionOpener struct {
 	prepareSSHOpen func(context.Context, OpenSpec) (SSHOpenPlan, error)
 	op             capability.OpenOperation
-	resolver       *resolverHolder
 	launcher       ssh.RemoteLauncher
 	// installer publishes the bundle over SFTP on the direct-host path,
 	// which is the only thing that installs it now that the command carries
@@ -372,11 +373,11 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 	// PHASE ONE — resolve, under [config, session]. Store and vault reads
 	// only.
 	endAuth := diagnostics.Stage(ctx, diagnostics.StageAuth)
-	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, svc capability.OpenService) error {
+	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, _ capability.OpenService) error {
 		if spec.Kind != "ssh" {
 			return nil
 		}
-		return o.prepareSSH(ctx, svc, spec, &cfg)
+		return o.prepareSSH(ctx, spec, &cfg)
 	})
 	endAuth(prepareErr)
 	if prepareErr != nil {
@@ -554,31 +555,26 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 
 // resolveRemote fills cfg's remote half. It is phase one's whole ssh body and
 // it writes nothing outside cfg, so a refusal here has dialed nothing.
-func (o *sessionOpener) prepareSSH(ctx context.Context, svc capability.OpenService, spec OpenSpec, cfg *session.Config) error {
-	var plan SSHOpenPlan
-	var err error
-	if o.prepareSSHOpen != nil {
-		if layout, ok := o.panes.(interface {
-			SSHRouteForPane(context.Context, string) (*content.SessionRoute, error)
-		}); ok && spec.PaneID != "" {
-			spec.StoredRoute, err = layout.SSHRouteForPane(ctx, spec.PaneID)
-			if err != nil {
-				return refuseWithCause(-32603, err)
-			}
-		}
-		plan, err = o.prepareSSHOpen(ctx, spec)
+func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *session.Config) error {
+	if o.prepareSSHOpen == nil {
+		return refuse(-32603, "SSH sessions not available (no connection resolver wired)")
+	}
+	if layout, ok := o.panes.(interface {
+		SSHRouteForPane(context.Context, string) (*content.SessionRoute, error)
+	}); ok && spec.PaneID != "" {
+		route, err := layout.SSHRouteForPane(ctx, spec.PaneID)
 		if err != nil {
 			return refuseWithCause(-32603, err)
 		}
-	} else {
-		// Standalone transport tests can still supply the narrow profile seam.
-		if spec.OpenPlain {
-			return refuse(-32603, "system SSH is unavailable")
-		}
-		plan, err = o.prepareLegacySSH(ctx, svc, spec)
-		if err != nil {
+		spec.StoredRoute = route
+	}
+	plan, err := o.prepareSSHOpen(ctx, spec)
+	if err != nil {
+		var failure *openRefusal
+		if errors.As(err, &failure) {
 			return err
 		}
+		return refuseWithCause(-32603, err)
 	}
 	cfg.Kind = session.KindRemote
 	cfg.Host = plan.Host
@@ -586,6 +582,7 @@ func (o *sessionOpener) prepareSSH(ctx context.Context, svc capability.OpenServi
 	cfg.Remote = plan.Config
 	cfg.PlainSSH = plan.Plain
 	cfg.PlainSSHReason = plan.PlainReason
+	cfg.ProfileMatchAmbiguous = plan.ProfileMatchAmbiguous
 	if plan.Plain != nil {
 		if !spec.OpenPlain && ctx.Value(paneReconnectOpenKey{}) != nil {
 			return refuse(-32603, "this destination needs system SSH; use Open with plain ssh or open a new tab")
@@ -597,7 +594,7 @@ func (o *sessionOpener) prepareSSH(ctx context.Context, svc capability.OpenServi
 	remote.HostConfigSnapshot = plan.HostConfig
 	remote.RemoteLauncher = o.launcher
 	remote.RemoteLifecycle = o.lifecycle
-	if plan.ProfileID == "" {
+	if remote.ProfileID == "" && plan.ProfileID == "" {
 		remote.RemoteInstaller = o.installer
 		remote.PasswordRequester = o.passwordAsk
 	}
@@ -618,24 +615,6 @@ func (o *sessionOpener) prepareSSH(ctx context.Context, svc capability.OpenServi
 		}
 	}
 	return nil
-}
-
-func (o *sessionOpener) prepareLegacySSH(ctx context.Context, svc capability.OpenService, spec OpenSpec) (SSHOpenPlan, error) {
-	if spec.ProfileID != "" {
-		if _, ok := o.resolver.get(); !ok {
-			return SSHOpenPlan{}, refuse(-32603, "SSH sessions not available (no profile resolver wired)")
-		}
-		host, cfg, err := svc.Resolve(spec.ProfileID)
-		if err != nil {
-			log.From(ctx).Error("profile resolve failed", "profileId", spec.ProfileID, "error", err)
-			return SSHOpenPlan{}, refuseWithCause(-32603, err)
-		}
-		return SSHOpenPlan{Host: host, ProfileID: spec.ProfileID, Config: cfg}, nil
-	}
-	if spec.Host == "" {
-		return SSHOpenPlan{}, refuse(-32602, "Invalid params: profileId or host is required for an ssh session")
-	}
-	return SSHOpenPlan{Host: spec.Host, Config: &ssh.ConnectConfig{User: spec.User, Port: spec.Port}}, nil
 }
 
 // publishNote is the record's spelling of the bundle's delivery outcome: empty
@@ -764,9 +743,6 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 		route.JumpHost = remote.JumpHost
 		route.JumpPort = remote.JumpPort
 		route.JumpUser = remote.JumpUser
-		if route.ProfileID == "" {
-			route.ProfileID = remote.ProfileID
-		}
 	}
 	return route
 }

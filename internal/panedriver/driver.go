@@ -188,17 +188,18 @@ type ShellFailure struct {
 
 // Snapshot is one pane's observation, ready to be carried to the renderer.
 type Snapshot struct {
-	Generation         uint64
-	ShellFailure       *ShellFailure
-	PaneID             string
-	ConnectionID       string
-	ConnectionEpoch    uint64
-	ConnectionSequence uint64
-	InstanceID         string
-	SessionID          string
-	Transport          Transport
-	Quality            *Quality
-	Attempt            Attempt
+	ProfileMatchAmbiguous bool
+	Generation            uint64
+	ShellFailure          *ShellFailure
+	PaneID                string
+	ConnectionID          string
+	ConnectionEpoch       uint64
+	ConnectionSequence    uint64
+	InstanceID            string
+	SessionID             string
+	Transport             Transport
+	Quality               *Quality
+	Attempt               Attempt
 	// Reconnect is present exactly when the backend offers the person the
 	// action on this observation.
 	Reconnect *Reconnect
@@ -280,7 +281,8 @@ type binding struct {
 	// way the shell was shown and what became of the candidate. It is the
 	// PANE's fact, not the connection's — several panes may ride one
 	// connection and each has its own open order.
-	attempt Attempt
+	attempt               Attempt
+	profileMatchAmbiguous bool
 	// orderCancel ends the open order racing for this pane. It is a CHILD of
 	// ctx, so the order outlives the open that started it (a swap can arrive
 	// later) while the pane leaving, a new open, or an open that failed after
@@ -675,6 +677,7 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 	// A NEW OPEN STARTS WITH NO ATTEMPT. The order this open runs publishes
 	// its own state; last open's answer describes a shell that is gone.
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
+	b.profileMatchAmbiguous = false
 	// This open owns the new shell; a previous attempt's loss must not
 	// launch a second open when this attempt connects.
 	b.lost = false
@@ -747,6 +750,7 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 	b.openingFailure = false
 	b.shellFailure = nil
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
+	b.profileMatchAmbiguous = false
 	c := &connection{
 		transport: Transport{State: "plain", Reason: reason},
 		helper:    Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone},
@@ -761,6 +765,20 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 
 func plainConnectionID(replaced uint64) string {
 	return fmt.Sprintf("plain:%d", replaced)
+}
+
+// NoteAmbiguousProfileMatch records a notice on the generation that resolved it.
+func (d *Driver) NoteAmbiguousProfileMatch(paneID string, generation uint64) {
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil || b.generation != generation || b.profileMatchAmbiguous {
+		d.mu.Unlock()
+		return
+	}
+	b.profileMatchAmbiguous = true
+	snap := d.snapshotLocked(paneID, b, d.conns[b.connectionID])
+	d.mu.Unlock()
+	d.emit(snap)
 }
 
 // PlainBinding names the result of SelectPlain while that selection still owns the pane.
@@ -1303,20 +1321,21 @@ func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapsh
 		offer = &Reconnect{EndsShells: 1, Reopens: true}
 	}
 	return Snapshot{
-		Generation:         b.generation,
-		ShellFailure:       b.shellFailure,
-		PaneID:             paneID,
-		ConnectionID:       b.connectionID,
-		ConnectionEpoch:    b.epoch,
-		ConnectionSequence: c.seq,
-		InstanceID:         d.instance,
-		SessionID:          b.sessionID,
-		Transport:          transport,
-		Quality:            quality,
-		Attempt:            b.attempt,
-		Reconnect:          offer,
-		Helper:             normalizeHelper(c.helper),
-		ObservedAt:         time.Now(),
+		Generation:            b.generation,
+		ShellFailure:          b.shellFailure,
+		PaneID:                paneID,
+		ConnectionID:          b.connectionID,
+		ConnectionEpoch:       b.epoch,
+		ConnectionSequence:    c.seq,
+		InstanceID:            d.instance,
+		SessionID:             b.sessionID,
+		Transport:             transport,
+		Quality:               quality,
+		Attempt:               b.attempt,
+		ProfileMatchAmbiguous: b.profileMatchAmbiguous,
+		Reconnect:             offer,
+		Helper:                normalizeHelper(c.helper),
+		ObservedAt:            time.Now(),
 	}
 }
 

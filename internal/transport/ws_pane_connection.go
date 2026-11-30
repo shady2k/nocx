@@ -130,9 +130,10 @@ type PaneConnectionQuality struct {
 // every member is the backend's `none`, and the object is present so a reader
 // has one shape to read.
 type PaneConnectionAttempt struct {
-	Shown     string `json:"shown"`
-	Candidate string `json:"candidate"`
-	Reason    string `json:"reason"`
+	ProfileMatchAmbiguous bool   `json:"profileMatchAmbiguous,omitempty"`
+	Shown                 string `json:"shown"`
+	Candidate             string `json:"candidate"`
+	Reason                string `json:"reason"`
 }
 
 // PaneConnectionReconnect is the one action a person may take on this pane

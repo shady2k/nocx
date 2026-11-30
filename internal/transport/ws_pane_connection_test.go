@@ -400,7 +400,7 @@ func TestPaneCloseRemovesTheBinding(t *testing.T) {
 // the notification tests beside it use.
 func newPaneConnectionServer(t *testing.T) (*WSServer, func()) {
 	t.Helper()
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

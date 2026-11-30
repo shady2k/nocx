@@ -74,7 +74,7 @@ func TestPlainWinnerSurvivesWebSocketReattach(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
 	opener := &plainAcceptOpener{reg: reg}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -164,7 +164,7 @@ func TestRealBindingNoChannelReopensOverTheWire(t *testing.T) {
 	sink := &snapshotSink{}
 	driver.SetPublisher(sink.add)
 	opener := &noChannelBindingOpener{driver: driver}
-	ws := NewWSServer(logger, session.New(logger, nil),
+	ws := newSSHTestServer(logger, session.New(logger, nil),
 		WithHelperSessionOpener(opener),
 		WithPaneConnectionPolicy(openingOwner{driver: driver}),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -242,7 +242,7 @@ func TestSwitchToBlocksSpawnsAndClosesOnlyTheOldPlainSID(t *testing.T) {
 	reg := newRegWithStub(logger)
 	driver := panedriver.New("instance-1", logger)
 	opener := &freshShellOpener{reg: reg, driver: driver}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithPaneConnectionPolicy(openingOwner{driver: driver}),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {

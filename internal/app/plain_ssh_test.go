@@ -75,7 +75,7 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 		connection.WithConfigResolver(ssh.NewSSHConfigResolver(logger, configPath, "")))
 	spec := transport.OpenSpec{
 		Kind: "ssh", Host: alias, User: fx.user, Port: port, OpenPlain: true, FailedCause: "host-key-changed",
-		PreviousTarget: &ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{KnownHostsAddr: fx.addr}},
+		PreviousTarget: &ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{KnownHostsAddr: fx.addr, User: fx.user}},
 	}
 	prepare := prepareSSHOpen(resolver)
 	plan, err := prepare(t.Context(), spec)
@@ -85,6 +85,21 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 	spec.PreviousTarget.KnownHostsAddr = net.JoinHostPort(host, strconv.Itoa(port+1))
 	if _, err := prepare(t.Context(), spec); err == nil {
 		t.Fatal("an explicit retry accepted a different trust entry")
+	}
+
+	// This stanza matches only if the oracle sees the launch's explicit -l.
+	// It must be refused even with a trust file containing the replacement key.
+	alternate := filepath.Join(dir, "alternate_known_hosts")
+	if err := os.WriteFile(alternate, []byte(knownhosts.Line([]string{fx.addr}, fx.hostKey)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := fmt.Sprintf("Host %s\n  User oracle-default\nMatch user %s\n  StrictHostKeyChecking no\n  UserKnownHostsFile %s\n", alias, fx.user, alternate)
+	if err := os.WriteFile(configPath, []byte(unsafe+config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec.PreviousTarget.KnownHostsAddr = fx.addr
+	if _, err := prepare(t.Context(), spec); err == nil {
+		t.Fatal("the oracle approved a Match user trust policy that differed from the original")
 	}
 
 	spawner := helpersession.NewLocalSpawner(logtest.Slog(t), helpersession.Shell{}, "")
@@ -214,5 +229,13 @@ func TestPlainSSHOpenUsesTheLocalHelperAndPublishesTheProcessBinding(t *testing.
 		t.Fatalf("adopted session = %v, error = %v", sess, err)
 	}
 	stand.localSpawner.exitWith(t, 255)
-	stand.waitForExitNotification(conn, sid)
+	raw := stand.waitForExitNotification(conn, sid)
+	var exit struct {
+		Cause    string `json:"cause"`
+		Status   int    `json:"status"`
+		PlainSSH bool   `json:"plainSSH"`
+	}
+	if err := json.Unmarshal(raw, &exit); err != nil || exit.Cause != "exited" || exit.Status != 255 || !exit.PlainSSH {
+		t.Fatalf("OpenSSH exit notification = %s, %v", raw, err)
+	}
 }

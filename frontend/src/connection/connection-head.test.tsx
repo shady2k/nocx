@@ -596,3 +596,15 @@ it('opens system SSH only on a failed head press and shows the process reason', 
   expect(button()).toBeUndefined()
   expect(line()).toBe('Plain SSH · Opened on request')
 })
+
+it('shows when more than one saved connection matches the pane address', () => {
+  mount()
+  wire.deliver(
+    'pane.connection',
+    observation({
+      transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+      attempt: { shown: 'none', candidate: 'none', reason: '', profileMatchAmbiguous: true },
+    }),
+  )
+  expect(line()).toContain('Multiple saved connections match. Using OpenSSH settings.')
+})

@@ -53,7 +53,7 @@ func TestWSServer_OpenPasswordAsk_DoesNotBlockTheReadLoop(t *testing.T) {
 		return opener.adopt(ctx, cfg)
 	}
 
-	ws = NewWSServer(logger, reg,
+	ws = newSSHTestServer(logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5). Its subject is that the password ASK does not block
 		// the read loop, which is downstream of the pane existing.
@@ -246,7 +246,7 @@ func TestWSServer_OpenDirectHost_CarriesTheConnectionPasswordAsk(t *testing.T) {
 	resolver := newLauncherTestResolver()
 	resolver.add("host.example.com", ssh.HostConfig{HostName: "host.example.com", User: "tester", Port: 22})
 
-	ws = NewWSServer(logger, reg,
+	ws = newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithSSHConfigResolver(resolver, "/nonexistent/config"),
 	)

@@ -69,7 +69,7 @@ func TestAFailedOpenSettlesTheOpeningItPublished(t *testing.T) {
 			driver := panedriver.New("instance-1", logger)
 			sink := &snapshotSink{}
 			driver.SetPublisher(sink.add)
-			ws := NewWSServer(logger, session.New(logger, nil),
+			ws := newSSHTestServer(logger, session.New(logger, nil),
 				WithHelperSessionOpener(helper),
 				WithPaneConnectionPolicy(openingOwner{driver: driver}),
 				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -128,7 +128,7 @@ func TestOldOpenFailureCannotSettleConcurrentNewOpen(t *testing.T) {
 	sink := &snapshotSink{}
 	driver.SetPublisher(sink.add)
 	helper := &overlappingFailureOpener{entered: make(chan struct{}), release: make(chan struct{})}
-	ws := NewWSServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithPaneConnectionPolicy(openingOwner{driver: driver}), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithPaneConnectionPolicy(openingOwner{driver: driver}), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}))
 	if err := ws.Start(ctx); err != nil {

@@ -2638,6 +2638,7 @@ export class TerminalContent extends BasePaneContent {
        *  (nocx-ouru5.1.2). It names the tab and the composer's place line
        *  beside the host; absent keeps the host alone. */
       name?: string
+      restore?: boolean
     },
     /** The optional host callbacks, NAMED. They used to be four trailing
      *  positional parameters, and a caller that skipped the middle two put
@@ -2728,8 +2729,16 @@ export class TerminalContent extends BasePaneContent {
    * Read-only and unparsed: the caller hands it straight back to buildSSHPane,
    * which is the one place that decides what an ssh pane is opened with.
    */
-  sshOptions(): { profileId: string; host: string; user?: string; port?: number } | null {
-    return this.sshOpts ?? null
+  sshOptions(): {
+    profileId: string
+    host: string
+    user?: string
+    port?: number
+    name?: string
+  } | null {
+    if (!this.sshOpts) return null
+    const { restore: _restore, ...route } = this.sshOpts
+    return route
   }
 
   get portsTargetId(): string | null {
@@ -3465,7 +3474,7 @@ export class TerminalContent extends BasePaneContent {
         // not decide which one was meant — the parser and the endpoint kept
         // them apart (ALX-999/ALX-1005).
         this.sshOpts.port,
-        anchor,
+        { ...anchor, ...(anchor.paneId && this.sshOpts.restore ? { restore: true } : {}) },
         this._watchOpeningCall,
       )
     } finally {
@@ -6583,6 +6592,11 @@ export class TerminalContent extends BasePaneContent {
       this.hooks.onActiveOriginChange?.()
       this._projections?.reset()
       this.lifecycle.reset()
+      if (exit.cause === 'exited' && exit.plainSSH === true && exit.status !== 0) {
+        this.scrollback?.blockManager.releaseHeldRows()
+        this._connectionHead?.setPlainExitStatus(exit.status)
+        return
+      }
       if (exit.cause === 'interrupted' || exit.cause === 'backend-restarted') {
         // AND THE HELD ROWS COME BACK (nocx-djx1u). The running block's body
         // holds the rows its painted screen has not passed; the screen that

@@ -143,19 +143,16 @@ func (s *sqliteContent) BindSpawnedSession(ctx context.Context, sess Session, cl
 				return err
 			}
 		}
-		// A direct destination can resolve to a saved connection. Carry that
-		// identity into the pane's restore row while its winning session is
-		// recorded. A previously bound profile remains the pane's identity,
-		// including the tombstone left by a deleted profile.
+		// Refresh the route of an explicitly bound profile when its winning
+		// session is recorded. An address-only pane keeps its own identity.
 		if route := sess.Route; sess.PaneID != "" && route != nil && route.ProfileID != "" && route.Host != "" {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE panes SET profile_id = ?, ssh_host = ?, ssh_port = NULLIF(?, 0), ssh_user = NULLIF(?, '')
-				  WHERE id = ? AND kind = 'ssh' AND closed_at IS NULL AND profile_id IS NULL
-				    AND (ssh_host IS NULL OR ssh_host = ?)
+				  WHERE id = ? AND kind = 'ssh' AND closed_at IS NULL AND profile_id = ?
 				    AND EXISTS (SELECT 1 FROM sessions WHERE id = ?
 				                AND json_extract(payload, '$.pane') = panes.id
 				                AND json_extract(payload, '$.profile') = ?)`,
-				route.ProfileID, route.Host, route.Port, route.User, sess.PaneID, route.Host, sess.ID, route.ProfileID); err != nil {
+				route.ProfileID, route.Host, route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
 				return err
 			}
 		}

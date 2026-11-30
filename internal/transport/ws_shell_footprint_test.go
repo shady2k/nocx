@@ -145,7 +145,7 @@ func footprintStatusHarness(t *testing.T, facts *ssh.InstalledFactStore, profs [
 	resolver := newLauncherTestResolver()
 	resolver.add("pi@192.0.2.93", ssh.HostConfig{User: "pi", HostName: "192.0.2.93", Port: 22})
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithInstalledFactStore(facts),
 		WithSSHConfigResolver(resolver, "/nonexistent/config"),
@@ -300,7 +300,7 @@ func TestFootprintUninstall_DelegatesToCapability(t *testing.T) {
 		removed:   []string{"integration/v10/nocx.zsh", "manifest.json"},
 		conflicts: []string{"integration/v10/nocx.bash"},
 	}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithRemoteUninstaller(rec),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
@@ -339,7 +339,7 @@ func TestFootprintUninstall_DelegatesToCapability(t *testing.T) {
 // is offered must be valid from the state the user is in.
 func TestFootprintUninstall_Refusals(t *testing.T) {
 	ctx := context.Background()
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
 	)
@@ -368,7 +368,7 @@ func TestFootprintUninstall_Refusals(t *testing.T) {
 func TestFootprintUninstall_UnresolvableProfileRefuses(t *testing.T) {
 	ctx := context.Background()
 	rec := &recordingUninstaller{}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithRemoteUninstaller(rec),
 		WithProfileResolver(&failingProfileResolver{}),
@@ -472,7 +472,7 @@ func footprintHelperUninstallHarness(t *testing.T, installs *consent.InstallStor
 	if len(stores) > 0 {
 		options = append(options, WithHelperConsentStore(stores[0]))
 	}
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), options...)
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), options...)
 	if err := ws.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -706,7 +706,7 @@ func TestFootprintHelperUninstall_NothingInstalledIsANoOp(t *testing.T) {
 // an uninstall that is offered must be valid from the state the user is in.
 func TestFootprintHelperUninstall_Refusals(t *testing.T) {
 	ctx := context.Background()
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
 	)
@@ -738,7 +738,7 @@ func TestFootprintHelperUninstall_Refusals(t *testing.T) {
 func TestFootprintHelperUninstall_UnresolvableProfileRefuses(t *testing.T) {
 	closer := &recordingHelperCloser{}
 	remover := &recordingHelperUninstaller{}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithHelperChannelCloser(closer),
 		WithRemoteHelperUninstaller(remover),

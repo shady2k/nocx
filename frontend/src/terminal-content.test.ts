@@ -4436,6 +4436,39 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  it('keeps the pane and displays the OpenSSH exit status when system SSH exits 255', async () => {
+    const client = makeClient()
+    const onCloseRequested = vi.fn()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'work-alias' }, onCloseRequested },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'identity-agent' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+      })
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0][0]
+      exit({
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+        cause: 'exited',
+        status: 255,
+        plainSSH: true,
+      })
+      await vi.waitFor(() =>
+        expect(tab.pane.textContent).toContain('System SSH exited with status 255'),
+      )
+      expect(onCloseRequested).not.toHaveBeenCalled()
+      expect(tab.pane.textContent).not.toContain('connection was lost')
+    } finally {
+      teardown()
+    }
+  })
+
   it.each([
     { profileId: 'saved-route', host: 'example.test' },
     { profileId: '', host: 'unsaved.example' },

@@ -442,9 +442,9 @@ func (o *sessionOpener) registerReconnect(ctx context.Context, params openParams
 		return refuse(-32602, "Invalid params: "+fmt.Sprint(err))
 	}
 	cfg := session.Config{PaneID: params.PaneID, Kind: session.KindRemote}
-	spec := OpenSpec{PaneID: params.PaneID, Kind: params.Kind, ProfileID: params.ProfileID, Host: params.Host, User: params.User, Port: portOrZero(params.Port), Shell: params.Shell}
-	if err := o.op.Prepare(ctx, func(ctx context.Context, svc capability.OpenService) error {
-		return o.prepareSSH(ctx, svc, spec, &cfg)
+	spec := OpenSpec{PaneID: params.PaneID, Kind: params.Kind, ProfileID: params.ProfileID, Restore: params.Restore, Host: params.Host, User: params.User, Port: portOrZero(params.Port), Shell: params.Shell}
+	if err := o.op.Prepare(ctx, func(ctx context.Context, _ capability.OpenService) error {
+		return o.prepareSSH(ctx, spec, &cfg)
 	}); err != nil {
 		return err
 	}

@@ -100,7 +100,7 @@ func directHostStand(t *testing.T, logger log.Logger) (*WSServer, *recordingHelp
 	reg := newRegWithStub(logger)
 	opener := &recordingHelperOpener{reg: reg, id: session.ID("0123456789abcdef0123456789abcdea")}
 	resolver := &askingConfigResolver{}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithSSHConfigResolver(resolver, t.TempDir()+"/config"),
 	)

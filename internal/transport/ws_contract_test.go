@@ -1623,7 +1623,7 @@ func TestOpenHelperConsentAsk_HelperOnly_OverTheWireConformsToContract(t *testin
 	schema := loadSchema(t, "open.helperConsent.schema.json")
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(&consentAskHelperOpener{
 			err: NewHelperConsentNeeded("ssh:test:1", "host.example.com:22", "SHA256:trusted", nil),
 		}),
@@ -1690,7 +1690,7 @@ func TestOpenHelperConsentAsk_WithHostKey_OverTheWireConformsToContract(t *testi
 		Fingerprint:    "SHA256:offered",
 		Key:            []byte("offered-key-blob"),
 	}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(&consentAskHelperOpener{
 			err: NewHelperConsentNeeded("ssh:test:1", "host.example.com:22", "SHA256:offered", cause),
 		}),
@@ -2314,7 +2314,7 @@ func TestOpen_OverTheWireConformsToContract(t *testing.T) {
 	opener.channel = func() session.Channel { return newScriptedReason(ssh.ReasonNoSecureTemp) }
 	opener.onOpen = func(cfg session.Config) { handed = cfg }
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), reg,
 		WithHelperSessionOpener(opener),
 		WithProfileResolver(&openProfileResolver{host: "host.example.com"}),
@@ -4773,7 +4773,7 @@ func TestGitOpen_OverTheWireConformsToContract_SSHHelper(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	helper := newStubGitFactory()
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		sshHelperOpt(reg),
 		WithGitRegistry(registry.New()),
 		WithGitRepoFactory(newStubGitFactory()),

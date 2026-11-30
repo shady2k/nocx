@@ -31,12 +31,11 @@ func TestPaneConnection_OverTheWireConformsToContract(t *testing.T) {
 	opener.reconnectPolicy = func() string { return "ask" }
 	// The existing protocol peer has the same event callback the production
 	// local-helper connection installs. The subscription is installed by open.
-	ws := transport.NewWSServer(log.NewSlogAdapter(opener.log), opener.registry,
-		transport.WithHelperSessionOpener(opener),
-		transport.WithProfileResolver(liveHostedCwdResolver{host: srv.addr, config: &ssh.ConnectConfig{
-			User: filesFixtureUser, AuthMode: "password", Secrets: &askRecorder{value: openPasswordFixturePassword}, SecretID: filesFixtureSecret,
-			AuthorizedEndpoint: srv.addr, IntegrationMode: "raw", Shell: "bash",
-		}}), transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: driver, opener: opener}))
+	ws := newSSHTestWSServer(log.NewSlogAdapter(opener.log), opener.registry, liveHostedCwdResolver{host: srv.addr, config: &ssh.ConnectConfig{
+		User: filesFixtureUser, AuthMode: "password", Secrets: &askRecorder{value: openPasswordFixturePassword}, SecretID: filesFixtureSecret,
+		AuthorizedEndpoint: srv.addr, IntegrationMode: "raw", Shell: "bash",
+	}},
+		transport.WithHelperSessionOpener(opener), transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: driver, opener: opener}))
 	driver.SetPublisher(func(s panedriver.Snapshot) { ws.PublishPaneConnection(paneConnectionWire(s)) })
 	driver.SetAction(func(ctx context.Context, pane string, binding uint64) error {
 		return ws.ReconnectPane(ctx, pane, binding)

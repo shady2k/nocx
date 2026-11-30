@@ -51,7 +51,7 @@ func (f *fakeHostKeyIndex) FingerprintsFor(_ context.Context, host string, _ *ss
 func startHostModeServer(t *testing.T, modes *hostmode.Store, resolver ProfileResolver, index HostKeyIndex) *WSServer {
 	t.Helper()
 	logger := log.NewSlogAdapter(nil)
-	srv := NewWSServer(logger, newRegWithStub(logger), WithHostModeStore(modes), WithHostKeyIndex(index))
+	srv := newSSHTestServer(logger, newRegWithStub(logger), WithHostModeStore(modes), WithHostKeyIndex(index))
 	if resolver != nil {
 		srv.SetProfileResolver(resolver)
 	}

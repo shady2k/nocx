@@ -1122,6 +1122,7 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 	return s.finishSpawn(claim, proc, proto.LaunchRecord{
 		Kind: proto.LaunchKindLocal,
 		Local: &proto.LocalLaunchRecord{
+			PlainSSH:           p.PlainSSH != nil,
 			Shell:              proc.Shell(),
 			IntegrationRefusal: integrationRefusal,
 			ShellVersion:       shellVersion,

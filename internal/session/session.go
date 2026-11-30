@@ -145,12 +145,16 @@ const (
 )
 
 type Config struct {
-	Kind                  Kind
-	Cwd                   string
-	Host                  string
-	Local                 *pty.Config
-	Remote                *ssh.ConnectConfig
-	PlainSSH              *proto.PlainSSHLaunch
+	Kind     Kind
+	Cwd      string
+	Host     string
+	Local    *pty.Config
+	Remote   *ssh.ConnectConfig
+	PlainSSH *proto.PlainSSHLaunch
+	// PlainSSHHostConfig holds the effective route of a fresh launch.
+	PlainSSHHostConfig *ssh.HostConfig
+	// AdoptedPlainSSH comes from the helper's record for an already-running process.
+	AdoptedPlainSSH       bool
 	PlainSSHReason        string
 	ProfileMatchAmbiguous bool
 	// Cols/Rows/XPixel/YPixel are the geometry the opening CLIENT REPORTED
@@ -708,7 +712,7 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	s := &realSession{
 		id: id, openedAt: openedAt, identity: Identity{InstanceID: r.instanceID, Epoch: epoch},
 		parent: cfg.Parent, kind: cfg.Kind, host: cfg.Host, cwd: resolveSessionCwd(cfg.Cwd),
-		plainSSH: cfg.PlainSSH != nil,
+		plainSSH: cfg.PlainSSH != nil || cfg.AdoptedPlainSSH,
 		paneID:   cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),

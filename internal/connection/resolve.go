@@ -215,7 +215,7 @@ func (r *Resolver) answerForDestination(dest Destination, hc *ssh.HostConfig, ma
 	var matched []string
 	if matchProfiles {
 		var matchErr error
-		matched, matchErr = r.matchSaved(resolved, hc.HostName)
+		matched, matchErr = r.matchSaved(dest, hc)
 		if matchErr != nil {
 			return Answer{}, matchErr
 		}
@@ -383,7 +383,7 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 		return jumpRoute{reason: PlainReasonProxyJump}, nil
 	}
 	hop := hops[0]
-	matched, err := r.matchSaved(hop, "")
+	matched, err := r.matchSaved(hop, nil)
 	if err != nil {
 		return jumpRoute{}, err
 	}
@@ -395,13 +395,16 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 	}
 }
 
-// matchSaved answers the saved connections a destination matches by host,
-// account and port (design §5.7). The host is compared both as the person
-// named it and as the oracle canonicalized it, because a saved connection may
-// have been stored either way and neither spelling is more true than the
-// other; the account and port are compared on the values the connection will
-// actually dial, which is what the profile cascade resolves to.
-func (r *Resolver) matchSaved(dest Destination, canonicalHost string) ([]string, error) {
+// matchSaved finds the profiles whose host, account and port match the
+// requested endpoint. The oracle can supply defaults only for the alias it
+// was asked about and only for fields its invocation did not override.
+func (r *Resolver) matchSaved(dest Destination, hc *ssh.HostConfig) ([]string, error) {
+	resolved := dest
+	var canonicalHost string
+	if hc != nil {
+		resolved = effectiveDestination(dest, hc)
+		canonicalHost = hc.HostName
+	}
 	profs, err := r.loadProfiles()
 	if err != nil {
 		return nil, fmt.Errorf("load profiles: %w", err)
@@ -423,14 +426,22 @@ func (r *Resolver) matchSaved(dest Destination, canonicalHost string) ([]string,
 			// into a second answer here.
 			continue
 		}
-		if eff.ResolvedOptions.User != dest.User {
-			continue
+		candidate := profileDestination(eff, p.Options.Host)
+		if candidate.User == "" || candidate.Port == 0 {
+			// A degraded oracle can still report the local user. Only a
+			// complete endpoint can establish OpenSSH's defaults.
+			if hc == nil || hc.User == "" || hc.Port <= 0 || !strings.EqualFold(candidate.Host, dest.Host) {
+				continue
+			}
+			if candidate.User == "" && dest.User != "" {
+				continue
+			}
+			if candidate.Port == 0 && dest.Port != 0 {
+				continue
+			}
+			candidate = effectiveDestination(candidate, hc)
 		}
-		port := eff.ResolvedOptions.Port
-		if port <= 0 {
-			port = defaultSSHPort
-		}
-		if port != dest.Port {
+		if candidate.User != resolved.User || candidate.Port != resolved.Port {
 			continue
 		}
 		matched = append(matched, p.ID)

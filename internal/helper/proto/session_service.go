@@ -939,6 +939,8 @@ type LaunchRecord struct {
 
 // LocalLaunchRecord records the local PTY launch and its integration decision.
 type LocalLaunchRecord struct {
+	// PlainSSH identifies a local OpenSSH process across coordinator restarts.
+	PlainSSH bool `json:"plainSSH,omitempty"`
 	// Shell is the binary the helper actually started, as exec resolved it.
 	Shell string `json:"shell"`
 	// IntegrationRefusal is the launcher's reason, absent when it did not refuse.

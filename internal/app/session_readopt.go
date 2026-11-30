@@ -850,6 +850,7 @@ func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.Pendi
 		cfg.Kind = session.KindRemote
 		cfg.Host = p.Route.Host
 		cfg.ProfileID = p.Route.ProfileID
+		cfg.AdoptedPlainSSH = mine.Launch.PlainSSH
 	}
 	taken, err := rp.readopt(ctx, p, cfg, nil, rp.local, *mine)
 	if err != nil {

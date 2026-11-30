@@ -4450,7 +4450,9 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
       })
       const session = client._sessions[0]
-      const exit = session.onExit.mock.calls[0][0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        Parameters<SessionHandle['onExit']>[0] | undefined
+      if (!exit) throw new Error('the terminal did not subscribe to session exits')
       exit({
         sessionId: session.sessionId,
         instanceId: 'test-instance',

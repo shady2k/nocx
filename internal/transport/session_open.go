@@ -584,6 +584,7 @@ func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *sess
 	cfg.PlainSSHReason = plan.PlainReason
 	cfg.ProfileMatchAmbiguous = plan.ProfileMatchAmbiguous
 	if plan.Plain != nil {
+		cfg.PlainSSHHostConfig = plan.HostConfig
 		if !spec.OpenPlain && ctx.Value(paneReconnectOpenKey{}) != nil {
 			return refuse(-32603, "this destination needs system SSH; use Open with plain ssh or open a new tab")
 		}
@@ -730,8 +731,17 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 	}
 	route := &content.SessionRoute{Host: cfg.Host, ProfileID: cfg.ProfileID}
 	if plain := cfg.PlainSSH; plain != nil {
-		route.Port = plain.Port
-		route.User = plain.User
+		// Keep the requested alias for restore, with the account and port
+		// OpenSSH selected for it. Launch arguments can leave both unset.
+		route.Port, route.User = plain.Port, plain.User
+		if hc := cfg.PlainSSHHostConfig; hc != nil {
+			if route.Port == 0 {
+				route.Port = hc.Port
+			}
+			if route.User == "" {
+				route.User = hc.User
+			}
+		}
 		if len(plain.Jumps) > 0 {
 			first := plain.Jumps[0]
 			route.JumpHost, route.JumpPort, route.JumpUser = first.Host, first.Port, first.User

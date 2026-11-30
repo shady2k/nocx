@@ -2737,7 +2737,8 @@ export class TerminalContent extends BasePaneContent {
     name?: string
   } | null {
     if (!this.sshOpts) return null
-    const { restore: _restore, ...route } = this.sshOpts
+    const route = { ...this.sshOpts }
+    delete route.restore
     return route
   }
 

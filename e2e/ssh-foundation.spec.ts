@@ -31,6 +31,7 @@
  * block appears. No assertion sleeps a duration and none depends on how fast
  * this machine is.
  */
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -847,11 +848,38 @@ const Q5_PASSPHRASE = 'e2e-q5-vault-passphrase'
 const Q5_PASSWORD = 'e2e-q5-password-42'
 const Q5_PROFILE = 'Q5 helper shell'
 
-for (const changedKey of [false, true]) {
+const plainC14 = [
+  ['identity-agent', 'The host specifies an identity agent'],
+  ['proxy-command', 'The host uses ProxyCommand'],
+  ['proxy-jump-unresolvable', 'The jump route is configured in OpenSSH'],
+  ['certificate-file', 'The host uses a certificate file'],
+  ['pkcs11-provider', 'The host uses a PKCS#11 provider'],
+  ['sk-identity-file', 'The host uses a security key'],
+  ['typed-option', 'SSH forwarding or an option requires OpenSSH'],
+] as const
+
+function c14Certificate(sshDir: string, fixture: SshdFixture): string {
+  const ca = path.join(sshDir, 'ca')
+  const pub = path.join(sshDir, 'user.pub')
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', ca])
+  writeFileSync(pub, execFileSync('ssh-keygen', ['-y', '-f', fixture.userKey]))
+  execFileSync('ssh-keygen', ['-q', '-s', ca, '-I', 'c14', '-n', fixture.user, pub])
+  return path.join(sshDir, 'user-cert.pub')
+}
+
+async function c14RoundTrip(page: Page, marker: string): Promise<void> {
+  await page.locator(`${PANE} .terminal-live-container`).click()
+  await page.keyboard.type(`echo "NOCX""${marker}"`)
+  await page.keyboard.press('Enter')
+  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: 30_000 })
+}
+
+for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as const) {
+  const changedKey = reason === 'host-key-changed'
   standalone(
     changedKey
       ? 'a changed key requires the plain SSH action and blocks sign-in on the plain carrier (C14)'
-      : 'a host that specifies an identity agent opens a working plain SSH terminal (C14)',
+      : `a host requiring ${reason} opens a working plain SSH terminal (C14)`,
     async ({ browser }, testInfo) => {
       standalone.setTimeout(120_000)
       const remoteHome = testInfo.outputPath('remote-home')
@@ -865,27 +893,72 @@ for (const changedKey of [false, true]) {
         args: changedKey ? ['-changed-host-key'] : [],
       })
       let context: BrowserContext | null = null
+      let jump: SshdFixture | null = null
       try {
         const endpoint = await backend.start()
         const sshDir = path.join(backend.isolatedHome, '.ssh')
         const hosts = path.join(sshDir, 'known_hosts')
+        const configPath = path.join(sshDir, 'config')
         mkdirSync(sshDir, { recursive: true, mode: 0o700 })
-        writeFileSync(hosts, `${fixture.knownHosts}\n`, { mode: 0o600 })
         const alias = 'nocx-c14-host'
-        // The helper and OpenSSH must read the same isolated trust store.
         const lines = [
           `Host ${alias}`,
           `  HostName ${fixture.host}`,
           `  Port ${fixture.port}`,
-          '  User e2e',
+          `  User ${fixture.user}`,
+        ]
+        switch (reason) {
+          case 'identity-agent':
+            lines.push(`  IdentityAgent "${path.join(sshDir, 'unused-agent.sock')}"`)
+            break
+          case 'proxy-command':
+          case 'proxy-jump-unresolvable':
+            jump = await startSshd({ home: remoteHome, cwd: remoteHome })
+            lines.push(
+              reason === 'proxy-command'
+                ? `  ProxyCommand ssh -F "${configPath}" -W %h:%p nocx-c14-jump`
+                : '  ProxyJump nocx-c14-jump',
+              'Host nocx-c14-jump',
+              `  HostName ${jump.host}`,
+              `  Port ${jump.port}`,
+              `  User ${jump.user}`,
+              `  IdentityFile "${jump.userKey}"`,
+              '  IdentitiesOnly yes',
+            )
+            break
+          case 'certificate-file':
+            lines.push(`  CertificateFile "${c14Certificate(sshDir, fixture)}"`)
+            break
+          case 'pkcs11-provider':
+            lines.push(`  PKCS11Provider "${path.join(sshDir, 'unavailable-provider.so')}"`)
+            break
+          case 'sk-identity-file': {
+            const key = path.join(sshDir, 'fixture_ed25519_sk')
+            writeFileSync(key, '', { mode: 0o600 })
+            lines.push(`  IdentityFile "${key}"`)
+            break
+          }
+          case 'typed-option':
+            lines.push(
+              '  ControlMaster auto',
+              `  ControlPath "${path.join(sshDir, 'master.sock')}"`,
+              `Match originalhost ${alias} user ${fixture.user}`,
+              `  LocalForward "${path.join(sshDir, 'forward.sock')}" ${fixture.host}:${fixture.port}`,
+              '  ExitOnForwardFailure yes',
+            )
+            break
+        }
+        // The helper, proxy subprocess and target must use the same trust store.
+        const trusted = jump === null ? [fixture.knownHosts] : [fixture.knownHosts, jump.knownHosts]
+        writeFileSync(hosts, trusted.join('\n') + '\n', { mode: 0o600 })
+        lines.push(
+          'Host *',
           `  UserKnownHostsFile "${hosts}"`,
           '  GlobalKnownHostsFile none',
           '  StrictHostKeyChecking yes',
-        ]
-        if (!changedKey) {
-          lines.push(`  IdentityAgent "${path.join(sshDir, 'unused-agent.sock')}"`)
-        }
-        writeFileSync(path.join(sshDir, 'config'), lines.join('\n') + '\n', { mode: 0o600 })
+          '  BatchMode yes',
+        )
+        writeFileSync(configPath, lines.join('\n') + '\n', { mode: 0o600 })
         const name = 'C14 saved SSH host'
         await ask(endpoint, 'profiles.create', {
           type: 'ssh',
@@ -893,7 +966,7 @@ for (const changedKey of [false, true]) {
           options: {
             host: alias,
             keyPath: fixture.userKey,
-            ...(changedKey ? { user: 'e2e', port: fixture.port } : {}),
+            ...(changedKey ? { user: fixture.user, port: fixture.port } : {}),
           },
         })
         const client = await c4Client(browser, endpoint)
@@ -946,17 +1019,44 @@ for (const changedKey of [false, true]) {
           expect(readFileSync(hosts, 'utf8')).toBe(`${fixture.knownHosts}\n`)
         } else {
           await expect(head).toHaveAttribute('data-state', 'plain', { timeout: 45_000 })
-          await expect(head).toContainText('The host specifies an identity agent')
+          await expect(head).toContainText(reasonText)
           await expect(openPlain).toHaveCount(0)
-          await expect.poll(() => authenticatedConnectionsForUser(fixture, 'e2e')).toBe(1)
-          await page.locator(`${PANE} .terminal-live-container`).click()
-          await page.keyboard.type('echo "NOCX""C14-PLAIN-ROUND-TRIP"')
-          await page.keyboard.press('Enter')
-          await expect(page.locator(PANE)).toContainText('NOCXC14-PLAIN-ROUND-TRIP')
+          await expect.poll(() => authenticatedConnectionsForUser(fixture, fixture.user)).toBe(1)
+          await c14RoundTrip(page, 'C14-PLAIN-ROUND-TRIP')
+          if (jump !== null) {
+            const proxy = jump
+            await expect
+              .poll(() => proxy.lines().includes(`TCPIP=${fixture.host}:${fixture.port}`))
+              .toBe(true)
+          }
+
+          if (reason === 'identity-agent') {
+            const pane = page.locator(PANE)
+            await expect(pane).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/)
+            const sid = (await pane.getAttribute('data-session-id')) ?? ''
+            await context.close()
+            context = null
+            const restarted = await backend.restart()
+            const replacement = await c4Client(browser, restarted)
+            context = replacement.context
+            const restored = replacement.page
+            await restored.goto('/')
+            await appReadyForInput(restored)
+            await expect(restored.locator(TAB)).toHaveCount(2)
+            await restored.locator(TAB).nth(1).click()
+            await expect(restored.locator(PANE)).toHaveAttribute('data-session-id', sid)
+            await c14RoundTrip(restored, 'C14-READOPTED-ROUND-TRIP')
+            expect(authenticatedConnectionsForUser(fixture, fixture.user)).toBe(1)
+            await restored.keyboard.type('exit 255')
+            await restored.keyboard.press('Enter')
+            await expect(restored.locator(HEAD)).toContainText('System SSH exited with status 255')
+            await expect(restored.locator(TAB)).toHaveCount(2)
+          }
         }
       } finally {
         await context?.close().catch(() => {})
         backend.stop()
+        if (jump !== null) await stopSshd(jump)
         await stopSshd(fixture)
       }
     },

@@ -291,6 +291,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.plain.identityAgent': 'Для хоста задан SSH-агент',
   'connection.plain.securityKey': 'Хост использует ключ безопасности',
   'connection.plain.requested': 'Открыто по запросу',
+  'connection.plain.exitStatus': 'Системный SSH завершился с кодом {status}',
+  'connection.profileMatchAmbiguous':
+    'Подходят несколько сохранённых подключений. Используются настройки OpenSSH.',
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
   'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',

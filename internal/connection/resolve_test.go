@@ -14,6 +14,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -724,6 +725,82 @@ func TestProfileWithoutUserOrPortKeepsAliasConfiguration(t *testing.T) {
 			answer.Config.AuthorizedEndpoint != "work.example:4022" {
 			t.Fatalf("profile lost the alias configuration: %+v", answer.Config)
 		}
+	}
+}
+
+func TestSavedProfileMatchingUsesOnlyProvenOpenSSHDefaults(t *testing.T) {
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config")
+	if err := os.WriteFile(config, []byte(
+		"Host work-alias\n  HostName work.example\n  User fixture-deploy\n  Port 2222\n"+
+			"Host other-alias\n  HostName other.example\n  User "+account.Username+"\n  Port 22\n"+
+			"Host other.example\n  User other-deploy\n  Port 3333\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newStubProfileStore()
+	for _, host := range []string{"work-alias", "other.example"} {
+		savedProfile(t, store, profile.SSHProfile{
+			Base:    profile.Base{ID: host, Name: host},
+			Options: profile.StoredSSHProfileOptions{Host: host, Auth: auth(profile.AuthPublicKey), KeySecret: "vault-key"},
+		})
+	}
+	for _, tc := range []struct {
+		name                  string
+		req                   Request
+		wantProfile, wantUser string
+		wantPort              int
+	}{
+		{"saved open", Request{ProfileID: "work-alias"}, "work-alias", "fixture-deploy", 2222},
+		{"same alias", Request{Destination: &Destination{Host: "work-alias"}}, "work-alias", "fixture-deploy", 2222},
+		{"overridden user", Request{Destination: &Destination{Host: "work-alias", User: account.Username}}, "", account.Username, 2222},
+		{"overridden port", Request{Destination: &Destination{Host: "work-alias", Port: 22}}, "", "fixture-deploy", 22},
+		{"overridden endpoint", Request{Destination: &Destination{Host: "work-alias", User: account.Username, Port: 22}}, "", account.Username, 22},
+		{"different alias", Request{Destination: &Destination{Host: "other-alias"}}, "", account.Username, 22},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oracle := ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), config, sshBin)
+			r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+			answer, err := r.ResolveConnection(t.Context(), tc.req)
+			cfg := answer.Config
+			if err != nil || cfg == nil || cfg.User != tc.wantUser || cfg.Port != tc.wantPort ||
+				cfg.ProfileID != tc.wantProfile || (cfg.KeySecretID == "vault-key") != (tc.wantProfile != "") {
+				t.Fatalf("resolved route/credential = %+v, err = %v; want %s:%d with credential profile %q",
+					cfg, err, tc.wantUser, tc.wantPort, tc.wantProfile)
+			}
+		})
+	}
+}
+
+func TestSavedProfileMatchingRefusesDefaultsFromAFailedOracle(t *testing.T) {
+	store := newStubProfileStore()
+	savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "work", Name: "Work"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "work-alias", Port: port(22), Auth: auth(profile.AuthPublicKey), KeySecret: "vault-key",
+		},
+	})
+	// A failed ssh -G can report the local account with an unset port.
+	oracle := newOracleStub(map[string]*ssh.HostConfig{
+		"work-alias": {HostName: "work-alias", User: "local-user"},
+	})
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(t.Context(), Request{Destination: &Destination{Host: "work-alias"}})
+	if err != nil || answer.Config == nil || answer.Config.ProfileID != "" || answer.Config.KeySecretID != "" {
+		t.Fatalf("a degraded config selected saved credentials: %+v, %v", answer.Config, err)
 	}
 }
 

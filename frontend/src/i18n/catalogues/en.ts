@@ -508,6 +508,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.plain.identityAgent': 'The host specifies an identity agent',
   'connection.plain.securityKey': 'The host uses a security key',
   'connection.plain.requested': 'Opened on request',
+  'connection.plain.exitStatus': 'System SSH exited with status {status}',
+  'connection.profileMatchAmbiguous': 'Multiple saved connections match. Using OpenSSH settings.',
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
   'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',

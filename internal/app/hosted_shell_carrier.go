@@ -757,7 +757,14 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// is the far shell, channel 2 is this machine's helper's raw shell on
 		// the same connection. No binding or driver is no order — the ordinary
 		// single-shell path stays exactly as it was.
-		if order != nil && order.local != nil && cfg.PaneID != "" && order.binding.generation != 0 {
+		// THE ORDER NEEDS A PROOF TO WAIT FOR. A build with no lifecycle kernel
+		// (a server without lifecycle publishing, and every test stand that
+		// wires none) cannot prove a far shell, so racing one would only turn a
+		// working conventional shell into a plain fallback after the pause. The
+		// ordinary single-shell path stays exactly as it was for that wiring —
+		// and it is where the far lane, the authenticated fingerprint and the
+		// installed command are recorded before the open answers (ALX-2176).
+		if order != nil && order.local != nil && cfg.PaneID != "" && order.binding.generation != 0 && r.lifecycle != nil {
 			opened, selected, oerr := r.openFarOrder(ctx, cfg, claim, opts, lease.Installed, fingerprint, order.local, order.binding)
 			return opened, hold, selected, oerr
 		}

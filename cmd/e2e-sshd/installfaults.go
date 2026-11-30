@@ -222,8 +222,18 @@ const (
 	sftpFxpOpen            = 3   // SSH_FXP_OPEN, where a handle's filename is stated
 	sftpFxpRename          = 18  // SSH_FXP_RENAME, how the retirement puts a file in place
 	sftpFxpHandle          = 102 // SSH_FXP_HANDLE, the server's answer to OPEN
+	sftpFxpExtended        = 200 // SSH_FXP_EXTENDED, the shape posix-rename travels in
 	sftpFxPermissionDenied = 3   // SSH_FX_PERMISSION_DENIED, what a mount answers
 )
+
+// posixRenameExtension is rename(2)'s replacement semantics as an extension.
+//
+// THE RETIREMENT USES IT, not SSH_FXP_RENAME: pkg/sftp's server advertises
+// posix-rename@openssh.com, internal/ssh's SFTPFS asks HasExtension and calls
+// PosixRename for an existing destination (its Rename says why: SSH_FXP_RENAME
+// is only portable when the destination is absent). A filter that judged only
+// SSH_FXP_RENAME would let the real retirement through and stage nothing.
+const posixRenameExtension = "posix-rename@openssh.com"
 
 // retireRefusingSFTP refuses to replace the installer-era loader's targets and
 // passes everything else through untouched.
@@ -355,6 +365,13 @@ func (f *retireRefusingSFTP) judge(frame []byte) bool {
 				return false
 			}
 		}
+	case sftpFxpExtended:
+		if id, oldPath, newPath, ok := parseExtendedRename(frame); ok {
+			if f.isRetireTarget(newPath) || f.isRetireTarget(oldPath) {
+				f.refuse(id)
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -478,6 +495,27 @@ func parseWriteHandle(frame []byte) (uint32, string, bool) {
 		return 0, "", false
 	}
 	return binary.BigEndian.Uint32(frame[1:5]), handle, true
+}
+
+// parseExtendedRename answers a posix-rename extension request's id and both
+// paths; any other extension is not this filter's business.
+func parseExtendedRename(frame []byte) (uint32, string, string, bool) {
+	if len(frame) < 5 {
+		return 0, "", "", false
+	}
+	name, ok := readSFTPString(frame, 5)
+	if !ok || name != posixRenameExtension {
+		return 0, "", "", false
+	}
+	oldPath, ok := readSFTPString(frame, 5+4+len(name))
+	if !ok {
+		return 0, "", "", false
+	}
+	newPath, ok := readSFTPString(frame, 5+4+len(name)+4+len(oldPath))
+	if !ok {
+		return 0, "", "", false
+	}
+	return binary.BigEndian.Uint32(frame[1:5]), oldPath, newPath, true
 }
 
 // parseRename answers a RENAME request's id and both paths.

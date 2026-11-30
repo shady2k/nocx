@@ -287,6 +287,17 @@ func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
 	denied("a rename onto the loader target", fs.Rename(staged, target))
 	unchanged()
 
+	// 2b. THE SHAPE THE PRODUCT ACTUALLY USES. pkg/sftp's server advertises
+	// posix-rename@openssh.com, and internal/ssh's SFTPFS renames an existing
+	// destination with it (SSH_FXP_EXTENDED), not with SSH_FXP_RENAME. A mount
+	// that refused only the v3 request would let the real retirement through.
+	posixStaged := filepath.Join(home, ".nocx", "tmp", "retired-shell-integration.bash.def")
+	if err := os.WriteFile(posixStaged, []byte("retired stub"), 0o600); err != nil {
+		t.Fatalf("stage the posix-rename source: %v", err)
+	}
+	denied("a posix-rename onto the loader target", fs.PosixRename(posixStaged, target))
+	unchanged()
+
 	// 3. Everything else under `.nocx` is served: the bundle publish writes the
 	// generation files this way, and the launch carrier is written the same.
 	other := filepath.Join(home, ".nocx", "integration", "gen-1", "nocx.bash")

@@ -205,6 +205,11 @@ type PendingSession struct {
 	// blocks that render as neither running nor finished until this is
 	// answered.
 	OpenEntries int
+	// ClaimGeneration is the install generation a durable spawn claim was
+	// written under (nocx-oalo1.8.7): the generation whose idempotency-key
+	// table settles the request the row names. Empty for a binding, and for a
+	// claim whose coordinator could not name one.
+	ClaimGeneration string
 	// LifecycleApplied is the cursor the previous coordinator stored with
 	// the binding (ADR-0077): the lifecycle stream offset one past the last
 	// frame whose effect it stored, where a re-adopt resumes the stream.
@@ -255,6 +260,17 @@ type SessionReconciler interface {
 	//
 	// A session this incarnation did not carry over is ErrNotPending.
 	Apply(ctx context.Context, j SessionJudgement) error
+	// DropSpawnClaim removes ONE durable spawn claim after the helper its
+	// generation names has CONFIRMED the request is over (closed or absent).
+	//
+	// It exists as its own statement rather than as a call into the ordinary
+	// binding delete so the two can be judged apart: a claim is not a
+	// session, and this refuses to remove a row that has become a binding —
+	// the row a spawn wrote when it answered replaces the claim in the same
+	// transaction, and a delete racing that write must not take the binding
+	// with it. A claim that was already replaced (or already removed) is not
+	// an error: the caller's only question is whether the request is over.
+	DropSpawnClaim(ctx context.Context, id string) error
 	// SweepStale is the REPLACEMENT BOUND, and it is not optional.
 	//
 	// `dropDeadSessions` was the only bound on session recordings: they are

@@ -2115,6 +2115,60 @@ func (o *localHelperOpener) LocalSessions(ctx context.Context, generation string
 	return entries, nil
 }
 
+// ClaimGeneration names the install generation this opener will spawn under,
+// read at claim time (transport.ClaimGenerationNamer, nocx-oalo1.8.7).
+//
+// It is the generation the durable claim is written under, and therefore the
+// only generation a later restart may ask "is the request this key named still
+// running". Reading it BEFORE the spawn is the point: a build updated between
+// the claim and the restart changes what is installed, and the claim must name
+// the daemon that actually holds the key table.
+func (o *localHelperOpener) ClaimGeneration() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return string(o.installed.Generation)
+}
+
+// CloseClaimedSession asks ONE install generation whether the request a durable
+// claim recorded is over, and settles it when it is (nocx-oalo1.8.7, design
+// §5.2).
+//
+// IT MAY NOT START A DAEMON, exactly as LocalSessions may not: a claim is only
+// live if something is already serving its generation's socket, and a probe
+// that started a helper would answer its own question with a process nobody
+// asked for. Binary is therefore empty; a generation with nothing serving
+// answers endpoint.ErrNoEndpoint, which is an error and leaves the claim for a
+// later start.
+//
+// The generation is the CLAIM'S, not what this build installed: a person who
+// updated nocx still has the old daemon holding the shell the old claim refers
+// to, and asking the new generation would answer for a key table that never
+// held it.
+func (o *localHelperOpener) CloseClaimedSession(ctx context.Context, generation, key string) (helperclient.ClaimOutcome, error) {
+	o.mu.Lock()
+	dir := o.dir
+	o.mu.Unlock()
+	if dir == "" || generation == "" || key == "" {
+		return helperclient.ClaimUnknown, nil
+	}
+	c, err := helperlocal.Open(ctx, helperlocal.Config{
+		Dir:        dir,
+		Generation: proto.GenerationID(generation),
+		// EMPTY: this caller may not start a helper. See this method's own doc.
+		Binary: "",
+		Log:    o.log,
+	})
+	if err != nil {
+		return helperclient.ClaimUnknown, fmt.Errorf("%w: %w", errLocalEndpointUnreachable, err)
+	}
+	defer func() { _ = c.Close() }()
+	outcome, err := c.CloseClaimedSession(ctx, generation, key)
+	if err != nil {
+		return helperclient.ClaimUnknown, fmt.Errorf("%w: %w", errLocalEndpointUnreachable, err)
+	}
+	return outcome, nil
+}
+
 // Attach takes this machine's daemon attachment for a session that is still
 // running, over the connection THIS SESSION is re-attached on (hostedCarrier).
 //

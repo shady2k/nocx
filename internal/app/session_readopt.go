@@ -300,6 +300,29 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 	return rp.registry.stageReadoptHelper(ctx, f)
 }
 
+// CloseClaimedSession asks this machine's daemon whether the request a durable
+// claim recorded is over, at the generation the claim named (nocx-oalo1.8.7,
+// design §5.2).
+//
+// IT IS AN OPTIONAL HALF OF THE READOPTER rather than a fourth answer on it:
+// the readopter answers questions about SESSIONS, and a claim is the row that
+// exists because no session id was ever learned. A readopter with no local
+// route has nothing to ask on this machine's behalf and says so with unknown,
+// which leaves the claim standing — the same conservative answer every other
+// failure produces.
+func (rp *readoptPass) CloseClaimedSession(ctx context.Context, generation, key string) (client.ClaimOutcome, error) {
+	if rp == nil || rp.local == nil {
+		return client.ClaimUnknown, nil
+	}
+	closer, ok := rp.local.(interface {
+		CloseClaimedSession(context.Context, string, string) (client.ClaimOutcome, error)
+	})
+	if !ok {
+		return client.ClaimUnknown, nil
+	}
+	return closer.CloseClaimedSession(ctx, generation, key)
+}
+
 func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (sessionInventory, error) {
 	if rp == nil {
 		return nil, nil

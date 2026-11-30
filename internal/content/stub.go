@@ -98,6 +98,11 @@ func (s *reconcileStub) SweepStale(_ context.Context, _ time.Duration) (int, err
 	return 0, nil
 }
 
+func (s *reconcileStub) DropSpawnClaim(_ context.Context, id string) error {
+	s.log.Info("content stub: SessionReconciler.DropSpawnClaim", "claim", id)
+	return nil
+}
+
 type sessionOutputStub struct {
 	log log.Logger
 }

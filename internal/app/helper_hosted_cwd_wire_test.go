@@ -161,6 +161,9 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	helperReg.modes = modes
 	helperReg.registry = registry
 	helperReg.lifecycle = lifePub
+	db := openLayoutStore(t)
+	helperReg.lifecycleCursors = db.Ledger()
+	helperReg.bindings = db.Ledger()
 	hosted := &hostedOpeners{local: opener, remote: helperReg}
 	shint := shellintegration.New(sshLog)
 	installer := &remoteInstallerAdapter{inner: shint, bundle: &helperBundlePublisher{

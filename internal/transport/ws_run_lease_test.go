@@ -228,6 +228,7 @@ func unwrapFrom(raw []byte, from int) (string, []int) {
 	rawEnd[0] = from
 	for i := from; i < len(raw); i++ {
 		if raw[i] == '\r' && i > from && i+1 < len(raw) && raw[i-1] == raw[i+1] {
+			rawEnd[len(rawEnd)-1] = i + 2
 			i++ // drop the CR and the byte it repeated
 			continue
 		}
@@ -279,12 +280,17 @@ func TestUnwrapUndoesTheMarginAndLeavesEverythingElseAlone(t *testing.T) {
 // rather than report a timeout over bytes the buffer holds (nocx-06ddg).
 func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration) string {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	return tapDataForClock(t, tap, sid, needle, timeout, time.Now)
+}
+
+func tapDataForClock(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration, now func() time.Time) string {
+	t.Helper()
+	deadline := now().Add(timeout)
 	for {
 		if tap.matchData(sid, needle) {
 			return string(tap.out[sid])
 		}
-		if !time.Now().Before(deadline) {
+		if !now().Before(deadline) {
 			break
 		}
 		select {
@@ -365,6 +371,46 @@ func TestTapDataForReadsWhatItHoldsBeforeTheDeadline(t *testing.T) {
 	tap.out[sid] = []byte("ready\r\n")
 	if got := tapDataFor(t, tap, sid, "ready", -time.Second); got != "ready\r\n" {
 		t.Fatalf("tapDataFor returned %q, want %q", got, "ready\r\n")
+	}
+}
+
+func TestTapDataForChecksFrameBeforeExpiredDeadline(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{data: make(chan Frame, 1), out: make(map[string][]byte), off: make(map[string]int)}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("ready\r\n")}
+	start := time.Unix(0, 0)
+	calls := 0
+	now := func() time.Time {
+		calls++
+		if calls <= 2 {
+			return start
+		}
+		return start.Add(2 * time.Second)
+	}
+	if got := tapDataForClock(t, tap, sid, "ready", time.Second, now); got != "ready\r\n" {
+		t.Fatalf("tapDataForClock returned %q, want %q", got, "ready\r\n")
+	}
+}
+
+func TestUnwrapMatchConsumesRepeatedRawBytes(t *testing.T) {
+	for _, raw := range []string{"a\raX", "a\ra\raX"} {
+		t.Run(raw, func(t *testing.T) {
+			const sid = "session"
+			tap := &socketTap{out: map[string][]byte{sid: []byte(raw)}, off: make(map[string]int)}
+			if !tap.matchData(sid, "a") {
+				t.Fatal("first match missed a")
+			}
+			if tap.matchData(sid, "aX") {
+				t.Fatal("matched a previously consumed byte")
+			}
+			if !tap.matchData(sid, "X") {
+				t.Fatal("tail X was not preserved")
+			}
+		})
 	}
 }
 

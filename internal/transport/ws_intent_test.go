@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/session"
@@ -402,6 +403,101 @@ func TestOpenAckNamesThePanesAccessEpoch(t *testing.T) {
 	}
 	validateJSON(t, loadSchema(t, "open.schema.json"), envelope.Result, "open ack with an access epoch (real socket)")
 	awaitSubscriber(t, ws, session.ID(got.SessionID))
+}
+
+// observingGate is a real mutex that reports when something waits on it, so a
+// test can hold input admission without sleeping and know the intent handler
+// has reached the gate. It stands in for the lock, never for the ordering.
+type observingGate struct {
+	mu      sync.Mutex
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (g *observingGate) Lock() {
+	g.once.Do(func() { close(g.waiting) })
+	g.mu.Lock()
+}
+
+func (g *observingGate) Unlock() { g.mu.Unlock() }
+
+// TestAnIntentWaitsForTheSwapDecisionItCouldPreempt — the order decides a swap
+// by reading the input tap, and an intent's byte is written by the helper
+// before its reply lands. Without one lock over both, `prompt_ready` arriving
+// in that window reads "nothing typed" and closes a shell the person's input
+// was released to (design §5.2, nocx-oalo1.8.8). So the handler takes the
+// session's gate BEFORE the write and records the byte before releasing it.
+func TestAnIntentWaitsForTheSwapDecisionItCouldPreempt(t *testing.T) {
+	source := &fakePaneIntentSource{result: proto.IntentResult{State: "executed", BytesWritten: 2, FenceAfter: 5}}
+	ws, _, _ := newPanesWS(t, WithPaneIntentSource(source))
+	conn := connectWS(t, ws)
+	sid := openSessionOnConn(t, ws, conn, 1)
+
+	sess, err := ws.registry.Get(session.ID(sid))
+	if err != nil {
+		t.Fatalf("the connection's own session: %v", err)
+	}
+	gate := &observingGate{waiting: make(chan struct{})}
+	gated, ok := sess.(interface{ SetInputGate(sync.Locker) })
+	if !ok {
+		t.Fatal("a real session does not answer SetInputGate")
+	}
+	gated.SetInputGate(gate)
+	defer gated.SetInputGate(nil)
+
+	var (
+		mu      sync.Mutex
+		written int
+	)
+	if tapper, ok := sess.(interface{ SetInputTap(func(int)) }); ok {
+		tapper.SetInputTap(func(n int) {
+			// RECORDED UNDER THE GATE: the order reads the tap while it holds
+			// this same lock, so a byte noted after the unlock could still be
+			// read as "nothing typed".
+			if gate.mu.TryLock() {
+				gate.mu.Unlock()
+				t.Errorf("the tap was told about %d bytes after the gate was released", n)
+			}
+			mu.Lock()
+			written += n
+			mu.Unlock()
+		})
+	} else {
+		t.Fatal("a real session does not answer SetInputTap")
+	}
+
+	// The test holds the gate, as a write in flight does: the order cannot
+	// decide a swap until this releases.
+	gate.mu.Lock()
+	replied := make(chan struct{})
+	go func() {
+		defer close(replied)
+		jsonrpcCallWithID(t, conn, "session.intent", map[string]any{
+			"sessionId": sid, "accessEpoch": 1, "kind": "key", "payload": []byte("ab"),
+		}, 2)
+	}()
+	select {
+	case <-gate.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the intent never reached the session's input gate")
+	}
+	if calls := source.snapshot(); len(calls) != 0 {
+		t.Fatalf("the helper wrote %d intent(s) while the gate was held: the byte precedes the tap", len(calls))
+	}
+	gate.Unlock()
+	select {
+	case <-replied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held intent never completed")
+	}
+	if calls := source.snapshot(); len(calls) != 1 {
+		t.Fatalf("helper calls = %d, want 1", len(calls))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if written != 2 {
+		t.Fatalf("the tap counted %d bytes, want 2", written)
+	}
 }
 
 // A coordinator that cannot read the epoch states nothing rather than

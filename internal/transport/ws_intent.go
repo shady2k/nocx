@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/monoclock"
@@ -83,6 +84,17 @@ func validateSessionIntentRaw(raw json.RawMessage) string {
 	return ""
 }
 
+// inputGateOf returns the lock this session orders its input under, or nil when
+// no open order is racing it. The session carries the gate as an optional
+// method, exactly as it carries SetInputTap: a session with no order beside it
+// has nothing to order.
+func inputGateOf(sess any) sync.Locker {
+	if gated, ok := sess.(interface{ InputGate() sync.Locker }); ok {
+		return gated.InputGate()
+	}
+	return nil
+}
+
 type sessionIntentHandler struct {
 	source paneIntentSource
 	r      Responder
@@ -95,12 +107,32 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
 		return
 	}
-	if !h.state.has(session.ID(p.SessionID)) {
+	sess, ok := h.state.get(session.ID(p.SessionID))
+	if !ok {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: unknown sessionId"})
 		return
 	}
 	if h.source == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: session intent not wired"})
+		return
+	}
+	// INPUT ADMISSION AND THE SWAP DECISION ARE ONE CRITICAL SECTION (design
+	// §5.2, nocx-oalo1.8.8). The helper writes the byte before this reply
+	// lands, so the open order's input tap is still quiet while the byte is in
+	// flight; a `prompt_ready` in that window would close a shell somebody's
+	// input was released to. The gate is taken BEFORE the write and held until
+	// the byte is recorded, so the order cannot read "nothing typed" between
+	// the two, and no new intent can slip in before the order closes the shell
+	// it replaces.
+	gate := inputGateOf(sess)
+	if gate != nil {
+		gate.Lock()
+		defer gate.Unlock()
+	}
+	// The session may have been replaced while this intent waited for the
+	// gate. Do not hand input for the retired shell to the helper.
+	if closed, ok := sess.(interface{ InputClosed() bool }); ok && closed.InputClosed() {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "session.intent: session closed"})
 		return
 	}
 	// This is structured intent on the control plane, not PTY bytes. The
@@ -125,10 +157,8 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 	// and a quiet swap over a pane somebody was typing into is the defect this
 	// closes.
 	if result.BytesWritten > 0 {
-		if sess, ok := h.state.get(session.ID(p.SessionID)); ok {
-			if noter, ok := sess.(interface{ NoteInput(int) }); ok {
-				noter.NoteInput(result.BytesWritten)
-			}
+		if noter, ok := sess.(interface{ NoteInput(int) }); ok {
+			noter.NoteInput(result.BytesWritten)
 		}
 	}
 	raw, err := json.Marshal(sessionIntentResult{

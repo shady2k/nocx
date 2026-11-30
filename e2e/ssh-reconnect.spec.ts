@@ -83,6 +83,7 @@ import {
 import { readStand } from './stand'
 
 const TAB = '.nocx-tab'
+const PANE = '.pane.active'
 const EDITOR = '.pane.active .nocx-editor-input'
 const HEAD = '.pane.active [data-testid="connection-head"]'
 const INDICATOR = '.pane.active .ui-connection-indicator'
@@ -440,7 +441,18 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     const replacement = opened.at(-1)!
     expect(replacement.generation).toBeGreaterThan(0)
     expect(replacement.open.integrationMode).toBe('script')
-    expect(replacement.open.awaitsIntegration).toBe(true)
+    // `awaitsIntegration` IS A FACT ABOUT THIS OPEN, not about the method
+    // (ALX-2174): it is true only when the shell entered the integration axis
+    // at `starting`. A shell the open order proved before answering is already
+    // integrated here, and a plain fallback has no domain to wait for, so both
+    // answer false — and both are legitimate replacements. What must hold is
+    // that the field describes the NEW session the pane now shows, not the one
+    // the loss took.
+    expect(typeof replacement.open.awaitsIntegration).toBe('boolean')
+    expect(replacement.open.sessionId).not.toBe('')
+    await expect
+      .poll(async () => page.locator(PANE).getAttribute('data-session-id'))
+      .toBe(replacement.open.sessionId)
     expect(replacement.open.cwd).not.toBe('')
     expect(replacement.open.workspaceId).not.toBe('')
 

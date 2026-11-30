@@ -1114,6 +1114,12 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
     // if a shell executed it.
     const typed = 'echo "NOCX""-MAXSESS-$((6*7))"'
     const shown = await typeAtShownShell(page, typed)
+    // THE SHOWN SID IS A LIVE SESSION, whether it won as plain or came back
+    // through the no-channel offer's Reconnect. A hidden candidate must never
+    // be what "pane never opened" waited on (ALX-2174).
+    const shownSID = await page.locator(PANE).getAttribute('data-session-id')
+    expect(shownSID).not.toBeNull()
+    expect(await liveSessions(page)).toContain(shownSID)
     await expectInputLogged(stand.sshd, shown === 'plain' ? 'shell' : 'exec', typed)
     if (shown === 'plain') {
       // The hung rc keeps bash inside itself: the line is echoed and never

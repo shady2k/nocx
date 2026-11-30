@@ -252,7 +252,13 @@ package coordinator
 // window built against 51 has no subscriber for the method, so a live helper
 // install would run invisibly; a contract's text is part of this surface
 // (ADR-0104), so the number moves with it.
-const ProtocolVersion = 52
+//
+// 53 (nocx-oalo1.8.8): pane.connection's contract moved with the merged open
+// order — the attempt object and the fields the pane reads to decide a quiet
+// swap — while the committed fingerprint stayed at 52. A window built against
+// 52 reads an observation shape this build no longer promises, so the number
+// moves and the golden is written for the surface that is actually served.
+const ProtocolVersion = 53
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

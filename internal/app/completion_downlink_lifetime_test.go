@@ -369,7 +369,12 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheLocalRoute(t *tes
 
 	ctx := context.Background()
 	first := bootLocalAppOn(t, src)
-	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{Cols: 80, Rows: 24})
+	// THE PANE A REAL OPEN NAMES (nocx-oalo1.8.3.1): a carried-over row with
+	// no pane is never resumed — it may be a hidden candidate — so an
+	// acceptance about taking a LIVE session back must open the shape the
+	// renderer opens.
+	paneID := createPaneOverTheWire(t, first)
+	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{PaneID: paneID, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatalf("open a local pane through the shipped opener: %v", err)
 	}

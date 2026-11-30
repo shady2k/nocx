@@ -159,11 +159,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number. Version 39 adds shell readiness to the connection event and table;
-// neither peer may mistake a pending shell lease for an accepted channel.
+// number. Version 40 adds `close-claimed-session` to the session service; a
+// 39-helper answers `unknown_op` to it, so the two peers must never meet.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "39" {
-		t.Fatalf("helper protocol version = %q, want 39", Version)
+	if Version != "40" {
+		t.Fatalf("helper protocol version = %q, want 40", Version)
 	}
 }
 

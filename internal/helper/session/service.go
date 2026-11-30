@@ -570,7 +570,7 @@ func (s *Service) Ops() []string {
 	return []string{
 		proto.OpSpawn, proto.OpSpawnSSH, proto.OpSessions, proto.OpAttach, proto.OpAck,
 		proto.OpConfirmRows,
-		proto.OpDetach, proto.OpResize, proto.OpCloseSession, proto.OpSignal,
+		proto.OpDetach, proto.OpResize, proto.OpCloseSession, proto.OpCloseClaimedSession, proto.OpSignal,
 		proto.OpAdoptLifecycle, proto.OpLifecycleComplete, proto.OpLifecycleEntered, proto.OpScreen, proto.OpScreenCapture, proto.OpScreenResend, proto.OpReplay,
 		proto.OpSnapshot, proto.OpTarget, proto.OpIntent, proto.OpIntentStatus, proto.OpAccessBump,
 		proto.OpSetScrollback,
@@ -598,6 +598,8 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 		return host.SchemaFor(proto.ResizeParams{})
 	case proto.OpCloseSession:
 		return host.SchemaFor(proto.CloseSessionParams{})
+	case proto.OpCloseClaimedSession:
+		return host.SchemaFor(proto.CloseClaimedSessionParams{})
 	case proto.OpSignal:
 		return host.SchemaFor(proto.SignalParams{})
 	case proto.OpAdoptLifecycle:
@@ -883,6 +885,19 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 			return nil, err
 		}
 		return closedSession{drains: drains}, nil
+	case proto.OpCloseClaimedSession:
+		var p proto.CloseClaimedSessionParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		outcome, drains, err := s.closeClaimedSession(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return closedClaimedSession{
+			CloseClaimedSessionResult: proto.CloseClaimedSessionResult{Outcome: outcome},
+			drains:                    drains,
+		}, nil
 	case proto.OpSignal:
 		var p proto.SignalParams
 		if err := decode(params, &p); err != nil {
@@ -1870,6 +1885,118 @@ func (s *Service) closeSession(p proto.CloseSessionParams) (bool, error) {
 	return drained, hs.owner.terminationError()
 }
 
+// closeClaimedSession settles the spawn a durable claim recorded, by the key
+// that claim was written under (nocx-oalo1.8.7, design §5.2). It answers one of
+// proto's three outcomes and, for `closed`, whether ending that session ended
+// the daemon's last one.
+//
+// THE INTERVAL THIS MUST NOT ANSWER INSIDE: from the moment a spawn with this
+// key starts until the row it names has LEFT THE INVENTORY, `absent` is a lie —
+// a shell may be about to exist, or may exist and still be running. So the
+// answer waits, twice, on the states claimKey already keeps: `done` while the
+// spawn is in flight (it closes when the claim resolves or is released), and
+// `closed` while some other closer is ending the row the key named (it closes
+// only once the process is gone). Neither wait holds s.mu, and the caller's own
+// context is the only bound — a coordinator's restart pass supplies one, and a
+// context that ends here is answered `unknown`, never `absent`.
+//
+// THE CLOSE ITSELF IS THE ORDINARY ONE. closeSession is called with the row's
+// own id, so the key's closing end is the same critical section that deletes
+// the row and releases the claim (removeSession) — one closer, not a second
+// implementation that could drift from it. Nothing is spawned, and a key this
+// generation does not hold is never closed "by guess": another generation's
+// session is somebody else's, and the generation check below refuses to look.
+func (s *Service) closeClaimedSession(ctx context.Context, p proto.CloseClaimedSessionParams) (proto.ClaimOutcome, bool, error) {
+	if p.Key == "" {
+		// No key can ever be in the table: a spawn that minted none holds a
+		// claim on nothing (claimKey's own arm), so there is no request this
+		// could be racing.
+		return proto.ClaimOutcomeAbsent, false, nil
+	}
+	if p.Generation != s.generation {
+		// ONE PROCESS'S KEY TABLE. A key asked about in another generation
+		// names nothing here, and "nothing here" is not evidence the request
+		// is over — an older or newer daemon may still be holding it. Only
+		// the generation the claim was written to may answer `absent`, which
+		// is the whole reason the params carry a generation at all.
+		return proto.ClaimOutcomeUnknown, false, nil
+	}
+	for {
+		s.mu.Lock()
+		claim, held := s.keys[p.Key]
+		if !held {
+			s.mu.Unlock()
+			return proto.ClaimOutcomeAbsent, false, nil
+		}
+		switch {
+		case claim.session == "":
+			// IN FLIGHT. The retry that arrives mid-spawn must not be told
+			// the key is free; it is told which state to wait on and waits
+			// outside the lock.
+			done := claim.done
+			s.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return proto.ClaimOutcomeUnknown, false, nil
+			}
+			continue
+		case claim.closing:
+			// SOMEBODY IS ALREADY ENDING THE ROW THIS KEY NAMED (a spawn whose
+			// answer reached nobody, noteSpawnAnswer). The key becomes free
+			// only when the process is gone, which is what `closed` reports.
+			closed := claim.closed
+			s.mu.Unlock()
+			select {
+			case <-closed:
+			case <-ctx.Done():
+				return proto.ClaimOutcomeUnknown, false, nil
+			}
+			continue
+		}
+		hs, live := s.sessions[claim.session]
+		if !live {
+			// A CLAIM THAT NAMES NO ROW IS A CLAIM ON NOTHING — the same
+			// judgement claimKey makes, repaired the same way, so neither
+			// caller leaves the other a map entry it would have to tolerate.
+			if s.keys[p.Key] == claim {
+				delete(s.keys, p.Key)
+			}
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Unlock()
+		drained, err := s.closeSession(proto.CloseSessionParams{Session: hs.id})
+		if err == nil {
+			return proto.ClaimOutcomeClosed, drained, nil
+		}
+		if !errors.Is(err, ErrNoSuchSession) {
+			// THE CLOSER FAILED ON A ROW THIS GENERATION STILL HOLDS: the
+			// process would not be terminated, and removeSession deliberately
+			// keeps the record. The request is not known to be over, so the
+			// outcome is unknown and the error travels beside it for the log.
+			return proto.ClaimOutcomeUnknown, false, err
+		}
+		// THE ROW LEFT THE INVENTORY BETWEEN THE READ AND THE CLOSE — another
+		// closer (an explicit close, the TTL sweep, a budget eviction) won the
+		// race. Whether the KEY is over is a different question: the same
+		// critical section deletes both, so a key still present here belongs
+		// either to the claim this call was about (the row is gone but the
+		// invariant it relied on is not — never answer absent on a state
+		// nobody can explain) or to a NEW request that took the key the moment
+		// it was freed. Closing that would be closing somebody else's shell,
+		// and answering absent would licence a delete of its row, so the one
+		// honest answer is unknown.
+		s.mu.Lock()
+		_, still := s.keys[p.Key]
+		s.mu.Unlock()
+		if !still {
+			return proto.ClaimOutcomeAbsent, false, nil
+		}
+		return proto.ClaimOutcomeUnknown, false, nil
+	}
+}
+
 // removeSession is the one closer behind closeSession, the unclaimed-session
 // expiry sweep and eviction under budget pressure (nocx-isjh4): three
 // CALLERS of one closer, never three closers that could drift apart the way
@@ -2446,6 +2573,16 @@ type closedSession struct {
 	drains bool
 }
 
+// closedClaimedSession is close-claimed-session's answer as this service
+// returns it to the host: the typed result plus the one fact the answer's
+// WRITE decides. It is a second type rather than a shared one because the two
+// results are different shapes and folding them would make the response
+// observer switch on a union nothing declares.
+type closedClaimedSession struct {
+	proto.CloseClaimedSessionResult
+	drains bool
+}
+
 // ResponseWritten drains the daemon once the answer to the close that ended
 // its last session is on the wire (host.ResponseObserver).
 //
@@ -2459,6 +2596,14 @@ func (s *Service) ResponseWritten(_ context.Context, op string, result any, deli
 	switch op {
 	case proto.OpCloseSession:
 		if closed, ok := result.(closedSession); ok {
+			s.lifecycle.fireDrained(closed.drains)
+		}
+	case proto.OpCloseClaimedSession:
+		// THE SAME DRAIN AS close-session'S: settling a claim may end the
+		// last session this daemon holds exactly as an explicit close may, and
+		// stopping the daemon before the answer is on the wire would swallow
+		// the answer the caller is waiting for (closedSession's own comment).
+		if closed, ok := result.(closedClaimedSession); ok {
 			s.lifecycle.fireDrained(closed.drains)
 		}
 	case proto.OpSpawn, proto.OpSpawnSSH:

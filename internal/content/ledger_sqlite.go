@@ -224,12 +224,18 @@ func sessionPayload(sess Session) (string, error) {
 		// The complete route back (design §5.4), omitted when the open
 		// recorded none — "no route" and "an older row" stay one state.
 		Route *SessionRoute `json:"route,omitempty"`
+		// The install generation a durable spawn claim was written under
+		// (nocx-oalo1.8.7), omitted for every binding and for a claim whose
+		// coordinator could name none — "no generation" is a real state and
+		// is left to the age bound rather than guessed at.
+		ClaimGeneration string `json:"claimGeneration,omitempty"`
 		// The coordinator's lifecycle cursor (ADR-0077), omitted when
 		// the binding records none — "no record" and "offset 0" are
 		// two states a re-adopt must tell apart.
 		LifecycleApplied *uint64 `json:"lifecycleApplied,omitempty"`
 	}{
 		Generation:       sess.Generation,
+		ClaimGeneration:  sess.ClaimGeneration,
 		Host:             sess.Host,
 		Account:          sess.Account,
 		Pane:             sess.PaneID,

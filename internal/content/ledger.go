@@ -447,6 +447,25 @@ type Session struct {
 	// reference, and repeating that resolution is exactly what the person's
 	// own `ssh` does.
 	Route *SessionRoute
+	// ClaimGeneration is the helper INSTALL generation a durable spawn claim
+	// was written under (nocx-oalo1.8.7, design §5.2): the generation whose
+	// idempotency-key table the claim's request lives in, and therefore the
+	// only generation that may say whether that request is over.
+	//
+	// IT IS ON THE CLAIM AND NEVER ON A BINDING. A claim names a request —
+	// there is no session id yet — and its row is exactly the `claimSpawn`
+	// row whose Host, Account and Generation are deliberately empty so
+	// reconciliation can tell a claim from a binding. Filling Generation in
+	// "as the session will have it" would erase that distinction; this field
+	// carries the one fact the claim's closing end needs without pretending
+	// the claim knows a session.
+	//
+	// Empty is legitimate and means the coordinator could not name the
+	// generation it was about to ask (no helper installed). Such a claim is
+	// never asked about by key and waits for the age bound — the conservative
+	// half of the same decision: nobody may answer "is it over" for a
+	// generation nobody recorded.
+	ClaimGeneration string
 	// LifecycleApplied is the coordinator's own lifecycle cursor (ADR-0077):
 	// the helper's lifecycle stream offset one past the last frame whose
 	// effect this coordinator stored. A binding records it at 0 — the leg is

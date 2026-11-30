@@ -207,6 +207,19 @@ type Config struct {
 	// the same list after the one conversion that turns a config into it.
 	// A caller with a config leaves this empty.
 	Options []ssh.ConnectOption
+	// Hidden marks a session the OPEN ORDER spawned but has not shown
+	// (design §5.2, nocx-oalo1.8.7): a candidate of a race the pane has not
+	// decided yet. It is in this registry because its lifecycle leg is
+	// already writing against it and its helper session is real, but it is
+	// not a session any client may see or attach to until Publish makes it
+	// the pane's.
+	//
+	// FALSE IS THE SHAPE OF EVERY OTHER SESSION, and that is why it is a
+	// field a caller may set rather than a second constructor: a re-adoption,
+	// a single-spawn open and every session the backend opens itself are
+	// published the moment they exist, and only the order's two attempts are
+	// born invisible.
+	Hidden bool
 }
 
 // clientSize is the geometry this config reports, as one value. One reader
@@ -641,6 +654,7 @@ func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
 		writeDone: make(chan struct{}),
 	}
 	s.startWriteLoop()
+	s.published.Store(!cfg.Hidden)
 
 	r.mu.Lock()
 	r.sessions[id] = s
@@ -696,6 +710,7 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),
 	}
+	s.published.Store(!cfg.Hidden)
 	r.mu.Lock()
 	if _, exists := r.sessions[id]; exists {
 		r.mu.Unlock()
@@ -729,6 +744,25 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 // No lock: the field is written once, by newReg, before the registry is
 // reachable, and never again.
 func (r *Reg) InstanceID() InstanceID { return r.instanceID }
+
+// Publish makes a session an open order spawned visible to every client-facing
+// surface (nocx-oalo1.8.7, design §5.2). It is idempotent and one-way: a
+// published session cannot be hidden again, because the transition is "the
+// order showed this shell" and the pane's own teardown is what ends it.
+//
+// The session must still be here: a candidate the order closed before showing
+// (the plain shell won) answers not-found, which is the caller's signal that
+// there is nothing to publish.
+func (r *Reg) Publish(id ID) error {
+	r.mu.Lock()
+	s, ok := r.sessions[id]
+	r.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("session not found: %s", id)
+	}
+	s.published.Store(true)
+	return nil
+}
 
 func (r *Reg) Get(id ID) (Session, error) {
 	r.mu.Lock()
@@ -1111,7 +1145,14 @@ func SSHOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 // composition root records a process the backend opened for this session.
 // Zero means that this session has no backend-owned process.
 type realSession struct {
-	id           ID
+	id ID
+	// published answers whether a client-facing surface may see this session
+	// (nocx-oalo1.8.7). An open-order candidate is born false and Publish is
+	// the only thing that flips it; every other session is born true, which is
+	// the zero-value policy stated at Config.Hidden. Atomic because Publish
+	// runs on the opener's goroutine while `sessions.live` reads it on a
+	// client's, and there is no lock shared by the two.
+	published    atomic.Bool
 	identity     Identity // the incarnation identity: instance + epoch, immutable
 	parent       Ref      // who opened this session; zero for a root. Written once, at construction, and never again — there is no setter, and Parent hands out a copy
 	kind         Kind
@@ -1222,8 +1263,15 @@ type writeResult struct {
 	err error
 }
 
-func (s *realSession) ID() ID              { return s.id }
-func (s *realSession) Identity() Identity  { return s.identity }
+func (s *realSession) ID() ID             { return s.id }
+func (s *realSession) Identity() Identity { return s.identity }
+
+// Published reports whether a client-facing surface may see this session
+// (nocx-oalo1.8.7). It is not part of the Session interface on purpose: only an
+// open order's candidate is ever unpublished, and the surfaces that must filter
+// it are in another package, so they assert this optional method rather than
+// every double in the tree growing a method it would answer true to anyway.
+func (s *realSession) Published() bool     { return s.published.Load() }
 func (s *realSession) Parent() (Ref, bool) { return s.parent, !s.parent.Zero() }
 func (s *realSession) Kind() Kind          { return s.kind }
 func (s *realSession) PaneID() string      { return s.paneID }

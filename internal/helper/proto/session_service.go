@@ -67,6 +67,28 @@ const (
 	// OpCloseSession deliberately ends one helper-hosted session and removes it
 	// from the inventory.
 	OpCloseSession = "close-session"
+	// OpCloseClaimedSession asks this generation to end whatever session the
+	// caller's IDEMPOTENCY KEY still names, without naming a session at all
+	// (nocx-oalo1.8.7, design §5.2).
+	//
+	// WHY IT IS A SECOND OP AND NOT A FIELD ON close-session. Every shape on
+	// this wire is `additionalProperties: false`, so a `key` field added to
+	// CloseSessionParams is a payload an older generation REJECTS — the
+	// caller would be told `bad_params` about a well-formed request. A new op
+	// is one it answers `unknown_op` to, which a coordinator already reads as
+	// "this machine's helper is older than this app", and the claim is then
+	// left standing for a later start, exactly as this op's own answers say.
+	//
+	// WHY IT EXISTS AT ALL. A coordinator writes the pane's claim durably
+	// before the spawn (SpawnParams.IdempotencyKey), and it dies between that
+	// write and the binding for every reason a process dies. On the next start
+	// the row names a REQUEST — not a session — so no inventory can judge it,
+	// and if the spawn DID reach the helper a shell is running that nothing
+	// will ever claim. The helper is the only party that can answer "is the
+	// request this key named still running", and it answers by settling it:
+	// the session that key resolved to is ended through the same closer
+	// close-session uses, and the key is free.
+	OpCloseClaimedSession = "close-claimed-session"
 	// OpSignal sends one signal to the session's process group.
 	OpSignal = "signal"
 	// OpAdoptLifecycle hands a REPLACING coordinator the lifecycle launch the
@@ -226,6 +248,66 @@ type CloseSessionParams struct {
 
 // CloseSessionResult is empty; success is the answer that the session ended.
 type CloseSessionResult struct{}
+
+// CloseClaimedSessionParams asks one generation to settle the spawn a durable
+// claim recorded, by the key that claim was written under.
+//
+// IT NAMES NO SESSION, and that is the whole point: the coordinator that wrote
+// the claim never learned the id the helper minted, because it died (or lost
+// the answer) before the spawn's reply reached it. The key is the only name the
+// two parties share.
+type CloseClaimedSessionParams struct {
+	// Generation is the INSTALL generation whose key this is — the same value
+	// HostSessionID.Generation carries elsewhere on this service, and NOT the
+	// numeric runtime incarnation beside it. The keys table is per process, so
+	// a key asked about in the wrong generation names nothing that generation
+	// can confirm; the answer for that case is `unknown`, never `absent`,
+	// because "this process has never heard of your key" is not evidence that
+	// the request is over — an older or newer generation may still be holding
+	// it, and only the one it was written to may say so.
+	Generation GenerationID `json:"generation"`
+	// Key is the caller's idempotency key, opaque here as it is on `spawn`.
+	// The schema bounds it to the same length a spawn enforces: a key longer
+	// than that can never have been taken, so the lookup would only miss — and
+	// a miss is `absent`, which is a truthful answer about a request no spawn
+	// could have made.
+	Key string `json:"key"`
+}
+
+// ClaimOutcome is the closed set of answers close-claimed-session can give.
+// Each is a different fact, and none may be inferred from another:
+//
+//	closed   the key resolved to a session IN THIS GENERATION and that session
+//	         has been ended through the ordinary closer. The request is over
+//	         and the claim may be removed.
+//	absent   this generation has no key, and no request under it is running
+//	         here: the spawn never reached us, or it failed, or the session it
+//	         made was closed and the key released. Also final — but only after
+//	         the wait below, never while a spawn could still be in flight.
+//	unknown  this helper cannot confirm the request is over: the generation is
+//	         not this one, or the wait the caller allowed ran out while a
+//	         spawn was in flight, or a session the key names was being closed
+//	         by somebody else. NEVER a licence to drop a claim — the next
+//	         start asks again, and the age bound is the last resort.
+type ClaimOutcome string
+
+const (
+	// ClaimOutcomeClosed is a session this key held in this generation, now
+	// ended by this request.
+	ClaimOutcomeClosed ClaimOutcome = "closed"
+	// ClaimOutcomeAbsent is a key no request in this generation is running
+	// under, answered only after an in-flight spawn (if any) has finished.
+	ClaimOutcomeAbsent ClaimOutcome = "absent"
+	// ClaimOutcomeUnknown is the honest refusal to judge.
+	ClaimOutcomeUnknown ClaimOutcome = "unknown"
+)
+
+// CloseClaimedSessionResult is the outcome, and it is always present: a caller
+// that guessed which of the three it got from an empty object would be reading
+// its own hope, not the helper's answer.
+type CloseClaimedSessionResult struct {
+	Outcome ClaimOutcome `json:"outcome"`
+}
 
 // SignalParams sends Signal to a process group of the session.
 type SignalParams struct {

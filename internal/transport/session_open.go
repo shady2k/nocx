@@ -764,6 +764,18 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 	return route
 }
 
+// ClaimGenerationNamer is the optional half of HelperSessionOpener: the
+// install generation this machine's helper will spawn under, named BEFORE the
+// spawn so the claim row can record it (nocx-oalo1.8.7, design §5.2).
+//
+// It is optional rather than a second method on the interface because the fact
+// is only needed by the restart pass, and an opener that cannot name one still
+// opens panes: its claims simply carry no generation and wait for the age
+// bound, which is the same answer a claim written by an older build gets.
+type ClaimGenerationNamer interface {
+	ClaimGeneration() string
+}
+
 // claimSpawn writes the pane's durable claim on the spawn it is about to ask
 // for, and answers with the idempotency key the spawn will carry (L7).
 //
@@ -801,6 +813,17 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 		return "", refuse(-32603, "the pane's claim on this session could not be minted: "+err.Error())
 	}
 	key := "spawn-" + hex.EncodeToString(raw[:])
+	// THE GENERATION THE CLAIM IS ASKED ABOUT BY (nocx-oalo1.8.7). A restart
+	// that inherits this row must ask the generation whose key table holds it,
+	// and that is a fact only available here, before the spawn: the helper may
+	// be replaced (or the build updated) before anybody comes back for the
+	// claim. Empty when the opener cannot name one — a build with no local
+	// helper installed — and such a claim is never asked about, because no
+	// generation can be asked on its behalf.
+	claimGeneration := ""
+	if namer, ok := o.helper.(ClaimGenerationNamer); ok {
+		claimGeneration = namer.ClaimGeneration()
+	}
 	// Host, Account and Generation are deliberately EMPTY. They say which
 	// helper owns an id space, and this row names no session id at all — it
 	// names a request. Filling them in with this machine's own generation
@@ -812,9 +835,10 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 	// the open that resolved the pane's workspace, and re-deriving it later
 	// would be a second answer to which workspace a session belongs to.
 	if err := o.ledger.CreateSession(ctx, content.Session{
-		ID:          key,
-		WorkspaceID: workspaceID,
-		PaneID:      cfg.PaneID,
+		ID:              key,
+		WorkspaceID:     workspaceID,
+		PaneID:          cfg.PaneID,
+		ClaimGeneration: claimGeneration,
 	}); err != nil {
 		// The claim is not optional and a failure is not a degrade: without
 		// it the spawn below would be the live PTY nothing claims, which is
@@ -828,9 +852,10 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, work
 		// would make the helper answer the fallback with the shell the
 		// integrated attempt already made.
 		if err := o.ledger.CreateSession(ctx, content.Session{
-			ID:          key + "-plain",
-			WorkspaceID: workspaceID,
-			PaneID:      cfg.PaneID,
+			ID:              key + "-plain",
+			WorkspaceID:     workspaceID,
+			PaneID:          cfg.PaneID,
+			ClaimGeneration: claimGeneration,
 		}); err != nil {
 			o.releaseClaim(ctx, key)
 			return "", fmt.Errorf("recording the pane's claim on the plain shell: %w", err)

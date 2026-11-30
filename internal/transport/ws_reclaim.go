@@ -148,6 +148,36 @@ func (s *WSServer) instanceIdentity() session.InstanceID {
 	return s.registry.InstanceID()
 }
 
+// publishedSession is the optional half of a session that says whether a
+// client-facing surface may see it (nocx-oalo1.8.7). It is an assertion rather
+// than a Session method so only the registry implementation carries it, and a
+// session type that knows nothing of open orders reads as published — which is
+// what every session but an order's candidate is.
+type publishedSession interface {
+	Published() bool
+}
+
+// sessionPublished is the ONE predicate every outward projection of the
+// registry asks before it names a session, and the hidden candidate of an open
+// order is what it exists for (design §5.2). While the order races, the
+// candidate is a real helper session with a real lifecycle leg; it is not yet a
+// session the pane shows, and a fresh window that could see it in
+// `sessions.live` or attach to it by id would be racing the order from outside.
+//
+// A NIL SESSION IS NOT PUBLISHED — every caller treats nil as "no such session"
+// already — and a session type without the method is, because the alternative
+// (an interface method every double must grow) would make every test's session
+// assert something it has no opinion about.
+func sessionPublished(sess session.Session) bool {
+	if sess == nil {
+		return false
+	}
+	if typed, ok := sess.(publishedSession); ok {
+		return typed.Published()
+	}
+	return true
+}
+
 // ringOwner is the transport-owned half of an answer about a live session: its
 // replay ring and who is currently attached to it. Declared as the narrow seam
 // the sessions.live handler needs rather than taken as the whole server — the
@@ -184,6 +214,12 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 		live := svc.List()
 		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live))}
 		for _, sess := range live {
+			if !sessionPublished(sess) {
+				// A hidden open-order candidate is the order's to show, never a
+				// list's to reveal: it has no pane until Show, and a client that
+				// saw it here could attach to a shell the pane has not chosen.
+				continue
+			}
 			ident := sess.Identity()
 			entry := liveSessionResult{
 				SessionID:    string(sess.ID()),

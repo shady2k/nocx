@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/vault"
 )
 
@@ -46,6 +48,77 @@ type sessionInventory interface {
 	// LiveSessions is the ids this generation reports. An error is NEVER a
 	// verdict: the caller turns it into `unknown` with a cause.
 	LiveSessions(ctx context.Context) (map[string]struct{}, error)
+}
+
+// claimedSessionCloser is the optional half of a sessionReadopter: it can ask
+// the generation a durable claim named whether the request that claim recorded
+// is over (nocx-oalo1.8.7, design §5.2). It is asserted rather than added to
+// sessionReadopter because it answers about a CLAIM and not about a session —
+// the readopter's own three answers are all about id spaces — and because a
+// readopter built without a local route has nothing to ask on this machine's
+// behalf, which is the state every double that predates the claims is in.
+type claimedSessionCloser interface {
+	CloseClaimedSession(ctx context.Context, generation, key string) (helperclient.ClaimOutcome, error)
+}
+
+// isSpawnClaim reports whether a carried-over row names a REQUEST rather than a
+// session: it records the install generation it was written under
+// (ClaimGeneration) and no session id space of its own (Generation), which is
+// the distinction claimSpawn's own comment makes by leaving the binding fields
+// empty. A claim is never judged by an inventory and never re-adopted.
+func isSpawnClaim(p content.PendingSession) bool {
+	return p.Generation == "" && p.ClaimGeneration != ""
+}
+
+// reconcileSpawnClaims settles every durable claim the previous incarnation
+// left behind, and the work is proportional to the number of them — on a
+// healthy host, zero or one. There is no inventory scan in it and no new
+// deadline: each ask carries the readopt pass's own per-attempt bound.
+//
+// THIS IS THE ONE PATH THAT MAY REMOVE A CLAIM, and both its ends are named:
+// the row exists from before the spawn's first irreversible effect until the
+// helper whose generation it records has CONFIRMED that no request under the
+// key is running. `closed` and `absent` are those confirmations. `unknown`, a
+// refused connection, and a generation that answers `unknown_op` (an older
+// helper) are all "not confirmed" and leave the row exactly as it was — the
+// next start asks again, and the age bound is the last resort.
+func reconcileSpawnClaims(
+	ctx context.Context,
+	rec content.SessionReconciler,
+	closer claimedSessionCloser,
+	pending []content.PendingSession,
+) {
+	// THE EXCHANGE'S OWN LOGGER, not one handed in: every line below is about
+	// this start's attempt at this row, and log.From carries the module and
+	// the trace a later reader needs to find the rest of the pass.
+	logger := log.From(ctx)
+	for _, p := range pending {
+		if !isSpawnClaim(p) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, readoptAttemptTimeout)
+		outcome, err := closer.CloseClaimedSession(attemptCtx, p.ClaimGeneration, p.SessionID)
+		cancel()
+		switch {
+		case err != nil:
+			logger.Debug("a durable spawn claim could not be settled; it stays for a later start",
+				"claim", p.SessionID, "generation", p.ClaimGeneration, "error", err)
+		case outcome == helperclient.ClaimClosed || outcome == helperclient.ClaimAbsent:
+			if dropErr := rec.DropSpawnClaim(ctx, p.SessionID); dropErr != nil {
+				logger.Warn("a settled spawn claim could not be removed",
+					"claim", p.SessionID, "outcome", string(outcome), "error", dropErr)
+				continue
+			}
+			logger.Info("a durable spawn claim was settled with the helper that held it",
+				"claim", p.SessionID, "outcome", string(outcome))
+		default:
+			logger.Debug("a durable spawn claim is not confirmed over; it stays",
+				"claim", p.SessionID, "generation", p.ClaimGeneration, "outcome", string(outcome))
+		}
+	}
 }
 
 // generationOwnedInventory identifies the helper generation this inventory
@@ -87,6 +160,18 @@ func reconcileSessions(
 		return
 	}
 
+	// CLAIMS FIRST, AND BEFORE ANY INVENTORY IS ASKED (nocx-oalo1.8.7). A claim
+	// names a request, not a session, so nothing below can judge it — and the
+	// helper that holds the key table is the only party that can say whether
+	// the shell such a request may have started exists. Settling it here, at
+	// startup and before the server listens, is what keeps a live PTY nobody
+	// claims from being inherited by every later start.
+	if readopt != nil {
+		if closer, ok := readopt.(claimedSessionCloser); ok {
+			reconcileSpawnClaims(ctx, rec, closer, pending)
+		}
+	}
+
 	// Answers are memoized per inventory, but an inventory is queried only
 	// after a pending session's persisted generation has selected it. This
 	// ordering is the safety property: asking a helper about another
@@ -120,6 +205,14 @@ func reconcileSessions(
 	}
 
 	for _, p := range pending {
+		if isSpawnClaim(p) {
+			// A CLAIM IS NOT A SESSION. It has no id space, so no inventory
+			// owns it, and `unknown` here would put "a command may still be
+			// running" in front of a person for a request nobody ever named.
+			// Its own pass above is where its fate is decided; a claim that
+			// could not be settled stays carried over and is asked about again.
+			continue
+		}
 		j := content.SessionJudgement{SessionID: p.SessionID}
 		owner := -1
 		matches := 0

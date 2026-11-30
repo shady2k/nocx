@@ -571,6 +571,11 @@ test('a shell somebody typed into keeps the plain shell and offers the blocks on
 
     // THE PRESS OPENS A NEW SHELL OVER THE INTEGRATION, and its blocks work.
     await switchToBlocks.click()
+    const confirm = page
+      .getByRole('dialog')
+      .filter({ hasText: 'Switch to blocks and end 1 shell(s)?' })
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: 'Switch to blocks', exact: true }).click()
     const marker = `typed-then-blocks-${Date.now()}`
     await runAtComposer(page, `echo ${marker}`)
     const block = page.locator(BLOCKS, { hasText: marker }).first()

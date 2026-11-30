@@ -16639,6 +16639,72 @@ describe('a Reconnect press that ends plain shells', () => {
   const headButton = (tab: Pane): HTMLButtonElement =>
     tab.pane.querySelector<HTMLButtonElement>('[data-testid="connection-head"] .ui-button')!
 
+  it('confirms switch to blocks before adopting a new integrated shell', async () => {
+    const client = makeClient()
+    const replacement = makeSession({ awaitsIntegration: true })
+    replacement.sessionId = 'switch-to-blocks-shell'
+    client._reconnectPane.mockResolvedValue(replacement)
+    const { content, tab, ed, view, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+      })
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Switch to blocks')
+      button.click()
+      await vi.waitFor(() =>
+        expect(dialog()?.textContent).toContain('Switch to blocks and end 1 shell(s)?'),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+      ).toEqual([])
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(
+          client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+        ).toHaveLength(1),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.find((call) => call[0] === 'pane.reconnect')?.[1],
+      ).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      integrationHandler(
+        client,
+        replacement,
+      )({ sessionId: replacement.sessionId, status: 'integrated', shell: '/bin/bash' })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: replacement.sessionId,
+        lane: 'switch-lane',
+        lifecycle: 'prompt_ready',
+        domain: 'switch-domain',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      await vi.waitFor(() => expect(content.shellState).toBe('integrated'))
+      tab.setActive(true)
+      ed.insertText('echo switched')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo switched', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
   it('asks once, naming the count, and presses only on the answer', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(

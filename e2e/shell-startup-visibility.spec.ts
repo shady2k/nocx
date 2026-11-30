@@ -116,12 +116,37 @@ test('a command submitted during shell startup has a visible running block', asy
     const pane = page.locator('#pane-2')
     const checking = pane.getByRole('status', { name: CHECKING })
     const editor = pane.locator('.nocx-editor-input')
+    // THE PANE'S OWN ACCOUNT OF WHICH SHELL IT SHOWS (design §5.2): `plain:*`
+    // while the attempt is still racing, `integrated:none` after the quiet
+    // swap. It is the observable the neighbouring order rows read.
+    const head = pane.locator('[data-testid="connection-head"]')
     await editor.focus()
     await editor.fill(COMMAND)
     await expect(editor).toHaveText(COMMAND)
     await expect(checking).toBeVisible({ timeout: 0 })
     await page.keyboard.press('Enter')
+
+    // HELD, NOT SENT. The composer gave the line up and nothing reached the
+    // plain shell the pane is showing: no block, no running header. This is
+    // the whole boundary the spec exists for — a startup submit is not early
+    // input, and the order must not count it as one.
+    await expect(editor).toHaveText('')
+    await expect(pane.locator('.cmd-block')).toHaveCount(0)
+    await expect(pane.locator('.ui-process-bar')).toHaveCount(0)
+
+    // The startup chain may run now. In CI the integrated shell proves its
+    // prompt only after the order's pause, so the plain shell is what the pane
+    // has; the proved shell replaces it quietly once it is done.
     writeFileSync(startupRelease, '')
+    await expect(head).toHaveAttribute('data-attempt', /^plain:/, { timeout: 120_000 })
+    await expect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 180_000 })
+
+    // THE LINE IS THE PERSON'S DRAFT AGAIN, in the shell that replaced the one
+    // it was held for — never written into either shell on its own.
+    await expect(editor).toBeVisible()
+    await expect(editor).toHaveText(COMMAND)
+    await editor.focus()
+    await page.keyboard.press('Enter')
 
     await expect(pane.locator('.cmd-header[data-variant="running"] .ui-spinner')).toBeVisible()
     await expect(pane.locator('.ui-process-bar')).toHaveCount(0)

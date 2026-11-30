@@ -38,7 +38,7 @@
       "func": "github.com/shady2k/nocx/internal/session.realSession.ExitOutcome",
       "object": "golang.org/x/crypto/ssh.ExitError",
       "count": 1,
-      "reason": "the coordinator's session registry decides a session's exit cause from whatever channel carried it — a session fact, not a connection fact — and its *gossh.ExitError branch predates helper-hosted sessions: no WaitErr the coordinator holds answers one today (LocalPty answers *exec.ExitError, the helper client its ExitStatus DTO), so whether that branch is reachable is stage 4's to settle. The helper's own reads moved into sshconn.Exit (nocx-oalo1.4.2)."
+      "reason": "the coordinator's session registry decides a session's exit cause from whatever channel carried it \u2014 a session fact, not a connection fact \u2014 and its *gossh.ExitError branch predates helper-hosted sessions: no WaitErr the coordinator holds answers one today (LocalPty answers *exec.ExitError, the helper client its ExitStatus DTO), so whether that branch is reachable is stage 4's to settle. The helper's own reads moved into sshconn.Exit (nocx-oalo1.4.2)."
     },
     {
       "rule": "net-dial",
@@ -46,7 +46,31 @@
       "func": "github.com/shady2k/nocx/internal/httppolicy.Local",
       "object": "net.Dialer",
       "count": 1,
-      "reason": "the local Route constructor every request dials through, the SSH lease included; it leaves when the carrier owns channels (design §5.1.2)"
+      "reason": "the local Route constructor every request dials through, the SSH lease included; it leaves when the carrier owns channels (design \u00a75.1.2)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/installfaults.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.refuseExec",
+      "object": "golang.org/x/crypto/ssh.Channel",
+      "count": 1,
+      "reason": "the fault fixture REFUSES a session channel the way a read-only mount does (design \u00a710), so it answers on the wire itself; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/installfaults.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.refuseExec",
+      "object": "golang.org/x/crypto/ssh.Marshal",
+      "count": 1,
+      "reason": "the same refusal, marshalled into the wire's own status packet; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/main.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.serveConn",
+      "object": "golang.org/x/crypto/ssh.Prohibited",
+      "count": 1,
+      "reason": "the fixture's MaxSessions answer (design \u00a710's Shell row): the sshd's own \"administratively prohibited\"; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
     },
     {
       "rule": "xcrypto-ssh-import",
@@ -54,7 +78,7 @@
       "func": "github.com/shady2k/nocx/internal/helper/sshdial.DialDirectTCP",
       "object": "golang.org/x/crypto/ssh.Client",
       "count": 1,
-      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design §5.1.1)"
+      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design \u00a75.1.1)"
     },
     {
       "rule": "xcrypto-ssh-import",
@@ -62,7 +86,7 @@
       "func": "github.com/shady2k/nocx/internal/helper/sshdial.ListenRemoteTCP",
       "object": "golang.org/x/crypto/ssh.Client",
       "count": 1,
-      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design §5.1.1)"
+      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design \u00a75.1.1)"
     },
     {
       "rule": "xcrypto-ssh-import",
@@ -70,7 +94,7 @@
       "func": "github.com/shady2k/nocx/internal/helper/sshdial.ListenRemoteUnix",
       "object": "golang.org/x/crypto/ssh.Client",
       "count": 1,
-      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design §5.1.1)"
+      "reason": "the helper's channel dialer (direct-tcpip and remote listens): a transport use that internal/helper/sshconn's carrier takes over (design \u00a75.1.1)"
     }
   ]
 }

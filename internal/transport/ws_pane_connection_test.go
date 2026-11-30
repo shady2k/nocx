@@ -450,6 +450,40 @@ func TestShellRetryContractKeepsFailureSeparateFromConnection(t *testing.T) {
 	validateJSON(t, schema, raw, "retained shell refusal after transport failure")
 }
 
+// TestTheOpenOrdersNewShellOfferIsAConnectedOffer (design §5.2, nocx-oalo1.8.4).
+//
+// The open order adds exactly one press to a HEALTHY connection: a plain shell
+// whose integrated attempt proved itself behind it offers a new shell over that
+// integration, and the pane's own shell ends with it. Two members make that
+// shape, and the schema admits neither alone — a connected observation with a
+// non-zero offer and no proved candidate is still refused, which is what keeps
+// "a healthy connection's button" meaning one thing.
+func TestTheOpenOrdersNewShellOfferIsAConnectedOffer(t *testing.T) {
+	schema := loadSchema(t, "pane.connection.schema.json")
+	p := paneConnectionStates()["connected"]
+	p.SessionID = ""
+	p.Attempt = PaneConnectionAttempt{Shown: "plain", Candidate: "ready"}
+	p.Reconnect = &PaneConnectionReconnect{EndsShells: 1}
+	raw, _ := json.Marshal(p)
+	validateJSON(t, schema, raw, "the open order's new-shell offer")
+
+	// The candidate has not proved itself yet: nothing to take, nothing to
+	// offer.
+	p.Attempt.Candidate = "trying"
+	raw, _ = json.Marshal(p)
+	if validateJSONErr(schema, raw) == nil {
+		t.Fatal("a connected transport offered a new shell over a candidate still being tried")
+	}
+	// A proved candidate whose press claimed to end no shell is not this offer
+	// either: it opens a shell and the one on screen goes.
+	p.Attempt.Candidate = "ready"
+	p.Reconnect.EndsShells = 0
+	raw, _ = json.Marshal(p)
+	if validateJSONErr(schema, raw) == nil {
+		t.Fatal("the new-shell offer claimed to end no shell")
+	}
+}
+
 func TestShellFailureContractRejectsStrandedOrAdoptedPane(t *testing.T) {
 	schema := loadSchema(t, "pane.connection.schema.json")
 	for _, state := range []string{"connected", "failed"} {

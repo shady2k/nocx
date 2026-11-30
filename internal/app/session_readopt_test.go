@@ -368,6 +368,15 @@ type coordinator struct {
 
 func newCoordinator(t *testing.T, provider *fakeLaneProvider) *coordinator {
 	t.Helper()
+	// A COORDINATOR STAND ALWAYS SERVES A FAR HELPER, so its lane provider
+	// needs a peer: the fixture dials the daemon on a fake lane, and a lane
+	// with no peer calls a nil function the moment the supervisor's dial wins
+	// its race against the test's cleanup. Callers that want no far helper use
+	// newCoordinatorWithoutFar; this one fills the peer here, at the one owner,
+	// rather than making every test remember a field it does not read.
+	if provider.peer == nil {
+		provider.peer = helperPeerWithoutSession(t)
+	}
 	c := newCoordinatorWithoutFar(t, provider)
 	serveFarShellFixture(t, c.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"})
 	return c

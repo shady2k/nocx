@@ -1038,6 +1038,11 @@ func New(opts ...Option) (*App, error) {
 	// helper's connection-state events.
 	farConns := newFarHelperConnections()
 	localOpener.farConnections = farConns
+	// THE BACKGROUND ROW (ADR-tyekqwf3): one table, handed to both parties.
+	// farhelper publishes the attempt it alone owns; the transport keeps the
+	// live rows and replays them to a socket that registers, so a reconnect
+	// during an install shows the row again without waiting for progress.
+	operationRows := transport.NewOperationRows()
 	farHelpers := farhelper.New(farhelper.Config{
 		Connections: farConns,
 		Modes:       hostModes,
@@ -1045,6 +1050,7 @@ func New(opts ...Option) (*App, error) {
 		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
 		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
 		Dial:        &farHelperDial{over: overHelper, log: slogger},
+		InstallRows: farHelperInstallRows{rows: operationRows},
 		Log:         log.NewSlogAdapter(slogger),
 	})
 	helperFactory := helperGitFactory(farHelpers, func() *panedriver.Driver { return localOpener.paneConnections() })
@@ -1638,6 +1644,10 @@ func New(opts ...Option) (*App, error) {
 		// Before this line the revealer was nil in the shipped app and
 		// "Show in Finder" raised a danger toast on every use.
 		transport.WithFilesRevealer(filesRevealer),
+		// The same background-row table farhelper publishes into (above), so
+		// the party that starts the work and the party that reconciles a new
+		// socket share one answer rather than two.
+		transport.WithOperationRows(operationRows),
 	}
 	// The lifecycle publication boundary (ADR-0024 decision 7, bead
 	// nocx-u7uh.5): one kernel, one publisher, and the transport as its
@@ -1791,7 +1801,23 @@ func New(opts ...Option) (*App, error) {
 	// so it is not handed out as a place to keep one.
 	if _, stubbed := contentDB.(*content.Stub); !stubbed {
 		helperReg.lifecycleCursors = contentDB.Ledger()
+		helperReg.bindings = contentDB.Ledger()
+		// The far route's binding writer is the same ledger as its cursor
+		// store, and it must be the same ledger for the same reason the local
+		// route's binder is: a spawned far helper's session row is what the
+		// cursor's prompt_ready frame applies to, so the row has to exist
+		// before the lifecycle leg starts (design §5.2, nocx-oalo1.8.8). With
+		// this nil the far spawn's BindSpawnedSession was never called in a
+		// shipped build at all — the field existed, the wiring did not, and
+		// every serving far helper's open fell back to plain SSH three seconds
+		// after it had already proven its domain.
 		localOpener.lifecycleCursors = contentDB.Ledger()
+		// THE OPEN ORDER'S BINDING WRITES, on the same store and only here
+		// (design §5.2, nocx-oalo1.8.3): the hidden candidate's row must exist
+		// before its lifecycle leg starts, and a quiet swap moves the pane
+		// between rows in one transaction. The stub records nothing, so it is
+		// not handed out as a place to bind either.
+		localOpener.binder = contentDB.Ledger()
 	}
 	// Raised the moment the coordinator begins stopping (Shutdown): a
 	// lifecycle frame arriving after it is left for the next coordinator,
@@ -2186,6 +2212,11 @@ func New(opts ...Option) (*App, error) {
 	// built before the transport existed — the same late-binding every other
 	// opener seam below gets (nocx-zg3k3.2.2's publish).
 	localOpener.publishScreen = tp.PublishScreenFrame
+	// THE QUIET SWAP'S TRANSPORT HALF (design §5.2, nocx-oalo1.8.8): bound here
+	// for the same reason every other opener seam is — the opener is built
+	// before the transport exists, and the swap runs after the open has
+	// answered.
+	localOpener.adoptSwappedShell = tp.AdoptSwappedShell
 	helperReg.publishScreen = tp.PublishScreenFrame
 	localOpener.publishEffect = tp.PublishSessionEffect
 	localOpener.blockRows = tp
@@ -2202,6 +2233,15 @@ func New(opts ...Option) (*App, error) {
 	// frame that caused it.
 	paneConns.SetAction(func(ctx context.Context, paneID string, binding uint64) error {
 		return tp.ReconnectPane(ctx, paneID, binding)
+	})
+	// "SWITCH TO BLOCKS" IS NOT A RECONNECT (ADR-bdq2sbjy; nocx-oalo1.8.8).
+	// The shell on screen is alive, so asking the helper to take it back would
+	// answer the same session and the new integrated shell would never be
+	// spawned. This action runs the same open path in its fresh-shell mode:
+	// no Reattach, a new order, and only the old plain shell ended after the
+	// replacement is accepted.
+	paneConns.SetOpenNewShellAction(func(ctx context.Context, paneID string, binding uint64) error {
+		return tp.OpenNewShellPane(ctx, paneID, binding)
 	})
 	helperReg.publishEffect = tp.PublishSessionEffect
 	helperReg.blockRows = tp

@@ -3297,6 +3297,147 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  it.each([1, 5])('restores %i startup submits when the plain candidate fails', async (count) => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      integrationHandler(
+        client,
+        session,
+      )({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      session.intent.mockClear()
+      session.send.mockClear()
+      const lines = Array.from({ length: count }, (_, i) => `echo plain-${i}`)
+      for (const line of lines) {
+        ed.insertText(line)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        expect(ed.getDoc()).toBe('')
+      }
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'failed', reason: 'unsupported' },
+      })
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(lines.join('\n')))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'echo new-command' } })
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo new-command'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // nocx-oalo1.8.8 (ALX-2189): the quiet swap rebinds while a startup submit
+  // is still held. Nothing settles the old bind — the integrated shell was
+  // proved before the swap, so no `conventional` fact and no prompt for the
+  // OLD bind ever arrives — and replacing the bind object used to drop its
+  // `held` queue with it. The line is the person's: it must come back to the
+  // composer, and it must never be written into the shell that replaced it.
+  it('a startup submit comes back to the composer across a quiet swap, and the next Enter sends it once', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const line = 'echo survives-the-quiet-swap'
+    try {
+      content.setVisible(true)
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+
+      ed.insertText(line)
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // Held: the composer gave the line up and nothing reached the pty.
+      expect(ed.getDoc()).toBe('')
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+
+      // The backend's quiet swap, through the observation alone (no
+      // pane.opened travels for it): plain was on screen, the proved
+      // candidate is now.
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      const promoted = makeSession({ awaitsIntegration: true })
+      promoted.sessionId = 'promoted-shell'
+      client._sessions.push(promoted)
+      client._addLiveSession({
+        sessionId: 'promoted-shell',
+        instanceId: CONNECTION_INSTANCE,
+        sessionEpoch: 1,
+        paneId: paneIdOf(content),
+        replayFrom: 0,
+        attached: false,
+      })
+      publishConnection(client, content, {
+        sessionId: 'promoted-shell',
+        transport: { state: 'connected', stateMs: 10, plainShells: 0 },
+        attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+      })
+
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe('promoted-shell'))
+      // The line is the draft again — not the new session's input.
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(line))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(promoted.send).not.toHaveBeenCalled()
+
+      // The proved shell says so, as the backend's replay does for a rebind.
+      integrationHandler(
+        client,
+        promoted,
+      )({
+        sessionId: 'promoted-shell',
+        status: 'integrated',
+        shell: '/bin/zsh',
+      })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: 'promoted-shell',
+        lane: 'lane-quiet-swap',
+        lifecycle: 'prompt_ready',
+        domain: 'd-quiet-swap',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      expect(ed.getDoc()).toBe(line)
+
+      // The person presses Enter once, at the prompt they can see.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', line, 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(promoted.send).not.toHaveBeenCalled()
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
   it.each(['before-settlement', 'after-settlement'] as const)(
     'submits the restored startup draft exactly once with attachment %s',
     async (attachmentOrder) => {
@@ -16497,6 +16638,72 @@ describe('a Reconnect press that ends plain shells', () => {
   }
   const headButton = (tab: Pane): HTMLButtonElement =>
     tab.pane.querySelector<HTMLButtonElement>('[data-testid="connection-head"] .ui-button')!
+
+  it('confirms switch to blocks before adopting a new integrated shell', async () => {
+    const client = makeClient()
+    const replacement = makeSession({ awaitsIntegration: true })
+    replacement.sessionId = 'switch-to-blocks-shell'
+    client._reconnectPane.mockResolvedValue(replacement)
+    const { content, tab, ed, view, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+      })
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Switch to blocks')
+      button.click()
+      await vi.waitFor(() =>
+        expect(dialog()?.textContent).toContain('Switch to blocks and end 1 shell(s)?'),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+      ).toEqual([])
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(
+          client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+        ).toHaveLength(1),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.find((call) => call[0] === 'pane.reconnect')?.[1],
+      ).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      integrationHandler(
+        client,
+        replacement,
+      )({ sessionId: replacement.sessionId, status: 'integrated', shell: '/bin/bash' })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: replacement.sessionId,
+        lane: 'switch-lane',
+        lifecycle: 'prompt_ready',
+        domain: 'switch-domain',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      await vi.waitFor(() => expect(content.shellState).toBe('integrated'))
+      tab.setActive(true)
+      ed.insertText('echo switched')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo switched', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
 
   it('asks once, naming the count, and presses only on the answer', async () => {
     const client = makeClient()

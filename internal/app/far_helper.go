@@ -40,6 +40,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -137,7 +138,16 @@ func (i *farHelperInstall) Find(ctx context.Context, target farhelper.Target, pl
 	return installed, true, nil
 }
 
-func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target, platform farhelper.Platform) (farhelper.Installed, error) {
+func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target, platform farhelper.Platform, progress farhelper.InstallProgress) (farhelper.Installed, error) {
+	// The row's account of the install crosses the deploy seam here, and only
+	// here: farhelper deliberately does not import the package that writes the
+	// artifact, so this adapter is where its two stages become deploy's.
+	var deployProgress deploy.Progress
+	if progress != nil {
+		deployProgress = func(stage deploy.Stage, written, total int64) {
+			progress(farhelper.InstallStage(stage), written, total)
+		}
+	}
 	// An acknowledged SFTP open gives the install a channel to drain even
 	// when the write itself was interrupted before it began.
 	conn, err := i.over.openInstallFor(context.WithoutCancel(withoutOpenSSHTarget(ctx)), proto.OpenChannelParams{
@@ -173,7 +183,7 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 	}
 	command, hash, err := deploy.Ensure(ctx, installFS{conn}, i.source, home, deploy.Platform{
 		GOOS: platform.GOOS, GOARCH: platform.GOARCH,
-	}, nil, opts...)
+	}, deployProgress, opts...)
 	if inflateUnconfirmed != nil {
 		return farhelper.Installed{}, inflateUnconfirmed
 	}
@@ -955,5 +965,48 @@ func paneHelperOf(status farhelper.Status) panedriver.Helper {
 		State:  panedriver.HelperState(status.State),
 		Reason: string(status.Reason),
 		Action: string(status.Action),
+	}
+}
+
+// farHelperInstallRows is the composition root's half of the background
+// row: farhelper knows the attempt, the machine and the stage, and this is
+// where the catalogue's sentence and the wire's kind join them.
+//
+// THE TITLE IS READ FROM THE CATALOGUE, not written here: the declaration's
+// waiting sentence is the one owner of that wording (ADR-8eej3e66 §1), and a
+// second copy in the adapter would be the sentence that drifts when the
+// catalogue's changes.
+type farHelperInstallRows struct {
+	rows *transport.OperationRows
+}
+
+func (p farHelperInstallRows) Started(row farhelper.InstallRow) {
+	if p.rows != nil {
+		p.rows.Started(installOperationRow(row))
+	}
+}
+
+func (p farHelperInstallRows) Progress(row farhelper.InstallRow) {
+	if p.rows != nil {
+		p.rows.Progress(installOperationRow(row))
+	}
+}
+
+func (p farHelperInstallRows) Ended(operationID string) {
+	if p.rows != nil {
+		p.rows.Ended(operationID)
+	}
+}
+
+func installOperationRow(row farhelper.InstallRow) transport.OperationRow {
+	return transport.OperationRow{
+		OperationID: row.OperationID,
+		Revision:    row.Revision,
+		Kind:        transport.OperationKindInstall,
+		Title:       catalog.OpInternalHelperInstall.Declaration().Waiting,
+		Machine:     row.Machine,
+		Stage:       string(row.Stage),
+		Done:        row.Done,
+		Total:       row.Total,
 	}
 }

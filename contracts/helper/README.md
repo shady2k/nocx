@@ -896,3 +896,43 @@ are fenced at hello, and why each installs beside the other (D7).
 
 The schemas are frozen from here like every sibling's: a new op degrades, and a
 new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.8.7`, and why `Version` moved to 40
+
+The **`close-claimed-session`** op: the helper's half of restarting a
+coordinator that died with a durable spawn claim on disk (design §5.2).
+
+A pane's claim is written durably before the spawn, so a coordinator that dies
+between the two leaves a row naming a REQUEST rather than a session. The next
+start cannot ask an inventory about it — there is no session id in the row —
+and if the spawn did reach the helper, a shell is running that nothing will ever
+claim. The helper is the only party that knows what became of the request, so
+the next start asks it, by the key the claim was written under, at the
+generation that claim named.
+
+Three decisions in this shape are worth naming rather than leaving to a reader:
+
+- **The generation must be this one, and a mismatch is `unknown`.** The key
+  table is one process's memory, so "I have no such key" from the wrong
+  generation is not evidence that the request is over — an older daemon may
+  still be holding it. Only the generation the claim was written to may answer
+  `absent`, and `absent` therefore also waits out an in-flight spawn rather than
+  racing its delivery.
+- **`unknown` never licenses dropping a claim.** A refused connection, a
+  version the old helper refuses at hello, and a `unknown_op` from a generation
+  that predates this op are all the same instruction: leave the row for a later
+  start, and let the age bound be the last resort. That is why the answer is an
+  enum rather than a boolean — "closed" and "not closed" would make the second
+  silently mean "gone".
+- **The op is separate rather than a field on `close-session`.** Both shapes
+  here are `additionalProperties: false`, so a `key` on the existing op is a
+  payload an older generation REJECTS; a new op is one it answers `unknown_op`
+  to, which a coordinator already reads as "this machine's helper is older than
+  this app".
+
+The number moved because the session service's closed set of ops moved. Two
+peers that disagree refuse each other at hello in both directions, and each
+generation installs beside the other (D7).
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.

@@ -2050,6 +2050,21 @@ export class TerminalContent extends BasePaneContent {
    *  they go in order; on a failure they are dropped with one line saying so
    *  (design §5.8, "Type-ahead"). */
   private _heldTypeAhead: SessionIntent[] = []
+  /** The open order's `shown` half at the last observation. It is what tells
+   *  the quiet swap (`plain` became `integrated`) from every other move — a
+   *  reconnect, a re-attachment and an open answer each name their own session
+   *  on their own path, and promoting on "a session I do not hold" alone would
+   *  race all three (nocx-oalo1.8.4). */
+  private _shownAttempt: string = 'none'
+  /** The promoted session an adoption is in flight for, so one swap cannot
+   *  start two binds. */
+  private _promotingSession: string | null = null
+  /** The quiet swap seen while the FIRST bind was still in flight (ALX-2174,
+   *  nocx-oalo1.8.8). The transition is not consumed there: the pane has no
+   *  session yet, so taking the proved shell then would be a second owner of
+   *  the first adoption. It is remembered with the generation it was seen at
+   *  and applied when that first bind lands. */
+  private _pendingOpenOrder: { sessionId: string; generation: number } | null = null
   /** One refusal line per loss, not one per keystroke (nocx-oalo1.5.1). */
   private _inputRefusalAnnounced = false
   /** THE REFUSAL WHOSE METHOD QUESTION WAS ALREADY ASKED (nocx-oalo1.25).
@@ -2189,6 +2204,100 @@ export class TerminalContent extends BasePaneContent {
   }
 
   /**
+   * THE QUIET HALF OF THE OPEN ORDER (design §5.2; nocx-oalo1.8.4).
+   *
+   * A proved integrated shell the person never typed into becomes the pane's,
+   * and the plain one is closed behind it. The backend sends no open answer for
+   * this swap: it adopts the shell on the pane's binding (`AdoptSession`) and
+   * publishes the attempt that says so. So the pane reads the observation — the
+   * shown shell moved from `plain` to `integrated` — and takes that session the
+   * way any other unowned shell is taken: the live inventory names it, the
+   * claim attaches it, and the bind that follows is the same
+   * `_bindSession('rebind')` a `pane.opened` runs. That is why the scrollback
+   * stays and only the session's own wiring is replaced.
+   *
+   * ONLY THAT TRANSITION IS A SWAP. `candidate: ready` is a shell kept for a
+   * press (the person typed), and an open answer or a `pane.opened` names its own
+   * session, so neither may be adopted here.
+   */
+  private _promoteOpenOrderCandidate(observation: PaneConnection | null): void {
+    const shown = observation?.attempt.shown ?? 'none'
+    const swapped = this._shownAttempt === 'plain' && shown === 'integrated'
+    // A PANE WITH NO SESSION HAS A BIND IN FLIGHT and will adopt the shell the
+    // open answered with; taking it here would be the second owner of one
+    // adoption (AD-8). AND THE TRANSITION IS NOT CONSUMED: the first bind may
+    // complete after this observation, and the proof it must then apply is the
+    // same move. Keeping `_shownAttempt` at `plain` until a session exists is
+    // what lets the deferred decision see it (ALX-2174).
+    if (swapped && this.session === null) {
+      if (observation !== null && observation.sessionId !== undefined) {
+        this._pendingOpenOrder = {
+          sessionId: observation.sessionId,
+          generation: observation.generation,
+        }
+      }
+      return
+    }
+    this._pendingOpenOrder = null
+    this._shownAttempt = shown
+    if (!swapped || observation === null) return
+    const sessionId = observation.sessionId
+    if (sessionId === undefined || this.session === null) return
+    if (this.session.sessionId === sessionId || this._promotingSession !== null) return
+    this._promotingSession = sessionId
+    void this._adoptPromotedShell(sessionId).finally(() => {
+      this._promotingSession = null
+    })
+  }
+
+  /** Apply the quiet swap a first bind deferred (ALX-2174, nocx-oalo1.8.8).
+   *
+   *  The observation that carried the transition may have been the last one:
+   *  a pane whose open answered `plain` and whose proved candidate followed
+   *  while the bind was in flight would otherwise keep the plain shell for
+   *  ever. Only the SAME move is applied — the stored generation refuses a
+   *  decision that belongs to a binding the pane has left. */
+  private _resumePendingOpenOrderSwap(): void {
+    const pending = this._pendingOpenOrder
+    if (pending === null || this.session === null) return
+    const current = this._connectionStore.current()?.observation ?? null
+    if (current === null) return
+    if (current.sessionId !== pending.sessionId || current.generation < pending.generation) return
+    this._pendingOpenOrder = null
+    this._promoteOpenOrderCandidate(current)
+  }
+
+  /** Take the shell a quiet swap adopted. The inventory is the only place that
+   *  names a session's identity and the offset its bytes resume at, which is
+   *  why the claim starts there rather than with a bare id. */
+  private async _adoptPromotedShell(sessionId: string): Promise<void> {
+    try {
+      const entry = (await this.client.listLiveSessions()).find(
+        (session) => session.sessionId === sessionId && session.paneId === this.pane.paneId,
+      )
+      if (entry === undefined || this._disposed) return
+      // The open answer may have won the race and bound this very session.
+      if (this.session?.sessionId === sessionId) return
+      const handle = await this.client.reclaimSession(entry)
+      if (this._disposed) return
+      const outcome = await this._bindSession(new AbortController().signal, 'rebind', handle, false)
+      if (outcome !== 'bound') return
+      // Keys held for this pane belong to the shell that is now on screen; the
+      // bind's own wiring published nothing, so the flush is asked for here.
+      this._applyTypeAhead(this._connectionCondition)
+    } catch (err) {
+      // A swap the pane could not take is not a lost shell: the plain one is
+      // still on screen and the head keeps saying what it says. One line in the
+      // log names the session, and nothing is invented for the person.
+      log.warn('nocx: the proved shell behind the plain one could not be adopted', {
+        pane: this.pane.paneId,
+        session: sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  /**
    * Restate the one observation to every surface that draws it (design §5.1's
    * "status fold").
    *
@@ -2218,6 +2327,12 @@ export class TerminalContent extends BasePaneContent {
       this.session?.cancelPendingIntents()
     }
     this._maybeAskForTheReopensMethod(observation)
+    // A failed candidate cannot prove the prompt promised to startup submits.
+    // The plain shell stays, so no integration verdict or rebind will settle them.
+    if (this._bind.phase === 'live' && this._plainCandidateFailed()) {
+      this._settleDeferredShellSubmissions()
+    }
+    this._promoteOpenOrderCandidate(observation)
     this._applyTypeAhead(previous)
     if (this._connectionGate() === 'send') void this.drainSessionCallQueue()
   }
@@ -5529,11 +5644,22 @@ export class TerminalContent extends BasePaneContent {
    */
   private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
     if (!this._connectionStore.offerAsksFirst()) return true
+    // THE PRESS THAT TAKES A PROVED SHELL IS NOT A RECONNECT (design §5.2,
+    // nocx-oalo1.8.4): the connection is working, and what ends is the plain
+    // shell the person typed into. The question names what the button names.
+    const attempt = this._connectionStore.current()?.observation.attempt
+    const switching = attempt?.shown === 'plain' && attempt.candidate === 'ready'
     const proceed = await showConfirm(
-      t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
-        n: offer.endsShells,
-      }),
-      t('connection.reconnect', 'Reconnect'),
+      switching
+        ? t('connection.switchConfirm', 'Switch to blocks and end {n} shell(s)?', {
+            n: offer.endsShells,
+          })
+        : t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
+            n: offer.endsShells,
+          }),
+      switching
+        ? t('connection.switchToBlocks', 'Switch to blocks')
+        : t('connection.reconnect', 'Reconnect'),
       t('connection.cancel', 'Cancel'),
     )
     if (!proceed) return false
@@ -5657,6 +5783,17 @@ export class TerminalContent extends BasePaneContent {
     this._detachSessionWiring()
     this._sessionExited = false
     this._discardQueuedIntents()
+    // A LINE HELD FOR THE BIND THIS CALL REPLACES GOES BACK TO THE PERSON NOW
+    // (ALX-2189; review round 4). The replacement drops the old object's
+    // `held` queue with it, and a quiet swap rebinds this way with no fact
+    // between the submit and the bind — an integrated shell that was proved
+    // before the bind replaced the plain one, so nothing ever settles the old
+    // bind. Settling first runs the one owner of "give the held lines back"
+    // against the object that holds them; carrying them into the new object,
+    // or writing them into the session that replaced it, is exactly what
+    // round 4 forbids. This call site is the one owner of the replacement
+    // (AD-8), which is why the settle belongs here and not in the swap.
+    this._settleDeferredShellSubmissions()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -6481,7 +6618,11 @@ export class TerminalContent extends BasePaneContent {
     // an integrated one waits for prompt_ready (the lifecycle handler below
     // releases them into the composer then).
     if (!this._bind.awaitsIntegration) this._applyTypeAhead(this._connectionCondition)
-    return this._finishBind('bound')
+    const bound = this._finishBind('bound')
+    // THE FIRST BIND IS THE BARRIER A LATE PROOF WAITS ON (ALX-2174): only now
+    // is a quiet swap seen before it allowed to take the pane.
+    this._resumePendingOpenOrderSwap()
+    return bound
   }
 
   // ── Live-region sizing ────────────────────────────────────────────────
@@ -8135,7 +8276,13 @@ export class TerminalContent extends BasePaneContent {
    *  and the dropped grid keystroke still read `isAwaitingIntegration`
    *  alone: the grid IS live once integration is proven; only the composer
    *  the person was already typing into stays theirs until its prompt. */
+  private _plainCandidateFailed(): boolean {
+    const attempt = this._connectionStore.current()?.observation.attempt
+    return attempt?.shown === 'plain' && attempt.candidate === 'failed'
+  }
+
   private _awaitsFirstPrompt(): boolean {
+    if (this._bind.phase === 'live' && this._plainCandidateFailed()) return false
     if (isAwaitingIntegration(this._integration, this._awaitsIntegration)) return true
     return (
       this._enteredIntegrationStartup &&
@@ -8282,6 +8429,7 @@ export class TerminalContent extends BasePaneContent {
     if (this._bind.phase === 'opening') {
       this._bind.phase = 'live'
       if (this._startupCanHold()) this._releaseDeferredShellSubmissions()
+      else if (this._plainCandidateFailed()) this._settleDeferredShellSubmissions()
       else if (this._bind.integration === null && !this._bind.awaitsIntegration) {
         // THIS SESSION NEVER ASKED FOR A PROMPT MARK, so none is coming and
         // the queue's promise cannot be kept.

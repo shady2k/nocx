@@ -40,7 +40,7 @@ func (panelRemote) Find(context.Context, farhelper.Target, farhelper.Platform) (
 	return farhelper.Installed{Dir: "/helper", Generation: "testhash"}, true, nil
 }
 
-func (panelRemote) Install(context.Context, farhelper.Target, farhelper.Platform) (farhelper.Installed, error) {
+func (panelRemote) Install(context.Context, farhelper.Target, farhelper.Platform, farhelper.InstallProgress) (farhelper.Installed, error) {
 	panic("unexpected install")
 }
 

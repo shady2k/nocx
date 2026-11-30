@@ -72,6 +72,12 @@ interface HeadFacts {
    *  observation has not arrived, and null for serving because a serving
    *  helper has nothing to say. */
   axis?: HelperAxis | null
+  /** What the open order's hidden attempt means to a person, when it means
+   *  anything (design §5.2, §5.8; nocx-oalo1.8.4). `ready` is the proved shell
+   *  waiting for a press; `failed` is why the plain shell is still what it is.
+   *  Absent for `trying` and for an integrated shell — a race still running is
+   *  not news, and the shell the person has is the whole answer. */
+  candidate?: 'ready' | 'failed'
 }
 
 /** The helper axis rides the line the head already draws (design §5.8: one
@@ -114,11 +120,21 @@ const FAILED_WORDS: Record<string, string> = {
   'no-auth-method': 'nothing to sign in with \u2014 this connection has no key, agent or password',
   'plain-only': 'this connection needs plain ssh',
   'profile-gone': 'the saved connection is gone',
+  'no-channel': 'the server refused every session channel',
 }
 
 function failedReason(
   transport: Extract<PaneConnection['transport'], { state: 'failed' }>,
+  attemptReason?: string,
 ): string {
+  // THE HOST'S OWN WORDS WIN, when the order has them (design §5.2,
+  // nocx-oalo1.8.8): `failed(no-channel)` exists so a person reads the
+  // refusal the server gave, not our paraphrase of it. The order writes that
+  // sentence on the attempt frame it published for the same failure; a
+  // sentence about the same event is not a second opinion, it IS the answer.
+  if (transport.cause === 'no-channel' && attemptReason !== undefined && attemptReason !== '') {
+    return attemptReason
+  }
   if (transport.cause === 'known-hosts-invalid') {
     const kh = transport.knownHosts
     if (kh !== undefined && kh.line !== undefined) {
@@ -145,6 +161,47 @@ const ENDED_WORDS: Record<string, string> = {
   silence: 'the connection was closed after going silent',
   tainted: 'the connection was closed after a stuck write',
   'lost-link': 'the connection was lost',
+}
+
+/** What the open order behind the shown shell means to a person (design §5.2,
+ *  §5.8).
+ *
+ *  `candidate: ready` is the announcement the design asks for: the integrated
+ *  shell proved itself behind the plain one, and the only way onto it is a NEW
+ *  shell, because replacing a shell somebody has typed into is never a quiet
+ *  act. `candidate: failed` is the one-line reason the plain shell is still
+ *  what it is — the shell stays live and nothing is offered, because there is
+ *  nothing left to take. `trying` says nothing at all: the person has a working
+ *  shell, and a sentence about a race they cannot see would appear and change
+ *  on its own.
+ *
+ *  ONLY `shown: plain` is drawn. An integrated shell IS the blocks, so the
+ *  connected line is already the whole truth about it. */
+function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
+  const attempt = observation.attempt
+  if (attempt.shown !== 'plain') return facts
+  if (attempt.candidate === 'ready') {
+    return {
+      ...facts,
+      text: `${facts.text} \u00b7 ${t('connection.blocksReady', 'Blocks are ready')}`,
+      // Good news is not a warning: a failure of the transport keeps its tone,
+      // and everything else reads as the healthy shell it is.
+      tone: facts.tone === 'bad' || facts.tone === 'warn' ? facts.tone : 'ok',
+      candidate: 'ready',
+    }
+  }
+  if (attempt.candidate === 'failed') {
+    const reason = attempt.reason.trim()
+    return {
+      ...facts,
+      text: `${facts.text} \u00b7 ${t('connection.blocksUnavailable', 'Blocks unavailable')}${
+        reason === '' ? '' : ` \u00b7 ${reason}`
+      }`,
+      tone: facts.tone === 'bad' ? facts.tone : 'warn',
+      candidate: 'failed',
+    }
+  }
+  return facts
 }
 
 /** mm:ss, the clock the design draws for a state that lasts. */
@@ -273,7 +330,10 @@ function factsFor(
     case 'failed':
       return {
         state: 'failed',
-        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(transport)}${ends}`,
+        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(
+          transport,
+          observation.attempt.reason,
+        )}${ends}`,
         tone: 'bad',
         busy: false,
         offer,
@@ -412,7 +472,12 @@ export function mountConnectionHead(
         offer: { endsShells: 0, shellOnly: false },
       })
     const offer = deps.store.offer()
-    const base = withNote(factsFor(observation(), startedAt, now(), offer?.endsShells ?? null))
+    const observed = observation()
+    const base = withNote(
+      observed === null
+        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null)
+        : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
+    )
     const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
     return withAxis(base, axis)
   }
@@ -496,11 +561,11 @@ export function mountConnectionHead(
           variant="primary"
           size="sm"
           disabled={pressed()}
-          title={offerTitle(facts().offer)}
-          ariaLabel={offerLabel(facts().offer)}
+          title={offerTitle(facts().offer, facts())}
+          ariaLabel={offerLabel(facts().offer, facts())}
           onClick={press}
         >
-          {offerLabel(facts().offer)}
+          {offerLabel(facts().offer, facts())}
         </Button>
       </Show>
     ),
@@ -526,6 +591,16 @@ export function mountConnectionHead(
     const axis = current.axis ?? null
     if (axis === null) delete frame.header.dataset.helper
     else frame.header.dataset.helper = axis.state
+    // THE OPEN ORDER'S OWN STATE, for the stylesheet and for a spec that has to
+    // name which half of the promise moved (design §5.2). `none` is the pane no
+    // order has reached, and saying it out loud would be a claim about a race
+    // that does not exist.
+    const attempt = observation()?.attempt
+    if (attempt === undefined || attempt.shown === 'none') {
+      delete frame.header.dataset.attempt
+    } else {
+      frame.header.dataset.attempt = `${attempt.shown}:${attempt.candidate}`
+    }
   }
   const disposeState = createRoot((dispose) => {
     createEffect(applyState)
@@ -563,12 +638,22 @@ function axisTitle(axis: HelperAxis | null | undefined): string {
   return t('helper.refreshTitle', 'Redial the nocx helper on this connection')
 }
 
-function offerLabel(offer: HeadFacts['offer']): string {
+function offerLabel(offer: HeadFacts['offer'], facts: HeadFacts): string {
+  // A PROVED SHELL BEHIND THE PLAIN ONE IS TAKEN WITH A NEW SHELL, not a
+  // reconnect (design §5.2): the label says what the press does, and the press
+  // itself is the backend's own offer either way.
+  if (facts.candidate === 'ready') return t('connection.switchToBlocks', 'Switch to blocks')
   if (offer?.shellOnly === true) return t('connection.retryShell', 'Retry shell')
   return t('connection.reconnect', 'Reconnect')
 }
 
-function offerTitle(offer: HeadFacts['offer']): string {
+function offerTitle(offer: HeadFacts['offer'], facts?: HeadFacts): string {
+  if (facts?.candidate === 'ready') {
+    return t(
+      'connection.switchToBlocksTitle',
+      'Open a shell with blocks; your plain shell, and what it is running, ends',
+    )
+  }
   if (offer?.shellOnly === true) {
     return t('connection.retryShellTitle', 'Open a new shell on this connection')
   }

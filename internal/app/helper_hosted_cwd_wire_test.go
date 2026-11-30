@@ -161,6 +161,9 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	helperReg.modes = modes
 	helperReg.registry = registry
 	helperReg.lifecycle = lifePub
+	db := openLayoutStore(t)
+	helperReg.lifecycleCursors = db.Ledger()
+	helperReg.bindings = db.Ledger()
 	hosted := &hostedOpeners{local: opener, remote: helperReg}
 	shint := shellintegration.New(sshLog)
 	installer := &remoteInstallerAdapter{inner: shint, bundle: &helperBundlePublisher{
@@ -206,7 +209,7 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	// A consent-required attempt settles the provisional binding before the
 	// renderer retries the same pane after the person answers.
 	generation := driver.Bind(paneID, "pending:"+paneID)
-	driver.FailOpening(paneID, generation)
+	driver.FailOpening(paneID, generation, nil)
 	for len(observations) > 0 {
 		<-observations
 	}

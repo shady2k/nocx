@@ -36,6 +36,10 @@ type pendingSession struct {
 	helperCommand string
 	route         *SessionRoute
 	fingerprint   string
+	// claimGeneration is the install generation a durable spawn claim was
+	// written under (nocx-oalo1.8.7). Empty on a binding and on a claim whose
+	// coordinator could name none.
+	claimGeneration string
 	// lifecycleApplied is the binding's stored lifecycle cursor (ADR-0077);
 	// nil when the binding never recorded one.
 	lifecycleApplied *uint64
@@ -74,14 +78,17 @@ func carryOver(ctx context.Context, conn *sql.Conn, sinceMs int64) (map[string]*
 			return nil, fmt.Errorf("content: carry-over sessions: %w", scanErr)
 		}
 		var metadata struct {
-			Generation    string        `json:"generation"`
-			Host          string        `json:"host"`
-			Account       string        `json:"account"`
-			Pane          string        `json:"pane"`
-			Profile       string        `json:"profile"`
-			HelperCommand string        `json:"helperCommand"`
-			Fingerprint   string        `json:"fingerprint"`
-			Route         *SessionRoute `json:"route"`
+			Generation    string `json:"generation"`
+			Host          string `json:"host"`
+			Account       string `json:"account"`
+			Pane          string `json:"pane"`
+			Profile       string `json:"profile"`
+			HelperCommand string `json:"helperCommand"`
+			Fingerprint   string `json:"fingerprint"`
+			// ClaimGeneration is the generation a durable spawn claim names
+			// (nocx-oalo1.8.7); absent on every row that is a binding.
+			ClaimGeneration string        `json:"claimGeneration"`
+			Route           *SessionRoute `json:"route"`
 			// LifecycleApplied is ADR-0077's cursor; a pointer so a binding
 			// that never recorded one reads as absent rather than as 0.
 			LifecycleApplied *uint64 `json:"lifecycleApplied"`
@@ -96,6 +103,7 @@ func carryOver(ctx context.Context, conn *sql.Conn, sinceMs int64) (map[string]*
 			profileID: metadata.Profile, helperCommand: metadata.HelperCommand,
 			route:            metadata.Route,
 			fingerprint:      metadata.Fingerprint,
+			claimGeneration:  metadata.ClaimGeneration,
 			lifecycleApplied: metadata.LifecycleApplied,
 			sinceMs:          sinceMs, cause: CauseNotYetAsked,
 		}
@@ -176,6 +184,7 @@ func (s *sqliteContent) Pending(_ context.Context) ([]PendingSession, error) {
 			HelperCommand:    p.helperCommand,
 			Route:            p.route,
 			Fingerprint:      p.fingerprint,
+			ClaimGeneration:  p.claimGeneration,
 			LifecycleApplied: p.lifecycleApplied,
 			Since:            time.UnixMilli(p.sinceMs),
 			Cause:            p.cause,
@@ -369,6 +378,50 @@ func sweepAbsentSession(ctx context.Context, db *sql.DB, sessionID string) error
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("content: reconcile absent session: %w", err)
+	}
+	return nil
+}
+
+// DropSpawnClaim removes one durable spawn claim the helper has settled
+// (nocx-oalo1.8.7). The WHERE clause is the whole of its safety:
+//
+//   - `generation` absent means the row is still a CLAIM. A spawn that answered
+//     replaced this row with a binding in one transaction (BindSpawnedSession),
+//     and a binding is somebody's session — the helper's "the request is over"
+//     was about the claim it named, not about a session that now exists under
+//     the same id only in the strange case of a reused key, which the row's
+//     payload tells apart for free.
+//   - a row that is already gone is not an error. A close that raced another
+//     closer, or a claim whose spawn never wrote anything, both leave the
+//     caller with the same true statement: the request is over.
+func (s *sqliteContent) DropSpawnClaim(ctx context.Context, id string) error {
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	if id == "" {
+		return nil
+	}
+	removed := false
+	if err := s.run(ctx, func(ctx context.Context) error {
+		res, err := s.conn(ctx).ExecContext(ctx,
+			`DELETE FROM sessions WHERE id = ? AND json_type(payload, '$.generation') IS NULL`, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		removed = n > 0
+		return nil
+	}); err != nil {
+		return err
+	}
+	// THE PENDING MARKER GOES ONLY WITH THE ROW. Forgetting it on a no-op would
+	// hide a binding from the one set reconciliation reads for the rest of the
+	// process — the row would survive and nothing would ever judge it.
+	if removed {
+		s.forget(id)
 	}
 	return nil
 }

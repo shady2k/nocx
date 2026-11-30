@@ -282,6 +282,33 @@ describe('the connection head', () => {
     expect(button?.textContent).toBe('Retry shell')
   })
 
+  // DESIGN §5.2's failed(no-channel): the host refused every session channel,
+  // so there is no shell — and the answer a person must read is the SERVER'S
+  // refusal, with the one action that gets them a shell (nocx-oalo1.8.8).
+  it('says the server refused every channel in its own words and offers the pane’s open again', () => {
+    const onReconnect = vi.fn()
+    mount(onReconnect)
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'failed', cause: 'no-channel', stateMs: 900 },
+        attempt: {
+          shown: 'none',
+          candidate: 'failed',
+          reason: 'no-channel: open failed: administratively prohibited',
+        },
+        reconnect: { endsShells: 0 },
+      }),
+    )
+    expect(line()).toBe('Failed · no-channel: open failed: administratively prohibited')
+    const header = target.querySelector('[data-testid="connection-head"]')
+    expect(header?.getAttribute('data-state')).toBe('failed')
+    const button = target.querySelector('.ui-button')
+    expect(button?.textContent).toBe('Reconnect')
+    ;(button as HTMLButtonElement | null)?.click()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
   it('says the host record it could not remember in the same line, and marks the state a warning', () => {
     mount()
     wire.deliver(
@@ -333,6 +360,92 @@ describe('the connection head', () => {
     )
     expect(line()).toBe('Connected · 1.4 s')
     expect(target.querySelector('.ui-button')).toBeNull()
+  })
+
+  // ── the open order (design §5.2, §5.8; nocx-oalo1.8.4) ────────────────
+  //
+  // A plain shell is shown while the integrated attempt is still racing. The
+  // head says something about that race only when it has an answer: `trying`
+  // is the shell the person already has, `ready` is taken with a NEW shell
+  // (replacing the one they typed into is never quiet), and `failed` is the
+  // one-line reason nothing was swapped in.
+  it('says a plain shell whose candidate is still being tried is simply a shell', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 1400, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('Connected · 1.4 s')
+    expect(target.querySelector('.ui-button')).toBeNull()
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-attempt'),
+    ).toBe('plain:trying')
+  })
+
+  it('announces a proved shell behind the plain one, and the action is the new shell', () => {
+    const onReconnect = vi.fn()
+    mount(onReconnect)
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 1400, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('Connected · 1.4 s · Blocks are ready')
+    const header = target.querySelector<HTMLElement>('[data-testid="connection-head"]')
+    expect(header?.getAttribute('data-tone')).toBe('ok')
+    expect(header?.getAttribute('data-attempt')).toBe('plain:ready')
+    const button = target.querySelector<HTMLButtonElement>('.ui-button')
+    expect(button?.textContent).toBe('Switch to blocks')
+    expect(button?.getAttribute('title')).toContain('plain shell')
+    button?.click()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the plain shell and says in one line why blocks are not there', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 1400, plainShells: 1 },
+        attempt: {
+          shown: 'plain',
+          candidate: 'failed',
+          reason: 'the accepted domain was lost before prompt_ready',
+        },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe(
+      'Connected · 1.4 s · Blocks unavailable · the accepted domain was lost before prompt_ready',
+    )
+    expect(target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-tone')).toBe(
+      'warn',
+    )
+    expect(target.querySelector('.ui-button')).toBeNull()
+  })
+
+  it('paints an integrated shell as blocks, with no attempt suffix', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 1400, plainShells: 0 },
+        attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('Connected · 1.4 s')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-attempt'),
+    ).toBe('integrated:none')
   })
 
   it('offers Refresh for a helper that was serving and is gone, with the observation epoch', () => {

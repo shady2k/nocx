@@ -116,6 +116,7 @@ import { uploadOperations } from './files/upload-operations'
 import { downloadSurfaceFor } from './files/download-surface'
 import { downloadOperations } from './files/download-operations'
 import { callOperations } from './operations/call-operations'
+import { installOperations } from './operations/install-operations'
 import { createOperationsModel } from './operations/operations'
 import { createOperationsView } from './operations/operations-view'
 import { createGitView } from './git/git-view'
@@ -907,12 +908,20 @@ function main(): void {
   // it joins as a second source, and nothing in the model, the indicator or
   // the row changed to receive it.
   const callOps = callOperations(dispatcher)
+  // The backend's own background work (ADR-tyekqwf3): a helper install belongs
+  // to the connection, so its row arrives as a notification and not from a tab
+  // — which is why the source is built here, beside the others, and before
+  // dispatcher.start().
+  const installOps = installOperations(dispatcher)
   const operations = createOperationsModel([
     uploadOperations(uploadSurface.store),
     downloadOperations(downloadSurface.store),
     // A person's call past two seconds is the third source. It leaves no
     // finished entry; the dispatcher announces settle and the row goes.
     callOps.source,
+    // The background installation is the fourth. It, too, leaves no finished
+    // entry and offers no Cancel: the connection's own axis is what stops it.
+    installOps.source,
   ])
   const operationsView = createOperationsView(operations)
 

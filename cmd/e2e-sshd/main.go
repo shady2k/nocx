@@ -103,6 +103,26 @@
 //	                        (portstools.go). `fake` prints one fixed listener;
 //	                        `absent` makes ss, netstat, lsof and sockstat exit
 //	                        127 with "not found" — design §5.10 scenario 8.
+//	-max-sessions <n>       refuse the session channel beyond <n> open at once
+//	                        on ONE connection, the way sshd's MaxSessions does,
+//	                        and free the slot again when a channel closes. The
+//	                        client sees `administratively prohibited`, which is
+//	                        what a channel that cannot become a login shell is
+//	                        (§5.2). 0 is no limit (sessionfaults.go).
+//	-bashrc <hang|noisy>    plant <home>/.bashrc for an account whose login shell
+//	                        is broken: `hang` never finishes starting, `noisy`
+//	                        chatters and then works. Announced as BASHRC=<path>,
+//	                        and both write <home>/.e2e-sshd-bashrc-started as
+//	                        the positive signal that bash sourced it
+//	                        (sessionfaults.go).
+//	-install-fault <mode>   make the account's own install impossible while its
+//	                        shell still works, the way an unwell host does
+//	                        (installfaults.go). `disk-full` answers every SFTP
+//	                        write as ENOSPC, so the background helper install
+//	                        fails; `noexec` refuses to execute a program under
+//	                        <home>/.nocx, answering bash's "Permission denied"
+//	                        and exit 126, and announces each refusal as
+//	                        INSTALLFAULTEXEC=<path>. Announced as INSTALLFAULT=<mode>.
 //
 // The far helper's death, on cue, is what -helper-kill-dir turns on. Each
 // distinct content written to the announced gate is one cue that SIGKILLs the
@@ -153,8 +173,11 @@ func main() {
 	}
 }
 
-// fixtureLoginShell affects the account shell advertised to remote launchers,
-// not the explicit interpreter that executes the SSH command itself.
+// fixtureLoginShell is the account's login shell: what a remote launcher is
+// told the host has, and what a bare `shell` request runs — RFC 4254 §6.5 says
+// that request runs the account's login shell, and a real sshd takes it from
+// passwd. It is NOT the explicit interpreter that executes an `exec` command's
+// string, which is always bash here.
 var fixtureLoginShell string
 
 // inputLogDir is where -input-log records THE BYTES THE REMOTE PROGRAM RECEIVED
@@ -219,7 +242,7 @@ func (w recordingWriter) Write(p []byte) (int, error) {
 }
 
 func run() error {
-	flag.StringVar(&fixtureLoginShell, "shell", "", "account shell advertised to the remote launcher")
+	flag.StringVar(&fixtureLoginShell, "shell", "", "the account's login shell: announced to remote launchers as SHELL and run by a bare `shell` request, the way sshd runs the entry from passwd (empty keeps `exec bash -i`)")
 	banner := flag.String("banner", "", "sshd banner sent before authentication")
 	password := flag.String("password", "", "require password auth; accepts exactly this password and refuses every key")
 	rsaKey := flag.Bool("rsa-key", false, "mint an RSA user key, accept it beside the ed25519 one, and print RSAKEY=<path>: the credential shape whose key TYPE is not the algorithm a modern sshd negotiates (nocx-1ebrs.17)")
@@ -236,6 +259,9 @@ func run() error {
 	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
 	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
 	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
+	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
+	bashrc := flag.String("bashrc", "", "plant <home>/.bashrc for an account whose login shell is broken: `hang` never finishes starting, `noisy` chatters and then works. Announced as BASHRC=<path>, and both write <home>/.e2e-sshd-bashrc-started as the positive signal that bash sourced it (sessionfaults.go)")
+	installFaultFlag := flag.String("install-fault", "", "make the account's own install impossible while its shell still works: `disk-full` answers every SFTP write as ENOSPC, `noexec` refuses to execute a program under <home>/.nocx (installfaults.go). Announced as INSTALLFAULT=<mode>")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)
@@ -251,6 +277,19 @@ func run() error {
 		}
 	}
 
+	// THE ACCOUNT'S OWN .bashrc, when a spec asked for a broken login shell. It
+	// is planted before READY and announced, so a spec never waits for a file it
+	// has to guess the name of — and it is removed on the orderly exit, which no
+	// spec performs, so the caller's teardown owns it too (sessionfaults.go).
+	if *bashrc != "" {
+		path, err := plantBashrc(accountHome(), *bashrc)
+		if err != nil {
+			return err
+		}
+		printLine("BASHRC=" + path)
+		defer func() { _ = os.Remove(path) }()
+	}
+
 	if *repo != "" {
 		// Normalized to an absolute path before chdir and print: the REPO=
 		// value the spec reads is the path it asserts over SSH and the path
@@ -262,10 +301,20 @@ func run() error {
 		*repo = abs
 	}
 
+	installFaultValue, err := parseInstallFault(*installFaultFlag)
+	if err != nil {
+		return err
+	}
+	if installFaultValue != installFaultNone {
+		printLine("INSTALLFAULT=" + string(installFaultValue))
+	}
+
 	f := serverFaults{
 		dropAfterAccept: *dropAfterAccept,
 		changedHostKey:  *changedHostKey,
 		signInDelay:     *signInDelay,
+		maxSessions:     *maxSessions,
+		installFault:    installFaultValue,
 	}
 
 	advertisedHostSigner, _, _, err := signer()
@@ -463,6 +512,15 @@ type serverFaults struct {
 	// signInDelay holds every real userauth answer by this much: the host is
 	// slow to let a person in, and still lets them in.
 	signInDelay time.Duration
+	// maxSessions is how many session channels one connection may hold open at
+	// once, as sshd's MaxSessions counts them: the channel beyond it is refused
+	// with `administratively prohibited`, and the slot a channel held is free
+	// again once that channel closes (sessionfaults.go). Zero is no limit.
+	maxSessions int
+	// installFault makes the account's own install impossible while the
+	// sessions it grants keep working: a full disk, or a home that cannot be
+	// executed from (installfaults.go). Empty stages nothing.
+	installFault installFault
 }
 
 // acceptor runs the fixture's accept loop: it drops what the faults say to
@@ -481,7 +539,7 @@ func acceptor(ln net.Listener, f serverFaults, newConfig func(conn net.Conn) *go
 			continue
 		}
 		printLine("ACCEPT=" + conn.RemoteAddr().String())
-		go serveConn(conn, newConfig(conn))
+		go serveConn(conn, newConfig(conn), f)
 	}
 }
 
@@ -674,7 +732,10 @@ func writePrivateKey(priv crypto.PrivateKey) (string, error) {
 	return path, nil
 }
 
-func serveConn(conn net.Conn, config *gossh.ServerConfig) {
+// serveConn serves one authenticated connection. faults is what the session
+// channels of this connection are held to — MaxSessions is counted per
+// connection, which is the unit sshd counts it in.
+func serveConn(conn net.Conn, config *gossh.ServerConfig, faults serverFaults) {
 	defer func() { _ = conn.Close() }()
 	sshConn, chans, reqs, err := gossh.NewServerConn(conn, config)
 	if err != nil {
@@ -693,14 +754,26 @@ func serveConn(conn net.Conn, config *gossh.ServerConfig) {
 	defer fwd.closeAll()
 	go fwd.serveGlobalRequests(reqs)
 
+	sessions := newSessionBudget(faults.maxSessions)
 	for newChan := range chans {
 		switch newChan.ChannelType() {
 		case "session":
+			release, ok := sessions.admit()
+			if !ok {
+				// A real sshd's words for MaxSessions, and the same reason code:
+				// the channel is refused by policy, not by a broken connection.
+				_ = newChan.Reject(gossh.Prohibited, "open failed")
+				continue
+			}
 			ch, reqs, err := newChan.Accept()
 			if err != nil {
+				release()
 				return
 			}
-			go handleSession(ch, reqs)
+			go func() {
+				defer release()
+				handleSession(ch, reqs, faults)
+			}()
 		case "direct-tcpip":
 			go serveDirectTCPIP(newChan)
 		default:
@@ -1031,6 +1104,10 @@ type sessionState struct {
 	// pty-less exec, and a pty would translate \n to \r\n and echo input
 	// back, corrupting binary frames (plan D19).
 	ptyReq bool
+	// faults are the connection's server-side faults, so the session's own
+	// decisions (which command it refuses to execute, what its SFTP writes
+	// answer) are made where the request arrives.
+	faults serverFaults
 }
 
 // sawPtyReq reports whether this session's client requested a pty before the
@@ -1050,8 +1127,8 @@ func clampU16(v uint32) uint16 {
 	return uint16(v)
 }
 
-func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
-	st := &sessionState{cols: 80, rows: 24}
+func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request, faults serverFaults) {
+	st := &sessionState{cols: 80, rows: 24, faults: faults}
 	done := make(chan struct{})
 
 	go func() {
@@ -1102,7 +1179,7 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request) {
 				_ = req.Reply(true, nil)
 			case "shell":
 				_ = req.Reply(true, nil)
-				startCommand(ch, st, "exec bash -i", "shell")
+				startCommand(ch, st, shellRequestCommand(), "shell")
 			case "exec":
 				var e struct{ Command string }
 				if gossh.Unmarshal(req.Payload, &e) != nil {
@@ -1242,7 +1319,21 @@ func startSFTP(ch gossh.Channel, st *sessionState) {
 	if !st.claim() {
 		return
 	}
-	srv, err := sftp.NewServer(&pacedSFTP{Channel: ch}, sftp.WithServerWorkingDirectory(accountHome()))
+	var link io.ReadWriteCloser = &pacedSFTP{Channel: ch}
+	switch st.faults.installFault {
+	case installFaultDiskFull:
+		// The fault sits above the pacing and below the server: the bytes still
+		// arrive at the paced rate, and the server never sees a write.
+		link = newDiskFullSFTP(link)
+	case installFaultRefuseRetire:
+		// The refusal sits in the same place but judges the request: the
+		// retirement's write and rename of an installer-era target are answered
+		// as a read-only mount, and everything else — the bundle publish, the
+		// launch carrier, reads and stats — is served untouched
+		// (installfaults.go's retireRefusingSFTP).
+		link = newRetireRefusingSFTP(link, accountHome())
+	}
+	srv, err := sftp.NewServer(link, sftp.WithServerWorkingDirectory(accountHome()))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e-sshd: sftp server:", err)
 		_ = ch.Close()
@@ -1329,8 +1420,37 @@ func sftpUploadRate() int {
 	return sftpUploadBps
 }
 
+// shellRequestCommand is what a bare `shell` request runs: the account's login
+// shell when the fixture was told one, and a plain interactive bash otherwise.
+//
+// IT USED TO BE `exec bash -i` UNCONDITIONALLY, whatever `-shell` said, and
+// that made the stand lie about the far program (nocx-oalo1.8.8). bash's
+// readline announces bracketed paste — DECSET 2004, `\x1b[?2004h` — as it
+// starts, so a spec that configured an account shell of /bin/sh (which never
+// announces the mode) was in fact driving a program that had asked for
+// bracketed paste. nocx frames a composer submit by the program's OWN mode on
+// a pane with no shell integration (frontend/src/terminal-content.ts's
+// submitPasteFraming answers 'auto'; internal/sessionruntime encodes through
+// emulator.Paste, ADR-0004), so the submit such a spec expected to read as
+// bare text with CR line endings arrived as `\x1b[200~…\x1b[201~` with the
+// LF line endings a bracketed paste keeps. The product was right about the
+// program it was talking to; the fixture ran a different one.
+//
+// Under a pty a shell with no command is interactive, so no `-i` is added,
+// and none is invented for an account shell the caller named.
+func shellRequestCommand() string {
+	if fixtureLoginShell != "" {
+		return "exec " + shellQuote(fixtureLoginShell)
+	}
+	return "exec bash -i"
+}
+
 func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
+		return
+	}
+	if program, refused := st.faults.installFault.refusedProgram(command); refused {
+		refuseExec(ch, st, program)
 		return
 	}
 
@@ -1476,6 +1596,10 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
+	if program, refused := st.faults.installFault.refusedProgram(command); refused {
+		refuseExec(ch, st, program)
+		return
+	}
 
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -1549,28 +1673,34 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}()
 }
 
-// The sftp server's root: the fixture account's home, resolved once before
-// the -repo seeding chdirs. A real sshd's sftp-server starts in the user's
-// home, and the helper install lease (internal/ssh.HelperInstallConn.Home)
-// discovers that home via SFTP RealPath(".") — so the server must root
-// RELATIVE paths at the account home, never at the fixture's process cwd,
-// which the -repo seeding chdirs into the repository. A server rooted
-// there would answer the repository path as the home and install the
-// helper INTO the repository — the acceptance test caught exactly that.
+// The sftp server's root: the fixture account's home, resolved before the
+// -repo seeding chdirs. A real sshd's sftp-server starts in the user's home,
+// and the helper install lease (internal/ssh.HelperInstallConn.Home) discovers
+// that home via SFTP RealPath(".") — so the server must root RELATIVE paths at
+// the account home, never at the fixture's process cwd, which the -repo seeding
+// chdirs into the repository. A server rooted there would answer the repository
+// path as the home and install the helper INTO the repository — the acceptance
+// test caught exactly that.
+//
+// HOME IS READ EVERY TIME, and only the HOME-less fallback is resolved once.
+// The account is a property of the environment, which does not change while the
+// fixture runs; the cwd does, which is why the fallback cannot be recomputed
+// (run() takes it before the seeding chdir). Caching the HOME branch as well
+// made the answer a process-lifetime fact, so a test that set its own HOME for
+// one account served every later test out of the first one's home.
 var (
 	sftpRootOnce sync.Once
 	sftpRoot     string
 )
 
 func accountHome() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return h
+	}
+	// HOME-less environment: fall back to the cwd at first use. run() calls
+	// this BEFORE the seeding chdir, so the fallback is the pre-repository cwd
+	// even then.
 	sftpRootOnce.Do(func() {
-		if h := os.Getenv("HOME"); h != "" {
-			sftpRoot = h
-			return
-		}
-		// HOME-less environment: fall back to the cwd at first use. run()
-		// calls this BEFORE the seeding chdir, so the fallback is the
-		// pre-repository cwd even then.
 		if wd, err := os.Getwd(); err == nil {
 			sftpRoot = wd
 		}

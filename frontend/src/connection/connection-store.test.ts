@@ -190,6 +190,18 @@ describe('parsePaneConnection', () => {
     expect(parsePaneConnection(value)).not.toBeNull()
   })
 
+  // The open order's press (design §5.2, nocx-oalo1.8.4): the connection is
+  // healthy AND the pane's own shell is the one the press ends. Two conditions
+  // make that shape itself, and each one alone is refused below.
+  it('admits the new-shell offer a proved candidate behind a plain shell carries', () => {
+    const value = observation({
+      transport: { state: 'connected', stateMs: 10, plainShells: 1 },
+      attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+      reconnect: { endsShells: 1 },
+    })
+    expect(parsePaneConnection(value)).not.toBeNull()
+  })
+
   it('refuses a shape the contract could not have sent', () => {
     const bad = [
       // A stage on a connected connection, a cause on an opening one.
@@ -250,6 +262,23 @@ describe('parsePaneConnection', () => {
       }),
       // An unknown extra key: additionalProperties is false in the schema.
       { ...observation(), extra: true },
+      // The new-shell offer needs BOTH halves of its shape: a connected
+      // observation with a non-zero offer and no proved candidate behind a
+      // plain shell is not a shape the backend can produce.
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        reconnect: { endsShells: 1 },
+      }),
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+        reconnect: { endsShells: 1 },
+      }),
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 0 },
+      }),
     ]
     for (const value of bad) expect(parsePaneConnection(value)).toBeNull()
   })

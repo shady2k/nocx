@@ -74,7 +74,7 @@ func TestEveryPhaseEventTransition(t *testing.T) {
 }
 
 func TestDecisionFieldsHaveOnlyOneWriter(t *testing.T) {
-	guarded := map[string]bool{"phase": true, "reason": true, "action": true, "rev": true, "attempt": true, "readFailures": true, "nextAttemptAt": true, "installed": true, "platform": true, "frozen": true}
+	guarded := map[string]bool{"phase": true, "reason": true, "action": true, "rev": true, "attempt": true, "readFailures": true, "nextAttemptAt": true, "installed": true, "platform": true, "frozen": true, "install": true}
 	files, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestTransitionHasNoExternalCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"append": true, "redialDelay": true, "inputVerdict": true, "outcomeAbsent": true, "retire": true, "interrupt": true, "absent": true}
+	allowed := map[string]bool{"append": true, "redialDelay": true, "inputVerdict": true, "outcomeAbsent": true, "retire": true, "interrupt": true, "absent": true, "endRow": true, "installMachine": true}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "transition" {

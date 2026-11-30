@@ -500,6 +500,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
   'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',
+  'connection.blocksReady': 'Blocks are ready',
+  'connection.blocksUnavailable': 'Blocks unavailable',
+  'connection.switchToBlocks': 'Switch to blocks',
+  'connection.switchToBlocksTitle':
+    'Open a shell with blocks; your plain shell, and what it is running, ends',
+  'connection.switchConfirm': 'Switch to blocks and end {n} shell(s)?',
   'connection.cancel': 'Cancel',
   'connection.typedNotSent':
     'The connection ended before your keys could be sent. Nothing was delivered.',

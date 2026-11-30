@@ -136,10 +136,15 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone. Each needs a person, and nothing retries from here.
+         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.
          */
         cause:
-          'host-key-changed' | 'auth-rejected' | 'no-auth-method' | 'plain-only' | 'profile-gone'
+          | 'host-key-changed'
+          | 'auth-rejected'
+          | 'no-auth-method'
+          | 'plain-only'
+          | 'profile-gone'
+          | 'no-channel'
         stateMs: number
       }
     | {
@@ -208,7 +213,7 @@ export type PaneConnection = {
    */
   observedAt: string
   /**
-   * The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport.
+   * The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport. A proved open-order candidate behind a shown plain shell (`attempt` with shown plain and candidate ready) is offered in the same place, because replacing a shell somebody has typed into is never quiet: the press opens a NEW shell over the integration that proved itself (design §5.2, “a new shell only on request”), and endsShells is the pane’s own shell that ends with it.
    */
   reconnect?: {
     /**

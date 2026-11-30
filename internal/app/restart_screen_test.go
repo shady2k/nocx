@@ -61,7 +61,11 @@ func TestASessionsScreenOutlivesTheCoordinatorThatOpenedIt(t *testing.T) {
 	t.Cleanup(func() { endTheDaemon(t, filepath.Join(helperRoot(home, src.hash()), "nocx-helper")) })
 
 	first := bootLocalAppOn(t, src)
-	opened, openErr := first.Transport.OpenSession(context.Background(), transport.OpenSpec{Cols: 100, Rows: 30})
+	// THE PANE THE OPEN NAMES. A row with no pane is never resumed — it may be
+	// a hidden candidate — so the session this test wants taken back has to
+	// be the pipe of a pane the renderer created (nocx-oalo1.8.3.1).
+	paneID := createPaneOverTheWire(t, first)
+	opened, openErr := first.Transport.OpenSession(context.Background(), transport.OpenSpec{PaneID: paneID, Cols: 100, Rows: 30})
 	if openErr != nil {
 		t.Fatalf("opening a local pane through the shipped opener: %v", openErr)
 	}

@@ -557,6 +557,12 @@ type WSServer struct {
 	// executing and still under its lease's wall clock; this registry is
 	// only the handle session.wait resumes or stops it through.
 	parkedRuns parkedRunRegistry
+	// operationRows is the last state of every live background operation row
+	// and the sockets they are published to (ws_operation_rows.go). The
+	// composition root may pass the same table in with WithOperationRows, so
+	// the party that publishes rows and the party that reconciles a new
+	// socket share one answer.
+	operationRows *OperationRows
 	// lanes is the per-session lane interactivity state (ADR-0020 decision
 	// 3): the awaiting-takeover transition decided in Go from the
 	// renderer's agent.laneInteractivity reports. RequestRun refuses a
@@ -1950,6 +1956,28 @@ type HostedSessionOpen struct {
 	// byte before the hole and the first byte after it, which is what lets
 	// the ring place it at an offset that is actually the hole's.
 	ObserveOutputHoles func(func(lost uint64, reason string))
+	// AcceptFirst is the open order's acceptance of the first shown shell
+	// (nocx-oalo1.8.8). The order keeps that shell hidden until the open that
+	// raced for it is accepted; the transport calls this after committing the
+	// answer and installing the shell's receiver, pump and exit monitor, and
+	// the act publishes the winner and opens the order's first-bind barrier.
+	// Nil is an opener with no order racing.
+	AcceptFirst func() error
+	// AbortCarrier ends the carrier a CANDIDATE used when its open lost and
+	// the shell is closed. A served far helper's lane, client and tools belong
+	// to the candidate, and the serving lease other panes share is not touched.
+	// Nil for the ordinary path, whose carrier the transport's teardown owns.
+	AbortCarrier func()
+	// Claim is the idempotency key THIS shell's spawn carried, when the opener
+	// knows it (ALX-2174). An open that raced two carriers has two keys, and
+	// the binding must complete the winner's row — deleting the sibling's key
+	// would settle a request another helper is still running.
+	Claim string
+	// BindingGeneration is the driver binding this open was made under, when
+	// one exists. Zero is an open no driver bound. It rides here so a refused
+	// open can end THIS order and not a newer one for the same pane
+	// (nocx-oalo1.8.8).
+	BindingGeneration uint64
 }
 
 // HelperSessionOpener is "this destination's helper opens the session".
@@ -2064,6 +2092,7 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		gitBySession:               make(map[session.ID]map[string]struct{}),
 		paneObserverSweep:          DefaultPaneObserverSweep,
 		blockStream:                &blockStream{},
+		operationRows:              NewOperationRows(),
 	}
 	// The mint's emitter is this server: a drop is told to the renderer
 	// over this socket. Constructed here so there is exactly one store per
@@ -3146,6 +3175,16 @@ func (w *wsConn) TryCriticalNotify(method string, params json.RawMessage) error 
 		"method":  method,
 		"params":  params,
 	}))
+}
+
+// TryNotifySent is TryCriticalNotify with a witness on the frame leaving the
+// queue. The background-row reconciliation uses it to send a snapshot one row
+// at a time: the next frame is enqueued only when the previous one has been
+// written, or dropped by a close, so a large snapshot cannot fill the reserved
+// queue or overtake its own order.
+func (w *wsConn) TryNotifySent(method string, params json.RawMessage, sent func()) error {
+	return w.out.TryEnqueueResponseFrameSent(websocket.TextMessage,
+		mustMarshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}), sent)
 }
 
 // respond delivers a pre-built jsonrpcResponse through the Responder
@@ -5455,6 +5494,12 @@ func (s *WSServer) registerConn(wc *wsConn) {
 	s.conns[wc] = struct{}{}
 	s.connsRegistered++
 	s.connsMu.Unlock()
+	// The new socket is reconciled against the live background rows once,
+	// here and not on a per-tab attach: a row belongs to the backend, so it
+	// exists for the connection whatever the window is showing.
+	if s.operationRows != nil {
+		s.operationRows.subscribe(wc)
+	}
 	// A client is here again. Whatever is suspended waiting for somebody to
 	// show a dialog to can now be shown one (D9).
 	s.notePresence()
@@ -5470,6 +5515,9 @@ func (s *WSServer) registerConn(wc *wsConn) {
 // pooled reference, so stopping this pane's forwards never touches another
 // pane's on the same shared connection.
 func (s *WSServer) unregisterConn(wc *wsConn) {
+	if s.operationRows != nil {
+		s.operationRows.unsubscribe(wc)
+	}
 	s.connsMu.Lock()
 	delete(s.conns, wc)
 	s.connsMu.Unlock()

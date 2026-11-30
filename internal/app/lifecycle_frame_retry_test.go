@@ -79,7 +79,13 @@ func newStoreKeepingCoordinator(t *testing.T, provider *fakeLaneProvider, db con
 		t.Fatalf("the coordinator's publisher is %T", c.reg.lifecycle)
 	}
 	pub.SetEmitter(&storeWritingEmitter{recordingEmitter: c.emitter, ledger: db.Ledger(), refuse: refuse})
+	// The stand images the shipped coordinator over a real store, so it carries
+	// both halves of that store's wiring: the cursors the frame applies to and
+	// the bindings those cursors' sessions were written through (app.go's
+	// !stubbed block). A stand with only the cursor half would test a shape the
+	// composition root does not build.
 	c.reg.lifecycleCursors = db.Ledger()
+	c.reg.bindings = db.Ledger()
 	losses := &lossRecorder{}
 	c.reg.lifecycleLoss = losses.report
 	return c, losses

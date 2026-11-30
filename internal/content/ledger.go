@@ -447,6 +447,25 @@ type Session struct {
 	// reference, and repeating that resolution is exactly what the person's
 	// own `ssh` does.
 	Route *SessionRoute
+	// ClaimGeneration is the helper INSTALL generation a durable spawn claim
+	// was written under (nocx-oalo1.8.7, design §5.2): the generation whose
+	// idempotency-key table the claim's request lives in, and therefore the
+	// only generation that may say whether that request is over.
+	//
+	// IT IS ON THE CLAIM AND NEVER ON A BINDING. A claim names a request —
+	// there is no session id yet — and its row is exactly the `claimSpawn`
+	// row whose Host, Account and Generation are deliberately empty so
+	// reconciliation can tell a claim from a binding. Filling Generation in
+	// "as the session will have it" would erase that distinction; this field
+	// carries the one fact the claim's closing end needs without pretending
+	// the claim knows a session.
+	//
+	// Empty is legitimate and means the coordinator could not name the
+	// generation it was about to ask (no helper installed). Such a claim is
+	// never asked about by key and waits for the age bound — the conservative
+	// half of the same decision: nobody may answer "is it over" for a
+	// generation nobody recorded.
+	ClaimGeneration string
 	// LifecycleApplied is the coordinator's own lifecycle cursor (ADR-0077):
 	// the helper's lifecycle stream offset one past the last frame whose
 	// effect this coordinator stored. A binding records it at 0 — the leg is
@@ -1991,6 +2010,20 @@ type LedgerRepository interface {
 	// CreateSession records a restore key under a workspace. The workspace
 	// itself belongs to LayoutRepository (layout.go).
 	CreateSession(ctx context.Context, sess Session) error
+	// BindSpawnedSession records the session a spawn just produced and ends
+	// the claim it was asked under, in ONE transaction (design §5.2,
+	// nocx-oalo1.8.3). The row it writes is the one an open order's hidden
+	// candidate applies its lifecycle frames against, so it exists before the
+	// lifecycle leg starts; PaneID is written only when the caller has one and
+	// the row records none. A repeat is idempotent by session id: an existing
+	// row is left alone (its cursor never reset, its pane never overwritten)
+	// and the claim is still released.
+	BindSpawnedSession(ctx context.Context, sess Session, claim string) error
+	// SwapSessionPane moves a pane from one recorded session to another in
+	// one transaction: the old row loses the pane and stays for teardown, the
+	// new one gains it. Both rows must be exactly as expected, or nothing is
+	// written and the caller keeps the shell it has.
+	SwapSessionPane(ctx context.Context, paneID, fromID, toID string) error
 	// ApplyLifecycleFrame applies one lifecycle frame as ONE transaction
 	// (ADR-0077): every store write apply makes under the context it is
 	// handed, and the session's lifecycle cursor moved forward to offset —

@@ -314,7 +314,11 @@ func (s *WSServer) bindPaneForOpen(ctx context.Context, paneID string, wconn *ws
 		s.paneRecords = make(map[string]*paneRecord)
 	}
 	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn == wconn && rec.busy {
-		if ctx.Value(paneReconnectOpenKey{}) != rec {
+		// A FRESH SHELL FOR THIS PANE IS THIS PANE'S OWN OPEN TOO. The
+		// reconnect and "Switch to blocks" share the busy guard and the record;
+		// a fresh shell that the guard mistook for a second open would be
+		// refused with "a reconnect is already running" for work it is.
+		if ctx.Value(paneReconnectOpenKey{}) != rec && ctx.Value(paneFreshShellOpenKey{}) == nil {
 			return nil, errPaneReconnectBusy
 		}
 		rec.params = params

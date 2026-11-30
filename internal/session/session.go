@@ -207,6 +207,19 @@ type Config struct {
 	// the same list after the one conversion that turns a config into it.
 	// A caller with a config leaves this empty.
 	Options []ssh.ConnectOption
+	// Hidden marks a session the OPEN ORDER spawned but has not shown
+	// (design §5.2, nocx-oalo1.8.7): a candidate of a race the pane has not
+	// decided yet. It is in this registry because its lifecycle leg is
+	// already writing against it and its helper session is real, but it is
+	// not a session any client may see or attach to until Publish makes it
+	// the pane's.
+	//
+	// FALSE IS THE SHAPE OF EVERY OTHER SESSION, and that is why it is a
+	// field a caller may set rather than a second constructor: a re-adoption,
+	// a single-spawn open and every session the backend opens itself are
+	// published the moment they exist, and only the order's two attempts are
+	// born invisible.
+	Hidden bool
 }
 
 // clientSize is the geometry this config reports, as one value. One reader
@@ -641,6 +654,7 @@ func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
 		writeDone: make(chan struct{}),
 	}
 	s.startWriteLoop()
+	s.published.Store(!cfg.Hidden)
 
 	r.mu.Lock()
 	r.sessions[id] = s
@@ -696,6 +710,7 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),
 	}
+	s.published.Store(!cfg.Hidden)
 	r.mu.Lock()
 	if _, exists := r.sessions[id]; exists {
 		r.mu.Unlock()
@@ -729,6 +744,25 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 // No lock: the field is written once, by newReg, before the registry is
 // reachable, and never again.
 func (r *Reg) InstanceID() InstanceID { return r.instanceID }
+
+// Publish makes a session an open order spawned visible to every client-facing
+// surface (nocx-oalo1.8.7, design §5.2). It is idempotent and one-way: a
+// published session cannot be hidden again, because the transition is "the
+// order showed this shell" and the pane's own teardown is what ends it.
+//
+// The session must still be here: a candidate the order closed before showing
+// (the plain shell won) answers not-found, which is the caller's signal that
+// there is nothing to publish.
+func (r *Reg) Publish(id ID) error {
+	r.mu.Lock()
+	s, ok := r.sessions[id]
+	r.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("session not found: %s", id)
+	}
+	s.published.Store(true)
+	return nil
+}
 
 func (r *Reg) Get(id ID) (Session, error) {
 	r.mu.Lock()
@@ -1111,7 +1145,14 @@ func SSHOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 // composition root records a process the backend opened for this session.
 // Zero means that this session has no backend-owned process.
 type realSession struct {
-	id           ID
+	id ID
+	// published answers whether a client-facing surface may see this session
+	// (nocx-oalo1.8.7). An open-order candidate is born false and Publish is
+	// the only thing that flips it; every other session is born true, which is
+	// the zero-value policy stated at Config.Hidden. Atomic because Publish
+	// runs on the opener's goroutine while `sessions.live` reads it on a
+	// client's, and there is no lock shared by the two.
+	published    atomic.Bool
 	identity     Identity // the incarnation identity: instance + epoch, immutable
 	parent       Ref      // who opened this session; zero for a root. Written once, at construction, and never again — there is no setter, and Parent hands out a copy
 	kind         Kind
@@ -1189,6 +1230,25 @@ type realSession struct {
 	windowMu         sync.Mutex
 	window           *outputTap
 	inputQuarantined bool
+
+	// inputTap, when set, is told how many bytes of the person's input
+	// actually reached the session's channel. It is the one answer to "did a
+	// byte go to this shell" that the open order needs before it may replace
+	// that shell (design §5.2: "nothing typed" means no byte went to the
+	// channel, and a resize does not count). It lives at the write loop
+	// because that is the single place every user-input path — Write,
+	// EnqueueWrite, EnqueueInputIf — reaches the channel, so a second
+	// counter over the callers could only disagree with it.
+	inputTap atomic.Pointer[func(int)]
+
+	// inputGate, when set, orders the admission of the person's input against
+	// the open order's decision to replace this shell (design §5.2,
+	// nocx-oalo1.8.8). A writer holds it from BEFORE the byte is written until
+	// the byte is recorded on inputTap; the order holds the same lock from
+	// before it reads Typed until it has closed the shell it is replacing. The
+	// transport takes it through InputGate, the order through its candidate.
+	// nil means no order is racing this shell, so there is nothing to order.
+	inputGate atomic.Pointer[sync.Locker]
 }
 
 // writeJob carries a payload and its result channel. The result is
@@ -1212,8 +1272,15 @@ type writeResult struct {
 	err error
 }
 
-func (s *realSession) ID() ID              { return s.id }
-func (s *realSession) Identity() Identity  { return s.identity }
+func (s *realSession) ID() ID             { return s.id }
+func (s *realSession) Identity() Identity { return s.identity }
+
+// Published reports whether a client-facing surface may see this session
+// (nocx-oalo1.8.7). It is not part of the Session interface on purpose: only an
+// open order's candidate is ever unpublished, and the surfaces that must filter
+// it are in another package, so they assert this optional method rather than
+// every double in the tree growing a method it would answer true to anyway.
+func (s *realSession) Published() bool     { return s.published.Load() }
 func (s *realSession) Parent() (Ref, bool) { return s.parent, !s.parent.Zero() }
 func (s *realSession) Kind() Kind          { return s.kind }
 func (s *realSession) PaneID() string      { return s.paneID }
@@ -1346,7 +1413,22 @@ func (s *realSession) startWriteLoop() {
 					}
 					continue
 				}
-				n, err := s.ch.Write(job.p)
+				gate := s.InputGate()
+				if gate != nil {
+					gate.Lock()
+				}
+				var n int
+				var err error
+				select {
+				case <-s.writeDone:
+					err = ErrSessionClosed
+				default:
+					n, err = s.ch.Write(job.p)
+					s.noteInput(n)
+				}
+				if gate != nil {
+					gate.Unlock()
+				}
 				if job.settle != nil {
 					// The caller that must not wait is told HERE, on this
 					// goroutine: this is the only place a queued payload's
@@ -1380,6 +1462,68 @@ func (s *realSession) startWriteLoop() {
 			}
 		}
 	}()
+}
+
+// SetInputTap installs the observer told the byte count of every input the
+// session's channel takes.
+//
+// It is an optional method rather than part of Session: only the open order
+// asks (design §5.2, nocx-oalo1.8.3), and a session constructed by a test or a
+// channel with no order beside it has no reason to carry a field it will never
+// fill. nil removes it.
+// NoteInput records input that reached this terminal on a path that is not
+// this session's write loop — today the bytes a structured intent committed
+// (session.intent, which the helper's own session owner writes against the
+// program's modes and never hands to the channel's queue here).
+//
+// ONE COUNTER, TWO PATHS. The write loop calls noteInput for every byte it
+// hands the channel; this is the same counter for a byte the helper wrote on
+// the person's behalf. They are one method so a second reader of "the person
+// typed" cannot be added that counts only one of them: the open order read a
+// pane somebody was typing into as untouched, and quietly replaced the shell
+// under them (nocx-oalo1.8.8).
+func (s *realSession) NoteInput(n int) { s.noteInput(n) }
+
+// noteInput is the one place the tap is told a byte reached the terminal.
+func (s *realSession) noteInput(n int) {
+	if n <= 0 {
+		return
+	}
+	if tap := s.inputTap.Load(); tap != nil {
+		(*tap)(n)
+	}
+}
+
+func (s *realSession) SetInputTap(fn func(int)) {
+	if fn == nil {
+		s.inputTap.Store(nil)
+		return
+	}
+	s.inputTap.Store(&fn)
+}
+
+// SetInputGate installs the lock that orders this session's input against the
+// open order's decision to replace the shell (design §5.2, nocx-oalo1.8.8).
+//
+// It is an optional method, like SetInputTap: only a session that has an open
+// order beside it carries one. nil removes it.
+func (s *realSession) SetInputGate(gate sync.Locker) {
+	if gate == nil {
+		s.inputGate.Store(nil)
+		return
+	}
+	s.inputGate.Store(&gate)
+}
+
+// InputGate returns the lock SetInputGate installed, or nil when no order is
+// racing this shell. A writer takes it before it writes and releases it after
+// the byte is recorded, so the order never decides a swap between the two.
+func (s *realSession) InputGate() sync.Locker {
+	gate := s.inputGate.Load()
+	if gate == nil {
+		return nil
+	}
+	return *gate
 }
 
 func (s *realSession) EffectiveSize() Size {
@@ -1464,6 +1608,17 @@ func (s *realSession) EndSession() error {
 		}
 	})
 	return err
+}
+
+// InputClosed reports whether this session has stopped accepting input. Callers
+// sharing InputGate check it after acquiring the gate, before dispatching input.
+func (s *realSession) InputClosed() bool {
+	select {
+	case <-s.writeDone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *realSession) Done() <-chan struct{} {

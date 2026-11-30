@@ -98,6 +98,11 @@ func (s *reconcileStub) SweepStale(_ context.Context, _ time.Duration) (int, err
 	return 0, nil
 }
 
+func (s *reconcileStub) DropSpawnClaim(_ context.Context, id string) error {
+	s.log.Info("content stub: SessionReconciler.DropSpawnClaim", "claim", id)
+	return nil
+}
+
 type sessionOutputStub struct {
 	log log.Logger
 }
@@ -248,6 +253,16 @@ type ledgerStub struct {
 
 func (s *ledgerStub) CreateSession(_ context.Context, sess Session) error {
 	s.log.Info("content stub: LedgerRepository.CreateSession", "id", sess.ID)
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) BindSpawnedSession(_ context.Context, sess Session, claim string) error {
+	s.log.Info("content stub: LedgerRepository.BindSpawnedSession", "id", sess.ID, "claim", claim)
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) SwapSessionPane(_ context.Context, paneID, fromID, toID string) error {
+	s.log.Info("content stub: LedgerRepository.SwapSessionPane", "pane", paneID, "from", fromID, "to", toID)
 	return ErrNotImplemented
 }
 

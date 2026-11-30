@@ -82,6 +82,9 @@ type lifecycleCursor struct {
 	applied uint64
 	waits   []cursorWait
 	ended   bool
+	// onPromptReady is told when a prompt_ready this leg applied was the one
+	// that proved the shell. Nil is every leg nobody is racing.
+	onPromptReady func()
 }
 
 func newLifecycleCursor(store lifecycleCursorStore, stopping *atomic.Bool) *lifecycleCursor {
@@ -150,7 +153,23 @@ func (c *lifecycleCursor) applyFrame(ctx context.Context, consumed uint64, kind 
 		noted = true
 		diagnostics.NoteFirstPrompt(ctx)
 	}
+	// THE ORDER'S READINESS IS THE COMMIT, NOT THE FRAME (design §5.2,
+	// nocx-oalo1.8.3). A prompt_ready from the accepted domain, past HELLO
+	// and ACCEPT, is the only proof an integrated candidate has — but it
+	// proves the shell only once the frame's effect is STORED: a candidate
+	// whose frame the store refused is a candidate whose cursor did not move,
+	// and telling the order it is ready would publish a shell the next
+	// coordinator would re-apply the same frame to. So the signal is emitted
+	// at the one place a frame is committed, and nowhere else.
+	signalReady := func() {
+		if kind == lifecycle.KindPromptReady && c.onPromptReady != nil {
+			c.onPromptReady()
+		}
+	}
 	if !ok {
+		// A FRAME OUTSIDE EVERY RELAYED STRETCH IS APPLIED BUT NOT STORED:
+		// there is no stream offset to record, so there is nothing to resume
+		// from and nothing to call proved.
 		log.From(ctx).Warn("lifecycle cursor: a frame ends outside every relayed stretch; it is applied and the cursor stays where it was",
 			"session", sid, "consumed", consumed)
 		apply(ctx)
@@ -185,7 +204,12 @@ func (c *lifecycleCursor) applyFrame(ctx context.Context, consumed uint64, kind 
 			return err
 		}
 		notePrompt()
+		signalReady()
 	} else {
+		// NO STORE, NO CURSOR, NO PROOF: the kernel applied the frame, and
+		// this leg has no record any later coordinator resumes — a candidate
+		// shown on a readiness nobody stored would be one the next coordinator
+		// cannot reproduce.
 		apply(ctx)
 		notePrompt()
 	}

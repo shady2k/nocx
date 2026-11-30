@@ -612,7 +612,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// opening notice is the pane's own attempt at `resolve`; the real
 		// bind replaces it, with the helper's connection id, before a dial.
 		// A local pane has no connection to be opening.
-		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil {
+		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
 			openingGeneration = machine.notePaneOpening(params.PaneID)
 		}
 		bindCtx := ctx
@@ -633,6 +633,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// below: only a shell this open MADE is its to end.
 	takenBack := false
 	endUnanswered := func(sess session.Session) {
+		// THE OPEN NOBODY ACCEPTED ENDS THE ORDER IT STARTED. The order
+		// outlives a successful open (a quiet swap may still arrive) and
+		// never outlives a refused one: its hidden candidate must not adopt a
+		// shell onto a pane the person was told a sentence about instead.
+		h.opener.endOpenOrder(params.PaneID, bindingGeneration)
 		if !h.sess.claimClose(sess) {
 			h.sess.discardLateOpenRegistrations(sess.ID(), sess)
 			return
@@ -656,8 +661,17 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// only this one, so the pane must be told the attempt ended instead of
 		// counting "Connecting" beside a startup error.
 		if machine, ok := h.sess.(*WSServer); ok && params.Kind == "ssh" &&
-			ctx.Value(paneReconnectOpenKey{}) == nil {
-			machine.settlePaneOpening(params.PaneID, openingGeneration)
+			ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+			// A REFUSAL THAT ARRIVED AFTER THE REAL BIND IS ABOUT THAT
+			// BINDING (PR #900, review item 6). The provisional opening was
+			// already replaced, so settling it would leave the real one
+			// counting "Connecting" with no button; the generation the
+			// opener actually bound is the one the verdict belongs to.
+			generation := openingGeneration
+			if bindingGeneration != 0 {
+				generation = bindingGeneration
+			}
+			machine.settlePaneOpening(params.PaneID, generation, err)
 		}
 		return openResult{}, err
 	}
@@ -966,6 +980,19 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	}
 	monitored = true
 
+	// THE FIRST SHOWN SHELL BECOMES A SESSION NOW (nocx-oalo1.8.8). The
+	// answer is committed, the receiver exists, the pump is reading and the
+	// exit is watched — which is the interval the order's publication must
+	// follow. The act publishes the winner and opens the first-bind barrier a
+	// late proof waits on; it happens before the subscriber's replay so a
+	// renderer that was told the session id finds the same session here.
+	if hosted != nil && hosted.AcceptFirst != nil {
+		if err := hosted.AcceptFirst(); err != nil {
+			log.From(ctx).Warn("the first shown shell could not be published",
+				"pane", params.PaneID, "session", string(sess.ID()), "error", err)
+		}
+	}
+
 	sidBytes, _ := session.IDToBytes(sess.ID())
 	// The pump is session/connection-owned, not request-owned: the request
 	// context is cancelled when this handler returns, and a pump that stopped
@@ -1235,7 +1262,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		// identity alone says nothing about whether its helper shell survived.
 		err := h.live.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
 			for _, sess := range svc.List() {
-				if sess.ID() == sid {
+				if sess.ID() == sid && sessionPublished(sess) {
 					_ = r.TryError(req.ID, foreignInstanceRefusal())
 					return nil
 				}
@@ -1258,6 +1285,14 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 	err = op.Run(ctx, func(ctx context.Context, svc capability.SessionService) error {
 		sess, gerr := svc.Get(sid)
 		if gerr != nil {
+			sess = nil
+		}
+		if sess != nil && !sessionPublished(sess) {
+			// A SESSION NOBODY MAY SEE YET IS NOT ADDRESSABLE, and it is
+			// answered as unknown rather than as a new refusal: the caller has
+			// no id it is entitled to use, and the open order has not chosen
+			// this shell. Handing it over here would let a client race the
+			// order and attach to a candidate that is about to lose.
 			sess = nil
 		}
 		if refusal := judgeClaim(h.instance, params.InstanceID, params.claimedEpoch(), sess); refusal != nil {

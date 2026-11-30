@@ -253,6 +253,23 @@ func readoptMachineConsent(reg *helperRegistry, p content.PendingSession) string
 	return ""
 }
 
+// resumable answers whether a carried-over row is a shell this coordinator may
+// take back: one that records the pane it was the pipe of.
+//
+// A SESSION NOBODY SHOWED IS NOT RESUMED (design §5.2, nocx-oalo1.8.3). A row
+// with no pane is either a hidden candidate of an open order that died, or a
+// shell a quiet swap replaced; neither was ever a pane's shell, and taking one
+// back would recreate a race nobody is running — two sessions for one pane,
+// one of them with no surface. The pane's own winner is the row that carries
+// it, and that one IS restored with its cursor. Answering no inventory for the
+// rest leaves their verdict `unknown`, which is honest: nobody has decided
+// their fate, and the age bound is what eventually removes them.
+//
+// A CLAIM IS NOT A SESSION. A durable spawn claim records the pane it is about
+// but no generation, because it names a request rather than an id space; nobody
+// can be asked whether it exists, so it is never resumed.
+func resumable(p content.PendingSession) bool { return p.PaneID != "" && p.Generation != "" }
+
 // Readopt is one attempt for one carried-over session.
 // stageReadopt prepares the registry-owned remote helper channel for one pending
 // session after the vault readiness poll can reach its credentials. Readopt
@@ -283,9 +300,107 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 	return rp.registry.stageReadoptHelper(ctx, f)
 }
 
+// CloseClaimedSession asks this machine's daemon whether the request a durable
+// claim recorded is over, at the generation the claim named (nocx-oalo1.8.7,
+// design §5.2).
+//
+// IT IS AN OPTIONAL HALF OF THE READOPTER rather than a fourth answer on it:
+// the readopter answers questions about SESSIONS, and a claim is the row that
+// exists because no session id was ever learned. A readopter with no local
+// route has nothing to ask on this machine's behalf and says so with unknown,
+// which leaves the claim standing — the same conservative answer every other
+// failure produces.
+func (rp *readoptPass) CloseClaimedSession(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp == nil {
+		return client.ClaimUnknown, nil
+	}
+	// WHICH MACHINE RUNS THE REQUEST (ALX-2174). A local claim names this
+	// machine's helper and no installed command; a far claim carries the
+	// command the bridge execs there. The row is the only fact that can tell
+	// them apart at a restart, and asking the wrong one would judge somebody
+	// else's id space.
+	if p.HelperCommand == "" {
+		return rp.closeLocalClaim(ctx, p)
+	}
+	return rp.closeFarClaim(ctx, p)
+}
+
+func (rp *readoptPass) closeFarClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.registry == nil || p.ClaimGeneration == "" {
+		return client.ClaimUnknown, nil
+	}
+	// THE SAME PINNED ROUTE, NO INSTALL AND NO SPAWN (ALX-2174). The claim is
+	// settled by the helper that would have run the request: its installed
+	// binary, on the host and account the row recorded, with the host key the
+	// open verified. An install here would write to somebody's machine to ask
+	// a question about a request that may already be over.
+	host, cfg, err := rp.routeFor(p)
+	if err != nil {
+		return client.ClaimUnknown, err
+	}
+	opts := session.SSHOptionsFromConfig(cfg)
+	if p.Fingerprint != "" {
+		opts = append(opts, ssh.WithHostKeyPin(p.Fingerprint))
+	}
+	installed := installedHelper{
+		dir:        path.Dir(p.HelperCommand),
+		generation: p.ClaimGeneration,
+		command:    p.HelperCommand,
+	}
+	f := &hostedShellBinding{
+		reg: rp.registry, sid: session.NewID(), host: host,
+		account: cfg.User, fp: p.Fingerprint, opts: opts, install: installed,
+	}
+	h := &hostedShellCarrier{f: f, lanes: rp.registry.lanes, log: rp.registry.log}
+	c, outcome, cerr := h.connectLocked(ctx)
+	if cerr != nil {
+		return client.ClaimUnknown, cerr
+	}
+	if outcome.State != "" {
+		return client.ClaimUnknown, errors.New(outcome.Message)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer h.closeLocked()
+	return c.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
+}
+
+func (rp *readoptPass) closeLocalClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.local == nil {
+		return client.ClaimUnknown, nil
+	}
+	closer, ok := rp.local.(interface {
+		CloseClaimedSession(context.Context, string, string) (client.ClaimOutcome, error)
+	})
+	if !ok {
+		return client.ClaimUnknown, nil
+	}
+	return closer.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
+}
+
 func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (sessionInventory, error) {
 	if rp == nil {
 		return nil, nil
+	}
+	if !resumable(p) {
+		// A LOCAL BINDING NOBODY SHOWED IS STILL A QUESTION (nocx-oalo1.8.7,
+		// correcting the gate .8.3.1 introduced). A row with a generation and
+		// no pane is a hidden candidate of a race that died or a shell a quiet
+		// swap replaced: it must never be TAKEN BACK, and it is not — the
+		// local half stops before the adoption when the row records no pane —
+		// but its daemon can still say whether the session exists, and that
+		// answer is what turns the recording's `unknown` into the truth. The
+		// alternative, answering noInventory for every pane-less local row,
+		// tells a person a command may still be running while nobody was ever
+		// asked.
+		if rp.local == nil || !isLocalBinding(p) {
+			return nil, nil
+		}
+		inv, _, err := rp.readoptLocal(ctx, p)
+		if err != nil && !errors.Is(err, errLocalReattachRefused) {
+			return inv, err
+		}
+		return inv, nil
 	}
 	// THIS MACHINE'S OWN SESSIONS ARE ASKED OVER A SOCKET (nocx-ie23r.2), and
 	// the branch comes FIRST because everything below it would refuse this
@@ -673,6 +788,13 @@ func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.Pendi
 		// would go on routing the pane to a terminal that is gone and the
 		// refusal a person reads would name the wrong helper.
 		rp.local.forgetHeld(session.ID(p.SessionID))
+	}
+	if p.PaneID == "" {
+		// JUDGED, NEVER ADOPTED (design §5.2). The row records no pane, so no
+		// pane may own it: the open order's loser and a replaced plain shell
+		// are both sessions whose recording still needs a verdict, and taking
+		// one back would recreate a race nobody is running.
+		return inv, nil, nil
 	}
 	if mine == nil || rp.adopter == nil || rp.registry == nil || rp.registry.registry == nil {
 		// Either the daemon answered and does not hold it — the one path to

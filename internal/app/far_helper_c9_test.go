@@ -32,7 +32,7 @@ func (i *c9Installer) Find(context.Context, farhelper.Target, farhelper.Platform
 	return farhelper.Installed{}, false, nil
 }
 
-func (i *c9Installer) Install(context.Context, farhelper.Target, farhelper.Platform) (farhelper.Installed, error) {
+func (i *c9Installer) Install(context.Context, farhelper.Target, farhelper.Platform, farhelper.InstallProgress) (farhelper.Installed, error) {
 	if !i.allowed.Load() {
 		i.premature.Store(true)
 	}

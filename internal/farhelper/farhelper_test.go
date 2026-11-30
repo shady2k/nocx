@@ -266,6 +266,10 @@ type fakeInstaller struct {
 	gate         *gate
 	ignoreCancel bool
 	targets      []farhelper.Target
+	// onInstall, when set, is the test's own install body: it receives the
+	// progress reporter farhelper handed the seam, so a test can publish an
+	// exact sequence of stages and hold the install where it needs it.
+	onInstall func(context.Context, farhelper.InstallProgress) error
 }
 
 func newFakeInstaller() *fakeInstaller {
@@ -283,15 +287,25 @@ func (i *fakeInstaller) Find(context.Context, farhelper.Target, farhelper.Platfo
 	return i.result, i.found, i.findErr
 }
 
-func (i *fakeInstaller) Install(ctx context.Context, target farhelper.Target, _ farhelper.Platform) (farhelper.Installed, error) {
+func (i *fakeInstaller) Install(ctx context.Context, target farhelper.Target, _ farhelper.Platform, progress farhelper.InstallProgress) (farhelper.Installed, error) {
 	i.mu.Lock()
 	i.calls++
 	i.targets = append(i.targets, target)
-	gate, ignore, result, err := i.gate, i.ignoreCancel, i.result, i.err
+	gate, ignore, result, err, body := i.gate, i.ignoreCancel, i.result, i.err, i.onInstall
 	i.mu.Unlock()
 	select {
 	case i.entered <- struct{}{}:
 	default:
+	}
+	if body != nil {
+		if berr := body(ctx, progress); berr != nil {
+			return farhelper.Installed{}, berr
+		}
+		select {
+		case i.finished <- struct{}{}:
+		default:
+		}
+		return result, nil
 	}
 	if gate != nil {
 		if werr := gate.wait(ctx, ignore); werr != nil {
@@ -563,7 +577,7 @@ func testLogger(t *testing.T) log.Logger {
 	return logger
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*farhelper.Config)) *harness {
 	t.Helper()
 	h := &harness{
 		t:        t,
@@ -575,7 +589,7 @@ func newHarness(t *testing.T) *harness {
 		install:  newFakeInstaller(),
 		dial:     newFakeDialer(),
 	}
-	h.reg = farhelper.New(farhelper.Config{
+	cfg := farhelper.Config{
 		Connections: h.conns,
 		Modes:       h.modes,
 		Consents:    h.consents,
@@ -584,7 +598,11 @@ func newHarness(t *testing.T) *harness {
 		Dial:        h.dial,
 		Clock:       h.clock,
 		Log:         testLogger(t),
-	})
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	h.reg = farhelper.New(cfg)
 	h.reg.Watch(func(id string, status farhelper.Status) {
 		h.mu.Lock()
 		h.statuses = append(h.statuses, published{id: id, status: status})

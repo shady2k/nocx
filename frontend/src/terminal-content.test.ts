@@ -5924,9 +5924,7 @@ describe('lifecycle kernel transition table (ADR-0024 §6)', () => {
   })
 })
 
-// The prototype supplies the two already-open handles and routes the clean
-// exit to a rebind. The real pane still owns the grid, input and prompt focus.
-it('parking prototype restores the same local prompt after the remote shell exits', async () => {
+it('reattaches the parked local handle after a hosted shell exits', async () => {
   const client = makeClient()
   const { content, ed, tab, teardown } = await mountTerminal(
     makeClipboard(),
@@ -5935,53 +5933,57 @@ it('parking prototype restores the same local prompt after the remote shell exit
   )
   const local = sessionOf(content)
   const remote = makeSession()
-  const prototype = content as unknown as {
-    _bindSession(signal: AbortSignal, mode: 'rebind'): Promise<string>
-    _sessionExited: boolean
-  }
-  const bind = async (handle: SessionFake): Promise<void> => {
-    // This fixture returns a pre-existing handle at the open seam shared by
-    // both branch bases. The production stack will supply the result of attach.
-    client.openSession.mockResolvedValueOnce(handle)
-    prototype._sessionExited = false
-    expect(await prototype._bindSession(new AbortController().signal, 'rebind')).toBe('bound')
-    expect(sessionOf(content)).toBe(handle)
-  }
+  const ref = { sessionId: local.sessionId, instanceId: 'backend', sessionEpoch: 1 }
+  const localHandle = Object.assign(local, {
+    paneRef: () => ref,
+    parkPane: vi.fn(),
+    resumePane: vi.fn().mockResolvedValue('resumed'),
+    forgetParkedPane: vi.fn(),
+  })
+  const open = vi.fn().mockResolvedValue(remote)
+  const close = vi.fn()
+  tab.onCloseRequested = close
 
   try {
     tab.setActive(true)
     local.fireScreenFrame(screenFrame(1, ['local prompt']))
     await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('local prompt'))
+    const oldLocalFrame = local.onScreenFrame.mock.calls[0]?.[0] as (frame: SessionFrame) => void
 
-    await bind(remote)
+    const failedOpen = vi.fn().mockRejectedValue(new Error('Cannot open hosted session'))
+    await expect(content.openHostedOverLocal(failedOpen)).rejects.toThrow(
+      'Cannot open hosted session',
+    )
+    expect(sessionOf(content)).toBe(local)
+    expect(localHandle.parkPane).not.toHaveBeenCalled()
+
+    expect(await content.openHostedOverLocal(open)).toBe(true)
+    expect(open).toHaveBeenCalledWith(expect.anything(), {
+      paneId: paneIdOf(content),
+      park: ref,
+    })
+    expect(localHandle.parkPane).toHaveBeenCalledOnce()
     remote.fireScreenFrame(screenFrame(2, ['remote prompt']))
     await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('remote prompt'))
-    local.fireScreenFrame(screenFrame(3, ['parked local output']))
+    oldLocalFrame(screenFrame(99, ['late local frame']))
     expect(paneScreen()?.rows[0]).toBe('remote prompt')
-    expect(local.close).not.toHaveBeenCalled()
 
-    let restoration: Promise<void> | undefined
-    tab.onCloseRequested = () => {
-      restoration = bind(local)
-    }
-    const exit = remote.onExit.mock.calls[0]?.[0] as (event: {
-      sessionId: string
-      cause: 'exited'
-      status: number
-    }) => void
-    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0 })
-    expect(restoration).toBeDefined()
-    await restoration
+    const exit = remote.onExit.mock.calls[0]?.[0] as (event: unknown) => void
+    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0, restored: ref })
+    await vi.waitFor(() => expect(localHandle.resumePane).toHaveBeenCalledOnce())
+    expect(sessionOf(content)).toBe(local)
+    expect(close).not.toHaveBeenCalled()
 
     local.fireScreenFrame(screenFrame(3, ['parked local output', 'local prompt']))
     await vi.waitFor(() =>
       expect(paneScreen()?.rows.slice(0, 2)).toEqual(['parked local output', 'local prompt']),
     )
     remote.fireScreenFrame(screenFrame(99, ['late remote frame']))
+    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0 })
+    oldLocalFrame(screenFrame(99, ['late local frame']))
     expect(paneScreen()?.rows[1]).toBe('local prompt')
+    expect(close).not.toHaveBeenCalled()
 
-    local.intent.mockClear()
-    remote.intent.mockClear()
     content.focus()
     await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
     typeIntoPane(content, 'x')

@@ -195,18 +195,20 @@ func (s *WSServer) closePaneSessions(paneID string) {
 	}
 }
 
-func (s *WSServer) endPaneSession(sess session.Session) {
+func (s *WSServer) endPaneSession(sess session.Session) error {
 	if !s.claimClose(sess) {
-		return
+		return nil
 	}
 	sid := sess.ID()
 	defer s.releaseClose(sid)
 	s.closeLane(sid)
 	s.markCloseRequested(sid)
-	if err := s.registry.EndSession(sid); err != nil {
+	err := s.registry.EndSession(sid)
+	if err != nil {
 		s.log.Warn("ending pane session", "session_id", string(sid), "error", err)
 	}
 	s.closeSession(sid, sess)
+	return err
 }
 
 // ReconnectPane replaces a held shell after the supervisor restores transport.
@@ -321,8 +323,9 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	}
 	notifyFailure = true
 	var replaced []session.Session
+	parking := s.parkedPanes[paneID]
 	for _, sess := range s.registry.List() {
-		if sess.PaneID() == paneID {
+		if sess.PaneID() == paneID && (parking == nil || refOf(sess) != parking.local) {
 			replaced = append(replaced, sess)
 		}
 	}

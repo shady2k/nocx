@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/exit.schema.json",
   "title": "Exit",
-  "description": "The exit JSON-RPC notification: the backend telling the renderer that a session ended (nocx-ictcq). Server-initiated and unsolicited, so it has no request to correlate against and no caller checking its shape — which is exactly where an addressing or shape defect would hide, and why it gets the same three checks as a method. The cause is the discriminator: an authoritative terminal event — the shell itself exited, carrying its exit status — versus a loss — the channel is gone, the host is unreachable, a handshake expired, a reattach failed, or the session was torn down without an authoritative status. The two are deliberately indistinguishable at the wire today's payload, which is why a tab whose ssh connection dropped silently vanished. A lost tab must be marked, never destroyed; a clean exit closes it exactly as before. The renderer routes the notification by sessionId (AD-7); the cause is a closed set (oneOf, const branches) so a shape that cannot exist cannot be sent. status is present exactly when cause is \"exited\" and is the shell's own exit status — a loss never carries one.",
+  "description": "The server reports the end of one session incarnation. An authoritative shell exit carries its status and can name the parked local session to reattach. A loss keeps the pane open and carries no status.",
   "oneOf": [
     {
       "type": "object",
@@ -30,6 +30,17 @@
         "plainSSH": {
           "description": "The system OpenSSH process supplied this exit status.",
           "const": true
+        },
+        "restored": {
+          "description": "The local incarnation revealed by this exit. Reattach it for a fresh screen and lifecycle projection.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sessionId", "instanceId", "sessionEpoch"],
+          "properties": {
+            "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+            "instanceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+            "sessionEpoch": { "type": "integer", "minimum": 1 }
+          }
         },
         "status": {
           "description": "The shell's exit status (0-255; the sign-extended form of a signal death is not an exit status and is not sent as one).",

@@ -339,7 +339,14 @@ func (s *WSServer) bindPaneForOpen(ctx context.Context, paneID string, wconn *ws
 	if s.paneRecords == nil {
 		s.paneRecords = make(map[string]*paneRecord)
 	}
-	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn == wconn && rec.busy {
+	rec := s.paneRecords[paneID]
+	if parked := s.parkedPanes[paneID]; parked != nil {
+		active, _ := parked.stack.Active()
+		if active != parked.local && ctx.Value(paneReconnectOpenKey{}) != rec {
+			return nil, &openRefusal{code: -32602, message: "The pane already has an active shell over its local session"}
+		}
+	}
+	if rec != nil && rec.wconn == wconn && rec.busy {
 		if ctx.Value(paneReconnectOpenKey{}) != rec {
 			return nil, errPaneReconnectBusy
 		}
@@ -466,6 +473,13 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 		s.paneEpochs = make(map[string]uint64)
 	}
 	rec := s.paneRecords[p.PaneID]
+	if parked := s.parkedPanes[p.PaneID]; parked != nil {
+		active, _ := parked.stack.Active()
+		if active == parked.local && (rec == nil || !rec.busy) {
+			s.paneMu.Unlock()
+			return
+		}
+	}
 	var wconn *wsConn
 	if rec != nil {
 		wconn = rec.wconn

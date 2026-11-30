@@ -31,8 +31,10 @@ import type { ConnectionHelperRefreshResult } from '../generated/connection.help
 
 /** The `paneId` an open names, when the pane's row exists. Absent is the
  *  ordinary state of a pane the chain has not registered yet. */
-function paneParam(anchor: OpenAnchor): { paneId?: string } {
-  return anchor.paneId ? { paneId: anchor.paneId } : {}
+function paneParam(anchor: OpenAnchor): Pick<OpenAnchor, 'paneId' | 'park'> {
+  return anchor.paneId
+    ? { paneId: anchor.paneId, ...(anchor.park ? { park: anchor.park } : {}) }
+    : {}
 }
 
 export class ConnectionClient {

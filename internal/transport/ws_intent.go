@@ -96,6 +96,7 @@ func inputGateOf(sess any) sync.Locker {
 }
 
 type sessionIntentHandler struct {
+	server *WSServer
 	source paneIntentSource
 	r      Responder
 	state  *connState
@@ -107,7 +108,9 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
 		return
 	}
-	sess, ok := h.state.get(session.ID(p.SessionID))
+	sid := session.ID(p.SessionID)
+	rx := h.server.getRx(sid)
+	owned, generation, ok := h.state.activeAt(sid, rx)
 	if !ok {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: unknown sessionId"})
 		return
@@ -124,17 +127,30 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 	// the byte is recorded, so the order cannot read "nothing typed" between
 	// the two, and no new intent can slip in before the order closes the shell
 	// it replaces.
-	gate := inputGateOf(sess)
+	gate := inputGateOf(owned)
 	if gate != nil {
 		gate.Lock()
 		defer gate.Unlock()
 	}
 	// The session may have been replaced while this intent waited for the
 	// gate. Do not hand input for the retired shell to the helper.
-	if closed, ok := sess.(interface{ InputClosed() bool }); ok && closed.InputClosed() {
+	if closed, ok := owned.(interface{ InputClosed() bool }); ok && closed.InputClosed() {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "session.intent: session closed"})
 		return
 	}
+	if rx != nil {
+		if !rx.lockActive(generation) {
+			_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: inactive sessionId"})
+			return
+		}
+		defer rx.activityMu.RUnlock()
+		current, held := h.state.get(sid)
+		if !held || current != owned {
+			_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: inactive sessionId"})
+			return
+		}
+	}
+
 	// This is structured intent on the control plane, not PTY bytes. The
 	// helper's runtime encodes it against the program's current modes.
 	result, err := h.source.Intent(ctx, p.SessionID, proto.IntentParams{
@@ -157,7 +173,7 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 	// and a quiet swap over a pane somebody was typing into is the defect this
 	// closes.
 	if result.BytesWritten > 0 {
-		if noter, ok := sess.(interface{ NoteInput(int) }); ok {
+		if noter, ok := owned.(interface{ NoteInput(int) }); ok {
 			noter.NoteInput(result.BytesWritten)
 		}
 	}

@@ -10,7 +10,7 @@
  */
 
 /**
- * The exit JSON-RPC notification: the backend telling the renderer that a session ended (nocx-ictcq). Server-initiated and unsolicited, so it has no request to correlate against and no caller checking its shape — which is exactly where an addressing or shape defect would hide, and why it gets the same three checks as a method. The cause is the discriminator: an authoritative terminal event — the shell itself exited, carrying its exit status — versus a loss — the channel is gone, the host is unreachable, a handshake expired, a reattach failed, or the session was torn down without an authoritative status. The two are deliberately indistinguishable at the wire today's payload, which is why a tab whose ssh connection dropped silently vanished. A lost tab must be marked, never destroyed; a clean exit closes it exactly as before. The renderer routes the notification by sessionId (AD-7); the cause is a closed set (oneOf, const branches) so a shape that cannot exist cannot be sent. status is present exactly when cause is "exited" and is the shell's own exit status — a loss never carries one.
+ * The server reports the end of one session incarnation. An authoritative shell exit carries its status and can name the parked local session to reattach. A loss keeps the pane open and carries no status.
  */
 export type Exit =
   | {
@@ -34,6 +34,14 @@ export type Exit =
        * The system OpenSSH process supplied this exit status.
        */
       plainSSH?: true
+      /**
+       * The local incarnation revealed by this exit. Reattach it for a fresh screen and lifecycle projection.
+       */
+      restored?: {
+        sessionId: string
+        instanceId: string
+        sessionEpoch: number
+      }
       /**
        * The shell's exit status (0-255; the sign-extended form of a signal death is not an exit status and is not sent as one).
        */

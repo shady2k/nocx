@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -34,8 +35,34 @@ import (
 
 type parkingHelper struct {
 	*helperclient.Client
-	reg     *session.Reg
-	publish func(session.ID, uint64, []byte) bool
+	reg       *session.Reg
+	publish   func(session.ID, uint64, []byte) bool
+	endMu     sync.Mutex
+	ends      []session.ID
+	beforeEnd func(session.ID)
+}
+
+type parkingAttachment struct {
+	*helperclient.AttachedSession
+	helper *parkingHelper
+	id     session.ID
+}
+
+func (a parkingAttachment) EndSession(ctx context.Context) error {
+	if a.helper.beforeEnd != nil {
+		a.helper.beforeEnd(a.id)
+	}
+	err := a.AttachedSession.EndSession(ctx)
+	a.helper.endMu.Lock()
+	defer a.helper.endMu.Unlock()
+	a.helper.ends = append(a.helper.ends, a.id)
+	return err
+}
+
+func (h *parkingHelper) ended() []session.ID {
+	h.endMu.Lock()
+	defer h.endMu.Unlock()
+	return append([]session.ID(nil), h.ends...)
 }
 
 func (h *parkingHelper) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
@@ -57,7 +84,7 @@ func (h *parkingHelper) OpenHosted(ctx context.Context, cfg session.Config, _ st
 		return HostedSessionOpen{}, true, err
 	}
 	attached.OnScreenFrame(func(revision uint64, doc []byte) { h.publish(sid, revision, doc) })
-	sess, err := h.reg.Adopt(ctx, cfg, sid, attached)
+	sess, err := h.reg.Adopt(ctx, cfg, sid, parkingAttachment{AttachedSession: attached, helper: h, id: sid})
 	if err != nil {
 		_ = attached.EndSession(ctx)
 		return HostedSessionOpen{}, true, err
@@ -96,10 +123,13 @@ type parkingStand struct {
 	nextID            int
 }
 
-func newParkingStand(t *testing.T) *parkingStand {
+func newParkingStand(t *testing.T, beforeEnd ...func(session.ID)) *parkingStand {
 	t.Helper()
 	ctx, logger := logtest.New(t)
 	h := &parkingHelper{Client: inProcessOutputHelper(t), reg: session.New(logger, nil)}
+	if len(beforeEnd) > 0 {
+		h.beforeEnd = beforeEnd[0]
+	}
 	ws := newSSHTestServer(logger, h.reg, WithHelperSessionOpener(h), WithScreenResender(h), WithPaneIntentSource(h),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "parking.test", &ssh.ConnectConfig{User: "test"}, nil
@@ -142,21 +172,17 @@ func (s *parkingStand) open(kind string) openResult {
 	return opened
 }
 
-func (s *parkingStand) park(local openResult) {
+func (s *parkingStand) openOver(local openResult) openResult {
 	s.t.Helper()
-	rx := s.ws.getRx(session.ID(local.SessionID))
-	if rx == nil {
-		s.t.Fatal("local session has no receive state")
+	var opened openResult
+	params := openParams{
+		Kind: "ssh", ProfileID: "parking-test", PaneID: helperOpenPane, Cols: 92, Rows: 27,
+		Park: &sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch},
 	}
-	wconn, state := rx.getSubscriber()
-	if wconn == nil || state == nil || !rx.clearSubscriber(wconn) {
-		s.t.Fatal("local session has no subscriber to park")
-	}
-	// Detach the pane's presentation and input admission while leaving
-	// the helper attachment and last geometry in place. Ordinary detach
-	// resets the session to its no-client size.
-	state.remove(session.ID(local.SessionID))
-	rx.ring.wake()
+	validateJSON(s.t, loadSchema(s.t, "open.params.schema.json"), mustMarshal(params), "hosted open inputs")
+	s.call("open", params, &opened)
+	awaitSubscriber(s.t, s.ws, session.ID(opened.SessionID))
+	return opened
 }
 
 func (s *parkingStand) restore(local openResult) {
@@ -194,6 +220,11 @@ func (s *parkingStand) awaitFrame(active openResult, marker, forbidden string) {
 	if err := s.helper.ResendScreen(s.t.Context(), active.SessionID); err != nil {
 		s.t.Fatal(err)
 	}
+	s.awaitPublishedFrame(active, marker, forbidden)
+}
+
+func (s *parkingStand) awaitPublishedFrame(active openResult, marker, forbidden string) {
+	s.t.Helper()
 	_, err := awaitFrame(s.conn, time.Now().Add(5*time.Second), func(raw []byte) bool {
 		frame, err := DecodeFrame(raw)
 		if err != nil || frame.MsgType != MsgTypeMetadata {
@@ -240,7 +271,7 @@ func parkingScreenContains(f paneview.Frame, marker string) bool {
 	return false
 }
 
-func TestParkingPrototypeRestoresLocalSessionOverTheWire(t *testing.T) {
+func TestPaneParkingRestoredExit_OverTheWireConformsToContract(t *testing.T) {
 	s := newParkingStand(t)
 	local := s.open("local")
 
@@ -264,18 +295,41 @@ func TestParkingPrototypeRestoresLocalSessionOverTheWire(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.park(local)
-	remote := s.open("ssh")
+	remote := s.openOver(local)
+	s.nextID++
+	replacement := jsonrpcCallWithID(t, s.conn, "open", openParams{
+		Kind: "local", PaneID: helperOpenPane, Cols: 92, Rows: 27,
+	}, s.nextID)
+	var refusal struct{ Error *jsonrpcErrorObj }
+	if err := json.Unmarshal(replacement, &refusal); err != nil || refusal.Error == nil || refusal.Error.Code != -32602 {
+		t.Fatalf("open over an occupied pane = %s, want invalid params refusal", replacement)
+	}
+
 	// Even a late request with the old id is refused by the real transport.
 	for method, params := range map[string]any{
 		"session.intent": sessionIntentParams{SessionID: local.SessionID, AccessEpoch: local.AccessEpoch, Kind: "text", Payload: []byte("stale")},
 		"resize":         resizeParams{SessionID: local.SessionID, Cols: 100, Rows: 30},
+		"attach":         map[string]any{"sessionId": local.SessionID, "instanceId": local.InstanceID, "sessionEpoch": local.SessionEpoch, "offset": 0},
 	} {
 		s.nextID++
 		var envelope struct{ Error *jsonrpcErrorObj }
 		raw := jsonrpcCallWithID(t, s.conn, method, params, s.nextID)
 		if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Error == nil || envelope.Error.Code != -32602 {
 			t.Fatalf("parked %s = %s, want unknown session refusal", method, raw)
+		}
+	}
+
+	var inventory sessionsLiveResult
+	s.call("sessions.live", map[string]any{}, &inventory)
+	if len(inventory.Sessions) != 2 {
+		t.Fatalf("parking lost an inventory entry: %+v", inventory)
+	}
+	for _, entry := range inventory.Sessions {
+		if entry.SessionID == local.SessionID && (entry.PaneID != nil || entry.Attached) {
+			t.Fatalf("the parked session still presents a pane: %+v", entry)
+		}
+		if entry.SessionID == remote.SessionID && (entry.PaneID == nil || *entry.PaneID != helperOpenPane || !entry.Attached) {
+			t.Fatalf("the active session is absent from the pane: %+v", entry)
 		}
 	}
 
@@ -317,12 +371,24 @@ func TestParkingPrototypeRestoresLocalSessionOverTheWire(t *testing.T) {
 	s.awaitFrame(remote, "REMOTE_ONLY", parkingOutputMarker)
 	s.command(remote, "resume")
 	s.command(remote, "exit 0")
-	exit := awaitExit(t, s.conn)
+	rawExit := readNotification(t, s.conn, "exit", wantWithin)
+	validateJSON(t, loadSchema(t, "exit.schema.json"), rawExit, "restored exit from the real socket")
+	var exit exitNotificationParams
+	if err := json.Unmarshal(rawExit, &exit); err != nil {
+		t.Fatal(err)
+	}
 	if exit.SessionID != remote.SessionID || exit.Cause != "exited" || exit.Status == nil || *exit.Status != 0 {
 		t.Fatalf("remote exit = %+v, want clean exit of %s", exit, remote.SessionID)
 	}
+	localRef := sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch}
+	if exit.Restored == nil || *exit.Restored != localRef {
+		t.Fatalf("restored incarnation = %+v, want %+v", exit.Restored, localRef)
+	}
 	s.restore(local)
-	s.awaitFrame(local, parkingOutputMarker, "")
+	s.awaitPublishedFrame(local, parkingOutputMarker, "")
+	if frame := s.screen(local.SessionID); frame.Cols != 92 || frame.Rows != 27 {
+		t.Fatalf("restored geometry before resize: %dx%d", frame.Cols, frame.Rows)
+	}
 	s.call("resize", resizeParams{SessionID: local.SessionID, Cols: 100, Rows: 30}, &empty)
 	s.command(local, "printf '"+shellPrintfOctalForOutputGapTest("LOCAL_RESTORED")+"\\n'")
 	s.awaitFrame(local, "LOCAL_RESTORED", "")
@@ -332,7 +398,7 @@ func TestParkingPrototypeRestoresLocalSessionOverTheWire(t *testing.T) {
 	s.call("close", closeParams{SessionID: local.SessionID}, &empty)
 }
 
-func TestParkingPrototypeTabCloseEndsBothSessionsTopFirst(t *testing.T) {
+func TestPaneParkingTabCloseEndsBothSessionsTopFirst(t *testing.T) {
 	workers := []string{
 		"/internal/session.(*realSession).readPump",
 		"/internal/session.(*realSession).startWriteLoop.func1",
@@ -341,11 +407,12 @@ func TestParkingPrototypeTabCloseEndsBothSessionsTopFirst(t *testing.T) {
 		"/internal/helper/session.(*hostSession).watchExit",
 		"/internal/helper/client.(*ackPump).run",
 	}
+	pumps := []string{"/internal/transport.(*WSServer).ringToConn("}
+	baselinePumps := parkingWorkerCounts(pumps)
 	baseline := parkingWorkerCounts(workers)
 	s := newParkingStand(t)
 	local := s.open("local")
-	s.park(local)
-	remote := s.open("ssh")
+	remote := s.openOver(local)
 	waittest.WaitFor(t, "both sessions' workers to be running", func() bool {
 		for i, count := range parkingWorkerCounts(workers) {
 			if count < baseline[i]+2 {
@@ -355,25 +422,110 @@ func TestParkingPrototypeTabCloseEndsBothSessionsTopFirst(t *testing.T) {
 		return true
 	})
 
-	// This is the prototype's pane close. Close the active subscription,
-	// then end the parked session directly without making it active again.
 	var empty struct{}
 	s.call("close", closeParams{SessionID: remote.SessionID}, &empty)
+	if got := s.helper.ended(); !reflect.DeepEqual(got, []session.ID{session.ID(remote.SessionID), session.ID(local.SessionID)}) {
+		t.Fatalf("helper close order: %v", got)
+	}
 	remaining, err := s.helper.Sessions(t.Context())
-	if err != nil || len(remaining) != 1 || string(remaining[0].HostSessionID.Session) != local.SessionID {
-		t.Fatalf("after the first close the helper should hold only local %s: %v, %v", local.SessionID, remaining, err)
-	}
-	if err := s.helper.reg.EndSession(session.ID(local.SessionID)); err != nil {
-		t.Fatal(err)
-	}
-	remaining, err = s.helper.Sessions(t.Context())
 	if err != nil || len(remaining) != 0 || len(s.helper.reg.List()) != 0 {
 		t.Fatalf("after tab close: helper inventory %v, coordinator inventory %v, error %v",
 			remaining, s.helper.reg.List(), err)
 	}
 	waittest.WaitFor(t, "both sessions' workers to return to baseline while the stand is still live", func() bool {
-		return reflect.DeepEqual(parkingWorkerCounts(workers), baseline)
+		return reflect.DeepEqual(parkingWorkerCounts(workers), baseline) &&
+			reflect.DeepEqual(parkingWorkerCounts(pumps), baselinePumps)
 	})
+}
+
+func TestPaneParkingTabCloseWinsAgainstCleanExit(t *testing.T) {
+	ending, release := make(chan struct{}), make(chan struct{})
+	var endingOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	s := newParkingStand(t, func(session.ID) {
+		endingOnce.Do(func() { close(ending) })
+		<-release
+	})
+	defer unblock()
+	local := s.open("local")
+	remote := s.openOver(local)
+	s.command(remote, "exit 0")
+	select {
+	case <-ending:
+	case <-time.After(wantWithin):
+		t.Fatal("the active exit never reached helper teardown")
+	}
+	s.nextID++
+	if err := s.conn.WriteJSON(map[string]any{
+		"jsonrpc": "2.0", "id": s.nextID, "method": "close", "params": closeParams{SessionID: remote.SessionID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.WaitFor(t, "close to fence restoration before helper teardown completes", func() bool {
+		s.ws.paneMu.Lock()
+		defer s.ws.paneMu.Unlock()
+		p := s.ws.parkedPanes[helperOpenPane]
+		return p != nil && p.closeDone != nil
+	})
+	unblock()
+	raw := readNotification(t, s.conn, "exit", wantWithin)
+	var exit exitNotificationParams
+	if err := json.Unmarshal(raw, &exit); err != nil || exit.SessionID != remote.SessionID || exit.Restored != nil {
+		t.Fatalf("exit after close began: %s (%v)", raw, err)
+	}
+	waittest.WaitFor(t, "both sessions to leave the registry", func() bool {
+		return len(s.helper.reg.List()) == 0 && len(s.helper.ended()) == 2
+	})
+	if got := s.helper.ended(); !reflect.DeepEqual(got, []session.ID{session.ID(remote.SessionID), session.ID(local.SessionID)}) {
+		t.Fatalf("helper close order: %v", got)
+	}
+}
+
+func TestPaneParkingRefusesStaleIncarnationBeforeOpening(t *testing.T) {
+	s := newParkingStand(t)
+	local := s.open("local")
+	params := openParams{
+		Kind: "ssh", ProfileID: "parking-test", PaneID: helperOpenPane, Cols: 92, Rows: 27,
+		Park: &sessionWireRef{SessionID: local.SessionID, InstanceID: local.InstanceID, SessionEpoch: local.SessionEpoch + 1},
+	}
+	s.nextID++
+	raw := jsonrpcCallWithID(t, s.conn, "open", params, s.nextID)
+	var reply struct{ Error *jsonrpcErrorObj }
+	if err := json.Unmarshal(raw, &reply); err != nil || reply.Error == nil || reply.Error.Code != -32602 {
+		t.Fatalf("stale open: %s (%v)", raw, err)
+	}
+	if live := s.helper.reg.List(); len(live) != 1 || string(live[0].ID()) != local.SessionID {
+		t.Fatalf("stale open changed the pane's sessions: %v", live)
+	}
+	s.command(local, "printf '"+shellPrintfOctalForOutputGapTest("STILL_LOCAL")+"\n'")
+	s.awaitFrame(local, "STILL_LOCAL", "")
+}
+
+func TestPaneParkingSingleSessionLocalAndSSH(t *testing.T) {
+	for _, kind := range []string{"local", "ssh"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newParkingStand(t)
+			active := s.open(kind)
+			var empty struct{}
+			s.call("resize", resizeParams{SessionID: active.SessionID, Cols: 105, Rows: 30}, &empty)
+			s.command(active, "printf '"+shellPrintfOctalForOutputGapTest("ACTIVE_ONLY")+"\n'")
+			s.awaitFrame(active, "ACTIVE_ONLY", "")
+			if frame := s.screen(active.SessionID); frame.Cols != 105 || frame.Rows != 30 {
+				t.Fatalf("ordinary session size: %dx%d", frame.Cols, frame.Rows)
+			}
+			s.command(active, "exit 0")
+			raw := readNotification(t, s.conn, "exit", wantWithin)
+			var exit exitNotificationParams
+			if err := json.Unmarshal(raw, &exit); err != nil || exit.SessionID != active.SessionID || exit.Restored != nil {
+				t.Fatalf("ordinary exit: %s (%v)", raw, err)
+			}
+			s.ws.paneMu.Lock()
+			defer s.ws.paneMu.Unlock()
+			if len(s.ws.parkedPanes) != 0 {
+				t.Fatal("an ordinary open allocated a pane stack")
+			}
+		})
+	}
 }
 
 func parkingWorkerCounts(symbols []string) []int {

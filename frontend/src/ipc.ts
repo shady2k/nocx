@@ -187,6 +187,8 @@ export interface OpenAnchor {
    * blank.
    */
   paneId?: string
+  /** The foreground local incarnation a hosted open should park. */
+  park?: Extract<Exit, { cause: 'exited' }>['restored']
   /**
    * Where the pane's program must START, when the caller knows it.
    *
@@ -340,6 +342,7 @@ interface SessionState {
   protocolErrorCallback: ((message: string) => void) | null
   pendingProtocolErrors: string[]
   protocolBlocked: boolean
+  parked?: boolean
   attachment: SessionAttachment
   attachmentCallback: ((attachment: SessionAttachment) => void) | null
   attachAttempt: Promise<AttachOutcome> | null
@@ -530,6 +533,25 @@ export class SessionHandle {
 
   detach(): void {
     this.client.detachSession(this.sessionId)
+  }
+
+  paneRef(): NonNullable<OpenAnchor['park']> | null {
+    return this.client.paneSessionRef(this.sessionId)
+  }
+
+  parkPane(): void {
+    this.cancelPendingIntents()
+    this.client.parkPaneSession(this.sessionId)
+  }
+
+  resumePane(size: SessionSize): Promise<AttachOutcome> {
+    return this.client.resumePaneSession(this.sessionId, size, (epoch) => {
+      this.accessEpoch = epoch
+    })
+  }
+
+  forgetParkedPane(): void {
+    this.client.forgetParkedPaneSession(this.sessionId)
   }
 
   onAttachment(cb: (attachment: SessionAttachment) => void): void {
@@ -911,9 +933,9 @@ export class WSClient {
       // what the ring still holds. The outcomes are aggregated so a
       // listener can state what became of the sessions on this reconnect
       // (nocx-gbhwh): resumed, or gone — the backend no longer has them.
-      const reattached = [...this.sessions.entries()].map(([sid, state]) =>
-        this._reattachSession(sid, state),
-      )
+      const reattached = [...this.sessions.entries()]
+        .filter(([, state]) => !state.parked)
+        .map(([sid, state]) => this._reattachSession(sid, state))
       // Report once every attach has settled — the socket is back before
       // this fires, never the other way round. Zero sessions resolves
       // immediately with { resumed: 0, lost: 0 }.
@@ -1682,11 +1704,50 @@ export class WSClient {
     state.attachmentCallback?.(attachment)
   }
 
-  private _reattachSession(sessionId: string, state: SessionState): Promise<AttachOutcome> {
+  paneSessionRef(sessionId: string): NonNullable<OpenAnchor['park']> | null {
+    const state = this.sessions.get(sessionId)
+    return state
+      ? { sessionId, instanceId: state.instanceId, sessionEpoch: state.sessionEpoch }
+      : null
+  }
+
+  parkPaneSession(sessionId: string): void {
+    const state = this.sessions.get(sessionId)
+    if (!state) return
+    state.parked = true
+    state.protocolBlocked = true
+    state.attachment = { kind: 'attaching' }
+    state.resizeReport = null
+    state.pendingEffects = []
+    state.integrationFact = null
+  }
+
+  resumePaneSession(
+    sessionId: string,
+    size: SessionSize,
+    accessEpoch: (epoch: number | null) => void,
+  ): Promise<AttachOutcome> {
+    const state = this.sessions.get(sessionId)
+    if (!state?.parked) return Promise.resolve('unavailable')
+    state.parked = false
+    state.reported = size
+    return this._reattachSession(sessionId, state, accessEpoch)
+  }
+
+  forgetParkedPaneSession(sessionId: string): void {
+    if (this.sessions.get(sessionId)?.parked) this.sessions.delete(sessionId)
+  }
+
+  private _reattachSession(
+    sessionId: string,
+    state: SessionState,
+    accessEpoch?: (epoch: number | null) => void,
+  ): Promise<AttachOutcome> {
     if (state.attachAttempt) return state.attachAttempt
     this._setAttachment(state, { kind: 'attaching' })
     const attempt = this._sendAttach(sessionId, state.offset, state, state.reported)
       .then((result): AttachOutcome => {
+        accessEpoch?.(result.accessEpoch ?? null)
         state.protocolBlocked = false
         if (result.reset) {
           state.offset = result.from ?? 0
@@ -1993,7 +2054,7 @@ export class WSClient {
     const ws = this.dispatcher.socket
     if (!ws || ws.readyState !== WebSocket.OPEN) return false
     const state = this.sessions.get(sessionId)
-    if (!state || sameSize(state.reported, size)) return false
+    if (!state || state.parked || sameSize(state.reported, size)) return false
     // Keep the application receipt even for a fire-and-forget report: an
     // input fence at this same geometry must await it, not submit it again.
     void this.resizeApplied(sessionId, size).catch(() => {})
@@ -2006,7 +2067,8 @@ export class WSClient {
   resizeApplied(sessionId: string, size: SessionSize): Promise<ResizeOutcome> {
     const ws = this.dispatcher.socket
     const state = this.sessions.get(sessionId)
-    if (!ws || ws.readyState !== WebSocket.OPEN || !state) return Promise.resolve('closed')
+    if (!ws || ws.readyState !== WebSocket.OPEN || !state || state.parked)
+      return Promise.resolve('closed')
     const previous = state.resizeReport
     if (previous?.socket === ws && sameSize(previous.size, size)) return previous.receipt
     const closed = (): boolean =>

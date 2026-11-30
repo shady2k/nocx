@@ -249,7 +249,8 @@ package coordinator
 // Version 55 adds the system SSH reason and explicit reconnect action.
 // Version 56 includes stored-route restores, plain SSH exits and ambiguous
 // profile matches from the unified resolver review.
-const ProtocolVersion = 56
+// Version 57 adds pane parking and local session restoration.
+const ProtocolVersion = 57
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

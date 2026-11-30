@@ -66,12 +66,17 @@ import (
 // disconnect and a reattached connection becomes the new subscriber. Exactly
 // one monitorExit goroutine is started per session (via monitorOnce).
 type sessionRx struct {
-	ring           *outputRing
-	mu             sync.Mutex // protects subscriber, subState
-	subscriber     *wsConn    // current attached connection (nil if none)
-	subState       *connState // subscriber's connection-scoped state
-	monitorOnce    sync.Once
-	closeRequested atomic.Bool // expected exit intent, retained even after rx removal
+	// The parking transition waits for admitted effects to finish before
+	// changing binding. The generation also fences queued effects on restore.
+	activityMu        sync.RWMutex
+	parkingGeneration atomic.Uint64
+	parking           atomic.Pointer[parkedPane]
+	ring              *outputRing
+	mu                sync.Mutex // protects subscriber, subState
+	subscriber        *wsConn    // current attached connection (nil if none)
+	subState          *connState // subscriber's connection-scoped state
+	monitorOnce       sync.Once
+	closeRequested    atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
 	// per-pump cursor reaches their exact stream offset.
@@ -224,12 +229,12 @@ func (rx *sessionRx) clearSubscriber(wconn *wsConn) bool {
 	if rx.subscriber == wconn {
 		rx.subscriber = nil
 		rx.subState = nil
+		rx.resetScreenOffer(nil)
 		rx.deliveryMu.Lock()
 		rx.deliveryConn = nil
 		rx.deliveryOffset = 0
 		rx.pendingEffects = nil
 		rx.deliveryMu.Unlock()
-		rx.resetScreenOffer(nil)
 		rx.mu.Unlock()
 		// THE MOMENT THE INTERVAL OPENS. From here until a subscriber is
 		// installed again, the ring's consumer is the recorder, and a writer
@@ -261,9 +266,9 @@ func (rx *sessionRx) ifNoSubscriber(report func()) bool {
 	return true
 }
 
-func (rx *sessionRx) beginDelivery(wconn *wsConn, offset uint64) {
+func (rx *sessionRx) beginDelivery(ctx context.Context, wconn *wsConn, offset uint64) {
 	rx.deliveryMu.Lock()
-	if rx.deliveryConn == wconn {
+	if ctx.Err() == nil && rx.deliveryConn == wconn {
 		rx.deliveryOffset = offset
 	}
 	rx.deliveryMu.Unlock()
@@ -1126,6 +1131,7 @@ type WSServer struct {
 	paneMu      sync.Mutex
 	paneRecords map[string]*paneRecord
 	paneEpochs  map[string]uint64
+	parkedPanes map[string]*parkedPane
 	// paneConnectionPolicy is the connection policy's notice that a reconnect
 	// is being carried out and that a pane is gone (ws_pane_reconnect.go). Nil
 	// is a server with no connection policy wired; no offer exists then.
@@ -2602,6 +2608,10 @@ func (s *WSServer) Stop(ctx context.Context) error {
 		s.log.Warn("abandoning session recorders at shutdown", "maxWait", s.recorderDrainTimeout)
 	}
 
+	s.paneMu.Lock()
+	s.parkedPanes = nil
+	s.paneMu.Unlock()
+
 	return shutdownErr
 }
 
@@ -3455,7 +3465,9 @@ type openParams struct {
 	// It carries provenance only. Nothing about this session's capabilities,
 	// gates or lanes reads it — the parent gains no right over the child by
 	// being named here (ADR-0020 §5).
-	Parent *openParentParams `json:"parent,omitempty"`
+	Parent *sessionWireRef `json:"parent,omitempty"`
+	// Park names the local incarnation a hosted open is to cover in this pane.
+	Park *sessionWireRef `json:"park,omitempty"`
 	// PaneID names the PANE this session is the pipe of (nocx-isoph.2). It
 	// is the durable identity — client-minted, UUIDv7, and UNTRUSTED like
 	// every other id in the layout chain (design §7) — and it is what the
@@ -3481,12 +3493,8 @@ type openParams struct {
 	Cwd string `json:"cwd,omitempty"`
 }
 
-// openParentParams is the claimed parent edge: the FULL identity of the
-// opener, never a bare session id. The id alone re-resolves to whatever holds
-// it now, which is exactly the ambiguity (instanceId, sessionEpoch) exists to
-// remove (nocx-3oupk) — and the edge is written once and never revisited, so
-// an ambiguity admitted here is permanent.
-type openParentParams struct {
+// sessionWireRef identifies one incarnation across open, attach and exit.
+type sessionWireRef struct {
 	SessionID    string `json:"sessionId"`
 	InstanceID   string `json:"instanceId"`
 	SessionEpoch uint64 `json:"sessionEpoch"`
@@ -3931,7 +3939,7 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		if rx == nil {
 			continue
 		}
-		rx.ifNoSubscriber(func() { s.takeSize(sess.ID(), sess, session.NoClient()) })
+		rx.ifNoSubscriber(func() { s.takeSize(rx, sess, session.NoClient()) })
 	}
 }
 
@@ -3975,7 +3983,7 @@ func (s *WSServer) detachSession(sid session.ID, sess session.Session, wconn *ws
 		return
 	}
 	if rx.clearSubscriber(wconn) {
-		s.takeSize(sid, sess, session.NoClient())
+		s.takeSize(rx, sess, session.NoClient())
 	}
 	rx.ring.wake()
 	state.remove(sid)
@@ -4696,7 +4704,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 	ring := rx.ring
 	var pending []byte
 	pos := startOffset
-	rx.beginDelivery(wconn, pos)
+	rx.beginDelivery(ctx, wconn, pos)
 
 	for {
 		// Snapshot before checking the queue. If an effect is published after
@@ -4705,7 +4713,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		wake := rx.effectWakeSnapshot()
 		// The displacement check comes FIRST, before any wait: a pump that
 		// has lost the session must not send the byte it is already holding.
-		if cur, _ := rx.getSubscriber(); cur != wconn {
+		if cur, _ := rx.getSubscriber(); ctx.Err() != nil || cur != wconn {
 			return
 		}
 		// The recording's own revision of what this session no longer holds,
@@ -4746,7 +4754,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 			if hole != nil {
 				end := from
 				rx.deliveryMu.Lock()
-				if rx.deliveryConn != wconn {
+				if ctx.Err() != nil || rx.deliveryConn != wconn {
 					rx.deliveryMu.Unlock()
 					return
 				}
@@ -4808,7 +4816,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		}
 
 		rx.deliveryMu.Lock()
-		if rx.deliveryConn != wconn {
+		if ctx.Err() != nil || rx.deliveryConn != wconn {
 			rx.deliveryMu.Unlock()
 			return
 		}
@@ -4874,6 +4882,12 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 // so it fires even after the WebSocket connection drops (AD-9).
 func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	<-sess.Done()
+
+	parking := rx.parking.Load()
+	if parking != nil {
+		parking.teardown.Lock()
+		defer parking.teardown.Unlock()
+	}
 
 	// For a natural exit, end rather than detach (nocx-isjh4). The helper
 	// round trip must finish before unwatchPane: the admissions owner can
@@ -5062,10 +5076,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		})
 	}
 
-	if wconn == nil {
-		return
-	}
-
 	// THE SAME SHUTDOWN VERDICT, on the wire (nocx-xn63t.6.33). The exit
 	// notification is the renderer's one signal that a session ENDED, and a
 	// pane treats it as terminal: cause "interrupted" sets the pane's lost
@@ -5095,6 +5105,17 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 			plainSSH = carrier.PlainSSH()
 		}
 	}
+	var restored *sessionWireRef
+	if parking != nil {
+		// Closing and publishing a restored binding have one order. There
+		// is no window in which BeginClose can precede the restoration offer.
+		s.paneMu.Lock()
+		defer s.paneMu.Unlock()
+		restored = s.settleParkedExitLocked(parking, sess, cause == session.ExitExited && !requested)
+	}
+	if wconn == nil {
+		return
+	}
 	ident := sess.Identity()
 	if err := wconn.TryNotify("exit", mustMarshal(exitNotificationParams{
 		SessionID:    string(sess.ID()),
@@ -5103,6 +5124,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		Cause:        string(cause),
 		Status:       statusPtr,
 		PlainSSH:     plainSSH,
+		Restored:     restored,
 	})); err != nil {
 		s.log.Debug("write exit notification", "error", err)
 	}
@@ -5133,12 +5155,13 @@ func sessionEndedTitle(host string, cause session.ExitCause) string {
 // is false on the schema, so a field added here but not declared there fails
 // the DTO contract check (AD-8).
 type exitNotificationParams struct {
-	SessionID    string `json:"sessionId"`
-	InstanceID   string `json:"instanceId"`
-	SessionEpoch uint64 `json:"sessionEpoch"`
-	Cause        string `json:"cause"`
-	Status       *int   `json:"status,omitempty"`
-	PlainSSH     bool   `json:"plainSSH,omitempty"`
+	SessionID    string          `json:"sessionId"`
+	InstanceID   string          `json:"instanceId"`
+	SessionEpoch uint64          `json:"sessionEpoch"`
+	Cause        string          `json:"cause"`
+	Status       *int            `json:"status,omitempty"`
+	Restored     *sessionWireRef `json:"restored,omitempty"`
+	PlainSSH     bool            `json:"plainSSH,omitempty"`
 }
 
 // notifyInputStalled tells the tab that its keystrokes are being dropped:
@@ -5290,6 +5313,7 @@ func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
 		// would still be produced and published for a pane that no longer
 		// exists — in the transport's maps and in the policy owner's.
 		s.unbindPane(pane)
+		_, _ = s.closeParkedPane(pane, nil, "")
 		s.closePaneSessions(pane)
 	}
 }

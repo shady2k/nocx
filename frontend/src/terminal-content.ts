@@ -2367,6 +2367,86 @@ export class TerminalContent extends BasePaneContent {
     this.hooks.onActiveOriginChange?.()
   }
 
+  private _parkedLocal: {
+    handle: SessionHandle
+    ref: NonNullable<OpenAnchor['park']>
+  } | null = null
+
+  /** Bind a resolved hosted open in the current pane. Its acknowledgement
+   * commits the server's switch, so a refused open leaves the local binding
+   * usable. The connection client continues to own how the shell opens. */
+  async openHostedOverLocal(
+    open: (size: SessionSize, anchor: OpenAnchor) => Promise<SessionHandle>,
+  ): Promise<boolean> {
+    const local = this.session
+    if (this._disposed || !local || this._parkedLocal || this.sshOpts) return false
+    const ref = local.paneRef()
+    if (!ref) return false
+    let remote: SessionHandle
+    try {
+      remote = await open(this._reportedSize(), { paneId: this.pane.paneId, park: ref })
+    } catch (error) {
+      if (!this._disposed && this.session === local) this._connectionStore.beginOpen()
+      throw error
+    }
+    if (this._disposed || this.session !== local) {
+      if (this._disposed && !this._disposeEndsSession) remote.detach()
+      else remote.close()
+      return false
+    }
+    local.parkPane()
+    this._parkedLocal = { handle: local, ref }
+    return (await this._bindSession(new AbortController().signal, 'rebind', remote)) === 'bound'
+  }
+
+  private _restoreParkedLocal(restored: NonNullable<OpenAnchor['park']>): void {
+    const parked = this._parkedLocal
+    const matches = (ref: NonNullable<OpenAnchor['park']>): boolean =>
+      ref.sessionId === restored.sessionId &&
+      ref.instanceId === restored.instanceId &&
+      ref.sessionEpoch === restored.sessionEpoch
+    if (parked && !matches(parked.ref)) return
+
+    this._parkedLocal = null
+    const hadFocus = this._active && this._paneTarget?.contains(document.activeElement)
+    const bind = this._bind
+    const signal = new AbortController().signal
+    this._sessionExited = true
+    this.session?.cancelPendingIntents()
+    this._connectionStore.beginOpen()
+    const restore = async (): Promise<void> => {
+      let local: SessionHandle
+      if (parked) {
+        local = parked.handle
+      } else {
+        // Another window may have reclaimed the foreground SSH session.
+        const entry = (await this.client.listLiveSessions()).find(matches)
+        if (this._disposed || this._bind !== bind) return
+        if (!entry) throw new Error('The restored session is unavailable')
+        local = await this.client.reclaimSession(entry)
+        if (this._disposed || this._bind !== bind) {
+          local.detach()
+          return
+        }
+      }
+      // A preset binds synchronously. Seat the pane's callbacks before the
+      // attach response releases the snapshot and authenticated prompt facts.
+      if ((await this._bindSession(signal, 'rebind', local)) !== 'bound') return
+      if (this._disposed || this.session !== local) return
+      if (parked && (await local.resumePane(this._reportedSize())) !== 'resumed') {
+        throw new Error('The restored session could not be attached')
+      }
+      if (hadFocus && this._active && this.session === local && !this._disposed) this.focus()
+    }
+    void restore().catch((error: unknown) => {
+      if (this._disposed) return
+      log.warn('nocx: could not restore the pane’s local session', { error: String(error) })
+      this._showInventoryOffer(
+        t('connection.restoreLocalFailed', 'Could not reattach the local shell.'),
+      )
+    })
+  }
+
   /** A replacement is an open answered by notification. Register and wire it
    * synchronously, before the socket can deliver its first frame. */
   private _adoptReplacement(result: OpenResult, newShell: boolean, replayFrom: number): void {
@@ -5715,6 +5795,8 @@ export class TerminalContent extends BasePaneContent {
    * session id that will never paint again.
    */
   private _detachSessionWiring(): void {
+    this.env?.detach()
+    this.env = null
     this._lifecycleUnsub?.()
     this._lifecycleUnsub = null
     this._historyRecordedUnsub?.()
@@ -5841,6 +5923,7 @@ export class TerminalContent extends BasePaneContent {
     // pane no longer shows, and a paint of it would be measured against a row
     // space the new session does not share (see the stored-rows hold below).
     this._pendingPaint = null
+    this._releaseHiddenFrames()
     if (this._paintFrameHandle !== 0) {
       cancelAnimationFrame(this._paintFrameHandle)
       this._paintFrameHandle = 0
@@ -6134,8 +6217,10 @@ export class TerminalContent extends BasePaneContent {
     this._inventoryOffer = null
     this._boundSessionId = session.sessionId
     const sessionBind = this._bind
+    const isCurrent = (): boolean =>
+      this._bind === sessionBind && this.session === session && !this._disposed
     session.onAttachment((attachment) => {
-      if (this._bind !== sessionBind || this.session !== session || this._disposed) return
+      if (!isCurrent()) return
       sessionBind.attachmentRevision++
       if (attachment.kind !== 'attached') return
       sessionBind.callHeld = false
@@ -6167,7 +6252,9 @@ export class TerminalContent extends BasePaneContent {
     // acknowledgement are the ipc layer's, and a loss with no readable rows
     // behind it — a full-screen program's redraws above all — has nothing
     // to say in a scrollback.
-    session.onProtocolError((message) => showToast({ level: 'danger', message }))
+    session.onProtocolError((message) => {
+      if (isCurrent()) showToast({ level: 'danger', message })
+    })
     historySubscription.bindSession(session.sessionId)
     lifecycleSubscription.bindSession(session.sessionId)
     // THE PANE IS THE DROP TARGET, and this is where it can say so: the
@@ -6487,6 +6574,7 @@ export class TerminalContent extends BasePaneContent {
     }
     this._acceptFrame = acceptFrame
     session.onScreenFrame((frame: SessionFrame) => {
+      if (!isCurrent()) return
       // A HIDDEN PANE DOES NOT SPEND THE THREAD THE PERSON IS USING
       // (nocx-07ymy). Applying a frame costs about 0.8–1.1 ms on this thread
       // — it is the decode of a whole 100×30 grid — and a hidden pane paints
@@ -6562,11 +6650,16 @@ export class TerminalContent extends BasePaneContent {
     // of a pane that then sits still — which for a settled agent is
     // forever.
     session.onObservation((observation) => {
+      if (!isCurrent()) return
       this.hooks.onPaneObservationChange?.(observation.state, observation.children ?? [])
     })
     session.onExit((exit) => {
       // The previous shell may finish tearing down after a pane swap.
-      if (this._bind !== sessionBind || this.session !== session || this._disposed) return
+      if (!isCurrent()) return
+      if (exit.cause === 'exited' && exit.restored) {
+        this._restoreParkedLocal(exit.restored)
+        return
+      }
       // The handle delivers the backend's session end. The store keeps the
       // explicit restart verdict separate from connection observations, so
       // the head can offer ordinary open again without inventing a binding.
@@ -6618,10 +6711,13 @@ export class TerminalContent extends BasePaneContent {
         // `lost` flag of its own (task 5.5, ADR-ba6xet1b).
         return
       }
-      // A clean exit closes the tab exactly as it always did.
+      // An exit without a restored binding leaves the pane empty.
+      this._parkedLocal?.handle.forgetParkedPane()
+      this._parkedLocal = null
       host.requestClose()
     })
     session.onInputStalled(() => {
+      if (!isCurrent()) return
       // The backend is dropping what this tab sends. Say so: a terminal
       // that swallows keystrokes in silence is indistinguishable from one
       // that is simply ignoring the person at it (nocx-o2le).
@@ -6632,6 +6728,7 @@ export class TerminalContent extends BasePaneContent {
       })
     })
     session.onReset(() => {
+      if (!isCurrent()) return
       reportedBufferKind = null
       this._projections?.reset()
       this.lifecycle.reset()
@@ -11209,6 +11306,8 @@ export class TerminalContent extends BasePaneContent {
         })
       })
     } else this.session?.detach()
+    this._parkedLocal?.handle.forgetParkedPane()
+    this._parkedLocal = null
     // The pane stops answering the seam with its death: a dead pane's
     // reader has no model worth reading and no session to be found under.
     if (this._boundSessionId !== null) {

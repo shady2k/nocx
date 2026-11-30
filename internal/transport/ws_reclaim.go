@@ -230,6 +230,11 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 				entry.PaneID = &pane
 			}
 			if rx := h.rings.getRx(sess.ID()); rx != nil {
+				// Layout recovery sees just the foreground pipe for a pane.
+				// A parked session remains in the authoritative inventory.
+				if rx.parkingGeneration.Load()%2 != 0 {
+					entry.PaneID = nil
+				}
 				entry.ReplayFrom = rx.ring.oldestLocked()
 				if msg := unsafeSessionOffset("replayFrom", entry.ReplayFrom); msg != "" {
 					boundaryErr = msg

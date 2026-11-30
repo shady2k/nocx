@@ -39,6 +39,17 @@
       "maxLength": 4096,
       "description": "The directory the pane's program starts in, for a LOCAL open (nocx-ouru5.1.4, the tab menu's Duplicate). A tab the person opens names none: its shell starts wherever an unconfigured local shell starts. A duplicate names the SOURCE pane's own verified report, because a copy standing in another directory is not one. Absent and empty are one answer. A far login shell cannot be moved, so an ssh open carrying one is refused rather than handed a value nothing acts on."
     },
+    "park": {
+      "description": "The attached local session incarnation that a hosted SSH open parks under the new session.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "instanceId", "sessionEpoch"],
+      "properties": {
+        "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+        "instanceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+        "sessionEpoch": { "type": "integer", "minimum": 1 }
+      }
+    },
     "parent": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -54,6 +65,13 @@
     {
       "if": { "required": ["restore"], "properties": { "restore": { "const": true } } },
       "then": { "required": ["kind", "paneId"], "properties": { "kind": { "const": "ssh" } } }
+    },
+    {
+      "if": { "required": ["park"] },
+      "then": {
+        "required": ["kind", "paneId"],
+        "properties": { "kind": { "const": "ssh" } }
+      }
     },
     {
       "description": "A port belongs to a direct-host destination: the caller chose it for the host it named. A saved connection's port is part of the connection, and a local session has no destination at all. The test is the presence of the KEY, so `profileId: \"\"` beside a port is refused too — an empty id is still the caller naming a profile branch.",

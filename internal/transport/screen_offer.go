@@ -21,11 +21,22 @@ func (rx *sessionRx) resetScreenOffer(wconn *wsConn) {
 	rx.screenOfferRunning = false
 	rx.screenOfferWake = make(chan struct{})
 	if wconn != nil {
-		// Owner: the current sessionRx subscriber's screen-offer worker.
+		// Owner: the current subscriber’s screen offer and ring pump.
 		// Closing event: resetScreenOffer when that subscriber is replaced or cleared.
 		rx.screenOfferCtx, rx.screenOfferCancel = context.WithCancel(context.Background())
 	}
 	rx.screenMu.Unlock()
+}
+
+// subscriberContext identifies this attachment even if the same WebSocket
+// later claims the subscriber slot again.
+func (rx *sessionRx) subscriberContext(conn *wsConn) context.Context {
+	rx.screenMu.Lock()
+	defer rx.screenMu.Unlock()
+	if rx.screenOfferConn != conn {
+		return nil
+	}
+	return rx.screenOfferCtx
 }
 
 func (rx *sessionRx) signalScreenOfferLocked() {

@@ -215,19 +215,17 @@ func unwrap(s string) string {
 	return text
 }
 
-// unwrapFrom is unwrap over raw[from:] — the part of the stream a cursor has
-// not consumed — and it also reports where each byte it produced came from:
-// rawEnd[p] is the offset in raw just past the bytes that produced the first p
-// bytes of text, with rawEnd[0] = from. A wrap eats three raw bytes and yields
-// one, so the mapping is not a shift, and that is why a cursor belongs in raw
-// bytes rather than in the text unwrap builds.
+// unwrapFrom emits text from the unconsumed part of raw. The byte before from
+// can identify a wrap that repeats the last consumed byte. rawEnd[p] is the raw
+// offset after the first p bytes of text, including their wrap repeats. If the
+// tail starts with a repeat, rawEnd[0] advances past it.
 func unwrapFrom(raw []byte, from int) (string, []int) {
 	var b strings.Builder
 	b.Grow(len(raw) - from)
 	rawEnd := make([]int, 1, len(raw)-from+1)
 	rawEnd[0] = from
 	for i := from; i < len(raw); i++ {
-		if raw[i] == '\r' && i > from && i+1 < len(raw) && raw[i-1] == raw[i+1] {
+		if raw[i] == '\r' && i > 0 && i+1 < len(raw) && raw[i-1] == raw[i+1] {
 			rawEnd[len(rawEnd)-1] = i + 2
 			i++ // drop the CR and the byte it repeated
 			continue
@@ -280,10 +278,15 @@ func TestUnwrapUndoesTheMarginAndLeavesEverythingElseAlone(t *testing.T) {
 // rather than report a timeout over bytes the buffer holds (nocx-06ddg).
 func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration) string {
 	t.Helper()
-	return tapDataForClock(t, tap, sid, needle, timeout, time.Now)
+	return tapDataForClock(t, tap, sid, needle, timeout, time.Now, func() <-chan time.Time {
+		return time.After(100 * time.Millisecond)
+	})
 }
 
-func tapDataForClock(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration, now func() time.Time) string {
+func tapDataForClock(
+	t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration,
+	now func() time.Time, tick func() <-chan time.Time,
+) string {
 	t.Helper()
 	deadline := now().Add(timeout)
 	for {
@@ -292,6 +295,10 @@ func tapDataForClock(t *testing.T, tap *socketTap, sid, needle string, timeout t
 		}
 		if !now().Before(deadline) {
 			break
+		}
+		var wait <-chan time.Time
+		if tick != nil {
+			wait = tick()
 		}
 		select {
 		case f, ok := <-tap.data:
@@ -302,7 +309,7 @@ func tapDataForClock(t *testing.T, tap *socketTap, sid, needle string, timeout t
 				continue
 			}
 			tap.out[sid] = append(tap.out[sid], f.Payload...)
-		case <-time.After(100 * time.Millisecond):
+		case <-wait:
 		}
 	}
 	t.Fatalf("the session's output never contained %q; got %q (unwrapped: %q)",
@@ -391,19 +398,29 @@ func TestTapDataForChecksFrameBeforeExpiredDeadline(t *testing.T) {
 		}
 		return start.Add(2 * time.Second)
 	}
-	if got := tapDataForClock(t, tap, sid, "ready", time.Second, now); got != "ready\r\n" {
+	if got := tapDataForClock(t, tap, sid, "ready", time.Second, now, nil); got != "ready\r\n" {
 		t.Fatalf("tapDataForClock returned %q, want %q", got, "ready\r\n")
 	}
 }
 
 func TestUnwrapMatchConsumesRepeatedRawBytes(t *testing.T) {
-	for _, raw := range []string{"a\raX", "a\ra\raX"} {
-		t.Run(raw, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		next  string
+	}{
+		{name: "one wrap in one frame", first: "a\raX"},
+		{name: "two wraps in one frame", first: "a\ra\raX"},
+		{name: "one wrap across frames", first: "a", next: "\raX"},
+		{name: "two wraps across frames", first: "a", next: "\ra\raX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const sid = "session"
-			tap := &socketTap{out: map[string][]byte{sid: []byte(raw)}, off: make(map[string]int)}
+			tap := &socketTap{out: map[string][]byte{sid: []byte(tc.first)}, off: make(map[string]int)}
 			if !tap.matchData(sid, "a") {
 				t.Fatal("first match missed a")
 			}
+			tap.out[sid] = append(tap.out[sid], tc.next...)
 			if tap.matchData(sid, "aX") {
 				t.Fatal("matched a previously consumed byte")
 			}

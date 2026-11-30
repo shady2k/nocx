@@ -1019,7 +1019,7 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 		return proto.SpawnResult{}, err
 	}
 	if existing != nil {
-		return proto.SpawnResult{Entry: existing.entry(s.inspector)}, nil
+		return proto.SpawnResult{Entry: existing.entry(s.inspector), Reused: true}, nil
 	}
 	// From here the claim is HELD: every return below either resolves it onto
 	// a registered session or releases it, and there is no path between them.
@@ -1190,7 +1190,7 @@ func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto
 		return proto.SpawnResult{}, err
 	}
 	if existing != nil {
-		return proto.SpawnResult{Entry: existing.entry(s.inspector)}, nil
+		return proto.SpawnResult{Entry: existing.entry(s.inspector), Reused: true}, nil
 	}
 	// From here the claim is HELD, exactly as in spawn: every return either
 	// resolves it onto a registered session or releases it.

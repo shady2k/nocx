@@ -999,6 +999,9 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		endLifecycleLeg("open-rollback:spawn")
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("spawn", err)
 	}
+	// WHOSE SHELL IS IT. A reused reply names the one an earlier attempt at
+	// this key made; nothing below may close it (nocx-oalo1.8.8).
+	reused := entry.Reused
 	// THE SPAWN NAMED THE FAR SESSION: everything the kernel accepted while
 	// it was unknown is delivered now, in acceptance order.
 	if downlink != nil {
@@ -1029,7 +1032,9 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		// there is no shell here that somebody else showed. Reading the claim
 		// as "not mine" is what left far shells running after a shutdown
 		// (nocx-oalo1.8.2).
-		r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
+		if !reused {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
+		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("attach", err)
 	}
 	sid := session.ID(entry.HostSessionID.Session)
@@ -1069,7 +1074,9 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		endLifecycleLeg("open-rollback:adopt")
 		// The same close, and the same reason: the shell the spawn named is the
 		// one this open's claim asked for, and nobody else has shown it.
-		r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
+		if !reused {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
+		}
 		return transport.HostedSessionOpen{}, true, err
 	}
 	bindBlockEndToSession(sess, attached, r.blockRows, sid, stopBlockRows)

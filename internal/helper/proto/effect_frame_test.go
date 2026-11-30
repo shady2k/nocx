@@ -162,7 +162,7 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 // number. Version 40 adds `close-claimed-session` to the session service; a
 // 39-helper answers `unknown_op` to it, so the two peers must never meet.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "40" {
+	if Version != "41" {
 		t.Fatalf("helper protocol version = %q, want 40", Version)
 	}
 }

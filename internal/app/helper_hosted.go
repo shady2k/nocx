@@ -146,6 +146,10 @@ type hostedSpawnResult struct {
 	Session           session.Session
 	Entry             helperclient.SessionEntry
 	LifecycleLane     lifecycle.LaneID
+	// Reused says the spawn answered an idempotency key already held: this
+	// result is an existing shell, not one this open made, and the open's
+	// rollback must not end it (nocx-oalo1.8.8).
+	Reused bool
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter
@@ -401,14 +405,21 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 			// the request's cancellation. An unconfirmed close keeps the
 			// claim the spawn was asked under, which is the only record left
 			// of a session that may still exist.
-			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
-			cancelRollback()
-			if cerr != nil {
-				log.From(ctx).Warn("local pane: the session whose binding was refused could not be closed; the claim and the helper's sweep are the remaining bound",
-					"session", entry.HostSessionID.Session, "error", cerr)
-			} else if h.unbindSpawned != nil {
-				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			// A REUSED SHELL IS NOT THIS OPEN'S TO END (nocx-oalo1.8.8). The
+			// key answered with a session that ran before this request — the
+			// repeat after a lost reply — and closing it here would end a
+			// shell somebody is using. Only a shell THIS spawn made is
+			// closed; a reused one keeps its row and its process.
+			if !entry.Reused {
+				rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+				cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+				cancelRollback()
+				if cerr != nil {
+					log.From(ctx).Warn("local pane: the session whose binding was refused could not be closed; the claim and the helper's sweep are the remaining bound",
+						"session", entry.HostSessionID.Session, "error", cerr)
+				} else if h.unbindSpawned != nil {
+					_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+				}
 			}
 			return hostedSpawnResult{}, fmt.Errorf("record the spawned session's binding: %w", berr)
 		}
@@ -443,17 +454,22 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		// never answered the attach will not answer the close. The close is
 		// bounded by the existing answer budget, and a refused one is reported
 		// rather than swallowed.
-		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-		cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
-		cancelRollback()
-		if cerr != nil {
-			log.From(ctx).Warn("local pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
-				"session", entry.HostSessionID.Session, "error", cerr)
-		} else if h.bindSpawned != nil && h.unbindSpawned != nil {
-			// THE ROW THIS SPAWN WROTE GOES WITH THE SHELL it named, once the
-			// far side confirmed the end. A row left behind would be pending
-			// reconciliation for a session nobody will ever show.
-			_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+		// AND A REUSED SHELL KEEPS ITS PROCESS. The failed attach is this
+		// open's own attachment; there is nothing it created to close, and the
+		// shell the key named belongs to whoever spawned it (nocx-oalo1.8.8).
+		if !entry.Reused {
+			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+			cancelRollback()
+			if cerr != nil {
+				log.From(ctx).Warn("local pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
+					"session", entry.HostSessionID.Session, "error", cerr)
+			} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+				// THE ROW THIS SPAWN WROTE GOES WITH THE SHELL it named, once the
+				// far side confirmed the end. A row left behind would be pending
+				// reconciliation for a session nobody will ever show.
+				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			}
 		}
 		return hostedSpawnResult{}, err
 	}
@@ -500,14 +516,16 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		stopBlockRows()
 		_ = attached.Close()
 		abortLifecycleNow("open-rollback:adopt")
-		rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
-		cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
-		cancelRollback()
-		if cerr != nil {
-			log.From(ctx).Warn("local pane: the unaccepted session could not be closed after a failed adoption",
-				"session", entry.HostSessionID.Session, "error", cerr)
-		} else if h.bindSpawned != nil && h.unbindSpawned != nil {
-			_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+		if !entry.Reused {
+			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+			cancelRollback()
+			if cerr != nil {
+				log.From(ctx).Warn("local pane: the unaccepted session could not be closed after a failed adoption",
+					"session", entry.HostSessionID.Session, "error", cerr)
+			} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			}
 		}
 		return hostedSpawnResult{}, err
 	}
@@ -519,7 +537,7 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	}
 
 	out := hostedSpawnResult{
-		Session: sess, Entry: entry,
+		Session: sess, Entry: entry, Reused: entry.Reused,
 		ObserveOutputHoles: attached.OnOutputHole,
 	}
 	if lifecycleAdapter != nil {

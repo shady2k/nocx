@@ -561,6 +561,13 @@ type LifecycleLaunch struct {
 // same value and cannot drift into two decoders.
 type SpawnResult struct {
 	Entry SessionEntry `json:"entry"`
+	// Reused says this answer is the session an idempotency key ALREADY
+	// named, not one this spawn made. The distinction is the whole of a
+	// rollback's correctness: a failed attach after a fresh spawn must close
+	// the shell it made, while the same failure after a repeat must leave the
+	// shell somebody is already using alone (nocx-oalo1.8.8). It is a fact of
+	// the REPLY and never of the inventory.
+	Reused bool `json:"reused,omitempty"`
 }
 
 // SSHShellKind is the far shell a remote session is launched FOR, in a closed

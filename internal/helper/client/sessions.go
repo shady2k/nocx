@@ -141,6 +141,11 @@ type SessionEntry struct {
 	Writer          *string       `json:"writer"`
 	WriterEpoch     uint64        `json:"writerEpoch"`
 	Exit            *ExitStatus   `json:"exit"`
+	// Reused reports that the spawn reply that produced this entry answered
+	// an idempotency key already held: the shell ran before the request. It is
+	// a fact of the REPLY, never of the inventory, so it is not marshalled and
+	// every inventory entry answers false (nocx-oalo1.8.8).
+	Reused bool `json:"-"`
 }
 
 // IsRemote reports whether this session's process is on a remote host.
@@ -599,7 +604,9 @@ func (c *Client) Spawn(ctx context.Context, params proto.SpawnParams) (SessionEn
 	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawn, params, &result); err != nil {
 		return SessionEntry{}, err
 	}
-	return mapSessionEntry(result.Entry), nil
+	entry := mapSessionEntry(result.Entry)
+	entry.Reused = result.Reused
+	return entry, nil
 }
 
 // SpawnSSH opens a session whose process is a shell channel on a FAR host —
@@ -622,7 +629,9 @@ func (c *Client) SpawnSSH(ctx context.Context, params proto.SSHSpawnParams) (Ses
 	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawnSSH, params, &result); err != nil {
 		return SessionEntry{}, err
 	}
-	return mapSessionEntry(result.Entry), nil
+	entry := mapSessionEntry(result.Entry)
+	entry.Reused = result.Reused
+	return entry, nil
 }
 
 // Attach subscribes this coordinator to a helper-owned session and returns its

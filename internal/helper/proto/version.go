@@ -511,4 +511,13 @@ package proto
 // disagrees about what the wire carries, and the rule every bump above states
 // applies unchanged: the generation is published, installs land beside one
 // another, and hello — not discovery — is where the disagreement is settled.
-const Version = "40"
+//
+// Version 41 adds `reused` to the spawn REPLY (nocx-oalo1.8.8). A spawn that
+// answers an idempotency key already held returns the session the first
+// attempt made, and a 40-helper omits the fact. A coordinator that reads the
+// omission as "fresh" would close a shell somebody is using when its own
+// attach failed; reading it as "reused" would leak a shell it had just
+// spawned. The field is optional on the wire and the reply says which it is,
+// which is why only a generation that knows the key can be trusted with the
+// rollback — hence the bump.
+const Version = "41"

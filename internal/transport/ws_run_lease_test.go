@@ -61,12 +61,13 @@ type socketTap struct {
 	data chan Frame
 	msgs chan json.RawMessage
 	// out is every data payload this socket has carried, per session, and off
-	// is where the next tapDataFor search starts. One frame can carry two
-	// things a test asks for one at a time — the echo of a submitted command
-	// and that command's output arrive together whenever the shell answers
-	// before the test reads — so a wait that consumed the frame it matched
-	// threw the second one away (nocx-06ddg). The payloads live on the tap
-	// rather than in a local buffer for exactly that reason.
+	// is where the next tapDataFor search starts, as a RAW byte offset into
+	// out[sid]. One frame can carry two things a test asks for one at a time —
+	// the echo of a submitted command and that command's output arrive
+	// together whenever the shell answers before the test reads — so a wait
+	// that consumed the frame it matched threw the second one away
+	// (nocx-06ddg). The payloads live on the tap rather than in a local buffer
+	// for exactly that reason.
 	out map[string][]byte
 	off map[string]int
 	// notices counts the session.signalUndelivered notifications the socket
@@ -210,16 +211,30 @@ func tapNotify(t *testing.T, tap *socketTap, method string, timeout time.Duratio
 // byte before the CR is the byte after it. Anything else — a real CRLF, a
 // program's own carriage return — is left alone.
 func unwrap(s string) string {
+	text, _ := unwrapFrom([]byte(s), 0)
+	return text
+}
+
+// unwrapFrom is unwrap over raw[from:] — the part of the stream a cursor has
+// not consumed — and it also reports where each byte it produced came from:
+// rawEnd[p] is the offset in raw just past the bytes that produced the first p
+// bytes of text, with rawEnd[0] = from. A wrap eats three raw bytes and yields
+// one, so the mapping is not a shift, and that is why a cursor belongs in raw
+// bytes rather than in the text unwrap builds.
+func unwrapFrom(raw []byte, from int) (string, []int) {
 	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\r' && i > 0 && i+1 < len(s) && s[i-1] == s[i+1] {
+	b.Grow(len(raw) - from)
+	rawEnd := make([]int, 1, len(raw)-from+1)
+	rawEnd[0] = from
+	for i := from; i < len(raw); i++ {
+		if raw[i] == '\r' && i > from && i+1 < len(raw) && raw[i-1] == raw[i+1] {
 			i++ // drop the CR and the byte it repeated
 			continue
 		}
-		b.WriteByte(s[i])
+		b.WriteByte(raw[i])
+		rawEnd = append(rawEnd, i+1)
 	}
-	return b.String()
+	return b.String(), rawEnd
 }
 
 // The wrap rule, stated as the cases that produced it. Every line here is a
@@ -257,12 +272,20 @@ func TestUnwrapUndoesTheMarginAndLeavesEverythingElseAlone(t *testing.T) {
 // The needle is looked for in the UNWRAPPED view and the RAW buffer is what is
 // returned: the wait is about what the shell echoed, and a caller that wants to
 // read the stream wants the bytes that actually arrived.
+//
+// What is buffered is searched before the budget is consulted, on every pass: a
+// frame that arrived just before the deadline is already appended, and a
+// goroutine descheduled between the append and the next search must find it
+// rather than report a timeout over bytes the buffer holds (nocx-06ddg).
 func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration) string {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for {
 		if tap.matchData(sid, needle) {
 			return string(tap.out[sid])
+		}
+		if !time.Now().Before(deadline) {
+			break
 		}
 		select {
 		case f, ok := <-tap.data:
@@ -282,22 +305,23 @@ func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.D
 }
 
 // matchData reports whether the session's output carries needle after the point
-// the previous match left off, and moves the cursor past this one. The search
-// runs on the unwrapped text, so the cursor indexes that text; the raw payload
-// only ever grows, and unwrap reads left to right, so an index already passed
-// keeps its meaning. Starting after the previous match is what keeps a later
-// wait honest: output an earlier wait already accounted for never satisfies it.
+// the previous match left off, and moves the cursor past this one. The cursor
+// is a RAW offset into the payload: a frame boundary changes how unwrap reads
+// the bytes on either side of it — a CR at the end of the stream is literal,
+// and becomes a wrap once a matching byte follows it in the next frame — so a
+// cursor into the unwrapped text re-reads consumed bytes under a new neighbour
+// and steps over output it never saw (nocx-06ddg). Unwrapping only the tail
+// keeps every passed byte passed. Starting after the previous match is what
+// keeps a later wait honest: output an earlier wait already accounted for never
+// satisfies it.
 func (t *socketTap) matchData(sid, needle string) bool {
-	text := unwrap(string(t.out[sid]))
-	from := t.off[sid]
-	if from > len(text) {
-		from = len(text)
-	}
-	i := strings.Index(text[from:], needle)
+	raw := t.out[sid]
+	text, rawEnd := unwrapFrom(raw, t.off[sid])
+	i := strings.Index(text, needle)
 	if i < 0 {
 		return false
 	}
-	t.off[sid] = from + i + len(needle)
+	t.off[sid] = rawEnd[i+len(needle)]
 	return true
 }
 
@@ -323,6 +347,51 @@ func TestTapDataForKeepsTheTailOfAFrameItMatched(t *testing.T) {
 
 	tapDataFor(t, tap, sid, command, time.Second)
 	tapDataFor(t, tap, sid, "done", time.Second)
+}
+
+// The budget can be spent by the time the frame is drained, and a buffered
+// tail is still an answer: the wait searches what it holds before it consults
+// the deadline, so bytes that already arrived cannot be reported as "never
+// contained" because a goroutine was descheduled after the append (nocx-06ddg).
+// The negative budget makes the ordering deterministic: nothing is read from
+// the socket, so the search running first is the only way this can pass.
+func TestTapDataForReadsWhatItHoldsBeforeTheDeadline(t *testing.T) {
+	sid := string(session.NewID())
+	tap := &socketTap{
+		data: make(chan Frame, 1),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	tap.out[sid] = []byte("ready\r\n")
+	if got := tapDataFor(t, tap, sid, "ready", -time.Second); got != "ready\r\n" {
+		t.Fatalf("tapDataFor returned %q, want %q", got, "ready\r\n")
+	}
+}
+
+// A CR at the end of the stream is literal; let one more frame follow and the
+// same CR turns into a wrap over its neighbour. The cursor must stay on raw
+// bytes across that boundary, or the next search starts from an offset in the
+// unwrapped text that no longer names a byte in the buffer and skips the answer
+// (nocx-06ddg).
+func TestTapDataForKeepsTheCursorInRawBytesAtAFrameBoundary(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{
+		data: make(chan Frame, 2),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("a\r")}
+	if got := tapDataFor(t, tap, sid, "a\r", time.Second); got != "a\r" {
+		t.Fatalf("first wait returned %q, want %q", got, "a\r")
+	}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("aX")}
+	if got := tapDataFor(t, tap, sid, "X", time.Second); got != "a\raX" {
+		t.Fatalf("second wait returned %q, want %q", got, "a\raX")
+	}
 }
 
 // submitLeaseCommand follows the renderer's assistant path: lifecycle.submitAttempt

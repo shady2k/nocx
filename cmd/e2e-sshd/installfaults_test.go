@@ -17,6 +17,7 @@ package main
 // command that still runs. Nothing sleeps and then reads a value.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -30,35 +31,73 @@ import (
 )
 
 type handleObservationChannel struct {
-	onWrite func()
+	input   *bytes.Reader
+	onWrite func([]byte)
+	onRead  func()
 }
 
-func (*handleObservationChannel) Read([]byte) (int, error) { return 0, io.EOF }
-func (*handleObservationChannel) Close() error             { return nil }
+func (c *handleObservationChannel) Read(p []byte) (int, error) {
+	n, err := c.input.Read(p)
+	if n > 0 && c.onRead != nil && c.input.Len() == 0 {
+		c.onRead()
+	}
+	return n, err
+}
+func (*handleObservationChannel) Close() error { return nil }
 func (c *handleObservationChannel) Write(p []byte) (int, error) {
-	c.onWrite()
+	c.onWrite(p)
 	return len(p), nil
 }
 
+func sftpTestFrame(kind byte, id uint32, value string) []byte {
+	body := append([]byte{kind}, binary.BigEndian.AppendUint32(nil, id)...)
+	body = binary.BigEndian.AppendUint32(body, uint32(len(value)))
+	body = append(body, value...)
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+}
+
 func TestRetireRefusingSFTPObservesHandleBeforeDelivery(t *testing.T) {
-	channel := &handleObservationChannel{}
+	open := sftpTestFrame(sftpFxpOpen, 1, "/home/test/.nocx/shell-integration.bash")
+	write := sftpTestFrame(sftpFxpWrite, 2, "handle")
+	channel := &handleObservationChannel{input: bytes.NewReader(append(open, write...))}
 	fault := newRetireRefusingSFTP(channel, "/home/test")
-	fault.openNames[1] = "/home/test/.nocx/shell-integration.bash"
-	handle := "handle"
-	body := append([]byte{sftpFxpHandle}, binary.BigEndian.AppendUint32(nil, 1)...)
-	body = binary.BigEndian.AppendUint32(body, uint32(len(handle)))
-	body = append(body, handle...)
-	frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
-	channel.onWrite = func() {
-		fault.mu.Lock()
-		name := fault.handles[handle]
-		fault.mu.Unlock()
-		if name != "/home/test/.nocx/shell-integration.bash" {
-			t.Errorf("handle delivered before its target was recorded: %q", name)
+	forwarded := make([]byte, len(open))
+	if _, err := io.ReadFull(fault, forwarded); err != nil || !bytes.Equal(forwarded, open) {
+		t.Fatalf("OPEN forwarded = %x, error = %v", forwarded, err)
+	}
+	result := make(chan []byte, 1)
+	requestRead := make(chan struct{})
+	channel.onRead = func() { close(requestRead) }
+	var response []byte
+	channel.onWrite = func(p []byte) {
+		if p[4] == sftpFxpHandle {
+			go func() {
+				buf := make([]byte, len(write))
+				n, _ := fault.Read(buf)
+				result <- buf[:n]
+			}()
+			<-requestRead
+			fault.mu.Lock()
+			_, known := fault.handles["handle"]
+			fault.mu.Unlock()
+			if !known {
+				// With the old ordering the request passes judge immediately;
+				// force that interleaving before allowing HANDLE delivery to return.
+				got := <-result
+				result <- got
+			}
+		} else {
+			response = append([]byte(nil), p...)
 		}
 	}
-	if _, err := fault.Write(frame); err != nil {
+	if _, err := fault.Write(sftpTestFrame(sftpFxpHandle, 1, "handle")); err != nil {
 		t.Fatal(err)
+	}
+	if got := <-result; len(got) != 0 {
+		t.Fatalf("WRITE reached server: %x", got)
+	}
+	if len(response) < 13 || response[4] != sftpFxpStatus || binary.BigEndian.Uint32(response[5:9]) != 2 || binary.BigEndian.Uint32(response[9:13]) != sftpFxPermissionDenied {
+		t.Fatalf("WRITE response = %x, want permission denied", response)
 	}
 }
 

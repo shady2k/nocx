@@ -72,7 +72,9 @@ func TestFarHelperInstallFailureKeepsSameConnectionShellWorking(t *testing.T) {
 			if operation == "Find" {
 				_, _, err = installer.Find(ctx, target, platform)
 			} else {
-				_, err = installer.Install(ctx, target, platform)
+				// Nil progress: this caller draws nothing, which
+				// farhelper.Installer names as the ordinary case.
+				_, err = installer.Install(ctx, target, platform, nil)
 			}
 			if err == nil {
 				t.Fatalf("%s unexpectedly succeeded on host refusing SFTP", operation)

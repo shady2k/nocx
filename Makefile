@@ -812,7 +812,7 @@ print-darwin-pkgs:
 # otherwise run in no job at all.
 LOCAL_SSH_TAG := nocx_local_ssh
 LOCAL_SSH_RE := ^//go:build.*nocx_local_ssh
-LOCAL_SSH_PKG_DIRS := cmd/nocx-helper internal/app internal/helper/session \
+LOCAL_SSH_PKG_DIRS := cmd/nocx-helper internal/app internal/helper/client internal/helper/session \
                       internal/helper/notices internal/helper/sshconn \
                       internal/helper/sshdial internal/helper/sshsvc \
                       internal/helper/tunnelchan internal/ssh internal/wakesource

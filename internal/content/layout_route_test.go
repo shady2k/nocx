@@ -45,8 +45,8 @@ func TestAPaneRowKeepsItsSavedConnectionAndRoute(t *testing.T) {
 	if got := made.Object.FirstPane.ProfileID; got == nil || *got != "profile-srv-01" {
 		t.Fatalf("the create's answer lost the profile: %+v", made.Object.FirstPane)
 	}
-	if _, err := layout.CreatePane(ctx, localPane); err != nil {
-		t.Fatalf("CreatePane (local): %v", err)
+	if _, createErr := layout.CreatePane(ctx, localPane); createErr != nil {
+		t.Fatalf("CreatePane (local): %v", createErr)
 	}
 
 	snapshot, err := layout.Snapshot(ctx)
@@ -77,8 +77,8 @@ func TestAPaneRowKeepsItsSavedConnectionAndRoute(t *testing.T) {
 		ID: "pane-v6", TabID: "tab-1", Cwd: "/srv", Kind: content.PaneSSH,
 		Endpoint: str("deploy@[::1]:22"), SSHHost: str("::1"), SizeShare: 1,
 	}
-	if _, err := layout.CreatePane(ctx, loopback); err != nil {
-		t.Fatalf("CreatePane (IPv6): %v", err)
+	if _, createErr := layout.CreatePane(ctx, loopback); createErr != nil {
+		t.Fatalf("CreatePane (IPv6): %v", createErr)
 	}
 	panes, err := layout.Panes(ctx, "tab-1")
 	if err != nil {
@@ -136,8 +136,8 @@ func TestReplayingAPaneWithTheSameRouteReplaysAndADifferentOneIsRefused(t *testi
 		t.Run(name, func(t *testing.T) {
 			alias := first.Object
 			change(&alias)
-			if _, err := layout.CreatePane(ctx, alias); !errors.Is(err, content.ErrIDConflict) {
-				t.Fatalf("create on a taken id = %v, want ErrIDConflict", err)
+			if _, createErr := layout.CreatePane(ctx, alias); !errors.Is(createErr, content.ErrIDConflict) {
+				t.Fatalf("create on a taken id = %v, want ErrIDConflict", createErr)
 			}
 		})
 	}

@@ -127,16 +127,7 @@ var (
 	errPaneReconnectBusy = errors.New("transport: a reconnect is already running for this pane")
 )
 
-// paneFreshShellOpenKey marks an open a "Switch to blocks" press asked for
-// (ADR-bdq2sbjy; nocx-oalo1.8.8). It goes through the SAME reconnect/open path
-// with one difference: it does NOT name the running shell, because the shell on
-// screen is alive and asking for it back would answer the same session instead
-// of the new integrated one the person asked for. Everything else — the order,
-// the first bind, the pane.opened answer — is unchanged.
-type (
-	paneFreshShellOpenKey struct{}
-	panePlainOpenKey      struct{}
-)
+type panePlainOpenKey struct{}
 
 type plainPress struct {
 	w     *wsConn
@@ -220,19 +211,10 @@ func (s *WSServer) endPaneSession(sess session.Session) {
 
 // ReconnectPane replaces a held shell after the supervisor restores transport.
 func (s *WSServer) ReconnectPane(ctx context.Context, paneID string, expectedBinding uint64) error {
-	return s.reconnectPane(ctx, paneID, expectedBinding, false, nil)
+	return s.reconnectPane(ctx, paneID, expectedBinding, nil)
 }
 
-// OpenNewShellPane is the "Switch to blocks" press (ADR-bdq2sbjy): open a NEW
-// shell for the pane and end only the one it showed, without asking the helper
-// for the running shell back. It is the same open path as a reconnect because
-// every registration, the answer and the pane.opened frame must be the same;
-// the difference is one key in the context.
-func (s *WSServer) OpenNewShellPane(ctx context.Context, paneID string, expectedBinding uint64) error {
-	return s.reconnectPane(ctx, paneID, expectedBinding, true, nil)
-}
-
-func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBinding uint64, freshShell bool, plain *plainPress) (resultErr error) {
+func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBinding uint64, plain *plainPress) (resultErr error) {
 	// THE RECONNECT IS AN OPEN, and the transport entry a supervisor calls
 	// reaches the opener directly rather than through a method submission.
 	// Without this registration Stop could return while a reconnect was still
@@ -276,7 +258,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		select {
 		case <-registered:
-			return s.reconnectPane(ctx, paneID, expectedBinding, freshShell, plain)
+			return s.reconnectPane(ctx, paneID, expectedBinding, plain)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -354,10 +336,9 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	// A pane with nothing to ask about — a local shell, a plain one, one that
 	// never adopted a helper-held shell — replaces as it always did: end, then
 	// open. The two orders are one question and it is asked once, here.
-	// A FRESH SHELL DOES NOT ASK FOR THE RUNNING ONE, but it still keeps the
-	// shell on screen alive until its replacement is accepted: ending it first
-	// would leave the person with nothing while the new shell is spawned.
-	askFirst := freshShell || rec.reconnectShell() != nil
+	// An explicit system SSH replacement also keeps the existing sessions
+	// until its open is accepted.
+	askFirst := systemSSH != nil || rec.reconnectShell() != nil
 	params := rec.params
 	if !askFirst {
 		rec.state.mu.Lock()
@@ -388,8 +369,6 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	if systemSSH != nil {
 		openMode = context.WithValue(openMode, panePlainOpenKey{}, *systemSSH)
 		openMode = context.WithValue(openMode, paneOpeningGenerationKey{}, expectedBinding)
-	} else if freshShell {
-		openMode = context.WithValue(openMode, paneFreshShellOpenKey{}, true)
 	}
 	_, err := h.openInto(openMode, rec.wconn, rec.state, params, func(result openResult) error {
 		// openInto holds the pane binding and shutdown fences across this
@@ -489,7 +468,7 @@ func (h paneReconnectHandlers) handle(ctx context.Context, req jsonrpcRequest) {
 			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown reconnect action"))
 			return
 		}
-		if err := h.machine.reconnectPane(ctx, params.PaneID, 0, true, &plainPress{w: h.w, epoch: params.ConnectionEpoch}); err != nil {
+		if err := h.machine.reconnectPane(ctx, params.PaneID, 0, &plainPress{w: h.w, epoch: params.ConnectionEpoch}); err != nil {
 			(openHandlers{}).answerOpenFailure(ctx, h.r, req, err)
 			return
 		}

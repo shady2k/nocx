@@ -2234,15 +2234,6 @@ func New(opts ...Option) (*App, error) {
 	paneConns.SetAction(func(ctx context.Context, paneID string, binding uint64) error {
 		return tp.ReconnectPane(ctx, paneID, binding)
 	})
-	// "SWITCH TO BLOCKS" IS NOT A RECONNECT (ADR-bdq2sbjy; nocx-oalo1.8.8).
-	// The shell on screen is alive, so asking the helper to take it back would
-	// answer the same session and the new integrated shell would never be
-	// spawned. This action runs the same open path in its fresh-shell mode:
-	// no Reattach, a new order, and only the old plain shell ended after the
-	// replacement is accepted.
-	paneConns.SetOpenNewShellAction(func(ctx context.Context, paneID string, binding uint64) error {
-		return tp.OpenNewShellPane(ctx, paneID, binding)
-	})
 	helperReg.publishEffect = tp.PublishSessionEffect
 	helperReg.blockRows = tp
 	// The two row buffers are the person's settings (nocx-2v80t.3.36): the

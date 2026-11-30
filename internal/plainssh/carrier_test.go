@@ -126,7 +126,7 @@ func loggerFor(t *testing.T) log.Logger {
 func sshProgram(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ssh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // The fake SSH program needs owner execute permission.
 		t.Fatalf("write fake ssh: %v", err)
 	}
 	return path

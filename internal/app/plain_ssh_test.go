@@ -165,13 +165,13 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := filepath.Join(dir, "known_hosts")
-	host, rawPort, err := net.SplitHostPort(fx.addr)
-	if err != nil {
-		t.Fatal(err)
+	host, rawPort, splitErr := net.SplitHostPort(fx.addr)
+	if splitErr != nil {
+		t.Fatal(splitErr)
 	}
-	port, err := strconv.Atoi(rawPort)
-	if err != nil {
-		t.Fatal(err)
+	port, portErr := strconv.Atoi(rawPort)
+	if portErr != nil {
+		t.Fatal(portErr)
 	}
 	const alias = "plain-box"
 	config := fmt.Sprintf("Host %s\n  HostName %s\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  GlobalKnownHostsFile none\n  IdentityAgent none\n  IdentityFile %s\n", alias, host, hosts, fx.clientKey)
@@ -188,9 +188,9 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 	}
 	writeHostKey(knownhosts.Line([]string{fx.addr}, other.PublicKey()))
 	_, logger := logtest.New(t)
-	real, err := ssh.NewReal(logger)
-	if err != nil {
-		t.Fatal(err)
+	real, sshErr := ssh.NewReal(logger)
+	if sshErr != nil {
+		t.Fatal(sshErr)
 	}
 	t.Cleanup(func() { _ = real.Close() })
 	var changed *ssh.ErrHostKeyMismatch
@@ -288,9 +288,9 @@ func TestPlainSSHUsesTheSameHostKeyEntryAndCarriesTerminalIO(t *testing.T) {
 
 func TestPlainSSHOpenUsesTheLocalHelperAndPublishesTheProcessBinding(t *testing.T) {
 	stand := newHelperOpenStand(t, hostOnThisMachine, true, hostmode.Raw)
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		t.Fatal(homeErr)
 	}
 	dir := filepath.Join(home, ".ssh")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -379,13 +379,13 @@ func TestPlainSSHRestoresDeletedProfileThroughItsAliasProxyCommand(t *testing.T)
 func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 	ctx := t.Context()
 	fx := startLiveSshd(t, false, func(cfg *liveSshdConfig) { cfg.clientKeyFile = true })
-	host, rawPort, err := net.SplitHostPort(fx.addr)
-	if err != nil {
-		t.Fatal(err)
+	host, rawPort, splitErr := net.SplitHostPort(fx.addr)
+	if splitErr != nil {
+		t.Fatal(splitErr)
 	}
-	port, err := strconv.Atoi(rawPort)
-	if err != nil {
-		t.Fatal(err)
+	port, portErr := strconv.Atoi(rawPort)
+	if portErr != nil {
+		t.Fatal(portErr)
 	}
 	home := storagetest.IsolateWithHome(t)
 	src := fakeArtifacts{payload: syntheticPayload}
@@ -450,9 +450,9 @@ func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 		t.Fatalf("create SSH pane: %+v", created.Error)
 	}
 	spec := transport.OpenSpec{Kind: "ssh", PaneID: paneID, ProfileID: profileID, Cols: 80, Rows: 24}
-	opened, err := first.Transport.OpenSession(ctx, spec)
-	if err != nil {
-		t.Fatal(err)
+	opened, openErr := first.Transport.OpenSession(ctx, spec)
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	if launch := opened.Config.PlainSSH; launch == nil || launch.User != "" || launch.Port != 0 {
 		t.Fatalf("initial launch must defer user and port to OpenSSH: %+v", launch)
@@ -469,9 +469,9 @@ func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 
 	second := bootLocalAppOn(t, src)
 	second.SetAttentionHost(notify.UnavailableHost{})
-	adopted, err := second.Session.Get(sid)
-	if err != nil || adopted.Kind() != session.KindRemote || adopted.Host() != alias || adopted.ProfileID() != profileID {
-		t.Fatalf("restart did not adopt the same SSH session: session=%v error=%v", adopted, err)
+	adopted, adoptErr := second.Session.Get(sid)
+	if adoptErr != nil || adopted.Kind() != session.KindRemote || adopted.Host() != alias || adopted.ProfileID() != profileID {
+		t.Fatalf("restart did not adopt the same SSH session: session=%v error=%v", adopted, adoptErr)
 	}
 	if pid, known := second.Session.OwnedProcessPID(sid); !known || pid != firstPID {
 		t.Fatalf("restart attached to process %d (known=%t), want %d", pid, known, firstPID)

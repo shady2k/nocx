@@ -220,6 +220,9 @@ type Order struct {
 
 	signInOnce sync.Once
 	signIn     chan struct{}
+
+	// The driver closes this channel once to accept a ready candidate.
+	switchToBlocks chan struct{}
 }
 
 // NewOrder builds one pane's open order.
@@ -243,12 +246,13 @@ func NewOrder(carrier OrderCarrier, clock Clock, pause time.Duration, lifetime c
 		publish = func(Attempt) {}
 	}
 	return &Order{
-		carrier:  carrier,
-		clock:    clock,
-		pause:    pause,
-		lifetime: lifetime,
-		publish:  publish,
-		signIn:   make(chan struct{}),
+		carrier:        carrier,
+		clock:          clock,
+		pause:          pause,
+		lifetime:       lifetime,
+		publish:        publish,
+		signIn:         make(chan struct{}),
+		switchToBlocks: make(chan struct{}),
 	}
 }
 
@@ -672,14 +676,33 @@ func (o *Order) watch(integrated Candidate, plain Candidate) {
 		gate := inputGateOf(plain)
 		if gate != nil {
 			gate.Lock()
-			defer gate.Unlock()
 		}
 		if plain.Typed() {
-			// The integrated shell is kept: it is what an explicit switch
-			// would move the pane onto. Nobody else owns it, so this order
-			// closes it when the pane ends.
+			// Leave the shown shell available for input until the person
+			// confirms the switch. Take the gate again for adoption and close.
+			if gate != nil {
+				gate.Unlock()
+			}
 			o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateReady})
-			o.watchAfterReady(integrated)
+			select {
+			case <-o.lifetime.Done():
+				o.close(integrated)
+				return
+			case err := <-integrated.Failed():
+				o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: oneLine(err)})
+				o.close(integrated)
+				return
+			case <-o.switchToBlocks:
+			}
+			if gate != nil {
+				gate.Lock()
+			}
+		}
+		if gate != nil {
+			defer gate.Unlock()
+		}
+		if o.lifetime.Err() != nil {
+			o.close(integrated)
 			return
 		}
 		if err := o.carrier.Show(integrated); err != nil {
@@ -719,26 +742,6 @@ func inputGateOf(candidate Candidate) sync.Locker {
 		return nil
 	}
 	return gated.InputGate()
-}
-
-// watchAfterReady bounds an integrated shell that proved itself behind a shown
-// plain one and is waiting for the explicit switch.
-//
-// It is closed when the pane ends — the switch is another stage's action, and a
-// hidden shell must not outlive the layout that would have shown it — and a
-// failure that arrives in that interval is published as the fallback's reason,
-// because a candidate that dies before anybody switches to it is not "ready"
-// for anybody.
-func (o *Order) watchAfterReady(candidate Candidate) {
-	go func() {
-		select {
-		case <-o.lifetime.Done():
-			o.close(candidate)
-		case err := <-candidate.Failed():
-			o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: oneLine(err)})
-			o.close(candidate)
-		}
-	}()
 }
 
 // closeWhenOpened closes a candidate that arrives after nobody is waiting for

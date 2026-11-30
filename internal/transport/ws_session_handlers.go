@@ -619,7 +619,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// opening notice is the pane's own attempt at `resolve`; the real
 		// bind replaces it, with the helper's connection id, before a dial.
 		// A local pane has no connection to be opening.
-		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+		if params.Kind == "ssh" && ctx.Value(paneReconnectOpenKey{}) == nil {
 			openingGeneration = machine.notePaneOpening(params.PaneID)
 		}
 		bindCtx := ctx
@@ -680,7 +680,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// only this one, so the pane must be told the attempt ended instead of
 		// counting "Connecting" beside a startup error.
 		if machine, ok := h.sess.(*WSServer); ok && params.Kind == "ssh" &&
-			ctx.Value(paneReconnectOpenKey{}) == nil && ctx.Value(paneFreshShellOpenKey{}) == nil {
+			ctx.Value(paneReconnectOpenKey{}) == nil {
 			// A REFUSAL THAT ARRIVED AFTER THE REAL BIND IS ABOUT THAT
 			// BINDING (PR #900, review item 6). The provisional opening was
 			// already replaced, so settling it would leave the real one

@@ -6565,6 +6565,8 @@ export class TerminalContent extends BasePaneContent {
       this.hooks.onPaneObservationChange?.(observation.state, observation.children ?? [])
     })
     session.onExit((exit) => {
+      // The previous shell may finish tearing down after a pane swap.
+      if (this._bind !== sessionBind || this.session !== session || this._disposed) return
       // The handle delivers the backend's session end. The store keeps the
       // explicit restart verdict separate from connection observations, so
       // the head can offer ordinary open again without inventing a binding.
@@ -6634,9 +6636,7 @@ export class TerminalContent extends BasePaneContent {
       this._projections?.reset()
       this.lifecycle.reset()
     })
-    // A LIVE SESSION MEANS THE PANE IS NOT EXITED, whatever an old handle's
-    // late exit said while this bind was wiring. The recovery guard belongs to
-    // the bind that opened it, so the new bind starts with none.
+    // The recovery guard belongs to the session binding that opened it.
     this._sessionExited = false
     this._recoveryAcking = false
     this._recoveryAckClaim = null

@@ -76,8 +76,9 @@ func (s *LocalSpawner) spawnPlainSSH(req SpawnRequest) (Process, error) {
 		return nil, err
 	}
 	spawner := &plainPTYSpawner{local: s, req: req}
-	carrier := plainssh.New(s.log, spawner)
+	var carrier hostconn.Carrier = plainssh.New(s.log, spawner)
 	link, err := carrier.Dial(context.Background(), hostconn.Plan{
+		Carrier:  carrier.Name(),
 		Material: plainssh.Command{Args: args, Cols: req.Cols, Rows: req.Rows},
 	}, nil)
 	if err != nil {

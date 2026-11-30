@@ -157,7 +157,8 @@ func (c *Carrier) Dial(ctx context.Context, plan hostconn.Plan, _ hostconn.Event
 	if err != nil {
 		return nil, fmt.Errorf("plainssh: start %s: %w", program, err)
 	}
-	c.log.Debug("plain ssh started", "program", program, "args", len(command.Args))
+	c.log.Debug("plain ssh started", "carrier", c.Name(), "capabilities", c.Capabilities(),
+		"program", program, "args", len(command.Args))
 
 	link := &Link{terminal: terminal, done: make(chan struct{})}
 	go link.wait()

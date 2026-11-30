@@ -3348,12 +3348,13 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   // OLD bind ever arrives — and replacing the bind object used to drop its
   // `held` queue with it. The line is the person's: it must come back to the
   // composer, and it must never be written into the shell that replaced it.
-  it('a startup submit comes back to the composer across a quiet swap, and the next Enter sends it once', async () => {
+  it('a shell swap restores the startup draft and keeps its first command through the old shell’s exit', async () => {
     const session = makeSession({ awaitsIntegration: true })
     const client = makeClient()
     client.openSession.mockResolvedValue(session)
     const fireIntegration = integrationHandler(client, session)
     const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const scrollback = scrollbackFor(content)
     const line = 'echo survives-the-quiet-swap'
     try {
       content.setVisible(true)
@@ -3433,6 +3434,32 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       expect(promoted.send).not.toHaveBeenCalled()
       expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
       expect(session.send).not.toHaveBeenCalled()
+
+      const submit = client.dispatcher.call.mock.calls.find(
+        ([method]) => method === 'lifecycle.submitAttempt',
+      )
+      const { submitId } = submit?.[1] as { submitId: string }
+      client._fireNotification('lifecycle.changed', {
+        sessionId: 'promoted-shell',
+        lane: 'lane-quiet-swap',
+        lifecycle: 'running',
+        domain: 'd-quiet-swap',
+        epoch: 1,
+        attempt: { id: 'att-after-swap', state: 'open', origin: 'app', submitId, command: line },
+      })
+      expect(scrollback.blockManager.runningBlock?.command).toBe(line)
+
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        Parameters<SessionHandle['onExit']>[0] | undefined
+      expect(exit).toBeDefined()
+      exit?.({
+        sessionId: session.sessionId,
+        instanceId: CONNECTION_INSTANCE,
+        sessionEpoch: 1,
+        cause: 'interrupted',
+      })
+
+      expect(scrollback.blockManager.runningBlock?.command).toBe(line)
     } finally {
       teardown()
     }

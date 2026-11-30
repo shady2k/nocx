@@ -232,14 +232,8 @@ type Driver struct {
 	// exceeded the old helper's last sequence.
 	source string
 	// action replaces shells after the connection supervisor restores transport.
-	action func(context.Context, string, uint64) error
-	// openNewShellAction is the press that opens a NEW shell over an integration
-	// that proved itself behind the shell on screen (ADR-bdq2sbjy). It is a
-	// different verb from action: the shell on screen is alive, so claiming it
-	// back would return the same session and never spawn one. Nil falls back to
-	// action, which is the shell-reusing behaviour this press must not take.
-	openNewShellAction func(context.Context, string, uint64) error
-	nextGeneration     uint64
+	action         func(context.Context, string, uint64) error
+	nextGeneration uint64
 
 	// helpers is the far helper axis, and helperStop ends the subscription it
 	// installed. The axis belongs to the connection, so one source serves every
@@ -287,9 +281,10 @@ type binding struct {
 	// ctx, so the order outlives the open that started it (a swap can arrive
 	// later) while the pane leaving, a new open, or an open that failed after
 	// its shell existed all end it. Nil is the resting state.
-	orderCancel context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	orderCancel    context.CancelFunc
+	switchToBlocks chan struct{}
+	ctx            context.Context
+	cancel         context.CancelFunc
 }
 
 // connection is the newest observation of one connection, with the panes
@@ -328,22 +323,6 @@ func (d *Driver) SetAction(fn func(context.Context, string, uint64) error) {
 	}
 	d.mu.Lock()
 	d.action = fn
-	d.mu.Unlock()
-}
-
-// SetOpenNewShellAction installs the callback a "Switch to blocks" press uses
-// (ADR-bdq2sbjy; design §5.2, "a new shell only on request"). The offered shell
-// is the pane's own plain one and it is ALIVE, so SetAction's reconnect — which
-// asks the helper to take a shell back — would answer the same session and never
-// spawn the integrated shell the person asked for. This action opens a new
-// shell and ends the one on screen; nil falls back to SetAction, which keeps a
-// build that has not wired this one honest rather than silent.
-func (d *Driver) SetOpenNewShellAction(fn func(context.Context, string, uint64) error) {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	d.openNewShellAction = fn
 	d.mu.Unlock()
 }
 
@@ -431,12 +410,13 @@ func (d *Driver) StartOrder(ctx context.Context, paneID string, carrier OrderCar
 	// request (a swap may arrive after the answer), and it ends when the pane
 	// leaves (ctx) or when the open that started it failed (EndOrder).
 	lifetime, cancel := context.WithCancel(b.ctx)
-	b.orderCancel = cancel
-	d.mu.Unlock()
-
 	order := NewOrder(carrier, clock, pause, lifetime, func(a Attempt) {
 		d.attemptChanged(paneID, generation, a)
 	})
+	b.orderCancel = cancel
+	b.switchToBlocks = order.switchToBlocks
+	d.mu.Unlock()
+
 	order.SignIn()
 	return order.Run(ctx)
 }
@@ -1115,7 +1095,8 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 	}
 }
 
-// RequestReopen carries out a press that re-opens the pane: the action used
+// RequestReopen accepts a request to promote a ready candidate or re-open
+// the pane. Reopening is the action used
 // after a transport return, and the one used by an offer whose connection has
 // nobody left to claim it (Reconnect.Reopens).
 //
@@ -1141,12 +1122,9 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 		d.mu.Unlock()
 		return ErrNoOffer
 	}
-	// A refused shell is pressable while its connection still works; a
-	// connection nobody holds is pressable whatever it ended on, because the
-	// press starts a new connection rather than claiming this one. And a
-	// candidate that proved itself behind the shown shell is pressable for the
-	// same reason a refusal is (nocx-oalo1.8.4): the pane's own open run is what
-	// comes next, on the transport that is already working.
+	// A refused shell is pressable while its connection works. A released
+	// connection can be reopened. A ready candidate already has a live shell
+	// and belongs to the open order that can adopt it.
 	retryShell := b.shellFailure != nil && c.transport.State == proto.ConnectionConnected
 	readyCandidate := b.shellFailure == nil && c.transport.State == proto.ConnectionConnected &&
 		b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady
@@ -1162,30 +1140,32 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 		d.mu.Unlock()
 		return ErrReconnecting
 	}
+	if readyCandidate {
+		if b.orderCancel == nil || b.switchToBlocks == nil {
+			d.mu.Unlock()
+			return ErrNoOffer
+		}
+		select {
+		case <-b.switchToBlocks:
+			d.mu.Unlock()
+			return ErrReconnecting
+		default:
+			close(b.switchToBlocks)
+		}
+		d.mu.Unlock()
+		return nil
+	}
 	// A PRESS JOINS THE ATTEMPT, NEVER A SECOND ONE: the automatic loop a
 	// waiting refusal started is ended here, and this call becomes the attempt
 	// in flight.
 	d.stopRetryLocked(b)
 	action := d.action
-	if readyCandidate && d.openNewShellAction != nil {
-		// SWITCH TO BLOCKS IS A NEW SHELL, NOT A CLAIM ON THE LIVE ONE
-		// (ADR-bdq2sbjy; review item 7 of PR #900). The shell on screen never
-		// ended, so the reconnect action would take it straight back and the
-		// integrated shell the person asked for would never be spawned.
-		action = d.openNewShellAction
-	}
 	if action == nil {
 		d.mu.Unlock()
 		return ErrNoOffer
 	}
 	b.replacing = true
 	generation := b.generation
-	// THE ORDER THAT RACED THIS OPEN ENDS WITH THE PRESS THAT TAKES ITS
-	// CANDIDATE (nocx-oalo1.8.4). The new shell replaces the candidate as well
-	// as the shown one, and a hidden shell must not outlive the layout that
-	// would have shown it. Cancelled outside the lock: the order's watcher runs
-	// its own close and publishes nothing, but holding this mutex across any of
-	// it would be an invitation.
 	cancelOrder := b.orderCancel
 	b.orderCancel = nil
 	d.mu.Unlock()

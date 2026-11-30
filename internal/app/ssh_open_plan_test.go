@@ -105,10 +105,10 @@ func TestSSHOpenPlanRestoresV25AddressWithoutAdoptingAProfile(t *testing.T) {
 		t.Fatalf("restore borrowed a credential from the lookalike: %+v, %v", plan, err)
 	}
 	cfg := session.Config{Kind: session.KindRemote, Host: plan.Host, ProfileID: plan.ProfileID, Remote: plan.Config}
-	if err := db.Ledger().BindSpawnedSession(ctx, content.Session{
+	if bindErr := db.Ledger().BindSpawnedSession(ctx, content.Session{
 		ID: "restored", PaneID: spec.PaneID, WorkspaceID: "ws", Route: transport.SessionRouteOf(cfg),
-	}, ""); err != nil {
-		t.Fatal(err)
+	}, ""); bindErr != nil {
+		t.Fatal(bindErr)
 	}
 	panes, err = db.Layout().Panes(ctx, "tab")
 	if err != nil || len(panes) != 1 || panes[0].ProfileID != nil {

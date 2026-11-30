@@ -999,6 +999,9 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
           expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(0)
           expect(observations.filter((f) => f.includes('"state":"plain"'))).toHaveLength(0)
 
+          const hostKeyDialog = page.getByRole('dialog', { name: 'Host key changed' })
+          await hostKeyDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+          await expect(hostKeyDialog).toBeHidden()
           await openPlain.click()
           // OpenSSH may exit before the renderer paints the intermediate
           // state. The notification still records the selected carrier.

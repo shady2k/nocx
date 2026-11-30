@@ -897,8 +897,8 @@ func TestProxyJumpMatchesAProfileWithAnOpenSSHPort(t *testing.T) {
 }
 
 func TestProxyJumpDoesNotMatchAProfileWhoseHostNamePointsElsewhere(t *testing.T) {
-	sshBin, err := exec.LookPath("ssh")
-	if err != nil {
+	sshBin, lookupErr := exec.LookPath("ssh")
+	if lookupErr != nil {
 		t.Skip("OpenSSH is unavailable")
 	}
 	home := t.TempDir()

@@ -109,6 +109,57 @@ function analyseOne(files, opts = {}) {
 
 const rulesOf = (rows) => rows.map((r) => r.rule)
 
+test('the full pass sees a second SSH resolver call even through a value from another package', () => {
+  const facts = factsThroughTheFullPass((name) => ({
+    'internal/bridge/bridge.go': `package bridge
+import "github.com/shady2k/nocx/internal/connection"
+func Resolver() *connection.Resolver { return nil }
+func Request() connection.Request { return connection.Request{} }
+`,
+    'internal/app/second.go': `package app
+import "github.com/shady2k/nocx/.githooks/.fixtures/${name}/internal/bridge"
+func openAgain() {
+	r := bridge.Resolver()
+	_ = r.ResolveConnection
+	_, _ = r.ResolveConnection(nil, bridge.Request())
+	_, _ = r.ResolveConnection(nil, bridge.Request())
+	_, _, _ = r.Resolve("legacy")
+}
+`,
+  }))
+  const resolverFacts = facts.filter((f) => f.rule.startsWith('resolver-'))
+  assert.deepEqual(rulesOf(resolverFacts), [
+    'resolver-entry',
+    'resolver-entry',
+    'resolver-entry',
+    'resolver-bypass',
+  ])
+  assert.equal(resolverFacts[0].detail, 'method value')
+  assert.equal(violationsFromFacts(resolverFacts).length, 4)
+})
+
+test('the SSH open adapter gets one direct call with no baseline exemptions', () => {
+  const entry = {
+    rule: 'resolver-entry',
+    file: 'internal/app/ssh_open_plan.go',
+    func: 'github.com/shady2k/nocx/internal/app.prepareSSHOpen',
+    object: 'github.com/shady2k/nocx/internal/connection.(*Resolver).ResolveConnection',
+    line: 25,
+    column: 27,
+  }
+  assert.deepEqual(violationsFromFacts(mergeFacts([[entry], [entry]])), [])
+  const extra = { ...entry, column: 49 }
+  const rows = aggregate(violationsFromFacts(mergeFacts([[entry], [entry, extra]])))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].count, 1)
+  assert.deepEqual(evaluate(rows, rows).fresh, rows)
+  assert.throws(
+    () => planBaselineUpdate({ violations: rows, old: [], allowGrowth: true }),
+    /second SSH open path/,
+  )
+  assert.equal(violationsFromFacts([{ ...entry, detail: 'method value' }]).length, 1)
+})
+
 // ─── bypass 1: an aliased net import ─────────────────────────────────────
 
 test('an aliased net import is the same dial (bypass 1)', () => {
@@ -1761,4 +1812,5 @@ test('the unchanged tree passes the check', () => {
   })
   assert.match(out, /connection-owner ratchet/)
   assert.match(out, /0 new, 0 stale/)
+  assert.match(out, /1 unified resolver entry and 0 bypasses/)
 })

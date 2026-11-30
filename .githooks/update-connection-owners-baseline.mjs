@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url'
 import {
   BASELINE_PATH,
   collectViolations,
+  isResolverRule,
   loadBaseline,
   violationKey,
 } from './check-connection-owners.mjs'
@@ -53,6 +54,9 @@ export function planBaselineUpdate({ violations, old, allowGrowth = false }) {
   const shrunk = []
   for (const row of violations) {
     const key = violationKey(row)
+    if (isResolverRule(row.rule)) {
+      throw new Error(`The unified resolver has a second SSH open path: ${key}`)
+    }
     const before = previous.get(key)
     if (!before) {
       const entry = {

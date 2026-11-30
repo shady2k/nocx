@@ -64,6 +64,7 @@ import {
   recordHostMethod,
   rotateHostKey,
   startSshd,
+  stopSshd,
   rpc,
   type SshdFixture,
 } from './sshd-fixture'
@@ -845,6 +846,116 @@ const Q5_PASSPHRASE = 'e2e-q5-vault-passphrase'
  *  `-password`, so the fixture refuses every key. */
 const Q5_PASSWORD = 'e2e-q5-password-42'
 const Q5_PROFILE = 'Q5 helper shell'
+
+for (const changedKey of [false, true]) {
+  standalone(
+    changedKey
+      ? 'a changed key requires the plain SSH action and blocks sign-in on the plain carrier (C14)'
+      : 'a host that specifies an identity agent opens a working plain SSH terminal (C14)',
+    async ({ browser }, testInfo) => {
+      standalone.setTimeout(120_000)
+      const remoteHome = testInfo.outputPath('remote-home')
+      mkdirSync(remoteHome, { recursive: true })
+      const backend = new VaultBackend(readStand().server, {
+        root: mkdtempSync(path.join(tmpdir(), 'nocx-c14-')),
+      })
+      const fixture = await startSshd({
+        home: remoteHome,
+        cwd: remoteHome,
+        args: changedKey ? ['-changed-host-key'] : [],
+      })
+      let context: BrowserContext | null = null
+      try {
+        const endpoint = await backend.start()
+        const sshDir = path.join(backend.isolatedHome, '.ssh')
+        const hosts = path.join(sshDir, 'known_hosts')
+        mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+        writeFileSync(hosts, `${fixture.knownHosts}\n`, { mode: 0o600 })
+        const alias = 'nocx-c14-host'
+        // The helper and OpenSSH must read the same isolated trust store.
+        const lines = [
+          `Host ${alias}`,
+          `  HostName ${fixture.host}`,
+          `  Port ${fixture.port}`,
+          '  User e2e',
+          `  UserKnownHostsFile "${hosts}"`,
+          '  GlobalKnownHostsFile none',
+          '  StrictHostKeyChecking yes',
+        ]
+        if (!changedKey) {
+          lines.push(`  IdentityAgent "${path.join(sshDir, 'unused-agent.sock')}"`)
+        }
+        writeFileSync(path.join(sshDir, 'config'), lines.join('\n') + '\n', { mode: 0o600 })
+        const name = 'C14 saved SSH host'
+        await ask(endpoint, 'profiles.create', {
+          type: 'ssh',
+          name,
+          options: { host: alias, keyPath: fixture.userKey },
+        })
+        const client = await c4Client(browser, endpoint)
+        context = client.context
+        const page = client.page
+        const sent = captureFrames(page)
+        const observations: string[] = []
+        page.on('websocket', (ws) => {
+          if (!ws.url().includes('/session')) return
+          ws.on('framereceived', ({ payload }) => {
+            if (typeof payload === 'string' && payload.includes('"method":"pane.connection"')) {
+              observations.push(payload)
+            }
+          })
+        })
+        await page.goto('/')
+        await appReadyForInput(page)
+        await startConnection(page, name)
+        await expect(page.locator(TAB)).toHaveCount(2)
+        const head = page.locator(HEAD)
+        const openPlain = head.getByRole('button', { name: 'Open with plain ssh' })
+
+        if (changedKey) {
+          await expect(head).toHaveAttribute('data-state', 'failed', { timeout: 45_000 })
+          await expect(head).toContainText(HOST_KEY_CHANGED)
+          await expect(openPlain).toBeEnabled()
+          await expect.poll(() => failedHandshakes(fixture)).toBe(1)
+          expect(acceptedConnections(fixture)).toBe(1)
+          expect(authAttempts(fixture)).toBe(0)
+          expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(0)
+          expect(observations.filter((f) => f.includes('"state":"plain"'))).toHaveLength(0)
+
+          await openPlain.click()
+          // OpenSSH may exit before the renderer paints the intermediate
+          // state. The notification still records the selected carrier.
+          await expect
+            .poll(() =>
+              observations.some(
+                (f) => f.includes('"state":"plain"') && f.includes('"reason":"user-requested"'),
+              ),
+            )
+            .toBe(true)
+          await expect.poll(() => failedHandshakes(fixture)).toBe(2)
+          expect(acceptedConnections(fixture)).toBe(2)
+          expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(1)
+          expect(authAttempts(fixture), 'OpenSSH must stop before user authentication').toBe(0)
+          expect(authenticatedConnections(fixture)).toBe(0)
+          expect(readFileSync(hosts, 'utf8')).toBe(`${fixture.knownHosts}\n`)
+        } else {
+          await expect(head).toHaveAttribute('data-state', 'plain', { timeout: 45_000 })
+          await expect(head).toContainText('The host specifies an identity agent')
+          await expect(openPlain).toHaveCount(0)
+          await expect.poll(() => authenticatedConnectionsForUser(fixture, 'e2e')).toBe(1)
+          await page.locator(`${PANE} .terminal-live-container`).click()
+          await page.keyboard.type('echo "NOCX""C14-PLAIN-ROUND-TRIP"')
+          await page.keyboard.press('Enter')
+          await expect(page.locator(PANE)).toContainText('NOCXC14-PLAIN-ROUND-TRIP')
+        }
+      } finally {
+        await context?.close().catch(() => {})
+        backend.stop()
+        await stopSshd(fixture)
+      }
+    },
+  )
+}
 
 async function startHelperStand(browser: Browser): Promise<HelperStand> {
   const hostRoot = mkdtempSync(path.join(tmpdir(), 'nocx-q5-host-'))

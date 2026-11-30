@@ -82,6 +82,12 @@
  *                        acquisition is here because the execs usually travel
  *                        on the returned lease as an interface the analyser
  *                        cannot chase — the acquisition is the concrete seam.
+ *   resolver-entry      exactly one direct reference to ResolveConnection, in
+ *                        the composition root's SSH open adapter. A second
+ *                        caller or a method value cannot enter the baseline.
+ *   resolver-bypass     direct use of the concrete profile-only resolver,
+ *                        which the composition root supplies to the services
+ *                        that work with profiles independently of an SSH open.
  *
  * Scope: every tracked non-test .go file except the transport packages, which
  * are `internal/ssh/`, `internal/helper/sshsvc/` (which serves the carrier over
@@ -378,6 +384,23 @@ export const RULES = {
     'hands a dial function out of a transport package, where every caller becomes an owner',
   'helper-decider': 'decides whether a far helper serves a connection away from internal/farhelper',
   'panel-host-path': 'reaches a host for a panel by a road other than the far helper',
+  'resolver-entry': 'calls the unified SSH resolver away from its one open adapter',
+  'resolver-bypass': 'reaches the concrete profile-only resolver outside the unified SSH open',
+}
+
+const RESOLVER_SITE = {
+  rule: 'resolver-entry',
+  file: 'internal/app/ssh_open_plan.go',
+  func: 'github.com/shady2k/nocx/internal/app.prepareSSHOpen',
+  object: 'github.com/shady2k/nocx/internal/connection.(*Resolver).ResolveConnection',
+}
+
+export function isResolverRule(rule) {
+  return rule === 'resolver-entry' || rule === 'resolver-bypass'
+}
+
+function isResolverCall(fact) {
+  return violationKey(fact) === violationKey(RESOLVER_SITE) && !fact.detail
 }
 
 /**
@@ -545,7 +568,17 @@ export function mergeFacts(configurations) {
 }
 
 export function collectFacts() {
-  return mergeFacts(['', 'nocx_local_ssh'].map((tags) => analyze({ tags })))
+  return mergeFacts(
+    ['', 'nocx_local_ssh'].map((tags) => {
+      const facts = analyze({ tags })
+      if (!facts.some(isResolverCall)) {
+        throw new Error(
+          `Missing the unified SSH resolver call in ${RESOLVER_SITE.file} (${tags || 'default build'})`,
+        )
+      }
+      return facts
+    }),
+  )
 }
 
 /**
@@ -556,6 +589,11 @@ export function collectFacts() {
 export function violationsFromFacts(facts) {
   const licensed = new Set()
   return (facts ?? []).filter((f) => {
+    if (isResolverRule(f.rule)) {
+      if (!isResolverCall(f) || licensed.has(f.rule)) return true
+      licensed.add(f.rule)
+      return false
+    }
     const exempt = RULE_EXEMPT_DIRS[f.rule]
     if (exempt) {
       if (exempt.some((dir) => f.file.startsWith(dir))) return false
@@ -630,7 +668,7 @@ export function evaluate(rows, baseline) {
   const stale = []
   for (const row of rows) {
     const before = previous.get(violationKey(row))
-    if (!before) fresh.push(row)
+    if (!before || isResolverRule(row.rule)) fresh.push(row)
     else if (row.count > before.count) fresh.push({ ...row, was: before.count })
   }
   for (const before of baseline) {
@@ -734,6 +772,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (fresh.length > 0 || stale.length > 0) process.exit(1)
   console.log(
     `OK — connection-owner ratchet: ${baseline.length} baselined site(s) outside the transport, ` +
-      '0 new, 0 stale',
+      '0 new, 0 stale, 1 unified resolver entry and 0 bypasses',
   )
 }

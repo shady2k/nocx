@@ -50,6 +50,10 @@
 //	                      scheduler is a concrete type declared THERE, by value
 //	                      or behind a pointer — a named interface declared in
 //	                      the same package is a shape, not the axis.
+//	resolver-entry        a reference to connection.Resolver.ResolveConnection,
+//	                      the only resolver for a product SSH open.
+//	resolver-bypass       a direct reference to the profile-only Resolve method,
+//	                      which is exposed separately through narrower services.
 //
 // WHAT IT CANNOT SEE, stated here because the check's header repeats it: a
 // call through an interface; a method value (for example `f := x().Lookup`)
@@ -102,6 +106,7 @@ const (
 	// decides where it may live.
 	nocxModule             = "github.com/shady2k/nocx/"
 	nocxInternal           = nocxModule + "internal/"
+	connectionPath         = nocxInternal + "connection"
 	discoveryConnectorPath = "github.com/shady2k/nocx/internal/discovery"
 )
 
@@ -234,6 +239,7 @@ var netObjectNames = map[string]bool{
 // referenced without importing the package. Generous on purpose — the
 // type-checked walk still decides, by identity.
 var nocxTrackedPkgs = map[string]bool{
+	connectionPath:                  true,
 	nocxInternal + "helper/client":  true,
 	nocxInternal + "helper/consent": true,
 	nocxInternal + "helper/proto":   true,
@@ -248,7 +254,7 @@ var nocxTrackedPkgs = map[string]bool{
 // `*hostmode.Store` is what a file writes in order to hold the store, and the
 // method on it is spelled `s.Lookup`.
 var nocxTargetNames = map[string]bool{
-	"Dial": true, "Lookup": true,
+	"Resolver": true, "Dial": true, "Lookup": true,
 	"AcquireProbeLease": true, "NewFactory": true, "NewScheduler": true, "Store": true,
 	// A ProbeLease's exec surface, and the type that carries it.
 	"Uname": true, "Home": true,
@@ -300,6 +306,7 @@ func mentionsTarget(f *ast.File) bool {
 		kindNocx kind = "nocx"
 	)
 	aliases := map[string]kind{}
+	hasConnectionImport := false
 	for _, imp := range f.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
@@ -331,6 +338,9 @@ func mentionsTarget(f *ast.File) bool {
 			aliases[imp.Name.Name] = k
 			continue
 		}
+		if path == connectionPath {
+			hasConnectionImport = true
+		}
 		parts := strings.Split(path, "/")
 		aliases[parts[len(parts)-1]] = k
 	}
@@ -353,6 +363,14 @@ func mentionsTarget(f *ast.File) bool {
 			}
 			return true
 		case *ast.SelectorExpr:
+			// ResolveConnection is specific enough to find behind any
+			// receiver. Resolve is also used by native packages that the
+			// cgo-free pass cannot load, so it needs a connection import
+			// or another marker to put that package in scope.
+			if x.Sel.Name == "ResolveConnection" || (hasConnectionImport && x.Sel.Name == "Resolve") {
+				found = true
+				return false
+			}
 			id, ok := x.X.(*ast.Ident)
 			if !ok {
 				return true
@@ -723,6 +741,14 @@ func (c *collector) identFact(id *ast.Ident, callee *ast.CallExpr, sel *types.Se
 	pos := p.Fset.Position(id.Pos())
 	path := obj.Pkg().Path()
 	fn, isFunc := obj.(*types.Func)
+	if rule := resolverRule(fn); rule != "" {
+		detail := ""
+		if callee == nil {
+			detail = "method value"
+		}
+		c.add(Fact{Rule: rule, File: rel, Line: pos.Line, Column: pos.Column, Func: label, Object: methodObject(fn), Detail: detail})
+		return
+	}
 	if path == nocxInternal+"git/helper" && fn != nil && fn.Name() == "NewFactory" {
 		detail := ""
 		if callee == nil {
@@ -805,6 +831,20 @@ func (c *collector) identFact(id *ast.Ident, callee *ast.CallExpr, sel *types.Se
 		return
 	}
 	c.add(Fact{Rule: "xcrypto-ssh-import", File: rel, Line: pos.Line, Func: label, Object: objectName(obj)})
+}
+
+func resolverRule(fn *types.Func) string {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != connectionPath {
+		return ""
+	}
+	switch {
+	case methodOn(fn, "Resolver", "ResolveConnection"):
+		return "resolver-entry"
+	case methodOn(fn, "Resolver", "Resolve"):
+		return "resolver-bypass"
+	default:
+		return ""
+	}
 }
 
 // nocxFact records a C23/C24 fact: a reference to one of this module's own

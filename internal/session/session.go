@@ -20,7 +20,6 @@ import (
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/sessionid"
 	"github.com/shady2k/nocx/internal/ssh"
-	gossh "golang.org/x/crypto/ssh"
 )
 
 // ID is a session's identity. It is an ALIAS rather than a defined type
@@ -1664,7 +1663,7 @@ func (s *realSession) ShellIntegrationReason() ssh.RefusalReason {
 // (nocx-ictcq). The mapping is owned here, never by the transport, so no
 // second owner can decide what an *exec.ExitError means. Only an exit the
 // process itself reported — nil status 0, *exec.ExitError for a local shell,
-// *gossh.ExitError for a remote one — is authoritative; everything else,
+// or the helper's exit status — is authoritative; everything else,
 // including a channel that was closed before its watcher recorded, is a
 // loss, and a loss never carries a fabricated status.
 func (s *realSession) ExitOutcome() (ExitCause, int) {
@@ -1682,10 +1681,6 @@ func (s *realSession) ExitOutcome() (ExitCause, int) {
 	var ee *exec.ExitError
 	if errors.As(waitErr, &ee) {
 		return ExitExited, ee.ExitCode()
-	}
-	var se *gossh.ExitError
-	if errors.As(waitErr, &se) {
-		return ExitExited, se.ExitStatus()
 	}
 	// The helper client carries the same process code in its existing
 	// ExitStatus DTO, which implements ExitCode. This extends the established

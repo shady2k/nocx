@@ -988,6 +988,173 @@ func TestAProvedShellBehindAPlainOneOffersTheNewShell(t *testing.T) {
 	waitClosed(t, carrier, integrated)
 }
 
+// TestASwitchToBlocksPressAsksForANewShell is the same press one verb further
+// (ADR-bdq2sbjy; review item 7 of PR #900). "Switch to blocks" is not a
+// reconnect: the shell on screen is alive, so claiming it back would return the
+// same session and the new-spawn branch would never run. The press must ask for
+// a NEW shell, which is a different action from the one a lost transport or a
+// refused shell uses.
+func TestASwitchToBlocksPressAsksForANewShell(t *testing.T) {
+	d, out := newDriver(t)
+	reconnects := make(chan string, 4)
+	newShells := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		reconnects <- pane
+		return nil
+	})
+	d.SetOpenNewShellAction(func(_ context.Context, pane string, _ uint64) error {
+		newShells <- pane
+		return nil
+	})
+	apply(d, connected(1, 1))
+	d.Bind("pane-1", "conn-a")
+
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	run := make(chan error, 1)
+	go func() {
+		_, err := d.StartOrder(context.Background(), "pane-1", carrier, clock, panedriver.DefaultOpenPause)
+		run <- err
+	}()
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if err := <-run; err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+	plain.typeByte()
+	integrated.prove()
+	waittest.WaitFor(t, "the ready candidate", func() bool {
+		return out.last().Attempt.Candidate == panedriver.CandidateReady
+	})
+	ready := out.last()
+	if ready.Reconnect == nil || !ready.Reconnect.Reopens {
+		t.Fatalf("a proved shell behind the plain one offers no press: %+v", ready.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", ready.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing Switch to blocks: %v", err)
+	}
+	waittest.WaitFor(t, "the new-shell action", func() bool { return len(newShells) == 1 })
+	if got := <-newShells; got != "pane-1" {
+		t.Fatalf("asked for a new shell on pane %q", got)
+	}
+	select {
+	case got := <-reconnects:
+		t.Fatalf("Switch to blocks asked the generic reconnect for pane %q: the shell on screen is alive and would come back as the same session", got)
+	default:
+	}
+	// The order that held the candidate still ends with the press.
+	waitClosed(t, carrier, integrated)
+}
+
+// TestAReleasedConnectionAsksForTheOrdinaryReopen is the pair above: a press on
+// a connection nobody holds is the pane's own open run, not a new shell over a
+// proved integration, and it must keep using the action it always did.
+func TestAReleasedConnectionAsksForTheOrdinaryReopen(t *testing.T) {
+	d, out := newDriver(t)
+	reconnects := make(chan string, 4)
+	newShells := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		reconnects <- pane
+		return nil
+	})
+	d.SetOpenNewShellAction(func(_ context.Context, pane string, _ uint64) error {
+		newShells <- pane
+		return nil
+	})
+	apply(d, endedReleased(1))
+	d.Bind("pane-1", "conn-a")
+
+	if err := d.RequestReopen(context.Background(), "pane-1", out.last().ConnectionEpoch); err != nil {
+		t.Fatalf("pressing Reconnect on a released connection: %v", err)
+	}
+	waittest.WaitFor(t, "the ordinary reopen", func() bool { return len(reconnects) == 1 })
+	if got := <-reconnects; got != "pane-1" {
+		t.Fatalf("reopened pane %q", got)
+	}
+	select {
+	case got := <-newShells:
+		t.Fatalf("a released connection asked for a new shell on pane %q; there is no proved candidate behind it", got)
+	default:
+	}
+}
+
+// TestANoChannelRefusalOnTheRealBindingIsSettledAndPressable is review item 6 of
+// PR #900: a host that refused BOTH session channels answers after the opener
+// has already bound the real connection, so the settlement has to accept that
+// binding and not only the provisional `pending:<pane>` one. And once it is
+// published as failed(no-channel), the offer's press must be accepted — the
+// state exists for that one action.
+func TestANoChannelRefusalOnTheRealBindingIsSettledAndPressable(t *testing.T) {
+	d, out := newDriver(t)
+	actions := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		actions <- pane
+		return nil
+	})
+	apply(d, connected(1, 0))
+	generation := d.Bind("pane-1", "conn-a") // the real binding the SSH opener made
+	refusal := &panedriver.NoChannelError{Refusal: errors.New("open failed: administratively prohibited")}
+	d.FailOpening("pane-1", generation, refusal)
+
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("settled as %+v, want failed/%s — the refusal arrived after the real bind", snap.Transport, panedriver.CauseNoChannel)
+	}
+	if snap.Reconnect == nil || !snap.Reconnect.Reopens {
+		t.Fatalf("failed(no-channel) offered %+v, want the pane's own open again", snap.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", snap.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing the no-channel offer: %v", err)
+	}
+	waittest.WaitFor(t, "the pane's own open run", func() bool { return len(actions) == 1 })
+	if got := <-actions; got != "pane-1" {
+		t.Fatalf("reopened pane %q", got)
+	}
+}
+
+func TestNoChannelRefusalIsLocalToThePaneAndSurvivesConnectionEvents(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 1))
+	d.Bind("holder", "conn-a")
+	d.AdoptSession("holder", "conn-a", "holder-session", "instance-1", 1)
+	generation := d.Bind("refused", "conn-a")
+	d.FailOpening("refused", generation, &panedriver.NoChannelError{Refusal: errors.New("channel refused")})
+	apply(d, connected(2, 1))
+	latest := map[string]panedriver.Snapshot{}
+	for _, snap := range out.all() {
+		latest[snap.PaneID] = snap
+	}
+	if s := latest["holder"]; s.Transport.State != proto.ConnectionConnected || s.SessionID != "holder-session" {
+		t.Fatalf("holder affected by another pane's refusal: %+v", s)
+	}
+	if s := latest["refused"]; s.Transport.State != proto.ConnectionFailed || s.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("refusal lost after connection observation: %+v", s)
+	}
+}
+
+// TestAFailedRealBindingKeepsItsOwnEnding is the pair above: a real connection
+// already owns every failure that is not the no-channel verdict, so the
+// settlement must not relabel a spawn failure as ended/lost-link under it.
+func TestAFailedRealBindingKeepsItsOwnEnding(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 0))
+	generation := d.Bind("pane-1", "conn-a")
+	before := len(out.all())
+
+	d.FailOpening("pane-1", generation, errors.New("the helper did not answer"))
+
+	if got := len(out.all()); got != before {
+		t.Fatalf("a real binding was settled by a failure it does not own: %d snapshot(s)", got-before)
+	}
+	if snap := out.last(); snap.Transport.State != proto.ConnectionConnected {
+		t.Fatalf("state = %+v, want the connection's own connected", snap.Transport)
+	}
+}
+
 // TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne
 // (nocx-oalo1.25, ALX-2085 findings 1 and 2).
 //

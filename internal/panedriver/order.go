@@ -124,6 +124,12 @@ type OrderCarrier interface {
 	Refused(err error) bool
 }
 
+// UnprovenCloser atomically orders candidate proof against retirement for a
+// refused plain channel. A false result means the candidate proved first.
+type UnprovenCloser interface {
+	CloseUnproven(context.Context, Candidate) (bool, error)
+}
+
 // FatalError marks a channel-1 failure the order must not fall back from: the
 // reason a plain shell would meet too (a refused credential, a host key nobody
 // accepted, a destination this side cannot reach). A fallback from one of those
@@ -170,6 +176,38 @@ type Shown struct {
 	Channel string
 	// Shell is the candidate that was shown.
 	Shell Candidate
+}
+
+// GatedCandidate is a candidate whose shell admits the person's input through
+// a lock the order can share.
+//
+// INPUT ADMISSION AND THE SWAP DECISION ARE ONE CRITICAL SECTION (nocx-oalo1.8.8).
+// The helper writes an intent's bytes before its reply lands, so Typed() still
+// reads false in that window; without the gate the order closes a shell the
+// person's input was released to. The gate also keeps a new byte from slipping
+// between the Typed read and the close. The writer holds it from BEFORE the
+// byte is written until the byte is recorded; the order holds it from before
+// Typed is read until the replaced shell is closed. A candidate that does not
+// implement this interface — a test carrier, or a shell no client may type into
+// yet — has no such input to order.
+type GatedCandidate interface {
+	Candidate
+	InputGate() sync.Locker
+}
+
+// InitialBinding is the composition root's statement that the plain shell the
+// order answered first has actually been bound to its pane.
+//
+// THE ORDER ANSWERS BEFORE THE BINDING EXISTS (nocx-oalo1.8.8). Run returns the
+// plain shell; the caller then adopts it in the driver and writes its row. A
+// prompt_ready that lands in that interval must not be acted on: Show would see
+// no shown session and treat the candidate as the pane's first shell, and the
+// close would take out the shell the open is about to return. A carrier that
+// implements this interface says when the binding is complete; a carrier
+// without one has no late candidate behind a plain shell to order.
+type InitialBinding interface {
+	// PlainBound closes once the first shown shell is bound to its pane.
+	PlainBound() <-chan struct{}
 }
 
 // Order is one pane's open order. It is used once.
@@ -323,12 +361,12 @@ func (o *Order) plainInstead(ctx context.Context, cause error) (Shown, error) {
 		return Shown{}, cause
 	}
 	reason := oneLine(cause)
-	plain, _, err := o.openPlain(ctx, nil)
+	out, err := o.openPlain(ctx, nil, nil)
 	if err != nil {
 		return Shown{}, o.noChannel(err, cause)
 	}
 	o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: reason})
-	return Shown{Channel: ShownPlain, Shell: plain}, nil
+	return Shown{Channel: ShownPlain, Shell: out.plain}, nil
 }
 
 // fallback shows a plain shell because the pause expired while channel 1 was
@@ -343,35 +381,84 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 	//   - openPlain closed it because the far side would not grant a second
 	//     session (MaxSessions) — there is no candidate left, and the attempt
 	//     says none.
-	inFlight := integrated == nil
-	plain, closed, err := o.openPlain(ctx, &integrated)
+	out, err := o.openPlain(ctx, opened, integrated)
 	if err != nil {
-		if integrated != nil {
-			o.close(integrated)
-		} else {
+		switch {
+		case out.candidate != nil:
+			o.close(out.candidate)
+		case !out.consumed && opened != nil:
 			// The pause beat channel 1's own answer and no shell was shown:
 			// the candidate that answers later is still this order's to close
 			// (design §5.2: the hidden candidate is bounded on every exit).
 			go o.closeWhenOpened(opened)
 		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrPaneGone) {
+			return Shown{}, err
+		}
 		return Shown{}, o.noChannel(err, nil)
 	}
-	if closed {
+	if out.winner != nil {
+		// CHANNEL 1 WON WHILE CHANNEL 2 WAS BEING REFUSED (design §5.2: a
+		// candidate that has already proved itself is never closed for
+		// MaxSessions). There is no plain shell to show and nothing to keep
+		// behind one; this is the fast integrated answer, only late.
+		if serr := o.carrier.Show(out.winner); serr != nil {
+			o.attempt(Attempt{Shown: ShownNone, Candidate: CandidateFailed, Reason: oneLine(serr)})
+			o.close(out.winner)
+			return Shown{}, serr
+		}
+		o.attempt(Attempt{Shown: ShownIntegrated, Candidate: CandidateNone})
+		return Shown{Channel: ShownIntegrated, Shell: out.winner}, nil
+	}
+	plain := out.plain
+	if out.closed {
 		// The unproven candidate is gone and the plain shell took its slot.
 		// Nothing is behind the shown shell, so `none` is the honest state —
 		// the same meaning it has after a fast integrated win.
 		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateNone})
 		return Shown{Channel: ShownPlain, Shell: plain}, nil
 	}
-	// A candidate exists — answered but unproven, or still in flight — so it
-	// is TRYING until it proves itself, fails, or the pane ends.
-	o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
-	if inFlight {
+	switch {
+	case out.candidate != nil:
+		// A candidate exists — answered but unproven — so it is TRYING until
+		// it proves itself, fails, or the pane ends.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
+		go o.watch(out.candidate, plain)
+	case out.failure != nil:
+		// Channel 1 answered with a failure while its slot was being asked
+		// for; the plain shell is shown and there is nothing left behind it.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: oneLine(out.failure)})
+	case out.consumed:
+		// The in-flight answer was consumed and left no candidate to watch.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateNone})
+	default:
+		// The pause beat channel 1's own answer and it is still in flight.
+		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateTrying})
 		go o.watchLate(opened, plain)
-	} else {
-		go o.watch(integrated, plain)
 	}
 	return Shown{Channel: ShownPlain, Shell: plain}, nil
+}
+
+// plainOpen is what opening channel 2 decided, including what became of channel
+// 1 while the far side was refusing it. The fields are disjoint on purpose:
+// plain, winner, or the state of a candidate left behind one describes the
+// answer.
+type plainOpen struct {
+	// plain is channel 2, when it was granted.
+	plain Candidate
+	// winner is channel 1, when it proved itself before a plain shell could be
+	// had. The caller shows it; no plain shell was opened.
+	winner Candidate
+	// candidate is an unproven channel 1 the order still holds; the caller
+	// watches it behind the plain shell.
+	candidate Candidate
+	// failure is channel 1's own failure, when it answered with one.
+	failure error
+	// closed is true when the candidate whose slot stood in the way has been
+	// closed and the far side's release confirmed.
+	closed bool
+	// consumed is true when the in-flight channel 1's answer was read here.
+	consumed bool
 }
 
 // openPlain opens channel 2, closing the unproven integrated candidate when the
@@ -379,47 +466,127 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 // server grants one channel and channel 1 holds it, so closing the attempt and
 // opening the plain shell in its place is the only way a person gets a prompt.
 //
+// TWO REFUSALS NEED TWO DIFFERENT ANSWERS (nocx-oalo1.8.8):
+//
+//   - a candidate is already in hand: if it has proved itself, it is NOT the
+//     order's to close, so the refusal is answered by showing it; otherwise
+//     its slot is released before the one more ask.
+//   - the candidate is still in flight: the refusal may be ITS hold on the
+//     slot, so the order waits for channel 1's own answer before asking again.
+//     A proof there is shown; an unproven shell is closed and its slot freed;
+//     an error frees nothing and the ask is made.
+//
 // The close CONFIRMS THE FAR SIDE'S RELEASE before the retry (C21): a started
 // channel cannot become a login shell, so the slot has to be given back, and
 // the answer is the channel's own end rather than a delay. The carrier states
 // how it knows; this function only orders the two acts.
-func (o *Order) openPlain(ctx context.Context, integrated *Candidate) (Candidate, bool, error) {
+func (o *Order) openPlain(ctx context.Context, opened <-chan integrationOpen, integrated Candidate) (plainOpen, error) {
+	out := plainOpen{candidate: integrated}
 	plain, err := o.carrier.Plain(ctx)
 	if err == nil {
-		return plain, false, nil
+		out.plain = plain
+		return out, nil
 	}
 	if !o.carrier.Refused(err) {
-		return nil, false, err
+		return out, err
 	}
-	closed := false
 	// THE CALLER MAY HAVE NO CANDIDATE AT ALL (design §5.2): plainInstead
-	// reaches here when channel 1 answered an error rather than a shell, and
-	// the only candidate still held when plain is refused is the one that
-	// covers the slot. Dereferencing a nil one crashed the backend on exactly
-	// the path this function exists to end — the second refusal, which the
-	// person must read as failed(no-channel).
-	if integrated != nil && *integrated != nil {
-		// A candidate that has already proved itself never reaches here: Run
-		// adopts it the moment it is ready, so the only candidate still held
-		// when plain is refused is an unproven one whose session slot is the
-		// thing standing in the way.
-		if cerr := o.closeCandidate(*integrated); cerr != nil {
-			return nil, false, fmt.Errorf("close the unproven integrated candidate: %w", cerr)
+	// reaches here when channel 1 answered an error rather than a shell, with
+	// neither a held candidate nor a spawn still in flight. The switch then
+	// falls straight through to the one more ask.
+	switch {
+	case integrated != nil:
+		if readyNow(integrated) {
+			// A candidate that proved itself while the plain channel was being
+			// refused is the shell the pane should be shown. Closing it for a
+			// slot it no longer needs is the defect this recheck closes.
+			out.candidate = nil
+			out.winner = integrated
+			return out, nil
 		}
-		*integrated = nil
-		closed = true
+		// The only candidate still held when plain is refused is an unproven
+		// one whose session slot is the thing standing in the way.
+		closed, cerr := o.closeUnproven(integrated)
+		if cerr != nil {
+			return out, fmt.Errorf("close the unproven integrated candidate: %w", cerr)
+		}
+		out.candidate = nil
+		if !closed {
+			out.winner = integrated
+			return out, nil
+		}
+		out.closed = true
+	case opened != nil:
+		// THE SLOT MAY BELONG TO A SPAWN THE ORDER HAS NOT BEEN HANDED YET.
+		// Asking plain again before that answer would spend the one more ask
+		// on a refusal this order itself is causing.
+		first, ok, werr := o.awaitFirstChannel(ctx, opened)
+		if !ok {
+			return out, werr
+		}
+		out.consumed = true
+		switch {
+		case first.err != nil:
+			if _, fatal := fatalOf(first.err); !fatal {
+				// A connection-level failure is not an integration verdict
+				// about a shell that was already shown; watchLate makes the
+				// same distinction for the same reason.
+				out.failure = first.err
+			}
+		case first.candidate != nil:
+			if readyNow(first.candidate) {
+				out.winner = first.candidate
+				return out, nil
+			}
+			closed, cerr := o.closeUnproven(first.candidate)
+			if cerr != nil {
+				out.candidate = first.candidate
+				return out, fmt.Errorf("close the unproven integrated candidate: %w", cerr)
+			}
+			if !closed {
+				out.winner = first.candidate
+				return out, nil
+			}
+			out.closed = true
+		}
 	}
 	// ONE MORE ASK. The second refusal is the host's answer and becomes the
 	// no-channel state; a first refusal that was only the release race is
 	// answered by the helper's own release barrier.
 	plain, err = o.carrier.Plain(ctx)
 	if err == nil {
-		return plain, closed, nil
+		out.plain = plain
+		return out, nil
 	}
 	if o.carrier.Refused(err) {
-		return nil, closed, &NoChannelError{Refusal: err}
+		return out, &NoChannelError{Refusal: err, Cause: out.failure}
 	}
-	return nil, closed, err
+	return out, err
+}
+
+// awaitFirstChannel waits for the in-flight channel 1's answer. Cancellation
+// and the pane's end are the two ways the wait itself can fail; both leave the
+// candidate for closeWhenOpened, because it has not been handed over yet.
+func (o *Order) awaitFirstChannel(ctx context.Context, opened <-chan integrationOpen) (integrationOpen, bool, error) {
+	select {
+	case first := <-opened:
+		return first, true, nil
+	case <-ctx.Done():
+		return integrationOpen{}, false, ctx.Err()
+	case <-o.lifetime.Done():
+		return integrationOpen{}, false, ErrPaneGone
+	}
+}
+
+// readyNow answers whether a candidate has proved itself at this instant,
+// without waiting for a proof that has not arrived.
+func readyNow(candidate Candidate) bool {
+	select {
+	case <-candidate.Ready():
+		return true
+	default:
+		return false
+	}
 }
 
 // noChannel publishes the terminal attempt state and answers the caller with
@@ -429,7 +596,12 @@ func (o *Order) openPlain(ctx context.Context, integrated *Candidate) (Candidate
 func (o *Order) noChannel(err error, cause error) error {
 	var noChannel *NoChannelError
 	if errors.As(err, &noChannel) {
-		noChannel.Cause = cause
+		// A cause named by the opener itself (a late channel-1 failure that
+		// freed the slot, not a refusal) is kept when the caller has none to
+		// add.
+		if cause != nil {
+			noChannel.Cause = cause
+		}
 		o.attempt(Attempt{
 			Shown:     ShownNone,
 			Candidate: CandidateFailed,
@@ -477,6 +649,10 @@ func (o *Order) watchLate(opened <-chan integrationOpen, plain Candidate) {
 // shell is announced ready, and a switch waits for an explicit request, because
 // replacing a shell somebody is typing into is not a quiet act.
 func (o *Order) watch(integrated Candidate, plain Candidate) {
+	if !o.awaitInitialBinding() {
+		o.close(integrated)
+		return
+	}
 	select {
 	case <-o.lifetime.Done():
 		// The pane left. The hidden candidate is this order's and is closed
@@ -486,6 +662,18 @@ func (o *Order) watch(integrated Candidate, plain Candidate) {
 		o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: oneLine(err)})
 		o.close(integrated)
 	case <-integrated.Ready():
+		// THE DECISION IS ONE CRITICAL SECTION WITH INPUT ADMISSION
+		// (nocx-oalo1.8.8). Typed() alone is a stale read while the helper's
+		// reply is in flight, and a byte admitted after the read would still
+		// land in the shell this branch is about to close. The gate is the
+		// one lock both sides share: admission holds it from before the write
+		// until the byte is recorded, and this branch holds it from here until
+		// the replaced shell is closed.
+		gate := inputGateOf(plain)
+		if gate != nil {
+			gate.Lock()
+			defer gate.Unlock()
+		}
 		if plain.Typed() {
 			// The integrated shell is kept: it is what an explicit switch
 			// would move the pane onto. Nobody else owns it, so this order
@@ -502,6 +690,35 @@ func (o *Order) watch(integrated Candidate, plain Candidate) {
 		o.attempt(Attempt{Shown: ShownIntegrated, Candidate: CandidateNone})
 		o.close(plain)
 	}
+}
+
+// awaitInitialBinding parks the swap decision until the plain shell the order
+// answered first is actually bound to its pane. A proof that lands before that
+// binding would make Show treat the late candidate as the pane's first shell
+// and would close the shell the open is about to return (nocx-oalo1.8.8). The
+// barrier is explicit: the composition root closes it after the binding, so no
+// goroutine's scheduling decides when the decision may be made.
+func (o *Order) awaitInitialBinding() bool {
+	binding, ok := o.carrier.(InitialBinding)
+	if !ok {
+		return true
+	}
+	select {
+	case <-binding.PlainBound():
+		return true
+	case <-o.lifetime.Done():
+		return false
+	}
+}
+
+// inputGateOf answers the candidate's admission lock, or nil for a candidate
+// that takes no input the order has to order against itself.
+func inputGateOf(candidate Candidate) sync.Locker {
+	gated, ok := candidate.(GatedCandidate)
+	if !ok {
+		return nil
+	}
+	return gated.InputGate()
 }
 
 // watchAfterReady bounds an integrated shell that proved itself behind a shown
@@ -539,6 +756,16 @@ func (o *Order) closeWhenOpened(opened <-chan integrationOpen) {
 // closed rather than leaked.
 func (o *Order) close(candidate Candidate) {
 	_ = o.closeCandidate(candidate)
+}
+
+func (o *Order) closeUnproven(candidate Candidate) (bool, error) {
+	if closer, ok := o.carrier.(UnprovenCloser); ok {
+		return closer.CloseUnproven(context.WithoutCancel(o.lifetime), candidate)
+	}
+	if readyNow(candidate) {
+		return false, nil
+	}
+	return true, o.closeCandidate(candidate)
 }
 
 func (o *Order) closeCandidate(candidate Candidate) error {

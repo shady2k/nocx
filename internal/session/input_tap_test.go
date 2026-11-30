@@ -10,6 +10,46 @@ import (
 	"time"
 )
 
+type observedGate struct {
+	mu      sync.Mutex
+	attempt chan struct{}
+}
+
+func (g *observedGate) Lock()   { close(g.attempt); g.mu.Lock() }
+func (g *observedGate) Unlock() { g.mu.Unlock() }
+
+func TestQueuedInputIsDiscardedAfterSessionEnds(t *testing.T) {
+	ch := newRecordingChannel()
+	reg, sess := openWith(t, ch)
+	gate := &observedGate{attempt: make(chan struct{})}
+	sess.(interface{ SetInputGate(sync.Locker) }).SetInputGate(gate)
+	gate.mu.Lock()
+	settled := make(chan bool, 1)
+	if !sess.EnqueueInputIf([]byte("x"), func() bool { return true }, func(written bool, _ error) { settled <- written }) {
+		t.Fatal("enqueue refused")
+	}
+	select {
+	case <-gate.attempt:
+	case <-time.After(5 * time.Second):
+		t.Fatal("input did not acquire gate")
+	}
+	_ = reg.Close(sess.ID())
+	gate.mu.Unlock()
+	select {
+	case written := <-settled:
+		if written {
+			t.Fatal("input was written after close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("input did not settle")
+	}
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if len(ch.got) != 0 {
+		t.Fatal("closed session received input")
+	}
+}
+
 func TestTheInputTapSeesEveryByteTheChannelTook(t *testing.T) {
 	ch := newRecordingChannel()
 	reg, sess := openWith(t, ch)

@@ -1240,6 +1240,15 @@ type realSession struct {
 	// EnqueueWrite, EnqueueInputIf — reaches the channel, so a second
 	// counter over the callers could only disagree with it.
 	inputTap atomic.Pointer[func(int)]
+
+	// inputGate, when set, orders the admission of the person's input against
+	// the open order's decision to replace this shell (design §5.2,
+	// nocx-oalo1.8.8). A writer holds it from BEFORE the byte is written until
+	// the byte is recorded on inputTap; the order holds the same lock from
+	// before it reads Typed until it has closed the shell it is replacing. The
+	// transport takes it through InputGate, the order through its candidate.
+	// nil means no order is racing this shell, so there is nothing to order.
+	inputGate atomic.Pointer[sync.Locker]
 }
 
 // writeJob carries a payload and its result channel. The result is
@@ -1404,8 +1413,22 @@ func (s *realSession) startWriteLoop() {
 					}
 					continue
 				}
-				n, err := s.ch.Write(job.p)
-				s.noteInput(n)
+				gate := s.InputGate()
+				if gate != nil {
+					gate.Lock()
+				}
+				var n int
+				var err error
+				select {
+				case <-s.writeDone:
+					err = ErrSessionClosed
+				default:
+					n, err = s.ch.Write(job.p)
+					s.noteInput(n)
+				}
+				if gate != nil {
+					gate.Unlock()
+				}
 				if job.settle != nil {
 					// The caller that must not wait is told HERE, on this
 					// goroutine: this is the only place a queued payload's
@@ -1477,6 +1500,30 @@ func (s *realSession) SetInputTap(fn func(int)) {
 		return
 	}
 	s.inputTap.Store(&fn)
+}
+
+// SetInputGate installs the lock that orders this session's input against the
+// open order's decision to replace the shell (design §5.2, nocx-oalo1.8.8).
+//
+// It is an optional method, like SetInputTap: only a session that has an open
+// order beside it carries one. nil removes it.
+func (s *realSession) SetInputGate(gate sync.Locker) {
+	if gate == nil {
+		s.inputGate.Store(nil)
+		return
+	}
+	s.inputGate.Store(&gate)
+}
+
+// InputGate returns the lock SetInputGate installed, or nil when no order is
+// racing this shell. A writer takes it before it writes and releases it after
+// the byte is recorded, so the order never decides a swap between the two.
+func (s *realSession) InputGate() sync.Locker {
+	gate := s.inputGate.Load()
+	if gate == nil {
+		return nil
+	}
+	return *gate
 }
 
 func (s *realSession) EffectiveSize() Size {
@@ -1561,6 +1608,17 @@ func (s *realSession) EndSession() error {
 		}
 	})
 	return err
+}
+
+// InputClosed reports whether this session has stopped accepting input. Callers
+// sharing InputGate check it after acquiring the gate, before dispatching input.
+func (s *realSession) InputClosed() bool {
+	select {
+	case <-s.writeDone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *realSession) Done() <-chan struct{} {

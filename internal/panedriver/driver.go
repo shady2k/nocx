@@ -229,8 +229,14 @@ type Driver struct {
 	// exceeded the old helper's last sequence.
 	source string
 	// action replaces shells after the connection supervisor restores transport.
-	action         func(context.Context, string, uint64) error
-	nextGeneration uint64
+	action func(context.Context, string, uint64) error
+	// openNewShellAction is the press that opens a NEW shell over an integration
+	// that proved itself behind the shell on screen (ADR-bdq2sbjy). It is a
+	// different verb from action: the shell on screen is alive, so claiming it
+	// back would return the same session and never spawn one. Nil falls back to
+	// action, which is the shell-reusing behaviour this press must not take.
+	openNewShellAction func(context.Context, string, uint64) error
+	nextGeneration     uint64
 
 	// helpers is the far helper axis, and helperStop ends the subscription it
 	// installed. The axis belongs to the connection, so one source serves every
@@ -257,6 +263,9 @@ type binding struct {
 	lost         bool
 	replacing    bool
 	shellFailure *ShellFailure
+	// openingFailure is a pane-local channel refusal, not connection state: a
+	// shared connection may still carry another pane's live shell.
+	openingFailure bool
 	// retry is the automatic attempt loop a RETRYABLE refusal starts: how
 	// many attempts it has made, and the channel that ends it. Zero and nil
 	// are the resting state.
@@ -315,6 +324,22 @@ func (d *Driver) SetAction(fn func(context.Context, string, uint64) error) {
 	}
 	d.mu.Lock()
 	d.action = fn
+	d.mu.Unlock()
+}
+
+// SetOpenNewShellAction installs the callback a "Switch to blocks" press uses
+// (ADR-bdq2sbjy; design §5.2, "a new shell only on request"). The offered shell
+// is the pane's own plain one and it is ALIVE, so SetAction's reconnect — which
+// asks the helper to take a shell back — would answer the same session and never
+// spawn the integrated shell the person asked for. This action opens a new
+// shell and ends the one on screen; nil falls back to SetAction, which keeps a
+// build that has not wired this one honest rather than silent.
+func (d *Driver) SetOpenNewShellAction(fn func(context.Context, string, uint64) error) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.openNewShellAction = fn
 	d.mu.Unlock()
 }
 
@@ -620,6 +645,7 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 	d.nextGeneration++
 	b.generation = d.nextGeneration
 	b.sessionID = ""
+	b.openingFailure = false
 	// A NEW OPEN STARTS WITH NO ATTEMPT. The order this open runs publishes
 	// its own state; last open's answer describes a shell that is gone.
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
@@ -666,12 +692,18 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 // shell, which is why the way out is the pane's own open and not a reconnect.
 const CauseNoChannel = "no-channel"
 
-// FailOpening settles the provisional opening a bind published before the
-// opener was asked anything. If the opener fails before the real Bind — a
-// helper that will not answer, a destination that does not resolve, a
-// connection the helper will not name — the pane is left with the opening
-// forever unless somebody closes it here. Only the provisional binding is
-// settled: a real connection already owns its own failure.
+// FailOpening settles the opening an open published. If the opener fails before
+// the real Bind — a helper that will not answer, a destination that does not
+// resolve, a connection the helper will not name — the pane is left with the
+// opening forever unless somebody closes it here.
+//
+// A REAL BINDING IS SETTLED ONLY BY ONE VERDICT (review item 6 of PR #900). A
+// host that refused both session channels answers AFTER the opener has named the
+// connection, so that refusal is about the real binding and nobody else owns it:
+// the supervisor never observed a connection, and the pane would otherwise count
+// "Connecting" with no button. Every other failure on a real binding still
+// belongs to the connection's supervisor, which is why only the no-channel
+// verdict crosses this line.
 //
 // THE CAUSE IS READ HERE, because this is the owner of the state a pane reads.
 // A `NoChannelError` is not a lost link: the far side answered, refused both
@@ -683,9 +715,15 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 	if d == nil || paneID == "" {
 		return
 	}
+	refused := refusedEveryChannel(cause)
 	d.mu.Lock()
 	b := d.panes[paneID]
-	if b == nil || b.connectionID != "pending:"+paneID || b.generation != generation {
+	if b == nil || b.generation != generation {
+		d.mu.Unlock()
+		return
+	}
+	if b.connectionID != "pending:"+paneID && !refused {
+		// A real connection already owns its own failure.
 		d.mu.Unlock()
 		return
 	}
@@ -694,8 +732,8 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 		d.mu.Unlock()
 		return
 	}
-	if refusedEveryChannel(cause) {
-		c.transport = Transport{State: proto.ConnectionFailed, Cause: CauseNoChannel}
+	if refused {
+		b.openingFailure = true
 	} else {
 		c.transport = Transport{State: proto.ConnectionEnded, Cause: "lost-link"}
 	}
@@ -748,6 +786,7 @@ func (d *Driver) AdoptSession(paneID, connectionID, sessionID, instanceID string
 		return
 	}
 	b.sessionID = sessionID
+	b.openingFailure = false
 	b.shellFailure = nil
 	b.lost = false
 	b.replacing = false
@@ -950,7 +989,11 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	retryShell := b.shellFailure != nil && c.transport.State == proto.ConnectionConnected
 	readyCandidate := b.shellFailure == nil && c.transport.State == proto.ConnectionConnected &&
 		b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady
-	if !retryShell && !releasedRest(c.transport) && !readyCandidate {
+	// A HOST THAT REFUSED EVERY CHANNEL REOPENS THE PANE TOO (review item 6 of
+	// PR #900). Its offer says Reopens, and the one action it names is this
+	// press; accepting only `released` here left the button a person was shown
+	// refusing its own state.
+	if !retryShell && !b.openingFailure && !reopensPane(c.transport) && !readyCandidate {
 		d.mu.Unlock()
 		return ErrNoOffer
 	}
@@ -963,6 +1006,13 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	// in flight.
 	d.stopRetryLocked(b)
 	action := d.action
+	if readyCandidate && d.openNewShellAction != nil {
+		// SWITCH TO BLOCKS IS A NEW SHELL, NOT A CLAIM ON THE LIVE ONE
+		// (ADR-bdq2sbjy; review item 7 of PR #900). The shell on screen never
+		// ended, so the reconnect action would take it straight back and the
+		// integrated shell the person asked for would never be spawned.
+		action = d.openNewShellAction
+	}
 	if action == nil {
 		d.mu.Unlock()
 		return ErrNoOffer
@@ -1086,18 +1136,27 @@ func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint6
 // transport and the renderer refuse an older one.
 func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapshot {
 	b.epoch++
-	offer := offerFor(c.transport)
-	if b.shellFailure != nil && c.transport.State == proto.ConnectionConnected {
+	transport := c.transport
+	quality := c.quality
+	if b.openingFailure {
+		// The channel refusal belongs to this pane, not to the shared SSH
+		// connection. Keep it visible through subsequent connection events.
+		transport = Transport{State: proto.ConnectionFailed, Cause: CauseNoChannel}
+		quality = nil
+	}
+	offer := offerFor(transport)
+	if !b.openingFailure && b.shellFailure != nil && c.transport.State == proto.ConnectionConnected {
 		offer = &Reconnect{EndsShells: 0, Reopens: true}
 	}
 	// A PROVED SHELL BEHIND A SHOWN PLAIN ONE IS THE PERSON'S TO TAKE (design
-	// §5.2, §5.8; nocx-oalo1.8.4). The order keeps that shell alive and says so
+	// §5.2, §5.8; nocx-oalo1.8.4; ADR-bdq2sbjy, "a connected pane's second press
+	// opens a shell with blocks"). The order keeps that shell alive and says so
 	// with `candidate: ready`; what it may NOT do is replace a shell somebody
 	// has typed into, so the one action it can offer is a NEW shell over the
 	// integration that proved itself ("a new shell only on request"). One shell
 	// ends — this pane's own, whose work the press takes with it — which is the
 	// number the button says before the press rather than after it.
-	if b.shellFailure == nil && b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady {
+	if !b.openingFailure && b.shellFailure == nil && b.attempt.Shown == ShownPlain && b.attempt.Candidate == CandidateReady {
 		offer = &Reconnect{EndsShells: 1, Reopens: true}
 	}
 	return Snapshot{
@@ -1109,8 +1168,8 @@ func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapsh
 		ConnectionSequence: c.seq,
 		InstanceID:         d.instance,
 		SessionID:          b.sessionID,
-		Transport:          c.transport,
-		Quality:            c.quality,
+		Transport:          transport,
+		Quality:            quality,
 		Attempt:            b.attempt,
 		Reconnect:          offer,
 		Helper:             normalizeHelper(c.helper),

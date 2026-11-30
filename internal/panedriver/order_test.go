@@ -28,6 +28,10 @@ type fakeShell struct {
 	ready  chan struct{}
 	failed chan error
 	typed  atomic.Bool
+	// gate is the lock the order shares with this shell's input admission.
+	// Nil is a shell no test drives input through, which is every existing
+	// case; a test that needs the ordering installs one.
+	gate sync.Locker
 
 	proveOnce sync.Once
 	mu        sync.Mutex
@@ -48,6 +52,11 @@ func (s *fakeShell) Ready() <-chan struct{} { return s.ready }
 func (s *fakeShell) Failed() <-chan error   { return s.failed }
 func (s *fakeShell) Typed() bool            { return s.typed.Load() }
 
+// InputGate is the shell's half of the admission lock. The order must hold it
+// from before it reads Typed until the shell it replaces is closed; the input
+// path holds it from before the byte is written until the byte is recorded.
+func (s *fakeShell) InputGate() sync.Locker { return s.gate }
+
 // prove says the accepted domain reached prompt_ready.
 func (s *fakeShell) prove() { s.proveOnce.Do(func() { close(s.ready) }) }
 
@@ -67,14 +76,20 @@ func (s *fakeShell) wasClosed() bool {
 // which is a panic waiting to be read rather than a silent default: a test
 // that did not say what a channel is asked to be is not testing anything.
 type fakeCarrier struct {
-	integrated func(context.Context) (panedriver.Candidate, error)
-	plain      func(context.Context) (panedriver.Candidate, error)
-	show       func(panedriver.Candidate) error
-	closeFn    func(context.Context, panedriver.Candidate) error
-	refused    func(error) bool
+	integrated    func(context.Context) (panedriver.Candidate, error)
+	plain         func(context.Context) (panedriver.Candidate, error)
+	show          func(panedriver.Candidate) error
+	closeFn       func(context.Context, panedriver.Candidate) error
+	closeUnproven func(context.Context, panedriver.Candidate) (bool, error)
+	refused       func(error) bool
+	// bindingDone is the initial plain binding's completion. Nil means this
+	// carrier has no binding to wait for, which is every case that does not
+	// exercise the barrier: PlainBound answers an already-closed channel.
+	bindingDone chan struct{}
 
 	mu      sync.Mutex
 	actions []string
+	changed chan struct{}
 
 	opened chan string
 	shown  chan panedriver.Candidate
@@ -83,16 +98,77 @@ type fakeCarrier struct {
 
 func newCarrier() *fakeCarrier {
 	return &fakeCarrier{
-		opened: make(chan string, 16),
-		shown:  make(chan panedriver.Candidate, 16),
-		closed: make(chan panedriver.Candidate, 16),
+		opened:  make(chan string, 16),
+		shown:   make(chan panedriver.Candidate, 16),
+		closed:  make(chan panedriver.Candidate, 16),
+		changed: make(chan struct{}),
 	}
+}
+
+// noBinding is the carrier's answer when no initial plain binding exists.
+var noBinding = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+// PlainBound is the order's barrier on the initial plain binding. It is
+// recorded as an action so a test can wait for the watcher to reach it
+// without sleeping.
+func (c *fakeCarrier) PlainBound() <-chan struct{} {
+	if c.bindingDone == nil {
+		return noBinding
+	}
+	c.note("barrier")
+	return c.bindingDone
 }
 
 func (c *fakeCarrier) note(action string) {
 	c.mu.Lock()
 	c.actions = append(c.actions, action)
+	close(c.changed)
+	c.changed = make(chan struct{})
 	c.mu.Unlock()
+}
+
+// waitAction waits for the named action to appear in the carrier's ordered
+// log. It waits on the log's own change signal rather than on a duration.
+func (c *fakeCarrier) waitAction(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		c.mu.Lock()
+		found := false
+		for _, action := range c.actions {
+			if action == want {
+				found = true
+				break
+			}
+		}
+		changed := c.changed
+		c.mu.Unlock()
+		if found {
+			return
+		}
+		select {
+		case <-changed:
+		case <-deadline:
+			t.Fatalf("the carrier never saw %q; actions: %v", want, c.actionsSeen())
+		}
+	}
+}
+
+// countAction answers how many times an action was recorded.
+func (c *fakeCarrier) countAction(want string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, action := range c.actions {
+		if action == want {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *fakeCarrier) actionsSeen() []string {
@@ -140,6 +216,18 @@ func (c *fakeCarrier) Close(_ context.Context, candidate panedriver.Candidate) e
 		return c.closeFn(nil, candidate)
 	}
 	return nil
+}
+
+func (c *fakeCarrier) CloseUnproven(ctx context.Context, candidate panedriver.Candidate) (bool, error) {
+	if c.closeUnproven != nil {
+		return c.closeUnproven(ctx, candidate)
+	}
+	select {
+	case <-candidate.Ready():
+		return false, nil
+	default:
+		return true, c.Close(ctx, candidate)
+	}
 }
 
 func (c *fakeCarrier) Refused(err error) bool {
@@ -811,6 +899,573 @@ func TestEndingTheOrderClosesTheHiddenCandidate(t *testing.T) {
 	}
 	d.EndOrder("pane-1")
 	waitClosed(t, carrier, integrated)
+}
+
+// countingGate is the input admission lock the order shares with a shell, with
+// every Lock attempt announced on a channel so a test can observe that the
+// order has reached the gate and is parked on it.
+type countingGate struct {
+	sync.Mutex
+	mu       sync.Mutex
+	attempts int
+	tried    chan int
+}
+
+func newCountingGate() *countingGate {
+	return &countingGate{tried: make(chan int, 16)}
+}
+
+func (g *countingGate) Lock() {
+	g.mu.Lock()
+	g.attempts++
+	n := g.attempts
+	g.mu.Unlock()
+	g.tried <- n
+	g.Mutex.Lock()
+}
+
+// waitLockAttempt waits for the n-th Lock attempt on this gate.
+func (g *countingGate) waitLockAttempt(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case got := <-g.tried:
+			if got == n {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("the gate was never locked for the %d-th time", n)
+		}
+	}
+}
+
+// TestAQuietSwapWaitsForAnInputReplyThatIsStillInFlight is review item 1: the
+// helper accepted the person's bytes and the reply has not landed, so the tap
+// still reads "nothing typed". A candidate that proves itself at that moment
+// must wait for the admission to finish, and must then keep the plain shell the
+// person's input was released to.
+func TestAQuietSwapWaitsForAnInputReplyThatIsStillInFlight(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	gate := newCountingGate()
+	plain.gate = gate
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if _, err := run.wait(t); err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	// The helper has written the person's byte; its reply is in flight. The
+	// admission holds the gate from before the write until the tap records it.
+	gate.Lock()
+	gate.waitLockAttempt(t, 1)
+
+	// prompt_ready lands in that window.
+	integrated.prove()
+
+	// The order must be parked on the gate rather than deciding on a stale
+	// Typed read.
+	gate.waitLockAttempt(t, 2)
+	if plain.wasClosed() {
+		t.Fatal("the plain shell was closed while an input admission was still in flight")
+	}
+	for _, action := range carrier.actionsSeen() {
+		if action == "show:integrated" || action == "close:plain" {
+			t.Fatalf("the order swapped the shell before the admission finished: %v", carrier.actionsSeen())
+		}
+	}
+
+	// The reply lands: the byte is recorded and the admission finishes.
+	plain.typed.Store(true)
+	gate.Unlock()
+
+	waitAttempt(t, log, "the candidate ready behind the typed shell", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownPlain && a.Candidate == panedriver.CandidateReady
+	})
+	if plain.wasClosed() {
+		t.Fatal("the plain shell the person's input went to was closed")
+	}
+	for _, action := range carrier.actionsSeen() {
+		if action == "show:integrated" {
+			t.Fatalf("a shell was swapped under input that had already been released: %v", carrier.actionsSeen())
+		}
+	}
+}
+
+// TestTheSwapHoldsTheInputGateUntilThePlainShellIsClosed is the other end of
+// item 1: once the decision is made, admission may not slip in between the
+// Typed read and the close. The order must hold the same gate across both.
+func TestTheSwapHoldsTheInputGateUntilThePlainShellIsClosed(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	gate := &sync.Mutex{}
+	plain.gate = gate
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	carrier.show = func(panedriver.Candidate) error {
+		if gate.TryLock() {
+			gate.Unlock()
+			t.Error("input could be admitted between the Typed read and the show")
+		}
+		return nil
+	}
+	carrier.closeFn = func(context.Context, panedriver.Candidate) error {
+		if gate.TryLock() {
+			gate.Unlock()
+			t.Error("input could be admitted before the replaced shell was closed")
+		}
+		return nil
+	}
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if _, err := run.wait(t); err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	integrated.prove()
+	waitAttempt(t, log, "the quiet swap", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownIntegrated && a.Candidate == panedriver.CandidateNone
+	})
+	waitClosed(t, carrier, plain)
+}
+
+// TestAProvedCandidateIsShownWhenThePlainChannelIsRefusedMidProof is item 9(a):
+// prompt_ready can land while the second channel's refusal is being answered.
+// The candidate has proved itself, so it is never the order's to close.
+func TestAProvedCandidateIsShownWhenThePlainChannelIsRefusedMidProof(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	refusal := errors.New("open failed: administratively prohibited")
+	asked := make(chan struct{})
+	reply := make(chan error, 1)
+	plainCalls := 0
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+		plainCalls++
+		if plainCalls == 1 {
+			close(asked)
+			return nil, <-reply
+		}
+		return plain, nil
+	}
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+
+	<-asked
+	// The candidate proves itself while the plain channel awaits its answer.
+	integrated.prove()
+	reply <- refusal
+
+	shown, err := run.wait(t)
+	if err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+	if shown.Channel != panedriver.ShownIntegrated || shown.Shell != integrated {
+		t.Fatalf("shown %q %v, want the proved candidate the refusal freed", shown.Channel, shown.Shell)
+	}
+	if integrated.wasClosed() {
+		t.Fatal("the order closed a candidate that had already proved itself")
+	}
+	if n := carrier.countAction("plain"); n != 1 {
+		t.Fatalf("the plain channel was asked for %d times, want once (the refused ask): %v",
+			n, carrier.actionsSeen())
+	}
+	waitAttempt(t, log, "the proved candidate shown after the refusal", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownIntegrated && a.Candidate == panedriver.CandidateNone
+	})
+}
+
+// TestARefusedPlainWaitsForTheFirstSpawnBeforeAskingAgain is item 9(b): the
+// first channel may hold the only session slot before its candidate object
+// reaches the order. The refusal is caused by that in-flight spawn, so the
+// second ask must wait for it — and when it proves itself, it is shown.
+func TestARefusedPlainWaitsForTheFirstSpawnBeforeAskingAgain(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := readyShell("integrated")
+	plain := readyShell("plain")
+	refusal := errors.New("open failed: administratively prohibited")
+	spawnRelease := make(chan struct{})
+	plainCalls := 0
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		<-spawnRelease
+		return integrated, nil
+	}
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+		plainCalls++
+		if plainCalls == 1 {
+			return nil, refusal
+		}
+		return plain, nil
+	}
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	// The pause beat channel 1; the plain ask meets the slot its spawn holds.
+	waitOpened(t, carrier, "plain")
+	close(spawnRelease)
+
+	shown, err := run.wait(t)
+	if err != nil {
+		t.Fatalf("the order failed with no-channel although the first channel had proved integration: %v", err)
+	}
+	if shown.Channel != panedriver.ShownIntegrated || shown.Shell != integrated {
+		t.Fatalf("shown %q %v, want the first channel that proved itself", shown.Channel, shown.Shell)
+	}
+	if integrated.wasClosed() {
+		t.Fatal("the order closed the candidate that proved itself")
+	}
+	if n := carrier.countAction("plain"); n != 1 {
+		t.Fatalf("the plain channel was asked for %d times, want once: %v", n, carrier.actionsSeen())
+	}
+}
+
+// TestARefusedPlainFreesTheLateCandidatesSlotBeforeTheSecondAsk is the other
+// half of item 9(b): when the late first channel answers without a proof, its
+// slot is released before the "one more ask", never after it.
+func TestARefusedPlainFreesTheLateCandidatesSlotBeforeTheSecondAsk(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	refusal := errors.New("open failed: administratively prohibited")
+	spawnRelease := make(chan struct{})
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		<-spawnRelease
+		return integrated, nil
+	}
+	plainCalls := 0
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+		plainCalls++
+		if plainCalls == 1 {
+			return nil, refusal
+		}
+		if !integrated.wasClosed() {
+			return nil, errors.New("the plain channel was asked again before the slot was freed")
+		}
+		return plain, nil
+	}
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	waitOpened(t, carrier, "plain")
+	close(spawnRelease)
+
+	shown, err := run.wait(t)
+	if err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+	if shown.Channel != panedriver.ShownPlain {
+		t.Fatalf("shown %q, want plain once the slot was released", shown.Channel)
+	}
+	if !integrated.wasClosed() {
+		t.Fatal("the unproven candidate's slot was never released")
+	}
+	want := []string{"integrated", "plain", "close:integrated", "plain"}
+	got := carrier.actionsSeen()
+	if len(got) != len(want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("actions = %v, want %v", got, want)
+		}
+	}
+	waitAttempt(t, log, "plain shown after the late candidate was closed", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownPlain && a.Candidate == panedriver.CandidateNone
+	})
+}
+
+// TestAProofBeforeTheInitialPlainBindingWaitsForTheBinding is item 3's first
+// ordering: prompt_ready can land before the shell the open is about to return
+// has been bound to its pane. The order must park on the explicit barrier, not
+// treat the candidate as the pane's first shell.
+func TestAProofBeforeTheInitialPlainBindingWaitsForTheBinding(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	carrier.bindingDone = make(chan struct{})
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	spawnRelease := make(chan struct{})
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		<-spawnRelease
+		return integrated, nil
+	}
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if _, err := run.wait(t); err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	close(spawnRelease)
+	// The watcher has the candidate and must stop at the binding barrier.
+	carrier.waitAction(t, "barrier")
+
+	integrated.prove()
+	// The order is parked on the barrier, so no swap decision may have been
+	// made yet. This is a read of its ordered log, not a wait.
+	for _, action := range carrier.actionsSeen() {
+		if action == "show:integrated" || action == "close:plain" {
+			t.Fatalf("the order acted on the proof before the initial plain binding completed: %v",
+				carrier.actionsSeen())
+		}
+	}
+
+	close(carrier.bindingDone)
+	waitAttempt(t, log, "the quiet swap after the binding", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownIntegrated && a.Candidate == panedriver.CandidateNone
+	})
+	waitClosed(t, carrier, plain)
+}
+
+// TestTheInitialPlainBindingBeforeTheProofStillAllowsTheQuietSwap is item 3's
+// second ordering: the barrier is a wait, never a lost candidate. A binding
+// that completes before prompt_ready leaves the quiet swap working.
+func TestTheInitialPlainBindingBeforeTheProofStillAllowsTheQuietSwap(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	carrier.bindingDone = make(chan struct{})
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if _, err := run.wait(t); err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	// The open wrote its binding before the candidate proved itself.
+	close(carrier.bindingDone)
+	carrier.waitAction(t, "barrier")
+	integrated.prove()
+
+	waitAttempt(t, log, "the quiet swap after a completed binding", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownIntegrated && a.Candidate == panedriver.CandidateNone
+	})
+	waitClosed(t, carrier, plain)
+}
+
+// TestCancellingTheOpenWhileWaitingForTheFirstChannelClosesIt is item 9(b)'s
+// failure arm: the order waits for the in-flight channel 1 before the second
+// ask, so a cancelled open must still close the shell that answers afterwards.
+func TestCancellingTheOpenWhileWaitingForTheFirstChannelClosesIt(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	refusal := errors.New("open failed: administratively prohibited")
+	spawnRelease := make(chan struct{})
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		<-spawnRelease
+		return integrated, nil
+	}
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return nil, refusal }
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	run := startOrder(order, ctx)
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	waitOpened(t, carrier, "plain")
+	cancel()
+
+	if _, err := run.wait(t); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	// The first channel answers after the order is gone; it is still the
+	// order's to close.
+	close(spawnRelease)
+	waitClosed(t, carrier, integrated)
+}
+
+// TestAPaneThatLeavesWhileWaitingForTheInitialBindingClosesTheCandidate is item
+// 3's failure arm: a watcher parked on the binding barrier must not outlive the
+// pane, and must not close the shown shell.
+func TestAPaneThatLeavesWhileWaitingForTheInitialBindingClosesTheCandidate(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	carrier.bindingDone = make(chan struct{})
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if _, err := run.wait(t); err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+	carrier.waitAction(t, "barrier")
+
+	endPane()
+	waitClosed(t, carrier, integrated)
+	if plain.wasClosed() {
+		t.Fatal("the pane's own shell was closed by the order")
+	}
+}
+
+// TestAProvedCandidateWhoseShowFailsIsClosed is item 9(a)'s failure arm: the
+// candidate that won the refusal is still closed if the pane will not take it,
+// rather than left hidden behind a pane that has moved on.
+func TestAProvedCandidateWhoseShowFailsIsClosed(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	refusal := errors.New("open failed: administratively prohibited")
+	asked := make(chan struct{})
+	reply := make(chan error, 1)
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+		select {
+		case <-asked:
+			return plain, nil
+		default:
+			close(asked)
+			return nil, <-reply
+		}
+	}
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	showErr := errors.New("the pane is no longer bound to this open")
+	carrier.show = func(panedriver.Candidate) error { return showErr }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	<-asked
+	integrated.prove()
+	reply <- refusal
+
+	_, err := run.wait(t)
+	if !errors.Is(err, showErr) {
+		t.Fatalf("error = %v, want the show's failure", err)
+	}
+	waitClosed(t, carrier, integrated)
+}
+
+// TestASecondRefusalAfterALateFirstChannelFailureCarriesTheCause is the
+// no-channel end when channel 1's own answer was the first channel's failure:
+// the person is told the server's refusal, and the failure that led there is
+// kept as context rather than lost.
+func TestASecondRefusalAfterALateFirstChannelFailureCarriesTheCause(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	refusal := errors.New("open failed: administratively prohibited")
+	cause := errors.New("the launcher could not start on this host")
+	release := make(chan struct{})
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		<-release
+		return nil, cause
+	}
+	plainCalls := 0
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+		plainCalls++
+		return nil, refusal
+	}
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	run := startOrder(order, context.Background())
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	waitOpened(t, carrier, "plain")
+	close(release)
+
+	_, err := run.wait(t)
+	var noChannel *panedriver.NoChannelError
+	if !errors.As(err, &noChannel) {
+		t.Fatalf("error = %v, want a NoChannelError", err)
+	}
+	if !errors.Is(err, refusal) {
+		t.Fatalf("error = %v, want the server's refusal reachable", err)
+	}
+	if !errors.Is(noChannel.Cause, cause) {
+		t.Fatalf("cause = %v, want the first channel's own failure", noChannel.Cause)
+	}
+	if plainCalls != 2 {
+		t.Fatalf("the plain channel was asked for %d times, want the refusal and one more ask: %v",
+			plainCalls, carrier.actionsSeen())
+	}
 }
 
 // TestALateIntegratedCandidateKeepsTheCandidateTrying is the pause expiring

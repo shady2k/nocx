@@ -60,6 +60,15 @@ import (
 type socketTap struct {
 	data chan Frame
 	msgs chan json.RawMessage
+	// out is every data payload this socket has carried, per session, and off
+	// is where the next tapDataFor search starts. One frame can carry two
+	// things a test asks for one at a time — the echo of a submitted command
+	// and that command's output arrive together whenever the shell answers
+	// before the test reads — so a wait that consumed the frame it matched
+	// threw the second one away (nocx-06ddg). The payloads live on the tap
+	// rather than in a local buffer for exactly that reason.
+	out map[string][]byte
+	off map[string]int
 	// notices counts the session.signalUndelivered notifications the socket
 	// has carried. A test that asserts NONE arrived cannot wait for a message
 	// that is not coming, so the tap counts what it forwards (nocx-zas0d).
@@ -78,6 +87,8 @@ func newSocketTap(conn *websocket.Conn) *socketTap {
 	t := &socketTap{
 		data: make(chan Frame, 8192),
 		msgs: make(chan json.RawMessage, 4096),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
 	}
 	go func() {
 		defer close(t.data)
@@ -248,9 +259,11 @@ func TestUnwrapUndoesTheMarginAndLeavesEverythingElseAlone(t *testing.T) {
 // read the stream wants the bytes that actually arrived.
 func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration) string {
 	t.Helper()
-	var buf strings.Builder
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if tap.matchData(sid, needle) {
+			return string(tap.out[sid])
+		}
 		select {
 		case f, ok := <-tap.data:
 			if !ok {
@@ -259,16 +272,57 @@ func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.D
 			if string(session.IDFromBytes(f.SessionID)) != sid {
 				continue
 			}
-			buf.Write(f.Payload)
-			if strings.Contains(unwrap(buf.String()), needle) {
-				return buf.String()
-			}
+			tap.out[sid] = append(tap.out[sid], f.Payload...)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	t.Fatalf("the session's output never contained %q; got %q (unwrapped: %q)",
-		needle, buf.String(), unwrap(buf.String()))
+		needle, string(tap.out[sid]), unwrap(string(tap.out[sid])))
 	return ""
+}
+
+// matchData reports whether the session's output carries needle after the point
+// the previous match left off, and moves the cursor past this one. The search
+// runs on the unwrapped text, so the cursor indexes that text; the raw payload
+// only ever grows, and unwrap reads left to right, so an index already passed
+// keeps its meaning. Starting after the previous match is what keeps a later
+// wait honest: output an earlier wait already accounted for never satisfies it.
+func (t *socketTap) matchData(sid, needle string) bool {
+	text := unwrap(string(t.out[sid]))
+	from := t.off[sid]
+	if from > len(text) {
+		from = len(text)
+	}
+	i := strings.Index(text[from:], needle)
+	if i < 0 {
+		return false
+	}
+	t.off[sid] = from + i + len(needle)
+	return true
+}
+
+// One frame can answer two waits. Under load the shell echoes a submitted
+// command and runs it before the test reads, so the echo and the command's own
+// output arrive together; a wait that consumed the whole frame it matched threw
+// the output away, and the next wait timed out on bytes that had already
+// arrived (nocx-06ddg). This pins the tap's contract directly: the second wait
+// is satisfied by the frame the first one matched, with nothing left to read.
+func TestTapDataForKeepsTheTailOfAFrameItMatched(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{
+		data: make(chan Frame, 1),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	const command = "sh -c 'echo done'"
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte(command + "\r\n" + "done\r\n")}
+
+	tapDataFor(t, tap, sid, command, time.Second)
+	tapDataFor(t, tap, sid, "done", time.Second)
 }
 
 // submitLeaseCommand follows the renderer's assistant path: lifecycle.submitAttempt

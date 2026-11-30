@@ -637,3 +637,62 @@ func TestADegradedOracleStillAnswers(t *testing.T) {
 		t.Errorf("AuthorizedEndpoint = %q, want a port", answer.Config.AuthorizedEndpoint)
 	}
 }
+
+func TestPlainResolutionKeepsTheChosenRoute(t *testing.T) {
+	oracle := fixtureOracle()
+	oracle.answers["prod"].IdentityAgent = "none"
+	store := newStubProfileStore()
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		Destination: &Destination{Host: "prod", User: "chosen", Port: 3333},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Reason != PlainReasonIdentityAgent || answer.Plain == nil ||
+		answer.Plain.Alias != "prod" || answer.Plain.User != "chosen" || answer.Plain.Port != 3333 {
+		t.Fatalf("unexpected system SSH answer: %+v", answer)
+	}
+	if !reflect.DeepEqual(oracle.hostsAsked, []string{"prod"}) {
+		t.Fatalf("oracle calls: %v", oracle.hostsAsked)
+	}
+}
+
+func TestDeletedProfileUsesTheStoredRouteWithoutMatchingAnotherProfile(t *testing.T) {
+	oracle := fixtureOracle()
+	store := newStubProfileStore()
+	savedProfile(t, store, profile.SSHProfile{
+		Base:    profile.Base{ID: "another", Name: "Another profile"},
+		Options: profile.StoredSSHProfileOptions{Host: "prod", User: str("deploy"), Port: port(3333)},
+	})
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	answer, err := r.ResolveConnection(context.Background(), Request{
+		ProfileID:   "deleted",
+		StoredRoute: &Destination{Host: "prod", User: "deploy", Port: 3333},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.ProfileID != "" || answer.Config == nil || answer.Config.Port != 3333 {
+		t.Fatalf("unexpected fallback: %+v", answer)
+	}
+}
+
+func TestSystemSSHRefusesAVaultOnlyProfileWithoutReadingTheSecret(t *testing.T) {
+	oracle := fixtureOracle()
+	oracle.answers["prod"].CertificateFile = "/config/identity-cert.pub"
+	store := newStubProfileStore()
+	id := savedProfile(t, store, profile.SSHProfile{
+		Base: profile.Base{ID: "vault-only", Name: "Vault only"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "prod", User: str("deploy"), Port: port(2222),
+			Auth: auth(profile.AuthPassword), PasswordSecret: "vault:private",
+		},
+	})
+	r := NewResolver(store, store, newStubSecretStore(), WithConfigResolver(oracle))
+	_, err := r.ResolveConnection(t.Context(), Request{ProfileID: id})
+	if err == nil || !strings.Contains(err.Error(), "configure its identity in OpenSSH") ||
+		strings.Contains(err.Error(), "vault:private") {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+}

@@ -129,8 +129,9 @@ func newHostedShellRegistry(lanes helperInstallProvider, source deploy.ArtifactS
 // destination that never reached a lease holds nil, and the decline, the
 // failure and the success paths all release exactly once.
 type probeHold struct {
-	lease ssh.DiscoveryConn
-	once  sync.Once
+	lease           ssh.DiscoveryConn
+	once            sync.Once
+	modeFingerprint string
 }
 
 func (h *probeHold) release() {
@@ -678,7 +679,16 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 	// answered" (ADR-0033), which is the connect-time ask. `mode` below is
 	// therefore read from the record and never from the connection's stored
 	// delivery mode (ADR-727g63tr decision 1 supersedes that place).
-	mode := hostModeFor(r.modes, fingerprint)
+	if fingerprint == "" {
+		fingerprint = offeredHostKeyFingerprint(err)
+	}
+	mode := hostmode.Raw
+	if fingerprint != "" {
+		mode = hostModeFor(r.modes, fingerprint)
+	}
+	if hold != nil {
+		hold.modeFingerprint = fingerprint
+	}
 	if err != nil {
 		var jumpKey *jumpHostKeyError
 		if errors.As(err, &jumpKey) {
@@ -702,13 +712,9 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// succeeded) is answered exactly as before: swallowed here, so the
 		// local opener's own dial a moment later produces the real,
 		// definitive refusal.
-		if ask := helperConsentAskForProbeFailure(cfg.ProfileID, cfg.Host, offeredHostKeyFingerprint(err), err, r.consent, r.modes); ask != nil {
+		if ask := helperConsentAskForProbeFailure(cfg.ProfileID, cfg.Host, offeredHostKeyFingerprint(err), err, r.consent, mode); ask != nil {
 			return transport.HostedSessionOpen{}, hold, true, ask
 		}
-		if fingerprint == "" {
-			fingerprint = offeredHostKeyFingerprint(err)
-		}
-		mode = hostModeFor(r.modes, fingerprint)
 		if fingerprint == "" {
 			// known_hosts lists acceptable keys, not the key this connection
 			// authenticated. Defer delivery until the local opener has a lease.
@@ -827,8 +833,7 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 // produces the ordinary host-key-only refusal a moment later (or, for an
 // already-answered fingerprint, the key gets trusted and the very next probe
 // resolves the machine's already-recorded answer without asking again).
-func helperConsentAskForProbeFailure(profileID, host, fingerprint string, probeErr error, store *consent.Store, modes *hostmode.Store) error {
-	mode := hostModeFor(modes, fingerprint)
+func helperConsentAskForProbeFailure(profileID, host, fingerprint string, probeErr error, store *consent.Store, mode hostmode.Mode) error {
 	if mode != hostmode.Auto && mode != hostmode.Helper {
 		return nil
 	}

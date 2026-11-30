@@ -113,7 +113,7 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		// non-empty command names a far helper binary, so a missing far carrier
 		// must wait rather than ask this machine's socket for a far generation.
 		if r.pass != nil && r.pass.local != nil && ref.Generation != "" && ref.HelperCommand == "" {
-			return r.reattachLocal(ctx, spec, ref)
+			return r.reattachLocal(ctx, spec, ref, cfg)
 		}
 		// THE PROCESS IS HOLDING NOTHING FOR THIS SHELL, so nobody can be
 		// asked. It is NOT "gone": that verdict needs an inventory that
@@ -129,6 +129,18 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	// session to a machine nobody recorded (design §5.4, nocx-k6p18.15).
 	if err := routeUnchanged(carrier.f.host, carrier.f.opts, cfg); err != nil {
 		return transport.PaneShellReattach{}, false, err
+	}
+	if r.opener != nil {
+		switch {
+		case spec.PreviousTarget != nil:
+			ctx = withOpenSSHTarget(ctx, carrier.f.host, *spec.PreviousTarget)
+		case cfg.Remote != nil && cfg.Remote.HostConfigSnapshot != nil:
+			target, err := r.opener.resolvePaneTarget(ctx, cfg)
+			if err != nil {
+				return transport.PaneShellReattach{}, false, err
+			}
+			ctx = withOpenSSHTarget(ctx, carrier.f.host, target)
+		}
 	}
 	bound := r.timeout
 	if bound <= 0 {
@@ -166,7 +178,6 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	cfg.Kind = session.KindRemote
 	cfg.Host = carrier.f.host
 	cfg.PaneID = spec.PaneID
-	cfg.ProfileID = spec.ProfileID
 	cfg.Cwd = launchCwd(mine)
 	// THE SAME SHELL DID NOT RE-OPEN, so its pipe's moment is the helper's own
 	// record of when it did — never the reconnect's (the rule the restart path
@@ -186,7 +197,7 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		HelperCommand: carrier.f.install.command,
 		Fingerprint:   carrier.f.fp,
 		PaneID:        spec.PaneID,
-		ProfileID:     spec.ProfileID,
+		ProfileID:     cfg.ProfileID,
 		Since:         time.Now(),
 	}
 	if applied, ok := r.appliedCursor(ctx, sid); ok {
@@ -312,7 +323,7 @@ func (r *paneShellReattacher) bindPaneConnection(ctx context.Context, cfg sessio
 	if sess == nil {
 		return errors.New("re-attached session has no shell to bind")
 	}
-	target, err := r.opener.resolveTarget(ctx, carrier.f.host, carrier.f.opts...)
+	target, err := sshTargetFor(ctx, r.opener.resolveTarget, carrier.f.host, carrier.f.opts...)
 	if err != nil {
 		return err
 	}
@@ -343,7 +354,7 @@ func carrierLog(r *paneShellReattacher) *slog.Logger { return r.registry.log }
 // the adopt are that function's, and this one only supplies what a live
 // reconnect knows that a cold start does not — the pane, the shell's own
 // generation, and the lifecycle cursor the dead attachment stored.
-func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.OpenSpec, ref *transport.PaneShellRef) (transport.PaneShellReattach, bool, error) {
+func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.OpenSpec, ref *transport.PaneShellRef, prepared session.Config) (transport.PaneShellReattach, bool, error) {
 	p := content.PendingSession{
 		SessionID:  string(ref.Session),
 		Generation: ref.Generation,
@@ -363,7 +374,10 @@ func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.
 	if applied, ok := r.appliedCursor(ctx, ref.Session); ok {
 		p.LifecycleApplied = &applied
 	}
-	inv, took, err := r.pass.readoptLocalLive(ctx, p)
+	if spec.PreviousTarget != nil {
+		ctx = withOpenSSHTarget(ctx, prepared.Host, *spec.PreviousTarget)
+	}
+	inv, took, err := r.pass.readoptLocalWithMode(ctx, p, true, &prepared)
 	if err != nil {
 		// THE SHELL IS LIVE AND THIS COORDINATOR COULD NOT TAKE IT. Refused,
 		// never replaced: a new shell beside a live one is the second shell

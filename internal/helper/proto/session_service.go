@@ -393,6 +393,22 @@ type Notification struct {
 // what stops that.
 type WorkspaceID string
 
+// PlainSSHLaunch names a system SSH destination for the local helper.
+type PlainSSHLaunch struct {
+	Alias        string         `json:"alias"`
+	User         string         `json:"user,omitempty"`
+	Port         int            `json:"port,omitempty"`
+	IdentityFile string         `json:"identityFile,omitempty"`
+	Jumps        []PlainSSHJump `json:"jumps,omitempty"`
+}
+
+// PlainSSHJump is one OpenSSH jump destination, in login order.
+type PlainSSHJump struct {
+	Host string `json:"host"`
+	User string `json:"user,omitempty"`
+	Port int    `json:"port,omitempty"`
+}
+
 // SpawnParams starts one shell under one PTY.
 //
 // There is no argv, and there is no command: host.Register refuses any op whose
@@ -401,6 +417,7 @@ type WorkspaceID string
 // internal/loginshell, which is the same owner the coordinator's own local PTY
 // asks — one answer to "which shell", not two.
 type SpawnParams struct {
+	PlainSSH *PlainSSHLaunch `json:"plainSSH,omitempty"`
 	// Workspace is D15's reservation. Empty is legitimate today.
 	Workspace WorkspaceID `json:"workspace"`
 	// Cwd is where the shell starts. Empty means the helper's own default,

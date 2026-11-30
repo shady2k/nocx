@@ -66,6 +66,7 @@ var (
 	ErrBudget        = errors.New("session: the helper's aggregate window budget is exhausted")
 	ErrSpawn         = errors.New("session: the shell could not be started")
 	ErrSignal        = errors.New("session: signal is invalid or unavailable")
+	ErrBadPlainSSH   = errors.New("session: invalid system SSH launch")
 	ErrBadIdleDays   = errors.New("session: idle days must be at least zero")
 	ErrBadKey        = errors.New("session: the idempotency key is longer than the protocol allows")
 	// ErrReplay is a capture the helper will not feed to an emulator: a
@@ -678,7 +679,7 @@ func (s *Service) Refusal(err error) (string, json.RawMessage) {
 	case errors.Is(err, ErrNoSuchSession):
 		return proto.ErrCodeNoSuchSession, nil
 	case errors.Is(err, ErrNotAttached), errors.Is(err, ErrBadSubscriber),
-		errors.Is(err, ErrAckAhead), errors.Is(err, ErrAckBehind), errors.Is(err, ErrBadKey), errors.Is(err, ErrBadIdleDays):
+		errors.Is(err, ErrAckAhead), errors.Is(err, ErrAckBehind), errors.Is(err, ErrBadKey), errors.Is(err, ErrBadIdleDays), errors.Is(err, ErrBadPlainSSH):
 		return proto.ErrCodeBadParams, nil
 	case errors.Is(err, ErrNoWriter), errors.Is(err, ErrNotTheWriter), errors.Is(err, ErrStaleLease):
 		return proto.ErrCodeWriteRefused, nil
@@ -1007,6 +1008,9 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 		"cwd", p.Cwd, "cols", p.Cols, "rows", p.Rows,
 		"workspace", p.Workspace, "lifecycle_requested", p.Lifecycle != nil)
 	defer func() { end(err) }()
+	if plainErr := validatePlainSpawn(p); plainErr != nil {
+		return proto.SpawnResult{}, fmt.Errorf("%w: %v", ErrBadPlainSSH, plainErr)
+	}
 	if p.SessionIdleDays != nil && *p.SessionIdleDays < 0 {
 		return proto.SpawnResult{}, ErrBadIdleDays
 	}
@@ -1078,6 +1082,7 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 	lg = lg.With("session", proto.SessionHex(raw))
 
 	proc, err := s.spawner.Spawn(SpawnRequest{
+		PlainSSH:  p.PlainSSH,
 		SessionID: proto.SessionHex(raw),
 		Cwd:       p.Cwd,
 		Env:       p.Env,

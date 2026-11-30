@@ -68,6 +68,8 @@ func paneConnectionStates() map[string]PaneConnection {
 	ended.Transport.Cause = "released"
 
 	plain := base(8, "plain")
+	plain.Transport.Reason = "identity-agent"
+	plain.Helper = PaneConnectionHelper{State: "unavailable", Reason: "plain-ssh", Action: "none"}
 
 	return map[string]PaneConnection{
 		"opening": opening, "waiting_person": waiting, "connected": connected,

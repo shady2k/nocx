@@ -265,14 +265,12 @@ func TestSwitchToBlocksSpawnsAndClosesOnlyTheOldPlainSID(t *testing.T) {
 	conn := connectWS(t, ws)
 	defer func() { _ = conn.Close() }()
 	wconn := soleWSConn(t, ws)
+	ws.bindPane(helperOpenPane, wconn, newConnState(), openParams{
+		PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24,
+	})
 	ws.paneMu.Lock()
-	if ws.paneRecords == nil {
-		ws.paneRecords = make(map[string]*paneRecord)
-	}
-	ws.paneRecords[helperOpenPane] = &paneRecord{
-		wconn: wconn, state: newConnState(), params: openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24},
-		ctx: context.Background(), connectionID: "conn-1", bindingGeneration: generation,
-	}
+	ws.paneRecords[helperOpenPane].connectionID = "conn-1"
+	ws.paneRecords[helperOpenPane].bindingGeneration = generation
 	ws.paneMu.Unlock()
 
 	if openErr := ws.OpenNewShellPane(ctx, helperOpenPane, generation); openErr != nil {

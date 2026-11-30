@@ -219,6 +219,10 @@ func (staticSSHTarget) ResolveTarget(_ context.Context, host string, _ ...ssh.Co
 	return ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: host, Port: 22, User: "dev"}}, nil
 }
 
+func (target staticSSHTarget) ResolveTargetFromConfig(ctx context.Context, host string, _ *ssh.ConnectConfig, _ *ssh.HostConfig) (ssh.DialTarget, error) {
+	return target.ResolveTarget(ctx, host)
+}
+
 // helperOpenStand is the shipped App backed by a real in-process helper
 // service. localSvc is reached through the App's own local opener; farSvc is
 // reached through the App's far-helper registry and its scripted lane. Each

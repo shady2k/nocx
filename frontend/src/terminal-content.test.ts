@@ -16610,18 +16610,15 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
 // connection does. There the press is the answer, and a dialog would be the
 // product asking twice.
 describe('a Reconnect press that ends plain shells', () => {
-  /** A connection whose head line names NO count. `plain` is the system's own
-   *  ssh process — nothing on it is helper-owned, so a reconnect ends its
-   *  shells — and it is the live state the contract admits an offer with a
-   *  count on (pane.connection: `connected` with an offer must carry a
-   *  shell-failure retry, whose count is 0). */
+  /** A proved blocks shell offers a replacement while the plain shell is displayed. */
   function publishUncounted(
     client: ClientFake,
     content: TerminalContent,
     endsShells: number,
   ): void {
     publishConnection(client, content, {
-      transport: { state: 'plain', stateMs: 1000 },
+      transport: { state: 'connected', stateMs: 1000, plainShells: endsShells },
+      attempt: { shown: 'plain', candidate: 'ready', reason: '' },
       reconnect: { endsShells },
     })
   }
@@ -16717,7 +16714,7 @@ describe('a Reconnect press that ends plain shells', () => {
       publishUncounted(client, content, 2)
       const epoch = connectionEpochs.get(paneIdOf(content))
       const button = headButton(tab)
-      expect(button.textContent).toBe('Reconnect')
+      expect(button.textContent).toBe('Switch to blocks')
       // Nothing on the line says what this press ends: the tooltip is not the
       // question, so the person has not been told yet.
       expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).not.toContain(
@@ -16728,10 +16725,10 @@ describe('a Reconnect press that ends plain shells', () => {
         client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
       button.click()
       await vi.waitFor(() => expect(dialog()).not.toBeNull())
-      expect(dialog()?.textContent).toContain('Reconnect and end 2 shell(s) on this connection?')
+      expect(dialog()?.textContent).toContain('Switch to blocks and end 2 shell(s)?')
       expect(presses()).toHaveLength(0)
 
-      answer('Reconnect')
+      answer('Switch to blocks')
       await vi.waitFor(() => expect(presses()).toHaveLength(1))
       expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
     } finally {
@@ -16793,7 +16790,7 @@ describe('a Reconnect press that ends plain shells', () => {
       // The connection moved on while the dialog was open: pressing now would
       // end three shells, and nobody agreed to three.
       publishUncounted(client, content, 3)
-      answer('Reconnect')
+      answer('Switch to blocks')
       await vi.waitFor(() => expect(dialog()).toBeNull())
       await Promise.resolve()
       expect(presses()).toHaveLength(0)
@@ -16824,7 +16821,7 @@ describe('a Reconnect press that ends plain shells', () => {
       const secondEpoch = connectionEpochs.get(paneIdOf(content))
       expect(secondEpoch).not.toBe(firstEpoch)
 
-      answer('Reconnect')
+      answer('Switch to blocks')
       await vi.waitFor(() => expect(dialog()).toBeNull())
       await Promise.resolve()
       expect(presses()).toHaveLength(0)
@@ -16833,7 +16830,7 @@ describe('a Reconnect press that ends plain shells', () => {
       // Pressing again confirms the newer offer and sends its fresh epoch.
       headButton(tab).click()
       await vi.waitFor(() => expect(dialog()).not.toBeNull())
-      answer('Reconnect')
+      answer('Switch to blocks')
       await vi.waitFor(() => expect(presses()).toHaveLength(1))
       expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
     } finally {
@@ -16898,7 +16895,10 @@ describe('a Reconnect press that ends plain shells', () => {
     )
     try {
       content.setVisible(true)
-      publishUncounted(client, content, 0)
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 400 },
+        reconnect: { endsShells: 0 },
+      })
       const presses = (): typeof client.dispatcher.call.mock.calls =>
         client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
       headButton(tab).click()

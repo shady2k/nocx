@@ -189,11 +189,21 @@ func (rc *RealClient) ResolveTarget(ctx context.Context, host string, opts ...Co
 	for _, o := range opts {
 		o(cfg)
 	}
-	endpoint, err := rc.resolveDialEndpoint(ctx, host, cfg, cfg.AuthorizedEndpoint, cfg.SecretID, false)
+	return rc.resolveTarget(ctx, host, cfg, nil)
+}
+
+// ResolveTargetFromConfig builds the helper target from this open's oracle
+// answer. Endpoint authorization still runs against the same dial address.
+func (rc *RealClient) ResolveTargetFromConfig(ctx context.Context, alias string, cfg *ConnectConfig, snapshot *HostConfig) (DialTarget, error) {
+	return rc.resolveTarget(ctx, alias, cfg, snapshot)
+}
+
+func (rc *RealClient) resolveTarget(ctx context.Context, host string, cfg *ConnectConfig, snapshot *HostConfig) (DialTarget, error) {
+	endpoint, err := rc.resolveDialEndpoint(ctx, host, cfg, cfg.AuthorizedEndpoint, cfg.SecretID, false, snapshot)
 	if err != nil {
 		return DialTarget{}, err
 	}
-	route, err := rc.resolveRoute(ctx, cfg)
+	route, err := rc.resolveRoute(ctx, cfg, snapshot != nil)
 	if err != nil {
 		return DialTarget{}, err
 	}
@@ -253,18 +263,27 @@ func stripInteractiveRung(endpoint *DialEndpoint) error {
 // flat Jump* fields carry that binding for the one-hop case.
 func (rc *RealClient) resolveDialEndpoint(
 	ctx context.Context, host string, cfg *ConnectConfig,
-	authorizedEndpoint string, secretID credential.SecretID, jump bool,
+	authorizedEndpoint string, secretID credential.SecretID, jump bool, snapshot *HostConfig,
 ) (DialEndpoint, error) {
-	resolved, err := rc.resolveConfig(ctx, host, cfg)
-	if err != nil {
-		return DialEndpoint{}, fmt.Errorf("resolve config for %s: %w", host, err)
+	var resolved *resolvedConfig
+	if snapshot != nil {
+		resolved = mergeHostConfig(host, cfg, snapshot)
+	} else {
+		var err error
+		resolved, err = rc.resolveConfig(ctx, host, cfg)
+		if err != nil {
+			return DialEndpoint{}, fmt.Errorf("resolve config for %s: %w", host, err)
+		}
 	}
 	// The same check acquirePooled runs before its own dial, called through
 	// the same function: a helper-opened connection must be bound by exactly
 	// the authorization a coordinator-opened one was, and the way to guarantee
 	// that is to run the check rather than to describe it.
 	if cfg.Secrets != nil {
-		resolvedAuthz := rc.resolveAuthzEndpoint(ctx, authorizedEndpoint)
+		resolvedAuthz := authorizedEndpoint
+		if snapshot == nil {
+			resolvedAuthz = rc.resolveAuthzEndpoint(ctx, authorizedEndpoint)
+		}
 		if authErr := checkAuthorization(resolvedAuthz, resolved, string(secretID), jump); authErr != nil {
 			return DialEndpoint{}, authErr
 		}
@@ -746,7 +765,7 @@ func jumpConnectConfig(parent *ConnectConfig) *ConnectConfig {
 // and the flat Jump* fields a single-hop profile sets. Each hop is resolved by resolveDialEndpoint, so a
 // hop's credential goes through exactly the resolution the destination's does —
 // a bastion key is read, parsed and signed for here, and never crosses.
-func (rc *RealClient) resolveRoute(ctx context.Context, cfg *ConnectConfig) ([]DialEndpoint, error) {
+func (rc *RealClient) resolveRoute(ctx context.Context, cfg *ConnectConfig, prepared bool) ([]DialEndpoint, error) {
 	var route []DialEndpoint
 	for parent := cfg; parent.JumpHost != "" || parent.JumpConfig != nil; {
 		hopCfg := jumpConnectConfig(parent)
@@ -766,7 +785,11 @@ func (rc *RealClient) resolveRoute(ctx context.Context, cfg *ConnectConfig) ([]D
 		if hopSecretID == "" {
 			hopSecretID = parent.JumpSecretID
 		}
-		hop, err := rc.resolveDialEndpoint(ctx, parent.JumpHost, hopCfg, parent.JumpAuthorizedEndpoint, hopSecretID, true)
+		var snapshot *HostConfig
+		if prepared {
+			snapshot = hopCfg.HostConfigSnapshot
+		}
+		hop, err := rc.resolveDialEndpoint(ctx, parent.JumpHost, hopCfg, parent.JumpAuthorizedEndpoint, hopSecretID, true, snapshot)
 		if err != nil {
 			return nil, fmt.Errorf("resolve jump host %s: %w", parent.JumpHost, err)
 		}

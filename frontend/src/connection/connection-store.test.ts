@@ -138,10 +138,17 @@ describe('parsePaneConnection', () => {
         stateMs: 1,
       },
       { state: 'ended', cause: 'silence', stateMs: 1 },
-      { state: 'plain', stateMs: 1 },
+      { state: 'plain', stateMs: 1, reason: 'identity-agent' },
     ]
     for (const transport of branches) {
-      expect(parsePaneConnection(observation({ transport })), transport.state).not.toBeNull()
+      const helper =
+        transport.state === 'plain'
+          ? ({ state: 'unavailable', reason: 'plain-ssh', action: 'none' } as const)
+          : ({ state: 'serving', action: 'none' } as const)
+      expect(
+        parsePaneConnection(observation({ transport, helper })),
+        transport.state,
+      ).not.toBeNull()
     }
   })
 
@@ -429,7 +436,7 @@ describe('reconnectAsksFirst', () => {
     ['reconnecting', { state: 'reconnecting', attempt: 1, stateMs: 10 }],
     ['failed', { state: 'failed', cause: 'auth-rejected', stateMs: 10 }],
     ['ended', { state: 'ended', cause: 'lost-link', stateMs: 10 }],
-    ['plain', { state: 'plain', stateMs: 10 }],
+    ['plain', { state: 'plain', stateMs: 10, reason: 'user-requested' }],
   ]
 
   /** The states whose head line already names what a press ends: the press is
@@ -462,7 +469,8 @@ describe('reconnectAsksFirst', () => {
     wire.deliver(
       'pane.connection',
       observation({
-        transport: { state: 'plain', stateMs: 10 },
+        transport: { state: 'connected', stateMs: 10, plainShells: 2 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
         reconnect: { endsShells: 2 },
       }),
     )

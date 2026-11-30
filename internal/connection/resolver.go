@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/shady2k/nocx/internal/credential"
@@ -22,6 +23,7 @@ import (
 
 // Resolver maps profile IDs to ssh.ConnectConfig with credential wiring.
 type Resolver struct {
+	open     *resolutionAttempt
 	profiles profile.ProfileRepository
 	groups   profile.GroupRepository
 	secrets  credential.Resolver
@@ -120,9 +122,37 @@ func (r *Resolver) Resolve(profileID string) (host string, cfg *ssh.ConnectConfi
 	return prof.Options.Host, cfg, nil
 }
 
+// resolutionAttempt keeps a single view of the profile and group stores for one open.
+type resolutionAttempt struct {
+	ctx        context.Context
+	forcePlain bool
+	profiles   func() ([]profile.SSHProfile, error)
+	groups     func() ([]profile.ProfileGroup, error)
+}
+
+func (r *Resolver) loadProfiles() ([]profile.SSHProfile, error) {
+	if r.open == nil {
+		return r.profiles.LoadProfiles()
+	}
+	if r.open.profiles == nil {
+		r.open.profiles = sync.OnceValues(r.profiles.LoadProfiles)
+	}
+	return r.open.profiles()
+}
+
+func (r *Resolver) loadGroups() ([]profile.ProfileGroup, error) {
+	if r.open == nil {
+		return r.groups.LoadGroups()
+	}
+	if r.open.groups == nil {
+		r.open.groups = sync.OnceValues(r.groups.LoadGroups)
+	}
+	return r.open.groups()
+}
+
 // findProfile loads the profile by ID from the store.
 func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
-	profs, err := r.profiles.LoadProfiles()
+	profs, err := r.loadProfiles()
 	if err != nil {
 		return profile.SSHProfile{}, fmt.Errorf("load profiles: %w", err)
 	}
@@ -145,7 +175,18 @@ func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
 // buildConfig constructs a ConnectConfig from a profile, handling credential
 // resolution, effective profile inheritance, and jump host recursion.
 func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool) (*ssh.ConnectConfig, error) {
-	return r.buildConfigForHost(prof, visited, "", "")
+	if r.open == nil {
+		return r.buildConfigForHost(prof, visited, "", "")
+	}
+	hc, err := r.oracleConfig(r.open.ctx, prof.Options.Host)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := r.buildConfigForHost(prof, visited, hc.HostName, "")
+	if cfg != nil {
+		cfg.HostConfigSnapshot = hc
+	}
+	return cfg, err
 }
 
 // buildConfigForHost is buildConfig with the destination's canonical hostname
@@ -161,7 +202,7 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 	cfg := &ssh.ConnectConfig{}
 
 	// Resolve effective profile (profile + group inheritance + defaults).
-	groups, err := r.groups.LoadGroups()
+	groups, err := r.loadGroups()
 	if err != nil {
 		return nil, fmt.Errorf("load groups: %w", err)
 	}
@@ -317,16 +358,7 @@ func (r *Resolver) attachJumpRoute(cfg *ssh.ConnectConfig, jumpHostID string, vi
 		cfg.JumpSecrets = jumpCfg.Secrets
 		cfg.JumpSecretID = jumpCfg.SecretID
 		cfg.JumpPassphraseSecretID = jumpCfg.PassphraseSecretID
-		// Authorized endpoint for the jump credential: resolved through
-		// ~/.ssh/config, same as the target credential.
-		jumpAuthHost, err := r.resolveProfileHost(jumpProf.Options.Host)
-		if err != nil {
-			return fmt.Errorf("jump host %s: %w", jumpHostID, err)
-		}
-		cfg.JumpAuthorizedEndpoint = jumpAuthHost
-		if jumpCfg.Port > 0 {
-			cfg.JumpAuthorizedEndpoint = net.JoinHostPort(jumpAuthHost, strconv.Itoa(jumpCfg.Port))
-		}
+		cfg.JumpAuthorizedEndpoint = jumpCfg.AuthorizedEndpoint
 	}
 
 	return nil

@@ -1,0 +1,47 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strconv"
+	"strings"
+
+	"github.com/shady2k/nocx/internal/connection"
+	"github.com/shady2k/nocx/internal/transport"
+)
+
+func prepareSSHOpen(resolver *connection.Resolver) func(context.Context, transport.OpenSpec) (transport.SSHOpenPlan, error) {
+	return func(ctx context.Context, spec transport.OpenSpec) (transport.SSHOpenPlan, error) {
+		req := connection.Request{ProfileID: spec.ProfileID, OpenPlain: spec.OpenPlain}
+		if route := spec.StoredRoute; route != nil && route.ProfileID != "" &&
+			(req.ProfileID == route.ProfileID || (req.ProfileID == "" && spec.Host == route.Host)) {
+			req.ProfileID = route.ProfileID
+			req.StoredRoute = &connection.Destination{Host: route.Host, User: route.User, Port: route.Port}
+		}
+		if req.ProfileID == "" {
+			req.Destination = &connection.Destination{Host: spec.Host, User: spec.User, Port: spec.Port}
+		}
+		answer, err := resolver.ResolveConnection(ctx, req)
+		if err != nil {
+			return transport.SSHOpenPlan{}, err
+		}
+		if answer.Plain != nil && spec.OpenPlain && spec.FailedCause == "host-key-changed" {
+			target := spec.PreviousTarget
+			hc := answer.HostConfig
+			// Nocx stores routed keys under an opaque route identity. Only a
+			// direct launch that will consult the same store and host identity
+			// can carry forward this particular refusal.
+			if target == nil || len(target.Route) != 0 || len(answer.Plain.Jumps) != 0 ||
+				hc == nil || hc.ProxyJump != "" || hc.ProxyCommand != "" || hc.HostKeyAlias != "" ||
+				!hc.ChecksDefaultKnownHosts() ||
+				!strings.EqualFold(target.KnownHostsAddr, net.JoinHostPort(hc.HostName, strconv.Itoa(answer.Plain.Port))) {
+				return transport.SSHOpenPlan{}, errors.New("system SSH cannot verify this route against the same known_hosts entry; correct the host key in nocx before retrying")
+			}
+		}
+		return transport.SSHOpenPlan{
+			Host: answer.Host, ProfileID: answer.ProfileID, Config: answer.Config,
+			HostConfig: answer.HostConfig, Plain: answer.Plain, PlainReason: string(answer.Reason),
+		}, nil
+	}
+}

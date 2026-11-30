@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/log"
 )
 
@@ -42,6 +43,7 @@ import (
 // transport object uses. Only the fields the state makes true are set.
 type Transport struct {
 	State          string
+	Reason         hostconn.PlainReason
 	Stage          string
 	Person         string
 	Cause          string
@@ -710,6 +712,68 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 	return generation
 }
 
+// SelectPlain moves the current open to its own process connection. A new
+// generation fences callbacks from the SSH supervisor and the prior order.
+func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.PlainReason) bool {
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil || b.generation != generation {
+		d.mu.Unlock()
+		return false
+	}
+	if reason == hostconn.PlainReasonUserRequested && !b.openingFailure {
+		if current := d.conns[b.connectionID]; current == nil || current.transport.State != proto.ConnectionFailed {
+			d.mu.Unlock()
+			return false
+		}
+	}
+	if old := d.conns[b.connectionID]; old != nil {
+		delete(old.panes, paneID)
+		if len(old.panes) == 0 {
+			delete(d.conns, b.connectionID)
+		}
+	}
+	if b.orderCancel != nil {
+		b.orderCancel()
+		b.orderCancel = nil
+	}
+	d.stopRetryLocked(b)
+	b.connectionID = plainConnectionID(generation)
+	d.nextGeneration++
+	b.generation = d.nextGeneration
+	b.sessionID = ""
+	b.lost = false
+	b.replacing = false
+	b.openingFailure = false
+	b.shellFailure = nil
+	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
+	c := &connection{
+		transport: Transport{State: "plain", Reason: reason},
+		helper:    Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone},
+		panes:     map[string]struct{}{paneID: {}},
+	}
+	d.conns[b.connectionID] = c
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+func plainConnectionID(replaced uint64) string {
+	return fmt.Sprintf("plain:%d", replaced)
+}
+
+// PlainBinding names the result of SelectPlain while that selection still owns the pane.
+func (d *Driver) PlainBinding(paneID string, replaced uint64) (string, uint64, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	id := plainConnectionID(replaced)
+	if b := d.panes[paneID]; b != nil && b.connectionID == id {
+		return id, b.generation, true
+	}
+	return "", 0, false
+}
+
 // CauseNoChannel is the transport cause design §5.2 names for the one open that
 // reached a signed-in connection and got no session channel at all: channel 1
 // was closed and the plain shell in its place was refused too. There is no
@@ -746,14 +810,18 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 		d.mu.Unlock()
 		return
 	}
-	if b.connectionID != "pending:"+paneID && !refused {
+	c := d.conns[b.connectionID]
+	if c == nil || (b.connectionID != "pending:"+paneID && c.transport.State != "plain" && !refused) {
 		// A real connection already owns its own failure.
 		d.mu.Unlock()
 		return
 	}
-	c := d.conns[b.connectionID]
-	if c == nil {
+	if c.transport.State == "plain" {
+		c.transport = Transport{State: proto.ConnectionEnded, Cause: "released"}
+		c.helper.Reason = "connection"
+		snap := d.snapshotLocked(paneID, b, c)
 		d.mu.Unlock()
+		d.emit(snap)
 		return
 	}
 	if refused {
@@ -987,7 +1055,7 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 		c = &connection{panes: make(map[string]struct{})}
 		d.conns[ev.ConnectionID] = c
 	}
-	if ev.Seq <= c.seq {
+	if c.transport.State == "plain" || ev.Seq <= c.seq {
 		d.mu.Unlock()
 		return
 	}

@@ -3654,6 +3654,7 @@ export class TerminalContent extends BasePaneContent {
     this._connectionHead = mountConnectionHead(target, {
       store: this._connectionStore,
       onReconnect: () => void this.reconnectFromHead(),
+      onOpenPlain: (paneId, epoch) => void this.openPlainFromHead(paneId, epoch),
       // The axis action is the backend's offer; this layer only presses it
       // with the epoch the button was drawn from, and the redial is observed
       // on the next pane.connection. A refusal is a stale press — the newer
@@ -5626,6 +5627,21 @@ export class TerminalContent extends BasePaneContent {
         error: err instanceof Error ? err.message : String(err),
       })
       return false
+    }
+  }
+
+  private async openPlainFromHead(paneId: string, epoch: number): Promise<void> {
+    if (this._disposed) return
+    try {
+      await this._connectionClient.reconnectPane(paneId, epoch, 'open-plain')
+    } catch (err) {
+      const offer = this._connectionStore.plainOffer()
+      if (offer?.connectionEpoch === epoch) {
+        this._connectionHead?.note(err instanceof Error ? err.message : String(err))
+        this._connectionHead?.releasePress()
+      } else {
+        showToast({ level: 'danger', message: err instanceof Error ? err.message : String(err) })
+      }
     }
   }
 

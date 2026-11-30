@@ -635,6 +635,33 @@ func (o *localHelperOpener) resolveTarget(ctx context.Context, host string, opts
 	return resolver.ResolveTarget(ctx, host, opts...)
 }
 
+// resolvePaneTarget consumes the oracle snapshot prepared for this pane open.
+func (o *localHelperOpener) resolvePaneTarget(ctx context.Context, cfg session.Config) (ssh.DialTarget, error) {
+	if prepared, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); ok && prepared.host == cfg.Host {
+		return prepared.target, nil
+	}
+	if snapshot := cfg.Remote.HostConfigSnapshot; snapshot != nil {
+		o.mu.Lock()
+		resolver, ok := o.sshTargets.(interface {
+			ResolveTargetFromConfig(context.Context, string, *ssh.ConnectConfig, *ssh.HostConfig) (ssh.DialTarget, error)
+		})
+		o.mu.Unlock()
+		if !ok {
+			return ssh.DialTarget{}, errors.New("this machine's helper has no prepared SSH target resolver")
+		}
+		return resolver.ResolveTargetFromConfig(ctx, cfg.Host, cfg.Remote, snapshot)
+	}
+	return o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
+}
+
+type (
+	plainSSHBindingKey struct{}
+	plainSSHBinding    struct {
+		id         string
+		generation uint64
+	}
+)
+
 // openSSHTargetKey carries the destination ONE open attempt resolved, so the
 // steps of that attempt do not ask ~/.ssh/config the same question again
 // (nocx-u0yy1).
@@ -838,6 +865,21 @@ func (o *localHelperOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 	if o == nil || (cfg.Kind != session.KindLocal && cfg.Kind != session.KindRemote) {
 		return transport.HostedSessionOpen{}, false, nil
 	}
+	if cfg.PlainSSH != nil {
+		generation := transport.PaneOpeningGeneration(ctx)
+		if driver := o.paneConnections(); generation != 0 && driver != nil {
+			if ctx.Err() != nil || !driver.SelectPlain(cfg.PaneID, generation, hostconn.PlainReason(cfg.PlainSSHReason)) {
+				return transport.HostedSessionOpen{}, true, context.Canceled
+			}
+			id, selected, ok := driver.PlainBinding(cfg.PaneID, generation)
+			if !ok {
+				return transport.HostedSessionOpen{}, true, context.Canceled
+			}
+			transport.BindPaneConnection(ctx, selected)
+			ctx = context.WithValue(ctx, plainSSHBindingKey{}, plainSSHBinding{id: id, generation: selected})
+		}
+		return o.openHostedReusing(ctx, cfg, claim)
+	}
 	// ONE RESOLUTION FOR THIS WHOLE ATTEMPT (nocx-u0yy1). hostedOpeners has
 	// already taken it when this opener was reached through the dispatch; a
 	// caller that asked this opener directly has not, and the retry below must
@@ -845,7 +887,7 @@ func (o *localHelperOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 	// retired mid-open is the same machine as the one that answers next.
 	if cfg.Kind == session.KindRemote && cfg.Remote != nil {
 		if _, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); !ok {
-			target, err := o.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
+			target, err := o.resolvePaneTarget(ctx, cfg)
 			if err != nil {
 				return transport.HostedSessionOpen{}, true, err
 			}
@@ -898,7 +940,24 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		log:          o.log,
 	}
 	var res hostedSpawnResult
-	if cfg.Kind == session.KindRemote {
+	if cfg.PlainSSH != nil {
+		spawn.lifecycle = nil
+		spawn.claimKey = claim
+		spawn.writeClaim = func(ctx context.Context) error {
+			return o.writeSpawnClaim(ctx, cfg, generation, claim)
+		}
+		res, err = spawn.run(ctx, cfg, func(ctx context.Context, _ *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+			return c.Spawn(ctx, proto.SpawnParams{
+				PlainSSH: cfg.PlainSSH, Cols: cfg.Cols, Rows: cfg.Rows,
+				XPixel: cfg.XPixel, YPixel: cfg.YPixel, IdempotencyKey: claim,
+				RowBufferBytes: o.rowBuffers.helperBytes(), SessionIdleDays: o.lifetime.daysPtr(),
+				ScrollbackLines: o.scrollback.linesPtr(),
+			})
+		})
+		if binding, ok := ctx.Value(plainSSHBindingKey{}).(plainSSHBinding); ok {
+			res.ConnectionID, res.BindingGeneration = binding.id, binding.generation
+		}
+	} else if cfg.Kind == session.KindRemote {
 		res, err = o.openSSH(ctx, spawn, cfg, claim, generation)
 	} else {
 		// The shell, the argv and the environment are all the daemon's: D3
@@ -1009,8 +1068,10 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 			rollback()
 			return transport.HostedSessionOpen{}, true, c, fmt.Errorf("recording local helper launch pid: %w", err)
 		}
-		status, reason = localIntegrationStatus(launch, res.LifecycleLane)
-		o.watchForReplacement(res.Session, launch.Pid, shell)
+		if cfg.PlainSSH == nil {
+			status, reason = localIntegrationStatus(launch, res.LifecycleLane)
+			o.watchForReplacement(res.Session, launch.Pid, shell)
+		}
 	}
 	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
 		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), remote == nil)
@@ -1372,9 +1433,15 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 			// authorise publication and launch. A failed hold or missing key
 			// must not reuse another acceptable key's answer.
 			mode := hostmode.Raw
-			if herr == nil && hold.Fingerprint() != "" {
+			probed, _ := ctx.Value(sshIntegrationModeFingerprintKey{}).(string)
+			switch {
+			case authenticatedFingerprint == "":
+				integrationReason = ssh.ReasonHostKeyUnconfirmed
+			case probed == "":
 				mode = hostModeFor(o.modes, authenticatedFingerprint)
-			} else {
+			case probed == authenticatedFingerprint:
+				mode = hostmode.Mode(remote.IntegrationMode)
+			default:
 				integrationReason = ssh.ReasonHostKeyUnconfirmed
 			}
 			remote.IntegrationMode = string(mode)
@@ -2700,6 +2767,7 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 			State:              hostconn.Opening,
 		})
 	}
+	transport.NotePaneSSHTarget(ctx, target)
 	binding := sshPaneBinding{client: client, connectionID: id, confirmHostKey: func(fp string) {
 		o.recordConfirmedConnection(id, target, fp)
 	}}
@@ -2728,7 +2796,10 @@ func (o *localHelperOpener) recordConfirmedConnection(connectionID string, targe
 
 // sshIntegrationRefusalKey carries only this open's refused fingerprint decision.
 // It must not persist: a new Connect action may authenticate and decide anew.
-type sshIntegrationRefusalKey struct{}
+type (
+	sshIntegrationRefusalKey         struct{}
+	sshIntegrationModeFingerprintKey struct{}
+)
 
 // hostedOpeners is the one seam the transport asks, and the only thing in the
 // composition root that knows a destination has two possible helpers.
@@ -2791,7 +2862,7 @@ func (h *hostedOpeners) EndOpenOrder(paneID string, generation uint64) {
 // here, and a refusal to hand one out returns no hold), and release is safe on
 // nil and idempotent — so no arm below tests for either.
 func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, error) {
-	if cfg.Kind == session.KindLocal {
+	if cfg.Kind == session.KindLocal || cfg.PlainSSH != nil {
 		return h.local.OpenHosted(ctx, cfg, claim)
 	}
 	// THE ATTEMPT RESOLVES ITS DESTINATION ONCE (nocx-u0yy1).
@@ -2805,7 +2876,7 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 	// dialed.
 	var target ssh.DialTarget
 	if cfg.Remote != nil {
-		resolved, err := h.local.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
+		resolved, err := h.local.resolvePaneTarget(ctx, cfg)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
@@ -2860,6 +2931,9 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 			h.local.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(opened.Session.ID()), string(opened.Session.Identity().InstanceID), binding.generation)
 		}
 		return opened, true, err
+	}
+	if hold != nil && hold.modeFingerprint != "" {
+		ctx = context.WithValue(ctx, sshIntegrationModeFingerprintKey{}, hold.modeFingerprint)
 	}
 	return h.local.OpenHosted(ctx, cfg, claim)
 }

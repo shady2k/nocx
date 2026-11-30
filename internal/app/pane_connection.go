@@ -28,6 +28,7 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 		Helper:             helperOnTheWire(s.Helper),
 		Transport: transport.PaneConnectionTransport{
 			State:  s.Transport.State,
+			Reason: string(s.Transport.Reason),
 			Stage:  s.Transport.Stage,
 			Person: s.Transport.Person,
 			// CAUSE IS A FACT ABOUT THE END, NOT ABOUT AN ATTEMPT (design §5.6).

@@ -20,6 +20,10 @@ func (o *localHelperOpener) RegisterReconnect(ctx context.Context, cfg session.C
 	if err != nil {
 		return err
 	}
+	return o.registerTargetReconnect(ctx, target, sequence)
+}
+
+func (o *localHelperOpener) registerTargetReconnect(ctx context.Context, target ssh.DialTarget, sequence uint64) error {
 	c, _, err := o.connect(ctx)
 	if err != nil {
 		return err
@@ -69,4 +73,8 @@ func (o paneConnectionOwner) PaneClosed(paneID string) {
 
 func (h *hostedOpeners) RegisterReconnect(ctx context.Context, cfg session.Config, sequence uint64) error {
 	return h.local.RegisterReconnect(ctx, cfg, sequence)
+}
+
+func (h *hostedOpeners) RegisterPreparedReconnect(ctx context.Context, target ssh.DialTarget, sequence uint64) error {
+	return h.local.registerTargetReconnect(ctx, target, sequence)
 }

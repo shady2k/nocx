@@ -167,6 +167,9 @@ export type SessionIntentKind = 'key' | 'text' | 'paste' | 'mouse' | 'focus'
  */
 export type OpenWatch = (call: PendingCallView) => void
 
+export type SSHOpenDestination =
+  { profileId: string } | { host: string; user?: string; port?: number }
+
 export interface OpenAnchor {
   /**
    * The pane this session is the pipe of: the renderer-minted UUIDv7 the

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -69,6 +70,12 @@ func IsOptionLikeHost(host string) bool {
 // HostConfig holds the SSH configuration directives for a resolved host.
 // Fields are populated from ssh -G output.
 type HostConfig struct {
+	HostKeyAlias          string
+	strictHostKeyChecking string
+	userKnownHostsFiles   []string
+	globalKnownHostsFiles []string
+	knownHostsCommand     string
+
 	HostName string
 	User     string
 	Port     int
@@ -302,6 +309,15 @@ func (r *sshConfigResolver) ResolveConfig(ctx context.Context, host string) (*Ho
 		}, err
 	}
 	return cfg, nil
+}
+
+// ResolveFreshConfig reads the current file (including its Include files) for
+// a deliberate change of carrier after a failed SSH attempt.
+func (r *sshConfigResolver) ResolveFreshConfig(ctx context.Context, host string) (*HostConfig, error) {
+	if IsOptionLikeHost(host) {
+		return nil, fmt.Errorf("%w: host must not begin with a dash", ErrSSHConfigFailed)
+	}
+	return r.runSSHG(ctx, host)
 }
 
 // ResolveArgv implements ConfigResolver: the typed-argv oracle. ssh -G is
@@ -587,6 +603,52 @@ func (r *sshConfigResolver) execSSHG(ctx context.Context, args []string, host st
 }
 
 // parseSSHGOutput parses the output of ssh -G into a HostConfig.
+// ChecksDefaultKnownHosts reports whether OpenSSH will reject a changed key
+// while consulting the same primary trust file as nocx.
+func (cfg *HostConfig) ChecksDefaultKnownHosts() bool {
+	switch cfg.strictHostKeyChecking {
+	case "ask", "yes", "true", "accept-new":
+	default:
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	if cfg.knownHostsCommand != "" {
+		return false
+	}
+	account, err := user.Current()
+	if err != nil {
+		return false
+	}
+	primary := filepath.Join(home, ".ssh", "known_hosts")
+	primaryRead := false
+	for _, files := range [][]string{cfg.userKnownHostsFiles, cfg.globalKnownHostsFiles} {
+		for _, file := range files {
+			if file == "none" {
+				continue
+			}
+			if suffix, ok := strings.CutPrefix(file, "~/"); ok {
+				file = filepath.Join(account.HomeDir, suffix)
+			}
+			if file == primary {
+				primaryRead = true
+				continue
+			}
+			// An alternative trust source can accept a replacement key even
+			// while the primary file still records the key that stopped nocx.
+			if !filepath.IsAbs(file) || strings.Contains(file, "%") {
+				return false
+			}
+			if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	return primaryRead
+}
+
 func parseSSHGOutput(output, host string) (*HostConfig, error) {
 	cfg := &HostConfig{
 		HostName: host,
@@ -607,6 +669,18 @@ func parseSSHGOutput(output, host string) (*HostConfig, error) {
 		value = strings.TrimSpace(value)
 
 		switch key {
+		case "hostkeyalias":
+			cfg.HostKeyAlias = value
+		case "stricthostkeychecking":
+			cfg.strictHostKeyChecking = value
+		case "userknownhostsfile":
+			cfg.userKnownHostsFiles = strings.Fields(value)
+		case "globalknownhostsfile":
+			cfg.globalKnownHostsFiles = strings.Fields(value)
+		case "knownhostscommand":
+			if value != "none" {
+				cfg.knownHostsCommand = value
+			}
 		case "hostname":
 			if value != "" {
 				cfg.HostName = value

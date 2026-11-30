@@ -68,6 +68,9 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("ssh ended with status %d", e.Status)
 }
 
+// ExitCode is the status returned by the observed process.
+func (e *ExitError) ExitCode() int { return e.Status }
+
 // Unwrap makes errors.Is(err, ErrSSHExit) the question callers ask.
 func (e *ExitError) Unwrap() error { return ErrSSHExit }
 

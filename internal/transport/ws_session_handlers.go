@@ -563,6 +563,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		Shell:     params.Shell,
 		Cwd:       params.Cwd,
 	}
+	if plain, ok := ctx.Value(panePlainOpenKey{}).(plainOpen); ok {
+		spec.OpenPlain = true
+		spec.FailedCause = plain.cause
+		spec.PreviousTarget = plain.target
+	}
 	if params.Parent != nil {
 		spec.Parent = &session.Ref{
 			ID: session.ID(params.Parent.SessionID),
@@ -577,10 +582,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// knows which far session this pane had, because a transport loss takes
 	// the session with it — and a pane that never adopted a helper-held shell
 	// asks for nothing, which is the ordinary local or plain replacement.
-	if rec, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); rec != nil {
+	if rec, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); rec != nil && !spec.OpenPlain {
 		if machine, ok := h.sess.(*WSServer); ok {
 			machine.paneMu.Lock()
 			spec.Reattach = rec.reconnectShell()
+			spec.PreviousTarget = rec.sshTarget
 			machine.paneMu.Unlock()
 		} else {
 			spec.Reattach = rec.reconnectShell()
@@ -628,6 +634,18 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 				paneRecord.bindingGeneration = generation
 			}
 		})
+		if openingGeneration != 0 {
+			BindPaneConnection(ctx, openingGeneration)
+			ctx = context.WithValue(ctx, paneOpeningGenerationKey{}, openingGeneration)
+		}
+		ctx = context.WithValue(ctx, paneTargetKey{}, func(target ssh.DialTarget) {
+			machine.paneMu.Lock()
+			defer machine.paneMu.Unlock()
+			if machine.paneRecords[params.PaneID] == paneRecord && bindCtx.Err() == nil {
+				paneRecord.sshTarget = &target
+			}
+		})
+
 	}
 	// takenBack records what the opener's dial answered for the rollback
 	// below: only a shell this open MADE is its to end.
@@ -1760,7 +1778,7 @@ const maxShellPinRunes = 32
 // epoch is a press about a state nobody named — and neither may be null.
 func validatePaneReconnectRaw(raw json.RawMessage) string {
 	var p paneReconnectParams
-	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch"); msg != "" {
+	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch", "action"); msg != "" {
 		return msg
 	}
 	if msg := requireFields(raw, "paneId", "connectionEpoch"); msg != "" {
@@ -1774,6 +1792,9 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 	}
 	if p.ConnectionEpoch < 1 {
 		return "connectionEpoch must be at least 1"
+	}
+	if p.Action != nil && *p.Action != "open-plain" {
+		return "action must be open-plain"
 	}
 	return ""
 }

@@ -146,11 +146,13 @@ const (
 )
 
 type Config struct {
-	Kind   Kind
-	Cwd    string
-	Host   string
-	Local  *pty.Config
-	Remote *ssh.ConnectConfig
+	Kind           Kind
+	Cwd            string
+	Host           string
+	Local          *pty.Config
+	Remote         *ssh.ConnectConfig
+	PlainSSH       *proto.PlainSSHLaunch
+	PlainSSHReason string
 	// Cols/Rows/XPixel/YPixel are the geometry the opening CLIENT REPORTED
 	// (nocx-eidfb.1). They are a measurement, not an instruction: only a
 	// webview knows its own font metrics and pane geometry, so the client

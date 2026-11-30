@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
@@ -1252,5 +1253,33 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 	})
 	if len(out.all()) != before {
 		t.Fatalf("refused malformed knownHosts events still emitted snapshots: before=%d after=%d", before, len(out.all()))
+	}
+}
+
+func TestSelectPlainPublishesBeforeAndAfterAdoptionAndFencesTheOldBinding(t *testing.T) {
+	d, out := newDriver(t)
+	before := d.Bind("pane-1", "conn-a")
+	if !d.SelectPlain("pane-1", before, hostconn.PlainReasonIdentityAgent) {
+		t.Fatal("current binding refused system SSH")
+	}
+	first := out.last()
+	if first.Transport.State != "plain" || first.Transport.Reason != hostconn.PlainReasonIdentityAgent ||
+		first.SessionID != "" || first.Quality != nil || first.Reconnect != nil ||
+		first.Helper.State != panedriver.HelperUnavailable || first.Helper.Reason != "plain-ssh" ||
+		first.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("before spawn: %+v", first)
+	}
+	id, gen, ok := d.PlainBinding("pane-1", before)
+	if !ok || gen == before {
+		t.Fatalf("process binding: %q/%d, %v", id, gen, ok)
+	}
+	d.ShellFailed(t.Context(), "pane-1", before, -1, "late refusal", nil, false)
+	apply(d, opening(19, "tcp"))
+	if got := out.last(); got.ConnectionEpoch != first.ConnectionEpoch {
+		t.Fatalf("old binding changed the process state: %+v", got)
+	}
+	d.AdoptSession("pane-1", id, "process-session", "instance-1", gen)
+	if got := out.last(); got.SessionID != "process-session" || got.Transport.State != "plain" {
+		t.Fatalf("adopted process: %+v", got)
 	}
 }

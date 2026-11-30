@@ -1363,6 +1363,28 @@ func (s *sqliteContent) WorkspaceForPane(ctx context.Context, paneID string) (st
 	return workspaceID, err
 }
 
+// SSHRouteForPane reads a pane's stored profile and route for restore.
+func (s *sqliteContent) SSHRouteForPane(ctx context.Context, paneID string) (*SessionRoute, error) {
+	row, err := paneByID(ctx, s.conn(ctx), paneID)
+	if err != nil {
+		return nil, err
+	}
+	if row.SSHHost == nil {
+		return nil, nil
+	}
+	route := &SessionRoute{Host: *row.SSHHost}
+	if row.ProfileID != nil {
+		route.ProfileID = *row.ProfileID
+	}
+	if row.SSHPort != nil {
+		route.Port = *row.SSHPort
+	}
+	if row.SSHUser != nil {
+		route.User = *row.SSHUser
+	}
+	return route, nil
+}
+
 // TabForPane is the rung between PaneCwd and WorkspaceForPane: the tab a pane
 // is in, read from the pane's own row (a pane has one edge, and this is it).
 //

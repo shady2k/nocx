@@ -30,6 +30,18 @@ type resolvedConfig struct {
 // resolveConfig merges ~/.ssh/config values (via the injected ConfigResolver)
 // with explicit ConnectOptions. Precedence: explicit option > config file > default.
 func (rc *RealClient) resolveConfig(ctx context.Context, host string, cfg *ConnectConfig) (*resolvedConfig, error) {
+	alias := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		alias = h
+	}
+	hostCfg, err := rc.configResolver.ResolveConfig(ctx, alias)
+	if err != nil {
+		hostCfg = nil
+	}
+	return mergeHostConfig(host, cfg, hostCfg), nil
+}
+
+func mergeHostConfig(host string, cfg *ConnectConfig, hostCfg *HostConfig) *resolvedConfig {
 	resolvedHost, resolvedPort := host, 22
 	hostHasExplicitPort := false
 	if h, p, err := net.SplitHostPort(host); err == nil {
@@ -46,12 +58,7 @@ func (rc *RealClient) resolveConfig(ctx context.Context, host string, cfg *Conne
 		port:     resolvedPort,
 	}
 
-	// Resolve ~/.ssh/config directives via the injected resolver. On error, the
-	// resolver has already logged a one-time warning and returned degraded
-	// values — do NOT use those degraded values (they would overwrite the
-	// explicit host:port).
-	hostCfg, rcErr := rc.configResolver.ResolveConfig(ctx, resolvedHost)
-	if rcErr == nil && hostCfg != nil {
+	if hostCfg != nil {
 		if hostCfg.HostName != "" {
 			resolved.hostName = hostCfg.HostName
 		}
@@ -84,7 +91,7 @@ func (rc *RealClient) resolveConfig(ctx context.Context, host string, cfg *Conne
 		resolved.keyAlgos = cfg.KeyExchanges
 	}
 
-	return resolved, nil
+	return resolved
 }
 
 // currentUser is the login name to use when nothing names one, resolved the way

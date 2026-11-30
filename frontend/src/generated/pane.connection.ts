@@ -10,7 +10,7 @@
  */
 
 /**
- * The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; no producer in this stage emits it, and the enum is the contract the later carrier fills.
+ * The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; the reason identifies why it was selected.
  */
 export type PaneConnection = {
   [k: string]: unknown
@@ -51,6 +51,7 @@ export type PaneConnection = {
           | 'install-failed'
           | 'exec-forbidden'
           | 'version-mismatch'
+          | 'plain-ssh'
           | 'connection'
         action: 'none'
       }
@@ -172,6 +173,15 @@ export type PaneConnection = {
       }
     | {
         state: 'plain'
+        reason:
+          | 'typed-option'
+          | 'proxy-command'
+          | 'proxy-jump-unresolvable'
+          | 'certificate-file'
+          | 'pkcs11-provider'
+          | 'identity-agent'
+          | 'sk-identity-file'
+          | 'user-requested'
         stateMs: number
       }
   /**

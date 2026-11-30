@@ -300,9 +300,15 @@ test('a submit during a plain sh startup stays in the composer until the person 
     // The shell may start; the queue must not write the line.
     writeFileSync(holdPath, '')
 
-    const logLine = () => fixture.lines().find((line) => line.startsWith('INPUTLOG=')) ?? ''
-    await expect.poll(logLine, { timeout: 60_000 }).not.toBe('')
-    const logPath = logLine().slice('INPUTLOG='.length).split(' ')[0]
+    const logLine = (kind: string) =>
+      fixture
+        .lines()
+        .filter((line) => line.startsWith('INPUTLOG=') && line.endsWith(` KIND=${kind}`))
+        .at(-1) ?? ''
+    await expect.poll(() => logLine('exec'), { timeout: 60_000 }).not.toBe('')
+    await expect.poll(() => logLine('shell'), { timeout: 60_000 }).not.toBe('')
+    const execPath = logLine('exec').slice('INPUTLOG='.length).split(' ')[0]
+    const shellPath = logLine('shell').slice('INPUTLOG='.length).split(' ')[0]
     // THE SETTLED PLAIN, from the pane's own frame: the candidate that could
     // never prove has failed, and the head names why the blocks are not there.
     // A card here would be the hidden candidate's failure announced on the
@@ -315,12 +321,13 @@ test('a submit during a plain sh startup stays in the composer until the person 
     // THE LINE IS STILL THE PERSON'S: no prompt mark is coming, so the queue
     // returned it to the composer, and the far side read nothing.
     await expect(editor).toHaveText(LINE)
-    expect(bootstrapFramesEnd(readFileSync(logPath))).not.toBeNull()
-    const framesEnd = bootstrapFramesEnd(readFileSync(logPath))!
+    expect(bootstrapFramesEnd(readFileSync(execPath))).not.toBeNull()
+    const framesEnd = bootstrapFramesEnd(readFileSync(execPath))!
     expect(
-      readFileSync(logPath).subarray(framesEnd).toString('utf8'),
+      readFileSync(execPath).subarray(framesEnd).toString('utf8'),
       'the line reached the far pty before the person submitted after the prompt',
     ).toBe('')
+    expect(readFileSync(shellPath).length).toBe(0)
 
     // The restored draft owns the keyboard even after a click on live output.
     // Keep typing as a person would: the suffix must extend that draft, not
@@ -329,10 +336,11 @@ test('a submit during a plain sh startup stays in the composer until the person 
     await page.locator(`${PANE} .terminal-live-container`).click()
     await page.keyboard.type(suffix)
     await expect(editor).toHaveText(`${LINE}${suffix}`)
-    expect(readFileSync(logPath).subarray(framesEnd).toString('utf8')).toBe('')
+    expect(readFileSync(execPath).subarray(framesEnd).toString('utf8')).toBe('')
+    expect(readFileSync(shellPath).length).toBe(0)
     await page.keyboard.press('Enter')
     await expect
-      .poll(() => readFileSync(logPath).subarray(framesEnd).toString('utf8'), {
+      .poll(() => readFileSync(shellPath).toString('utf8'), {
         timeout: 60_000,
         intervals: [200],
       })
@@ -345,11 +353,12 @@ test('a submit during a plain sh startup stays in the composer until the person 
     await page.keyboard.type(rawLine)
     await page.keyboard.press('Enter')
     await expect
-      .poll(() => readFileSync(logPath).subarray(framesEnd).toString('utf8'), {
+      .poll(() => readFileSync(shellPath).toString('utf8'), {
         timeout: 60_000,
         intervals: [200],
       })
       .toBe(`${LINE}${suffix}\r${rawLine}\r`)
+    expect(readFileSync(execPath).subarray(framesEnd).toString('utf8')).toBe('')
   } finally {
     try {
       if (profileId !== null) {

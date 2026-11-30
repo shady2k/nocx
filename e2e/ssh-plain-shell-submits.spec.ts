@@ -121,6 +121,12 @@ function submitsIn(logPath: string): string[] | null {
   return all.subarray(framesEnd).toString('utf8').split('\r')
 }
 
+/** The plain login shell has no launcher bootstrap frames: read its raw bytes,
+ *  splitting on the CRs from unbracketed paste newlines and the final Enter. */
+function shellSubmitsIn(logPath: string): string[] {
+  return readFileSync(logPath).toString('utf8').split('\r')
+}
+
 test('an ssh pane on a non-integrated sh writes none of its held submits before its prompt', async ({
   page,
 }) => {
@@ -235,17 +241,20 @@ test('an ssh pane on a non-integrated sh writes none of its held submits before 
     writeFileSync(holdPath, '')
     // The far program's own record of what arrived, announced by the fixture
     // as soon as the channel it records starts.
+    const logLine = (kind: string) =>
+      fixture
+        .lines()
+        .filter((line) => line.startsWith('INPUTLOG=') && line.endsWith(` KIND=${kind}`))
+        .at(-1) ?? ''
+    await expect.poll(() => logLine('exec'), { timeout: 60_000 }).not.toBe('')
     await expect
-      .poll(() => fixture.lines().find((line) => line.startsWith('INPUTLOG=')) ?? '', {
+      .poll(() => logLine('shell'), {
         timeout: 60_000,
-        message: 'the fixture never announced an input log for the ssh pane',
+        message: 'the fixture never announced the plain shell channel (KIND=shell)',
       })
       .not.toBe('')
-    const logPath = fixture
-      .lines()
-      .find((line) => line.startsWith('INPUTLOG='))!
-      .slice('INPUTLOG='.length)
-      .split(' ')[0]
+    const execPath = logLine('exec').slice('INPUTLOG='.length).split(' ')[0]
+    const shellPath = logLine('shell').slice('INPUTLOG='.length).split(' ')[0]
     // THE SETTLED PLAIN, from the pane's own frame: the candidate that could
     // never prove has failed, and the head names why the blocks are not there.
     // A card here would be the hidden candidate's failure announced on the
@@ -262,9 +271,17 @@ test('an ssh pane on a non-integrated sh writes none of its held submits before 
         message: 'the composer does not hold the lines the queue could not deliver',
       })
       .toEqual([...lines])
-    // And the far shell read NOTHING after its own bootstrap frames.
+    // The candidate received nothing after its frames, and the plain shell
+    // received no bytes at all: its channel has no bootstrap frames.
+    await expect
+      .poll(() => submitsIn(execPath), {
+        timeout: 60_000,
+        message: 'the hidden integrated candidate received user lines after its bootstrap frames',
+      })
+      .toEqual([''])
+    expect(readFileSync(shellPath).length).toBe(0)
     expect(
-      submitsIn(logPath),
+      shellSubmitsIn(shellPath),
       'the plain sh received bytes before its prompt — the cooked pty the ' +
         'queue must not write into',
     ).toEqual([''])
@@ -275,14 +292,20 @@ test('an ssh pane on a non-integrated sh writes none of its held submits before 
     await editor.click()
     await editor.press('Enter')
     await expect
-      .poll(() => submitsIn(logPath), {
+      .poll(() => shellSubmitsIn(shellPath), {
         timeout: 60_000,
         message:
-          `the plain sh has not received the five lines after the bootstrap frames: ` +
-          `${JSON.stringify(submitsIn(logPath))} for ${JSON.stringify(lines)}, ` +
+          `the plain sh has not received the five lines: ` +
+          `${JSON.stringify(shellSubmitsIn(shellPath))} for ${JSON.stringify(lines)}, ` +
           'want each line and its own Enter',
       })
       .toEqual([...lines, ''])
+    await expect
+      .poll(() => submitsIn(execPath), {
+        timeout: 60_000,
+        message: 'the hidden integrated candidate received user lines after its bootstrap frames',
+      })
+      .toEqual([''])
   } finally {
     try {
       if (profileId !== null) {

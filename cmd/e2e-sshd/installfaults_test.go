@@ -51,9 +51,9 @@ func (c *handleObservationChannel) Write(p []byte) (int, error) {
 
 func sftpTestFrame(kind byte, id uint32, value string) []byte {
 	body := append([]byte{kind}, binary.BigEndian.AppendUint32(nil, id)...)
-	body = binary.BigEndian.AppendUint32(body, uint32(len(value)))
+	body = binary.BigEndian.AppendUint32(body, uint32(len(value))) // #nosec G115 -- test fixture values are short path and handle literals
 	body = append(body, value...)
-	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...) // #nosec G115 -- test fixture bodies contain only short literals
 }
 
 func TestRetireRefusingSFTPObservesHandleBeforeDelivery(t *testing.T) {

@@ -3297,6 +3297,102 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  // nocx-oalo1.8.8 (ALX-2189): the quiet swap rebinds while a startup submit
+  // is still held. Nothing settles the old bind — the integrated shell was
+  // proved before the swap, so no `conventional` fact and no prompt for the
+  // OLD bind ever arrives — and replacing the bind object used to drop its
+  // `held` queue with it. The line is the person's: it must come back to the
+  // composer, and it must never be written into the shell that replaced it.
+  it('a startup submit comes back to the composer across a quiet swap, and the next Enter sends it once', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const line = 'echo survives-the-quiet-swap'
+    try {
+      content.setVisible(true)
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+
+      ed.insertText(line)
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // Held: the composer gave the line up and nothing reached the pty.
+      expect(ed.getDoc()).toBe('')
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+
+      // The backend's quiet swap, through the observation alone (no
+      // pane.opened travels for it): plain was on screen, the proved
+      // candidate is now.
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      const promoted = makeSession({ awaitsIntegration: true })
+      promoted.sessionId = 'promoted-shell'
+      client._sessions.push(promoted)
+      client._addLiveSession({
+        sessionId: 'promoted-shell',
+        instanceId: CONNECTION_INSTANCE,
+        sessionEpoch: 1,
+        paneId: paneIdOf(content),
+        replayFrom: 0,
+        attached: false,
+      })
+      publishConnection(client, content, {
+        sessionId: 'promoted-shell',
+        transport: { state: 'connected', stateMs: 10, plainShells: 0 },
+        attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+      })
+
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe('promoted-shell'))
+      // The line is the draft again — not the new session's input.
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(line))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(promoted.send).not.toHaveBeenCalled()
+
+      // The proved shell says so, as the backend's replay does for a rebind.
+      integrationHandler(
+        client,
+        promoted,
+      )({
+        sessionId: 'promoted-shell',
+        status: 'integrated',
+        shell: '/bin/zsh',
+      })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: 'promoted-shell',
+        lane: 'lane-quiet-swap',
+        lifecycle: 'prompt_ready',
+        domain: 'd-quiet-swap',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      expect(ed.getDoc()).toBe(line)
+
+      // The person presses Enter once, at the prompt they can see.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', line, 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(promoted.send).not.toHaveBeenCalled()
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
   it.each(['before-settlement', 'after-settlement'] as const)(
     'submits the restored startup draft exactly once with attachment %s',
     async (attachmentOrder) => {

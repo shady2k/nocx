@@ -5778,6 +5778,17 @@ export class TerminalContent extends BasePaneContent {
     this._detachSessionWiring()
     this._sessionExited = false
     this._discardQueuedIntents()
+    // A LINE HELD FOR THE BIND THIS CALL REPLACES GOES BACK TO THE PERSON NOW
+    // (ALX-2189; review round 4). The replacement drops the old object's
+    // `held` queue with it, and a quiet swap rebinds this way with no fact
+    // between the submit and the bind — an integrated shell that was proved
+    // before the bind replaced the plain one, so nothing ever settles the old
+    // bind. Settling first runs the one owner of "give the held lines back"
+    // against the object that holds them; carrying them into the new object,
+    // or writing them into the session that replaced it, is exactly what
+    // round 4 forbids. This call site is the one owner of the replacement
+    // (AD-8), which is why the settle belongs here and not in the swap.
+    this._settleDeferredShellSubmissions()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`

@@ -38,7 +38,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { expect, appReadyForInput, promptReady, resolveBackend, test } from './harness'
+import { expect, appReadyForInput, resolveBackend, test } from './harness'
 import { readStand } from './stand'
 import {
   hostKeyFingerprint,
@@ -145,20 +145,39 @@ test('a submit queued during an ssh open waits for the shell’s prompt (nocx-ev
     // been written into the cooked tty before the prompt, this would name it.
     await expect(pane).toContainText('EARLY:<none>', { timeout: 120_000 })
 
-    // The prompt arrives, and only then does the queued line run.
-    await promptReady(page)
+    // THE PLAIN SHELL WON THE RACE, so the proved shell behind it is swapped in
+    // quietly once it has finished — the pane's own `data-attempt` is the fact
+    // that says which shell it shows (design §5.2). The held line is never
+    // written into either: it is the person's draft again, in the shell that
+    // replaced the one it was held for (ALX-2189).
+    const head = pane.locator('[data-testid="connection-head"]')
+    await expect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 180_000 })
+    await expect(editor).toBeVisible()
+    await expect(editor).toHaveText(LINE)
+    await editor.focus()
+
+    // ONLY NOW, at a prompt that has been proved ready, does the line run — one
+    // explicit Enter, counted exactly once by the far side's input log below.
+    await editor.press('Enter')
     const block = pane.locator('.cmd-block', { hasText: 'after-the-prompt' })
     await expect(block.first()).toBeVisible({ timeout: 60_000 })
 
-    // And the far side received exactly the typed line and its Enter, after the
-    // bootstrap frames.
-    const logLine = fixture.lines().find((line) => line.startsWith('INPUTLOG='))
-    expect(logLine, 'the fixture never announced an input log').toBeDefined()
-    const logPath = logLine!.slice('INPUTLOG='.length).split(' ')[0]
+    // THE FAR SIDE'S TWO CHANNELS ARE NOT INTERCHANGEABLE
+    // (cmd/e2e-sshd/main.go, startCommand): the launcher's is `KIND=exec` —
+    // it writes the bootstrap frames and then execs the integrated shell —
+    // and the plain login shell's is `KIND=shell`. Reading "the first
+    // announced" is reading the order the fixture happened to start them in,
+    // so the channel the line belongs to is named.
+    const launcherLine = fixture
+      .lines()
+      .filter((line) => line.startsWith('INPUTLOG=') && line.endsWith(' KIND=exec'))
+      .at(-1)
+    expect(launcherLine, 'the fixture never announced the launcher channel').toBeDefined()
+    const launcherPath = launcherLine!.slice('INPUTLOG='.length).split(' ')[0]
     await expect
       .poll(
         () => {
-          const all = readFileSync(logPath)
+          const all = readFileSync(launcherPath)
           const end = bootstrapFramesEnd(all)
           if (end === null) return null
           return all.subarray(end).toString('utf8')
@@ -166,6 +185,31 @@ test('a submit queued during an ssh open waits for the shell’s prompt (nocx-ev
         { timeout: 60_000, intervals: [200] },
       )
       .toBe(`${LINE}\r`)
+
+    // AND THE PLAIN SHELL RECEIVED NOTHING AT ALL — the other half of "no
+    // early input", said by the fixture rather than inferred from the pane.
+    // Its channel may be announced after the swap, so the wait for that line
+    // IS part of the check: an absence never announced is not a fact.
+    await expect
+      .poll(
+        () => {
+          const line = fixture
+            .lines()
+            .filter(
+              (candidate) => candidate.startsWith('INPUTLOG=') && candidate.endsWith(' KIND=shell'),
+            )
+            .at(-1)
+          if (line === undefined) return -1
+          const path = line.slice('INPUTLOG='.length).split(' ')[0]
+          return readFileSync(path).length
+        },
+        {
+          timeout: 60_000,
+          intervals: [200],
+          message: 'the plain shell channel was never announced, or it received input',
+        },
+      )
+      .toBe(0)
   } finally {
     try {
       if (profileId !== null) {

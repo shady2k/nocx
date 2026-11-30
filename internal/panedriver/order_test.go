@@ -539,6 +539,65 @@ func TestMaxSessionsClosesTheUnprovenCandidateThenOpensPlain(t *testing.T) {
 	})
 }
 
+// TestAFailedFirstChannelWithARefusedPlainIsNoChannel is design §5.2's
+// no-channel state reached from the OTHER side: channel 1 failed before the
+// pause expired, so plainInstead asks for a plain shell with no candidate in
+// hand, and the far side refuses that too. The person must be told the
+// server's own reason — and the order must survive the ask.
+//
+// The second refusal used to be reachable only through fallback (the pause
+// expiring while a candidate was held), which is why a nil candidate on this
+// path crashed the backend instead of answering failed(no-channel): openPlain
+// dereferenced `integrated` before asking whether there was one.
+func TestAFailedFirstChannelWithARefusedPlainIsNoChannel(t *testing.T) {
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	refusal := errors.New("open failed: administratively prohibited")
+	// Channel 1 answers an error rather than a candidate: the attempt never
+	// became a shell, so there is nothing to close and nothing to hold.
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+		return nil, errors.New("the launcher could not start on this host")
+	}
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return nil, refusal }
+	carrier.refused = func(err error) bool { return errors.Is(err, refusal) }
+	log := newAttemptLog()
+	lifetime, endPane := context.WithCancel(context.Background())
+	defer endPane()
+	order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, lifetime, log.publish)
+	order.SignIn()
+
+	// The pause is never spent: channel 1's failure ends the attempt at once.
+	shown, err := order.Run(context.Background())
+	if shown != (panedriver.Shown{}) {
+		t.Fatalf("shown %+v, want no shell", shown)
+	}
+	var noChannel *panedriver.NoChannelError
+	if !errors.As(err, &noChannel) {
+		t.Fatalf("error = %v, want a NoChannelError", err)
+	}
+	if !errors.Is(err, refusal) {
+		t.Fatalf("error = %v, want the server's refusal reachable", err)
+	}
+	got := waitAttempt(t, log, "the no-channel state", func(a panedriver.Attempt) bool {
+		return a.Shown == panedriver.ShownNone && a.Candidate == panedriver.CandidateFailed
+	})
+	if want := "no-channel: open failed: administratively prohibited"; got.Reason != want {
+		t.Fatalf("reason = %q, want %q", got.Reason, want)
+	}
+	// ONE MORE ASK is the design's, and it stays: the refusal that ends the
+	// order is the second one.
+	plains := 0
+	for _, action := range carrier.actionsSeen() {
+		if action == "plain" {
+			plains++
+		}
+	}
+	if plains != 2 {
+		t.Fatalf("the plain channel was asked for %d times, want 2 (the refusal and one more ask): %v",
+			plains, carrier.actionsSeen())
+	}
+}
+
 // TestASecondRefusalIsTheNoChannelState is the end of the MaxSessions path: the
 // server refuses both, and the pane is told so with the server's own words
 // rather than a second silent fallback.

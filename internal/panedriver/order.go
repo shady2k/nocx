@@ -392,7 +392,13 @@ func (o *Order) openPlain(ctx context.Context, integrated *Candidate) (Candidate
 		return nil, false, err
 	}
 	closed := false
-	if *integrated != nil {
+	// THE CALLER MAY HAVE NO CANDIDATE AT ALL (design §5.2): plainInstead
+	// reaches here when channel 1 answered an error rather than a shell, and
+	// the only candidate still held when plain is refused is the one that
+	// covers the slot. Dereferencing a nil one crashed the backend on exactly
+	// the path this function exists to end — the second refusal, which the
+	// person must read as failed(no-channel).
+	if integrated != nil && *integrated != nil {
 		// A candidate that has already proved itself never reaches here: Run
 		// adopts it the moment it is ready, so the only candidate still held
 		// when plain is refused is an unproven one whose session slot is the

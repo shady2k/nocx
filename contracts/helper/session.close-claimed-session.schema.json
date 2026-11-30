@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.close-claimed-session.schema.json",
+  "title": "HelperSessionCloseClaimedSessionResult",
+  "description": "One of three answers about the spawn a durable claim recorded, and the three are DIFFERENT FACTS rather than degrees of one. `closed` is a session this key resolved to in this generation, ended by this request. `absent` is a key under which no request is running in this generation — the spawn never arrived, failed, or its session was closed and the key released — and it may be said only after an in-flight spawn has finished, never in a race with one. `unknown` is this helper declining to judge: another generation, a wait that ran out while a spawn was in flight, or a session somebody else was already closing. Only `closed` and `absent` are final; `unknown` never licenses dropping a claim.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outcome"],
+  "properties": {
+    "outcome": {
+      "description": "Which of the three answers this is. Always present: a caller guessing it from an empty object would be reading its own hope.",
+      "type": "string",
+      "enum": ["closed", "absent", "unknown"]
+    }
+  }
+}

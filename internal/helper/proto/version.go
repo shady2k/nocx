@@ -499,4 +499,16 @@ package proto
 // Version 39 adds shellReady to the SSH connection event and table. An older
 // coordinator rejects the new field, and a coordinator waiting for it cannot
 // infer readiness from an older helper's plain-shell protection count.
-const Version = "39"
+//
+// This is 40 rather than 39 because the session service grew an OP
+// (nocx-oalo1.8.7): `close-claimed-session`, which settles the spawn a durable
+// claim recorded by the idempotency key that claim was written under. A
+// 39-helper answers `unknown_op`, and that is the sentence a coordinator
+// already reads as "this machine's helper is older than this app" — the claim
+// is then left standing for a later start, which is the conservative answer
+// and the only one that cannot close somebody else's shell. The number moves
+// because a generation whose closed set of ops differs is a generation that
+// disagrees about what the wire carries, and the rule every bump above states
+// applies unchanged: the generation is published, installs land beside one
+// another, and hello — not discovery — is where the disagreement is settled.
+const Version = "40"

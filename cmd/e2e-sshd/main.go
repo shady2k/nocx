@@ -1317,10 +1317,18 @@ func startSFTP(ch gossh.Channel, st *sessionState) {
 		return
 	}
 	var link io.ReadWriteCloser = &pacedSFTP{Channel: ch}
-	if st.faults.installFault == installFaultDiskFull {
+	switch st.faults.installFault {
+	case installFaultDiskFull:
 		// The fault sits above the pacing and below the server: the bytes still
 		// arrive at the paced rate, and the server never sees a write.
 		link = newDiskFullSFTP(link)
+	case installFaultRefuseRetire:
+		// The refusal sits in the same place but judges the request: the
+		// retirement's write and rename of an installer-era target are answered
+		// as a read-only mount, and everything else — the bundle publish, the
+		// launch carrier, reads and stats — is served untouched
+		// (installfaults.go's retireRefusingSFTP).
+		link = newRetireRefusingSFTP(link, accountHome())
 	}
 	srv, err := sftp.NewServer(link, sftp.WithServerWorkingDirectory(accountHome()))
 	if err != nil {

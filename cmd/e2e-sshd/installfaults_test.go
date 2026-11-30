@@ -190,6 +190,156 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	}
 }
 
+// TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse
+// is the premise of C15's HELLO-then-refused row: a host where the
+// installer-era loader cannot be replaced while its shell, its bundle publish
+// and every other SFTP request still work. The retirement writes a synced
+// temporary file and renames it onto the target, so BOTH halves are staged: a
+// write to the target and a rename onto it are refused as a read-only path, and
+// a write anywhere else under `.nocx` — the bundle, the carrier, the helper —
+// goes through.
+func TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse(t *testing.T) {
+	home := homeWithAccount(t)
+	target := filepath.Join(home, ".nocx", "shell-integration.bash")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatalf("create the integration directory: %v", err)
+	}
+	legacy := "#!/bin/sh\n# the installer-era loader, generation 43\n"
+	if err := os.WriteFile(target, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed the installer-era loader: %v", err)
+	}
+
+	addr, hostKey, userSigner := startFixtureWithFaults(t, serverFaults{installFault: installFaultRefuseRetire})
+	client := dial(t, addr, hostKey, userSigner)
+	fs, err := sftp.NewClient(client)
+	if err != nil {
+		t.Fatalf("open the sftp subsystem: %v", err)
+	}
+	t.Cleanup(func() { _ = fs.Close() })
+
+	// denied accepts the refusal in the shapes pkg/sftp hands it back: a
+	// StatusError for a code it does not normalise, its own sentinel, and
+	// os.ErrPermission, which is what it maps SSH_FX_PERMISSION_DENIED to (it
+	// drops the server's sentence there, so the sentence is checked
+	// case-insensitively).
+	denied := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s was accepted on a host that refuses to replace the loader", what)
+		}
+		var status *sftp.StatusError
+		switch {
+		case errors.As(err, &status):
+			if status.FxCode() != sftp.ErrSSHFxPermissionDenied {
+				t.Fatalf("%s answered %v (code %d); a read-only path answers SSH_FX_PERMISSION_DENIED",
+					what, err, status.Code)
+			}
+		case errors.Is(err, sftp.ErrSSHFxPermissionDenied), errors.Is(err, os.ErrPermission):
+			// The library's own mapped error (it normalises the status to
+			// os.ErrPermission): the code is the assertion, and the sentence
+			// below is what a person reads.
+		default:
+			t.Fatalf("%s was refused as %v; want SSH_FX_PERMISSION_DENIED, which is how a mount answers", what, err)
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+			t.Fatalf("%s says %q; the server's own sentence for EACCES is Permission denied", what, err)
+		}
+	}
+	unchanged := func() {
+		t.Helper()
+		body, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read the loader target: %v", err)
+		}
+		if string(body) != legacy {
+			t.Fatalf("the loader target changed to %q; the refusal must leave the file alone", body)
+		}
+	}
+
+	// 1. A WRITE to the target, on a handle opened for writing WITHOUT
+	// truncation: the file's bytes are the retirement's to replace, and the
+	// mount is what says no.
+	handle, err := fs.OpenFile(target, os.O_WRONLY)
+	if err != nil {
+		t.Fatalf("opening the loader target for writing must be allowed; the write is what a mount refuses: %v", err)
+	}
+	_, writeErr := handle.Write([]byte("a replacement the retirement wanted to put here"))
+	_ = handle.Close()
+	denied("a write to the loader target", writeErr)
+	unchanged()
+
+	// 2. The retirement's own shape: the staged temporary file writes fine, and
+	// the RENAME onto the target is refused.
+	staged := filepath.Join(home, ".nocx", "tmp", "retired-shell-integration.bash.abc")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
+		t.Fatalf("create the staging directory: %v", err)
+	}
+	stage, err := fs.Create(staged)
+	if err != nil {
+		t.Fatalf("the staged file must be creatable: %v", err)
+	}
+	if _, err := stage.Write([]byte("retired stub")); err != nil {
+		t.Fatalf("the staged write must be served: %v", err)
+	}
+	if err := stage.Close(); err != nil {
+		t.Fatalf("close the staged file: %v", err)
+	}
+	denied("a rename onto the loader target", fs.Rename(staged, target))
+	unchanged()
+
+	// 3. Everything else under `.nocx` is served: the bundle publish writes the
+	// generation files this way, and the launch carrier is written the same.
+	other := filepath.Join(home, ".nocx", "integration", "gen-1", "nocx.bash")
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatalf("create the generation directory: %v", err)
+	}
+	payload := "# the published generation\n"
+	bundle, err := fs.Create(other)
+	if err != nil {
+		t.Fatalf("the bundle write must be served: %v", err)
+	}
+	if _, err := bundle.Write([]byte(payload)); err != nil {
+		t.Fatalf("the bundle write must be served: %v", err)
+	}
+	if err := bundle.Close(); err != nil {
+		t.Fatalf("close the bundle file: %v", err)
+	}
+	back, err := fs.Open(other)
+	if err != nil {
+		t.Fatalf("read the bundle back: %v", err)
+	}
+	got, err := io.ReadAll(back)
+	_ = back.Close()
+	if err != nil || string(got) != payload {
+		t.Fatalf("the bundle read back %q (err %v), want %q", got, err, payload)
+	}
+
+	// 4. The read side is the host's: the untouched loader is still served.
+	loader, err := fs.Open(target)
+	if err != nil {
+		t.Fatalf("the loader must still be readable: %v", err)
+	}
+	body, err := io.ReadAll(loader)
+	_ = loader.Close()
+	if err != nil || string(body) != legacy {
+		t.Fatalf("the loader read back %q (err %v), want %q", body, err, legacy)
+	}
+
+	// 5. And the session the same host grants still runs what the person types.
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	out, err := sess.Output("printf 'RAN%s' \"$((6*7))\"")
+	if err != nil {
+		t.Fatalf("the shell on a host that refuses the retirement failed: %v", err)
+	}
+	if string(out) != "RAN42" {
+		t.Fatalf("the shell printed %q, want %q", out, "RAN42")
+	}
+}
+
 // TestParseInstallFault_RefusesAModeItDoesNotKnow keeps the switch honest: a
 // typo must fail the run rather than stage no fault and leave a spec asserting
 // about a host nobody has.

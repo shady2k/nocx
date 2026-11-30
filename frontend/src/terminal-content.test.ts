@@ -5924,6 +5924,89 @@ describe('lifecycle kernel transition table (ADR-0024 §6)', () => {
   })
 })
 
+// The prototype supplies the two already-open handles and routes the clean
+// exit to a rebind. The real pane still owns the grid, input and prompt focus.
+it('parking prototype restores the same local prompt after the remote shell exits', async () => {
+  const client = makeClient()
+  const { content, ed, tab, teardown } = await mountTerminal(
+    makeClipboard(),
+    { attachToDocument: true },
+    client,
+  )
+  const local = sessionOf(content)
+  const remote = makeSession()
+  const prototype = content as unknown as {
+    _bindSession(signal: AbortSignal, mode: 'rebind'): Promise<string>
+    _sessionExited: boolean
+  }
+  const bind = async (handle: SessionFake): Promise<void> => {
+    // This fixture returns a pre-existing handle at the open seam shared by
+    // both branch bases. The production stack will supply the result of attach.
+    client.openSession.mockResolvedValueOnce(handle)
+    prototype._sessionExited = false
+    expect(await prototype._bindSession(new AbortController().signal, 'rebind')).toBe('bound')
+    expect(sessionOf(content)).toBe(handle)
+  }
+
+  try {
+    tab.setActive(true)
+    local.fireScreenFrame(screenFrame(1, ['local prompt']))
+    await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('local prompt'))
+
+    await bind(remote)
+    remote.fireScreenFrame(screenFrame(2, ['remote prompt']))
+    await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('remote prompt'))
+    local.fireScreenFrame(screenFrame(3, ['parked local output']))
+    expect(paneScreen()?.rows[0]).toBe('remote prompt')
+    expect(local.close).not.toHaveBeenCalled()
+
+    let restoration: Promise<void> | undefined
+    tab.onCloseRequested = () => {
+      restoration = bind(local)
+    }
+    const exit = remote.onExit.mock.calls[0]?.[0] as (event: {
+      sessionId: string
+      cause: 'exited'
+      status: number
+    }) => void
+    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0 })
+    expect(restoration).toBeDefined()
+    await restoration
+
+    local.fireScreenFrame(screenFrame(3, ['parked local output', 'local prompt']))
+    await vi.waitFor(() =>
+      expect(paneScreen()?.rows.slice(0, 2)).toEqual(['parked local output', 'local prompt']),
+    )
+    remote.fireScreenFrame(screenFrame(99, ['late remote frame']))
+    expect(paneScreen()?.rows[1]).toBe('local prompt')
+
+    local.intent.mockClear()
+    remote.intent.mockClear()
+    content.focus()
+    await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
+    typeIntoPane(content, 'x')
+    await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+    expect(remote.intent).not.toHaveBeenCalled()
+
+    const promptSubscription = client.dispatcher.subscribe.mock.calls
+      .filter(([method]) => method === 'lifecycle.changed')
+      .pop()
+    const deliverPrompt = promptSubscription?.[1] as (event: unknown) => void
+    deliverPrompt({
+      sessionId: local.sessionId,
+      lane: 'parked-local',
+      lifecycle: 'prompt_ready',
+      domain: 'local',
+      epoch: 1,
+    })
+    await vi.waitFor(() => expect(ed.rootContains(document.activeElement)).toBe(true))
+    expect(tab.pane.isConnected).toBe(true)
+    expect(local.close).not.toHaveBeenCalled()
+  } finally {
+    teardown()
+  }
+})
+
 describe('the lifecycle fact wires editor ownership (ADR-0024 §6)', () => {
   // The registration seam, which is the half of nocx-upqz the renderer owns:
   // the shell can authenticate while session.open is still dialing, and the

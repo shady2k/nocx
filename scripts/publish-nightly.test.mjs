@@ -20,6 +20,7 @@ import {
   attest,
   authorize,
   nextVersion,
+  compareVersions,
   buildNumberOf,
   datedNightlyTags,
   isDatedNightly,
@@ -324,21 +325,122 @@ test('wrong stamped version refuses', (t) => {
   const { input } = fixture(t)
   assert.throws(() => decide({ ...input, version: '0.9.0' }), /version/)
 })
-// THE VERSION COMES FROM THE TAGS (ADR-79b6cy61). After v0.8.0 every
-// nightly is 0.8.1, with no VERSION bump waiting between a release and the
-// next nightly; the tag that promotion creates IS the next input.
-test('nextVersion is the next patch after the highest stable tag, nightly tags excluded', () => {
-  assert.equal(nextVersion(['v0.7.2', 'v0.8.0', 'nightly-20261027-42', 'nightly']), '0.8.1')
-  // Order of the tag list is not a policy: the highest release wins.
-  assert.equal(nextVersion(['v0.8.0', 'v0.7.2', 'v0.6.1']), '0.8.1')
-  // After promotion the SAME rule gives the version after it.
-  assert.equal(nextVersion(['v0.8.1', 'v0.8.0']), '0.8.2')
-  // A nightly-only history names no version at all.
-  assert.throws(() => nextVersion(['nightly', 'nightly-20261027-42']), /no stable release tag/)
-  assert.throws(() => nextVersion([]), /no stable release tag/)
+// THE VERSION COMES FROM THE OPEN MILESTONE (nocx-as4ky.1). The milestone label
+// carries the line a nightly belongs to — `v0-9` is `0.9` — and the patch is the
+// next one after the highest stable tag on THAT line. The line's first nightly is
+// therefore publishable before the release exists, which is what lets the owner
+// try the milestone's work under the number the milestone names. The third
+// argument is the gate's registry: a label that parses but was never registered
+// is not a milestone.
+const MILESTONES = ['v0-8', 'v0-9', 'v0-10']
+test('nextVersion takes major.minor from the open milestone', () => {
+  assert.equal(
+    nextVersion(
+      ['v0.7.2', 'v0.8.0', 'v0.8.1', 'nightly', 'nightly-20261027-42'],
+      'v0-9',
+      MILESTONES,
+    ),
+    '0.9.0',
+  )
+  assert.equal(nextVersion([], 'v0-9', MILESTONES), '0.9.0')
+  // A dated nightly of the same line is not a release: it never advances the patch.
+  assert.equal(
+    nextVersion(['v0.8.1', 'v0.9.0-nightly.202612011200', 'nightly'], 'v0-9', MILESTONES),
+    '0.9.0',
+  )
+})
+
+test('nextVersion advances past the stable tags of the open line and no others', () => {
+  assert.equal(nextVersion(['v0.8.1', 'v0.9.0'], 'v0-9', MILESTONES), '0.9.1')
+  assert.equal(
+    nextVersion(
+      ['v0.9.2', 'v0.8.1', 'v0.9.0', 'v0.9.1', 'v0.9.3-nightly.202612051200'],
+      'v0-9',
+      MILESTONES,
+    ),
+    '0.9.3',
+  )
+  // Order of the tag list is not a policy, and another line's tags are not this
+  // line's history: only 0.10.x advances a 0.10 nightly.
+  assert.equal(nextVersion(['v0.9.9', 'v0.10.0'], 'v0-10', MILESTONES), '0.10.1')
+})
+
+test('a missing or invalid open milestone fails the nightly closed', () => {
+  for (const milestone of [
+    undefined,
+    null,
+    '',
+    'busy-terminal',
+    'v0-8-3',
+    '0.9',
+    'v0.9',
+    'v0-09',
+    'v0-',
+    9,
+  ])
+    assert.throws(
+      () => nextVersion(['v0.8.1'], milestone, MILESTONES),
+      /open milestone/,
+      String(milestone),
+    )
+})
+
+test('an open milestone the gate does not register is refused, like a typo', () => {
+  // `v0-99` parses as a version label and is nobody's milestone: the config's
+  // own list says which labels exist, exactly as check.mjs refuses an
+  // unregistered `currentMilestone`.
+  assert.throws(
+    () => nextVersion(['v0.8.1'], 'v0-99', ['v0-8', 'v0-9']),
+    /not one of the milestone labels/,
+  )
+  for (const labels of [undefined, null, 'v0-9', ['v0-8'], [9]])
+    assert.throws(
+      () => nextVersion(['v0.8.1'], 'v0-9', labels),
+      /not one of the milestone labels/,
+      JSON.stringify(labels),
+    )
+})
+
+test('a version number too large for a double is refused, not rounded', () => {
+  // 9007199254740993 reads back as 9007199254740992, and the patch after
+  // MAX_SAFE_INTEGER is no longer itself. Both would compare as a version
+  // nobody wrote, so both fail closed.
+  assert.throws(
+    () => nextVersion([], 'v9007199254740993-0', ['v9007199254740993-0']),
+    /not an exactly representable version number/,
+  )
+  assert.throws(
+    () => nextVersion(['v0.9.9007199254740991'], 'v0-9', MILESTONES),
+    /no exactly representable successor/,
+  )
+  assert.throws(
+    () => compareVersions('0.9.0', '0.9.9007199254740992'),
+    /not an exactly representable version number/,
+  )
+  assert.throws(() => compareVersions('0.9', '0.9.0'), /is not MAJOR\.MINOR\.PATCH/)
+})
+
+test('version comparison orders by major, then minor, then patch', () => {
+  assert.equal(compareVersions('0.9.0', '0.8.2'), 1)
+  assert.equal(compareVersions('0.9.0', '0.9.0'), 0)
+  assert.equal(compareVersions('0.10.0', '0.9.9'), 1)
+  assert.equal(compareVersions('0.9.1', '0.9.10'), -1)
+  assert.equal(compareVersions('1.0.0', '0.99.99'), 1)
+})
+
+test('a reachable release newer than the open milestone is refused, not downgraded', () => {
+  assert.throws(() => nextVersion(['v0.10.0'], 'v0-9', MILESTONES), /newer than the open milestone/)
+  assert.throws(() => nextVersion(['v1.0.0'], 'v0-9', MILESTONES), /newer than the open milestone/)
+  assert.throws(
+    () => nextVersion(['v0.9.1', 'v1.0.0'], 'v0-9', MILESTONES),
+    /newer than the open milestone/,
+  )
   // Missing or unreadable tags fail closed rather than picking a lower release.
-  assert.throws(() => nextVersion(undefined), /tags must be the tag names/)
-  assert.throws(() => nextVersion(['v0.8', 'v0.8.0']), /unreadable release tag v0\.8/)
+  assert.throws(() => nextVersion(undefined, 'v0-9', MILESTONES), /tags must be the tag names/)
+  assert.throws(
+    () => nextVersion(['v0.8', 'v0.8.0'], 'v0-9', MILESTONES),
+    /unreadable release tag v0\.8/,
+  )
 })
 
 // THE TAG AND THE TITLE NAME THE BUILD (nocx-vh2hr.1.17). The suffix is the
@@ -648,21 +750,27 @@ test('dated releases are read newest first in both spellings, drafts and stables
   assert.ok(!isDatedNightly('v0.8.0'))
 })
 
-test('the version still comes from stable tags when new nightly tags are reachable', () => {
+test('nightly tags of any line are skipped, and a near-miss still fails', () => {
   // A nightly tag sorts above the stable tags of its minor in a plain version
   // sort; counting it would name a version no stable release will carry.
-  assert.equal(nextVersion(['v0.8.0', 'v0.8.1-nightly.202610270317']), '0.8.1')
-  assert.equal(nextVersion(['v0.8.0', 'v0.9.0-nightly.202610270317', 'nightly']), '0.8.1')
-  assert.equal(nextVersion(['v0.8.1', 'v0.8.0', 'v0.9.0-nightly.202610270317']), '0.8.2')
-  assert.throws(() => nextVersion(['v0.9.0-nightly.202610270317']), /no stable release tag/)
+  assert.equal(nextVersion(['v0.8.0', 'v0.8.1-nightly.202610270317'], 'v0-9', MILESTONES), '0.9.0')
+  assert.equal(
+    nextVersion(['v0.8.1', 'v0.8.0', 'v0.9.0-nightly.202610270317'], 'v0-9', MILESTONES),
+    '0.9.0',
+  )
   // A near-miss is still unreadable: the dated rule is exact.
-  assert.throws(() => nextVersion(['v0.9.0-nightly.2026']), /unreadable release tag/)
+  assert.throws(
+    () => nextVersion(['v0.9.0-nightly.2026'], 'v0-9', MILESTONES),
+    /unreadable release tag/,
+  )
 })
 
 test('prepare distinguishes moved, unchanged, and supporting-only commits', () => {
   const base = {
     sha: 'a'.repeat(40),
     previous: 'b'.repeat(40),
+    milestone: 'v0-9',
+    milestoneLabels: MILESTONES,
     tags: ['v0.8.0', 'nightly-20261027-42', 'v0.8.1-nightly.202610270317'],
   }
   assert.equal(prepare({ ...base, files: ['main.go'] }).moved, true)
@@ -670,6 +778,84 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
   assert.equal(prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'] }).moved, false)
   assert.equal(prepare({ ...base, previous: null, files: [] }).moved, true)
   assert.throws(() => prepare({ ...base, files: [] }), /empty diff/)
+})
+
+// A VERSION BUMP IS A PUBLISHABLE CHANGE (nocx-as4ky.1). The nightlies that
+// open a milestone change only documentation and config, yet the number a
+// person sees in the update notice moves 0.8.2 -> 0.9.0; a plan that read
+// "supporting files only" as nothing to do would never publish that build.
+test('prepare publishes a version that moved even when no product file did', () => {
+  const base = {
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    milestone: 'v0-9',
+    milestoneLabels: MILESTONES,
+    tags: ['v0.8.0', 'v0.8.1'],
+  }
+  assert.equal(
+    prepare({ ...base, previousVersion: '0.8.2', files: ['docs/a.md'] }).moved,
+    true,
+    'a plan that opens 0.9.0 in service files only is still a published build',
+  )
+  assert.equal(
+    prepare({ ...base, previousVersion: '0.9.0', files: ['docs/a.md'] }).moved,
+    false,
+    'the same version over service files alone is not a build',
+  )
+  // No previous nightly is still a first build, whatever the diff says.
+  assert.equal(prepare({ ...base, previous: null, previousVersion: null, files: [] }).moved, true)
+})
+
+test('prepare refuses a nightly of the channel below the last published one', () => {
+  // currentMilestone moved back to v0-8 after 0.9.0 shipped: 0.8.2 is a
+  // downgrade of the channel, not a build, and an operator fixes the milestone.
+  assert.throws(
+    () =>
+      prepare({
+        sha: 'a'.repeat(40),
+        previous: 'b'.repeat(40),
+        previousVersion: '0.9.0',
+        files: ['main.go'],
+        tags: ['v0.8.1'],
+        milestone: 'v0-8',
+        milestoneLabels: MILESTONES,
+      }),
+    /lower than the last published nightly 0\.9\.0/,
+  )
+  // A previous version in the wrong shape is refused before any comparison.
+  for (const previousVersion of ['0.9', 'v0.9.0', '', '0.9.0-rc1']) {
+    assert.throws(
+      () =>
+        prepare({
+          sha: 'a'.repeat(40),
+          previous: 'b'.repeat(40),
+          previousVersion,
+          files: ['main.go'],
+          tags: [],
+          milestone: 'v0-9',
+          milestoneLabels: MILESTONES,
+        }),
+      /previous nightly version/,
+      String(previousVersion),
+    )
+  }
+})
+
+test('prepare requires a registered open milestone, like the gate does', () => {
+  for (const milestoneLabels of [undefined, null, 'v0-9', ['v0-8']])
+    assert.throws(
+      () =>
+        prepare({
+          sha: 'a'.repeat(40),
+          previous: null,
+          files: [],
+          tags: [],
+          milestone: 'v0-99',
+          milestoneLabels,
+        }),
+      /not one of the milestone labels/,
+      JSON.stringify(milestoneLabels),
+    )
 })
 test('publication failure does not move nightly tag', async (t) => {
   const { input } = fixture(t)
@@ -685,32 +871,54 @@ test('publication failure does not move nightly tag', async (t) => {
 })
 
 // Static wiring checks supplement, never replace, the executed decisions above.
-test('prepare derives the version from the tags instead of reading VERSION', () => {
+test('prepare derives the version from the open milestone and the tags, not from VERSION', () => {
   const plan = prepare({
     sha: 'a'.repeat(40),
     previous: null,
     files: [],
+    milestone: 'v0-9',
+    milestoneLabels: MILESTONES,
     tags: ['v0.8.0'],
   })
-  assert.equal(plan.version, '0.8.1')
-  // A version handed in beside the tags is not a second source: the tags are.
+  assert.equal(plan.version, '0.9.0')
+  // A version handed in beside them is not a second source: the milestone and
+  // the tags are.
   const after = prepare({
     sha: 'a'.repeat(40),
     previous: null,
     files: [],
+    milestone: 'v0-8',
+    milestoneLabels: MILESTONES,
     tags: ['v0.8.1', 'v0.8.0'],
     version: '0.0.0',
   })
   assert.equal(after.version, '0.8.2')
 })
 
-test('the nightly workflow reads the reachable tags and never the VERSION file', () => {
+test('the nightly workflow reads the open milestone, its reachable tags, and no VERSION file', () => {
   const workflow = readFileSync(
     new URL('../.github/workflows/nightly.yml', import.meta.url),
     'utf8',
   )
+  assert.match(
+    workflow,
+    /const backlogConfig = JSON\.parse\(readFileSync\('\.githooks\/backlog-gate\/config\.json', 'utf8'\)\)/,
+  )
   assert.match(workflow, /git\(\['tag', '--list', '--merged', sha\]\)/)
   assert.match(workflow, /prepare\(\{[^}]*tags/s)
+  assert.match(workflow, /prepare\(\{[^}]*milestone/s)
+  // The plan passes the whole config: the open milestone owns MAJOR.MINOR and
+  // the same config's registry says which labels are milestones at all.
+  assert.match(workflow, /prepare\(\{[^}]*milestone: backlogConfig\.currentMilestone/s)
+  assert.match(workflow, /prepare\(\{[^}]*milestoneLabels: backlogConfig\.milestoneLabels/s)
+  assert.match(workflow, /prepare\(\{[^}]*previousVersion/s)
+  // The last published nightly's version is read from ITS signed provenance,
+  // beside the sha, and is the floor this plan must not go below.
+  assert.match(
+    workflow,
+    /const prev = verifyFile\('previous-nightly', 'nightly\.json', releaseKeys\('internal\/update\/keyring\.go'\)\)/,
+  )
+  assert.match(workflow, /previousVersion = prev\.version/)
   assert.match(workflow, /fetch-tags: true/)
   assert.doesNotMatch(workflow, /readFileSync\('VERSION'/)
   // Nightly and promotion must not run at the same time: both are in one

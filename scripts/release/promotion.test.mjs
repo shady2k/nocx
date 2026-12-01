@@ -46,12 +46,14 @@ const publicKey = createPublicKey(privateKey)
 const keys = [publicKey]
 const signature = (body) => sign(null, body, privateKey).toString('base64') + '\n'
 
-function fixture(t, { tag = 'nightly-20261027-42' } = {}) {
+function fixture(
+  t,
+  { tag = 'nightly-20261027-42', version = '0.8.0', previousVersion = '0.7.2' } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'nocx-promotion-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const source = join(root, 'source')
   mkdirSync(source)
-  const version = '0.8.0'
   const prefix = `https://github.com/shady2k/nocx/releases/download/${tag}/`
   const payloads = [
     `nocx-${version}-darwin-universal.zip`,
@@ -117,9 +119,9 @@ function fixture(t, { tag = 'nightly-20261027-42' } = {}) {
       status: 'completed',
       conclusion: 'success',
     },
-    readme: '**Status:** `v0.8.0`, early release. See [notes](docs/release-notes/v0.8.0.md).',
-    notes: '# v0.8.0\nA release worth trying.',
-    previousVersion: '0.7.2',
+    readme: `**Status:** \`v${version}\`, early release. See [notes](docs/release-notes/v${version}.md).`,
+    notes: `# v${version}\nA release worth trying.`,
+    previousVersion,
   }
   return { input, source, root, nightly, manifest, describe }
 }
@@ -180,6 +182,43 @@ test('a verified candidate promotes the exact payload bytes and signs the stable
     plan.macSHA256,
     digest(readFileSync(join(source, 'nocx-0.8.0-darwin-universal.zip'))),
   )
+})
+
+// THE MILESTONE'S NIGHTLY IS A PROMOTABLE CANDIDATE (nocx-as4ky.1). A nightly
+// now carries its milestone's line — 0.9.0 while `v0-9` is open, after stable
+// 0.8.1 — and promotion publishes that same version from the bytes it verified,
+// all seven payloads included: the dmg, which no updater reads, and the four
+// helpers travel unmodified like the zip and the AppImage.
+test('a 0.9.0 nightly after 0.8.1 promotes v0.9.0 from byte-identical artifacts', (t) => {
+  const tag = 'v0.9.0-nightly.202612011200'
+  const { input, source, root, nightly } = fixture(t, {
+    tag,
+    version: '0.9.0',
+    previousVersion: '0.8.1',
+  })
+  const candidate = verifyCandidate(input)
+  assert.equal(candidate.version, '0.9.0')
+  assert.equal(candidate.tag, tag)
+  const output = join(root, 'stable')
+  const plan = prepareStable(candidate, source, output, privateKey, keys)
+  assert.equal(plan.tag, 'v0.9.0')
+  const payloads = nightly.artifacts.filter((a) => !a.name.startsWith('manifest.'))
+  assert.equal(payloads.length, 7)
+  for (const pinned of payloads) {
+    const staged = plan.assets.find((asset) => asset.name === pinned.name)
+    assert.equal(staged?.sha256, pinned.sha256, pinned.name)
+    assert.equal(staged?.size, pinned.size, pinned.name)
+    assert.deepEqual(
+      readFileSync(join(source, pinned.name)),
+      readFileSync(join(output, pinned.name)),
+      pinned.name,
+    )
+  }
+  const stable = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'))
+  assert.equal(stable.version, '0.9.0')
+  assert.match(stable.notesUrl, /\/releases\/tag\/v0\.9\.0$/)
+  for (const entry of [...stable.artifacts, ...stable.helpers])
+    assert.match(entry.url, /\/releases\/download\/v0\.9\.0\//)
 })
 
 test('the signed run id and attempt are read in the form the producer signs them', (t) => {

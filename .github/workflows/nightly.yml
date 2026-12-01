@@ -47,8 +47,9 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'main' }}
           fetch-depth: 0
-          # The version comes from the reachable stable tags, so they are part
-          # of the input, not an accident of the clone (ADR-79b6cy61).
+          # The version comes from the open milestone and the reachable stable
+          # tags, so the tags are part of the input, not an accident of the
+          # clone (nocx-as4ky.1).
           fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -65,7 +66,7 @@ jobs:
           set -euo pipefail
           node --input-type=module <<'JS'
           import { execFileSync } from 'node:child_process';
-          import { appendFileSync } from 'node:fs';
+          import { appendFileSync, readFileSync } from 'node:fs';
           import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
           authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true' });
           const git = args => execFileSync('git', args, { encoding: 'utf8' }).trim();
@@ -82,12 +83,16 @@ jobs:
           // A rewritten main is not a publishable successor.
           if (previous) git(['merge-base', '--is-ancestor', previous, sha]);
           const files = previous ? git(['diff', '--name-only', previous, sha]).split('\n').filter(Boolean) : [];
-          // The version is read from the stable tags this commit can reach, by
-          // nextVersion in the module: one owner, no VERSION file, no describe.
+          // The version is read from the open milestone and the stable tags this
+          // commit can reach, by nextVersion in the module: one owner, no VERSION
+          // file, no describe. The milestone label owns MAJOR.MINOR (`v0-9` is
+          // 0.9), so a nightly says which milestone's work it carries; its absence
+          // or an unreadable label fails the step rather than guessing a line.
           // Dated nightly tags are reachable here too — both spellings — and the
           // module skips them, so a nightly tag never counts as a release.
           const tags = git(['tag', '--list', '--merged', sha]).split('\n').filter(Boolean);
-          const plan = prepare({ sha, previous, files, tags });
+          const milestone = JSON.parse(readFileSync('.githooks/backlog-gate/config.json', 'utf8')).currentMilestone;
+          const plan = prepare({ sha, previous, files, tags, milestone });
           // The tag is NOT decided here: its suffix is the build's own signed
           // instant, which release-build chooses and signs (nocx-vh2hr.1.17).
           // What a person reads in the release is the pull requests of the

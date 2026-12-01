@@ -49,6 +49,8 @@ export function authorize({ ref, dryRun, linuxOnly }) {
   return { publish: !dryRun }
 }
 const STABLE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+/** One milestone label in the backlog gate's config: `v<major>-<minor>`. */
+const MILESTONE = /^v(0|[1-9]\d*)-(0|[1-9]\d*)$/
 /**
  * A dated nightly tag is `v<version>-nightly.<build>` (nocx-vh2hr.1.17) or the
  * older `nightly-<date>-<run>`. Both are dated copies, neither is a release, and
@@ -222,27 +224,41 @@ export function datedNightlyTags(releases) {
 }
 
 /**
- * The version a nightly embeds: the next patch after the highest STABLE tag
- * on the revision's ancestry (ADR-79b6cy61, partially superseding
- * ADR-0097's VERSION source).
+ * The version a nightly embeds: the open milestone's line and the next patch on
+ * it (nocx-as4ky.1, superseding ADR-79b6cy61's version source).
  *
- * `tags` is every tag this revision can reach, as `git tag --list --merged`
- * prints them, and this function is the ONE place that picks among them.
+ * `milestone` is the `currentMilestone` label from
+ * `.githooks/backlog-gate/config.json` (`v0-9` is `0.9`) and it owns MAJOR.MINOR:
+ * the milestone a nightly belongs to is the version it carries, so a nightly of
+ * `v0-9` reads 0.9.x even before 0.9.0 exists. `tags` is every tag this revision
+ * can reach, as `git tag --list --merged` prints them, and it owns PATCH: the
+ * next patch after the highest STABLE tag on that same line, `0` when the line
+ * has no stable tag yet.
+ *
  * `git describe` is not used: its "nearest tag" is a different policy, and it
  * walks toward a commit rather than answering "which release is the newest".
  *
  * The nightly's own tags are excluded by name — both spellings, moving and
- * dated — and every other tag must be a stable `vX.Y.Z` — a release tag the
- * version is read from cannot be one this function guesses about, so an
- * unreadable one fails the nightly closed rather than silently picking the next
- * lower release. A tag like `v0.9.0-nightly.202611021101` is therefore skipped
- * by the dated rule and never mistaken for a release: it sorts above the stable
- * tags of the same minor in a plain version sort, and counting it would name a
- * version that no stable release will ever carry.
+ * dated — and every other tag must be a stable `vX.Y.Z`, so a release tag the
+ * version is read from cannot be one this function guesses about. A tag like
+ * `v0.9.0-nightly.202611021101` is therefore skipped by the dated rule and never
+ * mistaken for a release: it sorts above the stable tags of the same line in a
+ * plain version sort, and counting it would name a version no stable release
+ * will ever carry.
+ *
+ * A reachable stable tag outside the open line fails rather than answering a
+ * lower version: the release a nightly cannot reach back past is a bug in the
+ * milestone, not a version to publish under.
  */
-export function nextVersion(tags) {
+export function nextVersion(tags, milestone) {
   if (!Array.isArray(tags)) fail('tags must be the tag names reachable from the nightly revision')
-  let best = null
+  const label = typeof milestone === 'string' ? MILESTONE.exec(milestone) : null
+  if (!label)
+    fail(
+      `open milestone ${JSON.stringify(milestone) ?? 'undefined'} is not a version label like v0-9: a nightly's version comes from the milestone it belongs to, so no milestone is no version`,
+    )
+  const [major, minor] = label.slice(1, 3).map(Number)
+  let patch = null
   for (const name of tags) {
     if (typeof name !== 'string' || name === '') continue
     if (isDatedNightly(name) || name === 'nightly') continue
@@ -252,23 +268,21 @@ export function nextVersion(tags) {
         `unreadable release tag ${name}: the nightly version comes from stable tags, so an unknown tag cannot be skipped`,
       )
     const parts = match.slice(1, 4).map(Number)
-    if (
-      !best ||
-      parts[0] > best[0] ||
-      (parts[0] === best[0] && (parts[1] > best[1] || (parts[1] === best[1] && parts[2] > best[2])))
-    )
-      best = parts
+    if (parts[0] !== major || parts[1] !== minor) {
+      if (parts[0] > major || (parts[0] === major && parts[1] > minor))
+        fail(
+          `release tag ${name} is newer than the open milestone ${milestone}: a nightly of that milestone cannot name a lower version`,
+        )
+      continue
+    }
+    if (patch === null || parts[2] > patch) patch = parts[2]
   }
-  if (!best)
-    fail(
-      'no stable release tag is reachable from this revision; a nightly cannot name the next version',
-    )
-  return `${best[0]}.${best[1]}.${best[2] + 1}`
+  return `${major}.${minor}.${patch === null ? 0 : patch + 1}`
 }
 
-export function prepare({ sha, previous, files, tags }) {
+export function prepare({ sha, previous, files, tags, milestone }) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
-  const version = nextVersion(tags)
+  const version = nextVersion(tags, milestone)
   if (previous && previous !== sha && files.length === 0)
     fail('empty diff between different main revisions')
   // No tag here: the tag numbers the build's own signed instant

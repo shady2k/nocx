@@ -352,7 +352,7 @@ test('wrong stamped version refuses', (t) => {
 // try the milestone's work under the number the milestone names. The third
 // argument is the gate's registry: a label that parses but was never registered
 // is not a milestone.
-const MILESTONES = ['v0-8', 'v0-9', 'v0-10']
+const MILESTONES = ['v0-8', 'v0-9', 'v0-9-1', 'v0-9-2', 'v0-10']
 test('nextVersion takes major.minor from the open milestone', () => {
   assert.equal(
     nextVersion(
@@ -385,13 +385,74 @@ test('nextVersion advances past the stable tags of the open line and no others',
   assert.equal(nextVersion(['v0.9.9', 'v0.10.0'], 'v0-10', MILESTONES), '0.10.1')
 })
 
+// A PATCH MILESTONE NAMES ITS TARGET PATCH (nocx-ym4tv, ADR-b9thqpb8). `v0-9-1`
+// is the line 0.9 whose release IS 0.9.1: a milestone label of three parts fixes
+// the patch instead of deriving it from the tags, so the nightlies that open a
+// patch milestone stamp its number before the release exists. The tags stop
+// owning the patch here and become a guard: a reachable release at or above the
+// target means the milestone has already shipped, and a nightly that stamped the
+// same number again would be a build nobody can promote.
+const PATCH_MILESTONE = 'v0-9-1'
+test('a patch milestone names the patch its nightlies stamp', () => {
+  assert.equal(nextVersion([], PATCH_MILESTONE, MILESTONES), '0.9.1')
+  assert.equal(nextVersion(['v0.8.1', 'v0.9.0'], PATCH_MILESTONE, MILESTONES), '0.9.1')
+  // The patch milestone's own dated nightly is not the release it builds towards.
+  assert.equal(
+    nextVersion(['v0.9.0', 'v0.9.1-nightly.202612020100', 'nightly'], PATCH_MILESTONE, MILESTONES),
+    '0.9.1',
+  )
+  // The target patch is named by the milestone, never derived from tags: tags of
+  // an older line cannot move it up or down.
+  assert.equal(nextVersion(['v0.7.2', 'v0.8.1'], PATCH_MILESTONE, MILESTONES), '0.9.1')
+  // `v0-8-3` is a label this repository already registers and it was refused as
+  // an open milestone before this rule: it now names 0.8.3 the same way.
+  const registered = [...MILESTONES, 'v0-8-3']
+  assert.equal(nextVersion([], 'v0-8-3', registered), '0.8.3')
+  assert.throws(() => nextVersion(['v0.8.3'], 'v0-8-3', registered), /already released/)
+})
+
+test('a patch milestone that is already released fails the nightly closed', () => {
+  for (const tag of ['v0.9.1', 'v0.9.2', 'v0.10.0', 'v1.0.0'])
+    assert.throws(() => nextVersion([tag], PATCH_MILESTONE, MILESTONES), /already released/, tag)
+  // A release below the target is the line the patch milestone follows.
+  assert.equal(nextVersion(['v0.9.0'], 'v0-9-2', MILESTONES), '0.9.2')
+})
+
+test('a patch milestone is registered like any other, and its parts are exact', () => {
+  assert.throws(
+    () => nextVersion([], 'v0-9-1', ['v0-8', 'v0-9', 'v0-10']),
+    /not one of the milestone labels/,
+  )
+  assert.throws(
+    () => nextVersion([], 'v0-9-9007199254740993', ['v0-9-9007199254740993']),
+    /not an exactly representable version number/,
+  )
+})
+
+test('prepare derives a patch milestone version and publishes it as a moved version', () => {
+  const plan = prepare({
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    previousVersion: '0.9.0',
+    files: ['docs/a.md'],
+    tags: ['v0.9.0'],
+    milestone: PATCH_MILESTONE,
+    milestoneLabels: MILESTONES,
+  })
+  // The nightlies that open the patch milestone touch documentation only, and
+  // the number a person sees moves 0.9.0 -> 0.9.1: a publishable build.
+  assert.equal(plan.version, '0.9.1')
+  assert.equal(plan.moved, true)
+})
+
 test('a missing or invalid open milestone fails the nightly closed', () => {
   for (const milestone of [
     undefined,
     null,
     '',
     'busy-terminal',
-    'v0-8-3',
+    'v0-8-03',
+    'v0-9-1-2',
     '0.9',
     'v0.9',
     'v0-09',

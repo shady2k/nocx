@@ -839,24 +839,36 @@ def github_token():
     """
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):
         token = os.environ.get(name, "").strip()
-        if token:
-            return token
+        if not token:
+            continue
+        # A token is a header value, and a value carrying a newline or any other
+        # whitespace can append headers of its own (a split credential). Refuse
+        # it rather than send it; the value itself is never quoted, in the error
+        # or anywhere else, because the defect is precisely that it is a secret
+        # nobody validated.
+        if any(ord(character) < 0x20 or ord(character) == 0x7f
+               or character.isspace() for character in token):
+            raise ProofError("GH_TOKEN/GITHUB_TOKEN contains invalid header characters")
+        return token
     return ""
 
 
 def release_list_request():
     """The releases request, carrying the token only when there is one.
 
-    A local run without either variable keeps asking unauthenticated, which is
-    what it always did; the token goes to api.github.com and nowhere else, and
-    is never printed.
+    The token is registered as an UNREDIRECTED header: urllib copies `headers`
+    onto a request it follows a redirect with, and copies `unredirected_hdrs`
+    not at all, so a redirect aimed at another host cannot take the credential
+    with it. A local run without either variable keeps asking unauthenticated,
+    which is what it always did; the token is never printed.
     """
-    headers = {"User-Agent": "nocx-update-proof",
-               "Accept": "application/vnd.github+json"}
+    request = Request(RELEASE_LIST,
+                      headers={"User-Agent": "nocx-update-proof",
+                               "Accept": "application/vnd.github+json"})
     token = github_token()
     if token:
-        headers["Authorization"] = "Bearer " + token
-    return Request(RELEASE_LIST, headers=headers)
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    return request
 
 
 def publication_status(channel="nightly", promoted=None):

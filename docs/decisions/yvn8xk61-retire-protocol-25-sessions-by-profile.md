@@ -1,6 +1,7 @@
 # ADR-yvn8xk61 — Retire protocol 25 sessions by profile
 
 - **Status:** Accepted (2026-12-01, ALX-2329, nocx-vh2hr.1.32)
+- **Date:** 2026-12-01
 - **Related decision:** [ADR-0104](0104-a-version-change-replaces-the-coordinator-and-keeps-its-helper-sessions.md)
 
 The released v0.8.1 helper uses protocol 25 and serves an account-wide

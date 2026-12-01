@@ -828,8 +828,51 @@ def stable_status(tags, promoted=None):
                "lower": lower, "tags": list(tags)}
 
 
+def github_token():
+    """The token the step was handed, or "" when this run has none.
+
+    A runner's shared address is rate-limited without one: Nightly run
+    46429799017 read this list unauthenticated and GitHub answered `HTTP Error
+    403: rate limit exceeded`, which reads as a release set that does not exist
+    (nocx-32ebm). GH_TOKEN is what the workflow steps set and what `gh` uses
+    locally; GITHUB_TOKEN is the name a runner sets for itself.
+    """
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        token = os.environ.get(name, "").strip()
+        if not token:
+            continue
+        # A token is a header value, and a value carrying a newline or any other
+        # whitespace can append headers of its own (a split credential). Refuse
+        # it rather than send it; the value itself is never quoted, in the error
+        # or anywhere else, because the defect is precisely that it is a secret
+        # nobody validated.
+        if any(ord(character) < 0x20 or ord(character) == 0x7f
+               or character.isspace() for character in token):
+            raise ProofError("GH_TOKEN/GITHUB_TOKEN contains invalid header characters")
+        return token
+    return ""
+
+
+def release_list_request():
+    """The releases request, carrying the token only when there is one.
+
+    The token is registered as an UNREDIRECTED header: urllib copies `headers`
+    onto a request it follows a redirect with, and copies `unredirected_hdrs`
+    not at all, so a redirect aimed at another host cannot take the credential
+    with it. A local run without either variable keeps asking unauthenticated,
+    which is what it always did; the token is never printed.
+    """
+    request = Request(RELEASE_LIST,
+                      headers={"User-Agent": "nocx-update-proof",
+                               "Accept": "application/vnd.github+json"})
+    token = github_token()
+    if token:
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    return request
+
+
 def publication_status(channel="nightly", promoted=None):
-    request = Request(RELEASE_LIST, headers={"User-Agent": "nocx-update-proof"})
+    request = release_list_request()
     with urlopen(request, timeout=60) as response:
         releases = json.load(response)
     if channel == "stable":

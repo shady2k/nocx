@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Unit checks for the proof's coordinator identity policy, not app acceptance."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest import mock
 import unittest
+from urllib.request import HTTPRedirectHandler
 
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -396,6 +400,181 @@ class PublicationStatusTests(unittest.TestCase):
         code, result = self.status("nightly", releases=two)
         self.assertEqual(code, 0)
         self.assertEqual(result["result"], "ready")
+
+
+class GitHubAuthenticationTests(unittest.TestCase):
+    """The release list is read as the token the step was handed.
+
+    Measured 2026-12-01: Nightly run 46429799017 read api.github.com with no
+    Authorization header from a runner's shared address and GitHub answered
+    `HTTP Error 403: rate limit exceeded`, so the readiness command reported
+    nothing at all (nocx-32ebm). GH_TOKEN is what Actions' steps already carry
+    and what `gh` uses locally; GITHUB_TOKEN is the fallback for a runner that
+    only sets that one. A run with neither keeps working unauthenticated.
+    """
+
+    def request_and_output(self, env):
+        # Both names are removed first, so the machine this test runs on cannot
+        # authenticate a case that asks for none.
+        clean = {name: value for name, value in os.environ.items()
+                 if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        clean.update(env)
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(proof, "urlopen",
+                                  return_value=io.BytesIO(b"[]")) as opened, \
+                contextlib.redirect_stdout(output):
+            proof.publication_status("nightly")
+        request = opened.call_args[0][0]
+        self.assertEqual(request.full_url, proof.RELEASE_LIST)
+        return request, output.getvalue()
+
+    def authorization(self, request):
+        # The credential lives in `unredirected_hdrs`, which urllib does not
+        # copy onto the request it follows a redirect with.
+        return request.unredirected_hdrs.get("Authorization")
+
+    def test_a_gh_token_authenticates_the_release_list(self):
+        request, output = self.request_and_output({"GH_TOKEN": "gh-token"})
+        self.assertEqual(self.authorization(request), "Bearer gh-token")
+        self.assertEqual(request.headers.get("Accept"), "application/vnd.github+json")
+        self.assertNotIn("gh-token", output)
+
+    def test_the_token_is_not_among_the_headers_a_redirect_copies(self):
+        # urllib rebuilds a redirected request from `headers`; `unredirected_hdrs`
+        # is the only place a credential stays on api.github.com.
+        request, _ = self.request_and_output({"GH_TOKEN": "gh-token"})
+        self.assertIsNone(request.headers.get("Authorization"))
+
+    def test_a_redirect_to_another_host_carries_no_token(self):
+        request, _ = self.request_and_output({"GH_TOKEN": "gh-token"})
+        redirected = HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {},
+            "https://mirror.example/nocx/releases")
+        self.assertIsNotNone(redirected)
+        self.assertEqual(redirected.full_url, "https://mirror.example/nocx/releases")
+        self.assertIsNone(redirected.headers.get("Authorization"))
+        self.assertIsNone(redirected.unredirected_hdrs.get("Authorization"))
+
+    def test_the_actions_token_is_used_when_gh_token_is_absent_or_blank(self):
+        for env in ({"GITHUB_TOKEN": "actions-token"},
+                    {"GH_TOKEN": "", "GITHUB_TOKEN": "actions-token"},
+                    {"GH_TOKEN": "   ", "GITHUB_TOKEN": "actions-token"}):
+            with self.subTest(env=env):
+                request, _ = self.request_and_output(env)
+                self.assertEqual(self.authorization(request),
+                                 "Bearer actions-token")
+
+    def test_gh_token_wins_when_both_are_set(self):
+        request, _ = self.request_and_output({"GH_TOKEN": "gh-token",
+                                              "GITHUB_TOKEN": "actions-token"})
+        self.assertEqual(self.authorization(request), "Bearer gh-token")
+
+    def test_a_run_with_no_token_asks_unauthenticated(self):
+        for env in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": " ", "GITHUB_TOKEN": "\n"}):
+            with self.subTest(env=env):
+                request, _ = self.request_and_output(env)
+                self.assertIsNone(self.authorization(request))
+                self.assertEqual(request.headers.get("User-agent"), "nocx-update-proof")
+
+    def test_a_padded_token_is_sent_without_its_padding(self):
+        request, _ = self.request_and_output({"GH_TOKEN": "  gh-token\n"})
+        self.assertEqual(self.authorization(request), "Bearer gh-token")
+
+    def test_a_token_that_cannot_be_a_header_value_is_refused_without_being_echoed(self):
+        # A newline or an internal space lets a value append headers of its own,
+        # so the token is refused instead of sent — and never quoted back, since
+        # the whole point is that this string is a secret.
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            for token in ("gh-token\r\nX-Injected: 1", "gh token", "gh-token\tmore"):
+                with self.subTest(name=name, token=token):
+                    message, output, error = self.refusal({name: token})
+                    self.assertIn("invalid header characters", message)
+                    for stream in (message, output, error):
+                        self.assertNotIn(token, stream)
+                        self.assertNotIn("gh-token", stream)
+
+    def refusal(self, env):
+        """The refusal's message and both streams, with no request ever made."""
+        clean = {name: value for name, value in os.environ.items()
+                 if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        clean.update(env)
+        output, error = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(proof, "urlopen") as opened, \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(error), \
+                self.assertRaises(proof.ProofError) as raised:
+            proof.publication_status("nightly")
+        opened.assert_not_called()
+        return str(raised.exception), output.getvalue(), error.getvalue()
+
+
+class ReleaseListWireTests(unittest.TestCase):
+    """The credential is on the first request and off the next one.
+
+    The tests above replace `urlopen`, so they prove what the Request holds and
+    not that urllib sends an unredirected header at all — a suite that only
+    checks the Request would stay green while the release list went out
+    unauthenticated again. This one answers on loopback (nothing leaves the
+    machine) and reads the headers off the wire.
+    """
+
+    def handler(self, seen, redirect_to):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append({"path": self.path,
+                             "authorization": self.headers.get("Authorization")})
+                if self.path == "/releases" and redirect_to:
+                    self.send_response(302)
+                    self.send_header("Location", "http://127.0.0.1:%d/elsewhere"
+                                     % self.server.server_address[1])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = b"[]"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *arguments):
+                pass
+
+        return Handler
+
+    def serve(self, handler):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
+    def status_over_loopback(self, origin, env):
+        clean = {name: value for name, value in os.environ.items()
+                 if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        clean.update(env)
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(proof, "RELEASE_LIST", origin + "/releases"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            proof.publication_status("nightly")
+
+    def test_the_token_is_sent_and_a_redirect_does_not_take_it_along(self):
+        seen = []
+        origin = self.serve(self.handler(seen, redirect_to=True))
+        self.status_over_loopback(origin, {"GH_TOKEN": "gh-token"})
+        self.assertEqual([request["path"] for request in seen],
+                         ["/releases", "/elsewhere"])
+        self.assertEqual(seen[0]["authorization"], "Bearer gh-token")
+        self.assertIsNone(seen[1]["authorization"])
+
+    def test_a_run_without_a_token_sends_no_authorization_at_all(self):
+        seen = []
+        origin = self.serve(self.handler(seen, redirect_to=False))
+        self.status_over_loopback(origin, {})
+        self.assertEqual([request["path"] for request in seen], ["/releases"])
+        self.assertIsNone(seen[0]["authorization"])
 
 
 class PromotedStableTests(unittest.TestCase):

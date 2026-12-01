@@ -306,12 +306,31 @@ test('a cold SSH tab shows its stage before dialing and survives a five-minute b
     const { fixture, proxy, profileName } = w
     proxy.holdBanner()
 
-    // Measure from the person's Enter to the visible head at the open RPC.
-    // The backend can only start dialing after receiving that request.
+    // Time the visible stage from Enter. At the open RPC, separately verify
+    // that the head is already visible before the backend can start dialing.
     await page.evaluate(
       ({ head, search }) => {
-        const timing: { enter?: number; atOpen?: number; text?: string } = {}
+        const timing: { enter?: number; stageAt?: number; atOpen?: number; text?: string } = {}
         Object.assign(window, { __foundationOpenTiming: timing })
+        const visibleHead = (): HTMLElement | null => {
+          const element = document.querySelector<HTMLElement>(head)
+          return element?.getClientRects().length &&
+            getComputedStyle(element).visibility === 'visible'
+            ? element
+            : null
+        }
+        const stage = new MutationObserver(() => {
+          if (timing.enter === undefined || !visibleHead()?.textContent?.includes('Connecting'))
+            return
+          timing.stageAt = performance.now()
+          stage.disconnect()
+        })
+        stage.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          characterData: true,
+        })
         document.addEventListener(
           'keydown',
           (event) => {
@@ -333,13 +352,7 @@ test('a cold SSH tab shows its stage before dialing and survives a five-minute b
             timing.atOpen === undefined
           ) {
             timing.atOpen = performance.now()
-            const element = document.querySelector<HTMLElement>(head)
-            if (
-              element?.getClientRects().length &&
-              getComputedStyle(element).visibility === 'visible'
-            ) {
-              timing.text = element.textContent ?? ''
-            }
+            timing.text = visibleHead()?.textContent ?? undefined
           }
           send.call(this, data)
         }
@@ -349,20 +362,29 @@ test('a cold SSH tab shows its stage before dialing and survives a five-minute b
     await startConnection(page, profileName)
     const head = page.locator(HEAD)
     await expect(head).toBeVisible({ timeout: 1_000 })
-    const timing = await page.evaluate(
-      () =>
-        (
-          window as Window & {
-            __foundationOpenTiming?: { enter?: number; atOpen?: number; text?: string }
-          }
-        ).__foundationOpenTiming,
-    )
-    expect(timing).toEqual({
+    const readOpenTiming = () =>
+      page.evaluate(
+        () =>
+          (
+            window as Window & {
+              __foundationOpenTiming?: {
+                enter?: number
+                stageAt?: number
+                atOpen?: number
+                text?: string
+              }
+            }
+          ).__foundationOpenTiming,
+      )
+    await expect.poll(readOpenTiming).toEqual({
       enter: expect.any(Number),
+      stageAt: expect.any(Number),
       atOpen: expect.any(Number),
       text: expect.stringContaining('Connecting'),
     })
-    expect(timing!.atOpen! - timing!.enter!).toBeLessThan(1_000)
+    const timing = await readOpenTiming()
+    expect(timing!.stageAt! - timing!.enter!).toBeLessThan(1_000)
+    expect(timing!.stageAt!).toBeLessThanOrEqual(timing!.atOpen!)
 
     await expect.poll(() => acceptedConnections(fixture)).toBe(1)
     await expect.poll(() => proxy.heldChunks()).toBeGreaterThan(0)

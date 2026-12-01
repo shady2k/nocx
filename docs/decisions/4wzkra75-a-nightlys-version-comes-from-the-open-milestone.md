@@ -63,5 +63,5 @@ nightlies after that release read `0.9.1`.
   file to bump and a label to keep in step.
 - A nightly built on a branch whose tree carries the wrong `currentMilestone` publishes under
   that milestone's line, which the promotion then refuses as "not newer". The failure is at the
-  promotion, where a released version is decided, and the plan step's log names the milestone it
-  read.
+  promotion, where a released version is decided, and the plan step's log carries the version it
+  derived.

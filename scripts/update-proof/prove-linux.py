@@ -828,8 +828,39 @@ def stable_status(tags, promoted=None):
                "lower": lower, "tags": list(tags)}
 
 
+def github_token():
+    """The token the step was handed, or "" when this run has none.
+
+    A runner's shared address is rate-limited without one: Nightly run
+    46429799017 read this list unauthenticated and GitHub answered `HTTP Error
+    403: rate limit exceeded`, which reads as a release set that does not exist
+    (nocx-32ebm). GH_TOKEN is what the workflow steps set and what `gh` uses
+    locally; GITHUB_TOKEN is the name a runner sets for itself.
+    """
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        token = os.environ.get(name, "").strip()
+        if token:
+            return token
+    return ""
+
+
+def release_list_request():
+    """The releases request, carrying the token only when there is one.
+
+    A local run without either variable keeps asking unauthenticated, which is
+    what it always did; the token goes to api.github.com and nowhere else, and
+    is never printed.
+    """
+    headers = {"User-Agent": "nocx-update-proof",
+               "Accept": "application/vnd.github+json"}
+    token = github_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return Request(RELEASE_LIST, headers=headers)
+
+
 def publication_status(channel="nightly", promoted=None):
-    request = Request(RELEASE_LIST, headers={"User-Agent": "nocx-update-proof"})
+    request = release_list_request()
     with urlopen(request, timeout=60) as response:
         releases = json.load(response)
     if channel == "stable":

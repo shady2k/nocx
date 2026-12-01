@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -396,6 +397,65 @@ class PublicationStatusTests(unittest.TestCase):
         code, result = self.status("nightly", releases=two)
         self.assertEqual(code, 0)
         self.assertEqual(result["result"], "ready")
+
+
+class GitHubAuthenticationTests(unittest.TestCase):
+    """The release list is read as the token the step was handed.
+
+    Measured 2026-12-01: Nightly run 46429799017 read api.github.com with no
+    Authorization header from a runner's shared address and GitHub answered
+    `HTTP Error 403: rate limit exceeded`, so the readiness command reported
+    nothing at all (nocx-32ebm). GH_TOKEN is what Actions' steps already carry
+    and what `gh` uses locally; GITHUB_TOKEN is the fallback for a runner that
+    only sets that one. A run with neither keeps working unauthenticated.
+    """
+
+    def request_and_output(self, env):
+        # Both names are removed first, so the machine this test runs on cannot
+        # authenticate a case that asks for none.
+        clean = {name: value for name, value in os.environ.items()
+                 if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        clean.update(env)
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(proof, "urlopen",
+                                  return_value=io.BytesIO(b"[]")) as opened, \
+                contextlib.redirect_stdout(output):
+            proof.publication_status("nightly")
+        request = opened.call_args[0][0]
+        self.assertEqual(request.full_url, proof.RELEASE_LIST)
+        return request, output.getvalue()
+
+    def test_a_gh_token_authenticates_the_release_list(self):
+        request, output = self.request_and_output({"GH_TOKEN": "gh-token"})
+        self.assertEqual(request.headers.get("Authorization"), "Bearer gh-token")
+        self.assertEqual(request.headers.get("Accept"), "application/vnd.github+json")
+        self.assertNotIn("gh-token", output)
+
+    def test_the_actions_token_is_used_when_gh_token_is_absent_or_blank(self):
+        for env in ({"GITHUB_TOKEN": "actions-token"},
+                    {"GH_TOKEN": "", "GITHUB_TOKEN": "actions-token"},
+                    {"GH_TOKEN": "   ", "GITHUB_TOKEN": "actions-token"}):
+            with self.subTest(env=env):
+                request, _ = self.request_and_output(env)
+                self.assertEqual(request.headers.get("Authorization"),
+                                 "Bearer actions-token")
+
+    def test_gh_token_wins_when_both_are_set(self):
+        request, _ = self.request_and_output({"GH_TOKEN": "gh-token",
+                                              "GITHUB_TOKEN": "actions-token"})
+        self.assertEqual(request.headers.get("Authorization"), "Bearer gh-token")
+
+    def test_a_run_with_no_token_asks_unauthenticated(self):
+        for env in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": " ", "GITHUB_TOKEN": "\n"}):
+            with self.subTest(env=env):
+                request, _ = self.request_and_output(env)
+                self.assertIsNone(request.headers.get("Authorization"))
+                self.assertEqual(request.headers.get("User-agent"), "nocx-update-proof")
+
+    def test_a_padded_token_is_sent_without_its_padding(self):
+        request, _ = self.request_and_output({"GH_TOKEN": "  gh-token\n"})
+        self.assertEqual(request.headers.get("Authorization"), "Bearer gh-token")
 
 
 class PromotedStableTests(unittest.TestCase):

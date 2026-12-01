@@ -98,9 +98,10 @@ const TEST_DECLARATIONS: Declaration[] = [
 // Go catalogue maps Interface/Clipboard/History to application.
 const TEST_GROUPS: SettingsGroup[] = [
   { id: 'assistant', title: 'Assistant', order: 0 },
-  { id: 'vault', title: 'Vault', order: 1 },
-  { id: 'application', title: 'Application', order: 2 },
-  { id: 'developer', title: 'Developer', order: 3 },
+  { id: 'terminal-agents', title: 'Terminal agents', order: 1 },
+  { id: 'vault', title: 'Vault', order: 2 },
+  { id: 'application', title: 'Application', order: 3 },
+  { id: 'developer', title: 'Developer', order: 4 },
 ]
 const TEST_SECTION_GROUPS: Record<string, string> = {
   Terminal: 'application',
@@ -603,7 +604,7 @@ describe('SettingsContent', () => {
     const headings = Array.from(nav.querySelectorAll('.ui-grouped-nav__heading')).map(
       (h) => h.textContent,
     )
-    expect(headings).toEqual(['Assistant', 'Vault', 'Application', 'Developer'])
+    expect(headings).toEqual(['Assistant', 'Terminal agents', 'Vault', 'Application', 'Developer'])
 
     const items = Array.from(nav.querySelectorAll<HTMLElement>('.ui-grouped-nav__item'))
     const labels = items.map((l) => l.textContent.replace(/\s*\d+\s*/, '').trim())
@@ -611,21 +612,17 @@ describe('SettingsContent', () => {
     // groups in catalogue order with their members in registry order.
     expect(labels).toEqual([
       'Connections',
-      'Assistant permissions',
-      // Beside the permissions page and not the same subject: that one
-      // governs nocx's own assistant, this lists the foreign programs a
-      // person admitted to nocx's tools (nocx-6jbad).
-      'Agent access',
-      'Agents',
-      // Whether the agent is here at all, beside the page that says how nocx
-      // starts it (nocx-a62cl.12.2).
-      'Agents on this computer',
-      'Agent screens',
-      // The rule that reads an agent, before the pages about it: the emitting
-      // view shows what a rule reads and calibration checks whether it is any
-      // good, and this is where the rule itself comes from (nocx-y6w66).
-      'Agent rules',
-      'Calibrate an agent',
+      // ASSISTANT: the assistant's answers, its instructions and what it may
+      // do — three rows, not the nine mixed ones the rail held before v0.9.1.
+      'Answers & Models',
+      'Permissions',
+      // TERMINAL AGENTS: the programs nocx launches, and not the assistant.
+      // The launch records first, then what may use nocx's tools (that page
+      // is not the assistant's permissions: it lists the foreign programs a
+      // person admitted), then the three tabs of how a screen is read.
+      'Installed & Launch',
+      'Tool access',
+      'Screen detection',
       'Protection',
       'Secrets',
       'Updates',
@@ -1000,7 +997,7 @@ describe('SettingsContent', () => {
     const headings = Array.from(nav.querySelectorAll('.ui-grouped-nav__heading')).map(
       (h) => h.textContent,
     )
-    expect(headings).toEqual(['Assistant', 'Vault', 'Application', 'Developer'])
+    expect(headings).toEqual(['Assistant', 'Terminal agents', 'Vault', 'Application', 'Developer'])
   })
 
   it('a component page naming a group the catalogue lacks never renders silently at top level (criterion 4)', async () => {

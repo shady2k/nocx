@@ -72,6 +72,13 @@ export interface CollectionRowProps {
   /** Row density: `default` for manager pages, `dense` for sidebar lists
    *  (the Git panel's rows). A typed data-*, never a caller class. */
   density?: 'default' | 'dense'
+  /** A row that offers no action anywhere and must therefore not answer the
+   *  pointer: hover stays off, because a row that lights up under the cursor
+   *  advertises a click it cannot deliver. Unlike `activatable` (derived from
+   *  `onActivate`) this is the caller's statement about rows whose controls
+   *  are separate — the agent rows, where the only control is one field
+   *  inside the row and the row itself does nothing. */
+  static?: boolean
 }
 
 /** The shared name/meta/actions row inside a CollectionView.
@@ -110,6 +117,7 @@ export function CollectionRow(props: CollectionRowProps) {
       data-activatable={activatable() ? 'true' : undefined}
       data-selected={props.selected === true ? 'true' : undefined}
       data-focused={props.focused === true ? 'true' : undefined}
+      data-static={props.static === true ? 'true' : undefined}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
     >

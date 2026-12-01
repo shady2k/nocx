@@ -17,3 +17,22 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-dim);
 }
+
+/* The heading is a ROW when it carries actions: the title, and at its
+   trailing end the controls that belong to the whole section. Scoped to the
+   heading that has the slot, so a PageSection without actions keeps the
+   block heading it has always had. */
+.ui-page-section h2:has(> .ui-page-section__actions) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Placement only: the control is a kit component and nothing here repaints
+   it. Same reading as Section's own actions slot. */
+.ui-page-section__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}

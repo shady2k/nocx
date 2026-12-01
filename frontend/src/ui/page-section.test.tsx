@@ -69,6 +69,26 @@ describe('PageSection', () => {
     })
   })
 
+  describe('actions slot', () => {
+    it('renders the actions at the heading, inside it and after the title', () => {
+      subject({ actions: <button type="button">Refresh</button> })
+      const heading = screen.getByRole('heading', { name: /Interface/ })
+      const actions = heading.querySelector('.ui-page-section__actions')
+      expect(actions).not.toBeNull()
+      expect(actions!.querySelector('button')!.textContent).toBe('Refresh')
+      // The title is still the heading's own text, so the accessible name of
+      // the heading did not become "Interface Refresh".
+      expect(heading.firstChild?.textContent).toBe('Interface')
+    })
+
+    it('renders no actions wrapper when the slot is absent', () => {
+      // An absent slot is an absent box: a column reserved for a control the
+      // section cannot offer is dead space on every page that has none.
+      subject()
+      expect(document.querySelector('.ui-page-section__actions')).toBeNull()
+    })
+  })
+
   describe('divided', () => {
     it('forwards divided prop to inner Stack', () => {
       subject({ divided: true })

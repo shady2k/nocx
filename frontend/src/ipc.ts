@@ -3,6 +3,7 @@ import { decodeFrame, encodeFrame, isSessionID, MSG_TYPE_METADATA } from './fram
 import type { DecodedFrame } from './frame'
 import { Dispatcher, RpcError, type CallOptions, type PendingCallView } from './dispatcher'
 import type { AttachResult } from './generated/attach'
+import type { CloseResult } from './generated/close'
 import type { Exit } from './generated/exit'
 import type { Open } from './generated/open'
 import type { SessionEntry, SessionsInventoryResult } from './generated/sessions.inventory'
@@ -535,8 +536,11 @@ export class SessionHandle {
     this.client.detachSession(this.sessionId)
   }
 
-  cancelParkedOpen(): Promise<unknown> {
-    return this.client.dispatcher.call('close', { sessionId: this.sessionId, restoreLocal: true })
+  cancelParkedOpen(): Promise<CloseResult> {
+    return this.client.dispatcher.call<CloseResult>('close', {
+      sessionId: this.sessionId,
+      restoreLocal: true,
+    })
   }
 
   paneRef(): NonNullable<OpenAnchor['park']> | null {
@@ -2215,7 +2219,7 @@ export class WSClient {
     }
     const ws = this.dispatcher.socket
     if (ws && ws.readyState === WebSocket.OPEN) {
-      void this.dispatcher.call('close', { sessionId }).catch(failed)
+      void this.dispatcher.call<CloseResult>('close', { sessionId }).catch(failed)
     } else {
       failed(new Error('The connection is unavailable'))
     }

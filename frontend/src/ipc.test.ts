@@ -124,6 +124,27 @@ afterEach(() => {
 })
 
 describe('ending sessions reports failure', () => {
+  it('accepts a close result after the session has already exited', async () => {
+    const { client, session, ws } = await connectedSession()
+    const exited = vi.fn()
+    const failed = vi.fn()
+    session.onExit(exited)
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'exited', status: 0 },
+    })
+    await vi.waitFor(() => expect(exited).toHaveBeenCalled())
+
+    session.close(failed)
+    const request = ws.requests().find((r) => r.method === 'close')!
+    expect(request.params).toEqual({ sessionId: SID })
+    ws.deliverText({ jsonrpc: '2.0', id: request.id, result: {} })
+    await flushMicrotasks()
+    expect(failed).not.toHaveBeenCalled()
+    client.close()
+  })
+
   it('reports a rejected close instead of silently claiming termination', async () => {
     const { client, session, ws } = await connectedSession()
     const failed = vi.fn()
@@ -132,10 +153,12 @@ describe('ending sessions reports failure', () => {
     ws.deliverText({
       jsonrpc: '2.0',
       id: request.id,
-      error: { code: -32000, message: 'hangup failed' },
+      error: { code: -32603, message: 'Session termination failed' },
     })
     await vi.waitFor(() =>
-      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'hangup failed' })),
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Session termination failed' }),
+      ),
     )
     client.close()
   })

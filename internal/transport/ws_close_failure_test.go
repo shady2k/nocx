@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/log/logtest"
@@ -16,17 +17,20 @@ func (c *failingEndChannel) EndSession(context.Context) error {
 	return errors.New("helper termination refused")
 }
 
-type failingEndOpener struct{ reg *session.Reg }
+type hostedCloseOpener struct {
+	reg *session.Reg
+	ch  session.Channel
+}
 
-func (o failingEndOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
-	sess, err := o.reg.Adopt(ctx, cfg, session.ID("0123456789abcdef0123456789abcdef"), &failingEndChannel{newExitEndableChannel()})
+func (o hostedCloseOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
+	sess, err := o.reg.Adopt(ctx, cfg, session.ID("0123456789abcdef0123456789abcdef"), o.ch)
 	return HostedSessionOpen{Session: sess}, true, err
 }
 
 func TestCloseReportsHelperTerminationFailureAfterCleanup(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
-	ws := NewWSServer(logger, reg, WithHelperSessionOpener(failingEndOpener{reg}))
+	ws := NewWSServer(logger, reg, WithHelperSessionOpener(hostedCloseOpener{reg, &failingEndChannel{newExitEndableChannel()}}))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -51,5 +55,106 @@ func TestCloseReportsHelperTerminationFailureAfterCleanup(t *testing.T) {
 	}
 	if _, err := reg.Get(session.ID(result.SessionID)); err == nil {
 		t.Fatal("failed termination left coordinator registry claim alive")
+	}
+}
+
+func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
+	ctx, logger := logtest.New(t)
+	reg := newRegWithStub(logger)
+	ch := newExitEndableChannel()
+	ws := NewWSServer(logger, reg, WithHelperSessionOpener(hostedCloseOpener{reg: reg, ch: ch}))
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+	owner := connectWS(t, ws)
+	t.Cleanup(func() { _ = owner.Close() })
+	other := connectWS(t, ws)
+	t.Cleanup(func() { _ = other.Close() })
+
+	opened := jsonrpcCall(t, owner, "open", map[string]any{"cols": 80, "rows": 24, "paneId": helperOpenPane})
+	var result struct {
+		SessionID string `json:"sessionId"`
+	}
+	decodeJSONRPCResult(t, opened, &result)
+	awaitSubscriber(t, ws, session.ID(result.SessionID))
+	ch.exitAt(&fakeHelperExitStatus{code: 7})
+	var notice exitNotificationParams
+	if err := json.Unmarshal(readNotification(t, owner, "exit", wantWithin), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.SessionID != result.SessionID || notice.Cause != "exited" {
+		t.Fatalf("exit = %+v, want natural exit of %s", notice, result.SessionID)
+	}
+	params := map[string]any{"sessionId": result.SessionID}
+	assertInvalidParams := func(response []byte) {
+		t.Helper()
+		var answer jsonrpcResponse
+		if err := json.Unmarshal(response, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Error == nil || answer.Error.Code != -32602 {
+			t.Fatalf("close must reject this ID or operation, got %s", response)
+		}
+	}
+	assertInvalidParams(jsonrpcCall(t, other, "close", params))
+	assertInvalidParams(jsonrpcCall(t, owner, "close", map[string]any{"sessionId": "ffffffffffffffffffffffffffffffff"}))
+	assertInvalidParams(jsonrpcCall(t, owner, "close", map[string]any{"sessionId": result.SessionID, "restoreLocal": true}))
+	schema := loadSchema(t, "close.schema.json")
+	for id := 2; id <= 3; id++ {
+		response := jsonrpcCallWithID(t, owner, "close", params, id)
+		var answer jsonrpcResponse
+		if err := json.Unmarshal(response, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Error != nil {
+			t.Fatalf("the owner could not close its exited session: %+v", answer.Error)
+		}
+		validateJSON(t, schema, answer.Result, "close after natural exit")
+	}
+}
+
+func TestCloseResultDTOConformsToContract(t *testing.T) {
+	validateJSON(t, loadSchema(t, "close.schema.json"), mustMarshal(closeResult{}), "close result")
+}
+
+type closeReceiptSession struct {
+	session.Session
+	id session.ID
+}
+
+func (s *closeReceiptSession) ID() session.ID { return s.id }
+
+func TestRecentNaturalExitsAreBoundedAndForgetReadoptedIDs(t *testing.T) {
+	state := newConnState()
+	for i := range maxRecentlyExitedSessions + 1 {
+		sess := &closeReceiptSession{id: session.ID(fmt.Sprintf("%032x", i))}
+		state.add(sess)
+		state.retireIfSame(sess, true)
+	}
+	for i := range maxRecentlyExitedSessions + 1 {
+		id := session.ID(fmt.Sprintf("%032x", i))
+		if got := state.recentlyExitedSession(id); got != (i != 0) {
+			t.Errorf("recently exited session %d = %v, want %v", i, got, i != 0)
+		}
+	}
+
+	reused := &closeReceiptSession{id: "00000000000000000000000000000001"}
+	state.add(reused)
+	if state.recentlyExitedSession(reused.ID()) {
+		t.Fatal("exit receipt still present after the ID was registered again")
+	}
+	state.retireIfSame(reused, false)
+	if state.recentlyExitedSession(reused.ID()) {
+		t.Fatal("explicit teardown created a natural exit receipt")
+	}
+
+	state.add(reused)
+	state.retireIfSame(reused, true)
+	state.mu.Lock()
+	state.addLocked(reused) // Parking registers the remote with this lock held.
+	state.mu.Unlock()
+	if state.recentlyExitedSession(reused.ID()) {
+		t.Fatal("parking a new incarnation left an old exit receipt")
 	}
 }

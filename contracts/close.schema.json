@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/close.schema.json",
+  "title": "CloseResult",
+  "description": "Acknowledges closing a session or confirming its recent natural exit on this connection.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": []
+}

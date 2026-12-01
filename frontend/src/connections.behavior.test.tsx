@@ -3993,3 +3993,51 @@ describe('group collapse', () => {
     expect(container.textContent).toContain('prod-db')
   })
 })
+
+// ── Dropdown placeholders read as em dashes (nocx-cfqbc, Issue #870) ─────
+
+/**
+ * An HTML entity is not markup in a JavaScript string. Solid inserts a string
+ * placeholder as a text node, so `'&mdash; No group &mdash;'` reached the
+ * person as seven literal characters in the dropdown. These are the real
+ * placeholders, read from the rendered <option>, on both editors that carry
+ * one.
+ */
+describe('dropdown placeholder text', () => {
+  function placeholderTexts(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll('.ui-select option[value=""]')).map(
+      (option) => option.textContent ?? '',
+    )
+  }
+
+  function expectRealEmDashes(texts: string[]) {
+    expect(texts.length).toBeGreaterThan(0)
+    for (const text of texts) {
+      expect(text).not.toContain('&mdash;')
+      expect(text).toContain('\u2014')
+    }
+  }
+
+  it('a saved connection shows real em dashes in its Group, Jump server and Port discovery selects', async () => {
+    const { container } = mount({ profiles: MOCK_PROFILES.slice(0, 1), groups: MOCK_GROUPS })
+    await waitForProfiles(container, 1)
+
+    await openProfileEditor(container, 'prod-web')
+    selectProfileSection(container, 'General')
+    expectRealEmDashes(placeholderTexts(container))
+
+    selectProfileSection(container, 'Advanced')
+    expectRealEmDashes(placeholderTexts(container))
+  })
+
+  it('the group editor shows the catalogue sentence, not the entity, for Jump server', async () => {
+    const { container } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })
+    await waitForProfiles(container, 3)
+
+    await openGroupEditorByName(container, 'Production')
+    selectGroupSection(container, 'Connection')
+
+    expect(placeholderTexts(container)).toContain('\u2014 Not set (inherit) \u2014')
+    expectRealEmDashes(placeholderTexts(container))
+  })
+})

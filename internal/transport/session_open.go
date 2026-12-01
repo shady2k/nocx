@@ -118,6 +118,7 @@ type OpenSpec struct {
 	PreviousTarget *ssh.DialTarget
 	StoredRoute    *content.SessionRoute
 	Restore        bool
+	TypedOptions   []string
 }
 
 // SSHOpenPlan is the composition root's prepared answer for one SSH open.
@@ -584,6 +585,9 @@ func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *sess
 	cfg.PlainSSHReason = plan.PlainReason
 	cfg.ProfileMatchAmbiguous = plan.ProfileMatchAmbiguous
 	if plan.Plain != nil {
+		if spec.TypedOptions != nil && ctx.Value(paneReconnectOpenKey{}) == nil {
+			return typedSSHPlain(plan.PlainReason)
+		}
 		cfg.PlainSSHHostConfig = plan.HostConfig
 		if !spec.OpenPlain && ctx.Value(paneReconnectOpenKey{}) != nil {
 			return refuse(-32603, "this destination needs system SSH; use Open with plain ssh or open a new tab")

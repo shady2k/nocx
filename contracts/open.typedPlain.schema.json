@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/open.typedPlain.schema.json",
+  "title": "OpenTypedPlain",
+  "description": "An interactive typed SSH open that hands the original command back to its local shell.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message", "data"],
+  "properties": {
+    "code": { "const": -32015 },
+    "message": { "type": "string" },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": {
+          "enum": [
+            "typed-option",
+            "proxy-command",
+            "proxy-jump-unresolvable",
+            "certificate-file",
+            "pkcs11-provider",
+            "identity-agent",
+            "sk-identity-file",
+            "local-integration-required",
+            "no-saved-profile",
+            "ambiguous-profiles",
+            "typed-config-unavailable"
+          ]
+        }
+      }
+    }
+  }
+}

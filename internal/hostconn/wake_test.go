@@ -1,9 +1,9 @@
 package hostconn_test
 
 // The wake policy (design §5.3, "On a wake signal"; Q4). A wake is the same
-// closing policy with a shorter clock: prove yourself at once, five seconds of
-// silence reads stalled, thirty seconds of it ends a helper-owned connection,
-// and a plain shell follows the silence rule.
+// closing policy with a shorter clock: probe at once, publish stalled in time
+// for the five-second UI budget, and end a helper-owned connection after thirty
+// seconds. A plain shell follows the silence rule.
 
 import (
 	"context"
@@ -78,9 +78,9 @@ func TestNoWakeMeansNoExtraProbe(t *testing.T) {
 	})
 }
 
-// TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds is Q4: the signal
-// is followed by five seconds, not fifteen.
-func TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds(t *testing.T) {
+// Q4 reserves the last second of the end-to-end budget for delivering and
+// rendering the stalled observation.
+func TestAWakeOverASilentConnectionLeavesTimeToDeliverStalled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := hostconntest.New()
 		link, wake, mgr, sup := wakeStand(t, clock)
@@ -93,10 +93,10 @@ func TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds(t *testing.T) {
 		waittest.WaitFor(t, "the supervisor to be marked awake", func() bool { return !sup.Suspended() })
 		waittest.WaitFor(t, "the wake's probe", func() bool { return link.probeCalls.Load() == 1 })
 		synctest.Wait()
-		clock.Advance(hostconn.WakeProbeDeadline)
+		clock.Advance(4 * time.Second)
 		synctest.Wait()
 
-		waittest.WaitFor(t, "the connection to read stalled within the wake's five seconds", func() bool {
+		waittest.WaitFor(t, "the connection to read stalled within four seconds", func() bool {
 			return sup.Current().Kind == hostconn.Stalled
 		})
 		if got := sup.Current().Silent; got != hostconn.WakeProbeDeadline {
@@ -156,9 +156,8 @@ func TestAWakeTheConnectionHasAnsweredSendsNoProbe(t *testing.T) {
 		lease := acquire(t, mgr, hostconn.HoldsPlainShell)
 		defer lease.Release()
 
-		// The wake's probe, parked until the clock says five seconds are gone,
-		// so the answer it finally gives is one the guard has already waited
-		// past: reached through a state change a caller can read.
+		// Let the wake probe cross its deadline before answering it. The
+		// stalled state proves the guard has already waited past the deadline.
 		wake.Wake()
 		waittest.WaitFor(t, "the wake's probe", func() bool { return link.probeCalls.Load() == 1 })
 		clock.Advance(hostconn.WakeProbeDeadline)

@@ -352,6 +352,13 @@ func (s *WSServer) sessionAwaitsIntegration(sid session.ID) bool {
 	return ok && st.status == IntegrationStarting
 }
 
+func (s *WSServer) sessionHasIntegration(sid session.ID) bool {
+	s.integrationMu.Lock()
+	defer s.integrationMu.Unlock()
+	st, ok := s.integrations[sid]
+	return ok && st.status == IntegrationIntegrated
+}
+
 // remoteShellName is what the connect path asked the far host to run. A
 // profile pin is a real shell name; unpinned, the launcher emits a POSIX
 // dispatcher that detects the login shell AT THE FAR END, so the honest

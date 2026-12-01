@@ -46,7 +46,7 @@ type sessionMachine interface {
 	// (nocx-eidfb.2). One narrow method rather than the lane itself: the
 	// handler may report the take it just performed, and the failure and the
 	// tombstone are answered in one place for both callers.
-	takeSize(sid session.ID, sess session.Session, reported session.Size)
+	takeSize(rx *sessionRx, sess session.Session, reported session.Size)
 	closeLane(sid session.ID)
 	closeSession(sid session.ID, sess session.Session)
 	// detachSession drops only this connection's subscriber. It never closes
@@ -141,7 +141,7 @@ type openMachine interface {
 	// takeSize is sessionMachine's too: the open reports NoClient through it
 	// when the socket that measured the session went after the answer but
 	// before the subscriber slot ever took it (nocx-oalo1.6.16).
-	takeSize(sid session.ID, sess session.Session, reported session.Size)
+	takeSize(rx *sessionRx, sess session.Session, reported session.Size)
 	// unregisterLifecycleLanes drops the lane the opener binds at Open. An
 	// open refused before its ring exists never reaches closeSession, and the
 	// lane it already bound would outlive the session it names.
@@ -359,6 +359,19 @@ func isLineageRefusal(err error) bool {
 // given to a subscriber, so it is closed and named.
 var errOpenShuttingDown = errors.New("server shutting down")
 
+const typedSSHPlainCode = -32015
+
+type typedSSHPlainData struct {
+	Reason string `json:"reason"`
+}
+
+func typedSSHPlain(reason string) error {
+	return &openRefusal{
+		code: typedSSHPlainCode, message: "The local shell should run this SSH command",
+		data: typedSSHPlainData{Reason: reason},
+	}
+}
+
 func (h openHandlers) answerOpenFailure(ctx context.Context, r Responder, req jsonrpcRequest, err error) {
 	if errors.Is(err, errOpenShuttingDown) {
 		_ = respond(r, newJSONRPCError(req.ID, -32603, "Internal error: server shutting down"))
@@ -508,7 +521,7 @@ func (h openHandlers) handleOpen(ctx context.Context, wconn *wsConn, r Responder
 // spans only a bounded, non-blocking enqueue: TryResult's critical send and
 // TryNotify's queue send both select with a default, not socket I/O.
 // Lock order: paneMu -> requestCancel.mu -> ringsMu.
-func (h openHandlers) commitAnswer(ctx context.Context, paneRecord *paneRecord, paneID string, generation uint64, sess session.Session, result openResult, ack func(openResult) error) error {
+func (h openHandlers) commitAnswer(ctx context.Context, paneRecord *paneRecord, paneID string, generation uint64, sess session.Session, enqueue func() error) error {
 	machine, _ := h.sess.(*WSServer)
 	if machine != nil && paneRecord != nil {
 		machine.paneMu.Lock()
@@ -519,7 +532,7 @@ func (h openHandlers) commitAnswer(ctx context.Context, paneRecord *paneRecord, 
 	}
 	var writeErr error
 	ran := settleRequest(ctx, func() {
-		writeErr = h.sess.enqueueOpenAnswer(sess, func() error { return ack(result) })
+		writeErr = h.sess.enqueueOpenAnswer(sess, enqueue)
 	})
 	if !ran {
 		return errRequestWithdrawn
@@ -559,13 +572,14 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		XPixel: params.XPixel,
 		YPixel: params.YPixel,
 
-		ProfileID: params.ProfileID,
-		Restore:   params.Restore,
-		Host:      params.Host,
-		User:      params.User,
-		Port:      portOrZero(params.Port),
-		Shell:     params.Shell,
-		Cwd:       params.Cwd,
+		ProfileID:    params.ProfileID,
+		Restore:      params.Restore,
+		Host:         params.Host,
+		User:         params.User,
+		Port:         portOrZero(params.Port),
+		Shell:        params.Shell,
+		Cwd:          params.Cwd,
+		TypedOptions: params.TypedOptions,
 	}
 	if plain, ok := ctx.Value(panePlainOpenKey{}).(plainOpen); ok {
 		spec.OpenPlain = true
@@ -586,7 +600,8 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// knows which far session this pane had, because a transport loss takes
 	// the session with it — and a pane that never adopted a helper-held shell
 	// asks for nothing, which is the ordinary local or plain replacement.
-	if rec, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord); rec != nil && !spec.OpenPlain {
+	reconnectingPane, _ := ctx.Value(paneReconnectOpenKey{}).(*paneRecord)
+	if rec := reconnectingPane; rec != nil && !spec.OpenPlain {
 		if machine, ok := h.sess.(*WSServer); ok {
 			machine.paneMu.Lock()
 			spec.Reattach = rec.reconnectShell()
@@ -605,9 +620,27 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		return openResult{}, err
 	}
 	var paneRecord *paneRecord
+	var parking *parkingOpen
+	var parked bool
 	var openingGeneration uint64
 	var bindingGeneration uint64
-	if machine, ok := h.sess.(*WSServer); ok && params.PaneID != "" && wconn != nil {
+	if params.Park != nil {
+		machine, ok := h.sess.(*WSServer)
+		if !ok || wconn == nil {
+			return openResult{}, &openRefusal{code: -32602, message: "Parking requires an attached pane"}
+		}
+		var err error
+		parking, err = machine.prepareParking(params.PaneID, wconn, state, params.Park.ref())
+		if err != nil {
+			return openResult{}, err
+		}
+		paneRecord = parking.record
+		bindingGeneration = parking.generation
+		defer func() { machine.finishParkingOpen(parking, parked) }()
+		if params.TypedOptions != nil && !machine.sessionHasIntegration(parking.local.ID()) {
+			return openResult{}, typedSSHPlain("local-integration-required")
+		}
+	} else if machine, ok := h.sess.(*WSServer); ok && params.PaneID != "" && wconn != nil {
 		var bindErr error
 		paneRecord, bindErr = machine.bindPaneForOpen(ctx, params.PaneID, wconn, state, params)
 		if bindErr != nil {
@@ -732,6 +765,10 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		return openResult{}, err
 	}
 
+	if parking != nil && (hosted == nil || cfg.Kind != session.KindRemote) {
+		return openResult{}, &openRefusal{code: -32602, message: "Parking requires a hosted SSH session"}
+	}
+
 	if machine, ok := h.sess.(*WSServer); ok && paneRecord != nil {
 		machine.paneMu.Lock()
 		if machine.paneRecords[params.PaneID] != paneRecord || paneRecord.bindingGeneration != bindingGeneration || ctx.Err() != nil {
@@ -741,8 +778,10 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// THE PANE REMEMBERS WHICH SHELL IT HAS. A helper-held shell is the
 		// only thing a later reconnect may ask about; everything else — a local
 		// PTY, a plain shell — replaces what it had, and nil says so.
-		paneRecord.hostedShell = hostedShellOf(sess.ID(), hosted)
-		state.add(sess)
+		if parking == nil {
+			paneRecord.hostedShell = hostedShellOf(sess.ID(), hosted)
+			state.add(sess)
+		}
 		machine.paneMu.Unlock()
 	} else {
 		state.add(sess)
@@ -849,7 +888,30 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// The ack reports that acceptance. Before it, and when the call below
 	// refuses the answer, the deferred cleanup above tears the open down
 	// entire.
-	if ackErr := h.commitAnswer(ctx, paneRecord, params.PaneID, bindingGeneration, sess, result, ack); ackErr != nil {
+	enqueue := func() error { return ack(result) }
+	if parking != nil {
+		machine, ok := h.sess.(*WSServer)
+		if !ok {
+			return openResult{}, &openRefusal{code: -32602, message: "Parking requires an attached pane"}
+		}
+		enqueue = func() error {
+			err := machine.commitParking(parking, rx, sess, hosted, params, func() error { return ack(result) })
+			parked = err == nil
+			return err
+		}
+		parking.rx.activityMu.Lock()
+	} else if reconnectingPane != nil {
+		if machine, ok := h.sess.(*WSServer); ok {
+			enqueue = func() error {
+				return machine.commitParkingReplacement(params.PaneID, rx, sess, func() error { return ack(result) })
+			}
+		}
+	}
+	ackErr := h.commitAnswer(ctx, paneRecord, params.PaneID, bindingGeneration, sess, enqueue)
+	if parking != nil {
+		parking.rx.activityMu.Unlock()
+	}
+	if ackErr != nil {
 		return openResult{}, ackErr
 	}
 	step("committed")
@@ -883,13 +945,19 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// slot is empty by construction on this path, and a displacement that
 	// cannot happen must not be dressed up as one that did.
 	installed := false
+	var pumpCtx context.Context
 	if wconn != nil && !socketGone {
 		step("before-subscribe")
 		// Lock order: paneMu -> requestCancel.mu -> connState.mu. Socket
 		// teardown drops the state lock before withdrawing requests or
 		// unbinding panes; agent conversation teardown holds only state.mu.
 		install := func() {
-			settleRequest(ctx, func() { installed = state.installSubscriber(rx, wconn) })
+			settleRequest(ctx, func() {
+				installed = state.installSubscriber(rx, wconn)
+				if installed {
+					pumpCtx = rx.subscriberContext(wconn)
+				}
+			})
 		}
 		if machine, ok := h.sess.(*WSServer); ok && paneRecord != nil {
 			machine.paneMu.Lock()
@@ -937,7 +1005,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// and the guard is the slot's, not a second sample of it.
 		rx.ifNoSubscriber(func() {
 			step("no-client-reported")
-			h.sess.takeSize(sess.ID(), sess, session.NoClient())
+			h.sess.takeSize(rx, sess, session.NoClient())
 		})
 	}
 	// The publish's own outcome, from the opener that attempted it
@@ -1015,16 +1083,8 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		}
 	}
 
-	sidBytes, _ := session.IDToBytes(sess.ID())
-	// The pump is session/connection-owned, not request-owned: the request
-	// context is cancelled when this handler returns, and a pump that stopped
-	// there would deliver nothing (the output ring would fill and the session
-	// would look dead). The pump exits on displacement or a failed enqueue.
-	pumpCtx := context.WithoutCancel(ctx)
-	if conn, ok := connectionContext(ctx); ok {
-		pumpCtx = conn
-	}
-	if wconn != nil && !socketGone {
+	if pumpCtx != nil {
+		sidBytes, _ := session.IDToBytes(sess.ID())
 		go h.sess.ringToConn(pumpCtx, wconn, sidBytes, rx, deliveryStart)
 	}
 
@@ -1077,7 +1137,9 @@ func (h sessionOpsHandlers) handleResize(ctx context.Context, state *connState, 
 	}
 
 	sid := session.ID(params.SessionID)
-	if !state.has(sid) {
+	rx := h.machine.getRx(sid)
+	owned, generation, ok := state.activeAt(sid, rx)
+	if !ok {
 		resp := newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId")
 		_ = respond(h.r, resp)
 		return
@@ -1091,7 +1153,7 @@ func (h sessionOpsHandlers) handleResize(ctx context.Context, state *connState, 
 	}
 	err = op.Run(ctx, func(ctx context.Context, svc capability.SessionService) error {
 		sess, gerr := svc.Get(sid)
-		if gerr != nil {
+		if gerr != nil || sess != owned {
 			resp := newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId")
 			_ = respond(h.r, resp)
 			return nil
@@ -1105,6 +1167,7 @@ func (h sessionOpsHandlers) handleResize(ctx context.Context, state *connState, 
 		// cancelled operations answer an error so a renderer holding input
 		// behind this resize does not release it on an unapplied size.
 		rop := &resizeOp{
+			rx: rx, generation: generation, owner: state,
 			reported: session.Size{
 				Cols:   params.Cols,
 				Rows:   params.Rows,
@@ -1156,7 +1219,40 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 
 	sid := session.ID(params.SessionID)
 	owned, ok := state.get(sid)
-	if !ok || !h.machine.claimClose(owned) {
+	if params.RestoreLocal {
+		machine, _ := h.machine.(*WSServer)
+		if machine != nil {
+			if closed, err := machine.cancelParkedOpen(ctx, state, sid); closed {
+				if err != nil {
+					_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "Session termination failed"})
+				} else {
+					_ = h.r.TryResult(req.ID, json.RawMessage(`{}`))
+				}
+				return
+			}
+		}
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no active parked open to cancel"})
+		return
+	}
+	if machine, isServer := h.machine.(*WSServer); isServer {
+		// The ordinary close and parking commit share the pane fence.
+		// Once close claims the local identity, that open must roll back.
+		machine.paneMu.Lock()
+		claimed := ok && machine.findParkingForOwner(state, sid) == "" && h.machine.claimClose(owned)
+		machine.paneMu.Unlock()
+		if !claimed {
+			if closed, err := machine.closeParkedPane("", state, sid); closed {
+				if err != nil {
+					_ = respond(h.r, newJSONRPCError(req.ID, -32603, "Session termination failed"))
+				} else {
+					_ = respond(h.r, newJSONRPCResult(req.ID, json.RawMessage("{}")))
+				}
+				return
+			}
+			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
+			return
+		}
+	} else if !ok || !h.machine.claimClose(owned) {
 		_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
 		return
 	}
@@ -1342,6 +1438,13 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			})
 			return nil
 		}
+		generation := rx.parkingGeneration.Load()
+		if !rx.lockActive(generation) {
+			_ = r.TryError(req.ID, refuseClaim(reasonUnknownSession, "The session is parked beneath an active shell"))
+			return nil
+		}
+		defer rx.activityMu.RUnlock()
+
 		// Serialize the overflow check and ring snapshot against helper-hole
 		// recording. A hole after this snapshot is live work for ringToConn;
 		// a hole already past the retention bound must refuse the attach before
@@ -1380,7 +1483,22 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			return nil
 		}
 
-		prev, prevState, historyAvailable := rx.setSubscriberIfGapHistoryAvailable(wconn, state)
+		var prev *wsConn
+		var prevState *connState
+		var historyAvailable bool
+		if machine, ok := h.machine.(*WSServer); ok {
+			var active bool
+			prev, prevState, historyAvailable, active = machine.attachPaneSession(rx, sess, wconn, state)
+			if !active {
+				_ = r.TryError(req.ID, refuseClaim(reasonUnknownSession, "The pane's active session changed"))
+				return nil
+			}
+		} else {
+			prev, prevState, historyAvailable = rx.setSubscriberIfGapHistoryAvailable(wconn, state)
+			if historyAvailable {
+				state.add(sess)
+			}
+		}
 		if !historyAvailable {
 			_ = r.TryError(req.ID, RPCError{
 				Code:    -32000,
@@ -1388,7 +1506,6 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			})
 			return nil
 		}
-		state.add(sess)
 		if prev != nil && prev != wconn {
 			// The take, before this connection is answered: the loser is told,
 			// loses the session from its own state, and its pump is woken so
@@ -1417,7 +1534,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		// resize applied to a live channel by a window-change is what AD-1
 		// describes, not what it forbids.
 		if reported := params.reportedSize(); reported.Valid() {
-			h.machine.takeSize(sid, sess, reported)
+			h.machine.takeSize(rx, sess, reported)
 		}
 
 		// Read before the ack is built, exactly as handleOpen reads it before
@@ -1507,11 +1624,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		h.machine.replayPublishFailure(sid)
 		h.machine.replayPaneObservation(sid)
 		sidBytes, _ := session.IDToBytes(sid)
-		if gapQueued {
-			pumpCtx := context.WithoutCancel(ctx)
-			if conn, ok := connectionContext(ctx); ok {
-				pumpCtx = conn
-			}
+		if pumpCtx := rx.subscriberContext(wconn); gapQueued && pumpCtx != nil {
 			go h.machine.ringToConn(pumpCtx, wconn, sidBytes, rx, from)
 		}
 		attached = true
@@ -1710,12 +1823,12 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 			h := connectionHelperRefreshHandlers{machine: s, r: r, w: w}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handle(ctx, req) }
 		}),
-		keyedBySession(reg(ordered, catalog.OpDetach, params(validateCloseRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+		keyedBySession(reg(ordered, catalog.OpDetach, params(validateDetachRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := sessionOpsHandlers{ops: sessionOps, r: r, instance: instance, conn: w, machine: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleDetach(ctx, state, req) }
 		})),
 		keyedBySession(reg(ordered, catalog.OpSessionIntent, params(validateSessionIntentRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
-			h := sessionIntentHandler{source: s.paneIntentSource, r: r, state: state}
+			h := sessionIntentHandler{source: s.paneIntentSource, r: r, state: state, server: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handle(ctx, req) }
 		})),
 		keyedBySession(reg(ordered, catalog.OpResize, params(validateResizeRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
@@ -1742,7 +1855,7 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		// different admission than the claim it feeds would be a list that can
 		// be admitted while every claim it names is refused.
 		regResponder(sessionSub, catalog.OpSessionsLive, noParams(), func(r Responder) handlerFunc {
-			h := sessionsLiveHandlers{op: liveOp, rings: s, r: r, log: s.log}
+			h := sessionsLiveHandlers{op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleSessionsLive(ctx, req) }
 		}),
 
@@ -1805,7 +1918,7 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 
 func validateOpenRaw(raw json.RawMessage) string {
 	var p openParams
-	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore"); msg != "" {
+	if msg := decodeObject(raw, &p, "cols", "rows", "port", "restore", "park", "typedOptions"); msg != "" {
 		return msg
 	}
 	if p.Cols == 0 {
@@ -1915,6 +2028,35 @@ func validateOpenRaw(raw json.RawMessage) string {
 			return msg
 		}
 	}
+	if p.Park != nil {
+		if p.Kind != "ssh" || p.PaneID == "" {
+			return "park requires an ssh open in an existing pane"
+		}
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &fields)
+		var target sessionWireRef
+		if msg := decodeObject(fields["park"], &target, "sessionId", "instanceId", "sessionEpoch"); msg != "" {
+			return "park: " + msg
+		}
+		if validateSessionIDShape(target.SessionID) != "" || validateSessionIDShape(target.InstanceID) != "" || target.SessionEpoch == 0 {
+			return "park must name a complete session incarnation"
+		}
+	}
+
+	if p.TypedOptions != nil {
+		if p.Park == nil || p.Host == "" || requireFields(raw, "profileId") == "" {
+			return "typedOptions requires a host and a parked local session"
+		}
+		// The open frame's existing transport budget bounds the complete
+		// option list. The resolver returns a plain verdict for unsupported
+		// argv instead of rejecting the person's original command here.
+		for _, option := range p.TypedOptions {
+			if option == "" {
+				return "typedOptions must contain nonempty option words"
+			}
+		}
+	}
+
 	if p.Parent != nil {
 		if msg := validateSessionIDShape(p.Parent.SessionID); msg != "" {
 			return "parent.sessionId " + msg
@@ -1961,11 +2103,27 @@ func validateResizeRaw(raw json.RawMessage) string {
 	return ""
 }
 
+func validateDetachRaw(raw json.RawMessage) string {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if msg := decodeObject(raw, &p, "sessionId"); msg != "" {
+		return msg
+	}
+	if p.SessionID == "" {
+		return "sessionId is required"
+	}
+	if msg := validateSessionIDShape(p.SessionID); msg != "" {
+		return "sessionId " + msg
+	}
+	return ""
+}
+
 // validateCloseRaw is the registered validator for "close": the sessionId
 // must be a real server-minted id.
 func validateCloseRaw(raw json.RawMessage) string {
 	var p closeParams
-	if msg := decodeObject(raw, &p, "sessionId"); msg != "" {
+	if msg := decodeObject(raw, &p, "sessionId", "restoreLocal"); msg != "" {
 		return msg
 	}
 	if p.SessionID == "" {

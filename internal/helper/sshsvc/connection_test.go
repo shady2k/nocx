@@ -899,7 +899,7 @@ func TestASingleHealthyPaneStillReports(t *testing.T) {
 // TestASleepIsNotSilenceAndTheWakeProvesTheConnection is the pre-sleep edge's
 // job: while the machine is going to sleep the supervisor asks nothing of its
 // connections, so the sleep never reads as a fault; the wake makes the
-// connection prove itself in the wake's five seconds.
+// connection prove itself before the wake probe's deadline.
 func TestASleepIsNotSilenceAndTheWakeProvesTheConnection(t *testing.T) {
 	const password = "correct horse battery staple"
 	f := newFixture(t, password, newSigner(t))
@@ -930,7 +930,7 @@ func TestASleepIsNotSilenceAndTheWakeProvesTheConnection(t *testing.T) {
 	}
 
 	// The far side is dead behind the sleep (the shape the owner met); the
-	// wake makes the connection prove itself, and the five seconds run out.
+	// wake makes the connection prove itself, and its probe deadline passes.
 	proxy.SilenceEstablished()
 	stand.wake.Wake()
 	clock.Advance(hostconn.WakeProbeDeadline)

@@ -11,8 +11,8 @@
 // smaller thing to own.
 //
 // The VOCABULARY is deliberately identical — pass, blackhole, slow, cut,
-// silence-established, reboot — so the two read as one concept in two places
-// rather than as two ideas. The Go one also stages hold-banner, one-way loss,
+// silence-established, hold-banner, reboot — so the two read as one concept in two places
+// rather than as two ideas. The Go one also stages one-way loss,
 // reset, refuse and bandwidth; none of those is written here yet because no
 // spec needs one. A spec that does is where the same mode belongs, and its
 // assertion is the spec's business: this file only has to make the wire behave
@@ -60,6 +60,8 @@ export interface FaultProxy {
    * still accepts new callers.
    */
   silenceEstablished(): void
+  /** Accept new connections and hold their SSH exchange until pass(). */
+  holdBanner(): void
   /**
    * Stage a host that lost the flow's state without saying so.
    *
@@ -121,6 +123,7 @@ export async function startFaultProxy(
   let mode: FaultMode = 'pass'
   let delayMs = 0
   let closed = false
+  let holdBanner = false
   const sockets = new Set<net.Socket>()
   const flows = new Set<Flow>()
 
@@ -221,7 +224,7 @@ export async function startFaultProxy(
     const flow: Flow = {
       client,
       upstream,
-      silent: false,
+      silent: holdBanner,
       reboot: false,
       toUpstream: [],
       toClient: [],
@@ -248,6 +251,7 @@ export async function startFaultProxy(
     port,
     pass() {
       mode = 'pass'
+      holdBanner = false
       delayMs = 0
       // A SILENCE ENDS HERE, and the backlog it kept is delivered in order:
       // the host was busy, not gone, and it answers what it was holding.
@@ -272,6 +276,9 @@ export async function startFaultProxy(
       for (const flow of openFlows()) {
         flow.silent = true
       }
+    },
+    holdBanner() {
+      holdBanner = true
     },
     reboot() {
       for (const flow of openFlows()) {

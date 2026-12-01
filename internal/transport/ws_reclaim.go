@@ -26,6 +26,7 @@ package transport
 
 import (
 	"context"
+	"sync"
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/log"
@@ -192,6 +193,7 @@ type ringOwner interface {
 type sessionsLiveHandlers struct {
 	op    capability.SessionOperation
 	rings ringOwner
+	panes *sync.Mutex
 	r     Responder
 	log   log.Logger
 }
@@ -211,6 +213,8 @@ type sessionsLiveHandlers struct {
 func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrpcRequest) {
 	var boundaryErr string
 	err := h.op.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
+		h.panes.Lock()
+		defer h.panes.Unlock()
 		live := svc.List()
 		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live))}
 		for _, sess := range live {
@@ -230,6 +234,14 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 				entry.PaneID = &pane
 			}
 			if rx := h.rings.getRx(sess.ID()); rx != nil {
+				// A stack's foreground is the only entry that names its pane.
+				// The parked base and a superseded remote can still be live.
+				if parked := rx.parking.Load(); parked != nil {
+					active, _ := parked.stack.Active()
+					if active != refOf(sess) {
+						entry.PaneID = nil
+					}
+				}
 				entry.ReplayFrom = rx.ring.oldestLocked()
 				if msg := unsafeSessionOffset("replayFrom", entry.ReplayFrom); msg != "" {
 					boundaryErr = msg

@@ -30,6 +30,7 @@ import { render } from 'solid-js/web'
 
 import type { PaneConnection } from '../generated/pane.connection'
 import type { ConnectionStore } from './connection-store'
+import type { OpenTypedPlain } from '../generated/open.typedPlain'
 import { createCommandBlockFrame } from '../ui/command-block-frame'
 import { Button } from '../ui/button'
 import { AlertTriangleIcon, CheckIcon, PlugIcon } from '../ui/icons'
@@ -205,8 +206,10 @@ function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
   return facts
 }
 
-function plainReason(
-  reason: Extract<PaneConnection['transport'], { state: 'plain' }>['reason'],
+export function plainReason(
+  reason:
+    | Extract<PaneConnection['transport'], { state: 'plain' }>['reason']
+    | OpenTypedPlain['data']['reason'],
 ): string {
   switch (reason) {
     case 'typed-option':
@@ -223,6 +226,20 @@ function plainReason(
       return t('connection.plain.identityAgent', 'The host specifies an identity agent')
     case 'sk-identity-file':
       return t('connection.plain.securityKey', 'The host uses a security key')
+    case 'local-integration-required':
+      return t(
+        'connection.plain.localIntegrationRequired',
+        'The local shell has no command integration',
+      )
+    case 'no-saved-profile':
+      return t('connection.plain.noSavedProfile', 'No saved connection matches this destination')
+    case 'ambiguous-profiles':
+      return t(
+        'connection.plain.ambiguousProfiles',
+        'Several saved connections match this destination',
+      )
+    case 'typed-config-unavailable':
+      return t('connection.plain.configUnavailable', 'OpenSSH configuration could not be resolved')
     case 'user-requested':
       return t('connection.plain.requested', 'Opened on request')
   }
@@ -418,6 +435,7 @@ function HeadMark(props: { facts: HeadFacts }) {
 
 export interface ConnectionHeadDeps {
   readonly store: ConnectionStore
+  readonly command?: string
   /** Called on every press. The press's epoch is read from the store at the
    *  moment of the press, never captured at mount. */
   readonly onReconnect: () => void
@@ -577,7 +595,15 @@ export function mountConnectionHead(
   }
 
   const disposeMark = render(() => <HeadMark facts={facts()} />, markHost)
-  const disposeText = render(() => <>{facts().text}</>, textHost)
+  const disposeText = render(
+    () => (
+      <>
+        {deps.command ? `${deps.command} · ` : ''}
+        {facts().text}
+      </>
+    ),
+    textHost,
+  )
   // ONE BUTTON IN THE LINE, AND THE TRANSPORT'S OFFER WINS (task .6.3c-1):
   // Reconnect is about the pane's own way in, the axis action is about a
   // daemon a panel needs; showing both in one line would put the smaller fact

@@ -222,6 +222,7 @@ export function resetSessionCounter(): void {
 export interface SessionFake {
   sessionId: string
   cwd: string
+  paneRef: SessionHandle['paneRef']
   /** The integration method the HOST keeps, from the open ack
    *  (ADR-727g63tr decision 1). */
   integrationMode: HostMode
@@ -336,6 +337,7 @@ export function makeSession(overrides?: Partial<SessionFake>): SessionFake {
   const handle: SessionFake = {
     sessionId,
     cwd: FIXTURE_CWD,
+    paneRef: () => null,
     integrationMode: 'script',
     parent: null,
     awaitsIntegration: false,

@@ -28,7 +28,15 @@ func prepareSSHOpen(resolver *connection.Resolver) func(context.Context, transpo
 				}
 			}
 		}
-		if req.ProfileID == "" {
+		if spec.TypedOptions != nil {
+			req = connection.Request{
+				Typed: &connection.TypedPlan{
+					Destination: connection.Destination{Host: spec.Host, User: spec.User, Port: spec.Port},
+					Options:     spec.TypedOptions,
+				},
+				OpenPlain: spec.OpenPlain,
+			}
+		} else if req.ProfileID == "" {
 			req.Destination = &connection.Destination{Host: spec.Host, User: spec.User, Port: spec.Port}
 		}
 		answer, err := resolver.ResolveConnection(ctx, req)

@@ -109,9 +109,6 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 	// which monitorExit waits on — never the request that ordered the swap,
 	// which may already have gone (AD-9).
 	s.pumpToRing(context.Background(), hosted.Session, rx.ring)
-	rx.monitorOnce.Do(func() {
-		go s.monitorExit(rx, hosted.Session)
-	})
 	// THE AXIS FIRST, THEN THE LANE — ReadoptHostedSession's order and its
 	// reasons: a lane's live domain is published INTO the axis, so a lane
 	// registered before the axis would carry it into nothing and the pane would
@@ -139,33 +136,42 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 		s.abandonSwappedShell(sid, hosted.Session)
 		return errors.New("transport: the swapped shell has no driver to commit it")
 	}
-	emit, ok, err := swap.Commit(func() error {
-		if swap.Store == nil {
-			return nil
+	var emit func()
+	err := s.commitParkingReplacement(swap.PaneID, rx, hosted.Session, func() error {
+		var ok bool
+		var commitErr error
+		emit, ok, commitErr = swap.Commit(func() error {
+			if swap.Store == nil {
+				return nil
+			}
+			// The swap outlives the request that ordered it. The recorded
+			// pane's context owns the store write.
+			return swap.Store(rec.ctx, swap.PaneID, string(swap.Shown), string(sid))
+		})
+		if commitErr != nil {
+			return fmt.Errorf("transport: the swapped shell's binding was refused: %w", commitErr)
 		}
-		// THE PANE'S OWN CONTEXT, not the request's: a quiet swap runs after
-		// the open that ordered it has gone (AD-9), and the pane's lifetime is
-		// the one the store write must not outlive. The fence above has just
-		// refused a pane whose lifetime ended.
-		return swap.Store(rec.ctx, swap.PaneID, string(swap.Shown), string(sid))
+		if !ok {
+			return errSwapStale
+		}
+		return nil
 	})
 	if err != nil {
-		// THE STORE REFUSED, AND NOTHING MOVED. The driver rechecked and did
-		// not write; the recovery reference is untouched; the candidate's
-		// registrations are taken back below and its owner closes it outside
-		// our locks.
 		s.paneMu.Unlock()
 		s.abandonSwappedShell(sid, hosted.Session)
-		return fmt.Errorf("transport: the swapped shell's binding was refused: %w", err)
-	}
-	if !ok {
-		s.paneMu.Unlock()
-		s.abandonSwappedShell(sid, hosted.Session)
-		return errSwapStale
+		return err
 	}
 	// THE PANE REMEMBERS THE SHELL IT NOW HAS, under the same fence that moved
 	// the driver: a later transport loss asks the helper about THIS session.
 	rec.hostedShell = hostedShellOf(sid, &hosted)
+	// A winner can already have exited. Arm its monitor only after the
+	// stack owns it and there will be no more registrations for it.
+	defer func() {
+		if hosted.LifecycleLane != "" {
+			s.RegisterLifecycleLane(hosted.LifecycleLane, sid)
+		}
+		rx.monitorOnce.Do(func() { go s.monitorExit(rx, hosted.Session) })
+	}()
 	// AND THE SESSION IS REVEALED BEFORE THE SNAPSHOT IS EMITTED. The
 	// observation that names it and the registry that serves it must not
 	// disagree about whether it exists.
@@ -182,13 +188,6 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 	}
 	s.paneMu.Unlock()
 	emit()
-	// THE LANE IS REGISTERED AFTER THE COMMIT because until then the lane
-	// belongs to a candidate that may still be abandoned. The axis above is
-	// registered early because its state is the shell's own fact and registering
-	// it is not notifying.
-	if hosted.LifecycleLane != "" {
-		s.RegisterLifecycleLane(hosted.LifecycleLane, sid)
-	}
 	return nil
 }
 

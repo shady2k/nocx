@@ -37,3 +37,20 @@ describe('ConnectionClient.refreshHelper', () => {
     }
   })
 })
+
+it('returns a typed plain verdict when the open would exceed the transport frame budget', async () => {
+  const call = vi.fn()
+  const client = clientWith(call)
+  await expect(
+    client.openTyped(
+      { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+      { host: 'target', typedOptions: ['-i/' + '🚀'.repeat(17_000)] },
+      {
+        paneId: 'local-pane',
+        park: { sessionId: 'local', instanceId: 'coordinator', sessionEpoch: 1 },
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({ code: -32015, data: { reason: 'typed-option' } })
+  expect(call).not.toHaveBeenCalled()
+})

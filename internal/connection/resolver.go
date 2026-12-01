@@ -124,11 +124,13 @@ func (r *Resolver) Resolve(profileID string) (host string, cfg *ssh.ConnectConfi
 
 // resolutionAttempt keeps a single view of the profile and group stores for one open.
 type resolutionAttempt struct {
-	ctx        context.Context
-	forcePlain bool
-	profiles   func() ([]profile.SSHProfile, error)
-	groups     func() ([]profile.ProfileGroup, error)
-	oracle     map[oracleQuery]oracleAnswer
+	ctx          context.Context
+	forcePlain   bool
+	typed        bool
+	explicitJump bool
+	profiles     func() ([]profile.SSHProfile, error)
+	groups       func() ([]profile.ProfileGroup, error)
+	oracle       map[oracleQuery]oracleAnswer
 }
 
 func (r *Resolver) loadProfiles() ([]profile.SSHProfile, error) {
@@ -198,9 +200,8 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 // and route already decided by the caller.
 //
 // hc is the unified resolver's oracle answer. Nil preserves the legacy
-// profile resolution used by callers outside pane opens. jumpProfileID is a route the caller resolved from the
-// configuration's ProxyJump; empty means the profile's own jump host decides,
-// as it always has.
+// profile resolution used by callers outside pane opens. A nil jumpProfileID
+// leaves the saved route in charge. An explicit empty override is a direct route.
 func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[string]bool, hc *ssh.HostConfig, jumpProfileID *string) (*ssh.ConnectConfig, error) {
 	cfg := &ssh.ConnectConfig{}
 

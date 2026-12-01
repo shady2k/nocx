@@ -290,6 +290,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.plain.pkcs11': 'Хост использует провайдер PKCS#11',
   'connection.plain.identityAgent': 'Для хоста задан SSH-агент',
   'connection.plain.securityKey': 'Хост использует ключ безопасности',
+  'connection.plain.localIntegrationRequired': 'В локальной оболочке нет интеграции команд',
+  'connection.plain.noPaneBinding': 'В этой панели нельзя приостановить локальную оболочку',
+  'connection.plain.noSavedProfile': 'Для этого адреса нет сохранённого подключения',
+  'connection.plain.ambiguousProfiles': 'Подходит несколько сохранённых подключений',
+  'connection.plain.configUnavailable': 'Не удалось определить конфигурацию OpenSSH',
   'connection.plain.requested': 'Открыто по запросу',
   'connection.plain.exitStatus': 'Системный SSH завершился с кодом {status}',
   'connection.profileMatchAmbiguous':
@@ -306,6 +311,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.cancel': 'Отмена',
   'connection.typedNotSent':
     'Соединение завершилось раньше, чем удалось отправить нажатия. Ничего не доставлено.',
+  'connection.typedPlain': 'Запуск через OpenSSH: {reason}',
+  'connection.typedOpenFailed': 'Не удалось открыть SSH-подключение: {error}',
+  'connection.restoreLocalFailed': 'Не удалось снова подключить локальную оболочку.',
   'helper.starting': 'Готовим helper nocx',
   'helper.paused': 'Соединение приостановлено, поэтому helper nocx недоступен.',
   'helper.modeRaw': 'Для этого хоста выбран режим Raw, поэтому helper nocx не используется.',

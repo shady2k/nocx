@@ -26,13 +26,17 @@ import type {
   SSHOpenDestination,
   WSClient,
 } from '../ipc'
+import { RpcError } from '../dispatcher'
+import type { TypedSSHPlan } from '../ssh-transition'
 import type { PaneReconnect } from '../generated/pane.reconnect'
 import type { ConnectionHelperRefreshResult } from '../generated/connection.helperRefresh'
 
 /** The `paneId` an open names, when the pane's row exists. Absent is the
  *  ordinary state of a pane the chain has not registered yet. */
-function paneParam(anchor: OpenAnchor): { paneId?: string } {
-  return anchor.paneId ? { paneId: anchor.paneId } : {}
+function paneParam(anchor: OpenAnchor): Pick<OpenAnchor, 'paneId' | 'park'> {
+  return anchor.paneId
+    ? { paneId: anchor.paneId, ...(anchor.park ? { park: anchor.park } : {}) }
+    : {}
 }
 
 export class ConnectionClient {
@@ -79,25 +83,55 @@ export class ConnectionClient {
     )
   }
 
+  /** Ask the backend to resolve the typed line and park the supplied local session. */
+  openTyped(
+    size: SessionSize,
+    plan: TypedSSHPlan,
+    anchor: OpenAnchor,
+    signal: AbortSignal,
+  ): Promise<SessionHandle> {
+    return this.open(size, plan, anchor, undefined, signal)
+  }
+
   private open(
     size: SessionSize,
-    destination: SSHOpenDestination,
+    destination: SSHOpenDestination | TypedSSHPlan,
     anchor: OpenAnchor,
     watch?: OpenWatch,
+    signal?: AbortSignal,
   ): Promise<SessionHandle> {
+    const params = {
+      ...size,
+      kind: 'ssh',
+      ...destination,
+      ...paneParam(anchor),
+      ...(anchor.restore ? { restore: true } : {}),
+    }
+    const typed = 'typedOptions' in destination
+    if (typed) {
+      // Match the transport's ordinary 64 KiB frame budget, including the
+      // dispatcher envelope, request ID and mutation identity.
+      const frame = JSON.stringify({
+        jsonrpc: '2.0',
+        id: Number.MAX_SAFE_INTEGER,
+        method: 'open',
+        params,
+        origin: 'person',
+        mutation: '00000000-0000-0000-0000-000000000000',
+      })
+      if (new TextEncoder().encode(frame).length > 64 * 1024) {
+        return Promise.reject(
+          new RpcError('Typed SSH exceeds the open request budget', -32015, {
+            reason: 'typed-option',
+          }),
+        )
+      }
+    }
     return this.client.dispatcher
-      .call<OpenResult>(
-        'open',
-        {
-          ...size,
-          kind: 'ssh',
-          ...destination,
-          ...paneParam(anchor),
-          ...(anchor.restore ? { restore: true } : {}),
-        },
-        undefined,
-        { announced: watch },
-      )
+      .call<OpenResult>('open', params, signal, {
+        announced: watch,
+        ...(typed ? { awaitCancelAnswer: true } : {}),
+      })
       .then((result) => this.client.adoptOpen(result, size))
   }
 

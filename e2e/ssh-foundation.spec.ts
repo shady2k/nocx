@@ -1,35 +1,7 @@
 /**
- * e2e: an SSH tab says what its connection is doing, and a lost connection
- * takes no input (design §5.8, §5.6; nocx-oalo1.5.5 and nocx-oalo1.5.1).
- *
- * ## What has to be true before the person has a shell (Q1)
- *
- * A first open of a host where the helper is not installed is mostly an
- * upload. The pane used to be EMPTY for the whole of it, and the owner's
- * report (nocx-q9od5) is why the connection head exists: one line, painted
- * before any network, naming the stage and the time in it. This spec stages
- * a slow route and records the head's visible observations before Enter.
- * A pooled transport can truthfully start Connected; a cold one must name its
- * opening stage. Polling only the current state misses fast transitions.
- *
- * ## What a loss must not do to the person's keyboard (nocx-oalo1.5.1)
- *
- * Seen on 2026-11-13 with htop in an SSH tab and the lid closed: the pane knew
- * the session was gone and kept sending input to it, and every refusal raised
- * its own danger toast — one per keystroke, stacking until the window was
- * unreadable. The renderer now sends nothing when pane.connection is not
- * usable, so the fault this spec reproduces leaves NO input frame on the wire
- * after the cut and exactly ONE notice (the head). The program under the pane
- * reports mouse movement, so the flood is not a hypothetical: a pointer over
- * the grid produces intents on its own.
- *
- * ## Why the assertions are observable states, not waits
- *
- * The silence is checked after a same-socket request has been answered (the
- * quick-connect palette's own list), so every earlier frame had its turn; the
- * head is waited on by its data-state; the healthy half is a command whose
- * block appears. No assertion sleeps a duration and none depends on how fast
- * this machine is.
+ * The SSH foundation's browser acceptance check (design §3, Q1–Q10).
+ * The relay and cmd/e2e-sshd supply the faults and record what reached the
+ * host. The browser drives the same tabs, composer and keyboard as a person.
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -38,12 +10,16 @@ import path from 'node:path'
 
 import type { Browser, BrowserContext } from '@playwright/test'
 
+import type { SessionsLiveResult } from '../frontend/src/generated/sessions.live'
+
 import { BASE_URL } from './base-url'
 import {
   appReadyForInput,
   bindEndpoint,
+  expectToast,
   openControlPlane,
   promptReady,
+  recordToasts,
   standalone,
   test,
   expect,
@@ -54,6 +30,7 @@ import {
   VaultBackend,
 } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
+import { reboundPromptReady, type RebindFrame } from './ssh-foundation-rebind.mts'
 import {
   acceptedConnections,
   assertSshdReady,
@@ -76,6 +53,7 @@ const EDITOR = '.pane.active .nocx-editor-input'
 const HEAD = '.pane.active [data-testid="connection-head"]'
 const RECONNECT = `${HEAD} .ui-button`
 const GRID = '.pane.active .terminal-live-grid'
+const LIVE = '.pane.active .terminal-live-container'
 const QUICK_CONNECT = '.quick-connect__search input'
 const BOUNDARY = '[data-reconnect-boundary="true"]'
 const PANE = '.pane.active'
@@ -91,8 +69,8 @@ function knownHostsFor(fixture: SshdFixture, port: number): string {
   return `[127.0.0.1]:${port} ${rest}`
 }
 
-function trustHostKey(line: string): void {
-  const sshDir = path.join(readStand().home, '.ssh')
+function trustHostKey(line: string, home = readStand().home): void {
+  const sshDir = path.join(home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), line + '\n')
 }
@@ -107,38 +85,54 @@ interface Wired {
 interface WireOptions {
   /** A directory whose `cue` file rotates the fixture's host key (Q8/C3). */
   hostKeyCue?: string
+  fixtureArgs?: string[]
+  clientHome?: string
 }
 
 async function wire(page: Page, home: string, opts: WireOptions = {}): Promise<Wired> {
   const fixture = await startSshd({
     home,
     cwd: home,
-    args: opts.hostKeyCue === undefined ? [] : ['-host-key-cue', opts.hostKeyCue],
+    args: [
+      ...(opts.fixtureArgs ?? []),
+      ...(opts.hostKeyCue === undefined ? [] : ['-host-key-cue', opts.hostKeyCue]),
+    ],
   })
   const proxy = await startFaultProxy(fixture.host, fixture.port)
-  trustHostKey(knownHostsFor(fixture, proxy.port))
+  trustHostKey(knownHostsFor(fixture, proxy.port), opts.clientHome)
 
   await page.goto('/')
   await appReadyForInput(page)
   await expect(page.locator(TAB)).toHaveCount(1)
 
-  const endpoint = await resolveBackend(page)
   const profileName = `e2e-foundation-${Date.now()}`
+  const profileId = await seedScriptProfile(page, fixture, proxy.port, profileName)
+  return { fixture, proxy, profileId, profileName }
+}
+
+async function seedScriptProfile(
+  page: Page,
+  fixture: SshdFixture,
+  port: number,
+  name: string,
+  keepaliveInterval = 2000,
+): Promise<string> {
+  const endpoint = await resolveBackend(page)
   const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
     type: 'ssh',
-    name: profileName,
+    name,
     options: {
-      host: '127.0.0.1',
-      port: proxy.port,
+      host: fixture.host,
+      port,
       user: 'e2e',
       keyPath: fixture.userKey,
-      keepaliveInterval: 2000,
+      keepaliveInterval,
     },
   })
   // The method is the HOST's (ADR-727g63tr decision 1): recorded for the
   // machine this profile reaches, not carried on the profile.
   await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), 'script')
-  return { fixture, proxy, profileId: created.id, profileName }
+  return created.id
 }
 
 async function unwire(page: Page, w: Wired | null): Promise<void> {
@@ -150,7 +144,7 @@ async function unwire(page: Page, w: Wired | null): Promise<void> {
     // A cleanup that throws would replace the real failure with its own.
   }
   await w.proxy.close()
-  w.fixture.proc.kill('SIGKILL')
+  await stopSshd(w.fixture)
 }
 
 /** Put the profile in the palette and press Enter, WITHOUT waiting for a
@@ -168,34 +162,6 @@ async function startConnection(page: Page, profileName: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-async function openConnection(page: Page, profileName: string): Promise<void> {
-  await startConnection(page, profileName)
-  await expect(page.locator(EDITOR)).toBeVisible({ timeout: 45_000 })
-}
-
-async function runCommand(page: Page, command: string): Promise<void> {
-  const editor = page.locator(EDITOR)
-  await editor.click()
-  await editor.pressSequentially(command)
-  await editor.press('Enter')
-  await expect(
-    page
-      .locator('.pane.active .cmd-block', { hasText: command.split(' ').at(-1) ?? command })
-      .first(),
-  ).toBeVisible({ timeout: 30_000 })
-}
-
-/**
- * Open the seeded profile in a pane of its OWN, and answer once that pane is the
- * active one.
- *
- * `openConnection` only waits for a composer, and the stand's starter tab has
- * one, so its wait is satisfied BEFORE the ssh open begins — measured here on
- * 2026-11-29, where the line typed next went into the local starter shell. The
- * pane's identity is the product's own statement that a different shell is in
- * front of the person: a session that did not exist before the press, carried by
- * the active pane.
- */
 async function openConnectionPane(page: Page, profileName: string): Promise<void> {
   const endpoint = await resolveBackend(page)
   const live = async (): Promise<string[]> =>
@@ -238,18 +204,22 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
  * the connection's — a spec about a connection that WORKS must not fail because
  * an unrelated stage of the open is slow.
  */
-async function runAtPrompt(page: Page, marker: string): Promise<void> {
+async function runAtPrompt(page: Page, marker: string, deadline?: number): Promise<void> {
+  const left = (fallback: number): number =>
+    deadline === undefined ? fallback : Math.max(1, deadline - performance.now())
   const editor = page.locator(EDITOR)
-  await expect(editor).toBeVisible({ timeout: 30_000 })
-  await editor.click()
-  await editor.pressSequentially(`echo "NOCX""${marker}"`)
-  await editor.press('Enter')
+  await expect(editor).toBeVisible({ timeout: left(30_000) })
+  const actionTimeout = (): { timeout?: number } =>
+    deadline === undefined ? {} : { timeout: left(5_000) }
+  await editor.click(actionTimeout())
+  await editor.pressSequentially(`echo "NOCX""${marker}"`, actionTimeout())
+  await editor.press('Enter', actionTimeout())
   // Check the active pane rather than only `.terminal-live-grid`: in Helper
   // mode, fast-completing commands seal into a `.cmd-block` and the live grid
   // clears before the assertion polls. Because the typed line splits the marker
   // across quotes (`"NOCX""${marker}"`), neither the composer nor echoed input
   // contains the concatenated `NOCX${marker}`.
-  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: 45_000 })
+  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: left(45_000) })
 }
 
 /**
@@ -326,99 +296,447 @@ function captureFrames(page: Page): string[] {
   return frames
 }
 
-test('an SSH tab shows a stage within a second and never an empty screen (Q1)', async ({
+test('a cold SSH tab shows its stage before dialing and survives a five-minute banner hold (Q1, Q2)', async ({
   page,
 }, testInfo) => {
-  test.setTimeout(150_000)
-  const home = testInfo.outputPath('foundation-head-home')
+  test.setTimeout(420_000)
+  const home = testInfo.outputPath('foundation-banner-home')
   mkdirSync(home, { recursive: true })
   let w: Wired | null = null
   try {
     w = await wire(page, home)
-    // WARM THE HELPER FIRST. The first SSH open of a cold stand starts the
-    // helper process, and that one-time cost is not the connection's dial; Q1
-    // is about the tab's first second on a stand that is already serving.
-    w.proxy.pass()
-    await openConnection(page, w.profileName)
+    await promptReady(page)
+    const { fixture, proxy, profileName } = w
+    proxy.holdBanner()
 
-    // Another pane can reuse the warm transport. Delay the relay without
-    // assuming that a second pane must dial it again. Its truthful first
-    // observation can be Connected: the shell attempt is a separate axis.
-    w.proxy.slow(1500)
-    // Record the head before Enter. A stage can finish before Playwright's
-    // next round trip; its visible sentence is still the statement Q1 owes.
-    await page.evaluate(() => {
-      const selector = '[data-testid="connection-head"]'
-      const existing = new Set(document.querySelectorAll(selector))
-      const observations: { state: string; stage: string; text: string; visible: boolean }[] = []
-      Object.assign(window, { __foundationHeadObservations: observations })
-      const record = (): void => {
-        for (const head of document.querySelectorAll<HTMLElement>(selector)) {
-          if (existing.has(head)) continue
-          observations.push({
-            state: head.dataset.state ?? '',
-            stage: head.dataset.stage ?? '',
-            text: head.textContent ?? '',
-            visible:
-              head.getClientRects().length > 0 && getComputedStyle(head).visibility !== 'hidden',
-          })
+    // Time the visible stage from Enter. At the open RPC, separately verify
+    // that the head is already visible before the backend can start dialing.
+    await page.evaluate(
+      ({ head, search }) => {
+        const timing: { enter?: number; stageAt?: number; atOpen?: number; text?: string } = {}
+        Object.assign(window, { __foundationOpenTiming: timing })
+        const visibleHead = (): HTMLElement | null => {
+          const element = document.querySelector<HTMLElement>(head)
+          return element?.getClientRects().length &&
+            getComputedStyle(element).visibility === 'visible'
+            ? element
+            : null
         }
-      }
-      const observer = new MutationObserver(record)
-      observer.observe(document.body, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        characterData: true,
-      })
-      Object.assign(window, { __foundationHeadObserver: observer })
-    })
-    await startConnection(page, w.profileName)
-
+        const stage = new MutationObserver(() => {
+          if (timing.enter === undefined || !visibleHead()?.textContent?.includes('Connecting'))
+            return
+          timing.stageAt = performance.now()
+          stage.disconnect()
+        })
+        stage.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          characterData: true,
+        })
+        document.addEventListener(
+          'keydown',
+          (event) => {
+            if (
+              event.key === 'Enter' &&
+              event.target instanceof Element &&
+              event.target.matches(search)
+            ) {
+              timing.enter = performance.now()
+            }
+          },
+          { capture: true },
+        )
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (data) {
+          if (
+            typeof data === 'string' &&
+            data.includes('"method":"open"') &&
+            timing.atOpen === undefined
+          ) {
+            timing.atOpen = performance.now()
+            timing.text = visibleHead()?.textContent ?? undefined
+          }
+          send.call(this, data)
+        }
+      },
+      { head: HEAD, search: QUICK_CONNECT },
+    )
+    await startConnection(page, profileName)
     const head = page.locator(HEAD)
-    await expect(head).toBeVisible({ timeout: 1000 })
+    await expect(head).toBeVisible({ timeout: 1_000 })
+    const readOpenTiming = () =>
+      page.evaluate(
+        () =>
+          (
+            window as Window & {
+              __foundationOpenTiming?: {
+                enter?: number
+                stageAt?: number
+                atOpen?: number
+                text?: string
+              }
+            }
+          ).__foundationOpenTiming,
+      )
+    await expect.poll(readOpenTiming).toEqual({
+      enter: expect.any(Number),
+      stageAt: expect.any(Number),
+      atOpen: expect.any(Number),
+      text: expect.stringContaining('Connecting'),
+    })
+    const timing = await readOpenTiming()
+    expect(timing!.stageAt! - timing!.enter!).toBeLessThan(1_000)
+    expect(timing!.stageAt!).toBeLessThanOrEqual(timing!.atOpen!)
+
+    await expect.poll(() => acceptedConnections(fixture)).toBe(1)
+    await expect.poll(() => proxy.heldChunks()).toBeGreaterThan(0)
+    // TCP is the latest proved stage until the carrier reads the first SSH
+    // bytes. Use that stage's own clock as the cue to release the exchange.
+    await expect(head).toHaveAttribute('data-stage', 'tcp', { timeout: 10_000 })
+    await expect(head).toContainText(/Connecting.*5:\d{2}.*reaching the host/, { timeout: 320_000 })
+    expect(acceptedConnections(fixture)).toBe(1)
+    expect(authAttempts(fixture)).toBe(0)
+
+    proxy.pass()
+    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 60_000 })
+    await runAtPrompt(page, 'AFTER-THE-BANNER')
+    expect(acceptedConnections(fixture)).toBe(1)
+    expect(authenticatedConnections(fixture)).toBe(1)
+  } finally {
+    await unwire(page, w)
+  }
+})
+
+test('a silently cut link reads stalled within thirty seconds and keeps its shell (Q3)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000)
+  const home = testInfo.outputPath('foundation-stalled-home')
+  mkdirSync(home, { recursive: true })
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home)
+    await openConnectionPane(page, w.profileName)
+    await runAtPrompt(page, 'BEFORE-SILENCE')
+    const pane = page.locator(PANE)
+    const session = await pane.getAttribute('data-session-id')
+    expect(session).toBeTruthy()
+
+    w.proxy.silenceEstablished()
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'stalled', { timeout: 30_000 })
+    await expect(pane).toHaveAttribute('data-session-id', session!)
+    await expect(pane).toContainText('NOCXBEFORE-SILENCE')
+    await expect(pane.locator(BOUNDARY)).toHaveCount(0)
+
+    w.proxy.pass()
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', { timeout: 20_000 })
+    await runAtPrompt(page, 'AFTER-SILENCE')
+    await expect(pane).toHaveAttribute('data-session-id', session!)
+  } finally {
+    await unwire(page, w)
+  }
+})
+
+standalone('a wake rereads healthy and silent SSH tabs (Q4)', async ({ browser }, testInfo) => {
+  standalone.setTimeout(180_000)
+  const root = mkdtempSync(path.join(tmpdir(), 'nocx-q4-'))
+  const remoteHome = testInfo.outputPath('foundation-wake-home')
+  mkdirSync(remoteHome, { recursive: true })
+  const backend = new VaultBackend(readStand().server, { root })
+  let busPid: number | undefined
+  let fixture: SshdFixture | undefined
+  let silent: FaultProxy | undefined
+  let healthy: FaultProxy | undefined
+  let context: BrowserContext | undefined
+  try {
+    // Both CI browsers run on Linux. The real helper listens to logind on
+    // this private bus instead of receiving a lid event from the host.
+    const [address, pid] = execFileSync(
+      'dbus-daemon',
+      ['--session', '--fork', '--print-address=1', '--print-pid=1'],
+      { encoding: 'utf8', timeout: 5_000 },
+    )
+      .trim()
+      .split('\n')
+    busPid = Number(pid)
+    const endpoint = await backend.start({ DBUS_SYSTEM_BUS_ADDRESS: address })
+    fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+    silent = await startFaultProxy(fixture.host, fixture.port)
+    healthy = await startFaultProxy(fixture.host, fixture.port)
+    trustHostKey(
+      [knownHostsFor(fixture, silent.port), knownHostsFor(fixture, healthy.port)].join('\n'),
+      backend.isolatedHome,
+    )
+    const client = await createBackendPage(browser, endpoint)
+    context = client.context
+    const page = client.page
+    await page.goto('/')
+    await promptReady(page)
+    await setReconnectPolicy(page, 'ask')
+    // The periodic probes are due well after this test's wake evidence.
+    await seedScriptProfile(page, fixture, healthy.port, 'Q4 healthy route', 120_000)
+    await seedScriptProfile(page, fixture, silent.port, 'Q4 silent route', 120_000)
+    await openConnectionPane(page, 'Q4 healthy route')
+    await runAtPrompt(page, 'HEALTHY-ON-WAKE')
+    await openConnectionPane(page, 'Q4 silent route')
+    const silentSession = await page.locator(PANE).getAttribute('data-session-id')
+    expect(silentSession).toBeTruthy()
+    const silentPane = page.locator(`.pane[data-session-id="${silentSession!}"]`)
+    const silentHead = silentPane.getByTestId('connection-head')
+
+    // Hold the two existing links. The healthy one returns its probe as
+    // soon as we see it. The other remains silent through the wake budget,
+    // which includes delivering the backend's stalled observation to the UI.
+    silent.silenceEstablished()
+    healthy.silenceEstablished()
+    const deadline = performance.now() + 5_000
+    const left = (): number => Math.max(1, deadline - performance.now())
+    execFileSync(
+      'dbus-send',
+      [
+        `--bus=${address}`,
+        '--sender=org.freedesktop.login1',
+        '--type=signal',
+        '/org/freedesktop/login1',
+        'org.freedesktop.login1.Manager.PrepareForSleep',
+        'boolean:false',
+      ],
+      { timeout: 2_000 },
+    )
+    const healthyProxy = healthy
+    const silentProxy = silent
+    await Promise.all([
+      expect.poll(() => healthyProxy.heldChunks(), { timeout: left() }).toBeGreaterThan(0),
+      expect.poll(() => silentProxy.heldChunks(), { timeout: left() }).toBeGreaterThan(0),
+    ])
+    healthy.pass()
+    await Promise.all([
+      expect(silentHead).toHaveAttribute('data-state', 'stalled', { timeout: left() }),
+      (async () => {
+        await page.locator(TAB).nth(1).click({ timeout: left() })
+        await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
+          timeout: left(),
+        })
+        await runAtPrompt(page, 'HEALTHY-AFTER-WAKE', deadline)
+      })(),
+    ])
+    expect(performance.now()).toBeLessThanOrEqual(deadline)
+    await expect(silentPane.locator(BOUNDARY)).toHaveCount(0)
+  } finally {
+    await context?.close()
+    backend.stop()
+    if (busPid && busPid > 1) process.kill(busPid)
+    await silent?.close()
+    await healthy?.close()
+    if (fixture) await stopSshd(fixture)
+  }
+})
+
+test('a broken login integration leaves a raw terminal that takes input (Q7, C2)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000)
+  const home = testInfo.outputPath('foundation-raw-home')
+  const inputLogs = testInfo.outputPath('foundation-raw-input')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(inputLogs, { recursive: true })
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home, { fixtureArgs: ['-bashrc', 'hang', '-input-log', inputLogs] })
+    const { fixture, profileName } = w
+    await startConnection(page, profileName)
+    await expect(page.locator(TAB)).toHaveCount(2)
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', /^plain:/, {
+      timeout: 60_000,
+    })
+    await expect.poll(() => existsSync(path.join(home, '.e2e-sshd-bashrc-started'))).toBe(true)
+
+    const line = 'echo "NOCX""-RAW-$((6*7))"'
+    await page.locator(LIVE).click()
+    await page.keyboard.type(line)
+    await page.keyboard.press('Enter')
     await expect
       .poll(
-        () =>
-          page.evaluate(() => {
-            const observations = (
-              window as unknown as {
-                __foundationHeadObservations: {
-                  state: string
-                  stage: string
-                  text: string
-                  visible: boolean
-                }[]
-              }
-            ).__foundationHeadObservations
-            return observations.some(
-              (entry) =>
-                entry.visible &&
-                ((entry.state === 'opening' &&
-                  /^(resolve|tcp|ssh-version|key-exchange|sign-in|shell)$/.test(entry.stage) &&
-                  entry.text.includes('Connecting') &&
-                  /resolving the route|reaching the host|waiting for the SSH answer|agreeing encryption keys|signing in|opening a shell/.test(
-                    entry.text,
-                  )) ||
-                  (entry.state === 'connected' && entry.text.includes('Connected'))),
-            )
-          }),
-        { timeout: 1000 },
+        () => {
+          const log = fixture.lines().find((entry) => /^INPUTLOG=.* KIND=shell$/.test(entry))
+          const file = log?.slice('INPUTLOG='.length, -' KIND=shell'.length)
+          return file && existsSync(file) ? readFileSync(file, 'utf8') : ''
+        },
+        { timeout: 30_000 },
       )
-      .toBe(true)
-
-    // The link recovers and THE SAME tab reaches its shell: a healthy open on
-    // a healthy host ends at Connected, with a shell that runs a command.
-    w.proxy.pass()
-    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 60_000 })
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 45_000 })
-    await runCommand(page, 'echo after-the-open')
-    await expect(head).toContainText('Connected')
+      .toContain(`${line}\r`)
+    await expect(page.locator(PANE)).toContainText('NOCX""-RAW')
+    await expect(page.locator(PANE)).not.toContainText('NOCX-RAW-42')
+    await expect(page.locator(PANE).locator('.cmd-block')).toHaveCount(0)
+    await expect(page.locator(HEAD)).not.toContainText('Blocks are ready')
   } finally {
+    await unwire(page, w)
+  }
+})
+
+standalone(
+  'the saved profile and typed SSH present the same key, then exit restores the local shell (Q9, C8)',
+  async ({ browser }, testInfo) => {
+    standalone.setTimeout(240_000)
+    const home = testInfo.outputPath('foundation-key-home')
+    mkdirSync(home, { recursive: true })
+    const root = mkdtempSync(path.join(tmpdir(), 'nocx-q9-'))
+    const backend = new VaultBackend(readStand().server, { root })
+    let context: BrowserContext | undefined
+    let page: Page | undefined
+    let w: Wired | null = null
+    try {
+      const client = await createBackendPage(browser, await backend.start())
+      context = client.context
+      page = client.page
+      await recordToasts(page)
+      w = await wire(page, home, { clientHome: backend.isolatedHome })
+      await setReconnectPolicy(page, 'never')
+      const { fixture, proxy, profileName } = w
+      const tabs = page.locator(TAB)
+      const activeTab = page.locator(`${TAB}[aria-selected="true"]`)
+      const pane = page.locator(PANE)
+      const head = page.locator(HEAD)
+      const offers = (): string[] =>
+        fixture
+          .lines()
+          .filter((line) => line.startsWith('KEY_OFFER='))
+          .map((line) => line.slice('KEY_OFFER='.length))
+
+      await promptReady(page)
+      const localTab = await activeTab.getAttribute('data-pane-id')
+      const localSession = await pane.getAttribute('data-session-id')
+      expect(localTab).toBeTruthy()
+      expect(localSession).toBeTruthy()
+      // A shell variable survives a rebind, but disappears if the local shell
+      // was replaced even if the new shell inherited the same working folder.
+      await runShellCommand(page, 'q9_shell=local; printf "%s%s\\n" "$q9_shell" "-before"')
+      await expect(pane).toContainText('local-before')
+
+      await openConnectionPane(page, profileName)
+      await runAtPrompt(page, 'SAVED-PROFILE')
+      await expect.poll(() => authenticatedConnections(fixture)).toBe(1)
+      const profileOffers = offers()
+      expect(profileOffers).toEqual([expect.stringMatching(/^SHA256:/)])
+
+      // Observe the first transport ending before the typed open. A pooled
+      // channel would never present a key and could make a wrong choice pass.
+      proxy.cut()
+      await expect(head).toHaveAttribute('data-state', /^(ended|failed)$/, { timeout: 30_000 })
+      await activeTab.getByRole('button', { name: 'Close tab', exact: true }).click()
+      await expect(tabs).toHaveCount(1)
+      await expect(pane).toHaveAttribute('data-session-id', localSession!)
+      await promptReady(page)
+
+      // The fixture uses an ephemeral port and a synthetic account. Neither
+      // the line nor the local OpenSSH defaults supplies its private key.
+      const host = fixture.host
+      await runShellCommand(page, `ssh -p ${proxy.port} e2e@${host}`)
+      await expect(head).toContainText(`ssh ${host}`)
+      await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 60_000 })
+      await expect(activeTab).toHaveAttribute('data-pane-id', localTab!)
+      await expect(tabs).toHaveCount(1)
+      await expect(pane).toHaveAttribute(
+        'data-session-id',
+        new RegExp(`^(?!${localSession}$)[0-9a-f]{32}$`),
+      )
+      await runAtPrompt(page, 'TYPED-SSH')
+      await expect.poll(() => authenticatedConnections(fixture)).toBe(2)
+      expect(offers()).toEqual([...profileOffers, ...profileOffers])
+
+      await runShellCommand(page, 'exit')
+      await expect(head).toHaveCount(0)
+      await expect(pane).toHaveAttribute('data-session-id', localSession!)
+      await expect(activeTab).toHaveAttribute('data-pane-id', localTab!)
+      await promptReady(page)
+      await runShellCommand(page, 'printf "%s%s\\n" "$q9_shell" "-restored"')
+      await expect(pane).toContainText('local-restored')
+
+      // The paired branch executes the original line in the local shell and
+      // explains why it was left with OpenSSH.
+      await runShellCommand(page, `ssh -o ProxyCommand=false -p ${proxy.port} e2e@${host}`)
+      await expectToast(page, 'Running with OpenSSH: The host uses ProxyCommand')
+      const plainBlock = pane.locator('.cmd-block', { hasText: 'ProxyCommand=false' })
+      await expect(plainBlock.locator('.cmd-output')).toContainText(/Connection closed by/)
+      await expect(pane).toHaveAttribute('data-session-id', localSession!)
+      await expect(tabs).toHaveCount(1)
+      expect(offers()).toEqual([...profileOffers, ...profileOffers])
+    } finally {
+      if (page) await unwire(page, w)
+      await context?.close()
+      backend.stop()
+    }
+  },
+)
+
+test('a healthy host paints blocks without raw fallback, including a repeat open at 50 ms RTT (Q10)', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000)
+  const home = testInfo.outputPath('foundation-blocks-home')
+  mkdirSync(home, { recursive: true })
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home)
     await page.evaluate(() => {
-      const observed = window as unknown as { __foundationHeadObserver?: MutationObserver }
-      observed.__foundationHeadObserver?.disconnect()
+      const attempts: string[] = []
+      const painted = { raw: false }
+      const observePaint = (): void => {
+        for (const grid of document.querySelectorAll(
+          '.pane.active .live-unstructured .terminal-live-grid',
+        )) {
+          const pane = grid.closest('.pane')
+          if (
+            pane?.querySelector('[data-testid="connection-head"]') &&
+            grid.getClientRects().length > 0
+          ) {
+            painted.raw = true
+          }
+        }
+        if (!painted.raw) requestAnimationFrame(observePaint)
+      }
+      requestAnimationFrame(observePaint)
+      Object.assign(window, { __foundationAttempts: attempts, __foundationPainted: painted })
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const head = record.target
+          if (!(head instanceof HTMLElement) || head.dataset.testid !== 'connection-head') continue
+          attempts.push(record.oldValue ?? '', head.dataset.attempt ?? '')
+        }
+      }).observe(document.body, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-attempt'],
+        attributeOldValue: true,
+      })
     })
+    const expectBlocks = async (marker: string): Promise<void> => {
+      await runShellCommand(page, `printf "%s%s\\n" "NOCX" "${marker}"`)
+      const block = page.locator(PANE).locator('.cmd-block', { hasText: marker }).first()
+      await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 45_000 })
+      await expect(block.locator(':scope > .cmd-output')).toContainText(`NOCX${marker}`)
+    }
+
+    await openConnectionPane(page, w.profileName)
+    await expectBlocks('-COLD-BLOCK')
+    w.proxy.slow(25)
+    const repeatStart = performance.now()
+    await openConnectionPane(page, w.profileName)
+    expect(performance.now() - repeatStart).toBeLessThan(5_000)
+    await expectBlocks('-WARM-BLOCK')
+    const attempts = await page.evaluate(
+      () => (window as Window & { __foundationAttempts?: string[] }).__foundationAttempts ?? [],
+    )
+    expect(attempts).toContain('integrated:none')
+    expect(attempts.filter((attempt) => attempt.startsWith('plain:'))).toEqual([])
+    expect(
+      await page.evaluate(
+        () =>
+          (window as Window & { __foundationPainted?: { raw: boolean } }).__foundationPainted?.raw,
+      ),
+    ).toBe(false)
+  } finally {
     await unwire(page, w)
   }
 })
@@ -433,10 +751,10 @@ test('a lost connection sends nothing more and says so once (nocx-oalo1.5.1)', a
   let w: Wired | null = null
   try {
     w = await wire(page, home)
-    await openConnection(page, w.profileName)
+    await openConnectionPane(page, w.profileName)
 
     // THE HEALTHY HALF, first: typed input reaches a real shell.
-    await runCommand(page, 'echo healthy-input-ok')
+    await runAtPrompt(page, 'HEALTHY-INPUT-OK')
 
     // A program that asks the terminal for mouse reports. `sleep` keeps it in
     // the foreground; the DECSET sequences are what make the pane send pointer
@@ -834,6 +1152,7 @@ interface HelperStand {
   proxy: FaultProxy
   context: BrowserContext
   page: Page
+  rebindFrames: RebindFrame[]
   /** Disposable directory holding `remoteHome`, removed on teardown. */
   hostRoot: string
   /** The far account's home. The far host's filesystem IS this one, so the
@@ -969,7 +1288,7 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
             ...(changedKey ? { user: fixture.user, port: fixture.port } : {}),
           },
         })
-        const client = await c4Client(browser, endpoint)
+        const client = await createBackendPage(browser, endpoint)
         context = client.context
         const page = client.page
         const sent = captureFrames(page)
@@ -1040,7 +1359,7 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
             await context.close()
             context = null
             const restarted = await backend.restart()
-            const replacement = await c4Client(browser, restarted)
+            const replacement = await createBackendPage(browser, restarted)
             context = replacement.context
             const restored = replacement.page
             await restored.goto('/')
@@ -1112,9 +1431,20 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
       },
     })
 
-    const client = await c4Client(browser, endpoint)
+    const client = await createBackendPage(browser, endpoint)
     context = client.context
     const page = client.page
+    const rebindFrames: RebindFrame[] = []
+    page.on('websocket', (socket) => {
+      if (new URL(socket.url()).pathname !== '/session') return
+      socket.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string') return
+        const frame = JSON.parse(payload) as RebindFrame
+        if (frame.method === 'pane.opened' || frame.method === 'lifecycle.changed') {
+          rebindFrames.push(frame)
+        }
+      })
+    })
     await page.goto('/')
     await promptReady(page)
     // The vault seals ten seconds after the last client leaves, and the seeding
@@ -1124,7 +1454,7 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
     // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
     // anything, so the pane has to come back by itself.
     await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
-    return { endpoint, backend, fixture, proxy, context, page, hostRoot, remoteHome }
+    return { endpoint, backend, fixture, proxy, context, page, rebindFrames, hostRoot, remoteHome }
   } catch (err) {
     if (backend !== null) backend.stop()
     if (fixture !== null) fixture.proc.kill('SIGKILL')
@@ -1144,16 +1474,7 @@ async function stopHelperStand(stand: HelperStand | null): Promise<void> {
   rmSync(stand.hostRoot, { recursive: true, force: true })
 }
 
-/**
- * Wait until the active Helper pane is ready to take shell input.
- *
- * `data-state="connected"` and `data-helper="serving"` are connection-level and
- * can arrive tens of milliseconds BEFORE the pane's re-adopted session finishes
- * `session opened` / `pane.opened` (while the pane still holds
- * `data-condition="lost"` and the renderer's input gate drops submits,
- * nocx-oalo1.5.1). Waiting for `data-condition !== 'lost'` AND the pane's
- * `data-session-id` to appear in `sessions.live` closes that race.
- */
+/** Wait for the helper transport and the pane's entry in the backend session registry. */
 async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
   await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
     timeout: 180_000,
@@ -1182,8 +1503,23 @@ async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
     .toBe(true)
 }
 
+async function waitForReboundPrompt(
+  stand: HelperStand,
+  paneId: string,
+  cursor: number,
+): Promise<void> {
+  // Transport recovery can precede the renderer's new binding. Wait for the
+  // browser's own open and prompt before sending the first command.
+  await expect
+    .poll(() => reboundPromptReady(stand.rebindFrames, cursor, paneId), {
+      message: `pane ${paneId} never received a rebound shell and its ready prompt`,
+    })
+    .toBe(true)
+  await expect(stand.page.locator(EDITOR)).toBeVisible()
+}
+
 /** Open a shell whose PTY is held by the far helper, not the SSH channel. */
-async function openHelperPane(stand: HelperStand): Promise<void> {
+async function openHelperPane(stand: HelperStand): Promise<string> {
   const { page, endpoint } = stand
   const tabs = page.locator(TAB)
   const activeTab = page.locator(`${TAB}[aria-selected="true"]`)
@@ -1226,6 +1562,13 @@ async function openHelperPane(stand: HelperStand): Promise<void> {
   await coldTab.getByRole('button', { name: 'Close tab', exact: true }).click()
   await expect(coldTab).toHaveCount(0)
   await expect(page.locator(PANE)).toHaveAttribute('data-session-id', warmSessionId!)
+
+  // Match wire notifications with the durable pane ID associated with this
+  // session. The tab's data-pane-id belongs to the renderer's tab strip.
+  const live = await ask<SessionsLiveResult>(endpoint, 'sessions.live', {})
+  const paneId = live.sessions.find((session) => session.sessionId === warmSessionId)?.paneId
+  if (!paneId) throw new Error('the active helper session has no registered pane ID')
+  return paneId
 }
 
 /**
@@ -1264,7 +1607,7 @@ standalone(
     try {
       stand = await startHelperStand(browser)
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       // THE SHELL'S OWN PID, AND A ONE-SHOT COMMAND THAT MUST NOT RUN TWICE.
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-before')
@@ -1278,8 +1621,10 @@ standalone(
       })
 
       // THE HOST COMES BACK. Nothing was pressed and nothing was asked for.
+      const rebindCursor = stand.rebindFrames.length
       stand.proxy.pass()
       await waitForHelperSessionLive(stand)
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
 
       // THE SAME SHELL: the pid it reports now is the pid it reported before.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-after')
@@ -1318,7 +1663,7 @@ standalone(
       const proxy = stand.proxy
       const fixture = stand.fixture
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-deadflow-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-before')
       await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
@@ -1337,6 +1682,7 @@ standalone(
         })
         .toBeGreaterThan(0)
 
+      const rebindCursor = stand.rebindFrames.length
       const rebootedAt = Date.now()
       proxy.reboot()
 
@@ -1351,6 +1697,7 @@ standalone(
         })
         .toBe(1)
       await waitForHelperSessionLive(stand)
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
 
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-after')
       await runAtPrompt(stand.page, 'AFTER-DEAD-FLOW-REBOOT')
@@ -1398,7 +1745,7 @@ standalone(
       stand = await startHelperStand(browser)
       const fixture = stand.fixture
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-reboot-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-before')
       await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
@@ -1412,6 +1759,7 @@ standalone(
       // for.
       const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
       stand.proxy.silenceEstablished()
+      const rebindCursor = stand.rebindFrames.length
       stand.proxy.reboot()
 
       // AND THE FAR SHELL GOES WITH IT. The fixture's shell can outlive the
@@ -1455,6 +1803,7 @@ standalone(
       // this is a new shell and that what the old one started may still be
       // running.
       await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
       // IT REALLY IS A DIFFERENT SHELL: the replacement shell answers with a
       // distinct pid, and the one-shot command from the old shell ran only once.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')
@@ -1534,7 +1883,7 @@ async function c4UnsealIfSealed(ep: BackendEndpoint, passphrase: string): Promis
 }
 
 /** Open a page on a context of its own, bound to this backend. */
-async function c4Client(
+async function createBackendPage(
   browser: Browser,
   ep: BackendEndpoint,
 ): Promise<{ context: BrowserContext; page: Page }> {
@@ -1591,7 +1940,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
       },
     })
 
-    const client = await c4Client(browser, endpoint)
+    const client = await createBackendPage(browser, endpoint)
     context = client.context
     const page = client.page
     const unlockPrompts = countUnlockPrompts(page)

@@ -920,6 +920,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
 			},
+			"sessions.live": {
+				[]byte(`{"retryHelperUpdatePaneId":"my-pane","acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
+			},
 			// THE PORT MATRIX, both halves (nocx-u0yy1). A value the schema
 			// and the decoder must judge the same way: null, out of range, a
 			// fraction, a string, and the port on a branch that has no

@@ -6,7 +6,10 @@
   "type": ["object", "null"],
   "additionalProperties": false,
   "required": [],
-  "not": { "required": ["retryHelperUpdatePaneId", "acknowledgeHelperUpdateSessionId"] },
+  "not": {
+    "type": "object",
+    "required": ["retryHelperUpdatePaneId", "acknowledgeHelperUpdateSessionId"]
+  },
   "properties": {
     "retryHelperUpdatePaneId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "acknowledgeHelperUpdateSessionId": { "type": "string", "pattern": "^[0-9a-f]{32}$" }

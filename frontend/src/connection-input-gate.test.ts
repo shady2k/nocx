@@ -10,7 +10,7 @@
 // window. The gate below is the fix, and this file proves both directions: a
 // healthy connection still carries the person's input, and a lost one carries
 // none of it.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ClipboardGate } from './clipboard'
 import { Pane } from './panes'
@@ -98,6 +98,10 @@ beforeEach(() => {
   document.body.replaceChildren()
   vi.mocked(showToast).mockClear()
   epoch = 0
+})
+
+afterEach(() => {
+  tab.close()
 })
 
 /** The next observation of this pane, in the order the backend mints them. */

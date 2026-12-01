@@ -3885,6 +3885,7 @@ export class TerminalContent extends BasePaneContent {
       // ── DOM scrollback controller ───────────────────────────────────────
       this.scrollback = new ScrollbackController({
         pane: target,
+        awaitingRemoteGrid: this.sshOpts !== undefined,
         liveContentHeight: () => this.liveContentHeight(),
         cellMetrics: () => this.liveCellMetrics(),
         now: () => performance.now(),
@@ -5121,8 +5122,8 @@ export class TerminalContent extends BasePaneContent {
         if (this.inputTargets?.active().id === this.agentTarget?.id) this.refreshReadiness()
       })
 
-      // Keep a new SSH pane collapsed under its connection head while the
-      // open has no shell. A local terminal presents its grid from the start.
+      // A local terminal presents its grid from the start. A new SSH pane
+      // keeps its grid collapsed until the shell supplies a layout.
       this._syncLifecycleOwnership()
       if (this.sshOpts === undefined) this.scrollback?.setUnstructured()
 

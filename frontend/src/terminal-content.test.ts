@@ -27094,7 +27094,7 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
     }
   }
 
-  it('keeps the SSH grid structured while opening and reveals raw output on refusal', async () => {
+  it('opens SSH with no header reservation and hides the grid until fallback', async () => {
     let resolve!: (session: SessionFake) => void
     const pending = new Promise<SessionFake>((done) => {
       resolve = done
@@ -27103,12 +27103,15 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
     const { clientFake, content, tab, started, teardown } = mountOpeningSsh(pending, vi.fn())
     try {
       await vi.waitFor(() => expect(clientFake.openSSHSessionByHost).toHaveBeenCalledOnce())
+      const scrollback = scrollbackFor(content)
+      expect(scrollback.reservedHeaderHeightPx).toBe(0)
+      expect(scrollback.terminalLiveContainer.classList.contains('live-idle')).toBe(true)
       expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
       resolve(session)
       await started
       const integration = integrationHandler(clientFake, session)
       integration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
-      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('none')
+      expect(scrollback.scrollbackLayout.style.display).toBe('none')
       expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
 
       integration({
@@ -27118,7 +27121,8 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
         shell: '/bin/bash',
       })
       session.fireScreenFrame(screenFrame(1, ['remote prompt']))
-      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('')
+      expect(scrollback.scrollbackLayout.style.display).toBe('')
+      expect(scrollback.reservedHeaderHeightPx).toBe(0)
       expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).not.toBeNull()
     } finally {
       resolve(session)

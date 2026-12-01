@@ -173,6 +173,100 @@ class VanishingAccessibleTests(unittest.TestCase):
         self.assertEqual(reading.options, ())
 
 
+class ChannelSelectionTests(unittest.TestCase):
+    """`--channel stable` meets a release build that already reads Stable.
+
+    v0.9.0's post-release run (46758484795, 2026-12-01) failed in
+    `select_channel("stable")` with `not observed: the channel to read stable
+    (last reading: Stable | Nightly)`: the proof pressed the row that was
+    already the value, WebKitGTK closed the list with no row SELECTED, and the
+    value could never be read back (nocx-86e2f). The decision itself lives in
+    controls.channel_action, where it needs no display; these drive the
+    desktop's sequence with a fake tree.
+    """
+
+    class Action:
+        def __init__(self, journal, name):
+            self.journal, self.name = journal, name
+            self.nActions = 1
+
+        def doAction(self, index):
+            self.journal.append(self.name)
+            return True
+
+    class Node:
+        def __init__(self, journal, name):
+            self.journal, self.name = journal, name
+
+        def queryAction(self):
+            return ChannelSelectionTests.Action(self.journal, self.name)
+
+    STABLE = proof.Channel((proof.Option("Stable", True, True),
+                            proof.Option("Nightly", False, True)))
+    UNREADABLE = proof.Channel((proof.Option("Stable", False, True),
+                                proof.Option("Nightly", False, True)))
+
+    def desktop(self, reading_of):
+        journal = []
+        desktop = proof.Desktop.__new__(proof.Desktop)
+        desktop.channel = lambda: reading_of(journal)
+
+        def named(name, role=None, showing=True):
+            if role == "combo box":
+                return self.Node(journal, "press combo") if name == "Update channel" else None
+            if role == "menu item":
+                return self.Node(journal, "select " + name)
+            return self.Node(journal, name)
+
+        desktop.named = named
+        desktop.click = lambda name: journal.append("click " + name)
+        desktop.rail_click = lambda name: journal.append("rail " + name)
+        return desktop, journal
+
+    def giving_up(self, description, probe, timeout=120, describe=None):
+        """wait_for without the waiting: the deadline is not what is under test."""
+        value = probe()
+        if value:
+            return value
+        message = "not observed: " + description
+        if describe:
+            message += " (last reading: " + describe() + ")"
+        raise proof.ProofError(message)
+
+    def test_a_select_already_on_stable_is_not_pressed_at_all(self):
+        desktop, journal = self.desktop(lambda journal: self.STABLE)
+        desktop.select_channel("stable")
+        self.assertEqual(journal, ["click Settings", "click Updates", "rail About"])
+
+    def test_switching_to_nightly_presses_the_row_and_then_verifies_it(self):
+        def reading(journal):
+            nightly = "select Nightly" in journal
+            return proof.Channel((proof.Option("Stable", not nightly, True),
+                                  proof.Option("Nightly", nightly, True)))
+
+        desktop, journal = self.desktop(reading)
+        desktop.select_channel("nightly")
+        self.assertEqual(journal, ["click Settings", "click Updates", "press combo",
+                                   "select Nightly", "rail About"])
+
+    def test_a_combo_with_no_selected_row_is_refused_with_its_reading(self):
+        desktop, journal = self.desktop(lambda journal: self.UNREADABLE)
+        with mock.patch.object(proof, "wait_for", side_effect=self.giving_up):
+            with self.assertRaises(proof.ProofError) as raised:
+                desktop.select_channel("stable")
+        self.assertIn("Stable | Nightly", str(raised.exception))
+        self.assertEqual(journal, ["click Settings", "click Updates"])
+
+    def test_a_press_that_does_not_switch_the_channel_still_fails(self):
+        desktop, journal = self.desktop(lambda journal: self.STABLE)
+        with mock.patch.object(proof, "wait_for", side_effect=self.giving_up):
+            with self.assertRaises(proof.ProofError) as raised:
+                desktop.select_channel("nightly")
+        self.assertIn("press combo", journal)
+        self.assertIn("select Nightly", journal)
+        self.assertIn("the channel to read nightly", str(raised.exception))
+
+
 class ReplacementNoticeTests(unittest.TestCase):
     """The warning's button lives inside an ALERT, and its name dies with the press.
 

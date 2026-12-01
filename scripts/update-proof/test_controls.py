@@ -76,6 +76,29 @@ class ChannelTests(unittest.TestCase):
                            OPTION("Nightly", selected=True, showing=True)), expanded=True)
         self.assertTrue(controls.channel_settled(reading, "nightly"))
 
+    def test_a_reading_that_already_holds_the_channel_is_left_alone(self):
+        # The v0.9.0 regression: a release build STARTS on Stable, so
+        # `--channel stable` met the value it wanted. The row must not be
+        # pressed — pressing the value already selected is the press that
+        # destroys the reading (nocx-86e2f, run 46758484795).
+        reading = CHANNEL((OPTION("Stable", selected=True, showing=True),
+                           OPTION("Nightly", selected=False, showing=True)))
+        self.assertEqual(controls.channel_action(reading, "stable"), controls.SETTLED)
+
+    def test_a_reading_that_holds_another_channel_is_pressed(self):
+        reading = CHANNEL((OPTION("Stable", selected=True, showing=True),
+                           OPTION("Nightly", selected=False, showing=True)))
+        self.assertEqual(controls.channel_action(reading, "nightly"), controls.PRESS)
+
+    def test_the_reproduced_post_press_reading_is_no_value(self):
+        # The failure's own words, `last reading: Stable | Nightly`: the press
+        # that changed nothing left NO row selected, so one reading cannot say
+        # what the channel is. The proof must say so, never press again blind.
+        reading = CHANNEL((OPTION("Stable", selected=False, showing=True),
+                           OPTION("Nightly", selected=False, showing=True)))
+        self.assertEqual(reading.describe(), "Stable | Nightly")
+        self.assertEqual(controls.channel_action(reading, "stable"), controls.UNREADABLE)
+
     def test_the_reading_that_failed_the_proof_is_not_a_switched_channel(self):
         # From transfer/r7/proof-linux.json, after the channel was pressed:
         # both rows showing, Stable still the selected one, no popup reported.

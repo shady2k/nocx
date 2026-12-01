@@ -1,5 +1,5 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -112,39 +112,36 @@ const settlingCommand = (tag: string, where: string) => `true settling the ${whe
 // done quietly.
 
 interface Fixture {
-  proc: ChildProcess
+  stop(): Promise<void>
   addr: string
   userKey: string
   knownHosts: string
   ready: Promise<void>
 }
 
-function startSshd(backendHome: string): Fixture {
-  const bin = path.resolve(
-    process.env.TMPDIR ?? '/tmp',
-    `nocx-e2e-sshd-${process.pid}-${Date.now()}`,
-  )
-  if (!existsSync(bin)) {
-    execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
-      cwd: path.resolve(__dirname, '..'),
-    })
-  }
+function startSshd(root: string): Fixture {
+  const bin = path.join(root, 'e2e-sshd')
+  execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
+    cwd: path.resolve(__dirname, '..'),
+  })
   // The fixture's HOME is the REMOTE host's home, separate from the backend's.
   // Sharing one would have the remote shell source the local ~/.nocx hooks and
   // come up as something no real remote host is (nocx-z9s9.8).
-  const remoteHome = path.join(path.dirname(backendHome), 'grouping-remote-home')
+  const remoteHome = path.join(root, 'grouping-remote-home')
   mkdirSync(remoteHome, { recursive: true, mode: 0o700 })
   const proc = spawn(bin, [], {
     stdio: ['ignore', 'pipe', 'inherit'],
     env: {
       ...process.env,
       HOME: remoteHome,
+      TMPDIR: root, // e2e-sshd writes its test key through os.MkdirTemp.
       ZDOTDIR: remoteHome,
       XDG_CONFIG_HOME: path.join(remoteHome, '.config'),
       XDG_DATA_HOME: path.join(remoteHome, '.local', 'share'),
       XDG_CACHE_HOME: path.join(remoteHome, '.cache'),
     },
   })
+  const closed = new Promise<void>((resolve) => proc.once('close', () => resolve()))
   const lines: string[] = []
   let addr = ''
   let userKey = ''
@@ -165,12 +162,18 @@ function startSshd(backendHome: string): Fixture {
       if (Date.now() > deadline)
         reject(new Error(`e2e-sshd did not print READY: ${lines.join('|')}`))
     })
-    proc.on('exit', (code) =>
+    proc.once('error', reject)
+    proc.once('exit', (code) =>
       reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`)),
     )
   })
   return {
-    proc,
+    async stop() {
+      if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) {
+        proc.kill('SIGKILL')
+      }
+      await closed
+    },
     ready,
     get addr() {
       return addr
@@ -246,17 +249,23 @@ test('a run collapses into one row that opens, and narrowing the feed leaves the
   // and drives two real ptys. Every WAIT inside it is still on an observable.
   test.setTimeout(150_000)
 
-  const root = mkdtempSync(path.join(tmpdir(), 'nocx-grouping-'))
+  // Keep both coordinator socket names within darwin's 103-byte sun_path.
+  const root = mkdtempSync(
+    path.join(
+      process.platform === 'darwin' ? realpathSync.native('/tmp') : tmpdir(),
+      'nocx-grouping-',
+    ),
+  )
   const backend = new VaultBackend(readStand().server, { root })
   let fixture: Fixture | undefined
   try {
     const endpoint = await backend.start()
-    fixture = startSshd(backend.isolatedHome)
+    fixture = startSshd(root)
+    await fixture.ready
     // Before the first application script: the toast below is due eight
     // seconds after the burst and may have auto-dismissed by the time this
     // test looks for it.
     await recordToasts(page)
-    await fixture.ready
     expect(fixture.addr).not.toBe('')
     trustHostKey(fixture, backend.isolatedHome)
     const remoteHost = fixture.addr.split(':')[0]
@@ -476,7 +485,10 @@ test('a run collapses into one row that opens, and narrowing the feed leaves the
     // The recorder also sees the burst's summary if the toast auto-dismissed.
     await expectToast(page, `2 more notifications — ${RUN_TITLES[2]} — step`)
   } finally {
-    backend.stop()
-    fixture?.proc.kill('SIGKILL')
+    try {
+      backend.stop()
+    } finally {
+      await fixture?.stop()
+    }
   }
 })

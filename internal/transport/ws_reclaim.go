@@ -79,7 +79,8 @@ type sessionsLiveResult struct {
 	// Sessions is never nil on the wire: the renderer maps over it on the
 	// first frame it draws, and a nil slice marshals as null (the defect this
 	// directory's first run found in vault.status's providers).
-	Sessions []liveSessionResult `json:"sessions"`
+	Sessions             []liveSessionResult `json:"sessions"`
+	HelperUpdateRecovery map[string]string   `json:"helperUpdateRecovery,omitempty"`
 }
 
 // liveSessionResult is one live session as a fresh client needs to see it: the
@@ -191,11 +192,12 @@ type ringOwner interface {
 // SessionOperation (the registry read, under the session gate), the ring owner
 // and its Responder; never the *WSServer.
 type sessionsLiveHandlers struct {
-	op    capability.SessionOperation
-	rings ringOwner
-	panes *sync.Mutex
-	r     Responder
-	log   log.Logger
+	helperUpdateRecovery func() map[string]string
+	op                   capability.SessionOperation
+	rings                ringOwner
+	panes                *sync.Mutex
+	r                    Responder
+	log                  log.Logger
 }
 
 // handleSessionsLive answers with every session this backend is holding, each
@@ -217,6 +219,9 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 		defer h.panes.Unlock()
 		live := svc.List()
 		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live))}
+		if h.helperUpdateRecovery != nil {
+			result.HelperUpdateRecovery = h.helperUpdateRecovery()
+		}
 		for _, sess := range live {
 			if !sessionPublished(sess) {
 				// A hidden open-order candidate is the order's to show, never a

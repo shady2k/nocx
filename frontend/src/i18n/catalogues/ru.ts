@@ -1676,6 +1676,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'app.noListeningPorts': 'Нет слушающих портов',
   'app.secret.openTerminalHead': 'Откройте терминал, чтобы вставить секрет в',
   'app.secret.sent': 'Секрет отправлен — приглашение ничего не показывает',
+  'app.restore.helperUpdateEnded': 'Сессия завершена из-за обновления приложения',
+  'app.restore.helperUpdatePending':
+    'Не удалось подтвердить, что сессия терминала завершилась при обновлении приложения.',
   'app.restore.sessionEnded': 'Сеанс этой вкладки завершился ({error}) — запущена новая оболочка',
   'app.restore.couldNotRestore': 'Сеанс этой вкладки не удалось восстановить ({error}).',
   'app.secret.insertFailedTail': 'не удалось вставить',
@@ -1686,6 +1689,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'update.restartNow': 'Перезапустить',
   'update.closeNocx': 'Закрыть nocx',
   'update.finishingHead': 'Завершение обновления nocx до',
+  'update.confirm.sessionsWillEnd':
+    'Открытые сеансы терминала завершатся при перезапуске nocx для применения обновления.',
+  'update.confirm.sessionsMayEnd':
+    'Открытые сеансы терминала могут завершиться при перезапуске nocx для применения обновления.',
+  'update.confirm.install': 'Установить обновление',
+  'update.confirm.cancel': 'Отмена',
   'update.installedRestart.head': 'nocx',
   'update.installedRestart.tail': 'установлен — перезапустите для применения',
   'update.installedClose.head': 'nocx',

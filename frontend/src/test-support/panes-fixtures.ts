@@ -556,7 +556,7 @@ export interface ClientFake {
    *  drawn (design D5). Answers an empty list by default, which is a cold
    *  backend and the ordinary case; a restore test that means to RECLAIM a
    *  pane overrides it with an entry naming that pane. */
-  listLiveSessions: Mock<() => Promise<LiveSession[]>>
+  listLiveSessions: Mock<WSClient['listLiveSessions']>
   /** Helper-owned inventory returned to the overview reader. */
   listHelperSessions: ReturnType<typeof vi.fn>
   /** Take one of those back. Answers a fresh session by default, so a pane
@@ -710,7 +710,7 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     ),
     openSSHSession: vi.fn(() => Promise.resolve(newSession())),
     openSSHSessionByHost: vi.fn(() => Promise.resolve(newSession())),
-    listLiveSessions: vi.fn(() => Promise.resolve([...liveEntries])),
+    listLiveSessions: vi.fn<WSClient['listLiveSessions']>(() => Promise.resolve([...liveEntries])),
     reclaimSession: vi.fn<
       (entry: Parameters<WSClient['reclaimSession']>[0]) => Promise<SessionFake>
     >((entry) => {

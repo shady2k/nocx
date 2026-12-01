@@ -907,6 +907,7 @@ export class PaneManager {
    * pane and a retry instead of opening a fresh shell.
    */
   private readonly liveByPane = new Map<string, LiveSession>()
+  private helperUpdateRecovery: Record<string, 'ended' | 'pending'> = {}
   /**
    * Whether the last `sessions.live` read FAILED, as distinct from answering
    * that the coordinator holds nothing (nocx-3an1s.1.5).
@@ -1428,7 +1429,7 @@ export class PaneManager {
   private async primeLiveSessions(): Promise<void> {
     this.liveInventoryUnavailable = false
     try {
-      this.absorbLiveSessions(await this.client.listLiveSessions())
+      this.absorbLiveSessions(await this.readLiveSessions())
     } catch (err) {
       this.liveInventoryUnavailable = true
       log.warn('nocx: the coordinator could not say what it is still running', {
@@ -1436,6 +1437,12 @@ export class PaneManager {
       })
     }
     log.info('nocx: live sessions the coordinator is holding', { panes: this.liveByPane.size })
+  }
+
+  private readLiveSessions(): Promise<LiveSession[]> {
+    return this.client.listLiveSessions((recovery) => {
+      this.helperUpdateRecovery = recovery ?? {}
+    })
   }
 
   /** One inventory answer becomes the adoption map. */
@@ -1454,7 +1461,7 @@ export class PaneManager {
    *  restore of ten panes costs one read rather than ten. */
   private refreshLiveInventory(): Promise<boolean> {
     if (this.liveInventoryRefresh !== null) return this.liveInventoryRefresh
-    const refresh = this.client.listLiveSessions().then(
+    const refresh = this.readLiveSessions().then(
       (sessions) => {
         this.absorbLiveSessions(sessions)
         this.liveInventoryUnavailable = false
@@ -1620,7 +1627,13 @@ export class PaneManager {
       return () => this.recoverLiveSession(paneId)
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return undefined
+    if (entry === undefined) {
+      const recovery = this.helperUpdateRecovery[paneId]
+      if (recovery === 'ended' || recovery === 'pending') {
+        return () => this.recoverHelperUpdate(paneId)
+      }
+      return undefined
+    }
     this.liveByPane.delete(paneId)
     return () => this.reclaimLiveSession(paneId, entry)
   }
@@ -1641,9 +1654,31 @@ export class PaneManager {
       }
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return null
+    if (entry === undefined) return this.recoverHelperUpdate(paneId)
     this.liveByPane.delete(paneId)
     return this.reclaimLiveSession(paneId, entry)
+  }
+
+  private recoverHelperUpdate(paneId: string): Promise<null> {
+    const status = this.helperUpdateRecovery[paneId]
+    if (status === 'pending') {
+      return Promise.reject(
+        new LiveSessionUncertainError(
+          t(
+            'app.restore.helperUpdatePending',
+            'Could not confirm that the terminal session ended during the application update.',
+          ),
+        ),
+      )
+    }
+    if (status === 'ended') {
+      delete this.helperUpdateRecovery[paneId]
+      showToast({
+        level: 'warning',
+        message: t('app.restore.helperUpdateEnded', 'Session ended due to application update'),
+      })
+    }
+    return Promise.resolve(null)
   }
 
   /** Claim one listed session, or say what the failure was.

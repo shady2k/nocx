@@ -406,8 +406,9 @@ type WailsApp struct {
 	// launch — see [coordinator.LaunchProbe] for why that order is forced.
 	probe *coordinator.LaunchProbe
 
-	// updateInfo holds the most recent Check result. Apply takes no
-	// arguments — it applies the update that Check already verified.
+	// updateInfo holds the most recent verified offer. Apply takes a snapshot
+	// under updateMu so a concurrent check cannot replace the chosen artifact.
+	updateMu   sync.Mutex
 	updateInfo *update.UpdateInfo
 
 	// updateInstallPath is chosen with the updater and reused for relaunch.
@@ -1319,7 +1320,9 @@ func (w *WailsApp) CheckForUpdate() (*update.UpdateInfo, error) {
 		w.logger.Warn("update check failed", "error", err)
 		return nil, fmt.Errorf("update check failed: %w", err)
 	}
+	w.updateMu.Lock()
 	w.updateInfo = info
+	w.updateMu.Unlock()
 	return info, nil
 }
 
@@ -1342,9 +1345,8 @@ func (w *WailsApp) SetUpdateChannel(channel string) error {
 	return nil
 }
 
-// ApplyUpdate applies a previously checked update. No arguments —
-// the update info is already verified and held in window state.
-func (w *WailsApp) ApplyUpdate() error {
+// ApplyUpdate applies the verified offer whose ID the renderer accepted.
+func (w *WailsApp) ApplyUpdate(offerID string) error {
 	if w.updater == nil {
 		if w.updatePlacementErr != nil {
 			logUpdateFailure(at(w.logger), "apply", w.updatePlacementErr)
@@ -1352,10 +1354,13 @@ func (w *WailsApp) ApplyUpdate() error {
 		}
 		return errors.New("the updater is not available in this window")
 	}
-	if w.updateInfo == nil {
-		return errors.New("no update available — call CheckForUpdate first")
+	w.updateMu.Lock()
+	info := w.updateInfo
+	w.updateMu.Unlock()
+	if info == nil || offerID == "" || offerID != info.OfferID {
+		return errors.New("the verified update offer changed — check for updates again")
 	}
-	if err := w.updater.Apply(context.Background(), w.updateInfo); err != nil {
+	if err := w.updater.Apply(context.Background(), info); err != nil {
 		// THE ERROR BEHIND THE TOAST (nocx-vh2hr.1.6, nocx-vh2hr.1.12).
 		// The renderer turns this error into "The update could not finish" or
 		// one of its remedies (frontend/src/update-failure.ts); the cause is

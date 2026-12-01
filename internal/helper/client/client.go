@@ -56,6 +56,7 @@ type Client struct {
 	cfg  Config
 	log  *slog.Logger
 
+	protocol   string
 	nonce      string
 	instanceID string
 

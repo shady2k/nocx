@@ -450,11 +450,12 @@ func (rx *sessionRx) queueEffect(wconn *wsConn, offset uint64, waitForBytes bool
 }
 
 type WSServer struct {
-	lifetimeCtx context.Context
-	log         log.Logger
-	registry    session.Registry
-	server      *http.Server
-	port        int
+	helperUpdateRecovery atomic.Pointer[map[string]string]
+	lifetimeCtx          context.Context
+	log                  log.Logger
+	registry             session.Registry
+	server               *http.Server
+	port                 int
 	// heartbeatReadWindow bounds how long a half-open connection may hold its
 	// session before an inbound frame proves the peer is still present.
 	heartbeatReadWindow time.Duration
@@ -5681,3 +5682,15 @@ func (s *WSServer) SetWorkerRecord(w assistant.WorkerRecord) { s.workerStore = w
 // composition root's hub and PaneReader, which do not exist before the
 // server does.
 func (s *WSServer) SetPaneAccessBinder(b assistant.PaneAccessBinder) { s.paneAccessBinder = b }
+
+// SetHelperUpdateRecovery supplies the profile's pre-listen recovery verdicts.
+func (s *WSServer) SetHelperUpdateRecovery(recovery map[string]string) {
+	s.helperUpdateRecovery.Store(&recovery)
+}
+
+func (s *WSServer) getHelperUpdateRecovery() map[string]string {
+	if recovery := s.helperUpdateRecovery.Load(); recovery != nil {
+		return *recovery
+	}
+	return nil
+}

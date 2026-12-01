@@ -29,6 +29,7 @@ import {
   nightlyCommit,
   parseWhatChangesForYou,
   releaseNotes,
+  readHelperProtocol,
 } from './publish-nightly.mjs'
 
 const buildIdentity = { commit: 'a'.repeat(40), builtAt: '2026-10-27T03:17:00Z' }
@@ -83,6 +84,7 @@ function fixture(t) {
     'manifest.json',
     {
       version: '0.8.0',
+      helperProtocol: readHelperProtocol(),
       released: '2026-10-27T03:25:00Z',
       notesUrl: `https://github.com/shady2k/nocx/releases/tag/${buildTag}`,
       build: { ...buildIdentity },
@@ -243,6 +245,24 @@ for (const [label, build] of invalidBuildIdentities) {
     assert.deepEqual(calls, [])
   })
 }
+
+test('nightly publication requires the protocol declared by the build source', async (t) => {
+  for (const helperProtocol of [undefined, 42, '9999']) {
+    const candidate = fixture(t)
+    changeManifest(candidate, (manifest) => {
+      manifest.helperProtocol = helperProtocol
+    })
+    const calls = []
+    await assert.rejects(
+      publish(candidate.input, (args) => {
+        calls.push(args)
+        return '[]'
+      }),
+      /manifest.helperProtocol/,
+    )
+    assert.deepEqual(calls, [])
+  }
+})
 
 test('signed manifest build.commit must match the declared candidate before any gh call', async (t) => {
   const candidate = fixture(t)

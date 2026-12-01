@@ -33,6 +33,8 @@ package coordinator
 //   - The shell integration's embedded scripts and their renderers — the
 //     shell half of the authenticated lifecycle wire. Embed directives are
 //     read from their owner, not mirrored in a second script list.
+//   - The local helper protocol version, so a same-version nightly can
+//     start a coordinator that uses and reconciles the new helper.
 //   - lifecycle/protocol.go and lifecyclecodec's production sources — event
 //     names, payloads, JSON tags and framing live here, not in contracts/.
 //     Hashing source is deliberately conservative: even a comment-only edit
@@ -66,6 +68,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/helper/proto"
 )
 
 // contractsDir is where the wire schemas live, relative to this package.
@@ -325,6 +329,7 @@ func nextNonSpace(data []byte, i int) int {
 func protocolSurfaceFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	files := contractJSONs(t)
+	files["helper protocol version"] = []byte(proto.Version)
 	repo := filepath.Join("..", "..")
 	add := func(name string) {
 		t.Helper()

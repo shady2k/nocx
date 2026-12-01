@@ -252,7 +252,9 @@ package coordinator
 // Version 57 adds pane parking and restoration, even when no shell status is
 // available, and the typed SSH open plan, refusal and cancellation. Typed SSH
 // options use the frame budget.
-const ProtocolVersion = 57
+// Version 58 exposes the helper-upgrade close verdict in sessions.live and
+// includes the local helper protocol version in the compatibility surface.
+const ProtocolVersion = 58
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

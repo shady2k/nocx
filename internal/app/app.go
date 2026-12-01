@@ -205,8 +205,9 @@ type App struct {
 	// begins listening, keeps the "the pass finishes before a client can ask"
 	// invariant reconcileSessions's own doc names, while giving it a carrier
 	// that can actually answer.
-	sessionReconciler content.SessionReconciler
-	sessionRoutes     hostRouteResolver
+	sessionReconciler   content.SessionReconciler
+	helperUpdateJournal storage.DocumentStore
+	sessionRoutes       hostRouteResolver
 	// paneViews is the store every observation, typing decision and worker
 	// read goes through (nocx-ygxjv.3): the composition root's object, held
 	// here for the same reason the enroller and the registry are.
@@ -2872,6 +2873,7 @@ func New(opts ...Option) (*App, error) {
 		helperArtifacts:         localHelperArtifacts(o),
 		localHelper:             localOpener,
 		sessionReconciler:       sessionReconciler,
+		helperUpdateJournal:     storage.NewDocumentStore(paths.DataDir()),
 		sessionRoutes:           sessionRoutes,
 		paneViews:               paneViews,
 		logFilePath:             logFilePath,
@@ -3150,6 +3152,7 @@ func (a *App) Start(ctx context.Context) error {
 			a.Logger.Warn("shellintegration: install failed", "error", ierr)
 		}
 		a.installLocalHelper(ctx, home)
+		a.Transport.SetHelperUpdateRecovery(retireLegacyHelperSessions(ctx, home, a.sessionReconciler, a.helperUpdateJournal))
 	}
 
 	// nocx-73aln: reconciliation runs from here now, once installLocalHelper

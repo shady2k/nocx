@@ -604,6 +604,9 @@ func TestSessionsLive_DTOConformsToContract(t *testing.T) {
 
 	cases := map[string]sessionsLiveResult{
 		"a backend holding nothing": {Sessions: []liveSessionResult{}},
+		"helper upgrade recovery": {
+			Sessions: []liveSessionResult{}, HelperUpdateRecovery: map[string]string{"confirmed": "ended", "unanswered": "pending"},
+		},
 		"a session bound to a pane": {Sessions: []liveSessionResult{{
 			SessionID:    "0123456789abcdef0123456789abcdef",
 			InstanceID:   "fedcba9876543210fedcba9876543210",
@@ -645,6 +648,16 @@ func TestSessionsLive_OverTheWireConformsToContract(t *testing.T) {
 	// one. The empty answer is where a nil slice would show up.
 	_, empty := liveSessions(t, conn, tap, 1)
 	validateJSON(t, schema, empty, "sessions.live result (nothing held)")
+
+	ws.SetHelperUpdateRecovery(map[string]string{"confirmed": "ended", "unanswered": "pending"})
+	_, recovered := liveSessions(t, conn, tap, 4)
+	validateJSON(t, schema, recovered, "sessions.live result (helper upgrade recovery)")
+	var dto sessionsLiveResult
+	if err := json.Unmarshal(recovered, &dto); err != nil ||
+		dto.HelperUpdateRecovery["confirmed"] != "ended" ||
+		dto.HelperUpdateRecovery["unanswered"] != "pending" {
+		t.Fatalf("helper update result: %s (%v)", recovered, err)
+	}
 
 	openInPaneTapped(t, ws, conn, tap, reclaimPane, 2)
 	_, populated := liveSessions(t, conn, tap, 3)

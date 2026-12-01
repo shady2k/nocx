@@ -1872,6 +1872,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'app.noListeningPorts': 'No listening ports',
   'app.secret.openTerminalHead': 'Open a terminal to insert a secret into',
   'app.secret.sent': 'Secret sent — the prompt echoes nothing',
+  'app.restore.helperUpdateEnded': 'Session ended due to application update',
+  'app.restore.helperUpdatePending':
+    'Could not confirm that the terminal session ended during the application update.',
   'app.restore.sessionEnded':
     'The session this tab was running has ended ({error}) — a new shell was started',
   'app.restore.couldNotRestore': 'This tab’s session could not be restored ({error}).',
@@ -1880,6 +1883,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'update.restartNow': 'Restart now',
   'update.closeNocx': 'Close nocx',
   'update.finishingHead': 'Finishing the update to nocx',
+  'update.confirm.sessionsWillEnd':
+    'Open terminal sessions will end when nocx restarts to apply this update.',
+  'update.confirm.sessionsMayEnd':
+    'Open terminal sessions may end when nocx restarts to apply this update.',
+  'update.confirm.install': 'Install update',
+  'update.confirm.cancel': 'Cancel',
   'update.installedRestart.head': 'nocx',
   'update.installedRestart.tail': 'installed — restart to apply',
   'update.installedClose.head': 'nocx',

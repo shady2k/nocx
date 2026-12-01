@@ -522,3 +522,6 @@ package proto
 // rollback — hence the bump.
 // Version 42 adds the local helper's typed system SSH launch to spawn.
 const Version = "42"
+
+// LegacyUpdateVersion is v0.8.1’s protocol, used for upgrade cleanup only.
+const LegacyUpdateVersion = "25"

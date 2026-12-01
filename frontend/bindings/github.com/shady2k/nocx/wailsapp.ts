@@ -26,11 +26,10 @@ import * as update$0 from "./internal/update/models.js";
 import * as $models from "./models.js";
 
 /**
- * ApplyUpdate applies a previously checked update. No arguments —
- * the update info is already verified and held in window state.
+ * ApplyUpdate applies the verified offer whose ID the renderer accepted.
  */
-export function ApplyUpdate(): $CancellablePromise<void> {
-    return $Call.ByName("main.WailsApp.ApplyUpdate");
+export function ApplyUpdate(offerID: string): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.ApplyUpdate", offerID);
 }
 
 /**

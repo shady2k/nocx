@@ -179,7 +179,19 @@ func SessionSocket(home, name string) (dir, socket string, err error) {
 
 // Path is the socket path for one generation inside dir.
 func Path(dir string, gen proto.GenerationID) (string, error) {
-	name, err := socketName(gen)
+	return pathForProtocol(dir, gen, proto.Version)
+}
+
+// LegacyUpdatePath addresses a released v0.8.1 helper for upgrade cleanup.
+func LegacyUpdatePath(dir string, gen proto.GenerationID) (string, error) {
+	if len(gen) != 64 {
+		return "", ErrBadGeneration
+	}
+	return pathForProtocol(dir, gen, proto.LegacyUpdateVersion)
+}
+
+func pathForProtocol(dir string, gen proto.GenerationID, version string) (string, error) {
+	name, err := socketName(gen, version)
 	if err != nil {
 		return "", err
 	}
@@ -193,7 +205,7 @@ func Path(dir string, gen proto.GenerationID) (string, error) {
 // socketName names the socket for a generation: the protocol version, so two
 // incompatible helpers can never collide on one path, and the generation's
 // first 64 bits.
-func socketName(gen proto.GenerationID) (string, error) {
+func socketName(gen proto.GenerationID, version string) (string, error) {
 	s := string(gen)
 	if len(s) < genPrefix {
 		return "", fmt.Errorf("%w: %q is %d characters, want at least %d", ErrBadGeneration, s, len(s), genPrefix)
@@ -203,7 +215,7 @@ func socketName(gen proto.GenerationID) (string, error) {
 			return "", fmt.Errorf("%w: %q is not hex", ErrBadGeneration, s)
 		}
 	}
-	return proto.Version + "-" + s[:genPrefix] + ".sock", nil
+	return version + "-" + s[:genPrefix] + ".sock", nil
 }
 
 // Listen binds the endpoint for one generation: it makes the directory

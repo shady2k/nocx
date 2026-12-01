@@ -974,6 +974,45 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     expect(client.openSession).not.toHaveBeenCalled()
   })
 
+  it.each(['ended', 'pending'] as const)(
+    'restores a stored pane with helper update recovery %s',
+    async (status) => {
+      const backend = await backendWithAnSSHRow()
+      const client = makeClient()
+      client.listLiveSessions.mockImplementation((observe) => {
+        observe?.({ 'pane-ssh': status })
+        return Promise.resolve([])
+      })
+      const { bar, panes } = await mountPaneManager(
+        client,
+        undefined,
+        undefined,
+        undefined,
+        { store: makeLayoutStore(backend).store, backend },
+        undefined,
+        [savedProfile()],
+      )
+
+      await vi.waitFor(() => expect(stripTabs(bar)).toHaveLength(1))
+      if (status === 'ended') {
+        await vi.waitFor(() =>
+          expect(showToastMock).toHaveBeenCalledWith({
+            level: 'warning',
+            message: 'Session ended due to application update',
+          }),
+        )
+        await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
+      } else {
+        await vi.waitFor(() =>
+          expect(panes.textContent).toContain(
+            'Could not confirm that the terminal session ended during the application update.',
+          ),
+        )
+        expect(client.openSSHSession).not.toHaveBeenCalled()
+      }
+    },
+  )
+
   it('reopens a bare IPv6 host the way it was opened, and binds the profile by id', async () => {
     // `::1` and `[::1]` are one host spelled twice: the endpoint carries the
     // bracketed form and the profile was saved against the bare one, so the

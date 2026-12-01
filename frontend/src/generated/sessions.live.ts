@@ -14,6 +14,12 @@
  */
 export interface SessionsLiveResult {
   /**
+   * Startup helper-upgrade recovery by pane ID. Ended requires a confirmed close. Pending means the old session could still be running.
+   */
+  helperUpdateRecovery?: {
+    [k: string]: 'ended' | 'pending'
+  }
+  /**
    * The live sessions, in no defined order. An empty array is the ordinary answer on a backend that holds nothing — an array, never null, because the renderer maps over it.
    */
   sessions: LiveSession[]

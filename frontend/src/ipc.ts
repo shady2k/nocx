@@ -1891,10 +1891,13 @@ export class WSClient {
    *  reconnect pass below reattaches only what is in it — which is why live
    *  PTYs were orphaned by closing the window. The list replaces the memory;
    *  it does not replace the reattach. */
-  listLiveSessions(): Promise<LiveSession[]> {
-    return this.dispatcher
-      .call<SessionsLiveResult>('sessions.live', {})
-      .then((result) => result.sessions)
+  listLiveSessions(
+    observeHelperUpdate?: (recovery: SessionsLiveResult['helperUpdateRecovery']) => void,
+  ): Promise<LiveSession[]> {
+    return this.dispatcher.call<SessionsLiveResult>('sessions.live', {}).then((result) => {
+      observeHelperUpdate?.(result.helperUpdateRecovery)
+      return result.sessions
+    })
   }
 
   /** The sessions currently held by authenticated helper generations known

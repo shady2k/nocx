@@ -74,6 +74,7 @@ function fixture(
   }
   const manifest = {
     version,
+    helperProtocol: '25',
     released: '2026-10-27T00:00:00Z',
     notesUrl: `https://github.com/shady2k/nocx/releases/tag/${tag}`,
     artifacts: [
@@ -176,6 +177,7 @@ test('a verified candidate promotes the exact payload bytes and signs the stable
   }
   const stable = JSON.parse(readFileSync(join(output, 'manifest.json')))
   assert.equal(stable.version, '0.8.0')
+  assert.equal(stable.helperProtocol, '25')
   assert.match(stable.artifacts[0].url, /\/download\/v0\.8\.0\//)
   assert.equal(plan.sha, sha)
   assert.equal(

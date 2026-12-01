@@ -70,7 +70,12 @@ describe('activity bar update indicator', () => {
     document.body.append(bar, panel)
     const [available] = createSignal(true)
     const controller = createUpdateController({ apply: vi.fn() })
-    controller.showAvailable('2.0.0', 'https://example.com/releases/2.0.0')
+    controller.showAvailable('2.0.0', 'https://example.com/releases/2.0.0', {
+      offerId: 'verified',
+      helperProtocolImpact: 'matches',
+      channel: 'stable',
+      build: { commit: '', builtAt: '', number: '' },
+    })
     render(() => <ToastHost />)
     mountSidebar(bar, panel, views, [settings], null, undefined, undefined, undefined, {
       title: () => 'Update available',

@@ -19,12 +19,13 @@ import (
 // The raw JSON bytes are verified against a detached ed25519 signature
 // before this struct is populated (see [VerifyManifest]).
 type Manifest struct {
-	Version   string                `json:"version"`
-	Build     version.BuildIdentity `json:"build"`
-	Helpers   []HelperArtifact      `json:"helpers"`
-	Released  string                `json:"released"`
-	NotesURL  string                `json:"notesUrl"`
-	Artifacts []Artifact            `json:"artifacts"`
+	HelperProtocol string                `json:"helperProtocol,omitempty"`
+	Version        string                `json:"version"`
+	Build          version.BuildIdentity `json:"build"`
+	Helpers        []HelperArtifact      `json:"helpers"`
+	Released       string                `json:"released"`
+	NotesURL       string                `json:"notesUrl"`
+	Artifacts      []Artifact            `json:"artifacts"`
 }
 
 // HelperArtifact describes a published remote helper in the signed manifest.

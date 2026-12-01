@@ -765,12 +765,11 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"panes.close": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c006"}`),
 		},
-		// A fresh client asks what is live and narrows it by nothing, so the
-		// empty object and the absent params are the whole valid set
-		// (nocx-oevq4).
 		"sessions.live": {
 			[]byte(`{}`),
 			[]byte(`null`),
+			[]byte(`{"retryHelperUpdatePaneId":"my-pane"}`),
+			[]byte(`{"acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
 		},
 		"sessions.inventory": {
 			[]byte(`{}`),
@@ -920,6 +919,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			"tabs.setPanel": {
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
+			},
+			"sessions.live": {
+				[]byte(`{"retryHelperUpdatePaneId":"my-pane","acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
 			},
 			// THE PORT MATRIX, both halves (nocx-u0yy1). A value the schema
 			// and the decoder must judge the same way: null, out of range, a

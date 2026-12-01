@@ -30,6 +30,18 @@ from controls import (ACTIVATE, FOCUS, REFUSE, Channel, Option, Rail, Reveal,
 from transport import Relay
 
 
+def install_offered_update(desktop):
+    def visible(*controls):
+        return next((name for name in controls if desktop.named(name, "push button")), None)
+
+    desktop.click(wait_for("newer published update offer", lambda: visible("Install now", "Install")))
+    next_control = wait_for("install confirmation or restart",
+                            lambda: visible("Restart now", "Install update"))
+    if next_control == "Install update":
+        desktop.click(next_control)
+        wait_for("installed update restart control", lambda: visible("Restart now"))
+
+
 def wait_for(description, probe, timeout=120, describe=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -658,11 +670,7 @@ def run(args, evidence):
         relay.verify_live()
         relay.mode = "live"
         desktop.check()
-        wait_for("newer published nightly offer",
-                 lambda: desktop.named("Install now", "push button")
-                 or desktop.named("Install", "push button"))
-        desktop.click("Install now" if desktop.named("Install now", "push button") else "Install")
-        wait_for("installed update restart control", lambda: desktop.named("Restart now", "push button"))
+        install_offered_update(desktop)
         pending = read_pending(journal, install, {**after, "version": version})
         evidence["pendingBeforeRestart"] = pending
         require(sha256(install) == after["sha256"], "$APPIMAGE was not replaced")

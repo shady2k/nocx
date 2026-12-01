@@ -54,8 +54,8 @@ var errSpawnLockTimedOut = errors.New("coordinator: spawn lock wait timed out")
 // string so a UI can switch on it without matching prose.
 type NoticeKind string
 
-// NoticeSessionsLost reports that a running coordinator was stopped and
-// replaced, and that whatever it was running died with it.
+// NoticeSessionsLost warns that a coordinator protocol replacement may end
+// sessions. Startup recovery determines which helper-backed sessions survived.
 //
 // D4 permits the kill in A1 and requires the honesty: "A1 may kill the old
 // coordinator and lose its sessions — saying so out loud." A log line is
@@ -268,8 +268,8 @@ func (l *Launcher) replace(ctx context.Context, sighting Sighting, why string) (
 	notice := Notice{
 		Kind: NoticeSessionsLost,
 		Message: fmt.Sprintf(
-			"The nocx backend that was already running has been stopped and replaced, because %s. "+
-				"Any sessions it was running — commands, SSH connections, agent runs — have ended.",
+			"The running nocx backend needs to restart because %s. "+
+				"Some sessions may end during the restart.",
 			why),
 		Running:          sighting.Hello.Build,
 		RunningProtocol:  sighting.Hello.Protocol,

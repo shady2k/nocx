@@ -13,6 +13,16 @@ const fail = (message) => {
   throw new Error(message)
 }
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+export function readHelperProtocol() {
+  const source = readFileSync(
+    new URL('../internal/helper/proto/version.go', import.meta.url),
+    'utf8',
+  )
+  const protocol = source.match(/^const Version = "([1-9][0-9]*)"$/m)?.[1]
+  if (protocol === undefined) fail('could not read the helper protocol from version.go')
+  return protocol
+}
+
 export function releaseKeys(path) {
   const text = readFileSync(path, 'utf8')
   const block = text.match(/var releaseKeys = \[\]string\{([\s\S]*?)\n\}/)?.[1]
@@ -446,6 +456,8 @@ export function decide(input) {
     readFileSync(new URL('../contracts/update/manifest.schema.json', import.meta.url), 'utf8'),
   )
   validateBuildIdentity(manifest.build, contract.properties?.build)
+  if (manifest.helperProtocol !== readHelperProtocol())
+    fail('manifest.helperProtocol differs from the build source')
   if (manifest.build.commit !== sha) fail('manifest.build.commit differs from declared revision')
   if (manifest.version !== version) fail('manifest.version differs from declared version')
   for (const platform of ['darwin', 'linux']) {
@@ -669,6 +681,10 @@ export async function publish(
 }
 async function main() {
   const [mode, path] = process.argv.slice(2)
+  if (mode === 'helper-protocol') {
+    console.log(readHelperProtocol())
+    return
+  }
   const input = JSON.parse(readFileSync(path, 'utf8'))
   if (mode === 'prepare') console.log(JSON.stringify(prepare(input)))
   else if (mode === 'attest')
@@ -681,7 +697,10 @@ async function main() {
     // first, `<tag>\t<published_at>` per line, both tag spellings, drafts out.
     for (const release of datedNightlyTags(JSON.parse(readFileSync(path, 'utf8')).flat()))
       console.log(`${release.tag_name}\t${release.published_at}`)
-  } else fail('usage: publish-nightly.mjs prepare|attest|publish|dated-tags input.json')
+  } else
+    fail(
+      'usage: publish-nightly.mjs helper-protocol | prepare|attest|publish|dated-tags input.json',
+    )
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   main().catch((error) => {

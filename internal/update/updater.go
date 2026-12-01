@@ -68,6 +68,11 @@ type UpdateInfo struct {
 	URL         string
 	SHA256      string
 	Size        int64
+	// OfferID identifies the signed manifest, including the selected artifact's
+	// digest and the protocol warning shown before apply.
+	OfferID string
+	// HelperProtocolImpact is matches, changes, or unknown for older manifests.
+	HelperProtocolImpact string
 }
 
 // buildIdentity is the offered build as the journal records it.

@@ -18908,6 +18908,13 @@
           "x-nocx-errorSchema": {
             "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
           }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
         }
       ],
       "x-nocx-agent-disposition": "operation-owned",
@@ -18938,7 +18945,7 @@
         "max": {
           "millis": 30000,
           "basis": "read",
-          "note": "read: session registry walk; no explicit bound today"
+          "note": "inventory walk and an optional 5s helper upgrade cleanup attempt"
         },
         "silence": {
           "kind": "none",
@@ -18958,10 +18965,10 @@
           "basis": "",
           "note": ""
         },
-        "merge": "same-key",
+        "merge": "none",
         "waiting": "Reading the live sessions",
         "row": "past-wait",
-        "expired": "retry-read",
+        "expired": "outcome-unknown",
         "resources": [
           {
             "kind": "session",

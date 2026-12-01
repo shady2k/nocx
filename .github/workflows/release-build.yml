@@ -1492,8 +1492,11 @@ jobs:
 
           released="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+          helper_protocol="$(node scripts/publish-nightly.mjs helper-protocol)"
+
           jq -n \
             --arg v "$VERSION" \
+            --arg helper_protocol "$helper_protocol" \
             --arg commit "$BUILD_SHA" \
             --arg built_at "$BUILD_DATE" \
             --arg r "$released" \
@@ -1505,7 +1508,7 @@ jobs:
             --arg linux_sha "$linux_sha" \
             --argjson linux_size "$linux_size" \
             --argjson helpers "$helpers_json" \
-            '{version: $v, released: $r, notesUrl: $notes,
+            '{version: $v, helperProtocol: $helper_protocol, released: $r, notesUrl: $notes,
               build: {commit: $commit, builtAt: $built_at},
               artifacts: [
                 {os: "darwin", arch: "universal", format: "zip",

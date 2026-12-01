@@ -1854,8 +1854,8 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		// client — ask what is alive, take one — and a list answered under a
 		// different admission than the claim it feeds would be a list that can
 		// be admitted while every claim it names is refused.
-		regResponder(sessionSub, catalog.OpSessionsLive, noParams(), func(r Responder) handlerFunc {
-			h := sessionsLiveHandlers{op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log}
+		regResponder(sessionSub, catalog.OpSessionsLive, params(validateSessionsLiveRaw), func(r Responder) handlerFunc {
+			h := sessionsLiveHandlers{op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log, helperUpdateRecovery: s.getHelperUpdateRecovery}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleSessionsLive(ctx, req) }
 		}),
 

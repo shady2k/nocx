@@ -68,12 +68,17 @@ describe('createUpdateCheck', () => {
       Channel: 'stable',
       Commit: '',
       BuiltAt: '',
+      BuildNumber: '',
+      OfferID: 'stable-offer',
+      HelperProtocolImpact: 'unknown',
     })
     await check.run()
 
     expect(notice.showAvailable).toHaveBeenCalledWith('0.6.1', 'https://example.com/n', {
       channel: 'stable',
-      build: { commit: '', builtAt: '' },
+      offerId: 'stable-offer',
+      helperProtocolImpact: 'unknown',
+      build: { commit: '', builtAt: '', number: '' },
     })
     expect(check.error()).toBeNull()
   })
@@ -89,6 +94,9 @@ describe('createUpdateCheck', () => {
       Channel: 'nightly',
       Commit: '60caa03d' + 'b'.repeat(32),
       BuiltAt: '2026-10-30T07:50:35Z',
+      BuildNumber: '202610300750',
+      OfferID: 'nightly-offer',
+      HelperProtocolImpact: 'changes',
     })
 
     await check.run()
@@ -98,7 +106,13 @@ describe('createUpdateCheck', () => {
       'https://github.com/shady2k/nocx/compare/aaa...bbb',
       {
         channel: 'nightly',
-        build: { commit: '60caa03d' + 'b'.repeat(32), builtAt: '2026-10-30T07:50:35Z' },
+        offerId: 'nightly-offer',
+        helperProtocolImpact: 'changes',
+        build: {
+          commit: '60caa03d' + 'b'.repeat(32),
+          builtAt: '2026-10-30T07:50:35Z',
+          number: '202610300750',
+        },
       },
     )
   })

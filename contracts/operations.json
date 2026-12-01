@@ -12574,7 +12574,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "read: session registry walk; no explicit bound today"
+        "note": "inventory walk and an optional 5s helper upgrade cleanup attempt"
       },
       "silence": {
         "kind": "none",
@@ -12594,10 +12594,10 @@
         "basis": "",
         "note": ""
       },
-      "merge": "same-key",
+      "merge": "none",
       "waiting": "Reading the live sessions",
       "row": "past-wait",
-      "expired": "retry-read",
+      "expired": "outcome-unknown",
       "resources": [
         {
           "kind": "session",

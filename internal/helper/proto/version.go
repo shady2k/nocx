@@ -1,5 +1,7 @@
 package proto
 
+import "strconv"
+
 // Version is the protocol version the helper and the backend must agree on.
 // A hello carrying another version is refused with exit code 42 before the
 // helper writes anything to stdout (D5).
@@ -522,3 +524,13 @@ package proto
 // rollback — hence the bump.
 // Version 42 adds the local helper's typed system SSH launch to spawn.
 const Version = "42"
+
+// FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
+const FirstLegacyUpdateVersion = 25
+
+// IsLegacyUpdateVersion bounds the frozen hello and close-session exchange.
+func IsLegacyUpdateVersion(version string) bool {
+	n, err := strconv.Atoi(version)
+	current, curErr := strconv.Atoi(Version)
+	return err == nil && curErr == nil && n >= FirstLegacyUpdateVersion && n < current && version == strconv.Itoa(n)
+}

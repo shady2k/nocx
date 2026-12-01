@@ -907,6 +907,44 @@ func (s *stubUpdater) Reconcile(context.Context) error                   { retur
 func (s *stubUpdater) ReportHealthy(context.Context) error               { return nil }
 func (s *stubUpdater) State(context.Context) update.UpdateState          { return s.state }
 
+type offerBindingUpdater struct {
+	stubUpdater
+	offer   *update.UpdateInfo
+	applied []*update.UpdateInfo
+}
+
+func (s *offerBindingUpdater) Check(context.Context) (*update.UpdateInfo, error) {
+	return s.offer, nil
+}
+
+func (s *offerBindingUpdater) Apply(_ context.Context, info *update.UpdateInfo) error {
+	s.applied = append(s.applied, info)
+	return nil
+}
+
+func TestApplyUpdateRejectsAReplacedVerifiedOfferOfTheSameVersion(t *testing.T) {
+	u := &offerBindingUpdater{offer: &update.UpdateInfo{Version: "0.8.1", OfferID: "first"}}
+	w := &WailsApp{updater: u}
+	first, err := w.CheckForUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.offer = &update.UpdateInfo{Version: first.Version, OfferID: "second"}
+	second, err := w.CheckForUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ApplyUpdate(first.OfferID); err == nil || len(u.applied) != 0 {
+		t.Fatalf("stale offer reached updater: applied=%v err=%v", u.applied, err)
+	}
+	if err := w.ApplyUpdate(second.OfferID); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.applied) != 1 || u.applied[0] != second {
+		t.Fatalf("applied=%v, want only %v", u.applied, second)
+	}
+}
+
 // windowTestBackend answers the discovery socket with a fixed address and
 // token; the WS server it stands for is not this test's subject.
 type windowTestBackend struct{}

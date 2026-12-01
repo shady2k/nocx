@@ -23,6 +23,29 @@ proof = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(proof)
 
 
+class InstallOfferTests(unittest.TestCase):
+    def test_confirms_an_upgrade_only_if_the_prompt_is_shown(self):
+        for prompt in (False, True):
+            with self.subTest(prompt=prompt):
+                desktop = mock.Mock()
+                state = ["Install now"]
+                sequence = []
+
+                def click(name):
+                    self.assertIn(name, state)
+                    sequence.append(name)
+                    state[:] = ["Install update" if prompt and name == "Install now"
+                                else "Restart now"]
+
+                desktop.click.side_effect = click
+                desktop.named.side_effect = lambda name, role: name in state
+                with mock.patch.object(proof, "wait_for", side_effect=lambda desc, fn: fn()):
+                    proof.install_offered_update(desktop)
+                self.assertEqual(sequence, ["Install now", "Install update"] if prompt
+                                 else ["Install now"])
+                self.assertEqual(state, ["Restart now"])
+
+
 class ApplicationLogTests(unittest.TestCase):
     """The candidate's own words, at the path the product actually uses.
 

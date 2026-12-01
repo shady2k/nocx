@@ -7,6 +7,20 @@
   "additionalProperties": false,
   "required": ["sessions"],
   "properties": {
+    "helperUpdateRecovery": {
+      "description": "Startup helper-upgrade recovery by pane ID. Ended requires a confirmed close. Pending means the old session could still be running.",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "status"],
+        "properties": {
+          "sessionId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "status": { "enum": ["ended", "pending"] }
+        }
+      }
+    },
     "sessions": {
       "description": "The live sessions, in no defined order. An empty array is the ordinary answer on a backend that holds nothing — an array, never null, because the renderer maps over it.",
       "type": "array",

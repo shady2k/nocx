@@ -170,7 +170,9 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 		if hosted.LifecycleLane != "" {
 			s.RegisterLifecycleLane(hosted.LifecycleLane, sid)
 		}
-		rx.monitorOnce.Do(func() { go s.monitorExit(rx, hosted.Session) })
+		rx.monitorOnce.Do(func() {
+			go s.monitorExit(rx, hosted.Session)
+		})
 	}()
 	// AND THE SESSION IS REVEALED BEFORE THE SNAPSHOT IS EMITTED. The
 	// observation that names it and the registry that serves it must not

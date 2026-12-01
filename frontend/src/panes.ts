@@ -24,7 +24,7 @@
 import { type SessionHandle, type WSClient } from './ipc'
 import { isProvenSessionAbsence } from './connection/session-claim'
 import type { SessionEntry } from './generated/sessions.inventory'
-import type { LiveSession } from './generated/sessions.live'
+import type { LiveSession, SessionsLiveResult } from './generated/sessions.live'
 import { detectAgentStatus, type AgentStatus } from './agent-status'
 import {
   paneIndicator,
@@ -907,6 +907,7 @@ export class PaneManager {
    * pane and a retry instead of opening a fresh shell.
    */
   private readonly liveByPane = new Map<string, LiveSession>()
+  private helperUpdateRecovery: NonNullable<SessionsLiveResult['helperUpdateRecovery']> = {}
   /**
    * Whether the last `sessions.live` read FAILED, as distinct from answering
    * that the coordinator holds nothing (nocx-3an1s.1.5).
@@ -1428,7 +1429,7 @@ export class PaneManager {
   private async primeLiveSessions(): Promise<void> {
     this.liveInventoryUnavailable = false
     try {
-      this.absorbLiveSessions(await this.client.listLiveSessions())
+      this.absorbLiveSessions(await this.readLiveSessions())
     } catch (err) {
       this.liveInventoryUnavailable = true
       log.warn('nocx: the coordinator could not say what it is still running', {
@@ -1436,6 +1437,12 @@ export class PaneManager {
       })
     }
     log.info('nocx: live sessions the coordinator is holding', { panes: this.liveByPane.size })
+  }
+
+  private readLiveSessions(): Promise<LiveSession[]> {
+    return this.client.listLiveSessions((recovery) => {
+      this.helperUpdateRecovery = recovery ?? {}
+    })
   }
 
   /** One inventory answer becomes the adoption map. */
@@ -1454,7 +1461,7 @@ export class PaneManager {
    *  restore of ten panes costs one read rather than ten. */
   private refreshLiveInventory(): Promise<boolean> {
     if (this.liveInventoryRefresh !== null) return this.liveInventoryRefresh
-    const refresh = this.client.listLiveSessions().then(
+    const refresh = this.readLiveSessions().then(
       (sessions) => {
         this.absorbLiveSessions(sessions)
         this.liveInventoryUnavailable = false
@@ -1620,7 +1627,15 @@ export class PaneManager {
       return () => this.recoverLiveSession(paneId)
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return undefined
+    if (entry === undefined) {
+      if (this.helperUpdateRecovery[paneId] === undefined) return undefined
+      let retry = false
+      return () => {
+        const claim = this.recoverHelperUpdate(paneId, retry)
+        retry = true
+        return claim
+      }
+    }
     this.liveByPane.delete(paneId)
     return () => this.reclaimLiveSession(paneId, entry)
   }
@@ -1641,9 +1656,49 @@ export class PaneManager {
       }
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return null
+    if (entry === undefined) return this.recoverHelperUpdate(paneId, true)
     this.liveByPane.delete(paneId)
     return this.reclaimLiveSession(paneId, entry)
+  }
+
+  private async recoverHelperUpdate(paneId: string, retry: boolean): Promise<SessionHandle | null> {
+    if (retry && this.helperUpdateRecovery[paneId]?.status === 'pending') {
+      try {
+        const sessions = await this.client.listLiveSessions((recovery) => {
+          const current = recovery?.[paneId]
+          if (current === undefined) delete this.helperUpdateRecovery[paneId]
+          else this.helperUpdateRecovery[paneId] = current
+        }, paneId)
+        const live = sessions.find((entry) => entry.paneId === paneId)
+        if (live !== undefined) return this.reclaimLiveSession(paneId, live)
+      } catch (err) {
+        log.warn('nocx: helper update recovery retry failed', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    const recovery = this.helperUpdateRecovery[paneId]
+    if (recovery?.status === 'pending') {
+      throw new LiveSessionUncertainError(
+        t(
+          'app.restore.helperUpdatePending',
+          'Could not confirm that the terminal session ended during the application update.',
+        ),
+      )
+    }
+    if (recovery?.status === 'ended') {
+      delete this.helperUpdateRecovery[paneId]
+      showToast({
+        level: 'warning',
+        message: t('app.restore.helperUpdateEnded', 'Session ended due to application update'),
+      })
+      void this.client.acknowledgeHelperUpdate(recovery.sessionId).catch((err: unknown) => {
+        log.warn('nocx: could not acknowledge helper update recovery', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+    }
+    return null
   }
 
   /** Claim one listed session, or say what the failure was.

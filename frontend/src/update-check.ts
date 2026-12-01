@@ -106,6 +106,8 @@ export function createUpdateCheck(
         // (nocx-vh2hr.1.5).
         const offer: UpdateOffer = {
           channel: info.Channel,
+          offerId: info.OfferID,
+          helperProtocolImpact: info.HelperProtocolImpact,
           build: { commit: info.Commit, builtAt: info.BuiltAt, number: info.BuildNumber },
         }
         notice.showAvailable(info.Version, info.NotesURL, offer)

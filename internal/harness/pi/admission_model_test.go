@@ -10,13 +10,13 @@ import (
 	fakemodel "github.com/shady2k/nocx/internal/harness/fakemodeltest"
 )
 
-func TestRealPiAdmissionPinsDefaultBeforeCancelledFirstAnswer(t *testing.T) {
+func TestRealPiCancelledBeforeFirstAnswerLeavesModelUnpinned(t *testing.T) {
 	gate := make(chan struct{})
 	defer close(gate)
 	c, fake := configuredPi(t, fakemodel.Response{Block: gate}, fakemodel.Response{Text: []string{"continued"}})
 	defer func() { _ = c.Close(context.Background()) }()
 	selected := make(chan string, 1)
-	spec := harness.TurnSpec{ConversationID: "pin-before-answer", Text: "first question", Dir: t.TempDir(), ModelSelected: func(_ context.Context, model string) error { selected <- model; return nil }}
+	spec := harness.TurnSpec{ConversationID: "cancel-before-answer", Text: "first question", Dir: t.TempDir(), ModelSelected: func(_ context.Context, model string) error { selected <- model; return nil }}
 	turn := piTurn(t, c, spec)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -25,11 +25,8 @@ func TestRealPiAdmissionPinsDefaultBeforeCancelledFirstAnswer(t *testing.T) {
 	}
 	select {
 	case model := <-selected:
-		if model != "nocx-test/test-model" {
-			t.Fatalf("admitted model: %q", model)
-		}
+		t.Fatalf("model pinned before an answer: %q", model)
 	default:
-		t.Fatal("provider request preceded model persistence")
 	}
 	if err := turn.Cancel(ctx); err != nil {
 		t.Fatal(err)
@@ -38,18 +35,25 @@ func TestRealPiAdmissionPinsDefaultBeforeCancelledFirstAnswer(t *testing.T) {
 	if _, err := turn.Wait(ctx); !errors.Is(err, harness.ErrCancelled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	spec.Model = "nocx-test/changed-role-model"
-	spec.ModelSelected = nil
+	select {
+	case model := <-selected:
+		t.Fatalf("model pinned by cancellation: %q", model)
+	default:
+	}
 	spec.Text = "continue question"
 	piSuccess(t, c, spec)
-	requests := fake.Requests()
-	if len(requests) != 2 || requests[1].Model != requests[0].Model {
-		t.Fatalf("model changed after cancellation: %+v", requests)
+	select {
+	case model := <-selected:
+		if model != "nocx-test/test-model" {
+			t.Fatalf("answer pinned %q", model)
+		}
+	default:
+		t.Fatal("successful answer did not pin the model")
 	}
 }
 
-func TestRealPiModelPersistenceFailurePreventsProviderRequest(t *testing.T) {
-	c, fake := configuredPi(t, fakemodel.Response{Text: []string{"must not answer"}})
+func TestRealPiModelPersistenceFailurePreventsAnswerPublication(t *testing.T) {
+	c, _ := configuredPi(t, fakemodel.Response{Text: []string{"must not publish"}})
 	defer func() { _ = c.Close(context.Background()) }()
 	spec := harness.TurnSpec{ConversationID: "pin-write-failure", Text: "question", Dir: t.TempDir(), ModelSelected: func(context.Context, string) error { return errors.New("pin storage unavailable") }}
 	turn := piTurn(t, c, spec)
@@ -57,7 +61,9 @@ func TestRealPiModelPersistenceFailurePreventsProviderRequest(t *testing.T) {
 	if _, err := turn.Wait(context.Background()); err == nil {
 		t.Fatalf("persistence failure accepted: %+v", events)
 	}
-	if requests := fake.Requests(); len(requests) != 0 {
-		t.Fatalf("unpersisted model reached provider: %+v", requests)
+	for _, event := range events {
+		if event.Kind == harness.EventAnswerDelta || event.Kind == harness.EventEnd {
+			t.Fatalf("answer escaped model persistence failure: %+v", event)
+		}
 	}
 }

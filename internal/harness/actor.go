@@ -95,13 +95,14 @@ type request struct {
 	steering bool
 }
 type actorTurn struct {
-	ctx      context.Context
-	spec     TurnSpec
-	session  *session
-	events   chan Event
-	done     chan struct{}
-	terminal Event
-	number   uint64
+	ctx           context.Context
+	spec          TurnSpec
+	session       *session
+	events        chan Event
+	done          chan struct{}
+	terminal      Event
+	number        uint64
+	selectedModel string
 	// dropped is what the agent had queued for steering and the cancel threw
 	// away. The actor writes it before publishing the terminal, so it is safe
 	// to read once Done is closed.
@@ -895,13 +896,7 @@ func (s *session) loop() {
 								fail("agent changed the conversation's pinned model")
 								return
 							}
-							if current.spec.ModelSelected != nil {
-								if err := current.spec.ModelSelected(context.WithoutCancel(current.ctx), model); err != nil {
-									fail(fmt.Sprint("record conversation model: ", err))
-									return
-								}
-							}
-							pinnedModel = model
+							current.selectedModel = model
 						}
 					}
 					if steerAck != nil {
@@ -950,6 +945,18 @@ func (s *session) loop() {
 				if terminal != nil {
 					fail("agent output after the turn terminal")
 					return
+				}
+				// An admission selects the turn's model. Its first answer makes
+				// that choice durable before any answer text reaches the reader.
+				answers := ev.Kind == EventEnd || (ev.Kind == EventAnswerDelta && ev.Text != "")
+				if !cancelling && answers && pinnedModel == "" && current.selectedModel != "" {
+					if record := current.spec.ModelSelected; record != nil {
+						if err := record(context.WithoutCancel(current.ctx), current.selectedModel); err != nil {
+							fail(fmt.Sprint("record conversation model: ", err))
+							return
+						}
+					}
+					pinnedModel = current.selectedModel
 				}
 				if ev.Tool != nil {
 					switch ev.Kind {

@@ -16,8 +16,8 @@ func (s *sqliteContent) ConversationModel(ctx context.Context, conversationID, h
 	return model, err
 }
 
-// PinConversationModel records admission before the turn can produce an outcome.
-// Later admissions cannot replace the conversation's first model.
+// PinConversationModel records a model before its first answer is published.
+// Later answers keep the conversation's first model.
 func (s *sqliteContent) PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error {
 	if conversationID == "" || model == "" {
 		return nil

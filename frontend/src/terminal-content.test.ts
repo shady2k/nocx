@@ -26550,9 +26550,9 @@ describe('a cancelled open', () => {
     // notice and does not close the tab, so the Cancel path cannot quietly
     // swallow every failure.
     const client = makeClient()
-    client.openSSHSession.mockRejectedValue(new Error('host is down'))
+    client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))
     const closed = vi.fn()
-    const { teardown } = await mountTerminal(
+    const { tab, teardown } = await mountTerminal(
       makeClipboard(),
       {
         ssh: { profileId: 'ssh:down', host: 'web-01' },
@@ -26564,11 +26564,76 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).not.toHaveBeenCalled()
-      expect(document.body.textContent ?? '').toContain('Terminal failed to start')
+      expect(tab.pane.querySelector('.pane-error')?.textContent).toContain(
+        'Terminal failed to start',
+      )
     } finally {
       teardown()
     }
   })
+})
+
+describe('a first SSH open with no session channel', () => {
+  it.each(['before', 'after'] as const)(
+    'allows Reconnect and resizes its shell when the offer arrives %s the RPC error',
+    async (when) => {
+      const client = makeClient()
+      const pane = anchoredPane()
+      const replacement = makeSession()
+      client._reconnectPane.mockResolvedValue(replacement)
+
+      const offerReconnect = (): void => {
+        client._firePaneConnection({
+          paneId: pane.paneId,
+          connectionId: 'conn-1',
+          connectionEpoch: 1,
+          generation: 1,
+          instanceId: CONNECTION_INSTANCE,
+          transport: { state: 'failed', cause: 'no-channel', stateMs: 0 },
+          helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+          attempt: { shown: 'none', candidate: 'none', reason: 'administratively prohibited' },
+          reconnect: { endsShells: 0 },
+          observedAt: new Date().toISOString(),
+        })
+      }
+      client.openSSHSession.mockImplementation(() => {
+        if (when === 'before') offerReconnect()
+        return Promise.reject(
+          new RpcError('the far side granted no session channel', -32603, { reason: 'no-channel' }),
+        )
+      })
+      const { content, tab, teardown } = await mountTerminal(
+        makeClipboard(),
+        { pane, ssh: { profileId: 'p1', host: 'web-01' }, attachToDocument: true },
+        client,
+      )
+      try {
+        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        if (when === 'after') offerReconnect()
+        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+
+        const head = tab.pane.querySelector('[data-testid="connection-head"]')
+        const button = head?.querySelector('button')
+        expect(head?.getAttribute('data-state')).toBe('failed')
+        expect(button?.textContent).toBe('Reconnect')
+        expect(button?.disabled).toBe(false)
+        tab.setActive(true)
+        button!.click()
+        await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+
+        replacement.fireScreenFrame(screenFrame(1, ['$ ']))
+        await vi.waitFor(() => expect(paneScreen()?.revision).toBe(1))
+        replacement.sendResize.mockClear()
+        const area = scrollbackFor(content).scrollbackArea
+        Object.defineProperty(area, 'clientWidth', { configurable: true, value: 960 })
+        content.viewportChanged({ width: 960, height: 560 })
+        await vi.waitFor(() => expect(replacement.sendResize).toHaveBeenCalled())
+        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+      } finally {
+        teardown()
+      }
+    },
+  )
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

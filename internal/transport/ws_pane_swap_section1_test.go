@@ -131,11 +131,13 @@ func TestPlainWinnerSurvivesWebSocketReattach(t *testing.T) {
 	}, 2))
 }
 
-// noChannelBindingOpener is the host that BINDS the real connection and then
-// refuses every session channel: design §5.2's failed(no-channel) arriving
-// after a real bind, on the second attempt as well.
+const noChannelReopenedSession = session.ID("0123456789abcdef0123456789abc003")
+
+// noChannelBindingOpener binds a real driver connection on every attempt.
+// The host refuses the first two opens and grants a shell on the third.
 type noChannelBindingOpener struct {
 	driver *panedriver.Driver
+	reg    *session.Reg
 	mu     sync.Mutex
 	calls  int
 }
@@ -143,61 +145,127 @@ type noChannelBindingOpener struct {
 func (o *noChannelBindingOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
 	o.mu.Lock()
 	o.calls++
+	calls := o.calls
 	o.mu.Unlock()
-	// A REAL BIND, exactly as the ssh opener makes before the spawn: the
-	// driver's generation is the one the refusal belongs to.
+
 	generation := o.driver.Bind(cfg.PaneID, "conn-a")
 	BindPaneConnection(ctx, generation)
-	return HostedSessionOpen{}, false, &panedriver.NoChannelError{
-		Refusal: errors.New("open failed: administratively prohibited"),
+	if calls <= 2 {
+		return HostedSessionOpen{}, false, &panedriver.NoChannelError{
+			Refusal: errors.New("open failed: administratively prohibited"),
+		}
 	}
+
+	sess, err := o.reg.Adopt(ctx, cfg, noChannelReopenedSession, &helperOpenTestChannel{done: make(chan struct{})})
+	if err != nil {
+		return HostedSessionOpen{}, true, err
+	}
+	o.driver.AdoptSession(cfg.PaneID, "conn-a", string(sess.ID()), "instance-1", generation)
+	return HostedSessionOpen{Session: sess, Host: cfg.Host, Account: "alice", Generation: "gen-reopen"}, true, nil
 }
 
-// TestRealBindingNoChannelReopensOverTheWire is review item 6 with the retry:
-// the first attempt binds the real connection and is refused both channels, so
-// the verdict must be settled for THAT generation; the pane's own reopen then
-// gets the same typed verdict, not a generic shell failure.
 func TestRealBindingNoChannelReopensOverTheWire(t *testing.T) {
 	ctx, logger := logtest.New(t)
+	reg := session.New(logger, nil)
 	driver := panedriver.New("instance-1", logger)
-	sink := &snapshotSink{}
-	driver.SetPublisher(sink.add)
-	opener := &noChannelBindingOpener{driver: driver}
-	ws := newSSHTestServer(logger, session.New(logger, nil),
-		WithHelperSessionOpener(opener),
-		WithPaneConnectionPolicy(openingOwner{driver: driver}),
+	policy := struct {
+		openingOwner
+		paneShellPolicy
+	}{openingOwner{driver: driver}, driver}
+	ws := newSSHTestServer(logger, reg,
+		WithHelperSessionOpener(&noChannelBindingOpener{driver: driver, reg: reg}),
+		WithPaneConnectionPolicy(policy),
 		WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 		}}))
+	driver.SetAction(ws.ReconnectPane)
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		p := PaneConnection{
+			PaneID: s.PaneID, Generation: s.Generation, ConnectionID: s.ConnectionID,
+			ConnectionEpoch: s.ConnectionEpoch, InstanceID: s.InstanceID, SessionID: s.SessionID,
+			Helper:     PaneConnectionHelper{State: string(s.Helper.State), Reason: s.Helper.Reason, Action: s.Helper.Action},
+			Transport:  PaneConnectionTransport{State: s.Transport.State, Stage: s.Transport.Stage, Cause: s.Transport.Cause},
+			Attempt:    PaneConnectionAttempt{Shown: s.Attempt.Shown, Candidate: s.Attempt.Candidate},
+			ObservedAt: s.ObservedAt.Format(time.RFC3339Nano),
+		}
+		if s.Reconnect != nil {
+			p.Reconnect = &PaneConnectionReconnect{EndsShells: s.Reconnect.EndsShells, ReopensPane: s.Reconnect.Reopens}
+		}
+		ws.PublishPaneConnection(p)
+	})
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Stop(ctx) })
 
-	h := openHandlers{opener: ws.opener, sess: ws, log: logger}
+	conn := connectWS(t, ws)
+	defer func() { _ = conn.Close() }()
 	params := openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24}
-	if _, err := h.openInto(ctx, &wsConn{}, newConnState(), params, func(openResult) error { return nil }); err == nil {
-		t.Fatal("the open was not refused")
+	var reply struct {
+		Error *struct {
+			Code int
+			Data struct{ Reason string }
+		}
 	}
-	last := sink.all()[len(sink.all())-1]
-	if last.Transport.State != "failed" || last.Transport.Cause != panedriver.CauseNoChannel {
-		t.Fatalf("settled as %+v, want failed/%s", last.Transport, panedriver.CauseNoChannel)
+	if err := json.Unmarshal(jsonrpcCallWithID(t, conn, "open", params, 1), &reply); err != nil {
+		t.Fatal(err)
 	}
-	if last.Reconnect == nil || !last.Reconnect.Reopens {
-		t.Fatalf("failed(no-channel) offered %+v, want the pane's own open again", last.Reconnect)
+	if reply.Error == nil || reply.Error.Code != -32603 || reply.Error.Data.Reason != panedriver.CauseNoChannel {
+		t.Fatalf("first open answered %+v, want error -32603 with reason %s", reply.Error, panedriver.CauseNoChannel)
 	}
 
-	// THE PANE'S OWN REOPEN. It asks the same host again, and the host answers
-	// the same thing; the verdict must be the same one, for THIS attempt.
-	if err := ws.ReconnectPane(ctx, helperOpenPane, last.Generation); err == nil {
-		t.Fatal("a refused reopen reported success")
+	readRefusal := func(after uint64) PaneConnection {
+		t.Helper()
+		var failed PaneConnection
+		_, err := awaitFrame(conn, time.Now().Add(wantWithin), func(raw []byte) bool {
+			frame, ok := decodeFrame(raw)
+			if !ok || frame.ID != nil || frame.Method != "pane.connection" {
+				return false
+			}
+			var p PaneConnection
+			if json.Unmarshal(frame.Params, &p) != nil || p.PaneID != helperOpenPane ||
+				p.Generation <= after || p.Transport.State != proto.ConnectionFailed {
+				return false
+			}
+			failed = p
+			return true
+		})
+		if err != nil {
+			t.Fatalf("waiting for a pane failure after generation %d: %v", after, err)
+		}
+		if failed.Transport.Cause != panedriver.CauseNoChannel || failed.Reconnect == nil || failed.SessionID != "" {
+			t.Fatalf("generation %d did not offer Reconnect after channel refusal: %+v", failed.Generation, failed)
+		}
+		return failed
 	}
-	opener.mu.Lock()
-	calls := opener.calls
-	opener.mu.Unlock()
-	if calls != 2 {
-		t.Fatalf("the reopen asked the host %d times, want the second attempt", calls)
+
+	reconnect := func(failed PaneConnection, id int) {
+		t.Helper()
+		resp := jsonrpcCallWithID(t, conn, "pane.reconnect", paneReconnectParams{
+			PaneID: helperOpenPane, ConnectionEpoch: failed.ConnectionEpoch,
+		}, id)
+		assertNoRPCError(t, resp)
+		var result paneReconnectResult
+		decodeJSONRPCResult(t, resp, &result)
+		if result.PaneID != helperOpenPane || !result.Registered {
+			t.Fatalf("reconnect after generation %d did not register: %+v", failed.Generation, result)
+		}
 	}
+
+	first := readRefusal(0)
+	reconnect(first, 2)
+	second := readRefusal(first.Generation)
+	reconnect(second, 3)
+
+	var opened paneOpened
+	if err := json.Unmarshal(readNotification(t, conn, "pane.opened", wantWithin), &opened); err != nil {
+		t.Fatalf("decode pane.opened: %v", err)
+	}
+	if opened.PaneID != helperOpenPane || opened.Generation <= second.Generation ||
+		opened.Open.SessionID != string(noChannelReopenedSession) {
+		t.Fatalf("second reconnect did not open a new shell on the same pane: %+v", opened)
+	}
+	awaitSubscriber(t, ws, noChannelReopenedSession)
 }
 
 // TestQuietSwapWaitsForCommittedIntentReply is the order's own critical section

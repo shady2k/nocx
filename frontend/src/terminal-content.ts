@@ -2583,8 +2583,6 @@ export class TerminalContent extends BasePaneContent {
   cols = 80
   rows = 24
 
-  // _readyPromise resolves true when the painter and PTY session
-  // opens; resolves false when mount() throws. Never rejects.
   /** This tab's link surfaces (terminal-links/): the scrollback's click
    *  listeners, the live grid's link policy and its armed-link hover. */
   private _detachLinks: TerminalLinksHandle | null = null
@@ -2673,9 +2671,10 @@ export class TerminalContent extends BasePaneContent {
   }
 
   /**
-   * Resolves true when the painter is ready and the PTY session opens;
-   * resolves false when mount() throws. Never rejects. The initial-tab
-   * health signal reads this — NOT a generic "first tab mounted" signal.
+   * Resolves true when the pane finishes mounting, including with a recovery
+   * offer in place of a session. Resolves false when mount fails or is aborted.
+   * Never rejects.
+   * The initial-tab health signal reads this for the local terminal.
    */
   get ready(): Promise<boolean> {
     return this._readyPromise
@@ -5262,10 +5261,9 @@ export class TerminalContent extends BasePaneContent {
       // The session and everything hanging off it. Extracted so it can run
       // again: a reconnect rebuilds exactly this and nothing above it.
       //
-      // 'uncertain' is NOT a failed mount (nocx-3an1s.1.5): the pane has no
-      // session because the backend could not say whether one exists, and it
-      // goes on mounting with the attach card up. Only an abandoned bind —
-      // 'aborted' — takes the pane down.
+      // A pane that needs recovery still mounts so the attach card or the
+      // connection head can lead to a working session. An abandoned bind
+      // ('aborted') takes the pane down.
       if ((await this._bindSession(signal, 'first')) === 'aborted') return
 
       // ── Clipboard ────────────────────────────────────────────────────
@@ -5768,8 +5766,8 @@ export class TerminalContent extends BasePaneContent {
    *
    * Returns 'bound' when a session is attached, 'uncertain' when the backend
    * could not say whether this pane's session exists (the pane keeps its
-   * surface and its card; no replacement shell is opened), and 'aborted' when
-   * the mount signal ended the call.
+   * surface and its card), 'no-channel' when an SSH open needs Reconnect, and
+   * 'aborted' when the mount signal ended the call.
    */
   private async _bindSession(
     signal: AbortSignal,
@@ -5778,7 +5776,7 @@ export class TerminalContent extends BasePaneContent {
     preset?: SessionHandle,
     /** True when pane.opened re-attached the same running shell (newShell: false). */
     takenBack = false,
-  ): Promise<'bound' | 'uncertain' | 'aborted'> {
+  ): Promise<'bound' | 'uncertain' | 'no-channel' | 'aborted'> {
     // A RE-ATTACHED SHELL NEVER EXITED (nocx-oalo1.7.2, design §5.4): it is
     // still standing in the verified directory it last reported via OSC 7, and
     // because it is already at its prompt no fresh OSC 7 arrives on reattach.
@@ -6084,6 +6082,21 @@ export class TerminalContent extends BasePaneContent {
             host.requestClose()
           }
           return this._finishBind('aborted')
+        }
+        // The RPC can overtake pane.connection on the socket. Its reason
+        // lets the pane finish mounting while the connection head waits for
+        // the backend's observation and Reconnect offer.
+        if (mode === 'first' && this.sshOpts !== undefined && err instanceof RpcError) {
+          const data = err.data as { reason?: string } | undefined
+          if (data?.reason === 'no-channel') {
+            if (signal.aborted) {
+              editor.dispose()
+              scrollback.dispose()
+              this._readyResolve(false)
+              return this._finishBind('aborted')
+            }
+            return this._finishBind('no-channel')
+          }
         }
         if (!(err instanceof LiveSessionUncertainError)) throw err
         // THE SHELL IS NOT PROVEN GONE, SO NO REPLACEMENT IS OPENED
@@ -8455,7 +8468,7 @@ export class TerminalContent extends BasePaneContent {
    *
    *  A bind's phase is settled here, so submissions no longer wait for an
    *  opening that already finished. */
-  private _finishBind<T extends 'bound' | 'uncertain' | 'aborted'>(outcome: T): T {
+  private _finishBind<T extends 'bound' | 'uncertain' | 'no-channel' | 'aborted'>(outcome: T): T {
     if (this._bind.phase === 'opening') {
       this._bind.phase = 'live'
       if (this._startupCanHold()) this._releaseDeferredShellSubmissions()

@@ -814,6 +814,8 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 		d.mu.Unlock()
 		return
 	}
+	// The open has finished. A reconnect offered by its failure can start again.
+	b.replacing = false
 	if c.transport.State == "plain" {
 		c.transport = Transport{State: proto.ConnectionEnded, Cause: "released"}
 		c.helper.Reason = "connection"

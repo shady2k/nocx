@@ -1024,6 +1024,34 @@ func TestANoChannelRefusalOnTheRealBindingIsSettledAndPressable(t *testing.T) {
 	}
 }
 
+func TestFailOpeningAllowsAnotherReopenAfterNoChannel(t *testing.T) {
+	d, out := newDriver(t)
+	const pane = "pane-1"
+	actions := make(chan uint64, 2)
+	d.SetAction(func(_ context.Context, _ string, generation uint64) error {
+		actions <- generation
+		return nil
+	})
+	refusal := &panedriver.NoChannelError{Refusal: errors.New("channel refused")}
+
+	for range 2 {
+		generation := d.Bind(pane, "conn-a")
+		d.FailOpening(pane, generation, refusal)
+		failed := out.last()
+		if failed.Transport.State != proto.ConnectionFailed || failed.Transport.Cause != panedriver.CauseNoChannel ||
+			failed.Reconnect == nil || !failed.Reconnect.Reopens {
+			t.Fatalf("generation %d did not offer a reopen after channel refusal: %+v", generation, failed)
+		}
+		if err := d.RequestReopen(t.Context(), pane, failed.ConnectionEpoch); err != nil {
+			t.Fatalf("reopen after channel refusal in generation %d: %v", generation, err)
+		}
+		waittest.WaitFor(t, "reopen action to start", func() bool { return len(actions) > 0 })
+		if got := <-actions; got != generation {
+			t.Fatalf("reopen targeted generation %d, want %d", got, generation)
+		}
+	}
+}
+
 func TestNoChannelRefusalIsLocalToThePaneAndSurvivesConnectionEvents(t *testing.T) {
 	d, out := newDriver(t)
 	apply(d, connected(1, 1))

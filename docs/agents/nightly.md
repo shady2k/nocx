@@ -61,20 +61,28 @@ one app, one cask, and `update.channel` decides which line an install follows.
 The version is **not** stored in a file on main. A nightly reads the open
 milestone label from `.githooks/backlog-gate/config.json` (`currentMilestone`,
 where `v0-9` is `0.9`) and the stable tags its commit can reach (`git tag --list
---merged HEAD`). The milestone owns MAJOR.MINOR; the tags own the patch, which
-is the next one after the highest stable tag on that same line — `0` while the
-line has no stable release. So a `v0-9` nightly after `v0.8.1` stamps `0.9.0`,
-and after `v0.9.0` is promoted it stamps `0.9.1`. Nightly tags are excluded,
-`git describe` is not used, and a missing or unreadable milestone, a history
-with no readable stable tag, or a reachable stable release newer than the open
-milestone all fail the nightly instead of guessing. One function owns the rule
-(`nextVersion` in `scripts/publish-nightly.mjs`); the workflow passes it the
-label and the tag list and never derives a version itself
+--merged HEAD`). The milestone owns MAJOR.MINOR and the same config's
+`milestoneLabels` owns which labels are milestones at all; the tags own the
+patch, which is the next one after the highest stable tag on that same line —
+`0` while the line has no stable release, which is not an error. So a `v0-9`
+nightly after `v0.8.1` stamps `0.9.0`, and after `v0.9.0` is promoted it stamps
+`0.9.1`. Nightly tags are excluded and `git describe` is not used. The nightly
+fails rather than guessing when the open milestone is missing, unreadable, or
+not registered in `milestoneLabels`; when a reachable tag is neither a dated
+nightly nor a stable `vX.Y.Z`; when a reachable stable release is newer than the
+open milestone; or when a version number is too large for a double to represent
+exactly. The plan also reads the last published nightly's `version` from its
+signed `nightly.json` and refuses a build below it, so moving `currentMilestone`
+back after a release cannot publish the channel backwards. One function owns the
+rule (`nextVersion` in `scripts/publish-nightly.mjs`); the workflow passes it the
+label, the label registry and the tag list and never derives a version itself
 ([ADR-4wzkra75](../decisions/4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md)).
-The stable tag a promotion creates is therefore the next nightly's input on the
-same line, with no version PR between them. A nightly stamps that version into
-both executables and both plist version fields. Nightly identity is the
-channel/tag, not a prerelease version suffix.
+A version that moved is a publishable build even when the diff carries no
+product file: the nightlies that open a milestone touch documentation and config
+only. The stable tag a promotion creates is therefore the next nightly's input
+on the same line, with no version PR between them. A nightly stamps that
+version into both executables and both plist version fields. Nightly identity is
+the channel/tag, not a prerelease version suffix.
 
 `manifest.json` retains the updater's existing strict schema:
 

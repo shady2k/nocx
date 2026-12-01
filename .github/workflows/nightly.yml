@@ -75,9 +75,16 @@ jobs:
           const releases = JSON.parse(gh(['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/releases?per_page=100'])).flat();
           const last = releases.find(r => r.tag_name === 'nightly' && r.prerelease && !r.draft);
           let previous = null;
+          let previousVersion = null;
           if (last) {
             gh(['release', 'download', 'nightly', '--pattern', 'nightly.json*', '--dir', 'previous-nightly']);
-            previous = verifyFile('previous-nightly', 'nightly.json', releaseKeys('internal/update/keyring.go')).sha;
+            // The signed provenance is the only thing this step believes about
+            // the last publication: the sha the update proof updates FROM and the
+            // version the channel is already at, which is the floor this build
+            // must not go below.
+            const prev = verifyFile('previous-nightly', 'nightly.json', releaseKeys('internal/update/keyring.go'));
+            previous = prev.sha;
+            previousVersion = prev.version;
             if (git(['rev-parse', 'nightly^{commit}']) !== previous) throw Error('nightly tag differs from signed provenance');
           }
           // A rewritten main is not a publishable successor.
@@ -91,8 +98,20 @@ jobs:
           // Dated nightly tags are reachable here too — both spellings — and the
           // module skips them, so a nightly tag never counts as a release.
           const tags = git(['tag', '--list', '--merged', sha]).split('\n').filter(Boolean);
-          const milestone = JSON.parse(readFileSync('.githooks/backlog-gate/config.json', 'utf8')).currentMilestone;
-          const plan = prepare({ sha, previous, files, tags, milestone });
+          // The milestone label owns MAJOR.MINOR and the gate's own registry says
+          // which labels are milestones at all: an unregistered `v0-99` would
+          // otherwise name a release line nobody opened. Nothing is swallowed:
+          // a config with no open milestone fails the plan instead of guessing one.
+          const backlogConfig = JSON.parse(readFileSync('.githooks/backlog-gate/config.json', 'utf8'));
+          const plan = prepare({
+            sha,
+            previous,
+            previousVersion,
+            files,
+            tags,
+            milestone: backlogConfig.currentMilestone,
+            milestoneLabels: backlogConfig.milestoneLabels,
+          });
           // The tag is NOT decided here: its suffix is the build's own signed
           // instant, which release-build chooses and signs (nocx-vh2hr.1.17).
           // What a person reads in the release is the pull requests of the

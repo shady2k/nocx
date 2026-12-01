@@ -3,6 +3,7 @@
 - **Status:** Accepted (owner decision, recorded in the `v0-9` charter on 2026-11-12/13:
   "A nightly's version comes from the open milestone: this milestone's nightlies read 0.9.x.
   The milestone keeps its outcome name, and its label carries the version")
+- **Date:** 2026-12-01
 - **Supersedes:** [ADR-79b6cy61](79b6cy61-nightly-version-from-the-last-stable-tag.md)'s
   version source and nothing else: the sentence "A nightly's version is the next patch after
   the highest stable tag reachable from its commit". The rest of ADR-79b6cy61 — no `VERSION`

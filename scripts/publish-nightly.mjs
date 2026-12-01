@@ -49,6 +49,8 @@ export function authorize({ ref, dryRun, linuxOnly }) {
   return { publish: !dryRun }
 }
 const STABLE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+/** A version without its `v`: MAJOR.MINOR.PATCH with no leading zeros. */
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 /** One milestone label in the backlog gate's config: `v<major>-<minor>`. */
 const MILESTONE = /^v(0|[1-9]\d*)-(0|[1-9]\d*)$/
 /**
@@ -93,6 +95,35 @@ export function buildNumberOf(builtAt) {
     pad(instant.getUTCHours()) +
     pad(instant.getUTCMinutes())
   )
+}
+
+/**
+ * One numeric part of a version or a label, refused when a double has already
+ * stopped representing it exactly: `9007199254740993` reads back as
+ * `9007199254740992`, so comparing that as a number compares a version nobody
+ * wrote. The version is a release input, not an approximation.
+ */
+function exactInteger(part, what) {
+  const number = Number(part)
+  if (!Number.isSafeInteger(number))
+    fail(`${what} ${part} is not an exactly representable version number`)
+  return number
+}
+
+/** The three parts of a `MAJOR.MINOR.PATCH`, or a failure naming `what` it was. */
+export function versionParts(value, what = 'version') {
+  const match = typeof value === 'string' ? VERSION.exec(value) : null
+  if (!match) fail(`${what} ${JSON.stringify(value) ?? 'undefined'} is not MAJOR.MINOR.PATCH`)
+  return match.slice(1, 4).map((part) => exactInteger(part, what))
+}
+
+/** -1, 0 or 1 as `a` is below, equal to or above `b`; both MAJOR.MINOR.PATCH. */
+export function compareVersions(a, b) {
+  const left = versionParts(a, 'version')
+  const right = versionParts(b, 'comparison version')
+  for (const [index, part] of left.entries())
+    if (part !== right[index]) return part < right[index] ? -1 : 1
+  return 0
 }
 
 /** The immutable dated tag for one build. */
@@ -249,15 +280,26 @@ export function datedNightlyTags(releases) {
  * A reachable stable tag outside the open line fails rather than answering a
  * lower version: the release a nightly cannot reach back past is a bug in the
  * milestone, not a version to publish under.
+ *
+ * `milestoneLabels` is the gate's own registry from the same config. A label
+ * that parses but is not in it (`v0-99`) is a typo, not a milestone, and the
+ * gate already refuses such a `currentMilestone`, so this rule holds the release
+ * side to the same list instead of inventing a line nobody opened.
  */
-export function nextVersion(tags, milestone) {
+export function nextVersion(tags, milestone, milestoneLabels) {
   if (!Array.isArray(tags)) fail('tags must be the tag names reachable from the nightly revision')
   const label = typeof milestone === 'string' ? MILESTONE.exec(milestone) : null
   if (!label)
     fail(
       `open milestone ${JSON.stringify(milestone) ?? 'undefined'} is not a version label like v0-9: a nightly's version comes from the milestone it belongs to, so no milestone is no version`,
     )
-  const [major, minor] = label.slice(1, 3).map(Number)
+  const [major, minor] = label
+    .slice(1, 3)
+    .map((part) => exactInteger(part, `open milestone ${milestone}`))
+  if (!Array.isArray(milestoneLabels) || !milestoneLabels.includes(milestone))
+    fail(
+      `open milestone ${milestone} is not one of the milestone labels in .githooks/backlog-gate/config.json: an unregistered label cannot name a release line`,
+    )
   let patch = null
   for (const name of tags) {
     if (typeof name !== 'string' || name === '') continue
@@ -267,7 +309,7 @@ export function nextVersion(tags, milestone) {
       fail(
         `unreadable release tag ${name}: the nightly version comes from stable tags, so an unknown tag cannot be skipped`,
       )
-    const parts = match.slice(1, 4).map(Number)
+    const parts = match.slice(1, 4).map((part) => exactInteger(part, `release tag ${name}`))
     if (parts[0] !== major || parts[1] !== minor) {
       if (parts[0] > major || (parts[0] === major && parts[1] > minor))
         fail(
@@ -277,19 +319,51 @@ export function nextVersion(tags, milestone) {
     }
     if (patch === null || parts[2] > patch) patch = parts[2]
   }
-  return `${major}.${minor}.${patch === null ? 0 : patch + 1}`
+  if (patch === null) return `${major}.${minor}.0`
+  const next = patch + 1
+  if (!Number.isSafeInteger(next))
+    fail(
+      `release tag v${major}.${minor}.${patch} cannot be advanced: patch ${patch} has no exactly representable successor`,
+    )
+  return `${major}.${minor}.${next}`
 }
 
-export function prepare({ sha, previous, files, tags, milestone }) {
+export function prepare({
+  sha,
+  previous,
+  previousVersion = null,
+  files,
+  tags,
+  milestone,
+  milestoneLabels,
+}) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
-  const version = nextVersion(tags, milestone)
+  const version = nextVersion(tags, milestone, milestoneLabels)
+  // The last published nightly's version is the floor of the channel. Rolling
+  // `currentMilestone` back from `v0-9` to `v0-8` after 0.9.0 shipped would
+  // otherwise publish 0.8.2 as newer than a build a person already installed;
+  // the channel moves forwards or fails, and an operator fixes the milestone.
+  if (previousVersion !== null) {
+    versionParts(previousVersion, 'previous nightly version')
+    if (compareVersions(version, previousVersion) < 0)
+      fail(
+        `nightly version ${version} is lower than the last published nightly ${previousVersion}: a nightly cannot move the channel backwards`,
+      )
+  }
   if (previous && previous !== sha && files.length === 0)
     fail('empty diff between different main revisions')
+  // A version that moved is a publishable change even when the diff carries no
+  // product file: 0.8.2 -> 0.9.0 is what the update notice says, and the tree
+  // that opens a line is documentation and config only.
   // No tag here: the tag numbers the build's own signed instant
   // (buildNumberOf), and that instant is chosen by the build job, so naming it
   // before the build would be a second, guessed answer to the same question.
   return {
-    moved: previous !== sha && (!previous || touchesProduct(files)),
+    moved:
+      previous !== sha &&
+      (!previous ||
+        touchesProduct(files) ||
+        (previousVersion !== null && compareVersions(version, previousVersion) > 0)),
     sha,
     version,
     previous: previous ?? null,

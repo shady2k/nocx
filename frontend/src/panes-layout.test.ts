@@ -980,7 +980,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       const backend = await backendWithAnSSHRow()
       const client = makeClient()
       client.listLiveSessions.mockImplementation((observe) => {
-        observe?.({ 'pane-ssh': status })
+        observe?.({ 'pane-ssh': { status, sessionId: 'b'.repeat(32) } })
         return Promise.resolve([])
       })
       const { bar, panes } = await mountPaneManager(
@@ -1012,6 +1012,55 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       }
     },
   )
+
+  it('asks the coordinator again when the user retries an unconfirmed helper close', async () => {
+    const backend = await backendWithAnSSHRow()
+    const sessionId = 'b'.repeat(32)
+    const client = makeClient()
+    let confirmClose: (() => void) | undefined
+    client.listLiveSessions.mockImplementation((observe, retryPane) => {
+      if (retryPane === undefined) {
+        observe?.({ 'pane-ssh': { status: 'pending', sessionId } })
+        return Promise.resolve([])
+      }
+      return new Promise((resolve) => {
+        confirmClose = () => {
+          observe?.({ 'pane-ssh': { status: 'ended', sessionId } })
+          resolve([])
+        }
+      })
+    })
+    const { panes } = await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      undefined,
+      [savedProfile()],
+    )
+
+    await vi.waitFor(() => expect(panes.textContent).toContain('Could not confirm'))
+    expect(client.listLiveSessions).toHaveBeenCalledTimes(1)
+    const retry = Array.from(panes.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry attachment',
+    )
+    expect(retry).toBeDefined()
+    retry?.click()
+    await vi.waitFor(() =>
+      expect(client.listLiveSessions).toHaveBeenLastCalledWith(expect.any(Function), 'pane-ssh'),
+    )
+    expect(client.openSSHSession).not.toHaveBeenCalled()
+    confirmClose?.()
+    await vi.waitFor(() =>
+      expect(showToastMock).toHaveBeenCalledWith({
+        level: 'warning',
+        message: 'Session ended due to application update',
+      }),
+    )
+    await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
+    expect(client.acknowledgeHelperUpdate).toHaveBeenCalledWith(sessionId)
+  })
 
   it('reopens a bare IPv6 host the way it was opened, and binds the profile by id', async () => {
     // `::1` and `[::1]` are one host spelled twice: the endpoint carries the

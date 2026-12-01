@@ -3152,7 +3152,9 @@ func (a *App) Start(ctx context.Context) error {
 			a.Logger.Warn("shellintegration: install failed", "error", ierr)
 		}
 		a.installLocalHelper(ctx, home)
-		a.Transport.SetHelperUpdateRecovery(retireLegacyHelperSessions(ctx, home, a.sessionReconciler, a.helperUpdateJournal))
+		cleanup := &helperUpdateCleanup{home: home, rec: a.sessionReconciler, store: a.helperUpdateJournal}
+		cleanup.update(ctx, "", "")
+		a.Transport.SetHelperUpdateRecovery(cleanup.update)
 	}
 
 	// nocx-73aln: reconciliation runs from here now, once installLocalHelper

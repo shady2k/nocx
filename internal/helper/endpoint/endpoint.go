@@ -182,12 +182,15 @@ func Path(dir string, gen proto.GenerationID) (string, error) {
 	return pathForProtocol(dir, gen, proto.Version)
 }
 
-// LegacyUpdatePath addresses a released v0.8.1 helper for upgrade cleanup.
-func LegacyUpdatePath(dir string, gen proto.GenerationID) (string, error) {
+// LegacyUpdatePath addresses one old helper protocol for upgrade cleanup.
+func LegacyUpdatePath(dir string, gen proto.GenerationID, version string) (string, error) {
 	if len(gen) != 64 {
 		return "", ErrBadGeneration
 	}
-	return pathForProtocol(dir, gen, proto.LegacyUpdateVersion)
+	if !proto.IsLegacyUpdateVersion(version) {
+		return "", fmt.Errorf("unsupported legacy helper protocol %q", version)
+	}
+	return pathForProtocol(dir, gen, version)
 }
 
 func pathForProtocol(dir string, gen proto.GenerationID, version string) (string, error) {

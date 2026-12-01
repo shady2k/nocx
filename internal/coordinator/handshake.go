@@ -254,7 +254,9 @@ package coordinator
 // options use the frame budget.
 // Version 58 exposes the helper-upgrade close verdict in sessions.live and
 // includes the local helper protocol version in the compatibility surface.
-const ProtocolVersion = 58
+// Version 59 lets sessions.live retry one legacy-helper close and acknowledge
+// the cause for the exact session that ended.
+const ProtocolVersion = 59
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

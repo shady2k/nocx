@@ -1893,10 +1893,18 @@ export class WSClient {
    *  it does not replace the reattach. */
   listLiveSessions(
     observeHelperUpdate?: (recovery: SessionsLiveResult['helperUpdateRecovery']) => void,
+    retryHelperUpdatePaneId?: string,
   ): Promise<LiveSession[]> {
-    return this.dispatcher.call<SessionsLiveResult>('sessions.live', {}).then((result) => {
+    const params = retryHelperUpdatePaneId === undefined ? {} : { retryHelperUpdatePaneId }
+    return this.dispatcher.call<SessionsLiveResult>('sessions.live', params).then((result) => {
       observeHelperUpdate?.(result.helperUpdateRecovery)
       return result.sessions
+    })
+  }
+
+  async acknowledgeHelperUpdate(acknowledgeHelperUpdateSessionId: string): Promise<void> {
+    await this.dispatcher.call<SessionsLiveResult>('sessions.live', {
+      acknowledgeHelperUpdateSessionId,
     })
   }
 

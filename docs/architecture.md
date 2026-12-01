@@ -342,10 +342,10 @@ its own signed, content-addressed binary remains the responsible code while
 an app update replaces the coordinator. The helper carries its own embedded
 Local Network usage description; Linux spawn is unchanged
 ([ADR-qy0pf1va](decisions/qy0pf1va-the-darwin-helper-owns-its-responsible-code-from-spawn.md)).
-A helper protocol change is the one update that does not keep its sessions: the window
-warns before applying it, and the next coordinator start closes the saving profile's
-protocol-25 sessions rather than inheriting them
-([ADR-yvn8xk61](decisions/yvn8xk61-retire-protocol-25-sessions-by-profile.md)).
+The window warns before an incompatible helper update. At startup, the
+coordinator asks the verified older helper to close only the saved local
+sessions of the affected profile. Only a confirmed close is attributed to
+the update ([ADR-af7e2k9m](decisions/af7e2k9m-retire-incompatible-local-helper-sessions.md)).
 
 ## Deferred / Seams (Phase 2+)
 

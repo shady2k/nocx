@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,12 +21,20 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/peerpin"
 	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestLegacyHelperUpgradeClosesOnlyTheProfileSessions(t *testing.T) {
-	old := startUpgradeTestHelper(t)
-	mine, other := old.spawn(t), old.spawn(t)
+	for _, protocol := range []string{"25", "39"} {
+		t.Run(protocol, func(t *testing.T) { testLegacyHelperUpgradeClosesOnlyTheProfileSessions(t, protocol) })
+	}
+}
+
+func testLegacyHelperUpgradeClosesOnlyTheProfileSessions(t *testing.T, protocol string) {
+	t.Helper()
+	old := startUpgradeTestHelper(t, protocol)
+	mine, second, other := old.spawn(t), old.spawn(t), old.spawn(t)
 	mineProcess, err := (peerpin.SystemPinner{}).Pin(mine.Launch.Local.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -36,30 +43,25 @@ func TestLegacyHelperUpgradeClosesOnlyTheProfileSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := func(entry proto.SessionEntry, pane string) content.PendingSession {
-		return content.PendingSession{SessionID: entry.Session.Session, Generation: old.generation, PaneID: pane}
-	}
-	wrongHash := record(mine, "wrong-hash")
-	// The socket address carries only a prefix. The handshake must reject a
-	// different full generation even when it reaches the right socket.
+	wrongHash := old.pending(mine, "wrong-hash")
+	// A prefix match must never let the wrong full generation reach a close.
 	wrongHash.Generation = old.generation[:16] + strings.Repeat("0", 48)
 	wrong := &recordingReconciler{pending: []content.PendingSession{wrongHash}}
-	if got := retireLegacyHelperSessions(t.Context(), old.home, wrong, storage.NewDocumentStore(t.TempDir())); got["wrong-hash"] != "pending" || len(wrong.applied) != 0 || confirmedHelperExit(mineProcess) {
-		t.Fatalf("wrong full generation reached a close: %v, judgments = %v", got, wrong.applied)
+	if got := newUpgradeCleanup(t, old.home, wrong).update(t.Context(), "", ""); got["wrong-hash"].Status != "pending" ||
+		len(wrong.applied) != 0 || confirmedHelperExit(mineProcess) {
+		t.Fatalf("wrong generation recovery = %v, judgments = %v", got, wrong.applied)
 	}
 
-	reconciler := &recordingReconciler{pending: []content.PendingSession{record(mine, "my-pane")}}
-	// Interrupt just after close-session answered. The next coordinator must
-	// retrieve the outcome from this same daemon while the foreign pane lives.
-	store := &interruptUpgradeStore{DocumentStore: storage.NewDocumentStore(t.TempDir()), blockConfirmation: true}
-	if got := retireLegacyHelperSessions(t.Context(), old.home, reconciler, store); got["my-pane"] != "pending" || len(reconciler.applied) != 0 {
-		t.Fatalf("unrecorded result = %v, judgments = %v", got, reconciler.applied)
+	rec := &recordingReconciler{pending: []content.PendingSession{old.pending(mine, "my-pane"), old.pending(second, "second-pane")}}
+	cleanup := newUpgradeCleanup(t, old.home, rec)
+	store := &countingUpgradeStore{DocumentStore: cleanup.store}
+	cleanup.store = store
+	got := cleanup.update(t.Context(), "", "")
+	if got["my-pane"] != (transport.HelperUpdateRecovery{SessionID: mine.Session.Session, Status: "ended"}) ||
+		got["second-pane"].Status != "ended" || len(rec.applied) != 2 || store.writes != 2 {
+		t.Fatalf("batch recovery = %v, judgments = %v, writes = %d", got, rec.applied, store.writes)
 	}
 	waittest.WaitFor(t, "the upgraded profile shell to exit", func() bool { return confirmedHelperExit(mineProcess) })
-	store.blockConfirmation = false
-	if got := retireLegacyHelperSessions(t.Context(), old.home, reconciler, store); got["my-pane"] != "ended" || len(reconciler.applied) != 1 {
-		t.Fatalf("after interrupted cleanup recovery = %v, judgments = %v", got, reconciler.applied)
-	}
 	if confirmedHelperExit(otherProcess) {
 		t.Fatal("the other profile lost its shell")
 	}
@@ -69,13 +71,22 @@ func TestLegacyHelperUpgradeClosesOnlyTheProfileSessions(t *testing.T) {
 		t.Fatalf("shared daemon inventory = %+v, want the other profile's running shell", inventory)
 	}
 
-	// The last owned session can be closed as well. v0.8.1 drains its daemon
-	// after acknowledging the close. Simulate losing that acknowledgment's
-	// durable write on a coordinator restart with no socket left to ask.
-	foreignProfile := &recordingReconciler{pending: []content.PendingSession{record(other, "other-pane")}}
-	store = &interruptUpgradeStore{DocumentStore: storage.NewDocumentStore(t.TempDir()), blockConfirmation: true}
-	if got := retireLegacyHelperSessions(t.Context(), old.home, foreignProfile, store); got["other-pane"] != "pending" {
-		t.Fatalf("unrecorded final close = %v", got)
+	rec.pending = nil // A real store removes the row when its absent verdict lands.
+	restored := &helperUpdateCleanup{home: old.home, rec: rec, store: store}
+	if got := restored.update(t.Context(), "", ""); got["my-pane"].Status != "ended" {
+		t.Fatalf("durable acknowledgment was lost before the renderer received it: %v", got)
+	}
+	if got := restored.update(t.Context(), "", mine.Session.Session); got["my-pane"].Status != "" {
+		t.Fatalf("delivered acknowledgment still present: %v", got)
+	}
+	restored = &helperUpdateCleanup{home: old.home, rec: rec, store: store}
+	if got := restored.update(t.Context(), "", ""); got["my-pane"].Status != "" {
+		t.Fatalf("delivered acknowledgment returned after restart: %v", got)
+	}
+
+	foreign := &recordingReconciler{pending: []content.PendingSession{old.pending(other, "other-pane")}}
+	if got := newUpgradeCleanup(t, old.home, foreign).update(t.Context(), "", ""); got["other-pane"].Status != "ended" {
+		t.Fatalf("last close = %v", got)
 	}
 	select {
 	case <-old.done:
@@ -86,10 +97,116 @@ func TestLegacyHelperUpgradeClosesOnlyTheProfileSessions(t *testing.T) {
 		t.Fatal("the helper did not drain after its final session closed")
 	}
 	waittest.WaitFor(t, "the final shell to exit", func() bool { return confirmedHelperExit(otherProcess) })
-	store.blockConfirmation = false
-	if got := retireLegacyHelperSessions(t.Context(), old.home, foreignProfile, store); got["other-pane"] != "ended" {
-		t.Fatalf("confirmed exit after interrupted cleanup = %v", got)
+}
+
+func TestHelperUpdateIntentBeforeSendDoesNotExplainAnAbsentSession(t *testing.T) {
+	old := startUpgradeTestHelper(t, "25")
+	mine, other := old.spawn(t), old.spawn(t)
+	row := old.pending(mine, "old-pane")
+	rec := &recordingReconciler{pending: []content.PendingSession{row}}
+	cleanup := newUpgradeCleanup(t, old.home, rec)
+	process, err := (peerpin.SystemPinner{}).Pin(old.pid)
+	if err != nil {
+		t.Fatal(err)
 	}
+	// This is the on-disk state at a crash before any close request went out.
+	if err := cleanup.store.Write(helperUpdateJournal, map[string]helperUpdateClose{
+		row.SessionID: {Generation: row.Generation, Pane: row.PaneID, Process: process},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An independent close removes the old session while the coordinator is out.
+	var closed struct{}
+	old.request(t, proto.OpCloseSession, proto.CloseSessionParams{Session: mine.Session}, &closed)
+	if got := cleanup.update(t.Context(), "", ""); len(got) != 0 || len(rec.applied) != 1 ||
+		rec.applied[0] != (content.SessionJudgement{SessionID: row.SessionID, Verdict: content.VerdictAbsent}) {
+		t.Fatalf("an absent session gave an update reason: %v; %v", got, rec.applied)
+	}
+	var inventory proto.SessionsResult
+	old.request(t, proto.OpSessions, struct{}{}, &inventory)
+	if len(inventory.Sessions) != 1 || inventory.Sessions[0].Session != other.Session {
+		t.Fatalf("the unrelated session was touched: %+v", inventory)
+	}
+}
+
+func TestHelperUpdateRetryCompletesAPendingClose(t *testing.T) {
+	old := startUpgradeTestHelper(t, "39")
+	first, second := old.spawn(t), old.spawn(t)
+	rec := &recordingReconciler{pending: []content.PendingSession{old.pending(first, "first"), old.pending(second, "second")}}
+	cleanup := newUpgradeCleanup(t, old.home, rec)
+	// Expire the coordinator's startup attempt before a close can be sent.
+	expired, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+	if got := cleanup.update(expired, "", ""); got["first"].Status != "pending" || got["second"].Status != "pending" {
+		t.Fatalf("startup recovery = %v", got)
+	}
+	if got := cleanup.update(t.Context(), "", ""); got["first"].Status != "pending" || len(rec.applied) != 0 {
+		t.Fatalf("reading the snapshot tried to close a session: %v, %v", got, rec.applied)
+	}
+	got := cleanup.update(t.Context(), "first", "")
+	if got["first"].Status != "ended" || got["second"].Status != "pending" || len(rec.applied) != 1 ||
+		rec.applied[0].SessionID != first.Session.Session {
+		t.Fatalf("retry recovery = %v, judgments = %v", got, rec.applied)
+	}
+}
+
+func TestHelperUpdateReplacementDoesNotInheritUnclaimedEndReason(t *testing.T) {
+	oldID, replacementID := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	gen := strings.Repeat("c", 64)
+	now := time.Now()
+	rec := &recordingReconciler{pending: []content.PendingSession{{
+		SessionID: replacementID, Generation: gen, PaneID: "reused", Since: now,
+	}}}
+	cleanup := newUpgradeCleanup(t, shortUpgradeTestHome(t), rec)
+	if err := cleanup.store.Write(helperUpdateJournal, map[string]helperUpdateClose{
+		oldID: {Generation: gen, Pane: "reused", Since: now.Add(-time.Hour), ClosedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cleanup.update(t.Context(), "", ""); len(got) != 0 || len(rec.applied) != 0 {
+		t.Fatalf("replacement inherited an old cause: %v, judgments = %v", got, rec.applied)
+	}
+	journal, err := cleanup.readJournal(t.Context())
+	if err != nil || len(journal) != 0 {
+		t.Fatalf("superseded reason stayed on disk: %v, %v", journal, err)
+	}
+	rec.pending = nil
+	restored := &helperUpdateCleanup{home: cleanup.home, rec: rec, store: cleanup.store}
+	if got := restored.update(t.Context(), "", ""); len(got) != 0 {
+		t.Fatalf("replacement's later exit brought back an old cause: %v", got)
+	}
+}
+
+func TestHelperUpdateExpiresAnUndeliveredEndReason(t *testing.T) {
+	cleanup := newUpgradeCleanup(t, shortUpgradeTestHome(t), &recordingReconciler{})
+	sid := strings.Repeat("a", 32)
+	if err := cleanup.store.Write(helperUpdateJournal, map[string]helperUpdateClose{
+		sid: {Pane: "closed", ClosedAt: time.Now().Add(-2 * content.DefaultUnreconciledRetention)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cleanup.update(t.Context(), "", ""); len(got) != 0 {
+		t.Fatalf("expired recovery = %v", got)
+	}
+	journal, err := cleanup.readJournal(t.Context())
+	if err != nil || len(journal) != 0 {
+		t.Fatalf("expired receipt stayed on disk: %v, %v", journal, err)
+	}
+}
+
+func newUpgradeCleanup(t *testing.T, home string, rec content.SessionReconciler) *helperUpdateCleanup {
+	t.Helper()
+	return &helperUpdateCleanup{home: home, rec: rec, store: storage.NewDocumentStore(t.TempDir())}
+}
+
+type countingUpgradeStore struct {
+	storage.DocumentStore
+	writes int
+}
+
+func (s *countingUpgradeStore) Write(name string, doc any) error {
+	s.writes++
+	return s.DocumentStore.Write(name, doc)
 }
 
 func TestLegacyHelperUpgradeDoesNotTurnARefusedSocketIntoAnExit(t *testing.T) {
@@ -99,7 +216,7 @@ func TestLegacyHelperUpgradeDoesNotTurnARefusedSocketIntoAnExit(t *testing.T) {
 	if err := os.MkdirAll(dir, endpoint.DirMode); err != nil {
 		t.Fatal(err)
 	}
-	path, err := endpoint.LegacyUpdatePath(dir, proto.GenerationID(gen))
+	path, err := endpoint.LegacyUpdatePath(dir, proto.GenerationID(gen), "25")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +237,8 @@ func TestLegacyHelperUpgradeDoesNotTurnARefusedSocketIntoAnExit(t *testing.T) {
 	}}}
 	check := func(ctx context.Context) {
 		t.Helper()
-		result := retireLegacyHelperSessions(ctx, home, rec, storage.NewDocumentStore(t.TempDir()))
-		if len(result) != 1 || result["old"] != "pending" || len(rec.applied) != 0 {
+		result := newUpgradeCleanup(t, home, rec).update(ctx, "", "")
+		if len(result) != 1 || result["old"].Status != "pending" || len(rec.applied) != 0 {
 			t.Fatalf("recovery = %v and judgments = %v after an unconfirmed close", result, rec.applied)
 		}
 	}
@@ -140,27 +257,12 @@ func TestLegacyHelperUpgradeDoesNotTurnARefusedSocketIntoAnExit(t *testing.T) {
 	check(ctx)
 }
 
-type interruptUpgradeStore struct {
-	storage.DocumentStore
-	blockConfirmation bool
-}
-
-func (s *interruptUpgradeStore) Write(name string, doc any) error {
-	if entries, ok := doc.(map[string]helperUpdateClose); ok && s.blockConfirmation {
-		for _, entry := range entries {
-			if entry.Ended {
-				return errors.New("test interrupted the coordinator before persisting the confirmed close")
-			}
-		}
-	}
-	return s.DocumentStore.Write(name, doc)
-}
-
 type upgradeTestHelper struct {
 	home, generation string
 	conn             net.Conn
 	reader           *bufio.Reader
 	id               uint64
+	pid              int
 	done             chan struct{}
 	waitErr          error
 }
@@ -175,16 +277,16 @@ func shortUpgradeTestHome(t *testing.T) string {
 	return dir
 }
 
-func startUpgradeTestHelper(t *testing.T) *upgradeTestHelper {
+func startUpgradeTestHelper(t *testing.T, protocol string) *upgradeTestHelper {
 	t.Helper()
 	home := shortUpgradeTestHome(t)
-	binary := legacyUpgradeTestBinary(t)
+	binary := legacyUpgradeTestBinary(t, protocol)
 	body, err := os.ReadFile(binary) // #nosec G304 -- the dedicated helper executable for this test
 	if err != nil {
 		t.Fatal(err)
 	}
 	gen := fmt.Sprintf("%x", sha256.Sum256(body))
-	path, err := endpoint.LegacyUpdatePath(endpoint.Dir(home), proto.GenerationID(gen))
+	path, err := endpoint.LegacyUpdatePath(endpoint.Dir(home), proto.GenerationID(gen), protocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +296,7 @@ func startUpgradeTestHelper(t *testing.T) *upgradeTestHelper {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	f := &upgradeTestHelper{home: home, generation: gen, done: make(chan struct{})}
+	f := &upgradeTestHelper{home: home, generation: gen, pid: cmd.Process.Pid, done: make(chan struct{})}
 	go func() {
 		f.waitErr = cmd.Wait()
 		close(f.done)
@@ -203,7 +305,7 @@ func startUpgradeTestHelper(t *testing.T) *upgradeTestHelper {
 		_ = cmd.Process.Kill()
 		<-f.done
 	})
-	waittest.WaitFor(t, "the protocol-25 Unix socket", func() bool {
+	waittest.WaitFor(t, "the protocol-"+protocol+" Unix socket", func() bool {
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
 		f.conn = conn
 		return err == nil
@@ -214,23 +316,27 @@ func startUpgradeTestHelper(t *testing.T) *upgradeTestHelper {
 	}
 	f.reader = bufio.NewReader(f.conn)
 	nonce := strings.Repeat("e", 32)
-	f.write(t, proto.TypeHello, proto.Hello{Version: "25", Nonce: nonce, Corr: nonce})
-	if line, err := f.reader.ReadString('\n'); err != nil || line != "nocx-helper 25 ready\n" {
+	f.write(t, proto.TypeHello, proto.Hello{Version: protocol, Nonce: nonce, Corr: nonce})
+	if line, err := f.reader.ReadString('\n'); err != nil || line != "nocx-helper "+protocol+" ready\n" {
 		t.Fatalf("legacy helper sentinel %q, error %v", line, err)
 	}
 	var hello proto.HelloOK
 	f.read(t, proto.TypeHelloOK, &hello)
-	if hello.Version != "25" || hello.ContentHash != gen || hello.Nonce != nonce {
-		t.Fatalf("the protocol-25 helper answered %+v", hello)
+	if hello.Version != protocol || hello.ContentHash != gen || hello.Nonce != nonce {
+		t.Fatalf("the protocol-%s helper answered %+v", protocol, hello)
 	}
 	return f
 }
 
-func legacyUpgradeTestBinary(t *testing.T) string {
+func legacyUpgradeTestBinary(t *testing.T, protocol string) string {
 	t.Helper()
 	// The release transition run uses the actual tagged build. Other runs
 	// use a process built from this checkout with the frozen close handshake.
-	if binary := os.Getenv("NOCX_V081_HELPER_BINARY"); binary != "" {
+	fixture := "NOCX_V081_HELPER_BINARY"
+	if protocol == "39" {
+		fixture = "NOCX_V082_PROTOCOL39_HELPER_BINARY"
+	}
+	if binary := os.Getenv(fixture); binary != "" {
 		return binary
 	}
 	dir := t.TempDir()
@@ -243,7 +349,7 @@ func legacyUpgradeTestBinary(t *testing.T) string {
 		t.Fatal(err)
 	}
 	versionFile := filepath.Join(dir, "version.go")
-	body = []byte(strings.Replace(string(body), fmt.Sprintf("const Version = %q", proto.Version), `const Version = "25"`, 1))
+	body = []byte(strings.Replace(string(body), fmt.Sprintf("const Version = %q", proto.Version), fmt.Sprintf("const Version = %q", protocol), 1))
 	if writeErr := os.WriteFile(versionFile, body, 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -258,9 +364,13 @@ func legacyUpgradeTestBinary(t *testing.T) string {
 	binary := filepath.Join(dir, "nocx-helper")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-overlay", overlayFile, "-o", binary, "../../cmd/nocx-helper") // #nosec G204 -- dedicated integration helper
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build protocol-25 helper: %v\n%s", err, out)
+		t.Fatalf("build protocol-%s helper: %v\n%s", protocol, err, out)
 	}
 	return binary
+}
+
+func (f *upgradeTestHelper) pending(entry proto.SessionEntry, pane string) content.PendingSession {
+	return content.PendingSession{SessionID: entry.Session.Session, Generation: f.generation, PaneID: pane}
 }
 
 func (f *upgradeTestHelper) spawn(t *testing.T) proto.SessionEntry {

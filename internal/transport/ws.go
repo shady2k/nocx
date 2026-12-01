@@ -450,7 +450,7 @@ func (rx *sessionRx) queueEffect(wconn *wsConn, offset uint64, waitForBytes bool
 }
 
 type WSServer struct {
-	helperUpdateRecovery atomic.Pointer[map[string]string]
+	helperUpdateRecovery atomic.Pointer[helperUpdateRecoveryFunc]
 	lifetimeCtx          context.Context
 	log                  log.Logger
 	registry             session.Registry
@@ -5683,14 +5683,14 @@ func (s *WSServer) SetWorkerRecord(w assistant.WorkerRecord) { s.workerStore = w
 // server does.
 func (s *WSServer) SetPaneAccessBinder(b assistant.PaneAccessBinder) { s.paneAccessBinder = b }
 
-// SetHelperUpdateRecovery supplies the profile's pre-listen recovery verdicts.
-func (s *WSServer) SetHelperUpdateRecovery(recovery map[string]string) {
+// SetHelperUpdateRecovery wires the profile's recovery owner before listen.
+func (s *WSServer) SetHelperUpdateRecovery(recovery helperUpdateRecoveryFunc) {
 	s.helperUpdateRecovery.Store(&recovery)
 }
 
-func (s *WSServer) getHelperUpdateRecovery() map[string]string {
-	if recovery := s.helperUpdateRecovery.Load(); recovery != nil {
-		return *recovery
+func (s *WSServer) getHelperUpdateRecovery(ctx context.Context, retry, ack string) map[string]HelperUpdateRecovery {
+	if update := s.helperUpdateRecovery.Load(); update != nil {
+		return (*update)(ctx, retry, ack)
 	}
 	return nil
 }

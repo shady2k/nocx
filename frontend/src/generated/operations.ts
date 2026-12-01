@@ -1638,8 +1638,8 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
   'sessions.live': {
     waiting: 'Reading the live sessions',
     row: 'past-wait',
-    expired: 'retry-read',
-    merge: 'same-key',
+    expired: 'outcome-unknown',
+    merge: 'none',
     domain: 'session',
     turnMs: 30000,
     maxMs: 30000,

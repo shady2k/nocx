@@ -765,12 +765,11 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"panes.close": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c006"}`),
 		},
-		// A fresh client asks what is live and narrows it by nothing, so the
-		// empty object and the absent params are the whole valid set
-		// (nocx-oevq4).
 		"sessions.live": {
 			[]byte(`{}`),
 			[]byte(`null`),
+			[]byte(`{"retryHelperUpdatePaneId":"my-pane"}`),
+			[]byte(`{"acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
 		},
 		"sessions.inventory": {
 			[]byte(`{}`),

@@ -12,13 +12,16 @@ import (
 )
 
 // LegacyUpdateCloser exposes the single mutation needed to retire a session
-// that a released v0.8.1 helper still owns.
+// that a helper using an older protocol still owns.
 type LegacyUpdateCloser struct {
 	client *Client
 	pid    int
 }
 
-func DialLegacyUpdateCloser(ctx context.Context, conn *net.UnixConn, generation string) (*LegacyUpdateCloser, error) {
+func DialLegacyUpdateCloser(ctx context.Context, conn *net.UnixConn, version, generation string) (*LegacyUpdateCloser, error) {
+	if !proto.IsLegacyUpdateVersion(version) {
+		return nil, fmt.Errorf("unsupported legacy helper protocol %q", version)
+	}
 	peers := coordinator.SystemPeerCredentials{}
 	uid, err := peers.PeerUID(conn)
 	if err != nil || uid != coordinator.SelfUID() {
@@ -28,7 +31,7 @@ func DialLegacyUpdateCloser(ctx context.Context, conn *net.UnixConn, generation 
 	if err != nil {
 		return nil, fmt.Errorf("identify legacy helper socket peer: %w", err)
 	}
-	c, err := dial(ctx, Config{Exec: NewSocketConn(conn), ExpectHash: generation}, proto.LegacyUpdateVersion)
+	c, err := dial(ctx, Config{Exec: NewSocketConn(conn), ExpectHash: generation}, version)
 	if err != nil {
 		return nil, err
 	}
@@ -39,9 +42,7 @@ func DialLegacyUpdateCloser(ctx context.Context, conn *net.UnixConn, generation 
 	return &LegacyUpdateCloser{client: c, pid: pid}, nil
 }
 
-func (c *LegacyUpdateCloser) Identity() (int, string) {
-	return c.pid, c.client.InstanceID()
-}
+func (c *LegacyUpdateCloser) PID() int { return c.pid }
 
 func (c *LegacyUpdateCloser) CloseSession(ctx context.Context, sessionID string) error {
 	var result json.RawMessage

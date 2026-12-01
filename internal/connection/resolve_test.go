@@ -1026,6 +1026,128 @@ func TestResolveConnectionChecksTheRefusalTableWithOpenSSH(t *testing.T) {
 	}
 }
 
+func TestVaultProfileWithOpenSSHSecurityKey(t *testing.T) {
+	sshBin, lookupErr := exec.LookPath("ssh")
+	if lookupErr != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, ".ssh", "id_ed25519_sk")
+	if err := os.Mkdir(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := log.NewSlogAdapter(nil)
+	config := filepath.Join(home, "config")
+	writeConfig := func(options string) {
+		t.Helper()
+		if err := os.WriteFile(config, []byte("Host fixture\n  IdentitiesOnly yes\n"+options), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig("")
+	defaults, err := ssh.NewSSHConfigResolver(logger, config, sshBin).ResolveConfig(t.Context(), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !securityKeyIdentity(defaults.IdentityFiles) {
+		t.Skip("this OpenSSH does not list the default security key")
+	}
+	// OpenSSH prints the same IdentityFile list when the user explicitly
+	// configures every default path. Include and Host scope must still apply.
+	var explicit strings.Builder
+	for _, file := range defaults.IdentityFiles {
+		relative, err := filepath.Rel(home, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&explicit, "  IdentityFile ~/%s\n", relative)
+	}
+	include := filepath.Join(home, "identities")
+	if err := os.WriteFile(include, []byte(explicit.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probeFailure := filepath.Join(home, "ssh-probe-failure")
+	t.Setenv("NOCX_TEST_OPENSSH", sshBin)
+	//nolint:gosec // The probe must be executable by the test user in its private directory.
+	if err := os.WriteFile(probeFailure, []byte(`#!/bin/sh
+if [ "$1" = "-o" ] && [ "$2" = "IdentityFile=none" ]; then
+  exit 255
+fi
+exec "$NOCX_TEST_OPENSSH" "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, password, key, passphrase, config string
+		forcePlain, quick                       bool
+		wantPlain                               PlainReason
+		wantConflict                            bool
+		probeFails                              bool
+	}{
+		{name: "password", password: "vault-password"},
+		{name: "key", key: "vault-key"},
+		{name: "passphrase", passphrase: "vault-passphrase"},
+		{name: "quick connect", key: "vault-key", quick: true},
+		{name: "no vault credentials", wantPlain: PlainReasonSecurityKey},
+		{name: "explicit default list through include", key: "vault-key", config: "  Include " + include + "\n", wantConflict: true},
+		{name: "explicit default key", key: "vault-key", config: "  IdentityFile ~/.ssh/id_ed25519_sk\n", wantConflict: true},
+		{name: "identity under another host", key: "vault-key", config: "Host other\n  IdentityFile ~/.ssh/id_ed25519_sk\n"},
+		{name: "forward", key: "vault-key", config: "  ForwardX11 yes\n", wantConflict: true},
+		{name: "quick connect forward", key: "vault-key", config: "  ForwardX11 yes\n", quick: true, wantPlain: PlainReasonTypedOption},
+		{name: "forced plain", key: "vault-key", forcePlain: true, wantConflict: true},
+		{name: "oracle cannot distinguish the security key", key: "vault-key", probeFails: true, wantConflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfig(tc.config)
+			ps := newStubProfileStore()
+			id := savedProfile(t, ps, profile.SSHProfile{
+				Base: profile.Base{ID: "saved", Name: "Saved"},
+				Options: profile.StoredSSHProfileOptions{
+					Host: "fixture", PasswordSecret: tc.password,
+					KeySecret: tc.key, KeyPassphraseSecret: tc.passphrase,
+				},
+			})
+			binary := sshBin
+			if tc.probeFails {
+				binary = probeFailure
+			}
+			r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(ssh.NewSSHConfigResolver(logger, config, binary)))
+			req := Request{ProfileID: id, OpenPlain: tc.forcePlain}
+			if tc.quick {
+				req = Request{Destination: &Destination{Host: "fixture"}}
+			}
+			answer, err := r.ResolveConnection(t.Context(), req)
+			if tc.wantConflict {
+				if err == nil || !strings.Contains(err.Error(), "system SSH cannot use the connection's vault credential") {
+					t.Fatalf("ResolveConnection = %+v, %v; want Plain SSH credential conflict", answer, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantPlain != "" {
+				if answer.Carrier != CarrierPlain || answer.Reason != tc.wantPlain {
+					t.Fatalf("ResolveConnection = %+v; want Plain SSH reason %q", answer, tc.wantPlain)
+				}
+				return
+			}
+			cfg := answer.Config
+			if answer.Carrier != CarrierOurs || cfg == nil ||
+				string(cfg.SecretID) != tc.password || string(cfg.KeySecretID) != tc.key ||
+				string(cfg.PassphraseSecretID) != tc.passphrase || !answer.HostConfig.IdentitiesOnly ||
+				!reflect.DeepEqual(answer.Identities, defaults.IdentityFiles) {
+				t.Fatalf("ResolveConnection = %+v, config = %+v; want native SSH with Vault and OpenSSH options", answer, cfg)
+			}
+		})
+	}
+}
+
 func TestTypedSSHWithoutExplicitIdentityFallsBackForZeroOrSeveralProfiles(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

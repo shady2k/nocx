@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,6 +94,9 @@ type HostConfig struct {
 	// first element, and the only one the old single-valued field could ever
 	// have held.
 	IdentityFiles []string
+	// queryConfiguredIdentities repeats this exact OpenSSH query with the
+	// built-in identities suppressed. Most callers only need IdentityFiles.
+	queryConfiguredIdentities func(context.Context) ([]string, error)
 
 	// IdentitiesOnly is the resolved IdentitiesOnly directive: when set, ssh
 	// offers only the keys its configuration names, even ones an agent could
@@ -551,9 +555,38 @@ func (r *sshConfigResolver) runSSHGArgv(ctx context.Context, argv []string) (*Ho
 	return r.execSSHG(ctx, argv[1:], oracleHost(argv))
 }
 
-// execSSHG runs ssh with the given args (after the binary), parses the -G
-// output, and reports each failure condition exactly once.
+// ConfiguredIdentityFiles returns the identities from command-line options and
+// applicable configuration directives. Other ConfigResolver implementations
+// can supply their configured paths directly in IdentityFiles.
+func (cfg *HostConfig) ConfiguredIdentityFiles(ctx context.Context) ([]string, error) {
+	if cfg.queryConfiguredIdentities == nil {
+		return cfg.IdentityFiles, nil
+	}
+	return cfg.queryConfiguredIdentities(ctx)
+}
+
 func (r *sshConfigResolver) execSSHG(ctx context.Context, args []string, host string) (*HostConfig, error) {
+	cfg, err := r.querySSHG(ctx, args, host)
+	if err != nil {
+		return nil, err
+	}
+	args = slices.Clone(args)
+	cfg.queryConfiguredIdentities = func(ctx context.Context) ([]string, error) {
+		// OpenSSH adds its built-in list only when there are no IdentityFile
+		// entries. An explicit "none" fills the list without naming a key,
+		// and other applicable IdentityFile directives still accumulate.
+		configured, err := r.querySSHG(ctx, append([]string{"-o", "IdentityFile=none"}, args...), host)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(configured.IdentityFiles, func(file string) bool { return file == "none" }), nil
+	}
+	return cfg, nil
+}
+
+// querySSHG runs ssh with the given args (after the binary), parses the -G
+// output, and reports each failure condition exactly once.
+func (r *sshConfigResolver) querySSHG(ctx context.Context, args []string, host string) (*HostConfig, error) {
 	sshPath := r.sshPath
 	if sshPath == "" {
 		var err error
@@ -574,8 +607,7 @@ func (r *sshConfigResolver) execSSHG(ctx context.Context, args []string, host st
 	// #nosec G204 — sshPath is either explicitly configured by the app or
 	// resolved from PATH; the args are either the app's own -F/-G pair or
 	// the argv of a hand-typed ssh line the user submitted in their own
-	// terminal. ssh -G only prints config and never connects or executes,
-	// so this is the intended oracle — the whole point of the package.
+	// terminal. ssh -G prints the configuration without opening an SSH session.
 	cmd := exec.CommandContext(ctx, sshPath, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

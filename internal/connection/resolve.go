@@ -195,7 +195,7 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 	if err != nil {
 		return Answer{}, err
 	}
-	answer, err := r.answerForSaved(&prof, oracle.config, dest, true)
+	answer, err := r.answerForSaved(&prof, oracle.config, dest, true, r.plainReason(oracle.config, eff.ResolvedOptions))
 	if err == nil {
 		answer.ProfileID = prof.ID
 	}
@@ -253,18 +253,26 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 			return Answer{}, matchErr
 		}
 	}
-	if reason := r.plainReason(hc); reason != "" {
-		answer, err := r.plainAnswer(dest, hc, reason, nil)
-		return answer.withAmbiguity(matched), err
-	}
-	if len(matched) == 1 {
+	reason := r.plainReason(hc, profile.SSHProfileOptions{})
+	if len(matched) == 1 && (reason == "" || reason == PlainReasonSecurityKey) {
 		prof, err := r.findProfile(matched[0])
 		if err != nil {
 			return Answer{}, err
 		}
+		if reason == PlainReasonSecurityKey {
+			eff, err := r.effective(prof)
+			if err != nil {
+				return Answer{}, err
+			}
+			reason = r.plainReason(hc, eff.ResolvedOptions)
+		}
 		// The saved connection supplies its credentials and the oracle
 		// snapshot belongs to the name the person opened.
-		return r.answerForSaved(&prof, hc, dest, false)
+		return r.answerForSaved(&prof, hc, dest, false, reason)
+	}
+	if reason != "" {
+		answer, err := r.plainAnswer(dest, hc, reason, nil)
+		return answer.withAmbiguity(matched), err
 	}
 	if r.open.typed && matchProfiles {
 		reason := PlainReasonNoSavedProfile
@@ -411,8 +419,11 @@ func profileDestination(eff profile.EffectiveProfile, host string) Destination {
 }
 
 // answerForSaved applies the saved credential to the destination's oracle answer.
-func (r *Resolver) answerForSaved(prof *profile.SSHProfile, hc *ssh.HostConfig, dest Destination, ownsRoute bool) (Answer, error) {
-	if reason := r.plainReason(hc); reason != "" {
+func (r *Resolver) answerForSaved(prof *profile.SSHProfile, hc *ssh.HostConfig, dest Destination, ownsRoute bool, reason PlainReason) (Answer, error) {
+	if reason != "" {
+		if !ownsRoute {
+			prof = nil
+		}
 		return r.plainAnswer(dest, hc, reason, prof)
 	}
 	resolveJump := r.routeJumpFor
@@ -598,33 +609,33 @@ func (r *Resolver) matchesOpenSSHDefaults(candidate, dest, resolved Destination,
 // plainRefusal is the closed table of §5.7, in one place, asked of one oracle
 // answer. It answers the FIRST reason in a fixed order, so the same
 // destination always reports the same reason.
-func plainRefusal(hc *ssh.HostConfig) (PlainReason, bool) {
+func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
 	if hc.ProxyCommand != "" {
-		return PlainReasonProxyCommand, true
+		return PlainReasonProxyCommand
 	}
 	if hc.CertificateFile != "" {
-		return PlainReasonCertificateFile, true
+		return PlainReasonCertificateFile
 	}
 	if hc.PKCS11Provider != "" {
-		return PlainReasonPKCS11Provider, true
+		return PlainReasonPKCS11Provider
 	}
 	if hc.IdentityAgent != "" {
-		return PlainReasonIdentityAgent, true
+		return PlainReasonIdentityAgent
 	}
-	if securityKeyIdentity(hc.IdentityFiles) {
-		return PlainReasonSecurityKey, true
+	if securityKeyIdentity(identities) {
+		return PlainReasonSecurityKey
 	}
 	if len(hc.LocalForwards) > 0 || len(hc.RemoteForwards) > 0 || len(hc.DynamicForwards) > 0 || hc.ForwardX11 {
-		return PlainReasonTypedOption, true
+		return PlainReasonTypedOption
 	}
-	return "", false
+	return ""
 }
 
 // securityKeyIdentity reports whether any key file the configuration names is
 // a security key's, on disk.
 //
-// THE EXISTENCE CHECK IS LOAD-BEARING. ssh -G always lists the default identity
-// files, and the defaults include id_ecdsa_sk and id_ed25519_sk on every
+// THE EXISTENCE CHECK IS LOAD-BEARING. ssh -G lists the default identity files
+// when no IdentityFile applies, including id_ecdsa_sk and id_ed25519_sk on
 // modern OpenSSH — so testing the NAME alone would send every connection to
 // the system's ssh on a machine where those files do not exist. A key file
 // that exists cannot be signed with by our transport; one that does not exist
@@ -742,11 +753,23 @@ func (r *Resolver) effective(prof profile.SSHProfile) (profile.EffectiveProfile,
 	return eff, nil
 }
 
-func (r *Resolver) plainReason(hc *ssh.HostConfig) PlainReason {
+func usesVaultCredential(opts profile.SSHProfileOptions) bool {
+	return opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != ""
+}
+
+func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOptions) PlainReason {
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
 	}
-	reason, _ := plainRefusal(hc)
+	reason := plainRefusal(hc, hc.IdentityFiles)
+	if reason == PlainReasonSecurityKey && usesVaultCredential(opts) {
+		// Vault profiles keep their own credentials when OpenSSH merely
+		// filled in its defaults. Keep the full list for identities-only
+		// and the native authentication ladder downstream.
+		if configured, err := hc.ConfiguredIdentityFiles(r.open.ctx); err == nil {
+			reason = plainRefusal(hc, configured)
+		}
+	}
 	if reason == "" && r.open.typed && hc.RemoteCommand != "" {
 		return PlainReasonTypedOption
 	}
@@ -769,7 +792,7 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 			return Answer{}, err
 		}
 		opts := eff.ResolvedOptions
-		if opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != "" {
+		if usesVaultCredential(opts) {
 			return Answer{}, errors.New("system SSH cannot use the connection's vault credential; configure its identity in OpenSSH")
 		}
 		launch.IdentityFile = opts.KeyPath
@@ -799,7 +822,7 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 			return Answer{}, err
 		}
 		opts := eff.ResolvedOptions
-		if opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != "" || opts.KeyPath != "" ||
+		if usesVaultCredential(opts) || opts.KeyPath != "" ||
 			(opts.Auth != "" && opts.Auth != "auto") {
 			return Answer{}, errors.New("system SSH cannot carry the profile jump credential; configure the route and identity in OpenSSH")
 		}

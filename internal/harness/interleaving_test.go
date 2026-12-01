@@ -306,45 +306,67 @@ func TestWaitUsesPublishedTerminal(t *testing.T) {
 }
 
 func TestStalledConsumerCancellation(t *testing.T) {
-	ctx, stop := context.WithTimeout(context.Background(), time.Second)
-	defer stop()
 	p := &interleaveProtocol{mode: "flood", decoded: make(chan struct{}, 1)}
-	m := NewSessionManager(Base{ShutdownTimeout: 5 * time.Millisecond}, p)
-	defer func() { _ = m.Close(ctx) }()
-	turn, err := m.Run(ctx, TurnSpec{})
+	trace := &wireTrace{changed: make(chan struct{}, 1)}
+	m := NewSessionManager(Base{ShutdownTimeout: 5 * time.Millisecond, Observe: trace.observe, Environment: processEnvironment}, p)
+	t.Cleanup(func() {
+		ctx, stop := context.WithTimeout(context.Background(), turnHangGuard)
+		defer stop()
+		if err := m.Close(ctx); err != nil {
+			t.Errorf("close harness: %v", err)
+		}
+	})
+	turn, err := m.Run(t.Context(), TurnSpec{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Observe the bounded delivery queue full, not a duration.
 	owned, ok := turn.(*actorTurn)
 	if !ok {
 		t.Fatal("expected actor turn")
 	}
-	for len(owned.events) < 64 {
+	// The flood decodes another delta after all 64 delivery slots fill. Until
+	// cancellation, that delta is held back and no consumer frees a slot.
+	const deliverySlots = 64
+	fillCtx, stopFill := context.WithTimeout(t.Context(), turnHangGuard)
+	defer stopFill()
+	for len(owned.events) < deliverySlots {
 		select {
-		case <-ctx.Done():
-			t.Fatal("queue did not fill")
-		default:
-			runtime.Gosched()
+		case <-p.decoded:
+		case <-owned.done:
+			t.Fatalf("turn ended before its delivery queue filled: %v", trace.snapshot())
+		case <-fillCtx.Done():
+			t.Fatalf("delivery queue stalled at %d/%d before cancellation: %v", len(owned.events), deliverySlots, trace.snapshot())
 		}
 	}
-	if err = turn.Cancel(ctx); err != nil {
-		t.Fatal(err)
+	// The cancellation budget starts at backpressure. Run's context stays live
+	// so only the explicit Cancel can end the turn.
+	cancelCtx, stopCancel := context.WithTimeout(t.Context(), time.Second)
+	defer stopCancel()
+	if err = turn.Cancel(cancelCtx); err != nil {
+		t.Fatalf("cancel with full queue: %v; trace=%v", err, trace.snapshot())
 	}
-	if _, err = turn.Wait(ctx); !errors.Is(err, ErrCancelled) {
-		t.Fatalf("Wait=%v", err)
+	if _, err = turn.Wait(cancelCtx); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("wait for cancellation after Cancel returned: %v; trace=%v", err, trace.snapshot())
 	}
-	terminals := 0
+	queued, terminals := 0, 0
 	for ev := range turn.Events() {
 		if terminals > 0 {
 			t.Fatal("event after terminal")
 		}
-		if ev.Kind == EventFailure {
+		switch ev.Kind {
+		case EventFailure:
+			if ev.Failure == nil || ev.Failure.Reason != "cancelled" {
+				t.Fatalf("wrong failure after Cancel: %+v", ev.Failure)
+			}
 			terminals++
+		case EventAnswerDelta:
+			queued++
+		default:
+			t.Fatalf("unexpected event after Cancel: %v", ev.Kind)
 		}
 	}
-	if terminals != 1 {
-		t.Fatalf("terminals=%d", terminals)
+	if queued != deliverySlots || terminals != 1 {
+		t.Fatalf("after Cancel: %d queued deltas, %d terminals; want %d deltas and one terminal", queued, terminals, deliverySlots)
 	}
 }
 

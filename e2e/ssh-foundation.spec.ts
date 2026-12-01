@@ -10,6 +10,8 @@ import path from 'node:path'
 
 import type { Browser, BrowserContext } from '@playwright/test'
 
+import type { SessionsLiveResult } from '../frontend/src/generated/sessions.live'
+
 import { BASE_URL } from './base-url'
 import {
   appReadyForInput,
@@ -28,6 +30,7 @@ import {
   VaultBackend,
 } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
+import { reboundPromptReady, type RebindFrame } from './ssh-foundation-rebind.mts'
 import {
   acceptedConnections,
   assertSshdReady,
@@ -1149,6 +1152,7 @@ interface HelperStand {
   proxy: FaultProxy
   context: BrowserContext
   page: Page
+  rebindFrames: RebindFrame[]
   /** Disposable directory holding `remoteHome`, removed on teardown. */
   hostRoot: string
   /** The far account's home. The far host's filesystem IS this one, so the
@@ -1430,6 +1434,17 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
     const client = await createBackendPage(browser, endpoint)
     context = client.context
     const page = client.page
+    const rebindFrames: RebindFrame[] = []
+    page.on('websocket', (socket) => {
+      if (new URL(socket.url()).pathname !== '/session') return
+      socket.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string') return
+        const frame = JSON.parse(payload) as RebindFrame
+        if (frame.method === 'pane.opened' || frame.method === 'lifecycle.changed') {
+          rebindFrames.push(frame)
+        }
+      })
+    })
     await page.goto('/')
     await promptReady(page)
     // The vault seals ten seconds after the last client leaves, and the seeding
@@ -1439,7 +1454,7 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
     // THE RECONNECT IS UNAIDED, which is the whole claim: nobody presses
     // anything, so the pane has to come back by itself.
     await ask(endpoint, 'settings.set', { key: 'ssh.reconnect', value: 'auto' })
-    return { endpoint, backend, fixture, proxy, context, page, hostRoot, remoteHome }
+    return { endpoint, backend, fixture, proxy, context, page, rebindFrames, hostRoot, remoteHome }
   } catch (err) {
     if (backend !== null) backend.stop()
     if (fixture !== null) fixture.proc.kill('SIGKILL')
@@ -1459,16 +1474,7 @@ async function stopHelperStand(stand: HelperStand | null): Promise<void> {
   rmSync(stand.hostRoot, { recursive: true, force: true })
 }
 
-/**
- * Wait until the active Helper pane is ready to take shell input.
- *
- * `data-state="connected"` and `data-helper="serving"` are connection-level and
- * can arrive tens of milliseconds BEFORE the pane's re-adopted session finishes
- * `session opened` / `pane.opened` (while the pane still holds
- * `data-condition="lost"` and the renderer's input gate drops submits,
- * nocx-oalo1.5.1). Waiting for `data-condition !== 'lost'` AND the pane's
- * `data-session-id` to appear in `sessions.live` closes that race.
- */
+/** Wait for the helper transport and the pane's entry in the backend session registry. */
 async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
   await expect(stand.page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
     timeout: 180_000,
@@ -1497,8 +1503,23 @@ async function waitForHelperSessionLive(stand: HelperStand): Promise<void> {
     .toBe(true)
 }
 
+async function waitForReboundPrompt(
+  stand: HelperStand,
+  paneId: string,
+  cursor: number,
+): Promise<void> {
+  // Transport recovery can precede the renderer's new binding. Wait for the
+  // browser's own open and prompt before sending the first command.
+  await expect
+    .poll(() => reboundPromptReady(stand.rebindFrames, cursor, paneId), {
+      message: `pane ${paneId} never received a rebound shell and its ready prompt`,
+    })
+    .toBe(true)
+  await expect(stand.page.locator(EDITOR)).toBeVisible()
+}
+
 /** Open a shell whose PTY is held by the far helper, not the SSH channel. */
-async function openHelperPane(stand: HelperStand): Promise<void> {
+async function openHelperPane(stand: HelperStand): Promise<string> {
   const { page, endpoint } = stand
   const tabs = page.locator(TAB)
   const activeTab = page.locator(`${TAB}[aria-selected="true"]`)
@@ -1541,6 +1562,13 @@ async function openHelperPane(stand: HelperStand): Promise<void> {
   await coldTab.getByRole('button', { name: 'Close tab', exact: true }).click()
   await expect(coldTab).toHaveCount(0)
   await expect(page.locator(PANE)).toHaveAttribute('data-session-id', warmSessionId!)
+
+  // Match wire notifications with the durable pane ID associated with this
+  // session. The tab's data-pane-id belongs to the renderer's tab strip.
+  const live = await ask<SessionsLiveResult>(endpoint, 'sessions.live', {})
+  const paneId = live.sessions.find((session) => session.sessionId === warmSessionId)?.paneId
+  if (!paneId) throw new Error('the active helper session has no registered pane ID')
+  return paneId
 }
 
 /**
@@ -1579,7 +1607,7 @@ standalone(
     try {
       stand = await startHelperStand(browser)
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       // THE SHELL'S OWN PID, AND A ONE-SHOT COMMAND THAT MUST NOT RUN TWICE.
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-before')
@@ -1593,8 +1621,10 @@ standalone(
       })
 
       // THE HOST COMES BACK. Nothing was pressed and nothing was asked for.
+      const rebindCursor = stand.rebindFrames.length
       stand.proxy.pass()
       await waitForHelperSessionLive(stand)
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
 
       // THE SAME SHELL: the pid it reports now is the pid it reported before.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-pid-after')
@@ -1633,7 +1663,7 @@ standalone(
       const proxy = stand.proxy
       const fixture = stand.fixture
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-deadflow-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-before')
       await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
@@ -1652,6 +1682,7 @@ standalone(
         })
         .toBeGreaterThan(0)
 
+      const rebindCursor = stand.rebindFrames.length
       const rebootedAt = Date.now()
       proxy.reboot()
 
@@ -1666,6 +1697,7 @@ standalone(
         })
         .toBe(1)
       await waitForHelperSessionLive(stand)
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
 
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-deadflow-after')
       await runAtPrompt(stand.page, 'AFTER-DEAD-FLOW-REBOOT')
@@ -1713,7 +1745,7 @@ standalone(
       stand = await startHelperStand(browser)
       const fixture = stand.fixture
       const markerFile = path.join(stand.remoteHome, 'nocx-q5-reboot-marker')
-      await openHelperPane(stand)
+      const paneId = await openHelperPane(stand)
 
       const pidBefore = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-before')
       await runShellCommand(stand.page, `echo nocx-marker >> "${markerFile}"`)
@@ -1727,6 +1759,7 @@ standalone(
       // for.
       const authBeforeReboot = authenticatedConnectionsForUser(fixture, 'e2e')
       stand.proxy.silenceEstablished()
+      const rebindCursor = stand.rebindFrames.length
       stand.proxy.reboot()
 
       // AND THE FAR SHELL GOES WITH IT. The fixture's shell can outlive the
@@ -1770,6 +1803,7 @@ standalone(
       // this is a new shell and that what the old one started may still be
       // running.
       await expect(stand.page.locator(BOUNDARY)).toHaveCount(1, { timeout: 60_000 })
+      await waitForReboundPrompt(stand, paneId, rebindCursor)
       // IT REALLY IS A DIFFERENT SHELL: the replacement shell answers with a
       // distinct pid, and the one-shot command from the old shell ran only once.
       const pidAfter = await readShellPid(stand.page, stand.remoteHome, 'nocx-q5-reboot-after')

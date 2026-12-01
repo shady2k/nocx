@@ -1389,7 +1389,9 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     // start. A degrade that lives only in a log is the anti-pattern; this is
     // the product saying it.
     await vi.waitFor(() => {
-      expect(panes.querySelector('.pane-error')?.textContent ?? '').toContain('no route to host')
+      expect(panes.querySelector('[data-testid="pane-start-error"]')?.textContent ?? '').toContain(
+        'no route to host',
+      )
     })
     // And the row is untouched — nothing tidied the chain on the pane's way
     // down, so the next start tries again.

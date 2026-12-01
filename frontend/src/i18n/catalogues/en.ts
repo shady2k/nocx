@@ -2110,7 +2110,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'kit.secretChip.damaged': '{name}: these bytes are no longer the secret — {damage}',
   'kit.secretChip.resolved': 'secret from the vault: {name}',
   'kit.secretChip.unresolved': 'a masked secret — pick a live value to run this command',
-  'pane.failedToStart': 'Terminal failed to start:\n\n{error}',
+  'pane.startFailedTitle': 'This terminal did not start',
+  'pane.editConnection': 'Edit connection',
+  'pane.retry': 'Retry',
   'panes.unreconciled.desc': 'Their session may still be running: {reasons}',
   'panes.unreconciled.title': {
     one: 'One command in this tab: neither running nor finished',

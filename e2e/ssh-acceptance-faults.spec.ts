@@ -1109,7 +1109,7 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
           { timeout: 180_000, message },
         )
         .not.toBe('pending')
-      await expect(pane.locator('.pane-error')).toHaveCount(0)
+      await expect(pane.locator('[data-testid="pane-start-error"]')).toHaveCount(0)
       return outcome
     }
 

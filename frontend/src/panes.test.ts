@@ -1732,7 +1732,7 @@ describe('PaneManager', () => {
     // The UI still shows the error notice — swallow-and-show behaviour is intact.
     const pane = panes.querySelector('.pane')
     expect(pane).not.toBeNull()
-    const errorNotice = pane!.querySelector('.pane-error')
+    const errorNotice = pane!.querySelector('[data-testid="pane-start-error"]')
     expect(errorNotice).not.toBeNull()
     expect(errorNotice!.textContent).toContain('session failed')
   })
@@ -1793,7 +1793,7 @@ describe('PaneManager', () => {
     void manager.openInitialPane()
     await expect(manager.initialPaneReady).rejects.toThrow('initial pane failed to start')
 
-    const notice = panes.querySelector('.pane')?.querySelector('.pane-error')
+    const notice = panes.querySelector('.pane')?.querySelector('[data-testid="pane-start-error"]')
     expect(notice).not.toBeNull()
     const text = notice!.textContent ?? ''
 
@@ -1823,10 +1823,10 @@ describe('PaneManager', () => {
     manager.newSSHPane('ssh:test:1', 'host.example.com')
 
     await vi.waitFor(() => {
-      const notice = panes.querySelector('.pane.active .pane-error')
+      const notice = panes.querySelector('.pane.active [data-testid="pane-start-error"]')
       expect(notice).not.toBeNull()
       const text = notice?.textContent ?? ''
-      expect(text).toContain('Terminal failed to start')
+      expect(text).toContain('This terminal did not start')
       expect(text).toContain('did not answer as the build that installed it')
       expect(text).toContain('Open the pane again')
     })
@@ -1928,7 +1928,7 @@ describe('PaneManager', () => {
     await expect(tc.ready).resolves.toBe(false)
 
     // Verify the error notice is rendered.
-    const errorNotice = tab.pane.querySelector('.pane-error')
+    const errorNotice = tab.pane.querySelector('[data-testid="pane-start-error"]')
     expect(errorNotice).not.toBeNull()
     expect(errorNotice!.textContent).toContain('session failed')
 

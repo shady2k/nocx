@@ -94,6 +94,7 @@ import {
   type SessionInventoryOfferHandle,
 } from './session-inventory-offer'
 import { mountOpeningCard, type OpeningCardHandle, type OpeningCardState } from './opening-card'
+import { mountPaneErrorCard, type PaneErrorCardHandle } from './pane-error-card'
 import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
 import { ConnectionClient } from './connection/connection-client'
@@ -1975,6 +1976,15 @@ export class TerminalContent extends BasePaneContent {
   private _unreconciledNoticeDispose: (() => void) | null = null
   /** The pane the card mounts over. */
   private _paneTarget: HTMLElement | null = null
+  /** The one surface for a pane whose session would not start (nocx-61bl1):
+   *  the kit's danger band, above whatever content the pane already holds.
+   *  Null until a start fails, and hidden rather than disposed on a retry, so
+   *  a second failure restates the card instead of stacking a second one. */
+  private _paneErrorCard: PaneErrorCardHandle | null = null
+  /** A retry of the failed start is in flight. One press, one open: a second
+   *  press while the first is still opening would ask the backend for a
+   *  second shell on the same pane. */
+  private _retryingStart = false
   /** Per-pane command names, populated only from backend session effects. */
   readonly snapshotStore = new CommandSnapshotStore()
   /** The pane's cell model (nocx-zg3k3.2.8): the client's picture of the
@@ -5726,23 +5736,80 @@ export class TerminalContent extends BasePaneContent {
           return
         }
       }
-      const notice = document.createElement('pre')
-      notice.className = 'pane-error'
-      notice.textContent = t('pane.failedToStart', 'Terminal failed to start:\n\n{error}', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-      // PREPEND, never replace (nocx-mb3x2). `replaceChildren` took out the
-      // scrollback the restored blocks had just been drawn into, so a pane
-      // whose session cannot start came back with a reason and no past — the
-      // two facts a person needs, made mutually exclusive. Above the past
-      // rather than below it: why the pane is dead is read first, and what it
-      // printed is underneath. Measured on the failure path by nocx-9y4ku's
-      // worker: restored 0 -> 1 with this one call changed, and it is not
-      // ssh-specific — any session that fails to start lost its past this way.
-      target.prepend(notice)
-      this._readyResolve(false)
+      this._showStartError(err)
       log.error('nocx: terminal content failed', { error: String(err) })
     }
+  }
+
+  /** State a failed start as ONE kit surface (nocx-61bl1).
+   *
+   *  The failure used to be a `<pre class="pane-error">` — a second
+   *  vocabulary for a condition every other surface states with a
+   *  StatusCard, and one that offered the person nothing to do. The card is
+   *  the kit's danger band above whatever the pane already holds, and the
+   *  actions are the two moves that exist: open the saved connection's
+   *  editor when this pane was opened from one, and try again.
+   *
+   *  THE HEAD IS COVERED WHILE THE CARD IS UP. Both draw the same failure,
+   *  and a pane that says it twice — once in a red band and once in a red
+   *  line under it — reads as two problems. One failure, one surface. */
+  private _showStartError(err: unknown): void {
+    if (this._disposed || this._paneTarget === null) return
+    const message = err instanceof Error ? err.message : String(err)
+    if (this._paneErrorCard === null) this._paneErrorCard = mountPaneErrorCard(this._paneTarget)
+    const profileId = this.sshOpts?.profileId ?? ''
+    const openSettings = this.hooks.onOpenHostSettings
+    this._paneErrorCard.show(message, {
+      // Only a pane opened from a saved connection has a record whose
+      // credentials or options can be edited; an ad-hoc host has none, and
+      // a button that opened an empty editor would be a lie.
+      ...(profileId !== '' && openSettings !== undefined
+        ? { editConnection: () => openSettings(profileId) }
+        : {}),
+      retry: () => void this.retryStart(),
+    })
+    this._setConnectionHeadCovered(true)
+    this._readyResolve(false)
+  }
+
+  /** The card's Retry: the same open again, in the mode for a pane that never
+   *  held a session. `recover` is exactly that — it leaves the pane as it was
+   *  if the retry is abandoned, instead of taking it down as a first bind
+   *  would (design §5.4). */
+  private async retryStart(): Promise<void> {
+    const signal = this.mountAbortController?.signal
+    if (this._disposed || this._retryingStart || signal === undefined || signal.aborted) return
+    this._retryingStart = true
+    this._paneErrorCard?.hide()
+    this._setConnectionHeadCovered(false)
+    this._connectionStore.beginOpen()
+    try {
+      const outcome = await this._bindSession(signal, 'recover')
+      if (outcome !== 'bound') return
+      this._mounted = true
+      this._readyResolve(true)
+      if (this._active) void this.restorePast()
+      if (this._latestViewport) this.viewportChanged(this._latestViewport)
+      log.info('nocx: terminal content ready after a retry', {
+        sid: this.session?.sessionId ?? '',
+      })
+    } catch (err) {
+      this._showStartError(err)
+      log.error('nocx: the terminal retry failed', { error: String(err) })
+    } finally {
+      this._retryingStart = false
+    }
+  }
+
+  /** Hide the head's line while the start-error card states the same failure.
+   *  The attribute rather than `hidden`: the head's own `display: flex` is an
+   *  author rule and beats the user agent's `[hidden]` (the reason
+   *  command-block-frame.css carries the variance). */
+  private _setConnectionHeadCovered(covered: boolean): void {
+    const head = this._connectionHead?.element
+    if (head === undefined) return
+    if (covered) head.dataset.covered = 'true'
+    else delete head.dataset.covered
   }
 
   /**
@@ -11478,6 +11545,8 @@ export class TerminalContent extends BasePaneContent {
     this._connectionHead = null
     this._inventoryOffer?.dispose()
     this._inventoryOffer = null
+    this._paneErrorCard?.dispose()
+    this._paneErrorCard = null
     this._connectionUnsub()
     this._connectionStore.dispose()
     this._openedUnsub()

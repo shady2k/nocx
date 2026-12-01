@@ -2033,4 +2033,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.status.manage': 'Проверить настройки агента',
   'editor.chip.agent': 'Отвечает агент {agent}. Открыть настройки агента.',
   'editor.chip.agentModel': 'Отвечает модель {model}. Открыть настройки агента.',
+  'pane.startFailedTitle': 'Этот терминал не запустился',
+  'pane.editConnection': 'Изменить подключение',
+  'pane.retry': 'Повторить',
 }

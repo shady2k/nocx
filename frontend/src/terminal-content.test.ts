@@ -26987,8 +26987,7 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).toHaveBeenCalledTimes(1)
-      expect(document.body.textContent ?? '').not.toContain('Terminal failed to start')
-      expect(document.querySelector('.pane-error')).toBeNull()
+      expect(document.querySelector('[data-testid="pane-start-error"]')).toBeNull()
       expect(tab).toBeTruthy()
     } finally {
       teardown()
@@ -27014,9 +27013,111 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).not.toHaveBeenCalled()
-      expect(tab.pane.querySelector('.pane-error')?.textContent).toContain(
-        'Terminal failed to start',
+      // ONE KIT SURFACE, and the message is the backend's own words inside it:
+      // the pane no longer prints a `<pre>` of its own making (nocx-61bl1).
+      const card = tab.pane.querySelector('[data-testid="pane-start-error"]')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-band')).toBe('')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card?.textContent ?? '').toContain('This terminal did not start')
+      expect(card?.textContent ?? '').toContain('host is down')
+      expect(tab.pane.querySelector('pre')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane's start failure is ONE kit band (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The failure used to be a `<pre class="pane-error">`: a second vocabulary for
+// a condition every other surface states with a StatusCard, and one that gave
+// the person nothing to do. What is asserted here is the WIRING the card's own
+// unit test cannot see — which actions the pane offers, that the head's
+// duplicate line is covered, and that Retry really opens a session again.
+describe('a pane whose session will not start', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  it('offers the saved connection’s editor and the retry, and covers the head', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('system SSH cannot use the connection’s vault credential', -32603),
+    )
+    const edit = vi.fn()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onOpenHostSettings: edit },
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const labels = [...card!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Edit connection', 'Retry'])
+      // ONE FAILURE, ONE SURFACE: the head's line says the same thing in a
+      // second red shape under the band, so it gives way to it.
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-covered')).toBe('true')
+
+      card!.querySelectorAll<HTMLButtonElement>('button')[0].click()
+      expect(edit).toHaveBeenCalledWith('ssh:prod')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers no editor when nothing can open one — a pane assembled without the hook', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const labels = [...cardOf(tab.pane)!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Retry'])
+    } finally {
+      teardown()
+    }
+  })
+
+  it('retries the open and takes the card away when a session binds', async () => {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const { tab, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const retry = [...card!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
       )
+      expect(retry).toBeDefined()
+      retry!.click()
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      await vi.waitFor(() => expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull())
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
     } finally {
       teardown()
     }
@@ -27058,9 +27159,9 @@ describe('a first SSH open with no session channel', () => {
         client,
       )
       try {
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
         if (when === 'after') offerReconnect()
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
 
         const head = tab.pane.querySelector('[data-testid="connection-head"]')
         const button = head?.querySelector('button')
@@ -27078,7 +27179,7 @@ describe('a first SSH open with no session channel', () => {
         Object.defineProperty(area, 'clientWidth', { configurable: true, value: 960 })
         content.viewportChanged({ width: 960, height: 560 })
         await vi.waitFor(() => expect(replacement.sendResize).toHaveBeenCalled())
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
       } finally {
         teardown()
       }

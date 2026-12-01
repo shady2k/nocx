@@ -108,6 +108,10 @@
     {
       "test": "e2e:e2e/ask-about-full-screen-program.spec.ts › asking about a full-screen program without leaving it (nocx-7l4ex) › freezes, answers twice with one composer, thaws, and quits normally",
       "bead": "nocx-oalo1.6.21"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › a healthy host paints blocks without raw fallback, including a repeat open at 50 ms RTT (Q10)",
+      "bead": "nocx-oalo1.26"
     }
   ]
 }

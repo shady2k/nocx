@@ -29,10 +29,18 @@
  * Every assertion is on an observable state — the offer's button, the dialog's
  * title, the editor, the command's own block — and never on a duration.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { appReadyForInput, test, expect, resolveBackend, type Page } from './harness'
+import {
+  appReadyForInput,
+  endDaemonsUnder,
+  expect,
+  resolveBackend,
+  test,
+  type Page,
+} from './harness'
 import { rpc, startSshd, stopSshd, type SshdFixture } from './sshd-fixture'
 import { readStand } from './stand'
 
@@ -103,13 +111,32 @@ function recoveryButton(pane: ReturnType<typeof paneOf>) {
   return pane.locator(HEAD).getByRole('button', { name: /^(Reconnect|Retry shell)$/ })
 }
 
+/**
+ * Short disposable parent for `remoteHome`, mirroring `first-command-completes.spec.ts`.
+ *
+ * macOS `$TMPDIR` resolves under `/private/var/folders/.../T/` (~49 bytes before
+ * the temp dir name), which pushes `<remoteHome>/.nocx/run/<gen>-<hash>.sock`
+ * past the 103-byte `sun_path` limit in `internal/helper/endpoint/endpoint.go`
+ * (`ErrPathTooLong`). Using `/tmp` on darwin keeps the canonical `/private/tmp`
+ * socket path around 77 bytes while `realpathSync.native` keeps it aligned with
+ * process command lines for `endDaemonsUnder`.
+ */
+function disposableTempRoot(): string {
+  return process.platform === 'darwin' ? '/tmp' : tmpdir()
+}
+
 test.describe('first SSH connection: trust the key, then recover in the tab', () => {
   test('trusting the key, choosing Helper in the original tab, then reopening with the saved method', async ({
     page,
   }) => {
+    test.setTimeout(180_000)
     // The far helper prunes other generations from its home. Give it a
-    // separate home so it cannot remove the stand's local helper.
-    const remoteHome = mkdtempSync(path.join(readStand().home, 'ssh-first-connect-'))
+    // separate, canonical home outside the stand's own home so it cannot
+    // remove the stand's local helper and `endDaemonsUnder` matches the
+    // resolved path on macOS too.
+    const remoteHome = realpathSync.native(
+      mkdtempSync(path.join(disposableTempRoot(), 'nocx-ssh-first-connect-')),
+    )
     let fixture: SshdFixture | null = null
     let profileId: string | null = null
     try {
@@ -205,7 +232,15 @@ test.describe('first SSH connection: trust the key, then recover in the tab', ()
       try {
         if (fixture !== null) await stopSshd(fixture)
       } finally {
-        rmSync(remoteHome, { recursive: true, force: true })
+        // The far helper daemon is detached by design (D1) and survives
+        // `stopSshd`, so stop it before removing `remoteHome` — and keep
+        // retries on `rmSync` for any exiting shell writing its last byte
+        // under `remoteHome` (nocx-mark6, ALX-2266).
+        try {
+          await endDaemonsUnder(remoteHome)
+        } finally {
+          rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+        }
       }
     }
   })

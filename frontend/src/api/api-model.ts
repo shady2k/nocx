@@ -304,13 +304,6 @@ export function hasBodyText(response: ApiResponse): boolean {
   return !response.binary && response.text !== ''
 }
 
-/** Milliseconds as the run list shows them: whole ones under a second so a
- *  column of runs lines up, seconds above it so a slow call reads as slow. */
-export function formatElapsed(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
-  return `${Math.round(ms)}ms`
-}
-
 /** Bytes as the run list shows them. Never a claim about what the server
  *  holds — `size` is what was read and kept. */
 export function formatSize(bytes: number): string {

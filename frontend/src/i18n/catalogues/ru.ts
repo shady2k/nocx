@@ -250,7 +250,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.connection.savedAs': 'как подключение.',
   'terminal.connection.saveFailed': 'Не удалось сохранить подключение:',
 
-  // ── The block's elapsed time (frontend/src/scrollback/elapsed.ts) ──────
+  // ── Shared elapsed time (frontend/src/ui/format-time.ts + i18n/kit-labels.ts) ──
   // The units only: the figures keep the formatter's own spelling, so a
   // Russian header reads "43 мин 8 с" beside an English one's "43m 8s".
   'scrollback.duration.ms': '{value} мс',

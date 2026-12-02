@@ -44,7 +44,7 @@ import type { CommandAuthor } from '../command-ledger'
 import { createAnswerBody, type AnswerBody } from './answer-body'
 import { toolCallTitle } from './tool-call-title'
 import { paintShellInto } from './shell-paint'
-import { personMessageLabels, secretChipTitles } from '../i18n/kit-labels'
+import { elapsedLabels, personMessageLabels, secretChipTitles } from '../i18n/kit-labels'
 import { decorateLinks } from '../terminal-links/decorate'
 import { cwdLabel } from '../cwd-label'
 import { createBadge } from '../ui/badge-element'
@@ -78,7 +78,7 @@ import {
   type PromptContextFacts,
 } from '../ui/prompt-context'
 import { t } from '../i18n/locale-model'
-import { formatElapsed } from './elapsed'
+import { formatElapsed, formatExactMs } from '../ui/format-time'
 import { appendAgentFacts, type AgentUsage } from './agent-facts'
 // ── Clipboard helper ────────────────────────────────────────────────────────
 
@@ -829,16 +829,10 @@ function div(className: string, ...children: (string | HTMLElement)[]): HTMLElem
  *  (spec 2026-09-15 §1.7 round 3). It is `_startTicker`'s running-header
  *  threshold: below it there is no duration meta and no separator at all,
  *  which is the absence of a figure rather than a string the formatter could
- *  return. The FIGURES themselves are `formatElapsed`'s (./elapsed), one
+ *  return. The FIGURES themselves are `formatElapsed`'s (../ui/format-time), one
  *  wording for a running and a finished block — "167m 36s" was the second
  *  wording's own answer to a long run (nocx-ouru5.1.7). */
 const DURATION_FLOOR_MS = 100
-
-/** The exact figure the header's tenths rounds away — a hover/title value
- *  only, never the header's own text (spec 2026-09-15 §1.7). */
-function formatDurationTitle(ms: number): string {
-  return `${ms.toFixed(0)}ms`
-}
 
 // ── The header's right-hand group and the block's outcome: one owner ───────
 
@@ -855,7 +849,7 @@ function formatDurationTitle(ms: number): string {
  *  tabular column across blocks. */
 function durationMeta(text: string, titleMs?: number): HTMLSpanElement {
   const opts: MetaOptions = { tone: 'muted', column: 'duration', size: 'terminal' }
-  if (titleMs !== undefined) opts.title = formatDurationTitle(titleMs)
+  if (titleMs !== undefined) opts.title = formatExactMs(titleMs)
   return createMeta([text], opts)
 }
 
@@ -908,7 +902,9 @@ export function settleBlockOutcome(
   const chips: Element[] = []
   for (const slot of rules.chips) {
     if (slot === 'duration') {
-      if (durationMs !== null) chips.push(durationMeta(formatElapsed(durationMs), durationMs))
+      if (durationMs !== null) {
+        chips.push(durationMeta(formatElapsed(durationMs, elapsedLabels()), durationMs))
+      }
       continue
     }
     const spec = rules.terminal(outcome)
@@ -3259,7 +3255,7 @@ export class BlockManager {
       const elapsed = this._now() - started
       if (elapsed < DURATION_FLOOR_MS) return
       if (meta) {
-        updateMeta(meta, [formatElapsed(elapsed)], {
+        updateMeta(meta, [formatElapsed(elapsed, elapsedLabels())], {
           tone: 'muted',
           column: 'duration',
           size: 'terminal',
@@ -3268,7 +3264,7 @@ export class BlockManager {
       }
       const before = right.querySelector('[data-block-control], [data-block-actions]')
       right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
-      meta = durationMeta(formatElapsed(elapsed))
+      meta = durationMeta(formatElapsed(elapsed, elapsedLabels()))
       right.insertBefore(meta, before)
     }
     // A hidden tab gains nothing from repainting ten times a second — this

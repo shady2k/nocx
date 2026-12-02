@@ -58,6 +58,67 @@ export function formatDuration(ms: number): string {
   return restMinutes === 0 ? `${hours} h` : `${hours} h ${restMinutes} min`
 }
 
+/** Localized unit templates for `formatElapsed`. Passed from
+ *  `i18n/kit-labels.ts` because `ui/` never imports the i18n layer (Rule 8,
+ *  ADR-0014). Defaults to the compact English wording when omitted. */
+export interface ElapsedLabels {
+  readonly ms: (value: number) => string
+  readonly seconds: (value: string) => string
+  readonly minutes: (minutes: number, seconds: number) => string
+  readonly hours: (hours: number, minutes: number) => string
+  readonly days: (days: number, hours: number) => string
+}
+
+const DEFAULT_ELAPSED_LABELS: ElapsedLabels = {
+  ms: (value) => `${value}ms`,
+  seconds: (value) => `${value}s`,
+  minutes: (minutes, seconds) => `${minutes}m ${seconds}s`,
+  hours: (hours, minutes) => `${hours}h ${minutes}m`,
+  days: (days, hours) => `${days}d ${hours}h`,
+}
+
+/** Compact elapsed time — the ONE formatter for command blocks (running or
+ *  finished), the connection head, recall detail, and API run timings
+ *  (nocx-ouru5.1.7, ALX-2542).
+ *
+ *  Under a second: whole milliseconds ("27ms"), because "0.0s" says the
+ *  measurement never happened (spec 2026-09-15 §1.7 round 3). Under a minute:
+ *  tenths of a second ("12.8s"). Above that: minutes+seconds, hours+minutes,
+ *  days+hours, rounded down so no unit ever holds a value the unit above it
+ *  carries. Empty for non-finite or negative spans rather than "NaNm". */
+export function formatElapsed(ms: number, labels: ElapsedLabels = DEFAULT_ELAPSED_LABELS): string {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  if (ms < SECOND && Math.round(ms) < SECOND) return labels.ms(Math.round(ms))
+  if (ms < MINUTE && Number((ms / SECOND).toFixed(1)) < 60) {
+    return labels.seconds((ms / SECOND).toFixed(1))
+  }
+  ms = Math.max(ms, MINUTE)
+  const minutes = Math.floor(ms / MINUTE)
+  if (ms < HOUR) return labels.minutes(minutes, Math.floor((ms % MINUTE) / SECOND))
+  const hours = Math.floor(ms / HOUR)
+  if (ms < DAY) return labels.hours(hours, minutes % 60)
+  return labels.days(Math.floor(ms / DAY), hours % 24)
+}
+
+/** Exact rounded millisecond figure for hover titles — owned here so no
+ *  surface formats `${ms.toFixed(0)}ms` by hand. */
+export function formatExactMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  return `${ms.toFixed(0)}ms`
+}
+
+/** Stopwatch clock (`m:ss`, or `h:mm:ss` once an hour is reached) for live
+ *  wait states in ConnectionHead (`opening`, `stalled`, `reconnecting`).
+ *  Clamps negative clock skew and non-finite inputs to `0:00`. */
+export function formatClock(ms: number): string {
+  const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / SECOND)) : 0
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours > 0) return `${hours}:${two(minutes)}:${two(seconds)}`
+  return `${minutes}:${two(seconds)}`
+}
+
 /**
  * When something happened, against a clock the caller supplies.
  *

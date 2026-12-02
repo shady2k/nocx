@@ -16,6 +16,7 @@ import type { BlockReceiptLabels } from '../ui/block-receipt'
 import type { PersonMessageLabels } from '../ui/person-message'
 import type { FileReadoutLabels } from '../ui/file-readout'
 import type { FolderPickerLabels } from '../ui/folder-picker'
+import type { ElapsedLabels } from '../ui/format-time'
 
 export const collisionLabels = (): CollisionLabels => ({
   title: t('kit.collision.title', 'File already exists'),
@@ -85,4 +86,15 @@ export const folderPickerLabels = (): FolderPickerLabels => ({
   upOne: t('kit.folderPicker.upOne', 'Up one level'),
   contents: t('kit.folderPicker.contents', 'Folder contents'),
   empty: t('kit.folderPicker.empty', 'This folder is empty'),
+})
+
+/** Localized unit templates for `formatElapsed` (ui/format-time.ts). */
+export const elapsedLabels = (): ElapsedLabels => ({
+  ms: (value) => t('scrollback.duration.ms', '{value}ms', { value }),
+  seconds: (value) => t('scrollback.duration.seconds', '{value}s', { value }),
+  minutes: (minutes, seconds) =>
+    t('scrollback.duration.minutes', '{minutes}m {seconds}s', { minutes, seconds }),
+  hours: (hours, minutes) =>
+    t('scrollback.duration.hours', '{hours}h {minutes}m', { hours, minutes }),
+  days: (days, hours) => t('scrollback.duration.days', '{days}d {hours}h', { days, hours }),
 })

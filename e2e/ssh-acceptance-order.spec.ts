@@ -255,17 +255,23 @@ async function runAtComposer(page: Page, line: string): Promise<void> {
   await editor.press('Enter')
 }
 
-/** The head's printed duration in milliseconds, from `Connected · X.Y s`. */
+/** The head's printed duration in milliseconds, from `Connected · <formatElapsed>`. */
 function connectedMs(text: string): number {
-  // The head's clock is the observation's own stateMs plus the time since it
-  // was observed; a clock that is a hair ahead prints a small negative number
-  // (`Connected · -0.2 s`), which reads as "just now" and is floored to zero
-  // rather than treated as a missing duration.
-  const match = /Connected · (-?\d+(?:\.\d+)?) s/.exec(text)
-  if (match === null) {
+  const after = /Connected · ([^·]+)/.exec(text)?.[1]?.trim()
+  if (after === undefined) {
     throw new Error(`the head does not print a Connected duration: ${JSON.stringify(text)}`)
   }
-  return Math.max(0, Math.round(Number(match[1]) * 1000))
+  const msMatch = /^(\d+)ms$/.exec(after)
+  if (msMatch !== null) return Number(msMatch[1])
+  const secMatch = /^(\d+(?:\.\d+)?)s$/.exec(after)
+  if (secMatch !== null) return Math.round(Number(secMatch[1]) * 1000)
+  const minMatch = /^(\d+)m (\d+)s$/.exec(after)
+  if (minMatch !== null) return (Number(minMatch[1]) * 60 + Number(minMatch[2])) * 1000
+  const hourMatch = /^(\d+)h (\d+)m$/.exec(after)
+  if (hourMatch !== null) return (Number(hourMatch[1]) * 60 + Number(hourMatch[2])) * 60_000
+  const dayMatch = /^(\d+)d (\d+)h$/.exec(after)
+  if (dayMatch !== null) return (Number(dayMatch[1]) * 24 + Number(dayMatch[2])) * 3_600_000
+  throw new Error(`the head does not print a Connected duration: ${JSON.stringify(text)}`)
 }
 
 async function closeRow(

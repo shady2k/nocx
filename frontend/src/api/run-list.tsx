@@ -43,6 +43,7 @@ import type { ApiRun, ApiRunView } from './api-store'
 import { t, tPlural } from '../i18n/locale-model'
 import { secretChipTitles } from '../i18n/kit-labels'
 import { TimingBar } from './timing-bar'
+import { formatElapsed } from '../ui/format-time'
 import {
   type ApiCertificate,
   type ApiTimings,
@@ -52,7 +53,6 @@ import {
   certificateText,
   acceptedUntrusted,
   connectionRawText,
-  formatElapsed,
   formatSize,
   hasBodyText,
   isJSONResponse,

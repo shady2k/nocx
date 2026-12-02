@@ -95,6 +95,18 @@ export interface ToastOptions {
   /** A determinate measure the toast reports while it lasts — the download
    *  an update is fetching. Absent for every toast that is only a sentence. */
   progress?: ToastProgress
+  /**
+   * The EVENT this toast reports, when two of them can be about the same
+   * thing (nocx-aua3h). Raising a toast with a key evicts the toast already
+   * standing under that key, so a person reads the latest state once instead
+   * of a stack of superseded ones — a session that ended and then ended
+   * again, a retry that reports the same failure twice.
+   *
+   * `key` is a name, not a description: two callers that pass the same key
+   * are saying they report the same event. Keep it stable and derived from
+   * the thing (`session-lifecycle:<sessionId>`), never from the message.
+   */
+  key?: string
 }
 
 export interface Toast {
@@ -105,6 +117,8 @@ export interface Toast {
   link?: ToastLink
   actions?: ToastAction[]
   progress?: ToastProgress
+  /** The event this toast reports, when it can be superseded (nocx-aua3h). */
+  key?: string
 }
 
 /** Per-level auto-dismiss defaults, in ms. `0` is sticky — see the doc comment. */
@@ -134,11 +148,22 @@ const timers = new Map<number, ReturnType<typeof setTimeout>>()
 export function showToast(options: ToastOptions): number {
   const level = options.level ?? 'info'
   const duration = options.duration ?? DEFAULT_DURATION[level]
+  // ONE TOAST PER EVENT (nocx-aua3h): the key names what this toast is
+  // about, so a newer report of the same event replaces the older one rather
+  // than stacking beside it. The older toast's timer is cleared with it —
+  // dismissToast owns that, and leaving it would fire against an id no longer
+  // on screen.
+  if (options.key !== undefined) {
+    for (const standing of toastStore.filter((t) => t.key === options.key)) {
+      dismissToast(standing.id)
+    }
+  }
   const toast: Toast = {
     id: nextId++,
     message: options.message,
     level,
     duration,
+    ...(options.key !== undefined ? { key: options.key } : {}),
     ...(options.link ? { link: options.link } : {}),
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.progress ? { progress: options.progress } : {}),

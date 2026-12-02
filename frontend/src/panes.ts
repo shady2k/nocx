@@ -1707,6 +1707,10 @@ export class PaneManager {
       showToast({
         level: 'warning',
         message: t('app.restore.helperUpdateEnded', 'Session ended due to application update'),
+        // ONE SESSION, ONE LIFECYCLE NOTICE (nocx-aua3h): a restoration that
+        // reports the same session twice replaces its own line instead of
+        // stacking a second one about the same end.
+        key: `session-lifecycle:${recovery.sessionId}`,
       })
       void this.client.acknowledgeHelperUpdate(recovery.sessionId).catch((err: unknown) => {
         log.warn('nocx: could not acknowledge helper update recovery', {
@@ -1748,6 +1752,7 @@ export class PaneManager {
             'The session this tab was running has ended ({error}) — a new shell was started',
             { error: message },
           ),
+          key: `session-lifecycle:${entry.sessionId}`,
         })
         return null
       }

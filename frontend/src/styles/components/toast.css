@@ -8,6 +8,18 @@
 
 .ui-toast-host {
   position: fixed;
+  /* TOP RIGHT, UNDER THE STRIP (nocx-aua3h). The bottom-right corner is where
+     the composer's own controls live — `Run ▾` and the send arrow sit at the
+     trailing edge of the card — and a toast there covered the two buttons a
+     person presses to answer what it says. The panel's top edge is the tab
+     strip's height, so a toast lands beneath the tabs and never over them.
+
+     `--tab-height` is the strip's own row height (tokens.css), the same token
+     `.tabbar` reads. The bead named `--tabbar-height`, which this tree has
+     never declared; inventing a second name for one number is what the token
+     layer exists to prevent. */
+  top: calc(var(--tab-height) + var(--space-3));
+  bottom: auto;
   /* Past the activity bar, not merely inside the viewport: the rail is at the
      window's trailing edge and its bottom zone holds global actions — the API
      workbench and Settings — and a `danger` toast is sticky, so an overlap is
@@ -18,14 +30,18 @@
      rail is the surface that is always present and always holds global
      actions (nocx-u5zoc). */
   right: calc(var(--space-4) + var(--activity-bar-width));
-  bottom: var(--space-4);
   z-index: 300;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  /* A FIXED COLUMN, AND A STACK THAT AGREES ON ITS WIDTH (nocx-aua3h). The
+     host used to size itself to its widest toast and align the rest to the
+     right edge, so two notifications read as two different objects and a
+     one-clause message was a 340px tooltip while a long one was 560px. The
+     column is one measure now, and every card fills it. */
+  width: min(380px, calc(100vw - var(--space-8)));
+  align-items: center;
   gap: var(--space-2);
   pointer-events: none;
-  max-width: min(560px, calc(100vw - var(--space-8)));
 }
 
 /* The level tints the whole card rather than painting a stripe down one edge.
@@ -37,13 +53,16 @@
 .ui-toast {
   pointer-events: auto;
   display: flex;
-  align-items: flex-start;
+  /* ONE LINE, ONE BASELINE (nocx-aua3h). The icon disc and a one-line message
+     were top-aligned against each other and the message carried a 3px optical
+     nudge to compensate; centring the row does the same job for one line and
+     reads correctly for three, which the nudge never did. */
+  align-items: center;
   gap: var(--space-3);
-  /* On the toast, not on the host: the host aligns its children to the right
-     edge, so a min-width there widens the invisible column and leaves the card
-     hugging its text. A one-clause message at 420px read as a tooltip rather
-     than as the app telling you something. */
-  min-width: 340px;
+  /* THE HOST OWNS THE MEASURE, the card fills it. A min-width here used to
+     hold the column wide while the card hugged its text; a fixed column and a
+     card that fills it is the same guarantee with one owner. */
+  width: 100%;
   box-sizing: border-box;
   padding: var(--space-4);
   padding-right: var(--space-3);
@@ -112,11 +131,8 @@
   flex: 1;
   font-size: var(--font-size-md);
   line-height: 1.5;
-  /* Optical centring against the icon disc: the first line of text and the
-     glyph share a baseline instead of the text starting a pixel high. */
-  padding-top: 3px;
   /* A backend error can arrive as one unbroken token (a path, a base64 blob).
-     Without this it widens the toast past its max and clips. */
+     Without this it widens the toast past its fixed column and clips. */
   overflow-wrap: anywhere;
 }
 

@@ -999,6 +999,10 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
           expect(showToastMock).toHaveBeenCalledWith({
             level: 'warning',
             message: 'Session ended due to application update',
+            // ONE SESSION, ONE LIFECYCLE NOTICE (nocx-aua3h): the key is the
+            // event, so a second report about the same session replaces this
+            // line instead of stacking beside it.
+            key: `session-lifecycle:${'b'.repeat(32)}`,
           }),
         )
         await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
@@ -1056,6 +1060,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       expect(showToastMock).toHaveBeenCalledWith({
         level: 'warning',
         message: 'Session ended due to application update',
+        key: `session-lifecycle:${sessionId}`,
       }),
     )
     await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))

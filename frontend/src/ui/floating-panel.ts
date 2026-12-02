@@ -54,12 +54,13 @@ export const MIN_PANEL_WIDTH_PX: Record<FloatingPanelVariant, number> = {
   // (narrower than recall's command lines).
   secret: 480,
   grant: 360,
+  model: 420,
 }
 
 /** The surfaces that float over the editor — one shell, one layout per
  *  surface. The secret picker and grant list join the completion dropdown
  *  and recall overlay as variants of the same primitive. */
-export type FloatingPanelVariant = 'completion' | 'recall' | 'secret' | 'grant'
+export type FloatingPanelVariant = 'completion' | 'recall' | 'secret' | 'grant' | 'model'
 
 /** One row the kit draws. Deliberately a display subset of whatever the
  *  variant's domain object is: the variant maps candidates/entries to rows
@@ -92,6 +93,7 @@ export interface FloatingPanelRow {
    *  different section (the history group in a mixed completion list). The
    *  variant DECIDES sections; the primitive renders the caption. */
   readonly group?: string
+  readonly checked?: boolean
 }
 
 export interface FloatingPanelCallbacks {
@@ -263,12 +265,18 @@ export class FloatingPanel {
     this._open = true
     this.root.dataset.open = 'true'
     this.attachDismissListeners()
-    this.root.replaceChildren()
-
-    for (const el of opts.before ?? []) this.root.appendChild(el)
+    const keepChrome = this.variant === 'model' && this.listEl !== null
+    if (!keepChrome) {
+      this.root.replaceChildren()
+      for (const el of opts.before ?? []) this.root.appendChild(el)
+    }
 
     const list = document.createElement('div')
     list.className = 'ui-floating-panel__list'
+    if (this.variant === 'model') {
+      list.setAttribute('role', 'listbox')
+      list.setAttribute('aria-label', this.root.getAttribute('aria-label') ?? '')
+    }
     let prevGroup: string | undefined
     const rows = opts.rows
     for (let i = 0; i < rows.length; i++) {
@@ -286,12 +294,14 @@ export class FloatingPanel {
       prevGroup = r.group
       list.appendChild(this.renderRow(r, i, i === opts.selectedIndex))
     }
-    this.root.appendChild(list)
+    if (keepChrome) {
+      this.listEl?.replaceWith(list)
+    } else {
+      this.root.appendChild(list)
+      for (const el of opts.after ?? []) this.root.appendChild(el)
+      if (opts.footer) this.root.appendChild(this.renderFooter(opts.footer))
+    }
     this.listEl = list
-
-    for (const el of opts.after ?? []) this.root.appendChild(el)
-
-    if (opts.footer) this.root.appendChild(this.renderFooter(opts.footer))
 
     // The width cache key: the row content that decides the widest row. The
     // selection index is deliberately not part of it — cycling through the
@@ -363,7 +373,11 @@ export class FloatingPanel {
    * so the panel never runs off the editor's right edge.
    */
   private applyGeometry(anchorLeft: number | null | undefined): void {
-    const cap = Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
+    const parentWidth = this.root.parentElement?.clientWidth || window.innerWidth
+    const cap =
+      this.variant === 'model'
+        ? Math.min(MIN_PANEL_WIDTH_PX.model, parentWidth, window.innerWidth * 0.9)
+        : Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
     // One measurement per rendered list: the width is stable for the life
     // of one open list (the owner's "every Tab press makes the window
     // narrower"). A selection change re-renders the same rows and must not
@@ -385,8 +399,6 @@ export class FloatingPanel {
       this.root.style.left = ''
       return
     }
-    const parent = this.root.parentElement
-    const parentWidth = parent?.clientWidth ?? window.innerWidth
     const width = this.root.offsetWidth
     const left = Math.max(0, Math.min(anchorLeft, Math.max(0, parentWidth - width)))
     this.root.style.left = `${left}px`
@@ -506,7 +518,7 @@ export class FloatingPanel {
     const rowEl = document.createElement('div')
     rowEl.className = 'ui-collection-row ui-floating-panel__row'
     rowEl.setAttribute('role', 'option')
-    rowEl.setAttribute('aria-selected', String(selected))
+    rowEl.setAttribute('aria-selected', String(r.checked ?? (this.variant !== 'model' && selected)))
     if (selected) rowEl.dataset.selected = 'true'
 
     const info = document.createElement('div')
@@ -525,8 +537,11 @@ export class FloatingPanel {
       rowEl.addEventListener('mouseenter', () => this.callbacks.onHover?.(index))
       rowEl.addEventListener('mousedown', (e) => {
         e.preventDefault()
-        this.callbacks.onPick?.(index)
+        if (this.variant !== 'model') this.callbacks.onPick?.(index)
       })
+      if (this.variant === 'model') {
+        rowEl.addEventListener('click', () => this.callbacks.onPick?.(index))
+      }
     }
     return rowEl
   }

@@ -15,6 +15,7 @@ var (
 	OpAgentCancel                     = methodHandle("agent.cancel")
 	OpAgentEmitting                   = methodHandle("agent.emitting")
 	OpAgentLaneInteractivity          = methodHandle("agent.laneInteractivity")
+	OpAgentNewChat                    = methodHandle("agent.newChat")
 	OpAgentRules                      = methodHandle("agent.rules")
 	OpAgentRulesDelete                = methodHandle("agent.rules.delete")
 	OpAgentRulesSet                   = methodHandle("agent.rules.set")

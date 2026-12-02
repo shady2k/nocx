@@ -270,6 +270,15 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
   },
   // ── assistant and agent
   {
+    methods: ['agent.newChat'],
+    origin: 'person',
+    report: {
+      kind: 'action-toast',
+      where: 'the Ask composer: a warning toast for the failed chat change',
+      retry: 'New chat or the same model choice',
+    },
+  },
+  {
     methods: [
       'agent.ask',
       'agent.approve',

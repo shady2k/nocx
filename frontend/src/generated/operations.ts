@@ -105,6 +105,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 300000,
     answerMs: null,
   },
+  'agent.newChat': {
+    waiting: 'Starting a new chat',
+    row: 'past-wait',
+    expired: 'outcome-unknown',
+    merge: 'none',
+    domain: 'session',
+    turnMs: 30000,
+    maxMs: 30000,
+    answerMs: null,
+  },
   'agent.rules': {
     waiting: 'Saving the agent rules',
     row: 'past-wait',

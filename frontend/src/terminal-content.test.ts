@@ -18835,6 +18835,26 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const client = makeClient()
     const state = { answering: initial, asks: 0 }
     client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agentRecords.catalogue') {
+        return Promise.resolve({
+          agents: [
+            {
+              id: 'openrouter',
+              models: [
+                { id: 'm-a', name: 'Model A' },
+                { id: 'm-b', name: 'Model B' },
+              ],
+            },
+          ],
+        })
+      }
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'm-a' })
+      }
+      if (method === 'agent.newChat') {
+        state.answering = { ...state.answering, model: 'm-b', chatActive: false }
+        return Promise.resolve({ ok: true })
+      }
       if (method === 'agent.status') {
         state.asks += 1
         return Promise.resolve({
@@ -18908,7 +18928,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
@@ -18919,14 +18939,14 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       switchToAsk(content) // the switch is a toggle
       expect(chipsOf(content)).toEqual([])
     } finally {
       teardown()
     }
   })
-  it('shows the grant chip only while the target is Ask', async () => {
+  it('keeps an empty grant hidden in Run and Ask', async () => {
     const { client } = statusClient(READY_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
@@ -18935,8 +18955,8 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       expect(grant.style.display).toBe('none')
 
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      expect(grant.style.display).toBe('')
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      expect(grant.style.display).toBe('none')
 
       switchToAsk(content)
       expect(grant.style.display).toBe('none')
@@ -18950,17 +18970,16 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       const left = editorOf(content).root.querySelector<HTMLElement>('.nocx-editor-controls')!
       const children = [...left.children]
       const grant = left.querySelector<HTMLElement>('[data-control="grant"]')!
       const visibleModels = chipEls(content)
-      expect(visibleModels).toHaveLength(2)
+      expect(visibleModels).toHaveLength(1)
       expect(visibleModels.every((chip) => children.indexOf(chip) < children.indexOf(grant))).toBe(
         true,
       )
-      const chips = children.filter((child) => child.hasAttribute('data-control'))
-      expect(chips[chips.length - 1]).toBe(grant)
+      expect(grant.nextElementSibling?.getAttribute('data-control')).toBe('clear-grant')
     } finally {
       teardown()
     }
@@ -19003,7 +19022,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     }
   })
 
-  it('opens agent settings from either ready chip', async () => {
+  it('selects a model for this Ask composer through the inline panel', async () => {
     const opened: string[] = []
     const { client } = statusClient(READY_ANSWERING)
     const { content, teardown } = await mountTerminal(
@@ -19017,10 +19036,131 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     )
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      clickChip(content, 'openrouter')
-      clickChip(content, 'm-a')
-      expect(opened).toEqual(['agent-installed', 'agent-installed'])
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      clickChip(content, 'openrouter · m-a')
+      const editor = editorOf(content)
+      const modelRow = () =>
+        [...editor.root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+          (row) => row.textContent === 'Model B',
+        )
+      await vi.waitFor(() => expect(modelRow()).toBeDefined())
+      modelRow()?.click()
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-b']))
+      expect(client.dispatcher.call).toHaveBeenCalledWith(
+        'agent.newChat',
+        expect.objectContaining({ model: 'm-b' }),
+      )
+      expect(opened).toEqual([])
+    } finally {
+      teardown()
+    }
+  })
+
+  const newChatButton = (content: TerminalContent) =>
+    editorOf(content).root.querySelector<HTMLButtonElement>('[data-control="new-chat"]')!
+
+  function submitFromComposer(content: TerminalContent) {
+    const editor = editorOf(content)
+    editor.insertText('Which model will answer?')
+    viewOf(editor).contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+  }
+
+  it.each(['failed', 'cancelled', 'completed'] as const)(
+    'uses the durable chat status after a %s first turn',
+    async (terminalState) => {
+      const { client, state } = statusClient({ ...READY_ANSWERING, chatActive: false })
+      const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      try {
+        content.setVisible(true)
+        switchToAsk(content)
+        await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+        expect(newChatButton(content).style.display).toBe('none')
+
+        submitFromComposer(content)
+        await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+        expect(newChatButton(content).disabled).toBe(true)
+
+        const notify = client.dispatcher.subscribe.mock.calls.find(
+          ([method]) => method === 'agent.runState',
+        )?.[1] as ((params: unknown) => void) | undefined
+        expect(notify).toBeDefined()
+        const reads = state.asks
+        const chatActive = terminalState === 'completed'
+        state.answering = { ...READY_ANSWERING, chatActive }
+        notify!({ runId: 42, entryId: 'entry-42', state: terminalState })
+        await vi.waitFor(() => {
+          expect(state.asks).toBeGreaterThan(reads)
+          expect(newChatButton(content).style.display).toBe(chatActive ? '' : 'none')
+          expect(newChatButton(content).disabled).toBe(false)
+        })
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('submits to the current chat when starting a new chat was refused', async () => {
+    const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
+    const call = client.dispatcher.call.getMockImplementation()!
+    let rejectNewChat!: (error: Error) => void
+    const pending = new Promise<never>((_resolve, reject) => {
+      rejectNewChat = reject
+    })
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.newChat' ? pending : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+      newChatButton(content).click()
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(true))
+      submitFromComposer(content)
+      rejectNewChat(new Error('Could not start a new chat'))
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        ),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it('reads the new chat after a pending status of the previous chat settles', async () => {
+    const previousChat = { ...READY_ANSWERING, chatActive: true }
+    const { client, state } = statusClient(previousChat)
+    const call = client.dispatcher.call.getMockImplementation()!
+    let settlePreviousRead!: (status: AgentStatusResult) => void
+    const staleStatus = new Promise<AgentStatusResult>((resolve) => {
+      settlePreviousRead = resolve
+    })
+    let previousReadInFlight = false
+    const joinedStatus = vi.fn(() => staleStatus)
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.status' && previousReadInFlight ? joinedStatus() : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+
+      previousReadInFlight = true
+      content.setVisible(false)
+      content.setVisible(true)
+      await vi.waitFor(() => expect(joinedStatus).toHaveBeenCalled())
+      newChatButton(content).click()
+      await vi.waitFor(() => expect(state.answering.chatActive).toBe(false))
+
+      previousReadInFlight = false
+      settlePreviousRead({ answering: previousChat, message: null })
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe('none'))
+      expect(chipsOf(content)).toEqual(['openrouter · m-b'])
     } finally {
       teardown()
     }
@@ -19043,7 +19183,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       // the person comes back to the composer.
       state.answering = READY_ANSWERING
       content.setVisible(true)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
@@ -19059,7 +19199,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       )
       state.answering = READY_ANSWERING
       client._fireReconnect()
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
@@ -19085,7 +19225,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       state.answering = READY_ANSWERING
       notifyAiConfigChanged()
 
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       expect(state.asks).toBe(before + 1)
     } finally {
       teardown()
@@ -19115,7 +19255,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       content.setVisible(false)
       const before = state.asks
       notifyAiConfigChanged()
@@ -19132,7 +19272,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     content.setVisible(true)
     switchToAsk(content)
-    await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+    await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     const before = state.asks
     teardown()
     notifyAiConfigChanged()
@@ -19186,11 +19326,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
         message: null,
       })
       pending[1](body(READY_ANSWERING)) // the newer ask answers FIRST
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       pending[0](body(NOT_INSTALLED_ANSWERING)) // the older ask answers LAST
       await Promise.resolve()
       await Promise.resolve()
-      expect(chipsOf(content)).toEqual(['openrouter', 'm-a'])
+      expect(chipsOf(content)).toEqual(['openrouter · m-a'])
     } finally {
       teardown()
     }
@@ -24323,8 +24463,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       // person took back the narrowing, not the attachment.
       chip!.click()
       document.querySelector<HTMLButtonElement>('[data-action="dismiss-grant"]')!.click()
-      expect(chip?.textContent).toContain('· 0')
-      expect(chip?.textContent).toContain('+ screen')
+      expect(chip?.style.display).toBe('none')
       expect(rows[1].dataset.granted).toBeUndefined()
       await submitQuestion(content, client, 'and the whole screen?')
       const second = client.dispatcher.call.mock.calls.filter(

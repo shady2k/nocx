@@ -65,7 +65,11 @@ async function expectGranted(page: Page, commands: string[]): Promise<void> {
     commands.length === 0 ? 'default' : 'chosen',
     { timeout: 10_000 },
   )
-  await expect(page.locator(GRANT_CHIP)).toContainText(`· ${commands.length}`)
+  if (commands.length === 0) {
+    await expect(page.locator(GRANT_CHIP)).toBeHidden()
+  } else {
+    await expect(page.locator(GRANT_CHIP)).toHaveText(`Marked · ${commands.length}`)
+  }
   expect(await grantedCommands(page)).toEqual(commands)
 }
 

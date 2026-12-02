@@ -23,6 +23,10 @@
         "agentId": {
           "type": ["string", "null"]
         },
+        "chatActive": {
+          "type": "boolean",
+          "description": "True when this chat has a model pin."
+        },
         "model": {
           "type": ["string", "null"]
         }

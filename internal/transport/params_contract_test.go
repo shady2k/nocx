@@ -443,6 +443,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"agent.laneInteractivity": {
 			[]byte(`{"sessionId":"session-1","bufferKind":"normal"}`),
 		},
+		"agent.newChat": {
+			[]byte(`{"sessionId":"session-1"}`),
+			[]byte(`{"sessionId":"session-1","model":null}`),
+			[]byte(`{"sessionId":"session-1","model":""}`),
+			[]byte(`{"sessionId":"session-1","model":"provider/model"}`),
+		},
 		"agent.runResolved": {
 			[]byte(`{"requestId":"request-1","outcome":"failed","error":"run failed"}`),
 		},
@@ -909,6 +915,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		probes = append(probes, map[string][][]byte{
 			// uistate.set carries the panel's WIDTH and nothing else
 			// (ADR-x7cvh8e1): the old window-wide pair is refused.
+			"agent.newChat": {
+				[]byte(`{"model":"provider/model"}`),
+				[]byte(`{"sessionId":" ","model":null}`),
+				[]byte(`{"sessionId":"session-1","model":42}`),
+				[]byte(`{"sessionId":"session-1","agentId":"pi"}`),
+			},
 			"uistate.set": {
 				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":""}`),
 				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":""}`),

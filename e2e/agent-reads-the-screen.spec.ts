@@ -334,20 +334,12 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
       })
       .toBe(true)
 
-    // The question is raised over the still-running command. The renderer
-    // freezes its current frame for the overlay and automatically attaches
-    // the owning block id; no person mark or copied rows are involved.
+    // The shell already returned to the prompt, so the chord switches the
+    // inline composer to Ask. Its capture attaches the background program's
+    // screen without adding a manual mark.
     await page.keyboard.press('ControlOrMeta+Enter')
-    // The chip is a count in a narrow row, so the sentence lives in its
-    // accessible name and the visible label carries the short form
-    // (nocx-hp8p2.5). Both are asserted: the name is what a screen reader
-    // says, the label is what the row shows.
-    await expect(page.locator('[data-control="grant"]')).toHaveAttribute(
-      'aria-label',
-      /frozen screen attached automatically/,
-      { timeout: 10_000 },
-    )
-    await expect(page.locator('[data-control="grant"]')).toContainText('+ screen')
+    await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent')
+    await expect(page.locator('[data-control="grant"]')).toBeHidden()
 
     // ── The question ─────────────────────────────────────────────────────
     // Two model responses, because a real tool-calling run is two: the
@@ -442,10 +434,7 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
         .locator('.pane.active .cmd-block.cmd-block-running')
         .filter({ hasText: 'put-marker-on-screen.sh' }),
     ).toHaveCount(0, { timeout: 20_000 })
-    await expect(page.locator('[data-control="grant"]')).not.toHaveAttribute(
-      'aria-label',
-      /frozen screen attached automatically/,
-    )
+    await expect(page.locator('[data-control="grant"]')).toBeHidden()
 
     // 4. And the model was told the marker by the TOOL and by nothing else.
     //    This run sent two requests: the first carries the system prompt and

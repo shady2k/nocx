@@ -168,6 +168,7 @@ var schemaLadder = []migrationStep{
 	{from: 23, to: 24, apply: migrateRetireSkillChecks23to24, schemaDigest: "69be96d0a97bf1670d22fd1bf49539684180982f01e20b98844036c3b77afbb4"},
 	{from: 24, to: 25, apply: migrateAgentConversations24to25, schemaDigest: "c7eb610c7ddff12d6536027e7ef6259b309efae06f0776de30e49f5d05fafdb1"},
 	{from: 25, to: 26, apply: migrateAddPaneProfileAndRoute25to26, schemaDigest: "0b43756d354e3d951067c39c514c271f59d06846171a40df411831606453760a"},
+	{from: 26, to: 27, apply: migrateAgentChats26to27, schemaDigest: "44bf93a28a02e385c54693b88f705101026e3ff8866a16d40b3f4abd0d566060"},
 }
 
 // validateLadder validates the shipped ladder against the current schema.
@@ -355,6 +356,7 @@ var schemaShapeDigests = map[int]string{
 	// Schema 26 adds the four nullable pane columns (saved connection id and the
 	// route it was opened at) to that released shape (nocx-oalo1.9.2).
 	25: "f0d74ceb12d413dbf2983606585a8ed90d09ac04988b5d21edf1f43f86961385",
+	26: "9a11408e11495fd747255d0527eec7055085a4cee9e37c09e0857487f4b7637c",
 }
 
 var historicalSchemaObjectNames = map[int]map[string]struct{}{
@@ -370,6 +372,7 @@ var historicalSchemaObjectNames = map[int]map[string]struct{}{
 	23: schema23ObjectNames(),
 	24: schema24ObjectNames(),
 	25: schema25ObjectNames(),
+	26: schema25ObjectNames(),
 }
 
 func schema14ObjectNames() map[string]struct{} {

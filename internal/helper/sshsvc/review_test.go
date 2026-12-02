@@ -11,12 +11,14 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
+	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/sshtest"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -70,15 +72,66 @@ func TestClosingAPaneOnAStalledConnectionReturns(t *testing.T) {
 	})
 }
 
+// observedClock tracks timer registrations and firings for the grace test.
+// After and Advance share a lock so the test can establish an ordering barrier.
+type observedClock struct {
+	*hostconntest.Clock
+	mu     sync.Mutex
+	calls  int
+	lastAt monoclock.Nanos
+}
+
+func (c *observedClock) After(d time.Duration) <-chan monoclock.Nanos {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if d > 0 {
+		c.lastAt = c.Clock.Now() + monoclock.Nanos(d)
+	} else {
+		c.lastAt = 0
+	}
+	return c.Clock.After(d)
+}
+
+func (c *observedClock) afterCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func (c *observedClock) latestPendingWithin(d time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.Clock.Now()
+	return c.lastAt > now && c.lastAt <= now+monoclock.Nanos(d)
+}
+
+func (c *observedClock) Advance(d time.Duration) {
+	c.advanceFiredLatest(d)
+}
+
+func (c *observedClock) advanceFiredLatest(d time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	limit := c.Clock.Now() + monoclock.Nanos(d)
+	fired := c.lastAt != 0 && c.lastAt <= limit
+	if fired {
+		c.lastAt = 0
+	}
+	c.Clock.Advance(d)
+	return fired
+}
+
 // TestTheGraceBoundaryIsNotCrossedEarly — finding 14: the helper-owned close is
 // thirty seconds after the answered look, and not before it. The lower bound is
 // asserted exactly on the injected clock; the upper bound is a bounded wait for
 // the closure the policy owes.
 func TestTheGraceBoundaryIsNotCrossedEarly(t *testing.T) {
+	const wantGrace = 30 * time.Second
 	const password = "correct horse battery staple"
 	f := newFixture(t, password, newSigner(t))
 	proxy := sshtest.NewFaultProxy(t, f.addr)
-	clock := hostconntest.New()
+	clock := &observedClock{Clock: hostconntest.New()}
 	stand := newStandOnClock(t, &coordinator{
 		password: password, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
 	}, discardLogger(), clock)
@@ -91,17 +144,41 @@ func TestTheGraceBoundaryIsNotCrossedEarly(t *testing.T) {
 	t.Cleanup(holder.Release)
 
 	proxy.SilenceEstablished()
-	clock.Advance(30 * time.Second)
+	waittest.WaitFor(t, "the probe interval timer to be armed", func() bool {
+		return clock.latestPendingWithin(hostconn.ProbeInterval)
+	})
+	clock.Advance(hostconn.ProbeInterval)
+	waittest.WaitFor(t, "the probe to be held and its deadline armed", func() bool {
+		return proxy.HeldChunks() > 0 && clock.latestPendingWithin(hostconn.ProbeDeadline)
+	})
+	clock.Advance(hostconn.ProbeDeadline)
 	waittest.WaitFor(t, "the connection to read stalled", func() bool {
 		return lastState(holder.States()).Kind == hostconn.Stalled
 	})
-	// The look answers (a new connection passes) and the grace starts there.
-	waittest.WaitFor(t, "the host to answer a look-only dial", func() bool { return f.connections() >= 2 })
+	// A server accept precedes the supervisor processing the answer. Wait for
+	// the supervisor's own evidence before measuring the grace period.
+	waittest.WaitFor(t, "the supervisor to record the answered look", func() bool {
+		for _, facts := range stand.carrier.ConnectionFacts() {
+			if facts.State.Kind == hostconn.Stalled && facts.LookAnswered {
+				return true
+			}
+		}
+		return false
+	})
 
-	// One second before the grace, measured from the look's own answer: not
-	// closed. The answer was processed at some reading inside this second, so
-	// the assertion is a lower bound and cannot race the policy.
-	clock.Advance(hostconn.LookGrace - time.Second)
+	// The earlier budget timer is not evidence that the grace timer is armed.
+	waittest.WaitFor(t, "the grace timer to be armed", func() bool {
+		return holder.Lost() || clock.latestPendingWithin(wantGrace)
+	})
+	if holder.Lost() {
+		t.Fatal("the connection was closed before the grace timer was armed")
+	}
+	beforeAfters := clock.afterCalls()
+	if clock.advanceFiredLatest(wantGrace - time.Second) {
+		waittest.WaitFor(t, "the supervisor to process the timer", func() bool {
+			return holder.Lost() || clock.afterCalls() > beforeAfters
+		})
+	}
 	if holder.Lost() {
 		t.Fatal("the connection was closed before the thirty-second grace elapsed")
 	}

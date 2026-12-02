@@ -239,8 +239,8 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 			status, _ := far.Axis(connectionID)
 			return fmt.Sprintf("far helper status: %+v", status)
 		}, func() bool { _, serving := far.Serving(connectionID); return serving })
-	if _, err := os.Stat(installedPath); err != nil {
-		t.Fatalf("far helper was not installed under the SSH fixture home: %v", err)
+	if _, statErr := os.Stat(installedPath); statErr != nil {
+		t.Fatalf("far helper was not installed under the SSH fixture home: %v", statErr)
 	}
 	if pids := helperDaemonPIDs(t, installedPath); len(pids) != 1 {
 		t.Fatalf("running far helper under the SSH fixture home: got PIDs %v, want one daemon", pids)

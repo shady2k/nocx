@@ -185,7 +185,8 @@ async function checkIconColumns(
       /Nerd Symbols Mono/,
     )
 
-    await page.keyboard.type(fixtureCommand(font === 'openmono'))
+    // Insert the fixture in one edit so the scenario measures terminal layout.
+    await page.locator('.pane.active .nocx-editor-input').fill(fixtureCommand(font === 'openmono'))
     await page.keyboard.press('Enter')
     if (font === 'openmono') {
       await expect(page.locator('.pane.active .term-grid-row').first()).toContainText('Библиотека')

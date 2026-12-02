@@ -216,6 +216,10 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		// The failed attempt may have acquired the writer before losing the
 		// reply. Drop this lane, not the shell or its recorded route.
 		carrier.invalidate(c)
+		if errors.Is(err, client.ErrLost) || errors.Is(err, context.DeadlineExceeded) {
+			return transport.PaneShellReattach{}, false, &transport.PaneShellWait{Reason: fmt.Sprintf(
+				"waiting to take this pane's running shell back from %s: %v", reattachTarget(p), err)}
+		}
 		// THE SHELL IS LIVE and this coordinator could not take it. Refused
 		// rather than replaced: the shell exists, so a new one beside it is
 		// the second shell C16 forbids, and the pane keeps waiting with the

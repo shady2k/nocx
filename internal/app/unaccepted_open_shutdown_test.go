@@ -41,6 +41,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
@@ -578,10 +579,9 @@ func (s *scriptedSpawner) exitSession(sid string) {
 	}
 }
 
-// waitForExitNotification reads the socket until the pane's session.end
-// notification arrives for sessionID. monitorExit emits it LAST, after the
-// pane forgot the shell, so a reconnect begun after this read is a reconnect
-// of a pane with nothing to take back.
+// waitForExitNotification reads the socket until the pane's exit notification
+// arrives. monitorExit emits it after transport teardown has finished. The
+// cause says whether the shell also ended or can still be taken back.
 func (s *helperOpenStand) waitForExitNotification(conn *websocket.Conn, sessionID string) json.RawMessage {
 	s.t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
@@ -850,6 +850,35 @@ func TestAnUnacceptedReconnectKeepsTheShellItTookBack(t *testing.T) {
 			if len(before) != 1 {
 				t.Fatalf("the accepted open spawned %v, want exactly one shell", before)
 			}
+
+			// Lose the coordinator's helper connection while leaving the
+			// shell alive. A healthy attachment still owns its registry entry
+			// and cannot be adopted again.
+			stand.app.helperRegistry.mu.Lock()
+			carrier := stand.app.helperRegistry.hosts[session.ID(before[0])]
+			stand.app.helperRegistry.mu.Unlock()
+			if carrier == nil {
+				t.Fatal("the far shell has no helper carrier")
+			}
+			carrier.mu.Lock()
+			client := carrier.client
+			carrier.mu.Unlock()
+			if client == nil {
+				t.Fatal("the far shell has no helper client")
+			}
+			if err := client.Close(); err != nil {
+				t.Fatalf("drop the helper connection: %v", err)
+			}
+			var exit struct {
+				Cause session.ExitCause `json:"cause"`
+			}
+			if err := json.Unmarshal(stand.waitForExitNotification(conn, before[0]), &exit); err != nil {
+				t.Fatalf("decode exit: %v", err)
+			}
+			if exit.Cause != session.ExitInterrupted {
+				t.Fatalf("exit cause = %q, want interrupted", exit.Cause)
+			}
+			stand.assertLive(before[0], "after the coordinator lost its helper connection")
 
 			attach := stand.gate().arm(proto.OpAttach)
 			defer attach.releaseNow()

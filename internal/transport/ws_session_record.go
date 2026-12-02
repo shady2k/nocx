@@ -156,6 +156,32 @@ func (s *WSServer) recordHole(
 	return holeRecorded
 }
 
+// Keep the drain discoverable until the last recorder returns, including when
+// a closer has already removed the ring. Admission and drain lookup both run
+// under ringsMu.
+func (s *WSServer) startSessionRecorderLocked(ctx context.Context, sid session.ID, ring *outputRing) {
+	drain := s.recorderDrains[sid]
+	if drain == nil {
+		drain = &sessionRecorderDrain{done: make(chan struct{})}
+		s.recorderDrains[sid] = drain
+	}
+	drain.active++
+	s.sessionRecorders.Add(1)
+	go func() {
+		defer s.sessionRecorders.Done()
+		defer func() {
+			s.ringsMu.Lock()
+			defer s.ringsMu.Unlock()
+			drain.active--
+			if drain.active == 0 {
+				delete(s.recorderDrains, sid)
+				close(drain.done)
+			}
+		}()
+		s.recordSessionOutput(ctx, sid, ring)
+	}()
+}
+
 // recordSessionOutput is the recorder's loop: one goroutine per session,
 // started by pumpToRing and ending when the ring closes.
 //

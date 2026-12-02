@@ -60,15 +60,13 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	if reattach == nil {
 		return fmt.Errorf("transport: no re-attachment for session %s", string(sid))
 	}
-	from := s.recordedThrough(ctx, sid)
-
-	rx, err := s.reserveReadoptRx(ctx, sid, from)
+	rx, err := s.reserveReadoptRx(ctx, sid)
 	if err != nil {
 		return err
 	}
 	defer s.rollbackReadoptRx(sid, rx)
 
-	hosted, err := reattach(ctx, from)
+	hosted, err := reattach(ctx, rx.ring.recordedLocked())
 	if err != nil {
 		return err
 	}
@@ -168,36 +166,81 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	return nil
 }
 
-// reserveReadoptRx starts a fresh ring even while the retired incarnation's
-// monitor still holds its receiver. If that monitor already claimed cleanup,
-// wait for it before the reattach callback can install any ID-keyed state.
-func (s *WSServer) reserveReadoptRx(ctx context.Context, sid session.ID, from uint64) (*sessionRx, error) {
-	s.ringsMu.Lock()
-	for cleanup := s.exitCleanup[sid]; cleanup != nil; cleanup = s.exitCleanup[sid] {
+// reserveReadoptRx reserves admission before waiting for old bindings and
+// output to drain. The predecessor keeps its receiver until its monitor
+// claims teardown, so a failed or cancelled Attach cannot orphan its bindings.
+func (s *WSServer) reserveReadoptRx(ctx context.Context, sid session.ID) (*sessionRx, error) {
+	cleaned, err := s.beginReadopt(sid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		s.ringsMu.Lock()
+		delete(s.readopting, sid)
 		s.ringsMu.Unlock()
+	}()
+	if err := waitReadopt(ctx, cleaned); err != nil {
+		return nil, err
+	}
+
+	// A closed ring can still have bytes owed to the store. Read the cursor
+	// only after those appends finish and no old receiver can admit a pump.
+	s.ringsMu.Lock()
+	drain := s.recorderDrains[sid]
+	s.ringsMu.Unlock()
+	if drain != nil {
+		if err := waitReadopt(ctx, drain.done); err != nil {
+			return nil, err
+		}
+	}
+	from := s.recordedThrough(ctx, sid)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	if s.stopped {
+		return nil, fmt.Errorf("transport: server is shutting down; session %s was not taken back", sid)
+	}
+	if _, err := s.registry.Get(sid); err == nil || s.rx[sid] != nil {
+		return nil, fmt.Errorf("transport: session %s is already live", sid)
+	}
+	return s.installRxLocked(sid, from), nil
+}
+
+func waitReadopt(ctx context.Context, done <-chan struct{}) error {
+	if done != nil {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-cleanup:
+		case <-done:
 		}
-		s.ringsMu.Lock()
 	}
-	defer s.ringsMu.Unlock()
+	return ctx.Err()
+}
 
+func (s *WSServer) beginReadopt(sid session.ID) (<-chan struct{}, error) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
 	if s.stopped {
 		return nil, fmt.Errorf("transport: server is shutting down; session %s was not taken back", sid)
 	}
 	if _, closing := s.closing[sid]; closing {
 		return nil, fmt.Errorf("transport: session %s is still closing", sid)
 	}
-	if current := s.rx[sid]; current != nil && !current.hasIncarnation {
+	current := s.rx[sid]
+	if _, pending := s.readopting[sid]; pending || (current != nil && !current.hasIncarnation) {
 		return nil, fmt.Errorf("transport: session %s is already being taken back", sid)
 	}
 	if _, err := s.registry.Get(sid); err == nil {
 		return nil, fmt.Errorf("transport: session %s is already live", sid)
 	}
 
-	return s.installRxLocked(sid, from), nil
+	s.readopting[sid] = struct{}{}
+	if current != nil {
+		return current.exitCleaned, nil
+	}
+	return s.exitCleanup[sid], nil
 }
 
 func (s *WSServer) bindReadoptRx(sess session.Session, rx *sessionRx) bool {

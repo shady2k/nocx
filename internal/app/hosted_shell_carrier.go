@@ -1207,6 +1207,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		}
 	}
 	// The registry holds this carrier until the hosted session ends.
+	h.attachedClient = c
 	r.mu.Lock()
 	r.hosts[sid] = h
 	r.mu.Unlock()
@@ -1926,13 +1927,15 @@ type hostedShellBinding struct {
 // is open. There is no Git reference count here: only the hosted lifetime owns
 // closing this carrier, and carrier loss does not erase the daemon's session.
 type hostedShellCarrier struct {
-	f       *hostedShellBinding
-	lanes   laneProvider
-	log     *slog.Logger
-	mu      sync.Mutex
-	client  *client.Client
-	dead    bool
-	closing bool
+	f      *hostedShellBinding
+	lanes  laneProvider
+	log    *slog.Logger
+	mu     sync.Mutex
+	client *client.Client
+	// Inventory can replace client before the old attachment's teardown.
+	attachedClient *client.Client
+	dead           bool
+	closing        bool
 }
 
 // screenClient is the route a remote pane's screen is read through: this
@@ -2090,11 +2093,13 @@ func (h *hostedShellCarrier) transportLost() {
 	if h.closing {
 		return
 	}
-	if h.client != nil {
+	attached := h.attachedClient
+	h.attachedClient = nil
+	if attached != nil && h.client == attached {
 		_ = h.client.Close()
+		h.client = nil
+		h.dead = true
 	}
-	h.client = nil
-	h.dead = true
 }
 
 func (h *hostedShellCarrier) closeLocked() {
@@ -2102,6 +2107,7 @@ func (h *hostedShellCarrier) closeLocked() {
 		_ = h.client.Close()
 	}
 	h.client = nil
+	h.attachedClient = nil
 	h.dead = true
 	h.f.reg.forget(h)
 }

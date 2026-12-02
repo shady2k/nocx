@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
@@ -215,6 +216,165 @@ func TestAFailedReadoptLeavesNoReceiverBehind(t *testing.T) {
 	if rx := ws.getRx(session.ID("sid-failed")); rx != nil {
 		t.Fatal("a failed re-adoption left a receiver behind: a later claim could resolve against " +
 			"a ring for a session the registry does not hold")
+	}
+}
+
+type blockedReadoptRecorder struct {
+	*fakeRecorder
+	entered chan struct{}
+	release chan struct{}
+	first   sync.Once
+}
+
+func (r *blockedReadoptRecorder) Append(ctx context.Context, in content.SessionOutputAppend) (content.SessionOutputResult, error) {
+	r.first.Do(func() {
+		close(r.entered)
+		<-r.release
+	})
+	return r.fakeRecorder.Append(ctx, in)
+}
+
+// A test can release its predecessor once re-adoption starts waiting. An
+// implementation that calls Attach straight away instead signals from there.
+type readoptWaitContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *readoptWaitContext) signal() {
+	c.once.Do(func() { close(c.entered) })
+}
+
+func (c *readoptWaitContext) Done() <-chan struct{} {
+	c.signal()
+	return c.Context.Done()
+}
+
+func TestReadoptResumesAfterThePreviousRecordersRingTail(t *testing.T) {
+	const (
+		sid  = session.ID("sid-buffered-output")
+		tail = "buffered by the previous receiver"
+		next = "produced while disconnected"
+	)
+	rec := &blockedReadoptRecorder{
+		fakeRecorder: newFakeRecorder(),
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	unblock := sync.OnceFunc(func() { close(rec.release) })
+	ctx, cancel := context.WithTimeout(t.Context(), wantWithin)
+	defer cancel()
+	ws, reg := readoptServer(t, rec)
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	defer unblock()
+	cfg := session.Config{Kind: session.KindRemote, Host: "h"}
+	err := ws.ReadoptHostedSession(ctx, sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+		old, err := reg.Adopt(ctx, cfg, sid, newReadoptChannel([]byte(tail)))
+		return HostedSessionOpen{Session: old}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-rec.entered:
+	case <-ctx.Done():
+		t.Fatal("the predecessor's recorder did not attempt to append the ring tail")
+	}
+	if closeErr := reg.Close(sid); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	waiting := &readoptWaitContext{Context: ctx, entered: make(chan struct{})}
+	go func() {
+		select {
+		case <-waiting.entered:
+		case <-ctx.Done():
+		}
+		unblock()
+	}()
+	var resumedAt uint64
+	err = ws.ReadoptHostedSession(waiting, sid, func(ctx context.Context, from uint64) (HostedSessionOpen, error) {
+		waiting.signal()
+		resumedAt = from
+		replayed := []byte(tail + next)[from:]
+		sess, adoptErr := reg.Adopt(ctx, cfg, sid, newReadoptChannel(replayed))
+		return HostedSessionOpen{Session: sess}, adoptErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumedAt != uint64(len(tail)) {
+		t.Fatalf("helper resumed at %d while the old ring still owed %d bytes", resumedAt, len(tail))
+	}
+	waitFor(t, "the ring tail and resumed output to be recorded once", func() bool {
+		return string(rec.recorded()) == tail+next
+	})
+}
+
+func TestReadoptAttachRefusalLeavesNoPredecessorFilesWatch(t *testing.T) {
+	env := newFilesTestEnv(t)
+	ws := env.ws
+	sid := session.ID(env.openSession(t, 1))
+	oldRx := ws.getRx(sid)
+	dir := t.TempDir()
+	bid := env.openBinding(t, string(sid), dir, 2)
+	watcher := env.watchDir(t, bid, []string{dir}, 3)
+	drained := make(chan struct{})
+	releaseMonitor := sync.OnceFunc(func() { close(drained) })
+	defer releaseMonitor()
+	ws.HoldSessionEndFor(sid, drained)
+	_, finish, err := ws.registry.PrepareEndSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finishErr := finish(); finishErr != nil {
+		t.Fatal(finishErr)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), wantWithin)
+	defer cancel()
+	waiting := &readoptWaitContext{Context: ctx, entered: make(chan struct{})}
+	go func() {
+		select {
+		case <-waiting.entered:
+		case <-ctx.Done():
+		}
+		releaseMonitor()
+	}()
+	refusal := errors.New("helper refused Attach")
+	err = ws.ReadoptHostedSession(waiting, sid, func(context.Context, uint64) (HostedSessionOpen, error) {
+		waiting.signal()
+		// The reservation must let the old monitor stop its Files watch
+		// before this failed Attach can leave the session without an owner.
+		if !oldRx.ring.waitForData(ctx, oldRx.ring.written()) {
+			return HostedSessionOpen{}, errors.New("predecessor monitor did not close its ring")
+		}
+		select {
+		case <-watcher.stop:
+			return HostedSessionOpen{}, refusal
+		default:
+			return HostedSessionOpen{}, errors.New("predecessor Files watch survived receiver reservation")
+		}
+	})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("readoption returned %v, want Attach refusal after predecessor cleanup", err)
+	}
+	ws.filesMu.Lock()
+	binding := ws.filesBindings[bid]
+	bySession := ws.filesBySession[sid]
+	ws.filesMu.Unlock()
+	if binding != nil || len(bySession) != 0 || ws.getRx(sid) != nil {
+		t.Fatal("failed readoption left a Files binding or receiver behind")
+	}
+	var unknown *filesystem.ErrUnknownBinding
+	if _, _, acquireErr := ws.filesys.Acquire(bid, nil); !errors.As(acquireErr, &unknown) {
+		t.Fatalf("filesystem registry binding lookup returned %v, want unknown binding", acquireErr)
+	}
+	select {
+	case <-watcher.done:
+	case <-ctx.Done():
+		t.Fatal("the predecessor's Files watcher did not exit")
 	}
 }
 
@@ -468,6 +628,7 @@ func TestReadoptReceiverSurvivesLatePredecessorTeardown(t *testing.T) {
 			if finishErr := finish(); finishErr != nil {
 				t.Fatal(finishErr)
 			}
+			ws.monitorExit(oldRx, old)
 
 			ch := newReadoptChannel(nil)
 			t.Cleanup(func() { _ = reg.Close(sid) })

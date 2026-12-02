@@ -125,6 +125,12 @@ type sessionRx struct {
 	// the map this rx lives in.
 	incarnation    session.Identity
 	hasIncarnation bool
+	exitCleaned    chan struct{} // closed after this receiver's ID-keyed teardown
+}
+
+type sessionRecorderDrain struct {
+	active int
+	done   chan struct{}
 }
 
 const maxPendingSessionEffects = 64
@@ -1091,6 +1097,7 @@ type WSServer struct {
 	// sessionRecorders.Add shares the stopped fence under ringsMu; the group
 	// outlives rx removal so Stop drains recorders for ended sessions too.
 	sessionRecorders sync.WaitGroup
+	recorderDrains   map[session.ID]*sessionRecorderDrain
 	// closing reserves the registry end while a transport closer is working.
 	// Once it returns, the registry (not a tombstone) rejects a late open.
 	// Guarded by ringsMu with receiver admission.
@@ -1098,6 +1105,9 @@ type WSServer struct {
 	// A monitor that already took its receiver still owns the ID-keyed
 	// bindings until it finishes tearing them down. Guarded by ringsMu.
 	exitCleanup map[session.ID]chan struct{}
+	// A readoption waiting for its predecessor holds admission without
+	// displacing the receiver that owns teardown.
+	readopting map[session.ID]struct{}
 	// lanesMu guards lanes: the per-session resize lanes (ws_session_ops.go).
 	// One lane per session that has been resized or closed; entries are
 	// never deleted (a closed lane is the tombstone that refuses every
@@ -2074,6 +2084,8 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		rx:                         make(map[session.ID]*sessionRx),
 		closing:                    make(map[session.ID]struct{}),
 		exitCleanup:                make(map[session.ID]chan struct{}),
+		readopting:                 make(map[session.ID]struct{}),
+		recorderDrains:             make(map[session.ID]*sessionRecorderDrain),
 		unanswered:                 make(map[session.ID]openAdoption),
 		conns:                      make(map[*wsConn]struct{}),
 		outboundBudget:             outbound.NewBudget(outboundBudgetBytes),
@@ -2691,6 +2703,9 @@ func (s *WSServer) getOrCreateRx(sess session.Session) *sessionRx {
 			return current
 		}
 	}
+	if _, pending := s.readopting[id]; pending {
+		return nil
+	}
 	rx := s.installRxLocked(id, 0)
 	rx.bindIncarnation(identity)
 	return rx
@@ -2713,7 +2728,9 @@ func (s *WSServer) installRxLocked(id session.ID, base uint64) *sessionRx {
 	if old := s.rx[id]; old != nil {
 		old.ring.close()
 	}
-	rx := &sessionRx{ring: newOutputRingAt(base), effectWake: make(chan struct{})}
+	rx := &sessionRx{
+		ring: newOutputRingAt(base), effectWake: make(chan struct{}), exitCleaned: make(chan struct{}),
+	}
 	s.rx[id] = rx
 	return rx
 }
@@ -2840,7 +2857,7 @@ func (s *WSServer) claimExitRx(sess session.Session) (*sessionRx, bool) {
 	}
 	rx, present := s.removeRxForLocked(id, sess.Identity())
 	if rx != nil {
-		s.exitCleanup[id] = make(chan struct{})
+		s.exitCleanup[id] = rx.exitCleaned
 	}
 	return rx, present
 }
@@ -4681,17 +4698,13 @@ func (s *WSServer) pumpToRing(ctx context.Context, sess session.Session, ring *o
 	// shares the stopped fence under ringsMu, so no recorder starts after Stop
 	// has begun waiting.
 	s.ringsMu.Lock()
-	if s.stopped {
+	sid := sess.ID()
+	if rx := s.rx[sid]; s.stopped || rx == nil || rx.ring != ring {
 		s.ringsMu.Unlock()
 		return
 	}
-	sid := sess.ID()
 	if s.sessionRecorder != nil {
-		s.sessionRecorders.Add(1)
-		go func(ctx context.Context, sid session.ID, ring *outputRing) {
-			defer s.sessionRecorders.Done()
-			s.recordSessionOutput(ctx, sid, ring)
-		}(ctx, sid, ring)
+		s.startSessionRecorderLocked(ctx, sid, ring)
 	}
 	s.ringsMu.Unlock()
 

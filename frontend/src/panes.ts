@@ -1131,6 +1131,7 @@ export class PaneManager {
       const name = this.sessionDisplayName(displaced.sessionId)
       showToast({
         level: 'warning',
+        key: `session-lifecycle:${displaced.sessionId}`,
         message: name
           ? t(
               'app.displaced.named',

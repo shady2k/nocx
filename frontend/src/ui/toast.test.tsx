@@ -113,6 +113,12 @@ describe('showToast with a key', () => {
     expect(toasts().map((t) => t.message)).toEqual(['ordinary', 'first session', 'second session'])
   })
 
+  it('treats an empty key as independent notifications', () => {
+    showToast({ message: 'first', key: '' })
+    showToast({ message: 'second', key: '' })
+    expect(toasts().map((toast) => toast.message)).toEqual(['first', 'second'])
+  })
+
   it('takes the superseded toast’s timer with it', () => {
     showToast({ level: 'success', message: 'first', key: 'session-lifecycle:s1' })
     showToast({ level: 'success', message: 'second', key: 'session-lifecycle:s1' })
@@ -144,7 +150,9 @@ describe('the notification area sits under the tab strip', () => {
   })
 
   it('has one fixed column width instead of hugging each message', () => {
-    expect(host()).toMatch(/width:\s*min\(380px,\s*calc\(100vw - var\(--space-8\)\)\)/)
+    expect(host()).toMatch(
+      /width:\s*min\(380px,\s*calc\(100vw - var\(--activity-bar-width\) - var\(--space-8\)\)\)/,
+    )
   })
 })
 

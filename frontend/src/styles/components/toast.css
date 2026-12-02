@@ -1,10 +1,8 @@
 /* Toast — the screen-level notification area and the notifications in it.
    One identity family: `ui-toast-host` and the `ui-toast` items it renders.
 
-   The host is `position: fixed` and `pointer-events: none` so an empty
-   notification area costs nothing: no space in the layout, and no invisible
-   rectangle over the bottom-right corner of whatever surface is open. The
-   toasts themselves take pointer events back — they have a close button. */
+   The fixed host and message bodies let clicks reach the work below them.
+   Only a toast's own links and buttons take pointer events. */
 
 .ui-toast-host {
   position: fixed;
@@ -38,7 +36,7 @@
      right edge, so two notifications read as two different objects and a
      one-clause message was a 340px tooltip while a long one was 560px. The
      column is one measure now, and every card fills it. */
-  width: min(380px, calc(100vw - var(--space-8)));
+  width: min(380px, calc(100vw - var(--activity-bar-width) - var(--space-8)));
   align-items: center;
   gap: var(--space-2);
   pointer-events: none;
@@ -51,7 +49,6 @@
    sits in the theme instead of becoming a coloured slab; the border and the icon
    carry the rest of the statement. */
 .ui-toast {
-  pointer-events: auto;
   display: flex;
   /* ONE LINE, ONE BASELINE (nocx-aua3h). The icon disc and a one-line message
      were top-aligned against each other and the message carried a 3px optical
@@ -83,6 +80,12 @@
     0 1px 2px color-mix(in srgb, black, transparent 80%),
     0 8px 24px color-mix(in srgb, black, transparent 65%);
   animation: ui-toast-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.ui-toast__link,
+.ui-toast__actions .ui-button,
+.ui-toast .ui-icon-button {
+  pointer-events: auto;
 }
 
 /* One variable pair per level; every rule above reads them, so a new level is

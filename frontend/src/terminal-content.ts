@@ -11662,14 +11662,16 @@ export class TerminalContent extends BasePaneContent {
       this._copyChordKeydown = null
     }
     this._endSummon(true)
-    if (reason === 'end-session') {
-      this.session?.close(() => {
+    const session = this.session
+    if (reason === 'end-session' && session !== null) {
+      session.close(() => {
         showToast({
           level: 'danger',
+          key: `session-lifecycle:${session.sessionId}`,
           message: t('session.close.failed', 'Could not end the session — it may still be running'),
         })
       })
-    } else this.session?.detach()
+    } else session?.detach()
     this._parkedLocal?.handle.forgetParkedPane()
     this._parkedLocal = null
     // The pane stops answering the seam with its death: a dead pane's

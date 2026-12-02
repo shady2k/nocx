@@ -148,13 +148,14 @@ const timers = new Map<number, ReturnType<typeof setTimeout>>()
 export function showToast(options: ToastOptions): number {
   const level = options.level ?? 'info'
   const duration = options.duration ?? DEFAULT_DURATION[level]
+  const key = options.key
   // ONE TOAST PER EVENT (nocx-aua3h): the key names what this toast is
   // about, so a newer report of the same event replaces the older one rather
   // than stacking beside it. The older toast's timer is cleared with it —
   // dismissToast owns that, and leaving it would fire against an id no longer
   // on screen.
-  if (options.key !== undefined) {
-    for (const standing of toastStore.filter((t) => t.key === options.key)) {
+  if (key !== undefined && key !== '') {
+    for (const standing of toastStore.filter((t) => t.key === key)) {
       dismissToast(standing.id)
     }
   }
@@ -163,7 +164,7 @@ export function showToast(options: ToastOptions): number {
     message: options.message,
     level,
     duration,
-    ...(options.key !== undefined ? { key: options.key } : {}),
+    ...(key !== undefined && key !== '' ? { key } : {}),
     ...(options.link ? { link: options.link } : {}),
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.progress ? { progress: options.progress } : {}),

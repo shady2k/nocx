@@ -259,7 +259,7 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
 
   return (
     <PageSection
-      title={t('agents.records.title', 'Agents')}
+      title={t('agents.records.title', 'Installed & Launch')}
       description={t(
         'agents.records.desc',
         'Edit the commands nocx offers in new shells. Changes apply to the next agent launch; built-in agents can be edited but not removed.',

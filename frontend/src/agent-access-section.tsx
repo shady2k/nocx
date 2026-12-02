@@ -90,7 +90,7 @@ export function AgentAccessSection(props: AgentAccessSectionProps) {
 
   return (
     <PageSection
-      title={t('agents.access.title', 'Agent access')}
+      title={t('agents.access.title', 'Tool access')}
       description={t(
         'agents.access.desc',
         "Agents you started in a pane and answered for when they asked to use nocx's tools — starting other agents in new tabs, watching them, and stopping them. Forgetting an answer means the next start of that agent asks again.",

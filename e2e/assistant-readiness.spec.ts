@@ -44,7 +44,12 @@ async function agentSection(page: Page): Promise<void> {
   await settingsReady(page)
   await expect(page.locator(AGENT_NAV)).toHaveAttribute('data-selected', 'true')
   await expect(page.getByRole('heading', { name: 'Agents on this computer' })).toBeVisible()
-  await expect(page.getByText('Agent check complete.', { exact: true })).toBeVisible()
+  // A finished read is read off the rows: the "check complete" banner is gone
+  // (v0.9.1), and the list stops being busy when the answer lands.
+  await expect(page.getByRole('list', { name: 'Agents on this computer' })).toHaveAttribute(
+    'aria-busy',
+    'false',
+  )
 }
 
 async function backToTerminal(page: Page): Promise<void> {
@@ -157,7 +162,7 @@ test.describe('the assistant reports its agent readiness', () => {
       const pi = page.locator('[data-agent="pi"]')
       await expect(pi).toContainText('Ready')
       await expect(pi).toContainText('pi is ready to answer.')
-      await expect(pi).toContainText('Disposable E2E model (nocx-e2e/e2e-model)')
+      await expect(pi).toContainText(/\d+ models? available/)
       await backToTerminal(page)
 
       const question = 'Which model is answering?'

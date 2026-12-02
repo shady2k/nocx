@@ -107,6 +107,11 @@ describe("RecordRow — the kit's record grammar", () => {
     expect(detail?.textContent).toBe('Should I drop the column?')
   })
 
+  it('forwards a static row to the shared row, so it does not light up under the pointer', () => {
+    const { container } = render(() => <RecordRow title="pi" static actions={null} />)
+    expect(container.querySelector('.ui-collection-row')?.getAttribute('data-static')).toBe('true')
+  })
+
   it('compiles only with a typed kind: a JSX badge in the slot is refused', () => {
     // The slot is `kind?: { label: string; tone?: BadgeTone }`. A surface
     // that tries to pass its own badge element gets a compile error — the

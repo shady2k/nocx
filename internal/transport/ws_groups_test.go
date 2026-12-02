@@ -13,6 +13,57 @@ import (
 	"github.com/shady2k/nocx/internal/vault"
 )
 
+func TestProfileGroupCreateAndUpdateOverWire(t *testing.T) {
+	ps := profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))
+	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
+		WithProfileRepository(ps), WithGroupRepository(ps))
+	ctx := context.Background()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.Stop(ctx) }()
+	conn := connectWS(t, ws)
+	defer conn.Close() //nolint:errcheck
+
+	for _, id := range []string{"g1", "g2"} {
+		resp := jsonrpcCall(t, conn, "groups.create", profile.ProfileGroup{ID: id, Name: id})
+		assertNoRPCError(t, resp)
+	}
+	p := profile.SSHProfile{Base: profile.Base{Name: "grouped", Type: "ssh", Group: "g1"}, Options: profile.StoredSSHProfileOptions{Host: "example.com"}}
+	resp := jsonrpcCall(t, conn, "profiles.create", p)
+	assertNoRPCError(t, resp)
+	var created struct {
+		Result profile.SSHProfile `json:"result"`
+	}
+	if err := json.Unmarshal(resp, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Result.ID == "" || created.Result.Group != "g1" {
+		t.Fatalf("created profile: %+v", created.Result)
+	}
+	check := func(group string) {
+		t.Helper()
+		listResp := jsonrpcCall(t, conn, "profiles.list", map[string]any{})
+		assertNoRPCError(t, listResp)
+		var list struct {
+			Result []profile.SSHProfile `json:"result"`
+		}
+		if err := json.Unmarshal(listResp, &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Result) != 1 || list.Result[0].ID != created.Result.ID || list.Result[0].Group != group {
+			t.Fatalf("profiles.list: %+v, want group %q", list.Result, group)
+		}
+	}
+	check("g1")
+	for _, group := range []string{"g2", ""} {
+		created.Result.Group = group
+		resp = jsonrpcCall(t, conn, "profiles.update", created.Result)
+		assertNoRPCError(t, resp)
+		check(group)
+	}
+}
+
 // TestGroupImpact_UpdateDefaultsChange asserts that changing group defaults
 // returns the correct impact for affected profiles.
 func TestGroupImpact_UpdateDefaultsChange(t *testing.T) {

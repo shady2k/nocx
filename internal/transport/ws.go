@@ -59,6 +59,7 @@ import (
 	"github.com/shady2k/nocx/internal/transport/outbound"
 	"github.com/shady2k/nocx/internal/tunnel"
 	"github.com/shady2k/nocx/internal/uistate"
+	"github.com/shady2k/nocx/internal/vault"
 	"github.com/shady2k/nocx/internal/version"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -1131,10 +1132,12 @@ type WSServer struct {
 	// (ws_pane_connection.go). It is separate from connsMu because a
 	// notification is written per observation, while connsMu is taken at
 	// accept and teardown.
-	paneMu      sync.Mutex
-	paneRecords map[string]*paneRecord
-	paneEpochs  map[string]uint64
-	parkedPanes map[string]*parkedPane
+	paneMu          sync.Mutex
+	paneRecords     map[string]*paneRecord
+	paneEpochs      map[string]uint64
+	paneConnections map[string]PaneConnection
+	detachedPanes   map[string]*detachedPaneRecord
+	parkedPanes     map[string]*parkedPane
 	// paneConnectionPolicy is the connection policy's notice that a reconnect
 	// is being carried out and that a pane is gone (ws_pane_reconnect.go). Nil
 	// is a server with no connection policy wired; no offer exists then.
@@ -1353,18 +1356,11 @@ type planEntry struct {
 // importPlan is the complete decrypted plan for a Tabby import.
 // Stored server-side by opaque token; secrets never leave the backend.
 type importPlan struct {
-	profiles       []profile.SSHProfile
-	groups         []profile.ProfileGroup
-	creds          []credentialPlan
-	pendingSecrets []credential.SecretID // failed rollback must finish before retry can mint
-	cleanupOnly    bool                  // abandoned attempt: retains IDs, never decrypted source
-}
-
-func (p *importPlan) retainCleanupOnly() {
-	p.profiles = nil
-	p.groups = nil
-	p.creds = nil
-	p.cleanupOnly = true
+	profiles   []profile.SSHProfile
+	groups     []profile.ProfileGroup
+	creds      []credentialPlan
+	collisions profile.ImportCollisions
+	provider   vault.ProviderID
 }
 
 // credentialPlan pairs a decrypted tabby secret with the connection target it
@@ -1399,16 +1395,10 @@ func (s *WSServer) storePlan(plan *importPlan) (string, error) {
 		s.planStore = make(map[string]*planEntry)
 	}
 
-	// Claimed plans cannot be scavenged. Expired failed attempts retain only
-	// cleanup ownership; expiry must never turn a failed deletion into an orphan.
 	now := time.Now()
 	for k, e := range s.planStore {
 		if !e.inProgress && now.Sub(e.createdAt) > planTTL {
-			if len(e.plan.pendingSecrets) > 0 {
-				e.plan.retainCleanupOnly()
-			} else {
-				delete(s.planStore, k)
-			}
+			delete(s.planStore, k)
 		}
 	}
 
@@ -1431,41 +1421,15 @@ func (s *WSServer) claimPlan(token string) *importPlan {
 	s.planMu.Lock()
 	defer s.planMu.Unlock()
 	e, ok := s.planStore[token]
-	if !ok || e.inProgress || e.plan.cleanupOnly {
+	if !ok || e.inProgress {
 		return nil
 	}
 	if time.Since(e.createdAt) > planTTL {
-		if len(e.plan.pendingSecrets) > 0 {
-			e.plan.retainCleanupOnly()
-		} else {
-			delete(s.planStore, token)
-		}
+		delete(s.planStore, token)
 		return nil
 	}
 	e.inProgress = true
 	return e.plan
-}
-
-// claimCleanupPlan transfers an unclaimed failed attempt to the import handler
-// for cleanup under the config/vault gate, including still-retryable previews.
-// Claimed attempts are never eligible. The product vault journal owns recovery
-// across restarts; plain-store ownership here is in-process only.
-func (s *WSServer) claimCleanupPlan() (string, *importPlan) {
-	s.planMu.Lock()
-	defer s.planMu.Unlock()
-	for token, entry := range s.planStore {
-		if entry.inProgress {
-			continue
-		}
-		if !entry.plan.cleanupOnly && time.Since(entry.createdAt) > planTTL && len(entry.plan.pendingSecrets) > 0 {
-			entry.plan.retainCleanupOnly()
-		}
-		if len(entry.plan.pendingSecrets) > 0 {
-			entry.inProgress = true
-			return token, entry.plan
-		}
-	}
-	return "", nil
 }
 
 // releasePlan clears the in-progress flag so the plan can be retried (e.g.
@@ -3735,7 +3699,7 @@ func paramsBudgetForMethod(method string) int {
 		// matches.
 		return budgetDocument
 	case "backup.create", "backup.preview", "backup.restore", "backup.saveToFile",
-		"profiles.importTabby", "profiles.tabbyPreview":
+		"profiles.tabbyPreview":
 		return budgetDocument
 	case "api.import.postman":
 		// The archive route carries base64 ZIP bytes, so its encoded frame
@@ -5566,21 +5530,6 @@ type CollisionInfo struct {
 // tabbyExecuteParams is the payload for profiles.tabbyExecute.
 type tabbyExecuteParams struct {
 	PlanToken string `json:"planToken"`
-}
-
-// secretProviderName returns a human-readable name for where secrets would be
-// stored. Uses the vault lifecycle if wired, otherwise returns "secret store".
-func (s *WSServer) secretProviderName(ctx context.Context) string {
-	if s.vaultLifecycle == nil {
-		return "secret store"
-	}
-	snap := s.vaultLifecycle.Snapshot(ctx)
-	for _, p := range snap.Providers {
-		if string(p.ID) == "system" && p.Writable && p.Ready {
-			return "OS keychain"
-		}
-	}
-	return "encrypted file"
 }
 
 func privateKeyLabel(hash string) string {

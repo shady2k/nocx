@@ -244,11 +244,5 @@
     "text": "snap := s.vaultLifecycle.Snapshot(context.Background())",
     "kind": "unscoped-context",
     "reason": "vault setup and its snapshot are owned by the vault lifecycle, which outlives one frame"
-  },
-  {
-    "file": "internal/transport/ws_config_handlers.go",
-    "text": "ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tabbyCleanupTimeout)",
-    "kind": "unscoped-context",
-    "reason": "A failed Tabby import must roll back its newly minted secrets even after request cancellation. WithoutCancel retains invocation values; cleanup stays inside the admitted config/vault operation, has a 30-second provider deadline, and retains unresolved IDs in the existing plan store. Cancellation and deadline regressions cover this settlement path (nocx-o2ubr)."
   }
 ]

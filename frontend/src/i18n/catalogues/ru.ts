@@ -118,9 +118,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Сколько строк вывода терминал хранит над текущим экраном. Чистка идёт страницами (~400 КБ), поэтому хранится чуть больше — на десятки строк. Богато размеченный вывод хранится хуже: раньше срабатывает потолок памяти эмулятора. Уменьшение чистит прокрутку сразу. 0 — прокрутки нет, вывод доступен постоянному захвату.',
   'settings.terminal.fontFamily.label': 'Гарнитура шрифта',
   'settings.terminal.fontFamily.description':
-    'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono поставляется вместе с nocx и работает без сети; «Системный» использует исходный шрифтовой стек темы.',
+    'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono и OpenMono поставляются вместе с nocx и работают без сети. Вариант «Системный» использует шрифты темы.',
   'settings.terminal.fontFamily.option.system': 'Системный',
   'settings.terminal.fontFamily.option.nordwand-mono': 'Nordwand Mono',
+  'settings.terminal.fontFamily.option.openmono': 'OpenMono',
+  'settings.terminal.fontFamily.loadFailed':
+    'Не удалось загрузить {family}. Терминал продолжает использовать прежний шрифт.',
   'settings.pets.enabled.label': 'Держать питомца',
   'settings.pets.enabled.description':
     'Маленький питомец живёт на верхних краях завершённых блоков и реагирует на исход каждой команды. Не кликается, не берёт фокус и не заслоняет интерактивное.',
@@ -465,9 +468,34 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.preview.policyOverwrite': 'будет перезаписан',
   'connections.preview.policyRefuse': 'импорт отклонён (уже существует)',
   'connections.preview.skippedHeading': 'Пропущенные секреты',
-  'connections.preview.warningsHeading': 'Неподдерживаемые настройки',
+  'connections.preview.warningsHeading': 'Проверьте перед импортом',
   'connections.preview.warningTitle': '{profile} — {field}',
   'connections.preview.destination': 'Назначение:',
+  'connections.preview.warning.multipleKeys': 'Подключение может использовать один закрытый ключ.',
+  'connections.preview.warning.vaultKey': 'Закрытые ключи из хранилища Tabby импортировать нельзя.',
+  'connections.preview.warning.nonFileKey':
+    'Импортируются только пути к локальным закрытым ключам.',
+  'connections.preview.warning.forwardDescription': 'Описания пробросов не импортируются.',
+  'connections.preview.warning.forwardOption': 'Этот параметр проброса не импортируется.',
+  'connections.preview.warning.unsupportedOption': 'Этот параметр не импортируется.',
+  'connections.preview.warning.nonLoopbackBind':
+    'Проброс будет слушать на {address}. К нему могут подключиться другие устройства.',
+  'connections.preview.warning.zeroKeepalive':
+    'При нулевом интервале в Tabby подключения через помощник используют интервал nocx.',
+  'connections.preview.skip.unreadable': 'Не удалось прочитать значение',
+  'connections.preview.skip.missingHost': 'Не указан хост',
+  'connections.preview.skip.missingHash': 'Не указан отпечаток ключа',
+  'connections.preview.skip.unhandledType': 'Неподдерживаемый тип секрета',
+  'connections.preview.passphraseUnbound':
+    'парольная фраза, сохранится в хранилище отдельно для ручной привязки',
+  'connections.preview.password': 'пароль',
+  'connections.preview.provider.system': 'Системная связка ключей',
+  'connections.preview.provider.file': 'Зашифрованный файл',
+  'connections.preview.provider.setup': 'Требуется настроить хранилище',
+  'connections.preview.stale':
+    'Подключения или место хранения секретов изменились. Заново откройте предпросмотр импорта.',
+  'connections.preview.publicationUncertain':
+    'Импорт мог сохраниться. Проверьте подключения и хранилище перед повторной попыткой.',
   'connections.group.tabGeneral': 'Общие',
   'connections.group.tabConnection': 'Подключение',
   'connections.group.tabAdvanced': 'Дополнительно',
@@ -1941,7 +1969,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.profiles.create': 'Сохраняем профиль',
   'operations.waiting.profiles.delete': 'Удаляем профиль',
   'operations.waiting.profiles.effective': 'Сохраняем профили',
-  'operations.waiting.profiles.importTabby': 'Сохраняем профили',
   'operations.waiting.profiles.list': 'Читаем профили',
   'operations.waiting.profiles.moveImpact': 'Сохраняем профили',
   'operations.waiting.profiles.patch': 'Сохраняем профиль',

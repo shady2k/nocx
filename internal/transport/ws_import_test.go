@@ -24,6 +24,7 @@ import (
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/vault"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -142,6 +143,48 @@ func (f *failAfterStore) Exists(_ context.Context, _ credential.SecretID) (bool,
 	return false, nil
 }
 
+// testTabbyVault adapts the scripted credential stores used by these wire tests.
+type testTabbyVault struct {
+	VaultLifecycle
+	store credential.SecretStore
+}
+
+func withTestTabbyVault(store credential.SecretStore) WSServerOption {
+	return WithVaultLifecycle(testTabbyVault{VaultLifecycle: newFakeVaultLifecycle(), store: store})
+}
+
+func (v testTabbyVault) ImportSecrets(ctx context.Context, secrets []vault.ImportSecret, publish func(string, []credential.SecretID) error) error {
+	var ids []credential.SecretID
+	for _, secret := range secrets {
+		id, err := v.store.Create(ctx, secret.Value)
+		if err != nil {
+			for _, id := range ids {
+				_ = v.store.Delete(ctx, id)
+			}
+			return err
+		}
+		ids = append(ids, id)
+	}
+	return publish("test-batch", ids)
+}
+
+func (testTabbyVault) DefaultProvider() vault.ProviderID { return vault.ProviderFile }
+
+func previewAndExecuteTabby(t *testing.T, conn *websocket.Conn, params map[string]any) []byte {
+	t.Helper()
+	raw := jsonrpcCall(t, conn, "profiles.tabbyPreview", params)
+	var reply struct {
+		Result TabbyPreviewResponse `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Result.PlanToken == "" {
+		return raw
+	}
+	return jsonrpcCall(t, conn, "profiles.tabbyExecute", map[string]any{"planToken": reply.Result.PlanToken})
+}
+
 func TestImportTabby_NoVault(t *testing.T) {
 	// Plain config with no vault — existing behavior.
 	dir := t.TempDir()
@@ -168,17 +211,17 @@ profiles:
       port: 22
       user: "deploy"
 `
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config": config,
 	})
 	var result struct {
-		Result int `json:"result"`
+		Result profile.ImportResult `json:"result"`
 	}
 	if err := json.Unmarshal(resp, &result); err != nil {
 		t.Fatalf("unmarshal: %v\nraw: %s", err, string(resp))
 	}
-	if result.Result != 1 {
-		t.Errorf("expected 1 profile imported, got %d", result.Result)
+	if result.Result.ProfilesImported != 1 {
+		t.Errorf("expected 1 profile imported, got %d", result.Result.ProfilesImported)
 	}
 	profs, _ := ps.LoadProfiles()
 	if len(profs) != 1 {
@@ -204,7 +247,7 @@ func TestImportTabby_EncryptedVaultNoPassphrase(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, `{"config":null,"secrets":[]}`, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config": config,
 		// no passphrase
 	})
@@ -244,7 +287,7 @@ func TestImportTabby_WrongPassphrase(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, `{"config":null,"secrets":[]}`, "correct-pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "wrong-pw",
 	})
@@ -272,7 +315,7 @@ func TestImportTabby_HappyPath(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -306,18 +349,18 @@ func TestImportTabby_HappyPath(t *testing.T) {
 		t.Fatal("fixture vault not parsed")
 	}
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "test-pw",
 	})
 	var result struct {
-		Result int `json:"result"`
+		Result profile.ImportResult `json:"result"`
 	}
 	if err := json.Unmarshal(resp, &result); err != nil {
 		t.Fatalf("unmarshal: %v\nraw: %s", err, string(resp))
 	}
-	if result.Result != 1 {
-		t.Errorf("expected 1 profile imported, got %d", result.Result)
+	if result.Result.ProfilesImported != 1 {
+		t.Errorf("expected 1 profile imported, got %d", result.Result.ProfilesImported)
 	}
 
 	// The profile carries the minted password binding directly (ADR-0017):
@@ -347,9 +390,10 @@ func TestImportTabby_UnhandledSecretTypeIsSkipped(t *testing.T) {
 	dir := t.TempDir()
 	ps := profile.NewJSONStore(filepath.Join(dir, "p.json"))
 	svc := profile.NewProfileService(ps)
+	cs := newTestStore()
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(newTestStore()), WithProfileService(svc))
+		WithCredentialStore(cs), WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -366,7 +410,7 @@ func TestImportTabby_UnhandledSecretTypeIsSkipped(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
@@ -416,7 +460,7 @@ func TestImportTabby_InvalidSecretValue(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
@@ -442,7 +486,7 @@ func TestImportTabby_CreateFailsMidway(t *testing.T) {
 	failStore := newFailAfterStore(2) // succeeds 2 times, fails on 3rd
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(failStore), WithProfileService(svc))
+		WithCredentialStore(failStore), WithProfileService(svc), withTestTabbyVault(failStore))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -462,7 +506,7 @@ func TestImportTabby_CreateFailsMidway(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
@@ -475,7 +519,7 @@ func TestImportTabby_CreateFailsMidway(t *testing.T) {
 		t.Fatalf("unmarshal: %v\nraw: %s", err, string(resp))
 	}
 	if errResp.Error == nil {
-		t.Fatal("expected error from failing SecretStore, got success")
+		t.Fatal("expected error from failing Vault, got success")
 	}
 
 	failStore.mu.Lock()
@@ -502,7 +546,7 @@ func TestImportTabby_SealedVault(t *testing.T) {
 	sealedStore.err = vault.ErrVaultSealed
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(sealedStore), WithProfileService(svc))
+		WithCredentialStore(sealedStore), WithProfileService(svc), withTestTabbyVault(sealedStore))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -517,7 +561,7 @@ func TestImportTabby_SealedVault(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
@@ -553,7 +597,7 @@ func TestImportTabby_VaultSecrets(t *testing.T) {
 	cs := newTestStore()
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(cs), WithProfileService(svc))
+		WithCredentialStore(cs), WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -568,18 +612,18 @@ func TestImportTabby_VaultSecrets(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
 	var result struct {
-		Result int `json:"result"`
+		Result profile.ImportResult `json:"result"`
 	}
 	if err := json.Unmarshal(resp, &result); err != nil {
 		t.Fatalf("unmarshal: %v\nraw: %s", err, string(resp))
 	}
-	if result.Result != 1 {
-		t.Errorf("expected 1 profile imported, got %d", result.Result)
+	if result.Result.ProfilesImported != 1 {
+		t.Errorf("expected 1 profile imported, got %d", result.Result.ProfilesImported)
 	}
 
 	profs, _ := ps.LoadProfiles()
@@ -616,7 +660,7 @@ func TestImportTabby_NoCredentialStore(t *testing.T) {
 	vault := encryptTabbyVaultForTest(t, vaultContent, "pw")
 	config := buildImportConfigYAML(t, &vault, 0)
 
-	resp := jsonrpcCall(t, conn, "profiles.importTabby", map[string]any{
+	resp := previewAndExecuteTabby(t, conn, map[string]any{
 		"config":     config,
 		"passphrase": "pw",
 	})
@@ -643,7 +687,7 @@ func TestTabbyPreview_HappyPath(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -711,7 +755,7 @@ func TestTabbyPreview_NoPassphrase(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -752,7 +796,7 @@ func TestTabbyPreview_UnhandledSecrets(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -805,7 +849,7 @@ func TestTabbyPreview_Collisions(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -882,7 +926,7 @@ func TestTabbyExecute_HappyPath(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -972,7 +1016,7 @@ func TestTabbyExecute_DoubleConsume(t *testing.T) {
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),
-		WithProfileService(svc))
+		WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1046,7 +1090,7 @@ func TestTabbyExecute_SecretStoreFails(t *testing.T) {
 	failStore := newFailAfterStore(0) // fails on first Create
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(failStore), WithProfileService(svc))
+		WithCredentialStore(failStore), WithProfileService(svc), withTestTabbyVault(failStore))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1092,7 +1136,7 @@ func TestTabbyExecute_SecretStoreFails(t *testing.T) {
 		t.Fatalf("unmarshal: %v\nraw: %s", err, string(execResp))
 	}
 	if errResp.Error == nil {
-		t.Fatal("expected error from failing SecretStore, got success")
+		t.Fatal("expected error from failing Vault, got success")
 	}
 }
 
@@ -1105,7 +1149,7 @@ func TestTabbyExecute_ProfileAlreadyExists(t *testing.T) {
 	cs := newTestStore()
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(cs), WithProfileService(svc))
+		WithCredentialStore(cs), WithProfileService(svc), withTestTabbyVault(cs))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1225,7 +1269,7 @@ func TestTabbyExecute_VaultRetry(t *testing.T) {
 	onceStore := newFailOnceStore()
 	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(onceStore), WithProfileService(svc))
+		WithCredentialStore(onceStore), WithProfileService(svc), withTestTabbyVault(onceStore))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1327,10 +1371,6 @@ func (s recordingPlanStore) claimPlan(string) *importPlan {
 func (s recordingPlanStore) releasePlan(string) { *s.events = append(*s.events, "release") }
 func (s recordingPlanStore) finishPlan(string)  { *s.events = append(*s.events, "finish") }
 
-func (s recordingPlanStore) claimCleanupPlan() (string, *importPlan) {
-	return "", nil
-}
-
 // sequenceResponder records the moment a response is handed to the outbound
 // queue, into the same sequence the plan store writes to. From that moment
 // the caller can be reading it, so everything the caller is entitled to act
@@ -1362,19 +1402,19 @@ func (o inlineTabbyOp) Disposition() capability.Disposition {
 	return capability.Direct("tabby profile import")
 }
 
-// failingSecretService fails every CreateSecret — the vault-sealed shape the
+// failingSecretService fails every ImportSecrets — the vault-sealed shape the
 // retry exists for.
 type failingSecretService struct {
 	capability.TabbyImportService
 	validator *profile.ProfileService
 }
 
-func (failingSecretService) CreateSecret(context.Context, credential.Secret, vault.SecretMeta) (credential.SecretID, error) {
-	return "", errors.New("vault is sealed")
+func (failingSecretService) ImportSecrets(context.Context, []vault.ImportSecret, func(string, []credential.SecretID) error) error {
+	return errors.New("vault is sealed")
 }
 
-func (s failingSecretService) ValidateImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup) error {
-	return s.validator.ValidateImport(profiles, groups)
+func (s failingSecretService) InspectImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup) (profile.ImportCollisions, error) {
+	return s.validator.InspectImport(profiles, groups)
 }
 
 // TestTabbyExecute_PlanIsReleasedBeforeTheFailureIsAnswered pins the ordering
@@ -1400,13 +1440,12 @@ func TestTabbyExecute_PlanIsReleasedBeforeTheFailureIsAnswered(t *testing.T) {
 		profiles: []profile.SSHProfile{{Base: profile.Base{ID: "ssh:test:1", Name: "web"}, Options: profile.StoredSSHProfileOptions{Host: "web.example.com"}}},
 		creds:    []credentialPlan{{name: "web", secret: "hunter2", targetHost: "web.example.com"}},
 	}
+	op := inlineTabbyOp{svc: failingSecretService{validator: profile.NewProfileService(profile.NewJSONStore(filepath.Join(t.TempDir(), "p.json")))}}
 	h := tabbyHandlers{
-		op:           inlineTabbyOp{svc: failingSecretService{validator: profile.NewProfileService(profile.NewJSONStore(filepath.Join(t.TempDir(), "p.json")))}},
-		configWired:  true,
-		executeWired: true,
-		storeWired:   true,
-		plans:        recordingPlanStore{plan: plan, events: &events},
-		r:            sequenceResponder{events: &events},
+		configOp: op,
+		vaultOp:  op,
+		plans:    recordingPlanStore{plan: plan, events: &events},
+		r:        sequenceResponder{events: &events},
 	}
 	h.handleTabbyExecute(context.Background(), jsonrpcRequest{
 		ID:     json.RawMessage(`1`),

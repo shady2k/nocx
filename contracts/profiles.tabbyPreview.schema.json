@@ -15,7 +15,7 @@
     "profilesToImport": { "type": "integer", "minimum": 0 },
     "groupsToImport": { "type": "integer", "minimum": 0 },
     "secretsToImport": { "type": "integer", "minimum": 0 },
-    "secretProvider": { "type": "string" },
+    "secretProvider": { "enum": ["", "file", "system"] },
     "planToken": { "type": "string" },
     "profileEntries": {
       "type": "array",
@@ -48,7 +48,12 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["secretType", "reason"],
-        "properties": { "secretType": { "type": "string" }, "reason": { "type": "string" } }
+        "properties": {
+          "secretType": { "type": "string" },
+          "reason": {
+            "enum": ["unreadable-value", "missing-host", "missing-hash", "unhandled-type"]
+          }
+        }
       }
     },
     "collisions": {
@@ -73,7 +78,19 @@
         "properties": {
           "profile": { "type": "string" },
           "field": { "type": "string" },
-          "reason": { "type": "string" }
+          "reason": {
+            "enum": [
+              "multiple-keys",
+              "vault-key",
+              "non-file-key",
+              "forward-description",
+              "forward-option",
+              "unsupported-option",
+              "non-loopback-bind",
+              "zero-keepalive"
+            ]
+          },
+          "address": { "type": "string" }
         }
       }
     }

@@ -229,9 +229,12 @@ func (p *Provider) Get(_ context.Context, id credential.SecretID) (credential.Se
 }
 
 // Put stores a secret at id. Returns ErrVaultSealed when locked.
-func (p *Provider) Put(_ context.Context, id credential.SecretID, s credential.Secret) error {
+func (p *Provider) Put(ctx context.Context, id credential.SecretID, s credential.Secret) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// "The first mutation creates the blob lazily" is what Unlock's own doc
 	// comment promises when no document exists yet, and this is where the
@@ -267,11 +270,17 @@ func (p *Provider) Put(_ context.Context, id credential.SecretID, s credential.S
 
 // Delete removes the secret at id. Returns ErrVaultSealed when locked.
 // Deleting an absent id is not an error.
-func (p *Provider) Delete(_ context.Context, id credential.SecretID) error {
+func (p *Provider) Delete(ctx context.Context, id credential.SecretID) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if p.dataKey == nil {
+		if p.rootKey != nil {
+			return nil // Unlocked and no file has been created.
+		}
 		return vault.ErrVaultSealed
 	}
 

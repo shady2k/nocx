@@ -252,6 +252,7 @@ was left alone.
 | af7e2k9m | 2026-12-01 | [Retire incompatible local helper sessions](af7e2k9m-retire-incompatible-local-helper-sessions.md) | Accepted (ALX-2332 review; supersedes the protocol range and absence inference in ADR-yvn8xk61) |
 | b9thqpb8 | 2026-12-02 | [A patch milestone names its target patch](b9thqpb8-a-patch-milestone-names-its-target-patch.md) | Accepted (owner decision, 2026-12-02, ALX-2377 / `nocx-ym4tv`; supersedes ADR-4wzkra75's milestone-label shape and patch rule, keeping its version source) |
 | 96sxxacd | 2026-12-02 | [The Ask composer can start a new chat](96sxxacd-the-ask-composer-can-start-a-new-chat.md) | Accepted (nocx-hgywu, nocx-p5jg9; amends model pinning in ADR-4khgzeyp §7 and ADR-anntnxdj decision 8) |
+| tj4hr433 | 2026-12-03 | [Tabby credentials follow the profile publication](tj4hr433-tabby-credentials-follow-the-profile-publication.md) | Proposed (ALX-2562, nocx-o2ubr) |
 
 ## Adding one
 

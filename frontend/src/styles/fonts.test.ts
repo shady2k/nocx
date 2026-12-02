@@ -69,3 +69,41 @@ describe('the private-use symbols fallback (nocx-15b13)', () => {
     )
   })
 })
+
+describe('bundled OpenMono 1.001', () => {
+  const openMonoDir = resolve(FONT_DIR, '..', 'openmono')
+
+  it.each([
+    ['Regular', 'normal', 400, 'ad22946d643f79cd1e25e2df49f69b129ea9f720bdb9fb8019c1fa6a42894aa1'],
+    ['Italic', 'italic', 400, 'd990e6fe61dcd5778e145165e3c2e8c413b4bcb042762ccaab85a150b26bf25d'],
+    ['Bold', 'normal', 700, '7d1023ccfa1a01bf78d41198f9b34eccb872a89811812bbbfb9b63a67c9ad575'],
+    [
+      'BoldItalic',
+      'italic',
+      700,
+      'fa046d8cc3d8c85ae3bd17189f4ad694f2f96b990f698d2b819cb09934352c04',
+    ],
+  ])('registers the original %s face with its style and weight', (name, style, weight, sha) => {
+    const file = `OpenMono-${name}.woff2`
+    const face = FONTS_CSS.match(/@font-face\s*\{[^}]*\}/g)?.find((rule) =>
+      rule.includes(`url('/fonts/openmono/${file}') format('woff2')`),
+    )
+    expect(face).toContain("font-family: 'OpenMono'")
+    expect(face).toContain(`font-style: ${style}`)
+    expect(face).toContain(`font-weight: ${weight}`)
+    expect(
+      createHash('sha256')
+        .update(readFileSync(resolve(openMonoDir, file)))
+        .digest('hex'),
+    ).toBe(sha)
+  })
+
+  it('ships the SIL OFL and puts OpenMono first when selected', () => {
+    expect(readFileSync(resolve(openMonoDir, 'LICENSE-FONT.txt'), 'utf8')).toContain(
+      'SIL Open Font License, Version 1.1',
+    )
+    expect(FONTS_CSS).toMatch(
+      /:root\[data-terminal-font='openmono'\]\s*\{\s*--font-family-mono:\s*'OpenMono',/,
+    )
+  })
+})

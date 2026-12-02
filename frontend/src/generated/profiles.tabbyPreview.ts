@@ -13,7 +13,7 @@ export interface TabbyPreviewResponse {
   profilesToImport: number
   groupsToImport: number
   secretsToImport: number
-  secretProvider: string
+  secretProvider: '' | 'file' | 'system'
   planToken: string
   profileEntries?: {
     name: string
@@ -26,7 +26,7 @@ export interface TabbyPreviewResponse {
   }[]
   skippedSecrets?: {
     secretType: string
-    reason: string
+    reason: 'unreadable-value' | 'missing-host' | 'missing-hash' | 'unhandled-type'
   }[]
   collisions?: {
     kind: string
@@ -36,6 +36,15 @@ export interface TabbyPreviewResponse {
   warnings?: {
     profile: string
     field: string
-    reason: string
+    reason:
+      | 'multiple-keys'
+      | 'vault-key'
+      | 'non-file-key'
+      | 'forward-description'
+      | 'forward-option'
+      | 'unsupported-option'
+      | 'non-loopback-bind'
+      | 'zero-keepalive'
+    address?: string
   }[]
 }

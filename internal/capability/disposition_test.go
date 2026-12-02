@@ -41,7 +41,7 @@ func TestOperationDispositionsMatchMap(t *testing.T) {
 		{"APIImportOperation", NewAPIImportOperation(gate(GateAPI), gate(GateVault), nil, nil, nil), DispositionDirect},
 		{"BackupOperation", NewBackupOperation(gate(GateConfig), nil), DispositionDirect},
 		{"CaptureSaveOperation", NewCaptureSaveOperation(gate(GateVault), gate(GateContent), nil, nil), DispositionDirect},
-		{"TabbyImportOperation", NewTabbyImportOperation(gate(GateConfig), nil, nil, nil, nil, nil), DispositionDirect},
+		{"TabbyImportOperation", NewTabbyImportOperation(gate(GateConfig), nil, nil), DispositionDirect},
 		{"ConfigOperation", NewConfigOperation(gate(GateConfig), nil, nil, nil, nil, nil, nil), DispositionDirect},
 		{"ContentOperation", NewContentOperation(gate(GateContent), db), DispositionDirect},
 		{"FilesystemOpenOperation", NewFilesystemOpenOperation(gate(GateSession), nil, nil, nil), DispositionAdapted},

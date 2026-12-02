@@ -462,7 +462,9 @@ func (c *ShellChannel) wait() {
 	// this layer holds the pooled reference the shell rides, and it is the
 	// only place that knows both that the channel ended and that this side did
 	// not end it.
-	if err != nil && !c.closedByUs.Load() && c.pool.Lost() {
+	// An exit status or signal already reported by the server is conclusive
+	// even if the shared transport fails while the channel is draining.
+	if _, reported := sshconn.Exit(err); !reported && !c.closedByUs.Load() && c.pool.Lost() {
 		err = &linkLostError{err: err}
 	}
 	c.exitMu.Lock()

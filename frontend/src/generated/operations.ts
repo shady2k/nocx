@@ -1405,16 +1405,6 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 30000,
     answerMs: null,
   },
-  'profiles.importTabby': {
-    waiting: 'Saving your profiles',
-    row: 'always',
-    expired: 'outcome-unknown',
-    merge: 'none',
-    domain: 'config',
-    turnMs: 30000,
-    maxMs: 30000,
-    answerMs: null,
-  },
   'profiles.list': {
     waiting: 'Reading your profiles',
     row: 'past-wait',

@@ -363,6 +363,61 @@ export interface ConnectionsViewProps {
 
 // ── Component ────────────────────────────────────────────────────────────────
 
+function tabbyWarningText(warning: NonNullable<TabbyPreviewResponse['warnings']>[number]): string {
+  switch (warning.reason) {
+    case 'multiple-keys':
+      return t('connections.preview.warning.multipleKeys', 'A connection can use one private key.')
+    case 'vault-key':
+      return t(
+        'connections.preview.warning.vaultKey',
+        'Tabby Vault private keys cannot be imported.',
+      )
+    case 'non-file-key':
+      return t(
+        'connections.preview.warning.nonFileKey',
+        'Only local private key paths can be imported.',
+      )
+    case 'forward-description':
+      return t(
+        'connections.preview.warning.forwardDescription',
+        'Forward descriptions cannot be imported.',
+      )
+    case 'forward-option':
+      return t(
+        'connections.preview.warning.forwardOption',
+        'This forwarding option cannot be imported.',
+      )
+    case 'unsupported-option':
+      return t('connections.preview.warning.unsupportedOption', 'This option cannot be imported.')
+    case 'non-loopback-bind':
+      return t(
+        'connections.preview.warning.nonLoopbackBind',
+        'This forward will listen on {address}. Other devices may be able to connect.',
+        { address: warning.address ?? '' },
+      )
+    case 'zero-keepalive':
+      return t(
+        'connections.preview.warning.zeroKeepalive',
+        'Helper connections use the nocx keepalive interval when Tabby sets it to zero.',
+      )
+  }
+}
+
+function tabbySkippedReason(
+  reason: NonNullable<TabbyPreviewResponse['skippedSecrets']>[number]['reason'],
+): string {
+  switch (reason) {
+    case 'unreadable-value':
+      return t('connections.preview.skip.unreadable', 'Unreadable value')
+    case 'missing-host':
+      return t('connections.preview.skip.missingHost', 'Missing host')
+    case 'missing-hash':
+      return t('connections.preview.skip.missingHash', 'Missing key fingerprint')
+    case 'unhandled-type':
+      return t('connections.preview.skip.unhandledType', 'Unsupported secret type')
+  }
+}
+
 export function ConnectionsView(props: ConnectionsViewProps) {
   // ── Data state ──────────────────────────────────────────────────────────
   const [profiles, setProfiles] = createSignal<SSHProfile[]>([])
@@ -975,7 +1030,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     }
 
     try {
-      if (props.vaultController) {
+      if (preview.secretsToImport > 0 && props.vaultController) {
         await props.vaultController.saveSecretWithVault(doExecute, 'import connections')
       } else {
         await doExecute()
@@ -984,6 +1039,29 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       // Cancelling setup/unlock did not commit the plan. Keep it for retry.
       if (disposed || previewResult() !== preview || err instanceof VaultOperationCancelledError)
         return
+      const reason =
+        err instanceof RpcError && err.data && typeof err.data === 'object' && 'reason' in err.data
+          ? err.data.reason
+          : undefined
+      if (reason === 'tabby-preview-stale' || reason === 'tabby-publication-uncertain') {
+        setPreviewOpen(false)
+        setPreviewResult(null)
+        showToast({
+          level: 'warning',
+          message:
+            reason === 'tabby-preview-stale'
+              ? t(
+                  'connections.preview.stale',
+                  'Connections or the Vault destination changed. Preview the import again.',
+                )
+              : t(
+                  'connections.preview.publicationUncertain',
+                  'The import may have been saved. Check Connections and Vault before trying again.',
+                ),
+        })
+        await loadAll()
+        return
+      }
       const message = (err as Error).message
       log.error('Tabby import failed', { message })
       showToast({
@@ -3010,24 +3088,23 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                       onBlur={() => profileValidation.touch('port')}
                     />,
                   )}
-                  <Show when={isSaved()}>
-                    <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
-                      <Select
-                        value={profile().group ?? ''}
-                        onChange={(v) => {
-                          const targetGroupId = v || ''
-                          setEditing({ ...profile(), group: targetGroupId || undefined })
-                          setDirtyFields((prev) => new Set(prev).add('group'))
-                          if (profile().id) {
-                            const owner = opening
-                            if (owner) void computeMoveImpact(owner, profile().id, targetGroupId)
-                          }
-                        }}
-                        options={groupOptions()}
-                        placeholder={t('connections.editor.noGroup', '— No group —')}
-                      />
-                    </Field>
-                  </Show>
+                  <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
+                    <Select
+                      id="profile-group"
+                      value={profile().group ?? ''}
+                      onChange={(v) => {
+                        const targetGroupId = v || ''
+                        setEditing({ ...profile(), group: targetGroupId || undefined })
+                        setDirtyFields((prev) => new Set(prev).add('group'))
+                        if (isSaved()) {
+                          const owner = opening
+                          if (owner) void computeMoveImpact(owner, profile().id, targetGroupId)
+                        }
+                      }}
+                      options={groupOptions()}
+                      placeholder={t('connections.editor.noGroup', '— No group —')}
+                    />
+                  </Field>
                 </Stack>
               ),
             },
@@ -3653,7 +3730,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               </p>
 
               <Show when={preview().warnings?.length}>
-                <Section title={t('connections.preview.warningsHeading', 'Unsupported settings')}>
+                <Section
+                  title={t('connections.preview.warningsHeading', 'Review before importing')}
+                >
                   <For each={preview().warnings}>
                     {(warning) => (
                       <StatusCard
@@ -3662,7 +3741,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                           profile: warning.profile,
                           field: warning.field,
                         })}
-                        description={warning.reason}
+                        description={tabbyWarningText(warning)}
                       />
                     )}
                   </For>
@@ -3701,7 +3780,14 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 <For each={preview().secretEntries || []}>
                   {(entry) => (
                     <p>
-                      {entry.name} ({entry.type})
+                      {entry.name} (
+                      {entry.type === 'passphrase'
+                        ? t(
+                            'connections.preview.passphraseUnbound',
+                            'passphrase, saved separately in Vault for manual linking',
+                          )
+                        : t('connections.preview.password', 'password')}
+                      )
                     </p>
                   )}
                 </For>
@@ -3732,16 +3818,22 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 <For each={preview().skippedSecrets || []}>
                   {(s) => (
                     <p>
-                      {s.secretType}: {s.reason}
+                      {s.secretType}: {tabbySkippedReason(s.reason)}
                     </p>
                   )}
                 </For>
               </Show>
 
-              <p>
-                <strong>{t('connections.preview.destination', 'Destination:')}</strong>{' '}
-                {preview().secretProvider}
-              </p>
+              <Show when={preview().secretsToImport > 0}>
+                <p>
+                  <strong>{t('connections.preview.destination', 'Destination:')}</strong>{' '}
+                  {preview().secretProvider === 'system'
+                    ? t('connections.preview.provider.system', 'OS keychain')
+                    : preview().secretProvider === 'file'
+                      ? t('connections.preview.provider.file', 'Encrypted file')
+                      : t('connections.preview.provider.setup', 'Vault setup required')}
+                </p>
+              </Show>
             </Stack>
           </Dialog>
         )}

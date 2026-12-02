@@ -4,11 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
+	"github.com/shady2k/nocx/internal/filesystem"
+	fshost "github.com/shady2k/nocx/internal/filesystem/hostsvc"
+	fslocal "github.com/shady2k/nocx/internal/filesystem/local"
 	"github.com/shady2k/nocx/internal/git"
+	githost "github.com/shady2k/nocx/internal/git/hostsvc"
+	gitlocal "github.com/shady2k/nocx/internal/git/local"
+	gitregistry "github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperhost "github.com/shady2k/nocx/internal/helper/host"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
@@ -16,8 +26,10 @@ import (
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/panedriver"
+	portshost "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
+	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -201,6 +213,224 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire reproduces the
+// full ALX-2541 scenario over the real WSServer + panedriver + farhelper +
+// discovery scheduler chain:
+//  1. A replacement coordinator readopts a live remote-helper session BEFORE
+//     any WebSocket frontend connects.
+//  2. panedriver publishes connected + helper: serving while no socket exists.
+//  3. A fresh frontend connects over WebSocket, discovers the session via
+//     sessions.live, and calls attach.
+//  4. Over the real socket, the frontend receives pane.connection with
+//     transport.state="connected" and helper.state="serving" (conforming to
+//     pane.connection.schema.json), and Files, Ports and Git reach the helper.
+func TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire(t *testing.T) {
+	home := storagetest.IsolateWithHome(t)
+	ctx := t.Context()
+	spawner := &lifecycleSpawner{}
+	svc := helperWithIntegratedShells(t, spawner)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+	first := newIntegratedCoordinator(t, provider)
+	binding := openHostedFixture(t, first.coordinator, "pane-restored")
+	shell, _ := spawner.theShell(t)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	waittest.WaitFor(t, "initial shell integration", func() bool { return len(first.emitter.any()) > 0 })
+	first.quit()
+
+	second := newIntegratedCoordinator(t, provider)
+	logger := farHelperTestLogger(t)
+	driver := panedriver.New(string(second.sess.InstanceID()), logger)
+	connectionSvc := &readoptConnectionService{driver: driver}
+	connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
+	source := newFarHelperConnections()
+	files, filesErr := fshost.New(fslocal.New(), fshost.JournalConfig{
+		Root: t.TempDir(), Hostname: "fixture", InstanceID: string(second.sess.InstanceID()),
+	})
+	if filesErr != nil {
+		t.Fatal(filesErr)
+	}
+	t.Cleanup(func() { _ = files.Close() })
+	seams := &gitFarSeams{t: t, peer: func(in io.Reader, out io.Writer) int {
+		h := helperhost.New(in, out, syntheticArtifactHash, "readopt-panels", discardLogger(t))
+		h.Register(files)
+		h.Register(githost.New(gitlocal.NewFactory()))
+		h.Register(portshost.New(&portsHostTools{}))
+		if err := h.Serve(context.Background()); err != nil {
+			return 1
+		}
+		return 0
+	}}
+	far := farhelper.New(farhelper.Config{
+		Connections: source, Modes: &reviewModeStore{mode: hostmode.Helper}, Consents: &reviewConsentStore{},
+		Probe: seams, Install: seams, Dial: seams, Log: logger,
+	})
+	defer far.Close()
+	driver.SetHelperSource(paneHelperAxis{reg: far})
+	opener := &localHelperOpener{
+		log: discardLogger(t), registry: second.sess, dir: endpoint.Dir(home),
+		installed: helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: "generation-under-test"},
+		client:    connectionClient, sshTargets: &recordingResolver{}, paneConns: driver, farConnections: source,
+	}
+	defer opener.close()
+
+	sched := discovery.NewScheduler(far, logger, nil)
+	t.Cleanup(func() { _ = sched.Close() })
+
+	ws := newSSHTestWSServer(logger, second.sess, nil,
+		transport.WithDiscoveryScheduler(sched),
+		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: driver, opener: opener}),
+		transport.WithGitRegistry(gitregistry.New()),
+		transport.WithGitRepoFactory(gitlocal.NewFactory()),
+		transport.WithGitHelperFactory(helperGitFactory(far, func() *panedriver.Driver { return driver })),
+		transport.WithFilesystemRegistry(filesystem.New()),
+		transport.WithFilesystemProviderFactory(filesystemProviderFactory(far, driver.SessionConnectionID)),
+	)
+	var snapshots helperAxisSnapshots
+	driver.SetPublisher(func(s panedriver.Snapshot) {
+		ws.PublishPaneConnection(paneConnectionWire(s))
+		snapshots.add(s)
+	})
+
+	// Run readopt BEFORE ws.Start — the exact cold-start order of App.Start.
+	pass := &readoptPass{
+		registry: second.coordinator.reg,
+		routes:   routesFor(binding),
+		adopter:  ws,
+		local:    opener,
+	}
+	inv, err := pass.Readopt(ctx, binding)
+	if err != nil || inv == nil {
+		t.Fatalf("readopt: inventory=%v err=%v", inv, err)
+	}
+	waittest.WaitFor(t, "readopted pane to publish connected and serving helper before WS connects", func() bool {
+		got := snapshots.last()
+		return got.SessionID == binding.SessionID && got.Transport.State == "connected" && got.Helper.State == panedriver.HelperServing
+	})
+
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("ws.Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(context.Background()) }()
+
+	conn := dialTraceWSServer(t, ws)
+	liveResp := callAppWS(t, conn, "sessions.live", map[string]any{}, 1)
+	if liveResp.Error != nil {
+		t.Fatalf("sessions.live: %+v", liveResp.Error)
+	}
+	var live struct {
+		Sessions []struct {
+			SessionID    string  `json:"sessionId"`
+			InstanceID   string  `json:"instanceId"`
+			SessionEpoch uint64  `json:"sessionEpoch"`
+			PaneID       *string `json:"paneId"`
+			ReplayFrom   uint64  `json:"replayFrom"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(liveResp.Result, &live); err != nil {
+		t.Fatalf("unmarshal sessions.live: %v", err)
+	}
+	if len(live.Sessions) != 1 || live.Sessions[0].SessionID != binding.SessionID ||
+		live.Sessions[0].PaneID == nil || *live.Sessions[0].PaneID != "pane-restored" {
+		t.Fatalf("sessions.live = %+v, want readopted session on pane-restored", live.Sessions)
+	}
+
+	entry := live.Sessions[0]
+	attachReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "attach",
+		"params": map[string]any{
+			"sessionId":    entry.SessionID,
+			"instanceId":   entry.InstanceID,
+			"sessionEpoch": entry.SessionEpoch,
+			"offset":       entry.ReplayFrom,
+		},
+	})
+	if err := conn.WriteMessage(websocket.TextMessage, attachReq); err != nil {
+		t.Fatalf("send attach: %v", err)
+	}
+
+	schema := loadAppContractSchema(t, "pane.connection.schema.json")
+	var attachAnswered bool
+	var replayed *transport.PaneConnection
+	deadline := time.Now().Add(5 * time.Second)
+	for !attachAnswered || replayed == nil {
+		_ = conn.SetReadDeadline(deadline)
+		mt, data, readErr := conn.ReadMessage()
+		if readErr != nil {
+			t.Fatalf("reading attach response and replayed pane.connection (attach=%v replayed=%v): %v", attachAnswered, replayed != nil, readErr)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		var env struct {
+			ID     *int            `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(data, &env); err != nil {
+			continue
+		}
+		if env.ID != nil && *env.ID == 2 {
+			if env.Error != nil {
+				t.Fatalf("attach refused: %+v", env.Error)
+			}
+			attachAnswered = true
+		}
+		if env.Method == "pane.connection" {
+			if !attachAnswered {
+				t.Fatal("pane.connection arrived before the attach response")
+			}
+			validateAppContract(t, schema, env.Params, "replayed readopt pane.connection")
+			var obs transport.PaneConnection
+			if err := json.Unmarshal(env.Params, &obs); err != nil {
+				t.Fatalf("unmarshal pane.connection: %v", err)
+			}
+			if obs.PaneID == "pane-restored" {
+				replayed = &obs
+			}
+		}
+	}
+	if replayed.Transport.State != "connected" || replayed.Helper.State != "serving" ||
+		replayed.ConnectionID != "surviving-connection" || replayed.SessionID != binding.SessionID {
+		t.Fatalf("replayed pane.connection = %+v, want connected/serving on surviving-connection", *replayed)
+	}
+
+	// Ports RPC must recognize the restored pane record and its connection id.
+	portsResp := callAppWS(t, conn, "ports.sample", map[string]any{"paneId": "pane-restored"}, 3)
+	if portsResp.Error != nil {
+		t.Fatalf("ports.sample on readopted pane failed: %+v", portsResp.Error)
+	}
+	var ports portsStatusWire
+	if err := json.Unmarshal(portsResp.Result, &ports); err != nil {
+		t.Fatalf("unmarshal ports.sample: %v", err)
+	}
+	if ports.PaneID != "pane-restored" || len(ports.Discovery.Listeners) != 1 ||
+		ports.Discovery.Listeners[0].Port != 6768 {
+		t.Fatalf("recovered pane did not sample its helper's listener: %+v", ports)
+	}
+
+	root := fixtureRepo(t)
+	gitResp := callAppWS(t, conn, "git.open", map[string]any{"sessionId": entry.SessionID, "cwd": root}, 4)
+	var openedGit struct{ State string }
+	if err := json.Unmarshal(gitResp.Result, &openedGit); gitResp.Error != nil || err != nil || openedGit.State != "ok" {
+		t.Fatalf("git.open on readopted pane: %s, %+v, %v", gitResp.Result, gitResp.Error, err)
+	}
+	filesResp := callAppWS(t, conn, "files.open", map[string]any{"sessionId": entry.SessionID, "rootPath": root}, 5)
+	var openedFiles struct{ BindingID string }
+	if err := json.Unmarshal(filesResp.Result, &openedFiles); filesResp.Error != nil || err != nil || openedFiles.BindingID == "" {
+		t.Fatalf("files.open on readopted pane: %s, %+v, %v", filesResp.Result, filesResp.Error, err)
+	}
+	list := callAppWS(t, conn, "files.list", map[string]any{"bindingId": openedFiles.BindingID, "path": root, "limit": 100}, 6)
+	if list.Error != nil || !strings.Contains(string(list.Result), `"name":"f.txt"`) {
+		t.Fatalf("files.list on readopted pane: %s, %+v", list.Result, list.Error)
 	}
 }
 

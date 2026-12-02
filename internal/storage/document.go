@@ -11,6 +11,10 @@ import (
 	"regexp"
 )
 
+// ErrPublicationUncertain means rename published the new document but the
+// directory sync failed. A caller must preserve anything the document references.
+var ErrPublicationUncertain = errors.New("document publication is not confirmed durable")
+
 // DocumentStore reads and writes bounded, human-recoverable configuration as
 // atomic JSON documents. Callers name a document; the store owns the path,
 // permissions and atomicity.
@@ -203,6 +207,10 @@ func (s *documentStore) Write(name string, doc any) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
@@ -222,7 +230,7 @@ func (s *documentStore) Write(name string, doc any) error {
 
 	// Directory fsync for crash durability after rename.
 	if err := s.syncDir(dir); err != nil {
-		return fmt.Errorf("fsync directory %s: %w", dir, err)
+		return fmt.Errorf("%w: fsync directory %s: %w", ErrPublicationUncertain, dir, err)
 	}
 
 	return nil

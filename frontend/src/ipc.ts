@@ -1765,6 +1765,7 @@ export class WSClient {
     this._setAttachment(state, { kind: 'attaching' })
     const attempt = this._sendAttach(sessionId, state.offset, state, state.reported)
       .then((result): AttachOutcome => {
+        this.backendInstance = state.instanceId
         accessEpoch?.(result.accessEpoch ?? null)
         state.protocolBlocked = false
         if (result.reset) {
@@ -1843,6 +1844,10 @@ export class WSClient {
       )
     }
     const identity = { instanceId: entry.instanceId, sessionEpoch: entry.sessionEpoch }
+    // The live inventory just named the replacement backend on this socket.
+    // Publish it before attach so ConnectionStore resets its per-backend epoch
+    // counter before the replayed pane.connection frame arrives.
+    this.backendInstance = identity.instanceId
     try {
       const result = await this._sendAttach(sessionId, entry.replayFrom, identity, state.reported)
       state.instanceId = identity.instanceId

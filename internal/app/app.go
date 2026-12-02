@@ -115,6 +115,7 @@ type App struct {
 	agentEnroller       *paneEnroller
 	assistantTools      *assistantToolBinding
 	assistantAgent      *pi.Connector
+	assistantRoles      profile.RoleRepository
 	// workerRestorations are classified once while New owns the persisted
 	// restart document, then relaunched from Start after the local helper has
 	// been installed and before the transport accepts a client.
@@ -1125,7 +1126,7 @@ func New(opts ...Option) (*App, error) {
 	slogger.Info("vault system-provider availability probe",
 		"ready", systemReady, "reason", probeStatus.Reason)
 
-	v, err := vault.New(docStore, reg, slogger)
+	v, err := vault.New(docStore, reg, slogger, vault.WithImportCommitCheck(profileStore.ConfirmImport))
 	if err != nil {
 		return nil, fmt.Errorf("vault init: %w", err)
 	}
@@ -2852,6 +2853,7 @@ func New(opts ...Option) (*App, error) {
 		ToolAuthorizer:          toolAuthorizer,
 		assistantTools:          assistantTools,
 		assistantAgent:          assistantAgent,
+		assistantRoles:          profileStore,
 		ToolSurfaceObserver:     toolSurface,
 		agentEnroller:           paneEnrol,
 		workerRestorations:      workerRestorations,
@@ -3201,6 +3203,14 @@ func (a *App) Start(ctx context.Context) error {
 
 	if err := a.Transport.Start(ctx); err != nil {
 		return err
+	}
+	if a.assistantAgent != nil && a.assistantRoles != nil {
+		assignments, err := a.assistantRoles.LoadRoleAssignments()
+		if err != nil {
+			a.Logger.Warn("could not read the answering agent's model choice", "error", err)
+		} else {
+			a.assistantAgent.Warm(profile.AssignedModel(profile.RoleAnswering, "pi", assignments))
+		}
 	}
 
 	// THE RETRY: a session left pending with CauseVaultSealed — "the one

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,11 +68,12 @@ type TabbyImport struct {
 	Warnings []ImportWarning
 }
 
-// ImportWarning contains field names and fixed explanations, never option values.
+// ImportWarning carries a localized reason code and, for exposed forwards, the listener address.
 type ImportWarning struct {
 	Profile string `json:"profile"`
 	Field   string `json:"field"`
 	Reason  string `json:"reason"`
+	Address string `json:"address,omitempty"`
 }
 
 // ParseTabbyConfig accepts exactly one mapping document. Decode errors are
@@ -230,16 +232,20 @@ func convertTabbyProfile(source TabbyProfile, fields tabbyOptions) (profile.SSHP
 			}
 			switch {
 			case len(paths) > 1:
-				warn(key, "Multiple private keys cannot be represented by one connection key")
+				warn(key, "multiple-keys")
 			case len(paths) == 1 && strings.HasPrefix(paths[0], "vault://"):
-				warn(key, "Vault-backed private keys are not supported")
-			case len(paths) == 1 && strings.Contains(paths[0], "://"):
-				warn(key, "Non-file private key sources are not supported")
+				warn(key, "vault-key")
 			case len(paths) == 1:
-				if strings.TrimSpace(paths[0]) == "" {
+				// The Electron picker prefixes the literal path with file://.
+				path, local := strings.CutPrefix(paths[0], "file://")
+				if !local && strings.Contains(path, "://") {
+					warn(key, "non-file-key")
+					continue
+				}
+				if strings.TrimSpace(path) == "" {
 					return profile.SSHProfile{}, "", nil, errors.New("invalid Tabby privateKeys")
 				}
-				o.KeyPath = profile.Ptr(paths[0])
+				o.KeyPath = profile.Ptr(path)
 			}
 			continue
 		case "forwardedPorts":
@@ -255,10 +261,10 @@ func convertTabbyProfile(source TabbyProfile, fields tabbyOptions) (profile.SSHP
 					case "type", "host", "port", "targetAddress", "targetPort":
 					case "description":
 						if forward.Content[i+1].Value != "" && forward.Content[i+1].Tag != "!!null" {
-							warn("forwardedPorts.description", "Forward descriptions are not supported")
+							warn("forwardedPorts.description", "forward-description")
 						}
 					default:
-						warn("forwardedPorts."+field, "This Tabby forwarding option is not supported")
+						warn("forwardedPorts."+field, "forward-option")
 					}
 				}
 			}
@@ -266,10 +272,18 @@ func convertTabbyProfile(source TabbyProfile, fields tabbyOptions) (profile.SSHP
 			if err != nil {
 				return profile.SSHProfile{}, "", nil, err
 			}
+			for _, forward := range forwards {
+				if !isLoopbackBind(forward.BindHost) {
+					warnings = append(warnings, ImportWarning{
+						Profile: label, Field: "options.forwardedPorts", Reason: "non-loopback-bind",
+						Address: net.JoinHostPort(strings.Trim(forward.BindHost, "[]"), strconv.Itoa(forward.BindPort)),
+					})
+				}
+			}
 			o.Forwards = &forwards
 			continue
 		default:
-			warn(key, "This Tabby option is not supported")
+			warn(key, "unsupported-option")
 			continue
 		}
 		if node.Tag != "!!null" {
@@ -295,14 +309,27 @@ func convertTabbyProfile(source TabbyProfile, fields tabbyOptions) (profile.SSHP
 		return profile.SSHProfile{}, "", nil, errors.New("invalid Tabby SSH port or timeout")
 	}
 	switch *o.Auth {
-	case profile.AuthAuto, profile.AuthPassword, profile.AuthPublicKey, profile.AuthAgent, profile.AuthKeyboardInteractive:
+	case profile.AuthAuto, profile.AuthPublicKey:
+	case profile.AuthPassword, profile.AuthAgent, profile.AuthKeyboardInteractive:
+		o.KeyPath = profile.Ptr("")
 	default:
 		return profile.SSHProfile{}, "", nil, errors.New("invalid Tabby authentication mode")
+	}
+	if *o.KeepaliveInterval == 0 {
+		warn("keepaliveInterval", "zero-keepalive")
 	}
 	return profile.SSHProfile{
 		Base:    profile.Base{ID: source.ID, Type: "ssh", Name: source.Name, Group: source.Group, Icon: source.Icon, Color: source.Color},
 		Options: o,
 	}, password, warnings, nil
+}
+
+func isLoopbackBind(host string) bool {
+	if host == "" || strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && addr.Unmap().IsLoopback()
 }
 
 func convertTabbyForwards(node yaml.Node) ([]profile.ForwardSpec, error) {

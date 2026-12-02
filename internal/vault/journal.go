@@ -87,6 +87,10 @@ func Reconcile(ctx context.Context, doc *Document, reg *Registry) []JournalEntry
 		if entry.Op == "" {
 			continue // already cleared
 		}
+		// Imports are reconciled by Vault with the profile owner's commit check.
+		if entry.Op == importJournalOp {
+			continue
+		}
 		// Validate Op is a known operation (defect 10).
 		switch entry.Op {
 		case "create", "delete", "rotate", "replace":

@@ -41,7 +41,7 @@ export interface AgentAsk {
    */
   replayed: boolean
   /**
-   * The model id reported by the harness. Empty on the prepared response when the actor has not reported its model yet; the actual answering model is persisted in the run facts when the turn ends. Legacy answering-role assignments do not select this model.
+   * The conversation's pinned model id, or an empty string for an unpinned conversation. The actor's actual model is reported in the terminal agent.runState and persisted in the run facts.
    */
   model: string
 }

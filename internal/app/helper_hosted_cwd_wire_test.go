@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/deploy"
@@ -54,13 +55,49 @@ func (r liveHostedCwdResolver) Resolve(_ string) (string, *ssh.ConnectConfig, er
 	return r.host, r.config, nil
 }
 
+func TestLiveSSHDSFTPStartsInTheFixtureHome(t *testing.T) {
+	fx := startLiveSshd(t, true)
+	conn, err := gossh.Dial("tcp", fx.addr, &gossh.ClientConfig{
+		User:            fx.user,
+		Auth:            []gossh.AuthMethod{gossh.PublicKeys(fx.signer)},
+		HostKeyCallback: gossh.FixedHostKey(fx.hostKey),
+		Timeout:         10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("dial live sshd: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	sftpClient, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatalf("start SFTP: %v", err)
+	}
+	t.Cleanup(func() { _ = sftpClient.Close() })
+
+	home, err := sftpClient.RealPath(".")
+	if err != nil {
+		t.Fatalf("resolve the SFTP install home: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(fx.home)
+	if err != nil {
+		t.Fatalf("resolve the fixture home: %v", err)
+	}
+	if home != want {
+		t.Fatalf("SFTP resolved the install home to %q, want %q", home, want)
+	}
+}
+
 func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	shortRoot, err := os.MkdirTemp("/tmp", "nx")
 	if err != nil {
 		t.Fatalf("short fixture root: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
-	fx := startLiveSshd(t, true, withLiveSessionHome(filepath.Join(shortRoot, "h")))
+	home := filepath.Join(shortRoot, "h")
+	source := realHelperArtifacts(t)
+	installedPath := deploy.InstalledPath(home, deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, source.hash())
+	// Stop the SSH stand and its in-flight work before looking up the daemon.
+	t.Cleanup(func() { endTheDaemon(t, installedPath) })
+	fx := startLiveSshd(t, true, withLiveSessionHome(home))
 	logger := logtest.Slog(t)
 	sshLog := log.NewSlogAdapter(logger)
 	signerBlock, err := gossh.MarshalPrivateKey(fx.clientRaw, "")
@@ -145,9 +182,6 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	overHelper := &sshOverHelper{local: opener, resolve: rc, log: logger}
 	probes := &helperProbes{local: opener, resolve: rc}
 	leases := installLeaseRoutes{viaLocal: overHelper, probes: probes}
-	source := realHelperArtifacts(t)
-	installedPath := deploy.InstalledPath(fx.home, deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, source.hash())
-	t.Cleanup(func() { endTheDaemon(t, installedPath) })
 	consents, installs := testConsentStoresFor(t, fingerprint)
 	far := farhelper.New(farhelper.Config{
 		Connections: farConns, Modes: modes, Consents: consents,
@@ -205,6 +239,12 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 			status, _ := far.Axis(connectionID)
 			return fmt.Sprintf("far helper status: %+v", status)
 		}, func() bool { _, serving := far.Serving(connectionID); return serving })
+	if _, statErr := os.Stat(installedPath); statErr != nil {
+		t.Fatalf("far helper was not installed under the SSH fixture home: %v", statErr)
+	}
+	if pids := helperDaemonPIDs(t, installedPath); len(pids) != 1 {
+		t.Fatalf("running far helper under the SSH fixture home: got PIDs %v, want one daemon", pids)
+	}
 
 	// A consent-required attempt settles the provisional binding before the
 	// renderer retries the same pane after the person answers.

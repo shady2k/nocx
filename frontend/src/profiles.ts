@@ -12,7 +12,6 @@ import type { BackupRestorePreview as RestorePreview } from './generated/backup.
 import type { BackupRestoreResult as RestoreResult } from './generated/backup.restore'
 import type { BackupSaveFileResult as SaveFileResult } from './generated/backup.saveToFile'
 import type { SettingsDescribe } from './generated/settings.describe'
-import type { TabbyImportCount } from './generated/profiles.importTabby'
 import type { TabbyImportResult } from './generated/profiles.tabbyExecute'
 import type { TabbyPreviewResponse } from './generated/profiles.tabbyPreview'
 
@@ -452,10 +451,6 @@ export class ProfileClient {
     targetGroupId: string
   }): Promise<GroupImpactResponse> {
     return this.call('profiles.moveImpact', params)
-  }
-
-  importTabby(configYAML: string, passphrase?: string): Promise<TabbyImportCount> {
-    return this.call('profiles.importTabby', { config: configYAML, passphrase })
   }
 
   tabbyPreview(configYAML: string, passphrase?: string): Promise<TabbyPreviewResponse> {

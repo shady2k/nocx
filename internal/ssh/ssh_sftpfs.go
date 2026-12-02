@@ -9,6 +9,7 @@ package ssh
 // throughout (the publisher's design §4.1).
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -126,7 +127,9 @@ func (f *SFTPFS) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = fh.Close() }()
-	return io.ReadAll(fh)
+	// Read into a full SFTP packet so small files do not spend a round
+	// trip on each increment of io.ReadAll's growing buffer.
+	return io.ReadAll(bufio.NewReaderSize(fh, 32*1024))
 }
 
 // RealPath resolves path to the server's canonical absolute form — the

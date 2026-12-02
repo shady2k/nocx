@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -29,6 +28,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/credential"
+	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/importer"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/settings"
@@ -752,8 +752,7 @@ func hasControlChars(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
 }
 
-// validateTabbyImportRaw is the registered validator for profiles.importTabby
-// and profiles.tabbyPreview: config is required (the handler's own rule),
+// validateTabbyImportRaw is the registered validator for profiles.tabbyPreview: config is required (the handler's own rule),
 // and the passphrase — when supplied — is a credential: bounded as a
 // wire-cost ceiling and free of control characters. The config's honest
 // ceiling is the params wire budget (maxParamsBytes): the importer defines
@@ -1450,18 +1449,12 @@ func (h settingsHandlers) handleSet(ss capability.SettingsService, req jsonrpcRe
 }
 
 // tabbyHandlers owns plan lifecycle and execution; importer owns source parsing.
-// TabbyImportService is the only store access. configWired controls the
-// "profiles not available" refusal; executeWired the "import not available"
-// refusal; storeWired the "credential store not available" refusal — all
-// three are the old handler's nil-checks, preserved as construction facts.
+// The config-only path handles previews and imports without credentials.
 type tabbyHandlers struct {
-	op           capability.TabbyImportOperation
-	configWired  bool // profiles + groups wired
-	executeWired bool // + credential store + profile service wired
-	storeWired   bool // credential store wired (secrets can be minted)
-	plans        tabbyPlanStore
-	providerName func(context.Context) string // transport-owned answer to "which store would hold imported secrets"
-	r            Responder
+	configOp capability.TabbyImportOperation
+	vaultOp  capability.TabbyImportOperation
+	plans    tabbyPlanStore
+	r        Responder
 }
 
 func (h settingsHandlers) handleReset(ss capability.SettingsService, req jsonrpcRequest) {
@@ -1564,12 +1557,10 @@ func (h settingsHandlers) handleSecretExists(ss capability.SettingsService, req 
 	_ = h.r.TryResult(req.ID, mustMarshal(map[string]bool{"exists": exists}))
 }
 
-// tabbyPlanStore owns executable previews and residual cleanup from abandoned
-// attempts. Neither decrypted source nor secret identifiers reach the renderer.
+// tabbyPlanStore owns executable previews. Decrypted source stays on the backend.
 type tabbyPlanStore interface {
 	storePlan(plan *importPlan) (string, error)
 	claimPlan(token string) *importPlan
-	claimCleanupPlan() (string, *importPlan)
 	releasePlan(token string)
 	finishPlan(token string)
 }
@@ -1578,7 +1569,7 @@ type tabbyPlanStore interface {
 // would be imported, without writing anything. Uses planTabbyImport for the
 // shared planning logic.
 func (h tabbyHandlers) handleTabbyPreview(ctx context.Context, req jsonrpcRequest) {
-	if !h.configWired {
+	if h.configOp == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "profiles not available"})
 		return
 	}
@@ -1591,8 +1582,8 @@ func (h tabbyHandlers) handleTabbyPreview(ctx context.Context, req jsonrpcReques
 		return
 	}
 
-	err := h.op.Run(ctx, func(ctx context.Context, svc capability.TabbyImportService) error {
-		plan, preview, err := h.planTabbyImport(ctx, svc, params.Config, params.Passphrase)
+	err := h.configOp.Run(ctx, func(_ context.Context, svc capability.TabbyImportService) error {
+		plan, preview, err := planTabbyImport(svc, params.Config, params.Passphrase)
 		if err != nil {
 			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Tabby preview: ", err))
 			return nil
@@ -1614,7 +1605,7 @@ func (h tabbyHandlers) handleTabbyPreview(ctx context.Context, req jsonrpcReques
 // handleTabbyExecute executes a previously previewed Tabby import plan.
 // Takes the plan token from the preview response.
 func (h tabbyHandlers) handleTabbyExecute(ctx context.Context, req jsonrpcRequest) {
-	if !h.executeWired {
+	if h.configOp == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "import not available"})
 		return
 	}
@@ -1656,21 +1647,34 @@ func (h tabbyHandlers) handleTabbyExecute(ctx context.Context, req jsonrpcReques
 	}
 	defer release()
 
-	err := h.op.Run(ctx, func(ctx context.Context, svc capability.TabbyImportService) error {
-		result, err := h.executeTabbyImport(ctx, svc, plan)
-		if err != nil {
+	op := h.configOp
+	if len(plan.creds) != 0 {
+		op = h.vaultOp
+		if op == nil {
+			release()
+			_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "Vault not available"})
+			return
+		}
+	}
+	err := op.Run(ctx, func(ctx context.Context, svc capability.TabbyImportService) error {
+		result, err := executeTabbyImport(ctx, svc, plan)
+		switch {
+		case errors.Is(err, profile.ErrImportPreviewStale):
+			h.plans.finishPlan(params.PlanToken)
+			settled = true
+			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error(), Data: map[string]string{"reason": "tabby-preview-stale"}})
+		case errors.Is(err, profile.ErrImportPublicationUncertain):
+			h.plans.finishPlan(params.PlanToken)
+			settled = true
+			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error(), Data: map[string]string{"reason": "tabby-publication-uncertain"}})
+		case err != nil:
 			release()
 			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Import failed: ", err))
-			return nil
+		default:
+			h.plans.finishPlan(params.PlanToken)
+			settled = true
+			_ = h.r.TryResult(req.ID, mustMarshal(result))
 		}
-
-		// All writes succeeded — remove the plan permanently, before the
-		// result, so a client that fires the same token again on seeing the
-		// success is refused by a store that no longer holds it rather than
-		// by a claim that is about to be released.
-		h.plans.finishPlan(params.PlanToken)
-		settled = true
-		_ = h.r.TryResult(req.ID, mustMarshal(result))
 		return nil
 	})
 	if err != nil {
@@ -1679,153 +1683,52 @@ func (h tabbyHandlers) handleTabbyExecute(ctx context.Context, req jsonrpcReques
 	}
 }
 
-// handleImportTabby is the one-shot import: parse, decrypt, mint every
-// secret, then atomically import the profiles and groups.
-func (h tabbyHandlers) handleImportTabby(ctx context.Context, req jsonrpcRequest) {
-	if !h.configWired {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "profiles not available"})
-		return
-	}
-	var params struct {
-		Config     string `json:"config"`
-		Passphrase string `json:"passphrase,omitempty"`
-	}
-	if err := json.Unmarshal(req.Params, &params); err != nil || params.Config == "" {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: config (YAML string) required"})
-		return
-	}
-
-	err := h.op.Run(ctx, func(ctx context.Context, svc capability.TabbyImportService) error {
-		plan, _, err := h.planTabbyImport(ctx, svc, params.Config, params.Passphrase)
-		if err != nil {
-			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Tabby import: ", err))
-			return nil
-		}
-		if cleanupErr := h.cleanupPendingTabbyPlans(ctx, svc); cleanupErr != nil {
-			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Import cleanup pending: ", cleanupErr))
-			return nil
-		}
-		// Reserve ownership before any mint, so even failed rollback has a
-		// home. A later request must settle this attempt before minting again.
-		token, err := h.plans.storePlan(plan)
-		if err != nil {
-			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Store plan: ", err))
-			return nil
-		}
-		if h.plans.claimPlan(token) == nil {
-			h.plans.finishPlan(token)
-			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "Import plan unavailable"})
-			return nil
-		}
-		result, err := h.executeTabbyImport(ctx, svc, plan)
-		if len(plan.pendingSecrets) > 0 {
-			plan.retainCleanupOnly()
-			h.plans.releasePlan(token)
-		} else {
-			h.plans.finishPlan(token)
-		}
-		if err != nil {
-			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "Import failed: ", err))
-			return nil
-		}
-		_ = h.r.TryResult(req.ID, mustMarshal(result.ProfilesImported))
-		return nil
-	})
-	if err != nil {
-		answerOperationRefusal(h.r, req, err)
-	}
-}
-
-// Cleanup survives request cancellation but must release the config/vault gate
-// even when a provider cannot finish deleting. Unfinished IDs stay owned.
-const tabbyCleanupTimeout = 30 * time.Second
-
-// rollbackTabbySecrets retains failed deletions on the plan. A retry must
-// finish this cleanup before minting anything else. Cancellation of the request
-// does not cancel cleanup, and every cleanup failure remains in the returned error.
-func rollbackTabbySecrets(ctx context.Context, svc capability.TabbyImportService, plan *importPlan) error {
-	if len(plan.pendingSecrets) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tabbyCleanupTimeout)
-	defer cancel()
-	pending := plan.pendingSecrets[:0]
-	var cleanupErr error
-	for _, id := range plan.pendingSecrets {
-		if err := svc.DeleteSecret(ctx, id); err != nil {
-			pending = append(pending, id)
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("rollback imported secret: %w", err))
-		}
-	}
-	plan.pendingSecrets = pending
-	return cleanupErr
-}
-
 type tabbyPasswordTarget struct {
 	user, host string
 	port       int
 }
 
-func (h tabbyHandlers) cleanupPendingTabbyPlans(ctx context.Context, svc capability.TabbyImportService) error {
-	for {
-		token, plan := h.plans.claimCleanupPlan()
-		if plan == nil {
-			return nil
-		}
-		if err := rollbackTabbySecrets(ctx, svc, plan); err != nil {
-			h.plans.releasePlan(token)
-			return err
-		}
-		if plan.cleanupOnly {
-			h.plans.finishPlan(token)
-		} else {
-			// A new preview may settle an older failed attempt without
-			// invalidating that attempt's still-valid retry token.
-			h.plans.releasePlan(token)
-		}
+func executeTabbyImport(ctx context.Context, svc capability.TabbyImportService, plan *importPlan) (*profile.ImportResult, error) {
+	if len(plan.creds) == 0 {
+		return svc.ConfirmedImport(plan.profiles, plan.groups, plan.collisions, "")
 	}
-}
-
-// executeTabbyImport is shared by one-shot and preview/execute imports.
-// Only this attempt's minted secrets are rolled back; the immutable source
-// profiles are copied so failed attempts never leave stale secret references.
-func (h tabbyHandlers) executeTabbyImport(ctx context.Context, svc capability.TabbyImportService, plan *importPlan) (*profile.ImportResult, error) {
-	if err := h.cleanupPendingTabbyPlans(ctx, svc); err != nil {
+	collisions, err := svc.InspectImport(plan.profiles, plan.groups)
+	if err != nil {
 		return nil, err
 	}
-	if err := rollbackTabbySecrets(ctx, svc, plan); err != nil {
-		return nil, err
+	if !plan.collisions.Matches(collisions) || (plan.provider != "" && svc.DefaultProvider() != plan.provider) {
+		return nil, profile.ErrImportPreviewStale
 	}
-	if err := svc.ValidateImport(plan.profiles, plan.groups); err != nil {
-		return nil, err
-	}
-	if len(plan.creds) > 0 && !h.storeWired {
-		return nil, errors.New("credential store not available")
-	}
-	profiles := plan.profiles
-	if len(plan.creds) > 0 {
-		profiles = append([]profile.SSHProfile(nil), profiles...)
-	}
-	passwords := make(map[tabbyPasswordTarget]credential.SecretID)
-	inline := make(map[string]credential.SecretID)
-	plan.pendingSecrets = make([]credential.SecretID, 0, len(plan.creds))
+	secrets := make([]vault.ImportSecret, 0, len(plan.creds))
 	for _, cp := range plan.creds {
 		kind := vault.KindPassword
 		if cp.isPassphrase {
 			kind = vault.KindKeyPassphrase
 		}
-		id, err := svc.CreateSecret(ctx, credential.NewSecret(cp.secret), vault.SecretMeta{Name: cp.name, Kind: kind})
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("store secret: %w", err), rollbackTabbySecrets(ctx, svc, plan))
-		}
-		plan.pendingSecrets = append(plan.pendingSecrets, id)
+		secrets = append(secrets, vault.ImportSecret{Value: credential.NewSecret(cp.secret), Meta: vault.SecretMeta{Name: cp.name, Kind: kind}})
+	}
+	var result *profile.ImportResult
+	err = svc.ImportSecrets(ctx, secrets, func(batch string, ids []credential.SecretID) error {
+		profiles := bindTabbyPasswords(plan, ids)
+		var publishErr error
+		result, publishErr = svc.ConfirmedImport(profiles, plan.groups, plan.collisions, batch)
+		return publishErr
+	})
+	return result, err
+}
+
+func bindTabbyPasswords(plan *importPlan, ids []credential.SecretID) []profile.SSHProfile {
+	profiles := append([]profile.SSHProfile(nil), plan.profiles...)
+	passwords := make(map[tabbyPasswordTarget]credential.SecretID)
+	inline := make(map[string]credential.SecretID)
+	for i, cp := range plan.creds {
 		if cp.isPassphrase {
 			continue
 		}
 		if cp.profileID != "" {
-			inline[cp.profileID] = id
+			inline[cp.profileID] = ids[i]
 		} else {
-			passwords[tabbyPasswordTarget{cp.targetUser, cp.targetHost, cp.targetPort}] = id
+			passwords[tabbyPasswordTarget{cp.targetUser, cp.targetHost, cp.targetPort}] = ids[i]
 		}
 	}
 	for i := range profiles {
@@ -1845,18 +1748,11 @@ func (h tabbyHandlers) executeTabbyImport(ctx context.Context, svc capability.Ta
 			p.Options.PasswordSecret = string(id)
 		}
 	}
-	result := svc.AtomicImport(profiles, plan.groups)
-	if len(result.ImportErrors) > 0 {
-		return nil, errors.Join(errors.New(strings.Join(result.ImportErrors, "; ")), rollbackTabbySecrets(ctx, svc, plan))
-	}
-	// The profile commit now owns these secrets: never roll them back afterward.
-	plan.pendingSecrets = nil
-	return result, nil
+	return profiles
 }
 
-// planTabbyImport converts source data through importer and validates the merge
-// without writes. Both handlers reserve plan ownership before execution.
-func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.TabbyImportService, configYAML, passphrase string) (*importPlan, *TabbyPreviewResponse, error) {
+// planTabbyImport validates and previews the merge without writing.
+func planTabbyImport(svc capability.TabbyImportService, configYAML, passphrase string) (*importPlan, *TabbyPreviewResponse, error) {
 	prepared, err := importer.PrepareTabbyImport([]byte(configYAML), passphrase)
 	if err != nil {
 		return nil, nil, err
@@ -1874,7 +1770,7 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 		if umErr != nil || val == "" {
 			skipped = append(skipped, SkippedInfo{
 				SecretType: sec.Type,
-				Reason:     "unreadable value",
+				Reason:     "unreadable-value",
 			})
 			continue
 		}
@@ -1889,7 +1785,7 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 			if umErr != nil || t.Host == nil {
 				skipped = append(skipped, SkippedInfo{
 					SecretType: sec.Type,
-					Reason:     "unreadable key (missing host)",
+					Reason:     "missing-host",
 				})
 				continue
 			}
@@ -1918,7 +1814,7 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 			if umErr != nil || k.Hash == "" {
 				skipped = append(skipped, SkippedInfo{
 					SecretType: sec.Type,
-					Reason:     "unreadable key (missing hash)",
+					Reason:     "missing-hash",
 				})
 				continue
 			}
@@ -1932,14 +1828,18 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 		default:
 			skipped = append(skipped, SkippedInfo{
 				SecretType: sec.Type,
-				Reason:     "unhandled secret type",
+				Reason:     "unhandled-type",
 			})
 		}
 	}
 
+	if len(credentials) > vault.MaxImportSecrets {
+		return nil, nil, fmt.Errorf("Tabby import supports up to %d secrets per batch", vault.MaxImportSecrets)
+	}
 	profiles, groups := prepared.Profiles, prepared.Groups
-	if validationErr := svc.ValidateImport(profiles, groups); validationErr != nil {
-		return nil, nil, validationErr
+	collisions, err := svc.InspectImport(profiles, groups)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Build per-entry preview lists.
@@ -1947,18 +1847,9 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 	groupNames := make([]string, 0, len(groups))
 	secretEntries := make([]SecretEntry, 0, len(credentials))
 
-	// Determine which profiles collide (for setting their action).
-	existingProfileIDs := make(map[string]bool)
-	existingProfs, err := svc.ListProfiles()
-	if err != nil {
-		return nil, nil, fmt.Errorf("list profiles: %w", err)
-	}
-	for _, p := range existingProfs {
-		existingProfileIDs[p.ID] = true
-	}
 	for _, p := range profiles {
 		action := "new"
-		if p.ID != "" && existingProfileIDs[p.ID] {
+		if collisions.Profiles[p.ID] {
 			action = "overwrite"
 		}
 		profileEntries = append(profileEntries, ProfileEntry{Name: p.Name, Action: action})
@@ -1988,7 +1879,7 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 
 	// Detect collisions by checking against current store state.
 	for _, p := range profiles {
-		if p.ID != "" && existingProfileIDs[p.ID] {
+		if collisions.Profiles[p.ID] {
 			preview.Collisions = append(preview.Collisions, CollisionInfo{
 				Kind:   "profile",
 				Name:   p.Name,
@@ -1997,16 +1888,8 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 		}
 	}
 
-	existingGroups, err := svc.ListGroups()
-	if err != nil {
-		return nil, nil, fmt.Errorf("list groups: %w", err)
-	}
-	existingGIDs := make(map[string]bool, len(existingGroups))
-	for _, g := range existingGroups {
-		existingGIDs[g.ID] = true
-	}
 	for _, g := range groups {
-		if g.ID != "" && existingGIDs[g.ID] {
+		if collisions.Groups[g.ID] {
 			preview.Collisions = append(preview.Collisions, CollisionInfo{
 				Kind:   "group",
 				Name:   g.Name,
@@ -2015,14 +1898,16 @@ func (h tabbyHandlers) planTabbyImport(ctx context.Context, svc capability.Tabby
 		}
 	}
 
-	// Determine secret provider.
-	preview.SecretProvider = h.providerName(ctx)
+	provider := svc.DefaultProvider()
+	preview.SecretProvider = string(provider)
 
 	// The plan retains credentials only on the backend.
 	plan := &importPlan{
-		profiles: profiles,
-		groups:   groups,
-		creds:    credentials,
+		profiles:   profiles,
+		groups:     groups,
+		creds:      credentials,
+		collisions: collisions,
+		provider:   provider,
 	}
 
 	return plan, preview, nil
@@ -2055,18 +1940,17 @@ func (s *WSServer) configSpecs(configGate, configVault control.Admission, config
 	groupsWired := s.groups != nil
 	settingsWired := s.settings != nil
 	snippetWired := s.snippets != nil
-	executeWired := profilesWired && groupsWired && s.credentials != nil && s.profileSvc != nil
 
 	noteWired := s.notes != nil
 	uiStateWired := s.uiState != nil
 	uiStateOp := capability.NewUIStateOperation(configGate, s.uiState)
-	var tabbyOp capability.TabbyImportOperation
-	if profilesWired || groupsWired || s.credentials != nil {
-		tabbyOp = capability.NewTabbyImportOperation(
-			configVault,
-			s.profiles, s.groups, s.profileSvc,
-			s.vaultSecretSeam(), s.credentials,
-		)
+	var tabbyConfigOp, tabbyVaultOp capability.TabbyImportOperation
+	if profilesWired && groupsWired && s.profileSvc != nil {
+		vaultAccess, _ := s.vaultLifecycle.(capability.TabbyImportVault)
+		tabbyConfigOp = capability.NewTabbyImportOperation(configGate, s.profileSvc, vaultAccess)
+		if vaultAccess != nil {
+			tabbyVaultOp = capability.NewTabbyImportOperation(configVault, s.profileSvc, vaultAccess)
+		}
 	}
 	configSub := s.work
 	tabbySub := s.work
@@ -2126,7 +2010,8 @@ func (s *WSServer) configSpecs(configGate, configVault control.Admission, config
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 		regResponder(configSub, catalog.OpRolesAssign, params(validateRoleAssignRaw), func(r Responder) handlerFunc {
-			h := roleHandlers{op: configOp, wired: rolesWired, r: r}
+			invalidator, _ := s.agentHarness.(agentharness.ModelAuthInvalidator)
+			h := roleHandlers{op: configOp, wired: rolesWired, r: r, invalidateAuth: invalidator, answeringAgent: s.agentHarnessID}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 
@@ -2252,16 +2137,12 @@ func (s *WSServer) configSpecs(configGate, configVault control.Admission, config
 				h := uiStateHandlers{op: uiStateOp, wired: uiStateWired, r: r}
 				return h.handleWindowObserve
 			}),
-		regResponder(tabbySub, catalog.OpProfilesImportTabby, params(validateTabbyImportRaw), func(r Responder) handlerFunc {
-			h := tabbyHandlers{op: tabbyOp, configWired: profilesWired && groupsWired, executeWired: executeWired, storeWired: s.credentials != nil, plans: s, providerName: s.secretProviderName, r: r}
-			return func(ctx context.Context, req jsonrpcRequest) { h.handleImportTabby(ctx, req) }
-		}),
 		regResponder(tabbySub, catalog.OpProfilesTabbyPreview, params(validateTabbyImportRaw), func(r Responder) handlerFunc {
-			h := tabbyHandlers{op: tabbyOp, configWired: profilesWired && groupsWired, executeWired: executeWired, storeWired: s.credentials != nil, plans: s, providerName: s.secretProviderName, r: r}
+			h := tabbyHandlers{configOp: tabbyConfigOp, vaultOp: tabbyVaultOp, plans: s, r: r}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleTabbyPreview(ctx, req) }
 		}),
 		regResponder(tabbySub, catalog.OpProfilesTabbyExecute, params(validateTabbyExecuteRaw), func(r Responder) handlerFunc {
-			h := tabbyHandlers{op: tabbyOp, configWired: profilesWired && groupsWired, executeWired: executeWired, storeWired: s.credentials != nil, plans: s, providerName: s.secretProviderName, r: r}
+			h := tabbyHandlers{configOp: tabbyConfigOp, vaultOp: tabbyVaultOp, plans: s, r: r}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleTabbyExecute(ctx, req) }
 		}),
 	}
@@ -2278,18 +2159,6 @@ func (s *WSServer) vaultRowResolver() capability.RowResolver {
 	}
 	if rr, ok := s.vaultLifecycle.(capability.RowResolver); ok {
 		return rr
-	}
-	return nil
-}
-
-// vaultSecretSeam exposes catalogue-aware creation and rollback, or nil when
-// no vault is wired and the plain credential store is used.
-func (s *WSServer) vaultSecretSeam() capability.TabbyImportVault {
-	if s.vaultLifecycle == nil {
-		return nil
-	}
-	if sv, ok := s.vaultLifecycle.(capability.TabbyImportVault); ok {
-		return sv
 	}
 	return nil
 }

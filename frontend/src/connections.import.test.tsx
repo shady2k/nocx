@@ -27,7 +27,7 @@ function preview(planToken = 'plan-one'): TabbyPreviewResponse {
     profilesToImport: 1,
     groupsToImport: 0,
     secretsToImport: 0,
-    secretProvider: 'vault',
+    secretProvider: '',
     profileEntries: [{ name: planToken, action: 'new' }],
   }
 }
@@ -235,7 +235,8 @@ describe('Tabby import — real dialogs', () => {
   it.each(['sealed', 'uninitialized'] as const)(
     'keeps the plan retryable after cancelling vault %s',
     async (state) => {
-      const { container, execute } = mount(state)
+      const { container, execute, prepare } = mount(state)
+      prepare.mockResolvedValue({ ...preview(), secretsToImport: 1, secretProvider: '' })
       execute.mockRejectedValueOnce(
         new RpcError('vault unavailable', -32000, { reason: `vault-${state}` }),
       )
@@ -255,24 +256,53 @@ describe('Tabby import — real dialogs', () => {
     },
   )
 
+  it('discards stale confirmation and asks for a fresh preview', async () => {
+    const { container, execute, prepare } = mount()
+    execute.mockRejectedValueOnce(new RpcError('stale', -32603, { reason: 'tabby-preview-stale' }))
+    const first = await openPreview(container)
+    within(first).getByRole('button', { name: 'Import' }).click()
+    await vi.waitFor(() => {
+      expect(within(container).queryByRole('dialog', { name: 'Tabby Import Preview' })).toBeNull()
+      expect(toasts().some((toast) => toast.message.includes('Preview the import again'))).toBe(
+        true,
+      )
+    })
+    prepare.mockResolvedValue(preview('new-plan'))
+    const next = await openPreview(container)
+    within(next).getByRole('button', { name: 'Import' }).click()
+    await vi.waitFor(() => expect(execute).toHaveBeenLastCalledWith('new-plan'))
+  })
+
   it('presents every unsupported field warning before confirming', async () => {
     const { container, prepare, execute } = mount()
     prepare.mockResolvedValue({
       ...preview(),
+      secretsToImport: 1,
+      secretProvider: 'file',
+      secretEntries: [{ name: 'Tabby key', type: 'passphrase' }],
       warnings: [
-        { profile: 'web', field: 'privateKeys', reason: 'Multiple keys are not supported' },
-        { profile: 'db', field: 'proxyCommand', reason: 'This option cannot be imported' },
+        { profile: 'web', field: 'privateKeys', reason: 'multiple-keys' },
+        { profile: 'db', field: 'proxyCommand', reason: 'unsupported-option' },
+        {
+          profile: 'web',
+          field: 'forwardedPorts',
+          reason: 'non-loopback-bind',
+          address: '0.0.0.0:2222',
+        },
       ],
     })
     const review = await openPreview(container)
     const warnings = review.querySelectorAll('.ui-status-card[data-tone="warning"]')
-    expect(warnings).toHaveLength(2)
+    expect(warnings).toHaveLength(3)
     expect(warnings[0].textContent).toContain('web')
     expect(warnings[0].textContent).toContain('privateKeys')
-    expect(warnings[0].textContent).toContain('Multiple keys are not supported')
+    expect(warnings[0].textContent).toContain('A connection can use one private key.')
     expect(warnings[1].textContent).toContain('db')
     expect(warnings[1].textContent).toContain('proxyCommand')
     expect(warnings[1].textContent).toContain('This option cannot be imported')
+    expect(warnings[2].textContent).toContain('0.0.0.0:2222')
+    expect(review.textContent).toContain('saved separately in Vault for manual linking')
+    expect(review.textContent).toContain('Encrypted file')
     expect(execute).not.toHaveBeenCalled()
     within(review).getByRole('button', { name: 'Import' }).click()
     await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('plan-one'))

@@ -8,12 +8,16 @@ package ssh
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/sshtest"
 	"github.com/shady2k/nocx/internal/waittest"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 // deadEntry answers a pool entry holding ONE connection whose own end marker
@@ -113,4 +117,78 @@ func TestTheDeadMarkPrecedesThePhysicalClose(t *testing.T) {
 	}
 	close(gate)
 	<-done
+}
+
+type heldSSHClose struct {
+	net.Conn
+	armed   atomic.Bool
+	release <-chan struct{}
+}
+
+func (c *heldSSHClose) Close() error {
+	if c.armed.Load() {
+		<-c.release
+	}
+	return c.Conn.Close()
+}
+
+func TestSSHSessionWaitSeesTransportLossBeforeClientWait(t *testing.T) {
+	server := startTestSSHServer(t)
+	proxy := sshtest.NewFaultProxy(t, server.addr)
+	raw, err := net.DialTimeout("tcp", proxy.Addr(), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	ended := &atomic.Bool{}
+	releaseClose := make(chan struct{})
+	defer close(releaseClose)
+	// Hold Close before it can reach the pool's mark, while allowing the
+	// library to process the read failure and finish Session.Wait.
+	wire := &heldSSHClose{Conn: &endMarked{Conn: raw, ended: ended}, release: releaseClose}
+	conn, chans, reqs, err := gossh.NewClientConn(wire, proxy.Addr(), &gossh.ClientConfig{
+		User:            "test",
+		Auth:            []gossh.AuthMethod{gossh.PublicKeys(server.userSigner)},
+		HostKeyCallback: gossh.FixedHostKey(server.hostSigner.PublicKey()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := gossh.NewClient(conn, chans, reqs)
+	pooled := &pooledSSHConn{client: client, ended: ended}
+	t.Cleanup(func() { _ = client.Close() })
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	shellExit := make(chan error, 1)
+	go func() { shellExit <- session.Wait() }()
+	clientDone := make(chan struct{})
+	go func() {
+		_ = client.Wait()
+		close(clientDone)
+	}()
+
+	wire.armed.Store(true)
+	proxy.Cut()
+	select {
+	case err := <-shellExit:
+		var missing *gossh.ExitMissingError
+		if !errors.As(err, &missing) {
+			t.Fatalf("shell wait = %v, want a missing SSH exit status", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the shell still waited after the proxy cut the transport")
+	}
+	select {
+	case <-clientDone:
+		t.Fatal("the client waiter finished while transport Close was blocked")
+	default:
+	}
+	if !pooled.isDead() {
+		t.Fatal("the pool still reports a live transport after the shell wait ended")
+	}
 }

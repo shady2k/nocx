@@ -177,7 +177,6 @@ var (
 	OpProfilesCreate                  = methodHandle("profiles.create")
 	OpProfilesDelete                  = methodHandle("profiles.delete")
 	OpProfilesEffective               = methodHandle("profiles.effective")
-	OpProfilesImportTabby             = methodHandle("profiles.importTabby")
 	OpProfilesList                    = methodHandle("profiles.list")
 	OpProfilesMoveImpact              = methodHandle("profiles.moveImpact")
 	OpProfilesPatch                   = methodHandle("profiles.patch")

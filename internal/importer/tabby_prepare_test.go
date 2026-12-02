@@ -319,3 +319,53 @@ func TestPrepareTabbyWarningProfileLabels(t *testing.T) {
 		t.Fatalf("warnings must identify profiles by name with an ID fallback: %+v", got.Warnings)
 	}
 }
+
+func TestPrepareTabbyImport_PickerKeyPathsAndWarnings(t *testing.T) {
+	config := `profiles:
+ - id: key
+   name: Key
+   type: ssh
+   options:
+     host: example
+     auth: publicKey
+     privateKeys: ["file:///nonexistent/a key with % and #"]
+     keepaliveInterval: 0
+     forwardedPorts:
+      - {type: Dynamic, host: "::", port: 8080}
+      - {type: Dynamic, host: "::1", port: 8081}
+      - {type: Dynamic, host: "127.0.0.2", port: 8082}
+      - {type: Dynamic, port: 8083}
+ - {id: pw, type: ssh, options: {host: example, auth: password, privateKeys: ["file:///key"]}}
+ - {id: agent, type: ssh, options: {host: example, auth: agent, privateKeys: ["/key"]}}
+ - {id: keyboard, type: ssh, options: {host: example, auth: keyboardInteractive, privateKeys: ["/key"]}}
+ - {id: vault, type: ssh, options: {host: example, privateKeys: ["vault://key"]}}
+`
+	got, err := PrepareTabbyImport([]byte(config), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got.Profiles {
+		want := ""
+		if p.ID == "key" {
+			want = "/nonexistent/a key with % and #"
+		}
+		if p.Options.KeyPath == nil || *p.Options.KeyPath != want {
+			t.Errorf("profile %s key path = %v, want %q", p.ID, p.Options.KeyPath, want)
+		}
+	}
+	reasons := make(map[string]string)
+	for _, warning := range got.Warnings {
+		if _, exists := reasons[warning.Reason]; exists {
+			t.Errorf("unexpected duplicate warning: %+v", warning)
+		}
+		reasons[warning.Reason] = warning.Address
+	}
+	if address := reasons["non-loopback-bind"]; address != "[::]:8080" {
+		t.Errorf("exposure preview address = %q", address)
+	}
+	for _, reason := range []string{"zero-keepalive", "vault-key"} {
+		if _, exists := reasons[reason]; !exists {
+			t.Errorf("missing warning %s", reason)
+		}
+	}
+}

@@ -28,9 +28,10 @@ type CatalogueService struct {
 }
 
 type cataloguePass struct {
-	done chan struct{}
-	rows []AgentCatalogue
-	err  error
+	refresh bool
+	done    chan struct{}
+	rows    []AgentCatalogue
+	err     error
 }
 
 // NewCatalogue takes a snapshot of the connectors wired at the composition root.
@@ -46,13 +47,13 @@ func (c *CatalogueService) Catalogue(ctx context.Context, refresh bool) ([]Agent
 	}
 	c.mu.Lock()
 	pass := c.flight
-	if pass == nil {
+	if pass == nil || (refresh && !pass.refresh) {
 		if c.cached != nil && !refresh {
 			rows := cloneCatalogue(c.cached)
 			c.mu.Unlock()
 			return rows, nil
 		}
-		pass = &cataloguePass{done: make(chan struct{})}
+		pass = &cataloguePass{done: make(chan struct{}), refresh: refresh}
 		c.flight = pass
 		go c.completePass(context.WithoutCancel(ctx), pass)
 	}
@@ -68,24 +69,37 @@ func (c *CatalogueService) Catalogue(ctx context.Context, refresh bool) ([]Agent
 func (c *CatalogueService) completePass(ctx context.Context, pass *cataloguePass) {
 	ctx, cancel := context.WithTimeout(ctx, cataloguePassTimeout)
 	defer cancel()
-	rows, err := c.catalogue(ctx)
+	rows, err := c.catalogue(ctx, pass.refresh)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	pass.rows, pass.err = rows, err
-	if err == nil {
-		c.cached = rows
+	if c.flight == pass {
+		if err == nil {
+			c.cached = rows
+			for _, row := range rows {
+				if row.Readiness.State != Ready {
+					c.cached = nil
+					break
+				}
+			}
+		}
+		c.flight = nil
 	}
-	c.flight = nil
 	close(pass.done)
 }
 
-func (c *CatalogueService) catalogue(ctx context.Context) ([]AgentCatalogue, error) {
+func (c *CatalogueService) catalogue(ctx context.Context, refresh bool) ([]AgentCatalogue, error) {
 	rows := make([]AgentCatalogue, 0, len(c.connectors))
 	for _, id := range slices.Sorted(maps.Keys(c.connectors)) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		connector := c.connectors[id]
+		if refresh {
+			if invalidator, ok := connector.(interface{ InvalidateCatalogue() }); ok {
+				invalidator.InvalidateCatalogue()
+			}
+		}
 		row := AgentCatalogue{ID: id, Readiness: connector.Readiness(ctx)}
 		if row.Readiness.State == Ready {
 			if cataloguer, ok := connector.(Cataloguer); ok {

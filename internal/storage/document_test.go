@@ -157,6 +157,9 @@ func TestDocumentStore_SymlinkRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatal("Write to symlink path should error")
 	}
+	if errors.Is(err, ErrPublicationUncertain) {
+		t.Fatalf("a refused rename cannot have published: %v", err)
+	}
 	if !strings.Contains(err.Error(), "symlink") {
 		t.Errorf("error should mention symlink, got: %v", err)
 	}
@@ -199,6 +202,21 @@ func TestDocumentStore_DirFsync(t *testing.T) {
 		if sd != dir {
 			t.Errorf("syncDir called with %q, want %q", sd, dir)
 		}
+	}
+}
+
+func TestDocumentStore_FailedDirectorySyncLeavesPublishedDocument(t *testing.T) {
+	store := newDocumentStore(t, t.TempDir())
+	syncErr := errors.New("directory sync failed")
+	store.syncDir = func(string) error { return syncErr }
+	want := testDoc{Key: "published", Value: 42}
+	err := store.Write("profiles.json", want)
+	if !errors.Is(err, ErrPublicationUncertain) || !errors.Is(err, syncErr) {
+		t.Fatalf("Write: %v", err)
+	}
+	var got testDoc
+	if found, err := store.Read("profiles.json", &got); !found || err != nil || got != want {
+		t.Fatalf("published document: found=%v doc=%+v err=%v", found, got, err)
 	}
 }
 

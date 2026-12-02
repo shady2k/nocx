@@ -44,6 +44,12 @@ type Protocol interface {
 	NewCodec(SessionInfo, Launch) Codec
 }
 
+// turnFailureObserver lets a protocol retire stale discovery after a failed
+// launch or a provider failure. The actor calls it before publishing the terminal.
+type turnFailureObserver interface {
+	TurnFailed(ctx context.Context, reason string, beforePrompt bool)
+}
+
 // SessionInfo identifies one process incarnation within a conversation.
 type SessionInfo struct {
 	ConversationID string

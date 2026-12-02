@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -508,5 +510,255 @@ func TestShellFailureContractRejectsStrandedOrAdoptedPane(t *testing.T) {
 				t.Error("shell failure alongside adopted session was accepted")
 			}
 		})
+	}
+}
+
+type helperRefreshSpy struct {
+	panePolicySpy
+	refreshes chan string
+}
+
+func (s *helperRefreshSpy) RefreshHelper(_ context.Context, paneID string, _ uint64) error {
+	s.refreshes <- paneID
+	return nil
+}
+
+// TestPaneConnectionReplayedOnAttachAfterStartupReadopt pins the ALX-2541
+// startup readopt bug: PublishPaneConnection runs while wconn == nil (before
+// any frontend WebSocket connects), advancing paneEpochs. When a renderer then
+// connects and calls attach for the readopted SSH session, the retained
+// pane.connection snapshot must be replayed immediately, subsequent updates
+// must reach the attached socket, and pane-scoped RPCs (such as
+// connection.helperRefresh) must recognize the attached pane record.
+func TestPaneConnectionReplayedOnAttachAfterStartupReadopt(t *testing.T) {
+	reg := newRegWithStub(log.NewSlogAdapter(nil))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg)
+	if err := ws.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(context.Background()) }()
+	spy := &helperRefreshSpy{refreshes: make(chan string, 1)}
+	ws.paneConnectionPolicy = spy
+
+	const paneID = "pane-readopt"
+	const sid = session.ID("0123456789abcdef0123456789abcdef")
+
+	sess, err := reg.Adopt(context.Background(), session.Config{
+		Kind:      session.KindRemote,
+		Host:      "vm-agents.example",
+		ProfileID: "prof-vm-agents",
+		PaneID:    paneID,
+		Cols:      80,
+		Rows:      24,
+	}, sid, newReadoptChannel(nil))
+	if err != nil {
+		t.Fatalf("adopt remote session: %v", err)
+	}
+	if err := ws.ReadoptHostedSession(context.Background(), sid, func(_ context.Context, _ uint64) (HostedSessionOpen, error) {
+		return HostedSessionOpen{
+			Session:       sess,
+			Host:          "vm-agents.example",
+			Account:       "dev",
+			Generation:    "gen-42",
+			HelperCommand: "/home/dev/.nocx/bin/nocx-helper",
+		}, nil
+	}); err != nil {
+		t.Fatalf("ReadoptHostedSession: %v", err)
+	}
+	ws.NoteReadoptedPaneSSH(paneID, ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: "vm-agents.example", User: "dev", Port: 22}}, 7)
+
+	// Publish two observations BEFORE any WebSocket client connects.
+	opening := paneConnectionStates()["opening"]
+	opening.PaneID = paneID
+	opening.Generation = 7
+	opening.ConnectionEpoch = 1
+	ws.PublishPaneConnection(opening)
+
+	connected := paneConnectionStates()["connected"]
+	connected.PaneID = paneID
+	connected.Generation = 7
+	connected.ConnectionEpoch = 2
+	connected.ConnectionID = "conn-vm-agents"
+	connected.SessionID = string(sid)
+	connected.InstanceID = string(sess.Identity().InstanceID)
+	connected.Helper = PaneConnectionHelper{State: "serving", Action: "none"}
+	ws.PublishPaneConnection(connected)
+
+	// Now a fresh frontend connects and attaches to the readopted session.
+	conn := connectWS(t, ws)
+	ident := sess.Identity()
+	resp := jsonrpcCallWithID(t, conn, "attach", map[string]any{
+		"sessionId":    string(sid),
+		"instanceId":   string(ident.InstanceID),
+		"sessionEpoch": ident.Epoch,
+		"offset":       0,
+	}, 1)
+	assertNoRPCError(t, resp)
+
+	raw := readNotification(t, conn, "pane.connection", wantWithin)
+	var replayed PaneConnection
+	if err := json.Unmarshal(raw, &replayed); err != nil {
+		t.Fatalf("unmarshal replayed pane.connection: %v", err)
+	}
+	if replayed.PaneID != paneID || replayed.ConnectionEpoch != 2 ||
+		replayed.Transport.State != "connected" || replayed.Helper.State != "serving" ||
+		replayed.ConnectionID != "conn-vm-agents" {
+		t.Fatalf("replayed pane.connection = %+v, want epoch 2 connected/serving on conn-vm-agents", replayed)
+	}
+
+	// Subsequent observations must also be delivered to this attached socket,
+	// and connection.helperRefresh must accept the restored pane record.
+	lost := connected
+	lost.ConnectionEpoch = 3
+	lost.Helper = PaneConnectionHelper{State: "unavailable", Reason: "helper-lost", Action: "refresh"}
+	ws.PublishPaneConnection(lost)
+
+	rawNext := readNotification(t, conn, "pane.connection", wantWithin)
+	var nextObs PaneConnection
+	if err := json.Unmarshal(rawNext, &nextObs); err != nil {
+		t.Fatalf("unmarshal live pane.connection: %v", err)
+	}
+	if nextObs.ConnectionEpoch != 3 || nextObs.Helper.Action != "refresh" {
+		t.Fatalf("subsequent pane.connection = %+v, want epoch 3 helper-lost/refresh", nextObs)
+	}
+
+	refreshResp := jsonrpcCallWithID(t, conn, "connection.helperRefresh", map[string]any{
+		"paneId":          paneID,
+		"connectionEpoch": 3,
+	}, 2)
+	assertNoRPCError(t, refreshResp)
+	select {
+	case gotPane := <-spy.refreshes:
+		if gotPane != paneID {
+			t.Fatalf("RefreshHelper pane = %q, want %q", gotPane, paneID)
+		}
+	default:
+		t.Fatal("RefreshHelper was not called after attach restored the pane record")
+	}
+}
+
+// TestPaneConnectionReplayedOnWebSocketReconnectAndDisplacement verifies that
+// losing a WebSocket preserves the pane's retained observation and metadata so
+// reconnecting (or displacing from a second window) receives the newest
+// observation without losing epoch monotonicity.
+func TestPaneConnectionReplayedOnWebSocketReconnectAndDisplacement(t *testing.T) {
+	reg := newRegWithStub(log.NewSlogAdapter(nil))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg)
+	if err := ws.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(context.Background()) }()
+
+	const paneID = "pane-reconnect"
+	const sid = session.ID("fedcba9876543210fedcba9876543210")
+	staleID := session.NewID()
+	stale, staleErr := reg.Adopt(t.Context(), session.Config{Kind: session.KindRemote, Host: "old.example", PaneID: paneID}, staleID, newReadoptChannel(nil))
+	if staleErr != nil {
+		t.Fatal(staleErr)
+	}
+	if err := ws.ReadoptHostedSession(t.Context(), staleID, func(context.Context, uint64) (HostedSessionOpen, error) {
+		return HostedSessionOpen{Session: stale, Generation: "old-generation"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := reg.Adopt(context.Background(), session.Config{
+		Kind:   session.KindRemote,
+		Host:   "vm-agents.example",
+		PaneID: paneID,
+		Cols:   80,
+		Rows:   24,
+	}, sid, newReadoptChannel(nil))
+	if err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	if err := ws.ReadoptHostedSession(context.Background(), sid, func(_ context.Context, _ uint64) (HostedSessionOpen, error) {
+		return HostedSessionOpen{Session: sess, Host: "vm-agents.example", Generation: "gen-42"}, nil
+	}); err != nil {
+		t.Fatalf("ReadoptHostedSession: %v", err)
+	}
+	ident := sess.Identity()
+
+	// First client attaches and receives epoch 1.
+	conn1 := connectWS(t, ws)
+	assertNoRPCError(t, jsonrpcCallWithID(t, conn1, "attach", map[string]any{
+		"sessionId": string(sid), "instanceId": string(ident.InstanceID), "sessionEpoch": ident.Epoch, "offset": 0,
+	}, 1))
+	obs := paneConnectionStates()["connected"]
+	obs.PaneID = paneID
+	obs.ConnectionEpoch = 1
+	obs.SessionID = string(sid)
+	obs.InstanceID = string(ident.InstanceID)
+	obs.Helper = PaneConnectionHelper{State: "starting", Action: "none"}
+	ws.PublishPaneConnection(obs)
+	_ = readNotification(t, conn1, "pane.connection", wantWithin)
+
+	// Disconnect first client and wait for unbindPanesFor.
+	_ = conn1.Close()
+	waittest.WaitFor(t, "pane record unbound on socket disconnect", func() bool {
+		ws.paneMu.Lock()
+		defer ws.paneMu.Unlock()
+		return ws.paneRecords[paneID] == nil
+	})
+
+	// State transitions to helper: serving while no socket is connected.
+	obs.ConnectionEpoch = 2
+	obs.Helper = PaneConnectionHelper{State: "serving", Action: "none"}
+	ws.PublishPaneConnection(obs)
+
+	// Second client reconnects and attaches: must receive epoch 2 immediately.
+	conn2 := connectWS(t, ws)
+	assertNoRPCError(t, jsonrpcCallWithID(t, conn2, "attach", map[string]any{
+		"sessionId": string(sid), "instanceId": string(ident.InstanceID), "sessionEpoch": ident.Epoch, "offset": 0,
+	}, 2))
+	raw2 := readNotification(t, conn2, "pane.connection", wantWithin)
+	var got2 PaneConnection
+	if err := json.Unmarshal(raw2, &got2); err != nil {
+		t.Fatalf("unmarshal conn2 pane.connection: %v", err)
+	}
+	if got2.ConnectionEpoch != 2 || got2.Helper.State != "serving" {
+		t.Fatalf("conn2 replayed = %+v, want epoch 2 serving", got2)
+	}
+
+	// Third client displaces conn2 while conn2 is still open: conn3 must also
+	// receive epoch 2 immediately and own subsequent epoch 3.
+	conn3 := connectWS(t, ws)
+	assertNoRPCError(t, jsonrpcCallWithID(t, conn3, "attach", map[string]any{
+		"sessionId": string(sid), "instanceId": string(ident.InstanceID), "sessionEpoch": ident.Epoch, "offset": 0,
+	}, 3))
+	raw3 := readNotification(t, conn3, "pane.connection", wantWithin)
+	var got3 PaneConnection
+	if err := json.Unmarshal(raw3, &got3); err != nil {
+		t.Fatalf("unmarshal conn3 pane.connection: %v", err)
+	}
+	if got3.ConnectionEpoch != 2 || got3.Helper.State != "serving" {
+		t.Fatalf("conn3 displaced replay = %+v, want epoch 2 serving", got3)
+	}
+
+	// Taking a different live session for the same pane must leave the current
+	// observation and pane-scoped calls with the subscriber of the shown shell.
+	oldConn := connectWS(t, ws)
+	t.Cleanup(func() { _ = oldConn.Close() })
+	assertNoRPCError(t, jsonrpcCall(t, oldConn, "attach", map[string]any{
+		"sessionId": staleID, "instanceId": stale.Identity().InstanceID,
+		"sessionEpoch": stale.Identity().Epoch, "offset": 0,
+	}))
+	oldReply := vaultCall(t, oldConn, "connection.helperRefresh", map[string]any{
+		"paneId": paneID, "connectionEpoch": 2,
+	}, 2)
+	if oldReply.Error == nil || oldReply.Error.Message != "Invalid params: unknown paneId" {
+		t.Fatalf("the older session took over the pane binding: %+v", oldReply)
+	}
+	if frame, ok := inboxOf(oldConn).take(isNotification("pane.connection")); ok {
+		t.Fatalf("the older session received the shown shell's observation: %s", frame)
+	}
+	obs.ConnectionEpoch = 3
+	ws.PublishPaneConnection(obs)
+	raw3Next := readNotification(t, conn3, "pane.connection", wantWithin)
+	var got3Next PaneConnection
+	if err := json.Unmarshal(raw3Next, &got3Next); err != nil {
+		t.Fatalf("unmarshal conn3 epoch 3: %v", err)
+	}
+	if got3Next.ConnectionEpoch != 3 {
+		t.Fatalf("conn3 live epoch = %d, want 3", got3Next.ConnectionEpoch)
 	}
 }

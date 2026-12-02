@@ -54,8 +54,8 @@ func (d *dialer) dialDirect(ctx context.Context, addr string, cfg *gossh.ClientC
 	if wrap != nil {
 		netConn = wrap(netConn)
 	}
-	// The end marker goes on LAST, so the library's close — on any path, the
-	// handshake's failure included — is the instant it is set.
+	// Put the end marker where it sees the read errors and closes that the
+	// library itself sees, including those during the handshake.
 	netConn = &endMarked{Conn: netConn, ended: ended}
 
 	type hsResult struct {

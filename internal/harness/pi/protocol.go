@@ -20,7 +20,10 @@ var extension []byte
 // NewWithBase allows composition to supply the session endpoint and bounds.
 func NewWithBase(dataDir string, env []string, base harness.Base) *Connector {
 	sweepOrphanConfigs(context.Background(), dataDir)
-	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), catalogGate: make(chan struct{}, 1)}
+	probeContext, cancelProbes := context.WithCancel(context.Background())
+	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), probeContext: probeContext, cancelProbes: cancelProbes, generation: newProbeGeneration()}
+	c.readEnvironment = environmentSource(base)
+	base.Environment = c.sessionEnvironment
 	c.manager = harness.NewSessionManager(base, c)
 	return c
 }
@@ -35,13 +38,13 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	model := spec.Model
 	if model == "" {
 		// A resumed pi session can remember an explicit selection made
-		// before its first answer. The fresh catalogue resolves the agent
+		// before its first answer. The shared catalogue resolves the agent
 		// default without resuming that session.
 		resume := filepath.Join(root, "resume", key+".json")
 		_, statErr := os.Stat(resume)
 		switch {
 		case statErr == nil:
-			models, selected, probeErr := c.queryCatalog(ctx)
+			models, selected, probeErr := c.catalog(ctx)
 			if probeErr != nil {
 				return harness.Launch{}, fmt.Errorf("resolve pi's default for the resumed conversation: %w", probeErr)
 			}
@@ -131,7 +134,7 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	}
 	argv = append(argv, "-e", extensionPath)
 	ready = true
-	return harness.Launch{PromptPath: promptPath, Argv: argv, Dir: dir, Env: append(append([]string(nil), c.env...), "NOCX_PI_SESSION_FILE="+configPath), Cleanup: func() error {
+	return harness.Launch{PromptPath: promptPath, Argv: argv, Dir: dir, Env: []string{"NOCX_PI_SESSION_FILE=" + configPath}, Cleanup: func() error {
 		var errs []error
 		if err := os.Remove(configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)

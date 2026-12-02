@@ -17,7 +17,7 @@ Tabs, command output, notes and interface layout restore after restart; running 
 
 **Stack:** Go backend (PTY, SSH, session, transport) + client-painted cell renderer + Wails v3 desktop shell. Wails uses the platform WebView (WKWebView on macOS and WebKitGTK on Linux; the Linux AppImage carries WebKitGTK).
 
-**Status:** `v0.9.0`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.0 release notes](docs/release-notes/v0.9.0.md).
+**Status:** `v0.9.1`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.1 release notes](docs/release-notes/v0.9.1.md).
 
 ## What makes it different
 
@@ -36,8 +36,10 @@ key path and local, remote and dynamic forwards. Imported passwords are linked t
 all matching connections; an inline profile password takes precedence.
 
 Multiple private keys, `vault://` keys and unsupported options are listed as
-warnings rather than silently discarded. Review these before confirming; imported
-defaults are snapshots, not a live link to Tabby's group settings.
+warnings. Preview also shows forwarding listeners reachable beyond loopback.
+Imported defaults are snapshots of Tabby's settings. Key passphrases are saved
+as separate Vault entries for manual linking. Each import can include up to
+16 secrets.
 
 ## Install (macOS)
 

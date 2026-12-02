@@ -1,6 +1,7 @@
 package shellintegration
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -1270,6 +1271,42 @@ func TestMeasureWorstBoundedAttempt(t *testing.T) {
 	if m.total != measuredMaxBoundedResidue {
 		t.Errorf("worst bounded attempt = %d FS calls, recorded %d — update REPORT-p3-measure.md and this constant together",
 			m.total, measuredMaxBoundedResidue)
+	}
+}
+
+func TestMeasureWorstBoundedRemotePublish(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	disk := NewOSFS()
+	pub := NewPublisher(testLogger(), disk, root)
+	for _, v := range []string{"39", "40"} {
+		if _, err := pub.Publish(prodBundle(v)); err != nil {
+			t.Fatalf("stage %s: %v", v, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, launchName)); err != nil {
+		t.Fatal(err)
+	}
+	plantOrphans(t, filepath.Join(root, tmpName), 1, 3)
+	if err := os.WriteFile(filepath.Join(root, tmpName, "manifest-dead.tmp"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(testLogger())
+	target := launchBundle(s.agentNames()).generation()
+	plantGeneration(t, filepath.Join(root, integrationDir), target)
+	plantLock(t, root)
+
+	cfs := newCountingFS(disk)
+	if err := s.EnsureInstalledRemote(context.Background(), cfs, home); err != nil {
+		t.Fatal(err)
+	}
+	if manifest := readManifestT(t, root); manifest.Generation != target {
+		t.Fatalf("published generation = %q; want %q", manifest.Generation, target)
+	}
+	m := cfs.snapshot()
+	t.Logf("bounded remote publish through EnsureInstalledRemote: %s", m)
+	if m.total > maxPublishFSOps {
+		t.Errorf("remote publish used %d FS calls; budget is %d", m.total, maxPublishFSOps)
 	}
 }
 

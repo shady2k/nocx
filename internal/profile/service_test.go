@@ -288,7 +288,7 @@ func TestAtomicImport_InvalidBatchLeavesStoreUnchanged(t *testing.T) {
 			case "merged tree":
 				groups = append(groups, ProfileGroup{ID: "parent", ParentGroupID: "child"})
 			}
-			if validationErr := s.ValidateImport(profiles, groups); validationErr == nil {
+			if _, validationErr := s.InspectImport(profiles, groups); validationErr == nil {
 				t.Fatal("invalid merge passed preflight")
 			}
 			result := s.AtomicImport(profiles, groups)

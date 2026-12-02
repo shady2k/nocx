@@ -1128,6 +1128,38 @@ function isBlockScreenAnchor(value: unknown): value is BlockScreenAnchor {
  *  (nocx-evj4b.1.12). */
 type PendingSessionCall = { type: 'intent'; session: SessionHandle; intent: SessionIntent }
 
+const oppositeWheelPress: Readonly<Record<string, string | undefined>> = {
+  'wheel-up': 'wheel-down',
+  'wheel-down': 'wheel-up',
+  'wheel-left': 'wheel-right',
+  'wheel-right': 'wheel-left',
+}
+
+function discardReversedWheelSteps(
+  queue: PendingSessionCall[],
+  session: SessionHandle,
+  intent: SessionIntent,
+): void {
+  if (intent.kind !== 'mouse' || !intent.payload.startsWith('press wheel-')) return
+  const [, button, x, y] = intent.payload.split(' ')
+  const opposite = oppositeWheelPress[button]
+  if (!opposite) return
+  const superseded = `press ${opposite} ${x} ${y}`
+  // Only the contiguous unsent tail belongs to this reversal. A key, click,
+  // change of target or other axis is an ordering boundary. The drain has
+  // already removed the call whose reply it is waiting for.
+  while (queue.length > 0) {
+    const tail = queue[queue.length - 1]
+    if (
+      tail.session !== session ||
+      tail.intent.kind !== 'mouse' ||
+      tail.intent.payload !== superseded
+    )
+      break
+    queue.pop()
+  }
+}
+
 /** The live surfaces' palette: the current theme as a snapshot, one object
  *  per theme, so the painter can tell a theme change from a repeat read by
  *  identity (nocx-zg3k3.28). */
@@ -11078,6 +11110,7 @@ export class TerminalContent extends BasePaneContent {
         intent: { kind: 'text', payload: tail.intent.payload + intent.payload },
       }
     } else {
+      discardReversedWheelSteps(this._sessionCallQueue, session, intent)
       this._sessionCallQueue.push({ type: 'intent', session, intent })
     }
     void this.drainSessionCallQueue()

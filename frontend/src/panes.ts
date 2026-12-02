@@ -187,6 +187,9 @@ export class Pane implements PaneHost {
   private _duplicable = false
   private _warning = false
   private _warningLabel = ''
+  /** This tab's session is on another machine (nocx-1el2h) — pushed in by the
+   *  content, which is the only surface that knows where the Enter key goes. */
+  private _remote = false
   private _disposed = false
   private _mountAbort = new AbortController()
   // ── B.5 geometry authority ──────────────────────────────────────────
@@ -432,6 +435,19 @@ export class Pane implements PaneHost {
 
   get warning(): boolean {
     return this._warning
+  }
+
+  /** Whether this tab's session is remote (nocx-1el2h). The pane stores and
+   *  republishes it; the strip draws the server mark from it. */
+  updateRemote(remote: boolean): void {
+    if (this._disposed) return
+    if (remote === this._remote) return
+    this._remote = remote
+    this.onDisplayChange?.()
+  }
+
+  get remote(): boolean {
+    return this._remote
   }
 
   get warningLabel(): string {
@@ -1951,6 +1967,7 @@ export class PaneManager {
         sessionName: (id) => this.sessionDisplayName(id),
         adoptSession,
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,
@@ -2182,6 +2199,7 @@ export class PaneManager {
           }
         },
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,

@@ -1581,6 +1581,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Не удалось прочитать порты — эта вкладка больше не соединение, которое nocx может опросить.',
   'ports.failed.reason': 'Не удалось прочитать порты ({reason}).',
   'tabs.pinned': 'Закреплена',
+  'tabs.remote': 'Удалённая сессия',
   'tabs.saveAsConnection': 'Сохранить как подключение',
   'tabs.close': 'Закрыть вкладку',
   'overview.aria': 'Обзор рабочих пространств',

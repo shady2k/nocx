@@ -1779,6 +1779,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'ports.copy.head': 'Copy',
   'ports.open.head': 'Open',
   'tabs.pinned': 'Pinned',
+  'tabs.remote': 'Remote session',
   'tabs.saveAsConnection': 'Save as connection',
   'tabs.close': 'Close tab',
   'overview.aria': 'Workspace overview',

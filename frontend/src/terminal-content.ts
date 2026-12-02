@@ -856,6 +856,12 @@ export interface TerminalContentHooks {
    *  exec). Tab chrome renders at most this small warning mark
    *  (nocx-4t37.2); the capability statement itself lives in the rail. */
   onWarningChange?: (warning: boolean, label?: string) => void
+  /** Whether this tab's session is on another machine (nocx-1el2h). True for
+   *  a pane opened as an SSH connection and while a hand-typed `ssh` holds
+   *  the pane; false again when that inline shell ends. The strip draws one
+   *  server mark from it and derives nothing: the pane is the surface that
+   *  knows where the Enter key goes. */
+  onRemoteChange?: (remote: boolean) => void
   /** The pane's connection condition, whenever it changes (nocx: the
    *  reachability axis). The pane is the only place that holds every fact
    *  behind it — the liveness notifications and whether the session has ended
@@ -2049,6 +2055,9 @@ export class TerminalContent extends BasePaneContent {
   private _connectionHead: ConnectionHeadHandle | null = null
   private _connectionUnsub: () => void = () => undefined
   private _connectionCondition: ConnectionCondition = 'reachable'
+  /** The last remote fact published to the tab (nocx-1el2h). Compared so a
+   *  connection event that changes nothing does not repaint the strip. */
+  private _publishedRemote = false
   private _openedUnsub: () => void = () => undefined
   /** The last far-helper axis this pane published to origin-following
    *  surfaces (ADR-727g63tr decision 2). The hook fires on a CHANGE of the
@@ -2432,6 +2441,7 @@ export class TerminalContent extends BasePaneContent {
     local.parkPane()
     this._parkedLocal = { handle: local, ref }
     this._typedSSH = typed ?? null
+    this._publishRemote()
     return (await this._bindSession(new AbortController().signal, 'rebind', remote)) === 'bound'
   }
 
@@ -2476,6 +2486,7 @@ export class TerminalContent extends BasePaneContent {
       this._typedSSH = null
       this._connectionHead?.dispose()
       this._connectionHead = null
+      this._publishRemote()
     }
     const hadFocus = this._active && this._paneTarget?.contains(document.activeElement)
     const bind = this._bind
@@ -2667,6 +2678,17 @@ export class TerminalContent extends BasePaneContent {
   private get _hasUsableSession(): boolean {
     if (this.session === null) return false
     return this._connectionGate() !== 'drop'
+  }
+
+  /** Restate "this session is on another machine" to the tab, when it moved.
+   *  Two things make it true — a pane opened as an SSH connection, and a
+   *  hand-typed `ssh` that has taken the pane — so the answer is derived in
+   *  ONE place and republished at each transition (nocx-1el2h). */
+  private _publishRemote(): void {
+    const remote = this.sshOpts !== undefined || this._typedSSH !== null
+    if (remote === this._publishedRemote) return
+    this._publishedRemote = remote
+    this.hooks.onRemoteChange?.(remote)
   }
 
   /** The tab's warning mark, from ONE place.
@@ -3871,6 +3893,7 @@ export class TerminalContent extends BasePaneContent {
     if (this.sshOpts !== undefined) {
       this._mountConnectionHead(target)
     }
+    this._publishRemote()
 
     // Wire the signal: if the tab is disposed during mount, abort.
     if (signal.aborted) {

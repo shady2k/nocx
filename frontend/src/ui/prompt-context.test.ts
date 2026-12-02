@@ -11,16 +11,15 @@ const CSS = resolve(dirname, '../styles/components/prompt-context.css')
 /** The declaration block of the first rule whose selector is exactly `selector`. */
 function ruleFor(cssText: string, selector: string): string {
   const withoutComments = cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+  // Whitespace is the formatter's, not the rule's: prettier breaks a long
+  // selector list across lines and indents the continuation, so a selector is
+  // compared with its runs of whitespace collapsed to one space.
+  const canonical = (value: string): string => value.replace(/\s+/g, ' ').trim()
   for (const block of withoutComments.split('}')) {
     const [head, body] = block.split('{')
-    if (
-      head
-        ?.trim()
-        .split(/\s*,\s*/)
-        .includes(selector) &&
-      body
-    )
-      return body
+    if (head !== undefined && body !== undefined && body.trim() !== '') {
+      if (head.split(',').map(canonical).includes(canonical(selector))) return body
+    }
   }
   throw new Error(`no rule for ${selector}`)
 }
@@ -99,6 +98,50 @@ describe('createPromptContext — the DOM contract', () => {
     expect(el.querySelector('[data-part="on"]')).toBeNull()
     expect(el.querySelector('svg')).toBeNull()
     expect(el.querySelector('[data-part="branch"]')).toBeNull()
+  })
+
+  // THE REMOTE HOST IS A PILL, NOT A WORD (nocx-1el2h). The composer is the
+  // one surface where a person must not have to read a hostname to know that
+  // Enter leaves this machine, so the composer states the place twice: the
+  // server glyph inside the pill, and `data-remote` on the line the editor's
+  // frame reads for its edge.
+  it('the composer wraps the host in a pill with the server glyph inside it', () => {
+    const el = createPromptContext(
+      { host: 'dev@staging', hostStrong: true, path: '~/repos/nocx' },
+      { presentation: 'composer' },
+    )
+    const host = el.querySelector<HTMLElement>(':scope > [data-part="host"]')
+    expect(host?.dataset.variant).toBe('pill')
+    // The glyph is INSIDE the host part — the pill wraps the pair, and the
+    // composer's own folder icon is the only other direct-child svg.
+    expect(host?.querySelector('svg')).not.toBeNull()
+    expect(host?.textContent).toBe('dev@staging')
+    expect(el.dataset.remote).toBe('true')
+    // The colon still sits between the host and the path, with no wrapper.
+    expect(el.textContent).toBe('dev@staging:~/repos/nocx')
+  })
+
+  it('a local composer, a history block and chrome carry no remote statement', () => {
+    expect(createPromptContext({ path: '~' }, { presentation: 'composer' }).dataset.remote).toBe(
+      undefined,
+    )
+    expect(createPromptContext({ host: 'h', path: '~' }).dataset.remote).toBe(undefined)
+    expect(
+      createPromptContext({ host: 'h', path: '~' }, { presentation: 'chrome' }).dataset.remote,
+    ).toBe(undefined)
+    // …and the host is only a pill where the question "where does Enter go"
+    // is being asked.
+    const history = createPromptContext({ host: 'h', path: '~' }, { presentation: 'history' })
+    expect(history.querySelector<HTMLElement>(':scope > [data-part="host"]')?.dataset.variant).toBe(
+      undefined,
+    )
+  })
+
+  it('restating in place drops the remote statement with the host', () => {
+    const el = createPromptContext({ host: 'dev@staging', path: '~' }, { presentation: 'composer' })
+    expect(el.dataset.remote).toBe('true')
+    updatePromptContext(el, { path: '~' }, { presentation: 'composer' })
+    expect(el.dataset.remote).toBe(undefined)
   })
 
   it('dim tone is stated on the root, for the composer while unfocused', () => {
@@ -207,6 +250,43 @@ describe('prompt-context.css — tokens only, mono, one line', () => {
 
   it('the branch glyph is sized off the icon-size token, not a literal', () => {
     expect(ruleFor(css, '.ui-prompt-context svg')).toContain('width: var(--icon-size-sm)')
+  })
+
+  // THE CASCADE DEFECT THIS PINNED (nocx-1el2h): the composer's blanket
+  // "every part in the same dim ink" rule came after the host rules with the
+  // same specificity, so a remote host was repainted `--color-text-dim` and
+  // the emphasis never survived. The blanket rule now excludes the host.
+  it('the composer’s blanket dim ink does not repaint the host', () => {
+    // The old blanket selector — every part in the same ink — is gone. If a
+    // future edit restores it the host is silently dim again, and the failure
+    // is invisible in jsdom because the cascade does not run.
+    expect(() =>
+      ruleFor(css, ".ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part"),
+    ).toThrow()
+    const blanket =
+      ".ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part:not([data-part='host'])"
+    expect(ruleFor(css, blanket)).toContain('color: var(--color-text-dim)')
+  })
+
+  it('the remote pill is a token wash with the host’s own contrast', () => {
+    const pill = ruleFor(
+      css,
+      ".ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part[data-part='host'][data-variant='pill']",
+    )
+    expect(pill).toContain('color-mix')
+    expect(pill).toContain('var(--color-accent)')
+    expect(pill).toContain('border-radius: var(--control-radius-sm)')
+    expect(pill).toContain('font-weight: 600')
+  })
+
+  it('the colon takes no flex gap of its own, and the path reads muted when remote', () => {
+    expect(ruleFor(css, ".ui-prompt-context[data-presentation='composer']")).toContain('gap: 0')
+    expect(
+      ruleFor(
+        css,
+        ".ui-prompt-context[data-presentation='composer'][data-remote='true'] .ui-prompt-context__part[data-part='path']",
+      ),
+    ).toContain('color: var(--color-text-muted)')
   })
 
   it('dim steps the whole line down without a second colour per part', () => {

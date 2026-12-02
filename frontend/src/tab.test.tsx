@@ -43,6 +43,26 @@ function subject(overrides?: Partial<TabProps>) {
   return render(() => <Tab {...defaults} {...overrides} />)
 }
 
+describe('Tab — where the session is (nocx-1el2h)', () => {
+  it('draws one server mark on a remote tab, and nothing on a local one', () => {
+    subject()
+    expect(document.querySelector('.nocx-tab-remote')).toBeNull()
+
+    cleanup()
+    subject({ remote: true })
+    const mark = document.querySelector('.nocx-tab-remote')
+    expect(mark).not.toBeNull()
+    expect(mark?.querySelector('svg')).not.toBeNull()
+    // It says what it is, for the person who cannot see the glyph.
+    expect(mark?.getAttribute('aria-label')).toBe('Remote session')
+    // ON THE TITLE'S LINE, before the name: where the tab goes is read before
+    // what it is called.
+    expect(mark?.parentElement?.classList.contains('nocx-tab-line')).toBe(true)
+    const title = document.querySelector('.nocx-tab-title')
+    expect(mark!.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
 describe('Tab', () => {
   it('renders with base class nocx-tab', () => {
     subject()

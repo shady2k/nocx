@@ -1,7 +1,7 @@
 import { Show } from 'solid-js'
 import { IconButton } from './ui/icon-button'
 import { TAB_DRAG_TYPE } from './layout/strip-drag'
-import { ChevronDownIcon, CloseIcon, PinIcon, PlusIcon } from './ui/icons'
+import { ChevronDownIcon, CloseIcon, PinIcon, PlusIcon, ServerIcon } from './ui/icons'
 import type { PaneActivity, PaneActivitySource } from './pane-observation'
 import { t, tPlural } from './i18n/locale-model'
 
@@ -74,6 +74,11 @@ export interface TabProps {
    *  cannot say what it is about is a mark people learn to ignore. Falls
    *  back to the generic wording when nothing more specific is known. */
   warningLabel?: string
+  /** This tab's session is on another machine (nocx-1el2h): an SSH pane, or
+   *  the child inline `ssh` a person typed into it. One server mark, at 12px,
+   *  so a strip of mixed tabs says which of them can reach this machine's
+   *  files and which cannot — the pane answers the fact, this only draws it. */
+  remote?: boolean
   /** The tab's colour, as the backend stores it (nocx-isoph.4): one of the
    *  closed set in layout/workspace-colours.ts, or undefined for an undecorated
    *  tab, which is the normal state. It renders as a swatch on the row and
@@ -317,6 +322,19 @@ export function Tab(props: TabProps) {
               title={t('tabs.pinned', 'Pinned')}
             >
               <PinIcon />
+            </span>
+          </Show>
+          {/* WHERE THIS TAB GOES, before what it is called. A remote tab and
+              a local one are otherwise the same row, and the difference is
+              the one thing about a tab that changes what every keystroke
+              means. */}
+          <Show when={props.remote === true}>
+            <span
+              class="nocx-tab-remote"
+              aria-label={t('tabs.remote', 'Remote session')}
+              title={t('tabs.remote', 'Remote session')}
+            >
+              <ServerIcon />
             </span>
           </Show>
           <Show when={props.warning === true}>

@@ -24,6 +24,22 @@
   border-radius: var(--control-radius-lg);
   background: var(--color-terminal-chrome);
 }
+
+/* A REMOTE COMPOSER SAYS SO IN ITS OWN EDGE (nocx-1el2h). The pill inside the
+   line names the host, and the card around it says that this whole surface —
+   the one the person is about to press Enter in — belongs to the other
+   machine. The fact is stated once, by the line, and selected here rather
+   than mirrored into an attribute the editor would have to keep in step: a
+   copy is a second owner of one fact, and the two disagree the first time a
+   host changes without a re-render.
+
+   `:has()` is supported by every engine this app ships in (WebKit 15.4+, the
+   same baseline the rest of the kit already assumes). The tint is a mix
+   against the divider rather than the accent itself: the edge is a warning of
+   WHERE you are, not a notification competing with the terminal. */
+.ui-composer-frame:has(.ui-prompt-context[data-remote='true']) {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-divider));
+}
 .ui-composer-frame__field {
   position: relative;
   box-sizing: border-box;

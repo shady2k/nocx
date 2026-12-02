@@ -27035,6 +27035,41 @@ describe('a cancelled open', () => {
 // the person nothing to do. What is asserted here is the WIRING the card's own
 // unit test cannot see — which actions the pane offers, that the head's
 // duplicate line is covered, and that Retry really opens a session again.
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab learns where the session is (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The strip's server mark is drawn from this ONE fact, and the pane is the
+// only surface that knows it: an SSH pane is remote from its first frame, and
+// a hand-typed `ssh` makes a local tab remote until the inline shell ends.
+describe('a pane publishes whether its session is remote', () => {
+  it('says so for a pane opened as an SSH connection', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:prod', host: 'web-01' }, hooks: { onRemoteChange } },
+      client,
+    )
+    try {
+      expect(onRemoteChange).toHaveBeenCalledWith(true)
+      expect(onRemoteChange).not.toHaveBeenCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing for a local pane — a local tab has no mark to draw', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(makeClipboard(), { hooks: { onRemoteChange } }, client)
+    try {
+      expect(onRemoteChange).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+})
+
 describe('a pane whose session will not start', () => {
   const cardOf = (root: ParentNode): HTMLElement | null =>
     root.querySelector('[data-testid="pane-start-error"]')

@@ -98,6 +98,11 @@ export interface PaneView {
   readonly warning?: boolean
   /** What the mark means (nocx-5uu5). */
   readonly warningLabel?: string
+  /** This tab's session is on another machine (nocx-1el2h): an SSH pane, or
+   *  the child inline `ssh` the person typed. The strip draws a server mark
+   *  for it and decides nothing — the pane answers which machine the Enter
+   *  key goes to. */
+  readonly remote?: boolean
   /** The tab's colour as the BACKEND stores it, or null for an undecorated
    *  tab (nocx-isoph.4, §4.5). The strip renders it and never chooses it. */
   readonly colour?: string | null
@@ -134,6 +139,7 @@ interface PaneDisplayRecord {
   duplicable: boolean
   warning: boolean
   warningLabel: string
+  remote: boolean
   hasActivity: boolean
   agentStatus: PaneActivity | null
   agentSource: PaneActivitySource | null
@@ -154,6 +160,7 @@ function paneDisplayRecord(tab: PaneView): PaneDisplayRecord {
     duplicable: tab.duplicable === true,
     warning: tab.warning === true,
     warningLabel: tab.warningLabel ?? '',
+    remote: tab.remote === true,
     hasActivity: tab.hasActivity,
     agentStatus: tab.agentStatus,
     agentSource: tab.agentSource,
@@ -872,6 +879,7 @@ abstract class TabStripBase implements TabStrip {
             adoptable={display.records[item.id]?.adoptable === true}
             warning={display.records[item.id]?.warning === true}
             warningLabel={display.records[item.id]?.warningLabel || undefined}
+            remote={display.records[item.id]?.remote === true}
             onAdopt={item.onAdopt ?? undefined}
             title={display.records[item.id]?.title ?? ''}
             tooltip={display.records[item.id]?.tooltip ?? ''}

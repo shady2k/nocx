@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -3213,6 +3214,8 @@ func respond(r Responder, resp jsonrpcResponse) error {
 	return r.TryResult(resp.ID, resp.Result)
 }
 
+const maxRecentlyExitedSessions = 256
+
 // connState tracks sessions this connection is attached to (opened or
 // reattached). On disconnect the entries are discarded — sessions and their
 // rings survive (AD-9). It still gates data-frame/resize/close so a
@@ -3225,7 +3228,10 @@ type connState struct {
 	agentConversations map[string]struct{}
 	mu                 sync.Mutex
 	sessions           map[session.ID]session.Session
-	generation         uint64
+	// Oldest first. A natural exit stays here until eviction or this
+	// connection registers another incarnation of the same ID.
+	recentlyExited []session.ID
+	generation     uint64
 	// gone is set by this connection's own teardown before it cancels or
 	// scans anything. From that moment no open may install it as a
 	// subscriber: the scan that empties the slots and the install that fills
@@ -3277,7 +3283,15 @@ func (c *connState) nextGeneration() uint64 {
 func (c *connState) add(sess session.Session) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sessions[sess.ID()] = sess
+	c.addLocked(sess)
+}
+
+func (c *connState) addLocked(sess session.Session) {
+	id := sess.ID()
+	if index := slices.Index(c.recentlyExited, id); index >= 0 {
+		c.recentlyExited = slices.Delete(c.recentlyExited, index, index+1)
+	}
+	c.sessions[id] = sess
 }
 
 func (c *connState) remove(id session.ID) {
@@ -3286,18 +3300,35 @@ func (c *connState) remove(id session.ID) {
 	delete(c.sessions, id)
 }
 
-// removeIfSame removes sess from c only if c still holds that exact session
+// retireIfSame removes sess from c only if c still holds that exact session
 // incarnation. A helper re-adoption shares session.ID across incarnations, so
 // a retiring predecessor's teardown must not evict its re-adopted successor.
-func (c *connState) removeIfSame(sess session.Session) {
+// A natural exit records a close receipt in the same critical section.
+func (c *connState) retireIfSame(sess session.Session, naturalExit bool) {
 	if sess == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cur, ok := c.sessions[sess.ID()]; ok && cur == sess {
-		delete(c.sessions, sess.ID())
+	id := sess.ID()
+	if c.sessions[id] != sess {
+		return
 	}
+	delete(c.sessions, id)
+	if naturalExit {
+		if len(c.recentlyExited) == maxRecentlyExitedSessions {
+			copy(c.recentlyExited, c.recentlyExited[1:])
+			c.recentlyExited[maxRecentlyExitedSessions-1] = id
+		} else {
+			c.recentlyExited = append(c.recentlyExited, id)
+		}
+	}
+}
+
+func (c *connState) recentlyExitedSession(id session.ID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Contains(c.recentlyExited, id)
 }
 
 // supersededByNewerIncarnation reports whether a different incarnation of
@@ -4924,12 +4955,18 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 
 	var restored *sessionWireRef
 	var paneSubscriber *wsConn
-	if parking != nil {
-		s.paneMu.Lock()
-	}
+	cause, status := sess.ExitOutcome()
+	// The close handler takes the same fence before trying to claim the
+	// session. Publish the receipt before it can see the retired registry
+	// entry, and release the fence before the helper round trip.
+	s.paneMu.Lock()
 	finish := s.retireExitedSession(rx, sess)
+	if finish != nil && cause == session.ExitExited {
+		if _, state := rx.getSubscriber(); state != nil {
+			state.retireIfSame(sess, true)
+		}
+	}
 	if parking != nil {
-		cause, _ := sess.ExitOutcome()
 		cancel := parking.cancelOpen
 		cancelled := cancel != nil && cancel.remote == refOf(sess)
 		if !s.stopping() {
@@ -4943,8 +4980,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 			parking.cancelOpen = nil
 			close(cancel.done)
 		}
-		s.paneMu.Unlock()
 	}
+	s.paneMu.Unlock()
 	if finish != nil {
 		_ = finish()
 	}
@@ -4974,13 +5011,12 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// the local attachment and admissions while keeping a far-helper carrier
 	// registered so a reconnect can ask the helper whether the shell survived
 	// (design §5.4, C16).
-	cause, status := sess.ExitOutcome()
 	requested := rx.closeRequested.Swap(false)
 	shutdown := s.stopping()
 
 	wconn, state := rx.getSubscriber()
 	if state != nil {
-		state.removeIfSame(sess)
+		state.retireIfSame(sess, finish != nil && cause == session.ExitExited && !requested && !shutdown)
 	}
 	rx.ring.close()
 	// The claim on the binding teardown is the receiver removal above. On an

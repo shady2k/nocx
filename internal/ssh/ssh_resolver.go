@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,6 +94,9 @@ type HostConfig struct {
 	// first element, and the only one the old single-valued field could ever
 	// have held.
 	IdentityFiles []string
+	// queryConfiguredIdentities repeats this exact OpenSSH query with the
+	// built-in identities suppressed. Most callers only need IdentityFiles.
+	queryConfiguredIdentities func(context.Context) ([]string, error)
 
 	// IdentitiesOnly is the resolved IdentitiesOnly directive: when set, ssh
 	// offers only the keys its configuration names, even ones an agent could
@@ -230,6 +234,11 @@ const (
 	degradationParseFailed
 )
 
+type sshArgsKey struct {
+	args       string
+	identities string
+}
+
 // sshConfigResolver implements ConfigResolver by running ssh -G.
 type sshConfigResolver struct {
 	configPath string
@@ -242,8 +251,8 @@ type sshConfigResolver struct {
 	lastMtime time.Time
 	cache     map[string]*HostConfig
 
-	// argvCache holds ResolveArgv results keyed by THE EXACT ARGV, which is
-	// the question that was asked. Never by the typed hostname: with
+	// argvCache holds results for exact ssh argument lists, including the
+	// probe that suppresses default identities. Never by the typed hostname: with
 	// command-line -F/-p/-l/-J/-o the same alias can resolve to different
 	// destinations, so the alias is not a key (ADR-0015 narrowed by the
 	// 2026-08-05 delivery-modes design §8).
@@ -264,7 +273,7 @@ type sshConfigResolver struct {
 	// The identity is still computed and still narrows nothing away: it is
 	// what the answer resolved TO, not what was asked. Cleared by the same
 	// config-mtime purge as `cache`.
-	argvCache map[string]*HostConfig
+	argvCache map[sshArgsKey]*HostConfig
 
 	// Per-condition one-time reporting via atomic bitmask.
 	reported atomic.Uint32
@@ -281,7 +290,7 @@ func NewSSHConfigResolver(logger log.Logger, configPath, sshPath string) ConfigR
 		sshPath:    sshPath,
 		log:        logger,
 		cache:      make(map[string]*HostConfig),
-		argvCache:  make(map[string]*HostConfig),
+		argvCache:  make(map[sshArgsKey]*HostConfig),
 	}
 }
 
@@ -312,7 +321,7 @@ func (r *sshConfigResolver) ResolveConfig(ctx context.Context, host string) (*Ho
 }
 
 // ResolveLaunchConfig reads the current configuration for the exact local
-// OpenSSH invocation. Fresh reads also see changes in Include files.
+// OpenSSH invocation. The primary lookup also sees changes in Include files.
 func (r *sshConfigResolver) ResolveLaunchConfig(ctx context.Context, args []string, host string) (*HostConfig, error) {
 	return r.execSSHG(ctx, append([]string{"-G"}, args...), host)
 }
@@ -342,7 +351,17 @@ func (r *sshConfigResolver) ResolveArgv(ctx context.Context, argv []string) (*Ho
 			User:     currentUser(),
 		}, fmt.Errorf("%w: malformed oracle argv %v", ErrSSHConfigFailed, argv)
 	}
-	argvKey := strings.Join(argv, "\x00")
+	cfg, err := r.resolveArgs(ctx, argv[1:], oracleHost(argv), "")
+	if err != nil {
+		// Degraded config AND the error: the planner must refuse the
+		// rewrite (nocx-qwhp).
+		return &HostConfig{HostName: oracleHost(argv), User: currentUser()}, err
+	}
+	return cfg, nil
+}
+
+func (r *sshConfigResolver) resolveArgs(ctx context.Context, args []string, host, identities string) (*HostConfig, error) {
+	argvKey := sshArgsKey{args: strings.Join(args, "\x00"), identities: identities}
 
 	r.mu.RLock()
 	cached, hit := r.argvCache[argvKey]
@@ -352,28 +371,25 @@ func (r *sshConfigResolver) ResolveArgv(ctx context.Context, argv []string) (*Ho
 		return cached, nil
 	}
 
-	cfg, err := r.runSSHGArgv(ctx, argv)
+	var queriedMtime time.Time
+	if info, err := os.Stat(r.configPath); err == nil {
+		queriedMtime = info.ModTime()
+	}
+	cfg, err := r.execSSHG(ctx, args, host)
 	if err != nil {
-		// Degraded config AND the error: the planner must refuse the
-		// rewrite (nocx-qwhp) — fail-open means the typed bytes go out,
-		// never a rewrite built on a guess.
-		return &HostConfig{
-			HostName: oracleHost(argv),
-			User:     currentUser(),
-		}, err
+		return nil, err
 	}
 	r.mu.Lock()
-	if r.configChanged(r.lastMtime) {
+	defer r.mu.Unlock()
+	// An edit while ssh -G was running must not seed the new generation.
+	if r.configChanged(queriedMtime) {
+		return cfg, nil
+	}
+	if !r.lastMtime.Equal(queriedMtime) {
 		r.purgeCacheLocked()
 	}
 	r.argvCache[argvKey] = cfg
-	// Anchor the mtime like load() does: without it, a repeat of the same
-	// argv would always see configChanged(zero time) as "changed" and the
-	// argv fast path would never hit in production.
-	if info, err := os.Stat(r.configPath); err == nil {
-		r.lastMtime = info.ModTime()
-	}
-	r.mu.Unlock()
+	r.lastMtime = queriedMtime
 	return cfg, nil
 }
 
@@ -432,12 +448,12 @@ func (r *sshConfigResolver) resolve(ctx context.Context, host string) (*HostConf
 	return hostCfg, nil
 }
 
-// configChanged returns true if the config file's mtime has changed since the
-// given mtime. An empty mtime (zero time) always triggers a reload.
+// configChanged detects creation, replacement and removal of the config
+// file. A zero mtime represents a config that was absent.
 func (r *sshConfigResolver) configChanged(since time.Time) bool {
 	info, err := os.Stat(r.configPath)
 	if err != nil {
-		return false
+		return errors.Is(err, fs.ErrNotExist) && !since.IsZero()
 	}
 	return !info.ModTime().Equal(since)
 }
@@ -497,7 +513,7 @@ func (r *sshConfigResolver) purgeCache() {
 // never leaves the argv family behind.
 func (r *sshConfigResolver) purgeCacheLocked() {
 	r.cache = make(map[string]*HostConfig)
-	r.argvCache = make(map[string]*HostConfig)
+	r.argvCache = make(map[sshArgsKey]*HostConfig)
 	r.lastMtime = time.Time{}
 }
 
@@ -542,18 +558,42 @@ func (r *sshConfigResolver) configFileArg() string {
 	return r.configPath
 }
 
-// runSSHGArgv executes ssh -G with the TYPED argv (after the leading
-// "ssh"): ssh -G <options> <destination>, exactly as the user wrote them,
-// with nothing injected. The typed -F/-o/-J/-l/-p therefore reach the
-// oracle, and the answer describes the configuration the typed line will
-// actually run (nocx-c5az).
-func (r *sshConfigResolver) runSSHGArgv(ctx context.Context, argv []string) (*HostConfig, error) {
-	return r.execSSHG(ctx, argv[1:], oracleHost(argv))
+// ConfiguredIdentityFiles returns the identities from command-line options and
+// applicable configuration directives. Other ConfigResolver implementations
+// can supply their configured paths directly in IdentityFiles.
+func (cfg *HostConfig) ConfiguredIdentityFiles(ctx context.Context) ([]string, error) {
+	if cfg.queryConfiguredIdentities == nil {
+		return cfg.IdentityFiles, nil
+	}
+	return cfg.queryConfiguredIdentities(ctx)
 }
 
-// execSSHG runs ssh with the given args (after the binary), parses the -G
-// output, and reports each failure condition exactly once.
 func (r *sshConfigResolver) execSSHG(ctx context.Context, args []string, host string) (*HostConfig, error) {
+	cfg, err := r.querySSHG(ctx, args, host)
+	if err != nil {
+		return nil, err
+	}
+	args = slices.Clone(args)
+	// A fresh launch lookup can see a different Include even when the
+	// main config's mtime is unchanged. An identity list from that lookup
+	// needs its own probe result if it differs from the previous list.
+	identities := strings.Join(cfg.IdentityFiles, "\x00")
+	cfg.queryConfiguredIdentities = func(ctx context.Context) ([]string, error) {
+		// OpenSSH adds its built-in list only when there are no IdentityFile
+		// entries. An explicit "none" fills the list without naming a key,
+		// and other applicable IdentityFile directives still accumulate.
+		configured, err := r.resolveArgs(ctx, append([]string{"-o", "IdentityFile=none"}, args...), host, identities)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(slices.Clone(configured.IdentityFiles), func(file string) bool { return file == "none" }), nil
+	}
+	return cfg, nil
+}
+
+// querySSHG runs ssh with the given args (after the binary), parses the -G
+// output, and reports each failure condition exactly once.
+func (r *sshConfigResolver) querySSHG(ctx context.Context, args []string, host string) (*HostConfig, error) {
 	sshPath := r.sshPath
 	if sshPath == "" {
 		var err error
@@ -574,8 +614,7 @@ func (r *sshConfigResolver) execSSHG(ctx context.Context, args []string, host st
 	// #nosec G204 — sshPath is either explicitly configured by the app or
 	// resolved from PATH; the args are either the app's own -F/-G pair or
 	// the argv of a hand-typed ssh line the user submitted in their own
-	// terminal. ssh -G only prints config and never connects or executes,
-	// so this is the intended oracle — the whole point of the package.
+	// terminal. ssh -G prints the configuration without opening an SSH session.
 	cmd := exec.CommandContext(ctx, sshPath, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -6010,7 +6010,12 @@
           "resize"
         ]
       },
-      "x-nocx-noResultSchema": true
+      "result": {
+        "name": "closeResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/close.schema.json"
+        }
+      }
     },
     {
       "name": "connection.helperRefresh",
@@ -26143,6 +26148,9 @@
     },
     {
       "$ref": "https://nocx.local/contracts/checkouts.status.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/close.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/connection.helperRefresh.schema.json"

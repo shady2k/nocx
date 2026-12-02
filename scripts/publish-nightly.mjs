@@ -61,8 +61,12 @@ export function authorize({ ref, dryRun, linuxOnly }) {
 const STABLE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 /** A version without its `v`: MAJOR.MINOR.PATCH with no leading zeros. */
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
-/** One milestone label in the backlog gate's config: `v<major>-<minor>`. */
-const MILESTONE = /^v(0|[1-9]\d*)-(0|[1-9]\d*)$/
+/**
+ * One milestone label in the backlog gate's config: `v<major>-<minor>`, or
+ * `v<major>-<minor>-<patch>` for a patch milestone, which names the exact patch
+ * its nightlies build towards (`v0-9-1` is 0.9.1).
+ */
+const MILESTONE = /^v(0|[1-9]\d*)-(0|[1-9]\d*)(?:-(0|[1-9]\d*))?$/
 /**
  * A dated nightly tag is `v<version>-nightly.<build>` (nocx-vh2hr.1.17) or the
  * older `nightly-<date>-<run>`. Both are dated copies, neither is a release, and
@@ -269,12 +273,21 @@ export function datedNightlyTags(releases) {
  * it (nocx-as4ky.1, superseding ADR-79b6cy61's version source).
  *
  * `milestone` is the `currentMilestone` label from
- * `.githooks/backlog-gate/config.json` (`v0-9` is `0.9`) and it owns MAJOR.MINOR:
- * the milestone a nightly belongs to is the version it carries, so a nightly of
- * `v0-9` reads 0.9.x even before 0.9.0 exists. `tags` is every tag this revision
- * can reach, as `git tag --list --merged` prints them, and it owns PATCH: the
- * next patch after the highest STABLE tag on that same line, `0` when the line
- * has no stable tag yet.
+ * `.githooks/backlog-gate/config.json` and it owns MAJOR.MINOR: the milestone a
+ * nightly belongs to is the version it carries, so a nightly of `v0-9` reads
+ * 0.9.x even before 0.9.0 exists. `tags` is every tag this revision can reach,
+ * as `git tag --list --merged` prints them, and it owns PATCH: the next patch
+ * after the highest STABLE tag on that same line, `0` when the line has no
+ * stable tag yet.
+ *
+ * A label with a third part is a PATCH MILESTONE (`v0-9-1`, ADR-b9thqpb8): the
+ * release it builds towards is named outright, 0.9.1, rather than read as "the
+ * next patch after the newest tag". A patch milestone is opened to ship one
+ * patch and every nightly of it stamps that same number, including the ones
+ * built after the previous patch released. The tags stay a guard instead of a
+ * source: a reachable stable release at or above the target means the milestone
+ * has already shipped (or is older than a release that did), and a nightly that
+ * stamped it again could never be promoted, so the plan fails closed.
  *
  * `git describe` is not used: its "nearest tag" is a different policy, and it
  * walks toward a commit rather than answering "which release is the newest".
@@ -306,11 +319,13 @@ export function nextVersion(tags, milestone, milestoneLabels) {
   const [major, minor] = label
     .slice(1, 3)
     .map((part) => exactInteger(part, `open milestone ${milestone}`))
+  const target =
+    label[3] === undefined ? null : exactInteger(label[3], `open milestone ${milestone}`)
   if (!Array.isArray(milestoneLabels) || !milestoneLabels.includes(milestone))
     fail(
       `open milestone ${milestone} is not one of the milestone labels in .githooks/backlog-gate/config.json: an unregistered label cannot name a release line`,
     )
-  let patch = null
+  const stable = []
   for (const name of tags) {
     if (typeof name !== 'string' || name === '') continue
     if (isDatedNightly(name) || name === 'nightly') continue
@@ -319,7 +334,26 @@ export function nextVersion(tags, milestone, milestoneLabels) {
       fail(
         `unreadable release tag ${name}: the nightly version comes from stable tags, so an unknown tag cannot be skipped`,
       )
-    const parts = match.slice(1, 4).map((part) => exactInteger(part, `release tag ${name}`))
+    stable.push({
+      name,
+      parts: match.slice(1, 4).map((part) => exactInteger(part, `release tag ${name}`)),
+    })
+  }
+  if (target !== null) {
+    const version = `${major}.${minor}.${target}`
+    for (const { name, parts } of stable) {
+      const atOrAbove =
+        parts[0] > major ||
+        (parts[0] === major && (parts[1] > minor || (parts[1] === minor && parts[2] >= target)))
+      if (atOrAbove)
+        fail(
+          `release tag ${name} shows patch milestone ${milestone} is already released: a patch milestone names its own release ${version}, so a milestone at or below a reachable release has no version to publish`,
+        )
+    }
+    return version
+  }
+  let patch = null
+  for (const { name, parts } of stable) {
     if (parts[0] !== major || parts[1] !== minor) {
       if (parts[0] > major || (parts[0] === major && parts[1] > minor))
         fail(

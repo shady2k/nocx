@@ -1,6 +1,6 @@
 {
   "strength": "block-new",
-  "currentMilestone": "v0-10",
+  "currentMilestone": "v0-9-1",
   "milestoneLabels": [
     "v0-5",
     "v0-6",
@@ -10,7 +10,8 @@
     "v0-8-2",
     "v0-8-3",
     "v0-9",
-    "v0-10"
+    "v0-10",
+    "v0-9-1"
   ],
   "areaLabels": [
     "transport",
@@ -47,7 +48,7 @@
   "ideaLabels": ["idea"],
   "ideaTitlePrefixes": ["Brainstorming:", "Brainstorm:"],
   "findingLabels": ["finding"],
-  "findingBudget": null,
+  "findingBudget": 10,
   "staleDays": 14,
   "holdDays": 2,
   "bulkCluster": 20,

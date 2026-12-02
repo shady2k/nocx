@@ -247,9 +247,10 @@ was left alone.
 | bdq2sbjy | 2026-11-29 | [A connected pane’s second press opens a shell with blocks](bdq2sbjy-a-connected-panes-second-press-opens-a-shell-with-blocks.md) | Accepted (`nocx-oalo1.8.4`; design §5.2, §5.8; the press behavior is superseded by ADR-78a914cc) |
 | tyekqwf3 | 2026-11-29 | [A background helper install draws one row, and it has no Cancel](tyekqwf3-a-background-helper-install-draws-one-row-and-it-has-no-cancel.md) | Accepted (`nocx-oalo1.8.6`; supersedes the row shape and Cancel rule of §8 in ADR-8eej3e66 for `internal.helper.install` alone; the row is `operation.row`, replayable on reconnect, with no Cancel and no finished entry) |
 | 78a914cc | 2026-11-30 | [Switch to blocks adopts the ready shell](78a914cc-switch-to-blocks-adopts-the-ready-shell.md) | Accepted (ALX-2256; supersedes how ADR-bdq2sbjy handles the press) |
-| 4wzkra75 | 2026-12-01 | [A nightly's version comes from the open milestone](4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md) | Accepted (`nocx-as4ky.1`; the `v0-9` charter's decision of 2026-11-12/13, outcome O5; supersedes ADR-79b6cy61's version source and nothing else) |
+| 4wzkra75 | 2026-12-01 | [A nightly's version comes from the open milestone](4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md) | Accepted (`nocx-as4ky.1`; the `v0-9` charter's decision of 2026-11-12/13, outcome O5; supersedes ADR-79b6cy61's version source and nothing else; superseded in part by ADR-b9thqpb8 — a milestone label may name its target patch) |
 | yvn8xk61 | 2026-12-01 | [Retire protocol 25 sessions by profile](yvn8xk61-retire-protocol-25-sessions-by-profile.md) | Accepted (2026-12-01, ALX-2329, nocx-vh2hr.1.32; superseded in part by ADR-af7e2k9m) |
 | af7e2k9m | 2026-12-01 | [Retire incompatible local helper sessions](af7e2k9m-retire-incompatible-local-helper-sessions.md) | Accepted (ALX-2332 review; supersedes the protocol range and absence inference in ADR-yvn8xk61) |
+| b9thqpb8 | 2026-12-02 | [A patch milestone names its target patch](b9thqpb8-a-patch-milestone-names-its-target-patch.md) | Accepted (owner decision, 2026-12-02, ALX-2377 / `nocx-ym4tv`; supersedes ADR-4wzkra75's milestone-label shape and patch rule, keeping its version source) |
 
 ## Adding one
 

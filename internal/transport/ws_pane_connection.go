@@ -32,6 +32,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -196,7 +197,7 @@ type paneRecord struct {
 	failedGeneration   uint64
 	failedCause        string
 	sshTarget          *ssh.DialTarget
-	// Filled only by this open's binding callback, never by delayed notifications.
+	// Filled by the SSH binding established at open or readopt.
 	bindingGeneration uint64
 	// socketGone says the cancellation below came from the connection's
 	// teardown, not from the pane. An open whose answer is already in the
@@ -214,6 +215,25 @@ type paneRecord struct {
 	// session at a time, and a replacement open overwrites it with what it
 	// actually got.
 	hostedShell *hostedPaneShell
+	// sentEpoch is the newest connectionEpoch delivered to THIS socket (wconn).
+	// It stays distinct from s.paneEpochs[paneID]: an observation published
+	// while no renderer was attached advances the server's epoch and is
+	// retained in s.paneConnections, while a newly attached socket starts at
+	// sentEpoch 0 so attach replays the latest snapshot once without
+	// duplicating a live publication that raced ahead of it.
+	sentEpoch uint64
+}
+
+// detachedPaneRecord preserves the socket-independent facts of a pane across
+// a WebSocket disconnect or a startup readopt before any renderer attaches.
+// Cleared when the pane itself closes (unbindPane) or is replaced by a fresh
+// open, and adopted back into paneRecord when a renderer attaches to the
+// pane's live session.
+type detachedPaneRecord struct {
+	params            openParams
+	hostedShell       *hostedPaneShell
+	sshTarget         *ssh.DialTarget
+	bindingGeneration uint64
 }
 
 // hostedPaneShell is the identity of a shell a helper keeps, as far as the
@@ -285,6 +305,9 @@ func (s *WSServer) forgetHostedShell(sess session.Session) {
 	if rec := s.paneRecords[paneID]; rec != nil && rec.hostedShell != nil && rec.hostedShell.Session == sess.ID() {
 		rec.hostedShell = nil
 	}
+	if detached := s.detachedPanes[paneID]; detached != nil && detached.hostedShell != nil && detached.hostedShell.Session == sess.ID() {
+		detached.hostedShell = nil
+	}
 }
 
 // bindPane records that this connection is the one a pane's notifications go
@@ -355,6 +378,10 @@ func (s *WSServer) bindPaneForOpen(ctx context.Context, paneID string, wconn *ws
 		if rec != nil {
 			rec.cancel()
 		}
+		if ctx.Value(paneReconnectOpenKey{}) == nil {
+			delete(s.paneConnections, paneID)
+			delete(s.detachedPanes, paneID)
+		}
 		ctx, cancel := context.WithCancel(s.lifetimeCtx)
 		s.paneRecords[paneID] = &paneRecord{wconn: wconn, state: state, params: params, ctx: ctx, cancel: cancel}
 	}
@@ -379,9 +406,13 @@ func (s *WSServer) unbindPane(paneID string) {
 			forgottenHosted = rec.hostedShell.Session
 		}
 		rec.cancel()
+	} else if detached := s.detachedPanes[paneID]; detached != nil && detached.hostedShell != nil {
+		forgottenHosted = detached.hostedShell.Session
 	}
 	delete(s.paneRecords, paneID)
 	delete(s.paneEpochs, paneID)
+	delete(s.paneConnections, paneID)
+	delete(s.detachedPanes, paneID)
 	policy := s.paneConnectionPolicy
 	s.paneMu.Unlock()
 	// A dropped transport keeps its far carrier registered so the pane can
@@ -407,6 +438,11 @@ func (s *WSServer) unbindPane(paneID string) {
 // but a lost socket is not a pane leaving: an answer already in the outbound
 // queue keeps its session (AD-9, nocx-oalo1.6.16), and only the connection's
 // part goes away. unbindPane, the pane's own departure, stamps nothing.
+//
+// Socket-independent facts (open params, hosted shell identity, SSH target,
+// binding generation) are retained in detachedPanes alongside paneConnections
+// so a reconnecting client calling attach restores the pane without losing its
+// connection observation or reconnect/helper-refresh/ports capabilities.
 func (s *WSServer) unbindPanesFor(wconn *wsConn) {
 	if wconn == nil {
 		return
@@ -415,6 +451,15 @@ func (s *WSServer) unbindPanesFor(wconn *wsConn) {
 	defer s.paneMu.Unlock()
 	for paneID, rec := range s.paneRecords {
 		if rec.wconn == wconn {
+			if s.detachedPanes == nil {
+				s.detachedPanes = make(map[string]*detachedPaneRecord)
+			}
+			s.detachedPanes[paneID] = &detachedPaneRecord{
+				params:            rec.params,
+				hostedShell:       rec.hostedShell,
+				sshTarget:         rec.sshTarget,
+				bindingGeneration: rec.bindingGeneration,
+			}
 			rec.socketGone = true
 			rec.cancel()
 			delete(s.paneRecords, paneID)
@@ -446,13 +491,234 @@ func (s *WSServer) paneBindingLostLocked(paneID string, rec *paneRecord, generat
 	return rec.ctx.Err() != nil, false
 }
 
+// applyPaneConnectionLocked mirrors one accepted PaneConnection observation
+// onto the attached paneRecord so RPC guards (pane.reconnect,
+// connection.helperRefresh, ports.*) read the exact same offer and connection
+// identity the renderer was sent.
+func applyPaneConnectionLocked(rec *paneRecord, p PaneConnection) {
+	rec.offer = p.Reconnect != nil
+	rec.connectionID = p.ConnectionID
+	rec.helperRefresh = helperRefreshOffered(p.Helper)
+	rec.reopen = p.Reconnect != nil && p.Reconnect.ReopensPane
+	rec.connectionSequence = p.ConnectionSequence
+	rec.failedGeneration = 0
+	rec.failedCause = ""
+	if p.Transport.State == "failed" {
+		rec.failedGeneration = p.Generation
+		rec.failedCause = p.Transport.Cause
+	}
+}
+
+// recordReadoptedPane remembers a readopted remote pane's hosted shell and
+// basic open params before any WebSocket client has connected.
+func (s *WSServer) recordReadoptedPane(hosted HostedSessionOpen) {
+	if s == nil || hosted.Session == nil || hosted.Session.Kind() != session.KindRemote {
+		return
+	}
+	paneID := hosted.Session.PaneID()
+	if paneID == "" {
+		return
+	}
+	shell := hostedShellOf(hosted.Session.ID(), &hosted)
+	params := openParams{
+		Kind:      "ssh",
+		PaneID:    paneID,
+		ProfileID: hosted.Session.ProfileID(),
+		Host:      hosted.Session.Host(),
+		User:      hosted.Account,
+		Cols:      80,
+		Rows:      24,
+	}
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	if rec := s.paneRecords[paneID]; rec != nil {
+		rec.hostedShell = shell
+		if rec.params.Kind == "" {
+			rec.params = params
+		}
+		return
+	}
+	if s.detachedPanes == nil {
+		s.detachedPanes = make(map[string]*detachedPaneRecord)
+	}
+	detached := s.detachedPanes[paneID]
+	if detached == nil {
+		detached = &detachedPaneRecord{params: params}
+		s.detachedPanes[paneID] = detached
+	} else if detached.params.Kind == "" {
+		detached.params = params
+	}
+	detached.hostedShell = shell
+}
+
+// NoteReadoptedPaneSSH records the SSH dial target and driver binding
+// generation resolved during startup readopt, before a client attaches (or
+// onto an already-attached pane record if a client raced ahead during a
+// post-unlock retry pass).
+func (s *WSServer) NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64) {
+	if s == nil || paneID == "" {
+		return
+	}
+	targetCopy := target
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	fillParams := func(p *openParams) {
+		if p.Kind == "" {
+			p.Kind = "ssh"
+		}
+		if p.PaneID == "" {
+			p.PaneID = paneID
+		}
+		if p.Host == "" {
+			p.Host = targetCopy.Host
+		}
+		if p.User == "" {
+			p.User = targetCopy.User
+		}
+		if p.Port == nil && targetCopy.Port > 0 && p.ProfileID == "" {
+			port := float64(targetCopy.Port)
+			p.Port = &port
+		}
+		if p.Cols == 0 {
+			p.Cols = 80
+		}
+		if p.Rows == 0 {
+			p.Rows = 24
+		}
+	}
+	if rec := s.paneRecords[paneID]; rec != nil {
+		rec.sshTarget = &targetCopy
+		if generation != 0 {
+			rec.bindingGeneration = generation
+		}
+		fillParams(&rec.params)
+		return
+	}
+	if s.detachedPanes == nil {
+		s.detachedPanes = make(map[string]*detachedPaneRecord)
+	}
+	detached := s.detachedPanes[paneID]
+	if detached == nil {
+		detached = &detachedPaneRecord{}
+		s.detachedPanes[paneID] = detached
+	}
+	detached.sshTarget = &targetCopy
+	if generation != 0 {
+		detached.bindingGeneration = generation
+	}
+	fillParams(&detached.params)
+}
+
+// attachRemotePaneLocked binds a remote pane to the attaching WebSocket,
+// restoring its retained open/readopt metadata and latest PaneConnection
+// fields so subsequent observations and pane-scoped RPCs (ports.*,
+// pane.reconnect, connection.helperRefresh) recognize this connection.
+func (s *WSServer) attachRemotePaneLocked(paneID string, sess session.Session, wconn *wsConn, owner *connState) *paneRecord {
+	p := s.paneConnections[paneID]
+	matchesSession := p.SessionID == string(sess.ID()) && p.InstanceID == string(sess.Identity().InstanceID)
+	if p.SessionID != "" && !matchesSession {
+		return nil
+	}
+	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn == wconn {
+		return rec
+	}
+	var params openParams
+	var hostedShell *hostedPaneShell
+	var sshTarget *ssh.DialTarget
+	var bindingGeneration uint64
+	if rec := s.paneRecords[paneID]; rec != nil {
+		if !matchesSession && (rec.hostedShell == nil || rec.hostedShell.Session != sess.ID()) {
+			return nil
+		}
+		params = rec.params
+		hostedShell = rec.hostedShell
+		sshTarget = rec.sshTarget
+		bindingGeneration = rec.bindingGeneration
+		rec.socketGone = true
+		rec.cancel()
+	} else if detached := s.detachedPanes[paneID]; detached != nil {
+		if !matchesSession && detached.hostedShell != nil && detached.hostedShell.Session != sess.ID() {
+			return nil
+		}
+		params = detached.params
+		hostedShell = detached.hostedShell
+		sshTarget = detached.sshTarget
+		bindingGeneration = detached.bindingGeneration
+	}
+	if params.Kind == "" {
+		params = openParams{
+			Kind:      "ssh",
+			PaneID:    paneID,
+			ProfileID: sess.ProfileID(),
+			Host:      sess.Host(),
+			Cols:      80,
+			Rows:      24,
+		}
+	}
+	if s.paneRecords == nil {
+		s.paneRecords = make(map[string]*paneRecord)
+	}
+	ctx, cancel := context.WithCancel(s.lifetimeCtx)
+	rec := &paneRecord{
+		wconn:             wconn,
+		state:             owner,
+		params:            params,
+		ctx:               ctx,
+		cancel:            cancel,
+		hostedShell:       hostedShell,
+		sshTarget:         sshTarget,
+		bindingGeneration: bindingGeneration,
+	}
+	if matchesSession {
+		applyPaneConnectionLocked(rec, p)
+	}
+	s.paneRecords[paneID] = rec
+	delete(s.detachedPanes, paneID)
+	return rec
+}
+
+// The attach answer precedes pane.connection on the new socket. Keep the
+// answer, binding and replay under the publication lock so a concurrent
+// publisher or a pane RPC sees an ordered handover.
+func (s *WSServer) answerRemoteAttach(rx *sessionRx, sess session.Session, wconn *wsConn, owner *connState, r Responder, id, result json.RawMessage) {
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	paneID := sess.PaneID()
+	if err := r.TryResult(id, result); err != nil || paneID == "" || wconn == nil {
+		return
+	}
+	if subscriber, _ := rx.getSubscriber(); subscriber != wconn {
+		return
+	}
+	rec := s.attachRemotePaneLocked(paneID, sess, wconn, owner)
+	if rec == nil {
+		return
+	}
+	if parked := s.parkedPanes[paneID]; parked != nil {
+		active, _ := parked.stack.Active()
+		if active == parked.local && !rec.busy {
+			return
+		}
+	}
+	p := s.paneConnections[paneID]
+	if p.SessionID != string(sess.ID()) || p.InstanceID != string(sess.Identity().InstanceID) ||
+		rec.sentEpoch >= p.ConnectionEpoch {
+		return
+	}
+	if err := wconn.TryNotify("pane.connection", mustMarshal(p)); err != nil {
+		s.log.Debug("replay pane.connection notification", "pane", paneID, "error", err)
+		return
+	}
+	rec.sentEpoch = p.ConnectionEpoch
+}
+
 // PublishPaneConnection sends one observation to the renderer that opened the
 // pane, refusing an epoch that is not newer than the last one sent for it.
 //
-// A pane nobody is attached to is not an error: a pane can be opened by a
-// backend caller, or its window can be gone, and the state is still true and
-// still recorded by the driver for whoever asks next. The epoch advances either
-// way, so a later observation is ordered against the one nobody saw.
+// A pane nobody is attached to is not an error: a pane can be readopted at
+// startup before any renderer connects, or its window can be temporarily gone.
+// The latest observation is retained under s.paneConnections alongside the
+// epoch so attach replays it to the next socket that claims the pane.
 func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 	if p.PaneID == "" || p.ConnectionEpoch == 0 {
 		return
@@ -472,6 +738,9 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 	if s.paneEpochs == nil {
 		s.paneEpochs = make(map[string]uint64)
 	}
+	if s.paneConnections == nil {
+		s.paneConnections = make(map[string]PaneConnection)
+	}
 	rec := s.paneRecords[p.PaneID]
 	if parked := s.parkedPanes[p.PaneID]; parked != nil {
 		active, _ := parked.stack.Active()
@@ -480,27 +749,16 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 			return
 		}
 	}
-	var wconn *wsConn
-	if rec != nil {
-		wconn = rec.wconn
-	}
-	if wconn != nil {
-		if err := wconn.TryNotify("pane.connection", mustMarshal(p)); err != nil {
-			s.log.Debug("write pane.connection notification", "pane", p.PaneID, "error", err)
-		}
-	}
+	s.paneConnections[p.PaneID] = p
 	s.paneEpochs[p.PaneID] = p.ConnectionEpoch
 	if rec != nil {
-		rec.offer = p.Reconnect != nil
-		rec.connectionID = p.ConnectionID
-		rec.helperRefresh = helperRefreshOffered(p.Helper)
-		rec.reopen = p.Reconnect != nil && p.Reconnect.ReopensPane
-		rec.connectionSequence = p.ConnectionSequence
-		rec.failedGeneration = 0
-		rec.failedCause = ""
-		if p.Transport.State == "failed" {
-			rec.failedGeneration = p.Generation
-			rec.failedCause = p.Transport.Cause
+		applyPaneConnectionLocked(rec, p)
+		if rec.wconn != nil {
+			if err := rec.wconn.TryNotify("pane.connection", mustMarshal(p)); err != nil {
+				s.log.Debug("write pane.connection notification", "pane", p.PaneID, "error", err)
+			} else {
+				rec.sentEpoch = p.ConnectionEpoch
+			}
 		}
 	}
 	s.paneMu.Unlock()

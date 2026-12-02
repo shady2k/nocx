@@ -98,6 +98,7 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	}
 
 	armLifecycleDetach(&hosted)
+	s.recordReadoptedPane(hosted)
 
 	// The helper's holes reach the ring from here, BEFORE the pump starts —
 	// the same rule and the same reason as handleOpen's: the observer fires on

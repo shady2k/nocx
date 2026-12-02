@@ -1,7 +1,12 @@
+import { t } from './i18n/locale-model'
 import { log } from './log'
 import { showToast } from './ui/toast'
 
 export const TERMINAL_FONT_KEY = 'terminal.fontFamily'
+const BUNDLED_FONTS = new Map([
+  ['nordwand-mono', 'Nordwand Mono'],
+  ['openmono', 'OpenMono'],
+])
 let revision = 0
 const subscribers = new Set<() => void>()
 
@@ -57,34 +62,40 @@ export async function applyTerminalFont(
   const request = ++revision
   // THE CHAIN'S PRIVATE-USE FACE, WHATEVER FAMILY IS CHOSEN (nocx-peg8e.1.3).
   // It belongs to the chain rather than to one selection, so it is loaded
-  // before the branch that decides between the theme stack and Nordwand — and
-  // before the first pane, because the startup path awaits this function.
+  // before applying the choice and before the first pane, whose startup
+  // awaits this function.
   await loadTerminalFallback()
   if (request !== revision) return
-  if (value !== 'nordwand-mono') {
+  const fontKey = typeof value === 'string' ? value : ''
+  const family = BUNDLED_FONTS.get(fontKey)
+  if (family === undefined) {
     if (root.dataset.terminalFont === undefined) return
     delete root.dataset.terminalFont
     notifyFontChanged()
     return
   }
-  if (root.dataset.terminalFont === value) return
+  if (root.dataset.terminalFont === fontKey) return
   try {
     const faces = await Promise.all([
-      document.fonts.load('400 14px "Nordwand Mono"'),
-      document.fonts.load('italic 400 14px "Nordwand Mono"'),
-      document.fonts.load('700 14px "Nordwand Mono"'),
-      document.fonts.load('italic 700 14px "Nordwand Mono"'),
+      document.fonts.load(`400 14px "${family}"`),
+      document.fonts.load(`italic 400 14px "${family}"`),
+      document.fonts.load(`700 14px "${family}"`),
+      document.fonts.load(`italic 700 14px "${family}"`),
     ])
     if (request !== revision) return
     if (faces.some((loaded) => loaded.length === 0)) throw new Error('Missing bundled font face')
-    root.dataset.terminalFont = value
+    root.dataset.terminalFont = fontKey
     notifyFontChanged()
   } catch (error) {
     if (request !== revision) return
-    log.warn('Nordwand Mono could not be loaded', { error: String(error) })
+    log.warn('The bundled terminal font could not be loaded', { family, error: String(error) })
     showToast({
       level: 'danger',
-      message: 'Nordwand Mono could not be loaded. The current font is unchanged.',
+      message: t(
+        'settings.terminal.fontFamily.loadFailed',
+        'Could not load {family}. The terminal is still using its previous font.',
+        { family },
+      ),
     })
   }
 }

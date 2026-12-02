@@ -7,7 +7,7 @@ vi.mock('./log', () => ({ log: { warn: vi.fn() } }))
 vi.mock('./ui/toast', () => ({ showToast: vi.fn() }))
 
 afterEach(() => {
-  vi.unstubAllGlobals()
+  vi.clearAllMocks()
 })
 
 describe('terminal font selection', () => {
@@ -23,23 +23,57 @@ describe('terminal font selection', () => {
     expect(root.dataset.terminalFont).toBeUndefined()
   })
 
+  it('loads the shared symbols and all four OpenMono faces before applying the choice', async () => {
+    const root = document.createElement('div')
+    const load = vi.fn().mockResolvedValue([{}])
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
+
+    await applyTerminalFont('openmono', root)
+
+    expect(load.mock.calls).toEqual([
+      ['400 14px "Nerd Symbols Mono"', '\ue0b0'],
+      ['400 14px "OpenMono"'],
+      ['italic 400 14px "OpenMono"'],
+      ['700 14px "OpenMono"'],
+      ['italic 700 14px "OpenMono"'],
+    ])
+    expect(root.dataset.terminalFont).toBe('openmono')
+  })
+
+  it('keeps Nordwand Mono when an OpenMono face is missing', async () => {
+    const root = document.createElement('div')
+    root.dataset.terminalFont = 'nordwand-mono'
+    const load = vi.fn((face: string) =>
+      Promise.resolve(face === 'italic 700 14px "OpenMono"' ? [] : [{}]),
+    )
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
+
+    await applyTerminalFont('openmono', root)
+
+    expect(root.dataset.terminalFont).toBe('nordwand-mono')
+    expect(showToast).toHaveBeenCalledWith({
+      level: 'danger',
+      message: 'Could not load OpenMono. The terminal is still using its previous font.',
+    })
+  })
+
   it('keeps the latest selection when a bundled face finishes loading late', async () => {
-    // The project's TypeScript lib predates Promise.withResolvers.
     let finish!: () => void
     const loading = new Promise<void>((resolve) => {
       finish = resolve
     })
     const root = document.createElement('div')
-    // The chain's private-use face lands; only the selectable family is slow.
-    const load = vi.fn((font: string) =>
-      font.includes('Nerd Symbols') ? Promise.resolve([{}]) : loading,
-    )
+    const load = vi.fn(async (font: string) => {
+      if (font.includes('Nordwand Mono')) await loading
+      return [{}]
+    })
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
     const pending = applyTerminalFont('nordwand-mono', root)
-    await applyTerminalFont('system', root)
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith('400 14px "Nordwand Mono"'))
+    await applyTerminalFont('openmono', root)
     finish()
     await pending
-    expect(root.dataset.terminalFont).toBeUndefined()
+    expect(root.dataset.terminalFont).toBe('openmono')
   })
 
   it('loads the chain’s private-use face even when the theme stack is chosen', async () => {

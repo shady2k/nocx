@@ -118,9 +118,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Сколько строк вывода терминал хранит над текущим экраном. Чистка идёт страницами (~400 КБ), поэтому хранится чуть больше — на десятки строк. Богато размеченный вывод хранится хуже: раньше срабатывает потолок памяти эмулятора. Уменьшение чистит прокрутку сразу. 0 — прокрутки нет, вывод доступен постоянному захвату.',
   'settings.terminal.fontFamily.label': 'Гарнитура шрифта',
   'settings.terminal.fontFamily.description':
-    'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono поставляется вместе с nocx и работает без сети; «Системный» использует исходный шрифтовой стек темы.',
+    'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono и OpenMono поставляются вместе с nocx и работают без сети. Вариант «Системный» использует шрифты темы.',
   'settings.terminal.fontFamily.option.system': 'Системный',
   'settings.terminal.fontFamily.option.nordwand-mono': 'Nordwand Mono',
+  'settings.terminal.fontFamily.option.openmono': 'OpenMono',
+  'settings.terminal.fontFamily.loadFailed':
+    'Не удалось загрузить {family}. Терминал продолжает использовать прежний шрифт.',
   'settings.pets.enabled.label': 'Держать питомца',
   'settings.pets.enabled.description':
     'Маленький питомец живёт на верхних краях завершённых блоков и реагирует на исход каждой команды. Не кликается, не берёт фокус и не заслоняет интерактивное.',

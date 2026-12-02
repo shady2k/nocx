@@ -28,11 +28,11 @@
  * # Why the session cannot be judged
  *
  * A coordinator replacement carries over every recorded session and judges
- * none of them at `Open` (nocx-k6p18.5). This spec ends the helper daemon
- * that holds the shell BEFORE the restart, so the ask has nowhere to go and
- * the verdict is `unknown` — the third state the notice exists for. The
- * helper's death is waited for on the OS's own answer, not on a duration
- * (the same `endDaemonsUnder` local-session-reattach.spec.ts uses).
+ * none of them at `Open` (nocx-k6p18.5). Stop the coordinator while the
+ * command is still open, then end its helper before starting the replacement.
+ * The replacement has nobody to ask, so the verdict is `unknown` — the third
+ * state the notice exists for. The fixture waits for the OS to report that
+ * the helper has exited.
  */
 import { expect, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
@@ -42,11 +42,12 @@ import { tmpdir } from 'node:os'
 import {
   standalone as base,
   VaultBackend,
-  bindEndpoint,
+  bindResolvableEndpoint,
   promptReady,
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
+import { traceparentForTest } from './trace-context.mts'
 
 /** Lazily: the stand is started by globalSetup, which runs after Playwright
  *  has collected this file. */
@@ -208,13 +209,24 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     await endDaemonsUnder(isolatedHome)
   })
 
-  test('the notice spans the pane and meets what is under it with no gap', async ({ page }) => {
+  test('the notice spans the pane and meets what is under it with no gap', async ({
+    page,
+  }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 800 })
 
     // ── A pane with an open command, whose session is held by this home's
     //    helper daemon ────────────────────────────────────────────────────
-    const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
+    let endpoint = await backend.start()
+    const traceparent = traceparentForTest(testInfo.testId)
+    await bindResolvableEndpoint(page, async () => ({
+      ok: true,
+      host: '127.0.0.1',
+      ...endpoint,
+      kind: '',
+      message: '',
+      remedy: '',
+      traceparent,
+    }))
     await page.goto('/')
     await promptReady(page)
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 30_000 })
@@ -226,11 +238,11 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
       timeout: 30_000,
     })
 
-    // ── The coordinator that knew about it goes away, and the helper that
-    //    held the shell goes with it: the replacement has nobody to ask ────
+    // Stop the coordinator before the helper can report that the command
+    // ended. The replacement starts with an open record and no helper to ask.
+    backend.stop()
     await endDaemonsUnder(backend.isolatedHome)
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
+    endpoint = await backend.start()
     await page.reload()
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 90_000 })
 

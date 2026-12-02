@@ -713,10 +713,25 @@ func testBlockRowsExitWhileSubmitIsHeld(t *testing.T, completed bool) {
 	gate := newStoreGate()
 	admitted := make(chan string, 16)
 	var observe atomic.Bool
+	openDone := make(chan struct{})
 	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithSetup(t, &gatedLedgerDB{ContentDB: db, gate: gate}, func(ws *WSServer) {
 		ws.lifecycleSub = observedRowsSubmission{Submission: ws.lifecycleSub, admitted: admitted, observe: &observe}
+		ws.openStep = func(step string) {
+			if step == "done" {
+				close(openDone)
+			}
+		}
 	})
 	t.Cleanup(gate.open)
+	// The open handler replays lifecycle facts after its answer, and that
+	// replay submits through the same observed submission. A frame it admits
+	// would be read as this test's own Submit, so wait for the open to end
+	// before observing admissions.
+	select {
+	case <-openDone:
+	case <-time.After(wantWithin):
+		t.Fatal("initial open did not finish replaying lifecycle")
+	}
 	id := session.ID(sid)
 	e.ws.AttachBlockRows(id)
 

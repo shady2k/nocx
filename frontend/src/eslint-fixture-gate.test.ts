@@ -180,6 +180,35 @@ describe('Duration formatter single-owner rule (ALX-2542) — fixtures fire', ()
     ).toEqual([])
   })
 
+  it.each([
+    ['fragment', 'const x = <>{elapsed.toFixed(1)} s</>'],
+    ['string expression', "const x = <span>{elapsed.toFixed(1)}{' s'}</span>"],
+    [
+      'nested scope',
+      'function C() { const seconds = elapsed.toFixed(1); return <Show>{() => { if (ok) { return <span>{seconds} s</span> } }}</Show> }',
+    ],
+    ['class method', 'class Timer { formatDuration(ms: number) { return ms } }'],
+    [
+      'translation params',
+      "const vars = { percent: 40, window: elapsed.toFixed(1) }; t('key', '{percent}% over {window} s', vars)",
+    ],
+  ])('rejects manual duration through %s', (_name, source) => {
+    const filename = resolve(FRONTEND_ROOT, 'src/connection/__gate_fixture__.tsx')
+    const messages = linter.verify(source, durationFormatterBlocks as Linter.FlatConfig[], {
+      filename,
+    })
+    expect(messages.map((m) => m.ruleId)).toEqual(['nocx/no-custom-duration-formatter'])
+  })
+
+  it('allows non-duration rounded translation parameters through a const', () => {
+    const filename = resolve(FRONTEND_ROOT, 'src/connection/__gate_fixture__.tsx')
+    const source =
+      "const vars = { percent: share.toFixed(1), window: 60 }; t('key', '{percent}% over {window} s', vars)"
+    expect(
+      linter.verify(source, durationFormatterBlocks as Linter.FlatConfig[], { filename }),
+    ).toEqual([])
+  })
+
   it('allows the canonical owner (src/ui/format-time.ts) and test files', () => {
     expect(lintDurationFixture('duration-custom-formatter.ts', 'src/ui/format-time.ts')).toEqual([])
     expect(

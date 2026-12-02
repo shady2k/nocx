@@ -840,21 +840,29 @@ const nocxPlugin = {
           /\{(\w+)\}[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/gu
 
         const sourceCode = context.sourceCode
-        function resolvesToFixed(node, seen = new Set()) {
-          if (containsToFixed(node)) return true
-          if (node?.type !== 'Identifier') return false
-          const variable =
-            sourceCode.getScope(node).variables.find((v) => v.name === node.name) ??
-            sourceCode.getScope(node).upper?.variables.find((v) => v.name === node.name)
+        function resolveLocal(node, seen = new Set()) {
+          if (node?.type !== 'Identifier') return node
+          let scope = sourceCode.getScope(node)
+          let variable
+          while (scope && !variable) {
+            variable = scope.variables.find((v) => v.name === node.name)
+            scope = scope.upper
+          }
           if (
             !variable ||
             seen.has(variable) ||
             variable.defs.length !== 1 ||
+            variable.defs[0].type !== 'Variable' ||
+            variable.defs[0].parent.kind !== 'const' ||
             variable.references.some((r) => r.isWrite() && r.identifier !== variable.defs[0].name)
           )
-            return false
+            return null
           seen.add(variable)
-          return resolvesToFixed(variable.defs[0].node.init, seen)
+          return resolveLocal(variable.defs[0].node.init, seen)
+        }
+
+        function resolvesToFixed(node) {
+          return containsToFixed(resolveLocal(node))
         }
 
         function isToFixedCall(node) {
@@ -897,6 +905,27 @@ const nocxPlugin = {
           return null
         }
 
+        function checkJSXChildren(node) {
+          for (let i = 0; i < node.children.length - 1; i++) {
+            const child = node.children[i]
+            const next = node.children[i + 1]
+            const text =
+              next.type === 'JSXText'
+                ? next.value
+                : next.type === 'JSXExpressionContainer'
+                  ? staticString(next.expression)
+                  : null
+            if (
+              child.type === 'JSXExpressionContainer' &&
+              resolvesToFixed(child.expression) &&
+              text !== null &&
+              TIME_UNIT_PREFIX_RE.test(text)
+            ) {
+              context.report({ node: child, messageId: 'manualToFixed' })
+            }
+          }
+        }
+
         return {
           FunctionDeclaration(node) {
             const name = node.id?.name
@@ -929,20 +958,21 @@ const nocxPlugin = {
               })
             }
           },
-          JSXElement(node) {
-            for (let i = 0; i < node.children.length - 1; i++) {
-              const child = node.children[i]
-              const next = node.children[i + 1]
-              if (
-                child.type === 'JSXExpressionContainer' &&
-                resolvesToFixed(child.expression) &&
-                next.type === 'JSXText' &&
-                TIME_UNIT_PREFIX_RE.test(next.value)
-              ) {
-                context.report({ node: child, messageId: 'manualToFixed' })
-              }
+          MethodDefinition(node) {
+            if (
+              !node.computed &&
+              node.key.type === 'Identifier' &&
+              FORMATTER_NAME_RE.test(node.key.name)
+            ) {
+              context.report({
+                node,
+                messageId: 'duplicateFormatter',
+                data: { name: node.key.name },
+              })
             }
           },
+          JSXElement: checkJSXChildren,
+          JSXFragment: checkJSXChildren,
           TemplateLiteral(node) {
             for (let i = 0; i < node.expressions.length; i++) {
               const expr = node.expressions[i]
@@ -979,17 +1009,19 @@ const nocxPlugin = {
                 return s === null ? [] : [...s.matchAll(I18N_TIME_UNIT_RE)].map((match) => match[1])
               }),
             )
-            const hasToFixedArg = node.arguments.some(
-              (arg) =>
-                arg.type === 'ObjectExpression' &&
+            const hasToFixedArg = node.arguments.some((argument) => {
+              const arg = resolveLocal(argument)
+              return (
+                arg?.type === 'ObjectExpression' &&
                 arg.properties.some(
                   (p) =>
                     p.type === 'Property' &&
                     !p.computed &&
                     names.has(p.key.name ?? p.key.value) &&
                     resolvesToFixed(p.value),
-                ),
-            )
+                )
+              )
+            })
             if (hasToFixedArg) {
               context.report({ node, messageId: 'manualToFixed' })
             }

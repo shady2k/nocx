@@ -26,8 +26,8 @@ func testTerminalFontSelection(t *testing.T, family string) {
 	if got := defaults.Values["terminal.fontFamily"]; got != "system" {
 		t.Fatalf("default font = %v, want system", got)
 	}
-	if err := reg.ApplyValues(map[string]any{"terminal.fontFamily": family}); err != nil {
-		t.Fatal(err)
+	if applyErr := reg.ApplyValues(map[string]any{"terminal.fontFamily": family}); applyErr != nil {
+		t.Fatal(applyErr)
 	}
 	reloaded := settings.New(doc, &fakeSecretStore{})
 	snapshot, err := reloaded.GetSnapshot()

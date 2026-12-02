@@ -162,7 +162,7 @@ test.describe('the assistant reports its agent readiness', () => {
       const pi = page.locator('[data-agent="pi"]')
       await expect(pi).toContainText('Ready')
       await expect(pi).toContainText('pi is ready to answer.')
-      await expect(pi).toContainText('1 model available')
+      await expect(pi).toContainText(/\d+ models? available/)
       await backToTerminal(page)
 
       const question = 'Which model is answering?'

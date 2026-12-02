@@ -385,31 +385,13 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     // prober has to make.
     w.proxy.cut()
 
-    // The pane says this session is GONE and offers the one action that can
-    // act — the mark, the head and the divider are one claim, so a red run
-    // says which part of it the pane failed to make. The tab's own word for it
-    // is the loss, not the reachability mark.
-    await expect
-      .poll(
-        async () => {
-          const state = await page
-            .locator(HEAD)
-            .getAttribute('data-state')
-            .catch(() => null)
-          return {
-            condition: await page
-              .locator(INDICATOR)
-              .first()
-              .getAttribute('data-condition')
-              .catch(() => null),
-            gone: state === 'failed' || state === 'ended' || state === 'reconnecting',
-            reconnect: await recoveryButton(page).count(),
-            boundaries: await page.locator(BOUNDARY).count(),
-          }
-        },
-        { timeout: 60_000 },
-      )
-      .toEqual({ condition: 'lost', gone: true, reconnect: 1, boundaries: 0 })
+    // The head offers recovery, and the corner indicator is reserved for
+    // live sessions with degraded reachability. The divider appears once
+    // the replacement session binds.
+    await expect(recoveryButton(page)).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', /^(failed|ended|reconnecting)$/)
+    await expect(page.locator(INDICATOR)).toHaveCount(0)
+    await expect(page.locator(BOUNDARY)).toHaveCount(0)
 
     // The tab is marked and NOT closed — a lost session is still a place the
     // person was working, and closing it would throw away the scrollback this

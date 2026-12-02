@@ -46,15 +46,16 @@ type probeResult[T any] struct {
 	err   error
 }
 
-func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], load func(context.Context) (T, error)) (value T, cached bool, err error) {
+func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], load func(context.Context) (T, error)) (T, bool, error) {
+	var zero T
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return value, false, err
+		return zero, false, err
 	}
 	if err := c.probeContext.Err(); err != nil {
 		c.mu.Unlock()
-		return value, false, err
+		return zero, false, err
 	}
 	if slot.cached != nil {
 		value := *slot.cached
@@ -81,7 +82,7 @@ func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], load fu
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return value, false, ctx.Err()
+		return zero, false, ctx.Err()
 	case <-call.done:
 		return call.value, false, call.err
 	}
@@ -249,9 +250,9 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 	}
 	c.mu.Unlock()
 	ready, _, err := readProbe(ctx, c, slot, func(ctx context.Context) (harness.Readiness, error) {
-		setup, err := c.probeEnvironment(ctx, gen)
-		if err != nil {
-			return harness.Readiness{}, err
+		setup, envErr := c.probeEnvironment(ctx, gen)
+		if envErr != nil {
+			return harness.Readiness{}, envErr
 		}
 		auth := authProbe{executable: setup.executable, env: setup.env, dir: setup.dir}
 		result := auth.check(ctx, "--model", chosen)

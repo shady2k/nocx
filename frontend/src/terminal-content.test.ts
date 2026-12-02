@@ -23463,6 +23463,9 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask') {
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
+      if (method === 'agent.steer') {
+        return Promise.resolve({ runId: 42, outcome: 'steered' })
+      }
       return Promise.resolve({
         answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
@@ -23477,6 +23480,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       startCommand(client)
       await summon(content)
       await submitQuestion(content, client, 'what is on screen?')
+      const editor = editorOf(content)
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
       const list = pane.querySelector<HTMLElement>('.nocx-summon-answers')
       expect(list).not.toBeNull()
@@ -23488,6 +23492,16 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 
       // The person is following: the first chunk leaves the list at its tail.
       delta!({ runId: 42, entryId: 'entry-42', text: `${'a'.repeat(200)}\n` })
+      expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+
+      const steer = 'Look at the first line.'
+      editor.insertText(steer)
+      viewOf(editor).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer),
+      )
       expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
 
       // The freeze/thaw transition measures the nested surface mid-layout, so

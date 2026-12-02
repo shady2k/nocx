@@ -122,7 +122,7 @@ const RECORDING_UNKNOWN: OutputRecordingSource = {
   subscribe: () => () => {},
 }
 import { BlockReceipt } from './ui/block-receipt'
-import type { BlockNotice, BlockNoticeState } from './ui/block-notice'
+import type { BlockNoticeState } from './ui/block-notice'
 import type { Capture, HistoryRecorded, Redaction } from './generated/history.recorded'
 import {
   blockOutputText,
@@ -4571,10 +4571,12 @@ export class TerminalContent extends BasePaneContent {
             // carry the method and lose the follow, which is the gap nobody
             // notices until one of the four event kinds stops scrolling.
             notice: (state: BlockNoticeState) => {
-              let drawn!: BlockNotice
-              this._mutateSummonAnswers(() => {
-                drawn = handle.notice(state)
-              })
+              const drawn = this._mutateSummonAnswers(() => handle.notice(state))
+              this.scrollback?.scrollToBottom()
+              return drawn
+            },
+            steer: (...args) => {
+              const drawn = this._mutateSummonAnswers(() => handle.steer(...args))
               this.scrollback?.scrollToBottom()
               return drawn
             },
@@ -10260,13 +10262,10 @@ export class TerminalContent extends BasePaneContent {
    * a nested absolute surface can be measured mid-layout, and a fresh
    * derivation reads its own zero viewport as the reader having walked away
    * (nocx-yfpxl). */
-  private _mutateSummonAnswers(mutation: () => void): void {
+  private _mutateSummonAnswers<T>(mutation: () => T): T {
     const list = this._summonAnswerList
-    if (list === null) {
-      mutation()
-      return
-    }
-    this._summonTail.mutateFollowingTail(list, mutation)
+    if (list === null) return mutation()
+    return this._summonTail.mutateFollowingTail(list, mutation)
   }
 
   private _terminalizeSummonedAnswer(answer: HTMLElement): void {

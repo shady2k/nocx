@@ -69,14 +69,14 @@ done
 	if _, err := c.sessionEnvironment(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	models, err := c.Models(context.Background())
-	if err != nil || len(models) != 1 {
-		t.Fatalf("Models = %+v, %v", models, err)
+	models, modelErr := c.Models(context.Background())
+	if modelErr != nil || len(models) != 1 {
+		t.Fatalf("Models = %+v, %v", models, modelErr)
 	}
 	models[0].ID = "caller mutation"
-	models, err = c.Models(context.Background())
-	if err != nil || models[0].ID != "fixture/one" {
-		t.Fatalf("shared catalogue mutated: %+v %v", models, err)
+	models, modelErr = c.Models(context.Background())
+	if modelErr != nil || models[0].ID != "fixture/one" {
+		t.Fatalf("shared catalogue mutated: %+v %v", models, modelErr)
 	}
 	assertLaunches := func(want string, wantShells int32) {
 		t.Helper()

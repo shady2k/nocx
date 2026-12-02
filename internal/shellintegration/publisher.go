@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -437,13 +439,13 @@ type attemptState struct {
 	now      func() time.Time
 	deadline time.Time
 
-	ops       int // FS-seam calls issued; N is the ceiling
-	inspected int // residue entries lstat'd
-	removed   int // residue entries removed
-	slots     int // staging slots created
-	uncommit  int // uncommitted generations removed
-	swept     int // stale generations swept
-	probes    int // lock probes issued
+	ops       atomic.Int64 // FS-seam calls issued; N is the ceiling
+	inspected int          // residue entries lstat'd
+	removed   int          // residue entries removed
+	slots     int          // staging slots created
+	uncommit  int          // uncommitted generations removed
+	swept     int          // stale generations swept
+	probes    int          // lock probes issued
 	probeWait time.Duration
 }
 
@@ -455,7 +457,7 @@ func (a *attemptState) begin(op, path string) error {
 	if a.now().After(a.deadline) {
 		return &DeadlineError{Op: op, Path: path, Budget: publishDeadline}
 	}
-	a.ops++
+	a.ops.Add(1)
 	return nil
 }
 
@@ -661,7 +663,11 @@ func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult
 	// ensureBaseDirs is the last point at which the root can still be
 	// empty (its first mkdir), so its failure assigns the named err
 	// directly: the sweep must see it.
-	if err = p.ensureBaseDirs(); err != nil {
+	var baseDirs []fs.FileInfo
+	if retireLegacy {
+		baseDirs = children
+	}
+	if err = p.ensureBaseDirs(baseDirs); err != nil {
 		return PublishResult{}, err
 	}
 
@@ -671,7 +677,7 @@ func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult
 	}
 	defer release()
 
-	res, err = p.publishLocked(bundle)
+	res, err = p.publishLocked(bundle, retireLegacy)
 	if err == nil && retireLegacy {
 		// A legacy target's temp must stay protected from the next publish's
 		// staging sweep until the atomic rename. Reuse the root listing to
@@ -683,7 +689,7 @@ func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult
 	return res, err
 }
 
-func (p *Publisher) publishLocked(bundle Bundle) (PublishResult, error) {
+func (p *Publisher) publishLocked(bundle Bundle, remote bool) (PublishResult, error) {
 	// The launch carrier is reconciled BEFORE the version check, and that
 	// order is the whole of nocx-carrier: the check below skips everything
 	// that follows it whenever the manifest already names this version or a
@@ -708,13 +714,7 @@ func (p *Publisher) publishLocked(bundle Bundle) (PublishResult, error) {
 		return PublishResult{}, checkErr
 	} else if skip {
 		p.log.Info("shellintegration: publish skipped", "version", bundle.Version, "reason", installed.Reason)
-		// Nothing will be staged, so the staging slot is cleared here
-		// instead — best-effort, because there is nothing to refuse: an
-		// attempt that writes nothing cannot open a second slot.
-		if serr := p.clearStagingSlot(); serr != nil {
-			p.log.Warn("shellintegration: staging residue not cleared", "err", serr)
-		}
-		p.cleanupOrphans(installed.Generation)
+		p.cleanupInstalled(installed.Generation, remote)
 		return installed, nil
 	}
 
@@ -765,14 +765,15 @@ func (p *Publisher) contendedFallback(err error) (PublishResult, error) {
 // fact somebody reading the logs must be able to see.
 func (p *Publisher) reportAttempt(bundle Bundle) {
 	budget := publishFSOpBudget(generationFileCount(bundle))
-	if p.at.ops > budget {
+	ops := p.at.ops.Load()
+	if ops > int64(budget) {
 		p.log.Warn("shellintegration: publish exceeded its bounded remote work",
-			"ops", p.at.ops, "budget", budget, "inspected", p.at.inspected,
+			"ops", ops, "budget", budget, "inspected", p.at.inspected,
 			"removed", p.at.removed, "probes", p.at.probes)
 		return
 	}
 	p.log.Debug("shellintegration: publish attempt cost",
-		"ops", p.at.ops, "budget", budget, "inspected", p.at.inspected,
+		"ops", ops, "budget", budget, "inspected", p.at.inspected,
 		"removed", p.at.removed, "probes", p.at.probes, "probeWait", p.at.probeWait)
 }
 
@@ -1105,9 +1106,16 @@ func (p *Publisher) prepareRoot() (bool, []fs.FileInfo, error) {
 	return false, nil, &ForeignRootError{Path: p.root}
 }
 
-// ensureBaseDirs creates tmp/ and integration/ under the root if absent.
-func (p *Publisher) ensureBaseDirs() error {
+// ensureBaseDirs creates tmp/ and integration/ when absent. A remote
+// publish can reuse the root listing's lstat metadata for existing
+// directories, which cooperating publishers and uninstall leave in place.
+func (p *Publisher) ensureBaseDirs(children []fs.FileInfo) error {
 	for _, d := range []string{tmpName, integrationDir} {
+		if slices.ContainsFunc(children, func(info fs.FileInfo) bool {
+			return info.Name() == d && info.IsDir()
+		}) {
+			continue
+		}
 		if err := p.ensureDir(p.join(d), 0o700); err != nil {
 			return err
 		}
@@ -1454,6 +1462,33 @@ func (p *Publisher) stageGeneration(bundle Bundle) (string, error) {
 	return "", &PublishError{Op: "mkdir", Path: p.join(tmpName), Err: fmt.Errorf("could not allocate a staging directory")}
 }
 
+// cleanupInstalled sweeps residue before releasing the lock. A current
+// remote bundle can list the two independent directories concurrently to
+// overlap their round trips. Removals still share one serial residue budget.
+func (p *Publisher) cleanupInstalled(generation string, remote bool) {
+	if !remote {
+		if err := p.clearStagingSlot(); err != nil {
+			p.log.Warn("shellintegration: staging residue not cleared", "err", err)
+		}
+		p.cleanupOrphans(generation)
+		return
+	}
+
+	var generations []fs.FileInfo
+	var generationsErr error
+	listed := make(chan struct{})
+	go func() {
+		defer close(listed)
+		generations, generationsErr = p.fs.ReadDir(p.join(integrationDir))
+	}()
+	staging, stagingErr := p.fs.ReadDir(p.join(tmpName))
+	<-listed
+	if err := p.clearStagingEntries(staging, stagingErr); err != nil {
+		p.log.Warn("shellintegration: staging residue not cleared", "err", err)
+	}
+	p.cleanupOrphanEntries(generation, generations, generationsErr)
+}
+
 // clearStagingSlot enforces bound 1. It removes at most one staging slot's
 // worth of residue — one staging directory and one manifest temp — so the
 // work an attempt does here is bounded whatever tmp/ holds. Residue beyond
@@ -1464,8 +1499,12 @@ func (p *Publisher) stageGeneration(bundle Bundle) (string, error) {
 // then nothing is written, because a second slot beside an uncleanable
 // first is exactly the unbounded total §7 forbids.
 func (p *Publisher) clearStagingSlot() error {
+	entries, err := p.fs.ReadDir(p.join(tmpName))
+	return p.clearStagingEntries(entries, err)
+}
+
+func (p *Publisher) clearStagingEntries(entries []fs.FileInfo, err error) error {
 	dir := p.join(tmpName)
-	entries, err := p.fs.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -1610,6 +1649,10 @@ func (p *Publisher) commitManifest(bundle Bundle, nonce string) error {
 // this point, and the next publish retries the cleanup under the lock.
 func (p *Publisher) cleanupOrphans(activeGen string) {
 	entries, err := p.fs.ReadDir(p.join(integrationDir))
+	p.cleanupOrphanEntries(activeGen, entries, err)
+}
+
+func (p *Publisher) cleanupOrphanEntries(activeGen string, entries []fs.FileInfo, err error) {
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			p.log.Warn("shellintegration: orphan cleanup: cannot read integration", "err", err)

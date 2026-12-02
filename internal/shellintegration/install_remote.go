@@ -9,6 +9,7 @@ import (
 // EnsureInstalledRemote publishes the integration bundle through an injected
 // filesystem carrier. The composition root owns adapting SSH/SFTP to FS, so
 // this package remains usable by the helper without linking an SSH client.
+// The carrier must support concurrent reads of different directories.
 func (s *Impl) EnsureInstalledRemote(_ context.Context, fs FS, remoteHome string) error {
 	if remoteHome == "" {
 		return fmt.Errorf("shellintegration: remote home directory is empty")
@@ -36,7 +37,7 @@ func (s *Impl) UninstallRemote(_ context.Context, fs FS, remoteHome string) (rem
 
 // EnsureInstalledOverPipe publishes the bundle through the same FS seam as
 // EnsureInstalledRemote. The caller adapts its already-open auxiliary channel
-// to FS at the composition root.
+// to FS at the composition root, with support for concurrent directory reads.
 func (s *Impl) EnsureInstalledOverPipe(_ context.Context, fs FS, remoteHome string) error {
 	if remoteHome == "" {
 		return fmt.Errorf("shellintegration: remote home directory is empty")

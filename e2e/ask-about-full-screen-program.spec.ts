@@ -656,6 +656,7 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     // Send a new question, then steer its held answer from the same composer.
     const followUpQuestion = 'What should I inspect next?'
     const followUpText = `The follow-up remains over ${INITIAL}.`
+    const steeredText = 'The top line is the marker.'
     fake.setScript({
       chunks: [followUpText, ' The composer is still usable.'],
       holdAfter: 1,
@@ -683,7 +684,7 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     await expect(overlayAnswers.nth(0)).toContainText(question)
     await expect(overlayAnswers.nth(1)).toContainText(followUpQuestion)
 
-    fake.setScript({ chunks: ['The top line is the marker.'] })
+    fake.setScript({ chunks: [steeredText] })
     fake.release(followUpRequest.id)
     await answerFinished(page, followUpQuestion)
     expect(fake.requests().at(-1)?.body).toContain(steer)
@@ -750,7 +751,9 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     await expect(answer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(followUpAnswer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(answer.locator('[data-answer-body]')).toContainText(INITIAL)
-    await expect(followUpAnswer.locator('[data-answer-body]')).toContainText(followUpText)
+    const followUpProse = followUpAnswer.locator('[data-answer-body]')
+    await expect(followUpProse.first()).toContainText(followUpText)
+    await expect(followUpProse.last()).toContainText(steeredText)
     await expect(page.locator('.cmd-block').filter({ hasText: question })).toHaveCount(1)
     await expect(page.locator('.cmd-block').filter({ hasText: followUpQuestion })).toHaveCount(1)
 

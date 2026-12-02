@@ -43,12 +43,12 @@ func TestProfileGroupCreateAndUpdateOverWire(t *testing.T) {
 	}
 	check := func(group string) {
 		t.Helper()
-		resp := jsonrpcCall(t, conn, "profiles.list", map[string]any{})
-		assertNoRPCError(t, resp)
+		listResp := jsonrpcCall(t, conn, "profiles.list", map[string]any{})
+		assertNoRPCError(t, listResp)
 		var list struct {
 			Result []profile.SSHProfile `json:"result"`
 		}
-		if err := json.Unmarshal(resp, &list); err != nil {
+		if err := json.Unmarshal(listResp, &list); err != nil {
 			t.Fatal(err)
 		}
 		if len(list.Result) != 1 || list.Result[0].ID != created.Result.ID || list.Result[0].Group != group {

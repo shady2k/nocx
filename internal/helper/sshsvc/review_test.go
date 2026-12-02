@@ -127,6 +127,7 @@ func (c *observedClock) advanceFiredLatest(d time.Duration) bool {
 // asserted exactly on the injected clock; the upper bound is a bounded wait for
 // the closure the policy owes.
 func TestTheGraceBoundaryIsNotCrossedEarly(t *testing.T) {
+	const wantGrace = 30 * time.Second
 	const password = "correct horse battery staple"
 	f := newFixture(t, password, newSigner(t))
 	proxy := sshtest.NewFaultProxy(t, f.addr)
@@ -167,13 +168,13 @@ func TestTheGraceBoundaryIsNotCrossedEarly(t *testing.T) {
 
 	// The earlier budget timer is not evidence that the grace timer is armed.
 	waittest.WaitFor(t, "the grace timer to be armed", func() bool {
-		return holder.Lost() || clock.latestPendingWithin(hostconn.LookGrace)
+		return holder.Lost() || clock.latestPendingWithin(wantGrace)
 	})
 	if holder.Lost() {
 		t.Fatal("the connection was closed before the grace timer was armed")
 	}
 	beforeAfters := clock.afterCalls()
-	if clock.advanceFiredLatest(hostconn.LookGrace - time.Second) {
+	if clock.advanceFiredLatest(wantGrace - time.Second) {
 		waittest.WaitFor(t, "the supervisor to process the timer", func() bool {
 			return holder.Lost() || clock.afterCalls() > beforeAfters
 		})

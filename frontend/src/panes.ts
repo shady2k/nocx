@@ -865,6 +865,7 @@ export class PaneManager {
   private readonly tabIdOfCreatedPane = new Map<string, string>()
   /** Duplicate rows wait for the layout read that supplies their neighbours' positions. */
   private readonly pendingDuplicateRows = new Set<string>()
+  private pendingDuplicateActivation: { pane: Pane; started: Promise<void> } | null = null
 
   /** Panels this window has chosen and the tab's row has not confirmed yet
    *  (ADR-x7cvh8e1). See `setActiveTabPanel`: a write is a round trip and a
@@ -1278,6 +1279,8 @@ export class PaneManager {
     }
     this.panes.length = 0
     this.activePane = null
+    this.pendingDuplicateRows.clear()
+    this.pendingDuplicateActivation = null
     this.tabStrip.unmount()
   }
 
@@ -1975,7 +1978,10 @@ export class PaneManager {
         void this.readLayout().then(() => {
           if (!this.pendingDuplicateRows.delete(opened.paneId)) return
           this.tabStrip.reorder(this.stripRows())
-          if (this.activePane?.wireId === opened.paneId) this.tabStrip.setActive(this.activePane.id)
+          const activation = this.pendingDuplicateActivation
+          if (activation?.pane.wireId === opened.paneId) {
+            void this.activateVisiblePane(activation.pane, activation.started)
+          }
         })
         return true
       },
@@ -3158,6 +3164,20 @@ export class PaneManager {
 
   /** Activate a pane: show its pane, mount content, focus. */
   async activate(pane: Pane): Promise<void> {
+    if (this.pendingDuplicateRows.has(pane.wireId)) {
+      // Start the shell while the previous tab still has its selection and
+      // keyboard stop. The layout read will publish this tab before selecting it.
+      const pending = this.pendingDuplicateActivation
+      const started = pending?.pane === pane ? pending.started : pane.start()
+      this.pendingDuplicateActivation = { pane, started }
+      return started
+    }
+    return this.activateVisiblePane(pane)
+  }
+
+  private async activateVisiblePane(pane: Pane, started?: Promise<void>): Promise<void> {
+    // A selection made while the read is pending takes precedence.
+    this.pendingDuplicateActivation = null
     log.info('nocx: PaneManager.activate() called', {
       paneId: pane.id,
       isActive: pane === this.activePane,
@@ -3203,7 +3223,8 @@ export class PaneManager {
     log.info('nocx: pane.setActive(true) called', {
       paneClasses: pane.pane.className,
     })
-    await pane.start()
+    await (started ?? pane.start())
+    if (this.activePane !== pane) return
     pane.focus()
     this.onActivePaneChange?.()
   }
@@ -3923,6 +3944,8 @@ export class PaneManager {
   private dropChrome(pane: Pane): void {
     const index = this.panes.indexOf(pane)
     if (index === -1) return
+    this.pendingDuplicateRows.delete(pane.wireId)
+    if (this.pendingDuplicateActivation?.pane === pane) this.pendingDuplicateActivation = null
     const wasActive = pane === this.activePane
     this.removeFromRecent(pane.id)
     pane.close()

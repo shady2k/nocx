@@ -45,12 +45,18 @@ function pick(label: string): void {
   row.click()
 }
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason: Error) => void
+} {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((release) => {
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((release, refuse) => {
     resolve = release
+    reject = refuse
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
@@ -101,7 +107,7 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
     const layout = makeLayoutStore()
     const create = layout.backend.createTab.bind(layout.backend)
     const read = layout.backend.read.bind(layout.backend)
-    const { manager, bar, client } = await mountPaneManager(
+    const { manager, bar, client, panes } = await mountPaneManager(
       undefined,
       undefined,
       undefined,
@@ -113,6 +119,9 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
       [...bar.querySelectorAll(TAB)].map((row) => row.getAttribute('data-pane-id'))
     await vi.waitFor(() => expect(stripIds()).toHaveLength(2))
     const [source, neighbour] = stripIds()
+    const selected = bar.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')
+    expect(selected).not.toBeNull()
+    const activePanel = () => panes.querySelector('[role="tabpanel"].active')
     // Seed the strip positions the backend would have returned for two tabs.
     // The duplicate's create answer carries just its own row, now at the
     // position the neighbour held in the old snapshot.
@@ -145,6 +154,8 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
     firstRead.resolve(snapshot)
     await vi.waitFor(() => expect(client._sessions).toHaveLength(3))
     expect(stripIds()).toEqual([source, neighbour])
+    expect(bar.querySelector('[role="tab"][tabindex="0"]')).toBe(selected)
+    expect(activePanel()?.getAttribute('aria-labelledby')).toBe(selected?.id)
 
     const [first, second, copy] = snapshot.tabs
     latestRead.resolve({
@@ -160,6 +171,33 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
       const ids = stripIds()
       expect(ids).toHaveLength(3)
       expect([ids[0], ids[2]]).toEqual([source, neighbour])
+      const copyButton = bar.querySelectorAll(TAB)[1]
+      expect(copyButton.getAttribute('tabindex')).toBe('0')
+      expect(activePanel()?.getAttribute('aria-labelledby')).toBe(copyButton.id)
+    })
+  })
+
+  it('makes the copy reachable when the layout read is cancelled', async () => {
+    const { bar, backend, panes, client } = await mountPaneManager()
+    const original = bar.querySelectorAll(TAB)[0]
+    const pending = deferred<LayoutReadResult>()
+    const reading = vi.spyOn(backend, 'read').mockReturnValueOnce(pending.promise)
+
+    menuLabels(original)
+    pick('Duplicate')
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled())
+    await vi.waitFor(() => expect(client._sessions).toHaveLength(2))
+    expect(bar.querySelector('[role="tab"][tabindex="0"]')).toBe(original)
+
+    pending.reject(new DOMException('Read cancelled', 'AbortError'))
+    await vi.waitFor(() => {
+      const tabs = bar.querySelectorAll(TAB)
+      expect(tabs).toHaveLength(2)
+      const selected = bar.querySelector('[role="tab"][tabindex="0"]')
+      expect(selected).toBe(tabs[1])
+      expect(panes.querySelector('[role="tabpanel"].active')?.getAttribute('aria-labelledby')).toBe(
+        selected?.id,
+      )
     })
   })
 

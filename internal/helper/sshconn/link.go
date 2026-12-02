@@ -63,10 +63,8 @@ type link struct {
 	closeErr error
 }
 
-// newLink watches the client's own end. It is the only thing in the process
-// that learns a transport died: x/crypto stores the read error and returns it
-// from every later write, so a connection whose peer is gone looks alive to
-// everyone who is not writing to it.
+// newLink watches the client's own end so the supervisor can react and report
+// the error. Dead can report a failed transport before the watcher wakes.
 func newLink(pool *ssh.PooledConn, look func(ctx context.Context, done func()) error, clock hostconn.Clock) *link {
 	l := &link{pool: pool, look: look, clock: clock, done: make(chan struct{})}
 	go func() {
@@ -98,10 +96,8 @@ func (l *link) HostKeyFingerprint() string {
 	return l.pool.Fingerprint()
 }
 
-// Dead reports whether the transport has ended, answered by the pool's own
-// marker: the library sets it when it closes the socket, inside its teardown
-// and before Wait returns, so admission never has to wait for this file's
-// watcher goroutine (review finding 5).
+// Dead reports the pool's synchronous transport-end marker so admission
+// can act before the client watcher wakes (review finding 5).
 func (l *link) Dead() bool {
 	if l == nil || l.pool == nil {
 		return false

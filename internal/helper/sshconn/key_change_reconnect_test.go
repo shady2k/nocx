@@ -229,6 +229,18 @@ func TestChangedHostKeyAtReconnectStopsAutoRetryWithZeroSignaturesOnInjectedCloc
 	if got := sup.Current(); got.Kind != hostconn.Failed || got.Cause != hostconn.CauseHostKeyChanged {
 		t.Fatalf("final state = %+v, want Failed(host-key-changed)", got)
 	}
+	// The local server goroutine behind the FaultProxy sees the refused handshake
+	// asynchronously: the client tears the connection down as soon as it rejects
+	// the rotated host key, while gossh.NewServerConn on the server side only
+	// returns — and bumps kexFailed — a moment later. Nothing above orders the
+	// check against that goroutine, and the injected clock advances in
+	// microseconds, so wait for the server to record the failure before asserting
+	// the counters. The deltas stay strict: a wait that observes more than one
+	// handshake still fails below, and a server that records none fails here.
+	waittest.WaitForTimeout(t, "server records pre-userauth handshake failure", 5*time.Second, func() bool {
+		return kexFailed.Load()-kexFailedBefore >= 1
+	})
+
 	if delta := accepts.Load() - acceptsBefore; delta != 1 {
 		t.Fatalf("server accepted %d handshake(s) after key change across >2m of injected clock, want 1", delta)
 	}

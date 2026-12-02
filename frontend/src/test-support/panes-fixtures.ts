@@ -1350,7 +1350,7 @@ export function trackPaneManager<T extends { dispose: () => void }>(manager: T):
 }
 
 /** Release every manager registered since the last call. */
-export function disposeMountedPaneManagers(): void {
+function disposeMountedPaneManagers(): void {
   for (const manager of mountedManagers) manager.dispose()
   mountedManagers.clear()
 }

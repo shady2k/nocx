@@ -1060,6 +1060,60 @@ func TestACutConnectionEndsItsShellAsALossAndNotAsAnExit(t *testing.T) {
 	if got, want := causer.ExitCause(), string(proto.ExitCauseLinkLost); got != want {
 		t.Fatalf("exit cause = %q, want %q", got, want)
 	}
+	var coder interface{ ExitCode() int }
+	if !errors.As(err, &coder) || coder.ExitCode() != -1 {
+		t.Fatalf("cut connection reported a process exit code: %v", err)
+	}
+}
+
+func TestShellExitOnALiveConnectionKeepsItsStatus(t *testing.T) {
+	const password = "correct horse battery staple"
+	tests := []struct {
+		name   string
+		status int
+		noExit bool
+	}{
+		{name: "zero", status: 0},
+		{name: "nonzero", status: 23},
+		{name: "channel closed without a status", status: -1, noExit: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, password, newSigner(t))
+			f.mu.Lock()
+			f.noExit = tt.noExit
+			f.mu.Unlock()
+			f.setExecHandler(func(string) (string, string, int, bool) {
+				return "", "", tt.status, false
+			})
+			stand := newStand(t, &coordinator{
+				password: password, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+			})
+			ctx := host.WithConnection(context.Background(), stand.helper)
+			shell, err := stand.service.OpenShell(ctx, sshsvc.ShellSpec{
+				Destination: destinationAt(t, f.addr),
+				Command:     "exit",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = shell.Close() })
+			select {
+			case <-shell.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the shell did not exit")
+			}
+			exit, recorded := shell.WaitErr()
+			var coder interface{ ExitCode() int }
+			if !recorded || !errors.As(exit, &coder) || coder.ExitCode() != tt.status {
+				t.Fatalf("exit = (%v, %t), want recorded status %d", exit, recorded, tt.status)
+			}
+			var causer interface{ ExitCause() string }
+			if errors.As(exit, &causer) {
+				t.Fatalf("exit on a live connection was classified as %q", causer.ExitCause())
+			}
+		})
+	}
 }
 
 // TestAPaneThatClosesItsOwnShellReportsNoLoss is the paired fact: when THIS

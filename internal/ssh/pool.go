@@ -35,11 +35,9 @@ type pooledSSHConn struct {
 	release   func() // releases the jump handle, nil for direct conns
 	closeOnce sync.Once
 
-	// ended is set by the dial's own connection marker the instant the library
-	// closes the socket — inside x/crypto's teardown, before Wait returns. It
-	// is what makes "this transport has ended" answerable synchronously, so
-	// admission cannot hand a dead connection out in the window before any
-	// watcher goroutine runs (nocx-oalo1.4.6, review finding 5).
+	// ended is set by the dial's connection marker on a failed read or before
+	// close, so admission can refuse a dead connection before the watcher runs
+	// (nocx-oalo1.4.6, review finding 5).
 	ended *atomic.Bool
 	// tainted records that the pool has retired this connection from new
 	// admission (Taint). The supervisor honours it: a connection the pool will

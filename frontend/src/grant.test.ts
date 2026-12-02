@@ -14,7 +14,7 @@ const SOURCE_EXTENSIONS: Record<string, true> = {
   '.mjs': true,
   '.cjs': true,
 }
-const GRANT_LABEL = 'marked for the question'
+const GRANT_LABEL = 'Marked · {count}'
 
 function productionModules(dir: string): string[] {
   const modules: string[] = []
@@ -137,7 +137,7 @@ describe('GrantController', () => {
     )
   })
 
-  it('shows the default grant as a chip and changes it when a person marks a block', () => {
+  it('shows a compact count and clear action only after a person marks a block', () => {
     const controller = new GrantController()
     controller.mount(document.body)
     const one = block('item-1', 'git status')
@@ -145,14 +145,18 @@ describe('GrantController', () => {
     expect(controller.chip.classList.contains('ui-button')).toBe(true)
     expect(controller.chip.dataset.truncate).toBe('true')
     expect(controller.chip.dataset.state).toBe('default')
-    expect(controller.chip.textContent).toContain('marked for the question')
-    expect(controller.chip.textContent).toContain('0')
+    expect(controller.chip.style.display).toBe('none')
 
     controller.setBlocks([one])
 
     expect(controller.chip.dataset.state).toBe('chosen')
-    expect(controller.chip.textContent).toContain('1')
+    expect(controller.chip.textContent).toBe('Marked · 1')
     expect(one.blockEl.dataset.granted).toBe('true')
+    const clear = document.querySelector<HTMLButtonElement>('[aria-label="Clear marked blocks"]')!
+    clear.click()
+    expect(controller.chip.style.display).toBe('none')
+    expect(clear.style.display).toBe('none')
+    expect(one.blockEl.dataset.granted).toBeUndefined()
     controller.destroy()
   })
   it('shows an automatic frozen screen without counting it as a person mark', () => {
@@ -163,19 +167,8 @@ describe('GrantController', () => {
     controller.setAutomaticBlock(frozen)
 
     expect(controller.current).toEqual([])
-    // Short on the chip, whole in the accessible name: the chip shares a
-    // narrow row and the sentence is stated at full length beside it.
-    expect(controller.chip.textContent).toBe('marked for the question · 0 + screen')
-    expect(controller.chip.getAttribute('aria-label')).toBe(
-      'marked for the question · 0 · frozen screen attached automatically',
-    )
+    expect(controller.chip.style.display).toBe('none')
     expect(frozen.blockEl.dataset.granted).toBeUndefined()
-
-    controller.chip.click()
-    const panel = document.querySelector<HTMLElement>('.ui-floating-panel[data-variant="grant"]')
-    expect(panel?.textContent).toContain('Frozen screen attached automatically')
-    expect(panel?.textContent).toContain('top')
-    expect(panel?.querySelector('[data-action="dismiss-grant"]')).toBeNull()
     controller.destroy()
   })
 
@@ -189,7 +182,7 @@ describe('GrantController', () => {
     controller.setAutomaticBlock(frozen)
 
     expect(controller.current).toEqual([marked])
-    expect(controller.chip.textContent).toContain('· 1 + screen')
+    expect(controller.chip.textContent).toBe('Marked · 1')
     expect(controller.chip.getAttribute('aria-label')).toContain(
       '· 1 · frozen screen attached automatically',
     )
@@ -256,7 +249,7 @@ describe('GrantController', () => {
     controller.chip.click()
 
     expect(document.querySelector('.ui-floating-panel[data-open="true"]')).toBeNull()
-    expect(controller.chip.title).toBe('Mark blocks to include them in a question')
+    expect(controller.chip.style.display).toBe('none')
     controller.destroy()
   })
 

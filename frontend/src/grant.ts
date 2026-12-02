@@ -20,6 +20,7 @@ export interface GrantControllerOptions {
 export class GrantController {
   readonly chip: HTMLButtonElement
   private readonly panel: FloatingPanel
+  private readonly clearButton: HTMLButtonElement
   private readonly onChange: ((blocks: ReadonlyArray<GrantBlock>) => void) | undefined
   private blocks: GrantBlock[] = []
   /** The frozen frame is an attachment, not a person mark: keep it in the
@@ -46,6 +47,13 @@ export class GrantController {
         onClick: () => this.toggle(),
       })
     if (this.ownsChip) this.chip.dataset.control = 'grant'
+    this.clearButton = createIconButton({
+      size: 'xs',
+      ariaLabel: t('composer.grant.clear', 'Clear marked blocks'),
+      icon: () => iconElement(CloseIcon),
+      onClick: () => this.clearMarks(),
+    })
+    this.clearButton.dataset.control = 'clear-grant'
     this.panel = new FloatingPanel({
       variant: 'grant',
       role: 'listbox',
@@ -62,13 +70,14 @@ export class GrantController {
   toggle(): void {
     if (!this.visible) return
     if (this.panel.isOpen) this.panel.hide()
-    else if (this.blocks.length > 0 || this.automaticBlock !== null) this.renderPanel()
+    else if (this.blocks.length > 0) this.renderPanel()
   }
 
   mount(container: HTMLElement): void {
     if (this.mounted) return
     this.mounted = true
     if (this.ownsChip) container.append(this.chip)
+    this.chip.after(this.clearButton)
     this.panel.mount(container)
   }
 
@@ -77,7 +86,7 @@ export class GrantController {
     this.repaintBlocks()
     this.updateChip()
     if (this.panel.isOpen) {
-      if (this.blocks.length > 0 || this.automaticBlock !== null) this.renderPanel()
+      if (this.blocks.length > 0) this.renderPanel()
       else this.panel.hide()
     }
   }
@@ -86,7 +95,7 @@ export class GrantController {
     this.automaticBlock = block?.automatic === true ? block : null
     this.updateChip()
     if (this.panel.isOpen) {
-      if (this.blocks.length > 0 || this.automaticBlock !== null) this.renderPanel()
+      if (this.blocks.length > 0) this.renderPanel()
       else this.panel.hide()
     }
   }
@@ -110,7 +119,7 @@ export class GrantController {
    */
   setVisible(visible: boolean): void {
     this.visible = visible
-    this.chip.style.display = visible ? '' : 'none'
+    this.updateChip()
     if (!visible) this.panel.hide()
     this.repaintBlocks()
   }
@@ -121,6 +130,7 @@ export class GrantController {
 
   destroy(): void {
     this.panel.destroy()
+    this.clearButton.remove()
     for (const block of this.paintedBlocks) delete block.dataset.granted
     for (const row of this.paintedRows) delete row.dataset.granted
     this.paintedBlocks.clear()
@@ -133,42 +143,28 @@ export class GrantController {
 
   private updateChip(): void {
     const count = this.blocks.length
-    this.chip.dataset.state = count === 0 ? 'default' : 'chosen'
-    // SHORT ON THE CHIP, WHOLE IN THE NAME (nocx-hp8p2.5). The chip is a
-    // count in a narrow box beside several others; the full sentence made it
-    // twice its width and it was painted over its neighbours. The attachment
-    // is already stated twice at full length beside it — the freeze badge on
-    // the same row, and its own row in this chip's popover — so what belongs
-    // here is the fact that something came with the question, not the
-    // sentence about it. The accessible name and the title keep the sentence.
-    const automatic = this.automaticBlock === null ? '' : ' + screen'
+    this.chip.style.display = this.visible && count > 0 ? '' : 'none'
+    this.clearButton.style.display = this.chip.style.display
+    this.chip.dataset.state = count > 0 ? 'chosen' : 'default'
     const spoken =
       this.automaticBlock === null
         ? ''
         : t('composer.grant.frozenSpoken', ' · frozen screen attached automatically')
-    this.chip.textContent = t(
-      'composer.grant.chip',
-      'marked for the question · {count}{automatic}',
-      {
-        count,
-        automatic,
-      },
-    )
-    // The chip ellipsises within its bounded width (Button's `data-truncate`,
-    // composer.css), so the title carries the whole line rather than a label
-    // about it — nothing may live only in the ellipsis.
-    this.chip.title =
-      count === 0 && this.automaticBlock === null
-        ? t('composer.grant.mark', 'Mark blocks to include them in a question')
-        : t(
-            'composer.grant.open',
-            'Open the marked blocks — marked for the question · {count}{spoken}',
-            { count, spoken },
-          )
-    this.chip.setAttribute(
-      'aria-label',
-      t('composer.grant.aria', 'marked for the question · {count}{spoken}', { count, spoken }),
-    )
+    this.chip.textContent = t('composer.grant.chip', 'Marked · {count}', { count })
+    const label = t('composer.grant.open', 'Open marked blocks · {count}{spoken}', {
+      count,
+      spoken,
+    })
+    this.chip.title = label
+    this.chip.setAttribute('aria-label', label)
+  }
+
+  private clearMarks(): void {
+    this.blocks = []
+    this.repaintBlocks()
+    this.updateChip()
+    this.onChange?.(this.blocks)
+    this.panel.hide()
   }
 
   private renderPanel(): void {
@@ -188,11 +184,7 @@ export class GrantController {
       size: 'sm',
       onClick: (event) => {
         event.stopPropagation()
-        this.blocks = []
-        this.repaintBlocks()
-        this.updateChip()
-        this.onChange?.(this.blocks)
-        this.panel.hide()
+        this.clearMarks()
       },
     })
     dismissAll.dataset.action = 'dismiss-all-grants'
@@ -214,7 +206,7 @@ export class GrantController {
         this.repaintBlocks()
         this.updateChip()
         this.onChange?.(this.blocks)
-        if (this.blocks.length === 0 && this.automaticBlock === null) this.panel.hide()
+        if (this.blocks.length === 0) this.panel.hide()
         else this.renderPanel()
       },
     })

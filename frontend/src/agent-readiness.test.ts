@@ -128,7 +128,12 @@ describe('AgentReadiness — the one owner of the readiness fact (AD-8)', () => 
 
 describe('modelChipState — the chip reads the ladder, it does not invent words', () => {
   it('names the agent and the model when the answering role resolves', () => {
-    expect(modelChipState(READY)).toEqual({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
+    expect(modelChipState(READY)).toEqual({
+      kind: 'ready',
+      agentId: 'openrouter',
+      model: 'm-a',
+      modelId: 'm-a',
+    })
   })
 
   it("offers the rung's own sentence and the page that fixes it", () => {
@@ -148,7 +153,7 @@ describe('modelChipState — the chip reads the ladder, it does not invent words
     expect(modelChipState(UNAVAILABLE)).toEqual({
       kind: 'action',
       text: 'The answering agent is unavailable.',
-      page: 'agent-installed',
+      page: null,
     })
   })
 
@@ -190,6 +195,7 @@ describe('AgentReadiness invocation gate', () => {
         kind: 'action',
         text: message,
         page: 'agent-installed',
+        ...(['not-configured', 'model-gone'].includes(reason) ? { canChoose: true } : {}),
       })
     },
   )

@@ -251,6 +251,7 @@ was left alone.
 | yvn8xk61 | 2026-12-01 | [Retire protocol 25 sessions by profile](yvn8xk61-retire-protocol-25-sessions-by-profile.md) | Accepted (2026-12-01, ALX-2329, nocx-vh2hr.1.32; superseded in part by ADR-af7e2k9m) |
 | af7e2k9m | 2026-12-01 | [Retire incompatible local helper sessions](af7e2k9m-retire-incompatible-local-helper-sessions.md) | Accepted (ALX-2332 review; supersedes the protocol range and absence inference in ADR-yvn8xk61) |
 | b9thqpb8 | 2026-12-02 | [A patch milestone names its target patch](b9thqpb8-a-patch-milestone-names-its-target-patch.md) | Accepted (owner decision, 2026-12-02, ALX-2377 / `nocx-ym4tv`; supersedes ADR-4wzkra75's milestone-label shape and patch rule, keeping its version source) |
+| 96sxxacd | 2026-12-02 | [The Ask composer can start a new chat](96sxxacd-the-ask-composer-can-start-a-new-chat.md) | Accepted (nocx-hgywu, nocx-p5jg9; amends model pinning in ADR-4khgzeyp §7 and ADR-anntnxdj decision 8) |
 
 ## Adding one
 

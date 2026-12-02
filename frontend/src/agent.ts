@@ -10,6 +10,7 @@
 import { Dispatcher } from './dispatcher'
 import type { AgentCancel } from './generated/agent.cancel'
 import type { AgentStatusResult } from './generated/agent.status'
+import type { AgentNewChatResult } from './generated/agent.newChat'
 import type { AgentSteer } from './generated/agent.steer'
 
 export class AgentClient {
@@ -17,6 +18,10 @@ export class AgentClient {
 
   status(sessionId?: string): Promise<AgentStatusResult> {
     return this.dispatcher.call<AgentStatusResult>('agent.status', sessionId ? { sessionId } : {})
+  }
+
+  newChat(sessionId: string, model: string | null): Promise<AgentNewChatResult> {
+    return this.dispatcher.call<AgentNewChatResult>('agent.newChat', { sessionId, model })
   }
 
   cancel(runId: number): Promise<AgentCancel> {

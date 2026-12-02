@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/agent.newChat.params.schema.json",
+  "title": "AgentNewChatParams",
+  "description": "Start a new assistant conversation in the pane owned by an attached session.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sessionId"],
+  "properties": {
+    "sessionId": { "type": "string", "pattern": ".*\\S.*" },
+    "model": {
+      "type": ["string", "null"],
+      "description": "Omit or use null for the Answering role, an empty string for the agent default, or a catalogue ID for a specific model."
+    }
+  }
+}

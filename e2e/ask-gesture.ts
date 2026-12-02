@@ -83,10 +83,11 @@ export async function expectGranted(
   ).toHaveAttribute('data-state', commands.length === 0 ? 'default' : 'chosen', {
     timeout: 10_000,
   })
-  await expect(
-    page.locator(GRANT_CHIP),
-    `${what}: the grant chip does not count ${commands.length}`,
-  ).toContainText(`· ${commands.length}`)
+  if (commands.length === 0) {
+    await expect(page.locator(GRANT_CHIP)).toBeHidden()
+  } else {
+    await expect(page.locator(GRANT_CHIP)).toHaveText(`Marked · ${commands.length}`)
+  }
   expect(await grantedCommands(page), `${what}: the wrong blocks are marked`).toEqual(commands)
 }
 

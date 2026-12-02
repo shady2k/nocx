@@ -2009,6 +2009,8 @@ type LedgerRepository interface {
 	PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error
 	// ConversationModel reads the first resolved model of this agent conversation.
 	ConversationModel(ctx context.Context, conversationID, harnessID string) (string, error)
+	AgentChat(ctx context.Context, anchor, harnessID string) (AgentChat, error)
+	SetAgentChat(ctx context.Context, anchor, harnessID string, chat AgentChat) error
 	// CreateSession records a restore key under a workspace. The workspace
 	// itself belongs to LayoutRepository (layout.go).
 	CreateSession(ctx context.Context, sess Session) error

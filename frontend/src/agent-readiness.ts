@@ -27,8 +27,8 @@ import { agentStatusLine } from './agent-status-line'
  *  'action' is the rung of the ladder the person is on, in the ladder's own
  *  words; `page` is null for a rung no page repairs. */
 export type ModelChipState =
-  | { kind: 'ready'; agentId: string; model: string }
-  | { kind: 'action'; text: string; page: 'agent-installed' | null }
+  | { kind: 'ready'; agentId: string; model: string; modelId?: string }
+  | { kind: 'action'; text: string; page: 'agent-installed' | null; canChoose?: boolean }
 
 /** The one call this store makes. An interface rather than the concrete
  *  AgentClient so a surface test can hand it a source without a socket —
@@ -115,9 +115,17 @@ export function modelChipState(status: AgentStatusResult | null): ModelChipState
       kind: 'ready',
       agentId: answering.agentId,
       model: answering.model ?? t('roles.agentDefault', 'Agent default'),
+      ...(answering.model === null ? {} : { modelId: answering.model }),
     }
   }
   const line = agentStatusLine(status)
   if (!line) return null
-  return { kind: 'action', text: line.text, page: line.fix?.page ?? null }
+  return {
+    kind: 'action',
+    text: line.text,
+    page: answering.reason === 'unavailable' ? null : (line.fix?.page ?? null),
+    ...(answering.agentId && ['model-gone', 'not-configured'].includes(answering.reason ?? '')
+      ? { canChoose: true }
+      : {}),
+  }
 }

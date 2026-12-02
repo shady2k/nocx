@@ -20,6 +20,8 @@ import (
 type AgentService interface {
 	PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error
 	ConversationModel(ctx context.Context, conversationID, harnessID string) (string, error)
+	AgentChat(ctx context.Context, anchor, harnessID string) (content.AgentChat, error)
+	SetAgentChat(ctx context.Context, anchor, harnessID string, chat content.AgentChat) error
 	// CaptureFrame ingests one renderer-minted frame and returns the
 	// backend-minted frame id.
 	CaptureFrame(ctx context.Context, in content.CaptureFrame) (content.CaptureFrameResult, error)
@@ -196,4 +198,18 @@ func (s *agentService) FrameText(ctx context.Context, frameID string) (string, e
 		}
 	}
 	return "", content.ErrFrameNotFound
+}
+
+func (s *agentService) AgentChat(ctx context.Context, anchor, harnessID string) (content.AgentChat, error) {
+	if err := s.guard.check(); err != nil {
+		return content.AgentChat{}, err
+	}
+	return s.ledger.AgentChat(ctx, anchor, harnessID)
+}
+
+func (s *agentService) SetAgentChat(ctx context.Context, anchor, harnessID string, chat content.AgentChat) error {
+	if err := s.guard.check(); err != nil {
+		return err
+	}
+	return s.ledger.SetAgentChat(ctx, anchor, harnessID, chat)
 }

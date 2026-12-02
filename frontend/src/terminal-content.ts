@@ -35,6 +35,7 @@ import { IntentInput, type SessionIntent } from './intent-input'
 import { insideLiveRegion } from './live-region'
 import { AgentInputTarget } from './agent-ask'
 import { TargetState, queryTargetHistory } from './target-state'
+import { AgentRecordsClient } from './agent-records-client'
 import { AgentClient } from './agent'
 import { AgentReadiness, modelChipState } from './agent-readiness'
 import { onAiConfigChanged } from './ai-config'
@@ -1402,6 +1403,8 @@ export class TerminalContent extends BasePaneContent {
    *  The absent window is the explicit whole-block form. */
   /** The answer being written right now outside a summon, and the Stop its
    *  own menu carries. Null between turns. */
+  private assistantChatActive = false
+  private assistantChatChange: Promise<void> | null = null
   private _liveAnswer: { el: HTMLElement; running: RunningBlockActions } | null = null
   private grantedBlocks: GrantBlock[] = []
   private grantController: GrantController | null = null
@@ -3881,6 +3884,7 @@ export class TerminalContent extends BasePaneContent {
       }
 
       const agentClient = new AgentClient(this.client.dispatcher)
+      const agentRecords = new AgentRecordsClient(this.client.dispatcher)
       // ── DOM scrollback controller ───────────────────────────────────────
       this.scrollback = new ScrollbackController({
         pane: target,
@@ -4377,6 +4381,8 @@ export class TerminalContent extends BasePaneContent {
           )
         },
         onTurnAccepted: () => {
+          this.assistantChatActive = true
+          this.renderTargetChips()
           // The turn has taken the grants that existed when it was sent. A
           // pending automatic attachment belongs to that gesture, not to the
           // next question typed without pressing the chord again.
@@ -4401,6 +4407,7 @@ export class TerminalContent extends BasePaneContent {
           // one was the ⋮ menu and Escape read as a dead key. The action is
           // the exact object the menu got — one Stop, two ways to reach it.
           this._liveAnswer = running === undefined ? null : { el: handle.el, running }
+          this.renderTargetChips()
           if (this._summoned && this._summonedCommand !== null) {
             // The editor hides itself when the question submits. Keep every
             // answer in ask order above the one existing composer rather than
@@ -4480,6 +4487,8 @@ export class TerminalContent extends BasePaneContent {
           showToast({ level: 'warning', message })
         },
         onTurnEnd: () => {
+          this.renderTargetChips()
+          this.refreshReadinessIfShown()
           if (!this._summoned) this.clearAutomaticFrozenFrame()
         },
         // Both preflight and a raced backend refusal use the same readiness
@@ -4706,10 +4715,43 @@ export class TerminalContent extends BasePaneContent {
       )
       // The layer of the target Enter goes to right now (shell at start).
       this.editor.setTargetExtensions(this.inputTargets.active().editorExtensions?.() ?? [])
-      // The model chip's two destinations (nocx-rikz5). The endpoints one
-      // is the seam a refusal already uses — one owner for "open where an
-      // endpoint is fixed", reused rather than duplicated.
-      this.editor.onModelChipClick(() => this.hooks.onOpenAgentSettings?.())
+      const startChat = async (model: string | null): Promise<void> => {
+        if (this.assistantChatChange || this._liveAnswer !== null || !this.session) return
+        const change = agentClient.newChat(this.session.sessionId, model).then(async () => {
+          this.assistantChatActive = false
+          await readiness.refresh()
+        })
+        this.assistantChatChange = change
+        this.renderTargetChips()
+        try {
+          await change
+        } finally {
+          this.assistantChatChange = null
+          this.renderTargetChips()
+        }
+      }
+      this.editor.configureModelPicker({
+        load: async () => {
+          const answering = readiness.status?.answering
+          const agentId = answering?.agentId
+          const { agents } = await agentRecords.catalogue()
+          let connector = agents.find((agent) => agent.id === agentId)
+          if (answering?.ready && !connector?.models.length) {
+            const refreshed = await agentRecords.catalogue(true)
+            connector = refreshed.agents.find((agent) => agent.id === agentId)
+          }
+          if (connector?.models.length) return connector.models
+          return answering?.ready ? [] : null
+        },
+        pick: (model) => startChat(model),
+        newChat: () => startChat(null),
+        openSettings: () => this.hooks.onOpenAgentSettings?.(),
+        reportError: (error) =>
+          showToast({
+            level: 'warning',
+            message: error instanceof Error ? error.message : String(error),
+          }),
+      })
       // Shell is active at start, so this paints the chip's absence — the
       // state a Run pane is in, and the one the row was built for.
       this.renderTargetChips()
@@ -7898,6 +7940,8 @@ export class TerminalContent extends BasePaneContent {
     if (!this.editor) return
     this.editor.setModelChip(
       this.grantsAvailable() ? modelChipState(this.readiness?.status ?? null) : null,
+      this.assistantChatActive || this.readiness?.status?.answering.chatActive === true,
+      this.assistantChatChange !== null || this._liveAnswer !== null,
     )
   }
 
@@ -9595,6 +9639,7 @@ export class TerminalContent extends BasePaneContent {
 
   private async ensureAgentReady(): Promise<boolean> {
     if (!this.readiness) return false
+    await this.assistantChatChange
     return this.readiness.ensureReady((message) => {
       showToast({ level: 'warning', message })
       this.hooks.onOpenAgentSettings?.()

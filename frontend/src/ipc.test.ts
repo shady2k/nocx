@@ -2725,6 +2725,10 @@ describe('reconnect and reattach', () => {
     // within one incarnation, never across two).
     const claims = reconnectedWS.requests().filter((r) => r.method === 'attach')
     expect(claims).toHaveLength(2)
+    // backendInstanceId must already reflect the replacement backend BEFORE
+    // attach finishes so ConnectionStore resets its per-backend epoch guard
+    // ahead of the replayed pane.connection frame.
+    expect(client.backendInstanceId()).toBe(READOPTED_INSTANCE)
     expect(claims[1].params).toEqual({
       sessionId: SID,
       offset: 512,

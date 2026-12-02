@@ -255,7 +255,7 @@ func (s *WSServer) attachPaneSession(rx *sessionRx, sess session.Session, wconn 
 		if parked != nil {
 			parked.owner = owner
 		}
-		if paneID != "" && sess.Kind() == session.KindLocal {
+		if paneID != "" && wconn != nil && sess.Kind() == session.KindLocal {
 			s.attachLocalPaneLocked(paneID, parked, wconn, owner)
 		}
 	}

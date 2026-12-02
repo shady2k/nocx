@@ -688,7 +688,11 @@ func TestFilesWatch_RecoversProviderWatchOnExplicitEdge(t *testing.T) {
 				return w.pollingFallback
 			})
 			provider.refusePath(dir, nil)
-			changeDirFile(t, dir, "note.txt", "seen by transport polling")
+			// Publish the fallback change in one filesystem operation so polling
+			// cannot announce both a newly opened file and its written contents.
+			if err := os.Mkdir(filepath.Join(dir, "seen-by-fallback"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			readNotificationMap(t, e.conn, "files.changed", 5*time.Second)
 			if got := provider.watchCount(dir); got != 2 {
 				t.Fatalf("watch attempts without an explicit recovery edge = %d, want 2", got)
@@ -700,21 +704,26 @@ func TestFilesWatch_RecoversProviderWatchOnExplicitEdge(t *testing.T) {
 			} else {
 				e.watchDir(t, bid, []string{dir}, 6)
 			}
-			waittest.WaitFor(t, "the explicit edge to install a provider watch again", func() bool {
-				return len(provider.installedWatches()) == 1
-			})
 			waittest.WaitFor(t, "the recovered signal watch to finish catch-up and reach its old deadline", func() bool {
 				w.mu.Lock()
 				defer w.mu.Unlock()
 				entry := w.paths[dir]
-				return w.catchUp[dir] == nil && entry.dueAt.After(entry.lastSuccessfulObservation) && !entry.dueAt.After(time.Now())
+				// The provider can register its watch before the transport marks
+				// the handover catch-up due. Wait for the transport's installation
+				// and the deadline advanced by the completed catch-up listing.
+				return w.providerInstalled && w.catchUp[dir] == nil &&
+					entry.dueAt.After(entry.lastSuccessfulObservation) && !entry.dueAt.After(time.Now())
 			})
+			beforeSignal := provider.listCount(dir)
 			changeDirFile(t, dir, "note.txt", "seen through the restored provider watch")
 			provider.watchFor(t, dir).fire()
 			if got := readNotificationMap(t, e.conn, "files.changed", 5*time.Second)["path"]; got != dir {
 				t.Fatalf("files.changed path = %v, want %q", got, dir)
 			}
 			before := provider.listCount(dir)
+			if before != beforeSignal+1 {
+				t.Fatalf("restored provider signal triggered %d listings, want 1", before-beforeSignal)
+			}
 			drainFilesChanged(t, e.conn, 250*time.Millisecond)
 			if got := provider.listCount(dir); got != before {
 				t.Fatalf("transport listed the recovered provider watch %d extra times", got-before)

@@ -19133,9 +19133,13 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     }
   })
 
-  it('selects a model for this Ask composer through the inline panel', async () => {
+  it('closes the model picker after the choice is saved and allows Ask during status refresh', async () => {
     const opened: string[] = []
     const { client } = statusClient(READY_ANSWERING)
+    let releaseRead!: (status: AgentStatusResult) => void
+    const statusRead = new Promise<AgentStatusResult>((resolve) => {
+      releaseRead = resolve
+    })
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
@@ -19155,14 +19159,32 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
           (row) => row.textContent === 'Model B',
         )
       await vi.waitFor(() => expect(modelRow()).toBeDefined())
+      const call = client.dispatcher.call.getMockImplementation()!
+      const refresh = vi.fn(() => statusRead)
+      client.dispatcher.call.mockImplementation((...args) =>
+        args[0] === 'agent.status' ? refresh() : call(...args),
+      )
       modelRow()?.click()
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-b']))
+      await vi.waitFor(() => {
+        expect(modelRow()).toBeUndefined()
+        expect(refresh).toHaveBeenCalledOnce()
+      })
       expect(client.dispatcher.call).toHaveBeenCalledWith(
         'agent.newChat',
         expect.objectContaining({ model: 'm-b' }),
       )
+      submitFromComposer(content)
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        ),
+      )
+      releaseRead({ answering: { ...READY_ANSWERING, model: 'm-b' }, message: null })
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-b']))
       expect(opened).toEqual([])
     } finally {
+      releaseRead({ answering: READY_ANSWERING, message: null })
       teardown()
     }
   })

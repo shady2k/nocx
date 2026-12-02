@@ -4862,7 +4862,7 @@ export class TerminalContent extends BasePaneContent {
           this.assistantChatChange = null
           this.renderTargetChips()
         }
-        await readiness.refreshAfterPending()
+        this.refreshReadiness({ afterPending: true })
       }
       this.editor.configureModelPicker({
         load: async () => {
@@ -8108,10 +8108,11 @@ export class TerminalContent extends BasePaneContent {
    * toast on purpose — nothing the person did has been refused, and the ask
    * path raises its own visible refusal when a question actually fails.
    */
-  private refreshReadiness(): void {
+  private refreshReadiness({ afterPending = false }: { afterPending?: boolean } = {}): void {
     const readiness = this.readiness
     if (!readiness) return
-    void readiness.refresh().catch((err: unknown) => {
+    const refresh = afterPending ? readiness.refreshAfterPending() : readiness.refresh()
+    void refresh.catch((err: unknown) => {
       log.warn('nocx: the assistant readiness could not be read', {
         error: err instanceof Error ? err.message : String(err),
       })

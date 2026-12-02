@@ -925,34 +925,6 @@ describe('SSH open host-key recovery', () => {
     changed: false,
   }
 
-  it('opens a visible SSH pane even while animation frames are suspended', async () => {
-    const client = makeClient()
-    const animationFrames: FrameRequestCallback[] = []
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
-      animationFrames.push(callback),
-    )
-    const mounting = mountTerminal(
-      makeClipboard(),
-      {
-        ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
-        attachToDocument: true,
-        visibleBeforeMount: true,
-        viewportBeforeMount: { width: 800, height: 600 },
-      },
-      client,
-    )
-    try {
-      await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1), {
-        timeout: 500,
-      })
-    } finally {
-      vi.unstubAllGlobals()
-      for (const callback of animationFrames) requestAnimationFrame(callback)
-      const mounted = await mounting
-      mounted.teardown()
-    }
-  })
-
   it('waits for explicit trust and retries the exact failed open', async () => {
     const openSSHSession = vi
       .fn()

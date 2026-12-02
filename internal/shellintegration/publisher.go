@@ -408,9 +408,10 @@ func boundaryErr(op, path string, err error) error {
 // integration under a root directory (~/.nocx) through an FS seam. It has
 // no knowledge of SSH, SFTP, launchers or the renderer.
 type Publisher struct {
-	log  log.Logger
-	fs   FS
-	root string
+	log          log.Logger
+	fs           FS
+	root         string
+	retireLegacy bool
 
 	// now and after are the clock seam. Every deadline in this package is
 	// driven through them, so a test injects time instead of waiting for
@@ -604,11 +605,7 @@ func (p *Publisher) rel(path string) string {
 //
 // Fail-open contract: any error leaves the previous activation untouched
 // and the next attempt converges with no manual cleanup.
-func (p *Publisher) Publish(bundle Bundle) (PublishResult, error) {
-	return p.publishBundle(bundle, false)
-}
-
-func (p *Publisher) publishBundle(bundle Bundle, retireLegacy bool) (res PublishResult, err error) {
+func (p *Publisher) Publish(bundle Bundle) (res PublishResult, err error) {
 	if verr := validateBundle(bundle); verr != nil {
 		// Nothing exists yet: the wrapped error is all the caller needs.
 		return PublishResult{}, fmt.Errorf("shellintegration: publisher: invalid bundle: %w", verr)
@@ -620,7 +617,7 @@ func (p *Publisher) publishBundle(bundle Bundle, retireLegacy bool) (res Publish
 	// boundary — a saved session and a typed session, or a second instance
 	// of the application, race across processes, and the remote lock is
 	// the only authoritative arbiter (§6.3).
-	flight, leader := joinPublishFlight(p.fs, p.root, bundle, retireLegacy)
+	flight, leader := joinPublishFlight(p.fs, p.root, bundle, p.retireLegacy)
 	if !leader {
 		return p.awaitPublishFlight(flight)
 	}
@@ -638,12 +635,12 @@ func (p *Publisher) publishBundle(bundle Bundle, retireLegacy bool) (res Publish
 			p.log.Debug("shellintegration: publish joined local waiters", "waiters", joined, "root", p.root)
 		}
 	}()
-	res, err = p.attempt().publish(bundle, retireLegacy)
+	res, err = p.attempt().publish(bundle)
 	return res, err
 }
 
 // publish is one attempt, on the clone attempt() returned.
-func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult, err error) {
+func (p *Publisher) publish(bundle Bundle) (res PublishResult, err error) {
 	defer p.reportAttempt(bundle)
 	created, children, err := p.prepareRoot()
 	if err != nil {
@@ -664,7 +661,7 @@ func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult
 	// empty (its first mkdir), so its failure assigns the named err
 	// directly: the sweep must see it.
 	var baseDirs []fs.FileInfo
-	if retireLegacy {
+	if p.retireLegacy {
 		baseDirs = children
 	}
 	if err = p.ensureBaseDirs(baseDirs); err != nil {
@@ -677,8 +674,8 @@ func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult
 	}
 	defer release()
 
-	res, err = p.publishLocked(bundle, retireLegacy)
-	if err == nil && retireLegacy {
+	res, err = p.publishLocked(bundle, p.retireLegacy)
+	if err == nil && p.retireLegacy {
 		// A legacy target's temp must stay protected from the next publish's
 		// staging sweep until the atomic rename. Reuse the root listing to
 		// avoid probing the fixed targets on hosts that never installed them.

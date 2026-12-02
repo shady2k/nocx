@@ -48,7 +48,8 @@ func (s *Impl) EnsureInstalledOverPipe(_ context.Context, fs FS, remoteHome stri
 func (s *Impl) publishRemote(fs FS, remoteHome, event string) error {
 	root := path.Join(remoteHome, dirName)
 	publisher := NewPublisher(s.log, fs, root)
-	res, err := publisher.publishBundle(launchBundle(s.agentNames()), true)
+	publisher.retireLegacy = true
+	res, err := publisher.Publish(launchBundle(s.agentNames()))
 	if err != nil {
 		s.log.Info("remote bundle publish refused",
 			"root", root, "error", err)

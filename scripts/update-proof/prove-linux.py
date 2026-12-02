@@ -25,8 +25,8 @@ from urllib.request import Request, urlopen
 from common import (ProofError, channel_pair, command, download_artifact,
                     is_dated_nightly, plain_version, read_pending, require, sha256,
                     verify_manifest)
-from controls import (ACTIVATE, FOCUS, REFUSE, Channel, Option, Rail, Reveal,
-                      channel_settled)
+from controls import (ACTIVATE, FOCUS, PRESS, REFUSE, UNREADABLE, Channel, Option,
+                      Rail, Reveal, channel_action, channel_settled)
 from transport import Relay
 
 
@@ -351,18 +351,38 @@ class Desktop:
                          "from its sentence the tree reads " + " → ".join(roles))
 
     def select_channel(self, channel):
-        """Set the update channel through the shipped select, by its own value."""
+        """Set the update channel through the shipped select, by its own value.
+
+        The combo's value is read BEFORE it is touched, and the row is pressed
+        only when it differs. Pressing the row that is already the value is
+        not a no-op in WebKitGTK: the list closes without a change and the
+        combo then marks NO row SELECTED, so the value became unreadable by
+        the press that was supposed to confirm it. A release build starts on
+        the stable channel, so `--channel stable` pressed Stable every time
+        and could never read the value back (v0.9.0 post-release run
+        46758484795, `last reading: Stable | Nightly`, nocx-86e2f).
+        """
         label = {"nightly": "Nightly", "stable": "Stable"}[channel]
         self.click("Settings")
         self.click("Updates")
         combo = wait_for("Update channel", lambda: self.named("Update channel", "combo box"))
-        require(combo.queryAction().nActions > 0 and combo.queryAction().doAction(0),
-                "channel select did not accept its press")
-        # Every option is a menu item in the tree whether or not it is the
-        # value, so the row is addressed without requiring it to be on screen.
-        option = wait_for("the " + label + " option",
-                          lambda: self.named(label, "menu item", showing=False))
-        require(option.queryAction().doAction(0), label + " option refused selection")
+
+        def readable():
+            reading = self.channel()
+            if reading is None or channel_action(reading, channel) == UNREADABLE:
+                return None
+            return reading
+
+        reading = wait_for("the update channel to read its own value", readable,
+                           describe=lambda: (self.channel() or Channel()).describe())
+        if channel_action(reading, channel) == PRESS:
+            require(combo.queryAction().nActions > 0 and combo.queryAction().doAction(0),
+                    "channel select did not accept its press")
+            # Every option is a menu item in the tree whether or not it is the
+            # value, so the row is addressed without requiring it to be on screen.
+            option = wait_for("the " + label + " option",
+                              lambda: self.named(label, "menu item", showing=False))
+            require(option.queryAction().doAction(0), label + " option refused selection")
         self.wait_for_channel(channel)
         # About is the last row of the rail and starts below the fold.
         self.rail_click("About")

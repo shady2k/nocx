@@ -1032,11 +1032,13 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "the answering agent is not available"})
 		return
 	}
-	conversation := string(sid)
-	if in.PaneID != nil {
-		conversation = *in.PaneID
+	chat, err := h.agentChat(ctx, chatAnchor(sid, sess.PaneID()))
+	if err != nil {
+		h.answerError(req, err)
+		return
 	}
-	model, err := h.answeringModel(ctx, conversation)
+	conversation := chat.Conversation
+	model, _, err := h.answeringModel(ctx, chat)
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprint(err)})
 		return
@@ -1088,13 +1090,13 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	leaseDegradation := assistant.NewRunLeaseDegradation()
 	runControl := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
 	rc := askRunContext{
-		runID:    askRes.RunID,
-		control:  runControl,
-		entryID:  askRes.EntryID,
-		paneID:   in.PaneID,
-		question: in.Question,
-		model:    facts.Model,
-		grant:    runGrant,
+		runID:        askRes.RunID,
+		control:      runControl,
+		entryID:      askRes.EntryID,
+		conversation: conversation,
+		question:     in.Question,
+		model:        facts.Model,
+		grant:        runGrant,
 		// attempt is the run's attempt — the ledger inserted the run row at
 		// attempt 1 (SubmitAgentAsk), and it is the value the approval
 		// binding names. The approved call's own execution is the proposal
@@ -1146,13 +1148,12 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 // askRunContext is the durable run identity and non-secret input handed to the
 // stream task. Secret material is resolved by that task and never persisted.
 type askRunContext struct {
-	runID   int64
-	control *agentRunControl
-	entryID string
-	// paneID is the stable conversation anchor, independent of the live session.
-	paneID   *string
-	question string
-	model    string
+	runID        int64
+	control      *agentRunControl
+	entryID      string
+	conversation string
+	question     string
+	model        string
 	// grant is the run's authority (ADR-0020 decision 5), minted by the
 	// workspace policy the composition root named (runGrantFor). Nil: the
 	// run executes no tools — the model is offered none.
@@ -1660,9 +1661,9 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 			rc.control.attachTurnCutoff(tools.TurnArrivalCutoff)
 		}
 	}
-	conversation := string(rc.sessionID)
-	if rc.paneID != nil {
-		conversation = *rc.paneID
+	conversation := rc.conversation
+	if conversation == "" {
+		conversation = string(rc.sessionID)
 	}
 	turn, err := h.harness.Run(ctx, agentharness.TurnSpec{
 		ConversationID: conversation,
@@ -2938,6 +2939,10 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 		reg(contentSub, catalog.OpAgentStatus, params(validateHarnessStatusRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)
 			return h.handleHarnessStatus
+		}),
+		reg(contentSub, catalog.OpAgentNewChat, params(validateAgentNewChatRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			h := build(w, state, r)
+			return h.handleNewChat
 		}),
 		reg(contentSub, catalog.OpAgentAsk, params(validateAgentAskRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)

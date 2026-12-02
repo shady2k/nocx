@@ -111,9 +111,9 @@ describe('AgentApprovalDialog', () => {
   it('says where the answer can be undone, and never claims it cannot be', () => {
     const { view } = open()
     const text = view.container.textContent ?? ''
-    expect(text).toContain('Settings → Agent access')
+    expect(text).toContain('Settings → Tool access')
     expect(text).not.toContain('no way to undo')
-    expect(facts(view.container)['Lasts']).toContain('Settings → Agent access')
+    expect(facts(view.container)['Lasts']).toContain('Settings → Tool access')
   })
 
   // THE MACHINE (nocx-50w7p.16). A yes admits an agent on ONE machine, so the

@@ -27,12 +27,17 @@
  * that cannot see it. Placement belongs to the parent's own selector, which rule 3
  * permits (nocx-zeti).
  */
-import { Show, type JSX } from 'solid-js'
+import { Show, children, type JSX } from 'solid-js'
 import { Stack } from './stack'
 
 export interface PageSectionProps {
   id?: string
   title: string
+  /** Controls on the heading's row, at its trailing end — the actions that
+   *  belong to the SECTION rather than to any control inside it (the agents
+   *  page's Refresh). Same slot and the same reading as Section's `actions`,
+   *  so the two page-level headings do not grow two vocabularies. */
+  actions?: JSX.Element
   /** One explanation for the whole section. The alternative — repeating it as
    *  each row's description — is what put "Vault is locked." on the Vault page
    *  three times, once under every control the lock disabled. */
@@ -43,9 +48,21 @@ export interface PageSectionProps {
 }
 
 export function PageSection(props: PageSectionProps) {
+  // Read ONCE, through the kit's own helper: a JSX element handed to a prop
+  // is a getter, and every access rebuilds the subtree it describes (see
+  // tabs.tsx). An absent slot renders exactly the old heading.
+  const actions = children(() => props.actions)
   return (
     <section id={props.id} class="ui-page-section">
-      <h2>{props.title}</h2>
+      <h2>
+        {props.title}
+        {/* Truthiness, like Section: `null`/`false` is an absent slot, and a
+            wrapper drawn for it would reserve a column for a control that is
+            not there. */}
+        <Show when={actions()}>
+          <span class="ui-page-section__actions">{actions()}</span>
+        </Show>
+      </h2>
       <Show when={props.description !== undefined}>
         <p class="ui-page-section__desc">{props.description}</p>
       </Show>

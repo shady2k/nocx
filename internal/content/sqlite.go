@@ -506,7 +506,7 @@ func closeUnanchoredEntries(ctx context.Context, conn *sql.Conn, logger log.Logg
 // connection and the route a pane was opened at to the panes row
 // (nocx-oalo1.9.2): a restore binds by the profile's id rather than by
 // re-deriving one from the endpoint string (nocx-yrgxc).
-const schemaVersion = 26
+const schemaVersion = 27
 
 // schema22EntriesByEndedAtIndexDDL is the one index definition introduced by
 // the 21→22 edge. Keep it immutable: a future schema gets its own DDL and rung
@@ -570,7 +570,7 @@ const schema22EntriesByEndedAtIndexDDL = `CREATE INDEX IF NOT EXISTS entries_by_
 //     retained content (§5.4), and physical disk use is the separate
 //     Budget.DiskCeiling number.
 const schemaV1 = `
-` + agentConversationsDDL + `
+` + agentConversationsDDL + "\n" + agentChatsDDL + `
 
 -- The layout chain (nocx-isoph.1, tabs-panes-and-blocks §3): workspace → tab
 -- → pane. A workspace is FLAT — it has no column naming another workspace, so

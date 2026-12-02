@@ -12,11 +12,15 @@
  *   - nocx-x6w9: exactly ONE search box and ONE modified filter exist
  *   - nocx-ucxl: clicking a rail section always changes the content pane
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createComponent } from 'solid-js'
 import { SettingsContent, SURFACE_SETTINGS, SINGLETON_SETTINGS } from './settings-content'
+import { SettingsComponent, type SettingsComponentHandle } from './settings'
+import { EMITTING_POLL_MS } from './agent-emitting-section'
+import type { EmittingClient } from './emitting-client'
+import type { AgentRecordsClient } from './agent-records-client'
 import { systemPromptText } from './systemprompt'
 import { SettingsObserver } from './settings-observer'
 import { ProfileClient, type RestorePreview } from './profiles'
@@ -26,7 +30,7 @@ import type { Declaration, SettingsGroup } from './settings-domain'
 import type { PaneHost } from './pane-content'
 import { VaultSection, createVaultSecretSource, type VaultController } from './vault'
 import type { VaultClient } from './vault-client'
-import { render, cleanup, fireEvent } from '@solidjs/testing-library'
+import { render, cleanup, fireEvent, screen } from '@solidjs/testing-library'
 import { log } from './log'
 // ── Test declarations ────────────────────────────────────────────────
 // 5 declarations spanning 3 sections and all control types.
@@ -98,9 +102,10 @@ const TEST_DECLARATIONS: Declaration[] = [
 // Go catalogue maps Interface/Clipboard/History to application.
 const TEST_GROUPS: SettingsGroup[] = [
   { id: 'assistant', title: 'Assistant', order: 0 },
-  { id: 'vault', title: 'Vault', order: 1 },
-  { id: 'application', title: 'Application', order: 2 },
-  { id: 'developer', title: 'Developer', order: 3 },
+  { id: 'terminal-agents', title: 'Terminal agents', order: 1 },
+  { id: 'vault', title: 'Vault', order: 2 },
+  { id: 'application', title: 'Application', order: 3 },
+  { id: 'developer', title: 'Developer', order: 4 },
 ]
 const TEST_SECTION_GROUPS: Record<string, string> = {
   Terminal: 'application',
@@ -603,7 +608,7 @@ describe('SettingsContent', () => {
     const headings = Array.from(nav.querySelectorAll('.ui-grouped-nav__heading')).map(
       (h) => h.textContent,
     )
-    expect(headings).toEqual(['Assistant', 'Vault', 'Application', 'Developer'])
+    expect(headings).toEqual(['Assistant', 'Terminal agents', 'Vault', 'Application', 'Developer'])
 
     const items = Array.from(nav.querySelectorAll<HTMLElement>('.ui-grouped-nav__item'))
     const labels = items.map((l) => l.textContent.replace(/\s*\d+\s*/, '').trim())
@@ -611,21 +616,17 @@ describe('SettingsContent', () => {
     // groups in catalogue order with their members in registry order.
     expect(labels).toEqual([
       'Connections',
-      'Assistant permissions',
-      // Beside the permissions page and not the same subject: that one
-      // governs nocx's own assistant, this lists the foreign programs a
-      // person admitted to nocx's tools (nocx-6jbad).
-      'Agent access',
-      'Agents',
-      // Whether the agent is here at all, beside the page that says how nocx
-      // starts it (nocx-a62cl.12.2).
-      'Agents on this computer',
-      'Agent screens',
-      // The rule that reads an agent, before the pages about it: the emitting
-      // view shows what a rule reads and calibration checks whether it is any
-      // good, and this is where the rule itself comes from (nocx-y6w66).
-      'Agent rules',
-      'Calibrate an agent',
+      // ASSISTANT: the assistant's answers, its instructions and what it may
+      // do — three rows, not the nine mixed ones the rail held before v0.9.1.
+      'Answers & Models',
+      'Permissions',
+      // TERMINAL AGENTS: the programs nocx launches, and not the assistant.
+      // The launch records first, then what may use nocx's tools (that page
+      // is not the assistant's permissions: it lists the foreign programs a
+      // person admitted), then the three tabs of how a screen is read.
+      'Installed & Launch',
+      'Tool access',
+      'Screen detection',
       'Protection',
       'Secrets',
       'Updates',
@@ -1000,7 +1001,7 @@ describe('SettingsContent', () => {
     const headings = Array.from(nav.querySelectorAll('.ui-grouped-nav__heading')).map(
       (h) => h.textContent,
     )
-    expect(headings).toEqual(['Assistant', 'Vault', 'Application', 'Developer'])
+    expect(headings).toEqual(['Assistant', 'Terminal agents', 'Vault', 'Application', 'Developer'])
   })
 
   it('a component page naming a group the catalogue lacks never renders silently at top level (criterion 4)', async () => {
@@ -2210,5 +2211,196 @@ describe('the Secrets fallback carries the value, not only the name', () => {
       expect(name.value).toBe('second')
       expect(value.value).toBe('-----BEGIN OPENSSH PRIVATE KEY-----')
     })
+  })
+})
+
+// ── The v0.9.1 regrouping, through the pages it made ───────────────────
+//
+// The rail was nine mixed rows under one "Assistant" heading; it is two
+// groups of three, and the page that holds the three views of screen reading
+// is tabs. Both are asserted through the surface a person opens, not through
+// the registry that describes it — the registry has its own test, and a
+// registry that says "three" while the rail draws nine is exactly the defect
+// this block is here to catch.
+describe('the regrouped Settings rail and the Screen detection page', () => {
+  let target: HTMLDivElement
+  let client: ProfileClient
+
+  const PERSONAL_INSTRUCTIONS: Declaration = {
+    key: 'assistant.personalInstructions',
+    section: 'Instructions',
+    label: 'Your instructions to the assistant',
+    description: 'Standing instructions added to the end of every question.',
+    control: 'text',
+    dataClass: 'privateContent',
+    default: '',
+  }
+
+  const ANSWER_BEHAVIOUR: Declaration = {
+    key: 'assistant.expandReasoning',
+    section: 'Answers',
+    label: "Always show the model's thinking",
+    description: 'Open the thinking note on every answer.',
+    control: 'toggle',
+    dataClass: 'publicConfig',
+    default: false,
+  }
+
+  beforeEach(() => {
+    document.body.replaceChildren()
+    toasts.length = 0
+    target = document.createElement('div')
+    document.body.append(target)
+    client = new ProfileClient(new Dispatcher(fixedEndpoint(9876)))
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  /** Mount the surface the way the pane does, and hold its handle. */
+  function mount(
+    extra: {
+      emittingClient?: EmittingClient
+      agentRecordsClient?: AgentRecordsClient
+    } = {},
+  ): { current: SettingsComponentHandle | null } {
+    const ref: { current: SettingsComponentHandle | null } = { current: null }
+    render(
+      () =>
+        createComponent(SettingsComponent, {
+          profileClient: client,
+          ref,
+          ...extra,
+        }),
+      { container: target },
+    )
+    return ref
+  }
+
+  /** The rail row labels of one group, in the order the rail draws them. */
+  function groupLabels(groupId: string): string[] {
+    const group = target.querySelector<HTMLElement>(
+      `.ui-grouped-nav__group[data-group="${groupId}"]`,
+    )
+    if (group === null) throw new Error(`no ${groupId} group in the rail`)
+    return Array.from(group.querySelectorAll<HTMLElement>('.ui-grouped-nav__item')).map((item) =>
+      item.textContent.replace(/\s*\d+\s*/, '').trim(),
+    )
+  }
+
+  it('holds exactly three rows under Assistant, and Answers & Models renders the Answers section above the agents', async () => {
+    const agentRecordsClient = {
+      detect: vi.fn().mockResolvedValue({
+        agents: [
+          { id: 'pi', displayName: 'pi', found: true, version: '1.0.0', readiness: 'ready' },
+        ],
+      }),
+      catalogue: vi.fn().mockResolvedValue({ agents: [] }),
+    } as unknown as AgentRecordsClient
+    mockReady(client, {
+      declarations: [...TEST_DECLARATIONS, PERSONAL_INSTRUCTIONS, ANSWER_BEHAVIOUR],
+      sectionGroups: {
+        ...TEST_SECTION_GROUPS,
+        Instructions: 'assistant',
+        Answers: 'assistant',
+      },
+    })
+
+    const ref = mount({ agentRecordsClient })
+    await ref.current!.ready()
+    await vi.waitFor(() => expect(target.querySelector('.ui-grouped-nav')).not.toBeNull())
+
+    // Three rows, and not the nine mixed ones: the assistant's own answers,
+    // the person's standing instructions and what the assistant may do.
+    expect(groupLabels('assistant').sort()).toEqual([
+      'Answers & Models',
+      'Instructions',
+      'Permissions',
+    ])
+
+    // The Answers section mints NO rail row of its own — the page absorbs it.
+    const railLabels = Array.from(
+      target.querySelectorAll<HTMLElement>('.ui-grouped-nav__item'),
+    ).map((item) => item.textContent.replace(/\s*\d+\s*/, '').trim())
+    expect(railLabels).not.toContain('Answers')
+
+    ref.current!.openPage('agent-installed')
+    const owned = await vi.waitFor(() => {
+      const el = target.querySelector<HTMLElement>('#st-section-Answers')
+      if (el === null) throw new Error('the Answers section is not on its owning page')
+      return el
+    })
+    // Its controls are drawn on that page, from the same declaration the
+    // generated body would have used.
+    expect(owned.querySelector('[data-key="assistant.expandReasoning"]')).not.toBeNull()
+
+    // Above the agent rows, not below them: the page's own heading comes
+    // after the section it owns.
+    const headings = await vi.waitFor(() => {
+      const titles = Array.from(target.querySelectorAll('.ui-page-section h2')).map(
+        (h) => h.textContent ?? '',
+      )
+      if (!titles.some((title) => title.startsWith('Agents on this computer'))) {
+        throw new Error('the agents page has not rendered yet')
+      }
+      return titles
+    })
+    // `startsWith`, because a section's heading also carries its own actions
+    // (the agents page's Refresh) inside the same <h2>.
+    expect(headings.findIndex((title) => title === 'Answers')).toBe(0)
+    expect(
+      headings.findIndex((title) => title.startsWith('Agents on this computer')),
+    ).toBeGreaterThan(0)
+  })
+
+  it('opens Screen detection as three kit tabs, switching between them, and unmounts the live view on the way out', async () => {
+    // The live view POLLS, so a hidden-but-mounted panel goes on reading a
+    // pane nobody is looking at. Fake timers make the poll countable without
+    // tying the assertion to how fast this machine is.
+    vi.useFakeTimers()
+    try {
+      const read = vi.fn().mockResolvedValue({ panes: [], reading: null })
+      mockReady(client)
+      const ref = mount({ emittingClient: { read } as unknown as EmittingClient })
+      await ref.current!.ready()
+      ref.current!.openPage('screen-detection')
+      await vi.advanceTimersByTimeAsync(0)
+
+      const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent)
+      expect(tabs).toEqual(['Agent rules', 'Live screen', 'Calibrate'])
+      expect(screen.getByRole('tablist', { name: 'Screen detection views' })).toBeTruthy()
+
+      // The open view is a page of its own, and it is the page's only heading:
+      // the tabs are navigation, not a second title stacked over it.
+      expect(target.textContent).toContain(
+        'Editing the rules nocx reads your agents with is not available in this window.',
+      )
+      const pageHeadings = () =>
+        Array.from(target.querySelectorAll('.ui-page-section h2')).map((h) => h.textContent)
+      expect(pageHeadings()).toEqual(['Agent rules'])
+
+      // Live screen mounts the view and starts asking.
+      fireEvent.click(screen.getByRole('tab', { name: 'Live screen' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(read).toHaveBeenCalled()
+      expect(target.textContent).toContain('What this agent is emitting')
+      expect(pageHeadings()).toEqual(['What this agent is emitting'])
+      const pollsWhileOpen = read.mock.calls.length
+      await vi.advanceTimersByTimeAsync(EMITTING_POLL_MS * 2)
+      expect(read.mock.calls.length).toBeGreaterThan(pollsWhileOpen)
+
+      // Leaving it unmounts the view — the nodes are gone from the document,
+      // not merely hidden — and with it the interval that was reading a pane.
+      fireEvent.click(screen.getByRole('tab', { name: 'Calibrate' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(target.textContent).toContain('Calibrating an agent is not available in this window.')
+      expect(target.textContent).not.toContain('What this agent is emitting')
+      const pollsAfterLeaving = read.mock.calls.length
+      await vi.advanceTimersByTimeAsync(EMITTING_POLL_MS * 3)
+      expect(read.mock.calls.length).toBe(pollsAfterLeaving)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

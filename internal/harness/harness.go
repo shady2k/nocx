@@ -215,8 +215,8 @@ type Outcome struct {
 // here; nocx's system prompt does not, because it is the same bytes on every
 // turn and the cache prefix depends on that.
 type TurnSpec struct {
-	// ModelSelected records the resolved model at admission, before any prompt.
-	// A recording failure prevents the prompt from reaching the agent.
+	// ModelSelected records the resolved model before the first answer is published.
+	// A turn that produces no answer leaves the conversation unpinned.
 	ModelSelected func(context.Context, string) error
 
 	// ConversationID names the conversation whose agent session this turn

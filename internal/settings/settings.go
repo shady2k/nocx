@@ -1374,9 +1374,16 @@ var PetsPack = MustRegisterSelect(SelectSpec{
 
 func init() {
 	RegisterGroup(SettingsGroup{ID: "assistant", Title: "Assistant", Order: 0})
-	RegisterGroup(SettingsGroup{ID: "vault", Title: "Vault", Order: 1})
-	RegisterGroup(SettingsGroup{ID: "application", Title: "Application", Order: 2})
-	RegisterGroup(SettingsGroup{ID: "developer", Title: "Developer", Order: 3})
+	// THE TERMINAL AGENTS ARE THEIR OWN GROUP (v0.9.1). The rail held one
+	// "Assistant" group of nine mixed rows, four of which governed the
+	// programs nocx launches in a pane — pi, claude, codex — rather than the
+	// assistant: how they are installed and launched, what may use nocx's
+	// tools, and how their screen is read. A person running a terminal agent
+	// without the assistant was looking for them under the wrong heading.
+	RegisterGroup(SettingsGroup{ID: "terminal-agents", Title: "Terminal agents", Order: 1})
+	RegisterGroup(SettingsGroup{ID: "vault", Title: "Vault", Order: 2})
+	RegisterGroup(SettingsGroup{ID: "application", Title: "Application", Order: 3})
+	RegisterGroup(SettingsGroup{ID: "developer", Title: "Developer", Order: 4})
 	RegisterSectionGroup("Instructions", "assistant")
 	RegisterSectionGroup("Answers", "assistant")
 	RegisterSectionGroup("Interface", "application")

@@ -1,6 +1,6 @@
 /**
  * WHICH OF THE AGENTS THE ASSISTANT CAN RUN ARE ON THIS COMPUTER
- * (nocx-a62cl.12.2, ADR-anntnxdj decision 6).
+ * (nocx-a62cl.12.2, ADR-anntnxdj decision 6; regrouped for v0.9.1).
  *
  * The backend reports installed agents, readiness and each connector's catalogue.
  * Each connector row carries its model roles. Choices are stored per agent;
@@ -24,6 +24,18 @@
  * page beside the rows already there, never an empty list: "nothing is
  * installed" and "nocx could not look" are different facts, and drawing the
  * first over the second is the silent degrade AGENTS.md names.
+ *
+ * THE READ STATES ONLY APPEAR WHEN THERE IS ONE TO REPORT. "Agent check
+ * complete." was a banner that said nothing while the rows below it said
+ * everything, and it took the height of the first thing on the page. The card
+ * now exists only while a read is in flight or after one failed; a finished
+ * read is read off the rows.
+ *
+ * THE MODEL CATALOGUE IS COUNTED, NOT DUMPED. Under a ready connector the page
+ * used to print every model id and name — fifty lines of the provider's
+ * catalogue on a settings page. The row says how many are available; the
+ * choice itself is the combobox inside the connector's own card, and its
+ * options are the catalogue.
  */
 import { For, Show, createSignal, onMount } from 'solid-js'
 import type { Agent } from './generated/agentRecords.detect'
@@ -36,7 +48,7 @@ import { StatusCard } from './ui/status-card'
 import type { StatusDotTone } from './ui/status-dot'
 import { RolesSection } from './roles-section'
 import type { RolesClient } from './roles-client'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 
 type ConnectorAgent = AgentRecordsCatalogueResult['agents'][number]
 
@@ -61,7 +73,10 @@ function readinessStatus(readiness: Agent['readiness']): {
     case 'not_installed':
       return { tone: 'neutral', text: t('agents.installed.notInstalled', 'Not installed') }
     case 'installed':
-      return { tone: 'neutral', text: t('agents.installed.installed', 'Installed') }
+      // A green dot for a program that is on disk and found: it is the state
+      // between "not here" and "answered its probe", and a neutral dot made it
+      // read as a fourth kind of absent.
+      return { tone: 'ok', text: t('agents.installed.installed', 'Installed') }
     case 'ready':
       return { tone: 'ok', text: t('agents.installed.ready', 'Ready') }
     case 'not_ready':
@@ -87,12 +102,21 @@ function connectorStatus(readiness: ConnectorAgent['readiness']): {
   }
 }
 
+/**
+ * The connector's own words, plus HOW MANY models it offers — never their
+ * names. A model name is the combobox's option, and printing the catalogue
+ * here as well made the same list exist twice, one of them unreadable.
+ *
+ * Only a READY connector has a catalogue to count: a not-configured one has a
+ * message instead, and its models are what the message says are missing.
+ */
 function connectorDetail(agent: ConnectorAgent | undefined): string[] {
   if (agent === undefined) return []
   const lines = agent.readiness.message ? [agent.readiness.message] : []
   if (agent.readiness.state === 'ready' && agent.models.length > 0) {
-    lines.push(t('agents.installed.models', 'Models available to this agent:'))
-    lines.push(...agent.models.map((model) => `${model.name} (${model.id})`))
+    lines.push(
+      tPlural('agents.installed.modelsAvailable', agent.models.length, '{count} models available'),
+    )
   }
   return lines
 }
@@ -135,6 +159,10 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
     void read(false)
   })
 
+  /** The card states exist only while they have something to say: a read is
+   *  in flight, or a read failed. A finished read is read off the rows. */
+  const reading = () => loading() || busy()
+
   return (
     <PageSection
       title={t('agents.installed.title', 'Agents on this computer')}
@@ -142,14 +170,14 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
         'agents.installed.desc',
         'Which agents are installed and ready to answer. Choose role models from each agent’s catalogue; changes apply to new conversations.',
       )}
-    >
-      <div>
+      actions={
         <Button disabled={busy()} onClick={() => void read(true)}>
           {t('agents.installed.refresh', 'Refresh')}
         </Button>
-      </div>
+      }
+    >
       <div role="status" aria-live="polite" aria-atomic="true">
-        <Show when={!error()}>
+        <Show when={reading()}>
           <StatusCard
             title={
               loading()
@@ -157,18 +185,18 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                     'agents.installed.loading',
                     'Looking for the agents on your login shell’s PATH…',
                   )
-                : busy()
-                  ? t(
-                      'agents.installed.refreshing',
-                      'Refreshing… Shown agents are from the previous result.',
-                    )
-                  : t('agents.installed.complete', 'Agent check complete.')
+                : t(
+                    'agents.installed.refreshing',
+                    'Refreshing… Shown agents are from the previous result.',
+                  )
             }
           />
         </Show>
       </div>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
+      <Show when={error() !== ''}>
+        <div role="alert">
+          <StatusCard tone="danger" title={error()} />
+        </div>
       </Show>
       <Show when={agents().length > 0}>
         <div
@@ -177,30 +205,70 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
           aria-busy={busy()}
         >
           <For each={agents()}>
-            {(agent) => (
-              // The wrapper carries the row's identity for a test and for a
-              // person reading the DOM; the appearance stays the kit's.
-              <div data-agent={agent.id}>
-                <RecordRow
-                  title={agent.displayName}
-                  meta={agent.version === '' ? undefined : agent.version}
-                  status={
-                    connector(agent.id)
-                      ? connectorStatus(connector(agent.id)!.readiness)
-                      : readinessStatus(agent.readiness)
-                  }
-                  detail={connectorDetail(connector(agent.id))}
-                  actions={null}
-                />
-                <Show when={props.rolesClient && connector(agent.id)}>
-                  <RolesSection
-                    client={props.rolesClient!}
-                    agentId={agent.id}
-                    models={connector(agent.id)!.models}
+            {(agent) => {
+              const entry = () => connector(agent.id)
+              /** The connector card that can offer models, or undefined. A
+               *  narrow value rather than `entry()!` inside the Show: a
+               *  Refresh replaces the catalogue under a mounted card, and a
+               *  non-null assertion would be reading yesterday's answer. */
+              const ready = () => {
+                const row = entry()
+                return row !== undefined && row.readiness.state === 'ready' ? row : undefined
+              }
+              return (
+                // The wrapper carries the row's identity for a test and for a
+                // person reading the DOM; the appearance stays the kit's.
+                <div data-agent={agent.id}>
+                  <RecordRow
+                    title={agent.displayName}
+                    // One badge says what the record IS: the connector nocx
+                    // speaks to, or a terminal program the assistant can run.
+                    // Both are found by the same detection pass, and only the
+                    // connector has models to choose from.
+                    kind={
+                      entry()
+                        ? {
+                            label: t('agents.installed.connector', 'Assistant connector'),
+                            tone: 'info',
+                          }
+                        : {
+                            label: t('agents.installed.terminalAgent', 'Terminal agent'),
+                            tone: 'neutral',
+                          }
+                    }
+                    meta={agent.version === '' ? undefined : agent.version}
+                    status={
+                      entry()
+                        ? connectorStatus(entry()!.readiness)
+                        : readinessStatus(agent.readiness)
+                    }
+                    detail={connectorDetail(entry())}
+                    // The row is a record: nothing about it is clickable, and
+                    // the only control inside it is the model field. A hover
+                    // that lights the whole row advertises a click it cannot
+                    // deliver.
+                    static
+                    actions={null}
                   />
-                </Show>
-              </div>
-            )}
+                  {/* The ANSWERING choice lives in the connector's own card,
+                      and only where the connector can actually offer models:
+                      a not-installed or not-configured agent has no catalogue
+                      to choose from, and a field with nothing in it is a
+                      control that cannot do what it looks like it does. The
+                      per-agent request is keyed by THIS row's id, so one
+                      agent's saved model can never render in another's card. */}
+                  <Show when={props.rolesClient && ready()}>
+                    {(row) => (
+                      <RolesSection
+                        client={props.rolesClient!}
+                        agentId={agent.id}
+                        models={row().models}
+                      />
+                    )}
+                  </Show>
+                </div>
+              )
+            }}
           </For>
         </div>
       </Show>

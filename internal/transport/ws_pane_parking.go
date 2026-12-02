@@ -122,7 +122,7 @@ func (s *WSServer) commitParking(open *parkingOpen, remoteRx *sessionRx, remote 
 	open.rx.clearSubscriber(conn)
 	open.rx.ring.wake()
 	delete(state.sessions, open.local.ID())
-	state.sessions[remote.ID()] = remote
+	state.addLocked(remote)
 	params.Park = nil
 	record.params = params
 	record.hostedShell = hostedShellOf(remote.ID(), hosted)
@@ -225,7 +225,7 @@ func (s *WSServer) closeParkedPane(paneID string, owner *connState, id session.I
 	for _, ref := range refs {
 		if sess, err := s.registry.Get(ref.ID); err == nil && refOf(sess) == ref {
 			closeErr = errors.Join(closeErr, s.endPaneSession(sess))
-			boundOwner.removeIfSame(sess)
+			boundOwner.retireIfSame(sess, false)
 		}
 	}
 	s.paneMu.Lock()

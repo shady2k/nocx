@@ -44,7 +44,12 @@ async function agentSection(page: Page): Promise<void> {
   await settingsReady(page)
   await expect(page.locator(AGENT_NAV)).toHaveAttribute('data-selected', 'true')
   await expect(page.getByRole('heading', { name: 'Agents on this computer' })).toBeVisible()
-  await expect(page.getByText('Agent check complete.', { exact: true })).toBeVisible()
+  // A finished read is read off the rows: the "check complete" banner is gone
+  // (v0.9.1), and the list stops being busy when the answer lands.
+  await expect(page.getByRole('list', { name: 'Agents on this computer' })).toHaveAttribute(
+    'aria-busy',
+    'false',
+  )
 }
 
 async function backToTerminal(page: Page): Promise<void> {
@@ -141,7 +146,7 @@ test.describe('the assistant reports its agent readiness', () => {
     })
   }
 
-  test('ready: the agent default answers and the chip opens the agent section', async ({
+  test('ready: the agent default answers and the model panel lets you start a new chat', async ({
     page,
   }) => {
     const fake = new FakeOpenAI()
@@ -151,13 +156,18 @@ test.describe('the assistant reports its agent readiness', () => {
     try {
       await openApp(page, await backend.start(configurePiHome(root, fake.baseUrl())))
       const chips = page.locator(CHIPS)
-      await expect(chips).toHaveText(['pi', 'Agent default'])
-      await chips.last().click()
+      await expect(chips).toHaveText(['pi · Agent default'])
+      await chips.click()
+      const panel = page.getByRole('dialog', { name: 'Choose a model' })
+      await expect(panel.getByRole('combobox', { name: 'Filter models…' })).toBeFocused()
+      await expect(panel.getByRole('option', { name: 'Agent default' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+      await expect(panel.getByRole('option', { name: 'Disposable E2E model' })).toBeVisible()
+      await panel.getByRole('button', { name: 'Assistant settings…' }).click()
       await agentSection(page)
-      const pi = page.locator('[data-agent="pi"]')
-      await expect(pi).toContainText('Ready')
-      await expect(pi).toContainText('pi is ready to answer.')
-      await expect(pi).toContainText('Disposable E2E model (nocx-e2e/e2e-model)')
+      await expect(page.locator('[data-agent="pi"]')).toContainText('Ready')
       await backToTerminal(page)
 
       const question = 'Which model is answering?'
@@ -172,6 +182,11 @@ test.describe('the assistant reports its agent readiness', () => {
       const requests = await fake.waitForRequests(before + 1)
       expect(JSON.parse(requests[before].body).model).toBe('e2e-model')
       expect(requests[before].authorization).toBe('Bearer disposable-e2e-key')
+      const newChat = page.getByRole('button', { name: 'New chat', exact: true })
+      await expect(newChat).toBeEnabled()
+      await newChat.click()
+      await expect(newChat).toBeHidden()
+      await expect(chips).toHaveText(['pi · Agent default'])
     } finally {
       backend.stop()
       await fake.stop()

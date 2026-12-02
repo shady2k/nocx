@@ -331,7 +331,7 @@ interface AgentApprovalDialogProps {
  *
  * AND IT SAYS WHERE THE ANSWER CAN BE UNDONE. It used to admit that no surface
  * could withdraw it, which was true when it was written and stopped being true
- * when the Settings page landed (Settings → Agent access, internal/transport's
+ * when the Settings page landed (Settings → Tool access, internal/transport's
  * agentAccess.forget, nocx-6jbad): a person deciding is entitled to know the
  * decision is revisitable, and a dialog that said otherwise would send them to
  * edit agent-approvals.json by hand for no reason.
@@ -393,7 +393,7 @@ export function AgentApprovalDialog(props: AgentApprovalDialogProps) {
             },
             {
               name: 'Lasts',
-              value: 'Until you undo it in Settings → Agent access',
+              value: 'Until you undo it in Settings → Tool access',
               note: 'The answer survives a restart. Undoing it there means the next start of this agent asks again.',
             },
           ]}

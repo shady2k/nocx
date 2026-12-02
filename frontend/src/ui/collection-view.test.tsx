@@ -150,6 +150,21 @@ describe('CollectionRow', () => {
     expect(row?.getAttribute('data-selected')).toBe('true')
     expect(row?.getAttribute('data-focused')).toBe('true')
   })
+  it('marks a row that offers nothing as static, and the stylesheet unlights it', () => {
+    const { container } = render(() => (
+      <CollectionRow info={<span>a</span>} actions={null} static />
+    ))
+    expect(container.querySelector('.ui-collection-row')?.getAttribute('data-static')).toBe('true')
+
+    const css = readFileSync(
+      resolve(process.cwd(), 'src/styles/components/collection-view.css'),
+      'utf8',
+    )
+    // The base hover survives for rows whose actions are separate controls;
+    // a static row overrides it by specificity, never by source order.
+    expect(css).toMatch(/\[data-static='true'\]:hover\s*\{[^}]*background:\s*transparent/s)
+  })
+
   it('keeps hover feedback on every row while the cursor marks only activatable rows', () => {
     const css = readFileSync(
       resolve(process.cwd(), 'src/styles/components/collection-view.css'),

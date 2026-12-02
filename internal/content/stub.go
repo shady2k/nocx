@@ -641,3 +641,11 @@ func (s *layoutStub) ClearWindow(_ context.Context) error {
 	s.log.Info("content stub: LayoutRepository.ClearWindow")
 	return ErrNotImplemented
 }
+
+func (*ledgerStub) AgentChat(_ context.Context, anchor, _ string) (AgentChat, error) {
+	return AgentChat{Conversation: anchor}, nil
+}
+
+func (*ledgerStub) SetAgentChat(context.Context, string, string, AgentChat) error {
+	return ErrNotImplemented
+}

@@ -68,6 +68,14 @@
 .ui-collection-row:hover {
   background: color-mix(in srgb, white, transparent 97%);
 }
+
+/* A row that does nothing anywhere stays unlit under the pointer: its own
+   controls (a field, a badge) are the only things to act on, so a hover
+   highlight on the row would advertise a click the row cannot deliver. It
+   overrides the base hover by specificity, never by source order. */
+.ui-collection-row[data-static='true']:hover {
+  background: transparent;
+}
 /* Selected-row variance: the recall overlay (design §8.10) highlights the
    row it is previewing in the editor. A typed data-* on the kit row, so the
    highlight lives with the component, not in a surface's rules. */

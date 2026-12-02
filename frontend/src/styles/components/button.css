@@ -147,6 +147,17 @@
   padding-block: 0;
 }
 
+/* A trailing icon keeps its seat when the label ellipsises. */
+.ui-button[data-size='sm'][data-truncate='true'][data-trailing-icon='true'] {
+  display: inline-flex;
+}
+
+.ui-button[data-trailing-icon='true'] > .ui-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── Disabled — was dead code as button.kit-scope:disabled (§3.6) ───── */
 
 .ui-button:disabled {

@@ -283,9 +283,10 @@ const HISTORY_DECLS: Declaration[] = [
 // rather than the assertion, which is a slow way to learn it.
 const GROUPS: SettingsGroup[] = [
   { id: 'assistant', title: 'Assistant', order: 0 },
-  { id: 'vault', title: 'Vault', order: 1 },
-  { id: 'application', title: 'Application', order: 2 },
-  { id: 'developer', title: 'Developer', order: 3 },
+  { id: 'terminal-agents', title: 'Terminal agents', order: 1 },
+  { id: 'vault', title: 'Vault', order: 2 },
+  { id: 'application', title: 'Application', order: 3 },
+  { id: 'developer', title: 'Developer', order: 4 },
 ]
 
 // jsdom implements neither, and the settings Page reaches for both.

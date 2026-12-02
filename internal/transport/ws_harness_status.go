@@ -19,10 +19,11 @@ type harnessStatusResult struct {
 	Message   *string          `json:"message"`
 }
 type harnessAnswering struct {
-	Ready   bool    `json:"ready"`
-	Reason  *string `json:"reason"`
-	AgentID *string `json:"agentId"`
-	Model   *string `json:"model"`
+	Ready      bool    `json:"ready"`
+	Reason     *string `json:"reason"`
+	AgentID    *string `json:"agentId"`
+	Model      *string `json:"model"`
+	ChatActive bool    `json:"chatActive,omitempty"`
 }
 
 // validateHarnessStatusRaw keeps no params as the new-conversation query.
@@ -59,15 +60,12 @@ func (h agentHandlers) handleHarnessStatus(ctx context.Context, req jsonrpcReque
 	conversation := ""
 	if params.SessionID != "" {
 		sid := session.ID(params.SessionID)
-		if !h.state.has(sid) {
+		sess, ok := h.state.get(sid)
+		if !ok {
 			_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: unknown sessionId"})
 			return
 		}
-		sess, _ := h.state.get(sid)
-		conversation = params.SessionID
-		if pane := sess.PaneID(); pane != "" {
-			conversation = pane
-		}
+		conversation = chatAnchor(sid, sess.PaneID())
 	}
 	result := harnessStatusResult{}
 	refuse := func(reason, message string) { result.Answering.Reason = &reason; result.Message = &message }
@@ -75,23 +73,31 @@ func (h agentHandlers) handleHarnessStatus(ctx context.Context, req jsonrpcReque
 		refuse("unavailable", "Choose an available agent in Settings")
 	} else {
 		result.Answering.AgentID = &h.harnessID
-		// An omitted session describes a new conversation; otherwise use its pin.
-		model, err := h.answeringModel(ctx, conversation)
+		chat, err := h.agentChat(ctx, conversation)
+		var model string
+		if err == nil {
+			model, result.Answering.ChatActive, err = h.answeringModel(ctx, chat)
+		}
+		if model != "" {
+			result.Answering.Model = &model
+		}
 		if err != nil {
 			reason := "unavailable"
 			if errors.Is(err, profile.ErrRoleModelGone) {
 				reason = "model-gone"
 				// Keep the removed choice visible rather than showing the agent's default.
-				_ = h.configOp.Run(ctx, func(_ context.Context, svc capability.ConfigService) error {
-					assignments, loadErr := svc.ListRoleAssignments()
-					for _, assignment := range assignments {
-						if assignment.Role == profile.RoleAnswering && assignment.AgentID == h.harnessID {
-							result.Answering.Model = &assignment.Model
-							break
+				if model == "" && h.configOp != nil {
+					_ = h.configOp.Run(ctx, func(_ context.Context, svc capability.ConfigService) error {
+						assignments, loadErr := svc.ListRoleAssignments()
+						for _, assignment := range assignments {
+							if assignment.Role == profile.RoleAnswering && assignment.AgentID == h.harnessID {
+								result.Answering.Model = &assignment.Model
+								break
+							}
 						}
-					}
-					return loadErr
-				})
+						return loadErr
+					})
+				}
 				refuse(reason, fmt.Sprint(err))
 			} else {
 				// Catalogue discovery can fail because the agent is absent or not
@@ -106,9 +112,6 @@ func (h agentHandlers) handleHarnessStatus(ctx context.Context, req jsonrpcReque
 				}
 			}
 		} else {
-			if model != "" {
-				result.Answering.Model = &model
-			}
 			var ready agentharness.Readiness
 			if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
 				ready = checker.ReadinessForModel(ctx, model)

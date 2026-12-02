@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { NameColourDraft } from './name-colour-dialog'
-import { resetSessionCounter, mountPaneManager } from './test-support/panes-fixtures'
+import {
+  resetSessionCounter,
+  mountPaneManager,
+  disposeMountedPaneManagers,
+} from './test-support/panes-fixtures'
 import { HorizontalTabStrip, VerticalTabStrip } from './tab-strip'
 
 // A window is a VIEWPORT, not a container (tabs/panes design §10): it shows
@@ -67,6 +71,12 @@ describe('the window shows one workspace at a time (nocx-isoph.5)', () => {
     workspaceEditMock.mockResolvedValue({ name: 'refactor-auth', colour: 'blue' })
     tabEditMock.mockResolvedValue({ name: 'refactor-auth', colour: null })
     showConfirmMock.mockResolvedValue(true)
+  })
+
+  // Every case mounts a window; none of them should outlive it, or its
+  // content's settle backstop stays pending past the environment (nocx-gd87c).
+  afterEach(() => {
+    disposeMountedPaneManagers()
   })
 
   /** One tab in the default workspace, and one workspace of its own beside

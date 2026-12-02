@@ -1330,6 +1330,32 @@ export function makeLayoutStore(backend?: ReturnType<typeof makeLayoutBackend>):
 // DOM setup helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Managers a test has mounted, so that one `afterEach` releases them all
+ *  instead of every case restating its own teardown. */
+const mountedManagers = new Set<{ dispose: () => void }>()
+
+/**
+ * REGISTER A MANAGER FOR THE FILE'S TEARDOWN.
+ *
+ * `mountPaneManager` calls this itself; a test that builds one by hand (to
+ * drive a mount failure, say) calls it too. It is not optional bookkeeping:
+ * a manager left alive holds a three-second settle backstop and a
+ * work-finished window, and one of those firing after the jsdom environment
+ * has gone is `ReferenceError: document is not defined` — the crash in
+ * `src/panes.test.ts` (nocx-gd87c).
+ */
+export function trackPaneManager<T extends { dispose: () => void }>(manager: T): T {
+  mountedManagers.add(manager)
+  return manager
+}
+
+/** Release every manager registered since the last call. One per test file,
+ *  from its `afterEach`. */
+export function disposeMountedPaneManagers(): void {
+  for (const manager of mountedManagers) manager.dispose()
+  mountedManagers.clear()
+}
+
 /** Create the bare bar + panes container elements and append them to body. */
 export function setupTabBarDOM(): { bar: HTMLElement; panes: HTMLElement } {
   document.body.innerHTML = ''
@@ -1407,7 +1433,7 @@ export async function mountPaneManager(
   return {
     bar,
     panes,
-    manager,
+    manager: trackPaneManager(manager),
     client: c,
     clipboard: cb,
     gate: g,

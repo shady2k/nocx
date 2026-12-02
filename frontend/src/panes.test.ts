@@ -3,6 +3,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import {
   resetSessionCounter,
   mountPaneManager,
+  trackPaneManager,
+  disposeMountedPaneManagers,
   makeClient,
   makeSession,
   childOf,
@@ -197,6 +199,18 @@ describe('PaneManager', () => {
     vi.clearAllMocks()
   })
 
+  // A WINDOW PER CASE, RELEASED EVERY TIME (nocx-gd87c).
+  //
+  // Without this, each case left its manager alive: an unclosed pane keeps
+  // its content mounted, and TerminalContent's three-second settle backstop
+  // then fires after the environment has gone — a strip computation inserting
+  // into a `document` that no longer exists, reported by CI as an unhandled
+  // `ReferenceError`. The manager's own `dispose` is what cancels it; this
+  // hook is what calls it for every case, so no test has to remember.
+  afterEach(() => {
+    disposeMountedPaneManagers()
+  })
+
   // ── opening a tab creates a session and a pane ────────────────────────
 
   it('constructing a PaneManager creates no tab and mounts nothing', async () => {
@@ -224,6 +238,7 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
 
     expect(bar.querySelectorAll('.nocx-tab').length).toBe(0)
 
@@ -1716,6 +1731,7 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
     // Open the initial tab explicitly — the constructor mounts nothing.
     // Don't await: openInitialPane returns the _initialPaneReady promise;
     // we assert the rejection through that same promise below.
@@ -1790,6 +1806,7 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
     void manager.openInitialPane()
     await expect(manager.initialPaneReady).rejects.toThrow('initial pane failed to start')
 
@@ -4280,5 +4297,75 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
       realClient.close()
       vi.unstubAllGlobals()
     }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A WINDOW THAT IS GONE RELEASES EVERYTHING IT HELD (nocx-gd87c)
+//
+// `ci-frontend` reported `ReferenceError: document is not defined` coming out
+// of `src/panes.test.ts` after every test in it had passed: the file mounted a
+// manager per case and never released one, so a terminal's three-second settle
+// backstop was still pending when the jsdom environment went away, and the
+// strip's Solid computation then tried to insert into a document that no
+// longer existed.
+//
+// The teardown is `PaneManager.dispose`, and these cases are about the two
+// halves of it that a guard alone would not give: the strip's rendered root
+// goes, and each pane is released through the content that owns its timers.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('a disposed manager releases the window (nocx-gd87c)', () => {
+  /** A content whose disposal the test can see, so "the manager released the
+   *  pane" is asserted at the object that owns the timers rather than at the
+   *  DOM the manager also removes. */
+  class DisposableContent extends BasePaneContent {
+    disposed = false
+    async mount(): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    override dispose(): void {
+      this.disposed = true
+    }
+  }
+
+  it('closes its panes, empties the strip and takes its shortcut with it', async () => {
+    const { manager, bar, panes } = await mountPaneManager()
+    expect(panes.querySelectorAll('.pane')).toHaveLength(1)
+    expect(bar.querySelectorAll('.nocx-tab')).toHaveLength(1)
+
+    manager.dispose()
+
+    expect(manager.paneCount).toBe(0)
+    expect(panes.querySelectorAll('.pane')).toHaveLength(0)
+    // The row is gone from the DOM, not merely ignored by a mounted guard:
+    // the strip's Solid root was released.
+    expect(bar.querySelectorAll('.nocx-tab')).toHaveLength(0)
+    // The shortcut is a window listener, not a field. A disposed manager that
+    // kept it opens a tab in a window that is no longer there.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }))
+    expect(manager.paneCount).toBe(0)
+  })
+
+  it('releases each pane through the content that owns its timers', async () => {
+    const { manager } = await mountPaneManager()
+    const content = new DisposableContent()
+    manager.openPane(content, {
+      surfaceType: SURFACE_TERMINAL,
+      singletonKey: null,
+      restoreDescriptor: { type: 'local' },
+      supportsAttention: true,
+      defaultTitle: '',
+    })
+    expect(content.disposed).toBe(false)
+
+    manager.dispose()
+
+    expect(content.disposed).toBe(true)
+  })
+
+  it('is idempotent', async () => {
+    const { manager } = await mountPaneManager()
+    manager.dispose()
+    expect(() => manager.dispose()).not.toThrow()
   })
 })

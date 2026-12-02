@@ -235,6 +235,10 @@ const MAX_DRAWN_DEPTH = 6
 export interface TabStrip {
   readonly orientation: Orientation
   mount(container: HTMLElement): void
+  /** Release the root `mount` rendered and everything it registered. After
+   *  it, the strip is inert: the next `mount` renders a fresh root, and every
+   *  call in between draws nothing. */
+  unmount(): void
   addPane(tab: PaneView): void
   refreshPane(tab: PaneView): void
   removePane(paneId: number): void
@@ -390,6 +394,33 @@ abstract class TabStripBase implements TabStrip {
 
   /** Subclasses set up container attributes (class, aria). */
   protected abstract setupContainer(container: HTMLElement): void
+
+  /**
+   * RELEASE THE SOLID ROOT AND EVERY LISTENER IT REGISTERED.
+   *
+   * `mount` renders a root into the host and hangs the tablist's keydown,
+   * the freeze gesture's two window listeners and its release timer off it.
+   * None of that felt a need to end while the window lived, so nothing
+   * unwound it: `replaceStrip` cleared the host's children and left the root
+   * subscribed to signals nobody would read, and a test file that mounts a
+   * strip per case left one root per case behind. A root that is still
+   * subscribed when the environment's `document` goes away is exactly how a
+   * Solid computation comes to insert into it afterwards — the ReferenceError
+   * in `src/panes.test.ts` (nocx-gd87c).
+   *
+   * Idempotent, and `mount` may follow it: production replaces a strip with a
+   * new instance, and the order of the two calls is not a caller's business.
+   */
+  unmount(): void {
+    if (!this.mounted) return
+    this.mounted = false
+    this.endWidthFreeze()
+    this.frozenTabs = null
+    this.container?.removeEventListener('keydown', this.onTablistKeydown)
+    this.container = null
+    this.dispose?.()
+    this.dispose = null
+  }
 
   mount(container: HTMLElement): void {
     if (this.mounted) return
@@ -1244,13 +1275,20 @@ abstract class TabStripBase implements TabStrip {
     this.releaseWidthsTimer = setTimeout(this.releaseTabWidths, 5000)
   }
 
-  private readonly releaseTabWidths = (): void => {
+  /** Drop the gesture's listeners and its fallback timer, touching no row.
+   *  `unmount` uses this rather than `releaseTabWidths` because a teardown
+   *  must not schedule the release a later task would do. */
+  private endWidthFreeze(): void {
     window.removeEventListener('mouseup', this.releaseTabWidths, true)
     window.removeEventListener('pointercancel', this.releaseTabWidths, true)
     if (this.releaseWidthsTimer !== null) {
       clearTimeout(this.releaseWidthsTimer)
       this.releaseWidthsTimer = null
     }
+  }
+
+  private readonly releaseTabWidths = (): void => {
+    this.endWidthFreeze()
     const held = this.frozenTabs
     if (held === null) return
     this.frozenTabs = null

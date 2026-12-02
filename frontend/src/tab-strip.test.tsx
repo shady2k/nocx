@@ -2,9 +2,20 @@
 import { describe, expect, it, afterEach } from 'vitest'
 import { cleanup } from '@solidjs/testing-library'
 import { HorizontalTabStrip, VerticalTabStrip } from './tab-strip'
-import type { PaneView } from './tab-strip'
+import type { PaneView, TabStrip } from './tab-strip'
+
+/** Strips this file mounted, released by the hook below. A Solid root left
+ *  mounted past its case is one computation that can still run against the
+ *  environment after it has gone (nocx-gd87c). */
+const mountedStrips: TabStrip[] = []
+
+function mountStrip(strip: TabStrip, container: HTMLElement): void {
+  mountedStrips.push(strip)
+  strip.mount(container)
+}
 
 afterEach(() => {
+  for (const strip of mountedStrips.splice(0)) strip.unmount()
   cleanup()
   document.body.innerHTML = ''
 })
@@ -34,7 +45,7 @@ function setupVerticalStrip(): {
   const container = document.createElement('div')
   container.id = 'vertical-tabstrip'
   document.body.appendChild(container)
-  strip.mount(container)
+  mountStrip(strip, container)
   return { strip, container }
 }
 
@@ -305,7 +316,7 @@ describe('the snippets action (nocx-d346)', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     const presses = pressesOf(strip)
 
     const row = snippetsRow()
@@ -353,7 +364,7 @@ describe('the new-note row', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     let presses = 0
     strip.onNewNote = () => (presses += 1)
 
@@ -549,7 +560,7 @@ describe('the actions hold the row still (nocx-4y82c.1.26)', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     const first = makePane(1, '~', '')
     const second = makePane(2, '~', '')
     strip.addPane(first)
@@ -594,5 +605,47 @@ describe('the actions hold the row still (nocx-4y82c.1.26)', () => {
     actions!.dispatchEvent(new Event('pointerleave'))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(tabs[0].style.width).toBe('')
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A STRIP THAT IS GONE DRAWS NOTHING (nocx-gd87c)
+//
+// `mount` renders a Solid root into the host and hangs three listeners and a
+// release timer off it. Nothing unwound them, so a strip replaced by the
+// placement setting — or one a test file mounted per case — stayed subscribed
+// after its host had been cleared, which is how a store update came to run a
+// Solid computation against a document that no longer existed.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('an unmounted strip releases everything it held (nocx-gd87c)', () => {
+  it('takes its rows and its gesture listeners with it', () => {
+    const strip = new HorizontalTabStrip()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountStrip(strip, container)
+    const pane = makePane(1, '~', '')
+    strip.addPane(pane)
+    expect(container.querySelectorAll('.nocx-tab')).toHaveLength(1)
+
+    // A pointer on the actions leaves a release timer and two window
+    // listeners behind, and they used to outlive the strip.
+    const actions = container.querySelector<HTMLElement>('.tabstrip-actions')
+    expect(actions).not.toBeNull()
+    actions!.dispatchEvent(new Event('pointerenter'))
+
+    strip.unmount()
+
+    // The root is gone, not merely fenced off by a mounted guard: nothing the
+    // strip drew is left in its host.
+    expect(container.innerHTML).toBe('')
+    // And a later update has nowhere to go.
+    strip.addPane(makePane(2, '~', ''))
+    strip.refreshPane({ ...pane, title: 'a title that arrives after the window' })
+    strip.setActive(2)
+    expect(container.innerHTML).toBe('')
+
+    // The gesture's own release finds nothing left to restore.
+    window.dispatchEvent(new Event('mouseup'))
+    expect(container.innerHTML).toBe('')
   })
 })

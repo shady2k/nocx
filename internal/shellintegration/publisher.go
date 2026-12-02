@@ -603,10 +603,10 @@ func (p *Publisher) rel(path string) string {
 // Fail-open contract: any error leaves the previous activation untouched
 // and the next attempt converges with no manual cleanup.
 func (p *Publisher) Publish(bundle Bundle) (PublishResult, error) {
-	return p.publishBundle(bundle, (*Publisher).publish)
+	return p.publishBundle(bundle, false)
 }
 
-func (p *Publisher) publishBundle(bundle Bundle, execute func(*Publisher, Bundle) (PublishResult, error)) (res PublishResult, err error) {
+func (p *Publisher) publishBundle(bundle Bundle, retireLegacy bool) (res PublishResult, err error) {
 	if verr := validateBundle(bundle); verr != nil {
 		// Nothing exists yet: the wrapped error is all the caller needs.
 		return PublishResult{}, fmt.Errorf("shellintegration: publisher: invalid bundle: %w", verr)
@@ -618,7 +618,7 @@ func (p *Publisher) publishBundle(bundle Bundle, execute func(*Publisher, Bundle
 	// boundary — a saved session and a typed session, or a second instance
 	// of the application, race across processes, and the remote lock is
 	// the only authoritative arbiter (§6.3).
-	flight, leader := joinPublishFlight(p.fs, p.root, bundle)
+	flight, leader := joinPublishFlight(p.fs, p.root, bundle, retireLegacy)
 	if !leader {
 		return p.awaitPublishFlight(flight)
 	}
@@ -636,14 +636,14 @@ func (p *Publisher) publishBundle(bundle Bundle, execute func(*Publisher, Bundle
 			p.log.Debug("shellintegration: publish joined local waiters", "waiters", joined, "root", p.root)
 		}
 	}()
-	res, err = execute(p.attempt(), bundle)
+	res, err = p.attempt().publish(bundle, retireLegacy)
 	return res, err
 }
 
 // publish is one attempt, on the clone attempt() returned.
-func (p *Publisher) publish(bundle Bundle) (res PublishResult, err error) {
+func (p *Publisher) publish(bundle Bundle, retireLegacy bool) (res PublishResult, err error) {
 	defer p.reportAttempt(bundle)
-	created, err := p.prepareRoot()
+	created, children, err := p.prepareRoot()
 	if err != nil {
 		return PublishResult{}, err
 	}
@@ -671,6 +671,19 @@ func (p *Publisher) publish(bundle Bundle) (res PublishResult, err error) {
 	}
 	defer release()
 
+	res, err = p.publishLocked(bundle)
+	if err == nil && retireLegacy {
+		// A legacy target's temp must stay protected from the next publish's
+		// staging sweep until the atomic rename. Reuse the root listing to
+		// avoid probing the fixed targets on hosts that never installed them.
+		if err = p.retireLegacyTargets(children, res.Generation); err != nil {
+			return res, fmt.Errorf("retire legacy remote loader: %w", err)
+		}
+	}
+	return res, err
+}
+
+func (p *Publisher) publishLocked(bundle Bundle) (PublishResult, error) {
 	// The launch carrier is reconciled BEFORE the version check, and that
 	// order is the whole of nocx-carrier: the check below skips everything
 	// that follows it whenever the manifest already names this version or a
@@ -716,7 +729,7 @@ func (p *Publisher) publish(bundle Bundle) (res PublishResult, err error) {
 		return PublishResult{}, merr
 	}
 
-	res = PublishResult{Published: true, Generation: bundle.generation(), Version: bundle.Version}
+	res := PublishResult{Published: true, Generation: bundle.generation(), Version: bundle.Version}
 	p.cleanupOrphans(res.Generation)
 	p.log.Info("shellintegration: published", "version", bundle.Version, "generation", res.Generation)
 	return res, nil
@@ -794,11 +807,13 @@ type publishFlight struct {
 // have the same ~/.nocx path, and joining them would report to one host a
 // publish that only ever reached the other. The digest is part of the
 // identity because §6.3 bounds commits per content digest: two different
-// bundles must not be collapsed into one attempt.
+// bundles must not be collapsed into one attempt. A remote publish also
+// includes legacy retirement, so a plain publish cannot stand in for it.
 type publishFlightKey struct {
-	fs     FS
-	root   string
-	digest string
+	fs           FS
+	root         string
+	digest       string
+	retireLegacy bool
 }
 
 var publishFlights = struct {
@@ -811,11 +826,11 @@ var publishFlights = struct {
 // comparable cannot be a map key and therefore cannot be identified: such a
 // caller leads its own attempt rather than being joined to somebody else's,
 // which loses the optimisation and keeps the guarantee.
-func joinPublishFlight(fsys FS, root string, bundle Bundle) (*publishFlight, bool) {
+func joinPublishFlight(fsys FS, root string, bundle Bundle, retireLegacy bool) (*publishFlight, bool) {
 	if fsys == nil || !reflect.TypeOf(fsys).Comparable() {
 		return nil, true
 	}
-	key := publishFlightKey{fs: fsys, root: root, digest: bundleDigest(bundle)}
+	key := publishFlightKey{fs: fsys, root: root, digest: bundleDigest(bundle), retireLegacy: retireLegacy}
 	publishFlights.mu.Lock()
 	defer publishFlights.mu.Unlock()
 	if f, ok := publishFlights.m[key]; ok {
@@ -961,7 +976,7 @@ func (p *Publisher) Uninstall() (UninstallResult, error) { return p.attempt().un
 
 func (p *Publisher) uninstall() (UninstallResult, error) {
 	var res UninstallResult
-	if _, err := p.prepareRoot(); err != nil {
+	if _, _, err := p.prepareRoot(); err != nil {
 		return res, err
 	}
 	release, err := p.acquireLock()
@@ -1043,8 +1058,9 @@ func (p *Publisher) classifyForUninstall(path string, mf ManifestFile) (remove, 
 // recognisably ours. An existing root that is not ours is refused outright:
 // it is never modified and never has its mode changed (design §4.1). The
 // bool reports whether THIS call created the root — the caller uses it to
-// decide whether a failed publish may sweep the empty root back.
-func (p *Publisher) prepareRoot() (created bool, err error) {
+// decide whether a failed publish may sweep the empty root back. The
+// listing is also available to the remote legacy cleanup.
+func (p *Publisher) prepareRoot() (bool, []fs.FileInfo, error) {
 	info, err := p.fs.Lstat(p.root)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -1052,41 +1068,41 @@ func (p *Publisher) prepareRoot() (created bool, err error) {
 		if mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
 			// fs.ErrExist is a concurrent publisher winning the create
 			// race; the root then belongs to the winner, not to us.
-			return false, boundaryErr("mkdir", p.root, mkErr)
+			return false, nil, boundaryErr("mkdir", p.root, mkErr)
 		}
 		// No marker check applies to a root we just created (or that the
 		// winner of the race created — an empty root cannot hold foreign
 		// data, and accepting it is what lets a crashed first publish
 		// converge with no manual cleanup).
-		return mkErr == nil, nil
+		return mkErr == nil, nil, nil
 	case err != nil:
-		return false, boundaryErr("lstat", p.root, err)
+		return false, nil, boundaryErr("lstat", p.root, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return false, &SymlinkError{Path: p.root}
+		return false, nil, &SymlinkError{Path: p.root}
 	}
 	if !info.IsDir() {
-		return false, &PublishError{Op: "lstat", Path: p.root, Err: fmt.Errorf("exists and is not a directory")}
+		return false, nil, &PublishError{Op: "lstat", Path: p.root, Err: fmt.Errorf("exists and is not a directory")}
 	}
 	names, err := p.fs.ReadDir(p.root)
 	if err != nil {
-		return false, boundaryErr("readdir", p.root, err)
+		return false, nil, boundaryErr("readdir", p.root, err)
 	}
 	// An empty root is accepted: it cannot hold foreign data, and a crashed
 	// first publish leaves exactly this — a root created but never
 	// populated. Refusing it would strand every later attempt (design §4:
 	// convergence with no manual cleanup).
 	if len(names) == 0 {
-		return false, nil
+		return false, nil, nil
 	}
 	for _, n := range names {
 		for _, m := range ourMarkers {
 			if n.Name() == m {
-				return false, nil // recognisably ours
+				return false, names, nil // recognisably ours
 			}
 		}
 	}
-	return false, &ForeignRootError{Path: p.root}
+	return false, nil, &ForeignRootError{Path: p.root}
 }
 
 // ensureBaseDirs creates tmp/ and integration/ under the root if absent.
@@ -1237,8 +1253,6 @@ func (p *Publisher) releaseLock(lockDir, noncePath string) func() {
 	}
 }
 
-const reasonAlreadyInstalled = "already-installed"
-
 // checkInstalled compares the requested bundle with the committed manifest.
 // The writer calls it under the destination lock. It reports skip=true
 // when nothing must be published: the installed manifest is newer (same
@@ -1272,7 +1286,7 @@ func (p *Publisher) checkInstalled(bundle Bundle) (PublishResult, bool, error) {
 	// which is what lets a person's record change the wrapped set without the
 	// publisher reading a digest as a version going backwards.
 	if m.Protocol == bundle.Protocol && m.Generation == bundle.generation() {
-		return PublishResult{Generation: m.Generation, Version: m.Version, Reason: reasonAlreadyInstalled}, true, nil
+		return PublishResult{Generation: m.Generation, Version: m.Version, Reason: "already-installed"}, true, nil
 	}
 	return PublishResult{}, false, nil
 }

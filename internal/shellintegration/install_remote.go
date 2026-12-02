@@ -1,15 +1,10 @@
 package shellintegration
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"path"
 )
-
-const reasonRemoteCurrent = "remote-current"
 
 // EnsureInstalledRemote publishes the integration bundle through an injected
 // filesystem carrier. The composition root owns adapting SSH/SFTP to FS, so
@@ -52,105 +47,16 @@ func (s *Impl) EnsureInstalledOverPipe(_ context.Context, fs FS, remoteHome stri
 func (s *Impl) publishRemote(fs FS, remoteHome, event string) error {
 	root := path.Join(remoteHome, dirName)
 	publisher := NewPublisher(s.log, fs, root)
-	res, err := publisher.publishBundle(launchBundle(s.agentNames()), (*Publisher).publishWithRemoteCheck)
+	res, err := publisher.publishBundle(launchBundle(s.agentNames()), true)
 	if err != nil {
 		s.log.Info("remote bundle publish refused",
 			"root", root, "error", err)
 		return fmt.Errorf("shellintegration: remote publish: %w", err)
 	}
-	// Retirement is separate from manifest activation: an inert target cannot
-	// create a mixed generation, and failure does not invalidate a committed
-	// bundle. A fresh bounded attempt gives this fixed-size cleanup its own
-	// deadline rather than inheriting time spent publishing the bundle.
-	if res.Reason != reasonRemoteCurrent {
-		if err := publisher.attempt().retireLegacyScripts(res.Generation); err != nil {
-			return fmt.Errorf("shellintegration: retire legacy remote loader: %w", err)
-		}
-	}
 	s.log.Info(event,
 		"root", root, "version", res.Version, "generation", res.Generation,
 		"published", res.Published, "reason", res.Reason)
 	return nil
-}
-
-func (p *Publisher) publishWithRemoteCheck(bundle Bundle) (PublishResult, error) {
-	if res, current := p.currentRemoteBundle(bundle); current {
-		return res, nil
-	}
-	return p.publish(bundle)
-}
-
-// currentRemoteBundle recognizes an installed generation that needs neither
-// publication nor cleanup. Every observation comes from this open's remote
-// filesystem, so a change of connection, generation or on-disk state cannot
-// reuse an earlier result. Any uncertainty goes through the locked publisher.
-func (p *Publisher) currentRemoteBundle(bundle Bundle) (PublishResult, bool) {
-	root, err := p.fs.Lstat(p.root)
-	if err != nil || !root.IsDir() || root.Mode().Perm() != 0o700 {
-		return PublishResult{}, false
-	}
-
-	// Use the root listing for the child types and legacy targets. Each
-	// entry has lstat semantics, so checking it here also avoids following
-	// symlinks into the staging directory or the carrier.
-	children, err := p.fs.ReadDir(p.root)
-	if err != nil {
-		return PublishResult{}, false
-	}
-	var carrier fs.FileInfo
-	var staging, generations bool
-	for _, child := range children {
-		name := child.Name()
-		if _, legacy := scripts[name]; legacy || name == lockName {
-			return PublishResult{}, false
-		}
-		switch name {
-		case launchName:
-			carrier = child
-		case tmpName:
-			staging = child.IsDir()
-		case integrationDir:
-			generations = child.IsDir()
-		}
-	}
-
-	if !staging || !generations || carrier == nil || !carrier.Mode().IsRegular() || carrier.Mode().Perm() != 0o700 {
-		return PublishResult{}, false
-	}
-	payload, hasCarrier := bundle.file(launchName)
-	if !hasCarrier || carrier.Size() != int64(len(payload.Data)) {
-		return PublishResult{}, false
-	}
-	carrierBytes, err := p.fs.ReadFile(p.join(launchName))
-	if err != nil || !bytes.Equal(carrierBytes, payload.Data) {
-		return PublishResult{}, false
-	}
-
-	tmp, err := p.fs.ReadDir(p.join(tmpName))
-	if err != nil || len(tmp) != 0 {
-		return PublishResult{}, false
-	}
-	entries, err := p.fs.ReadDir(p.join(integrationDir))
-	if err != nil || len(entries) > 2 {
-		return PublishResult{}, false
-	}
-	for _, entry := range entries {
-		if entry.Name() == bundle.generation() && entry.IsDir() {
-			// Read the activation pointer last. The launcher still proves
-			// the hashes and modes of the active generation before sourcing it.
-			installed, _, err := p.checkInstalled(bundle)
-			if err == nil && installed.Reason == reasonAlreadyInstalled {
-				// A writer may have arrived since we listed the root.
-				if _, err := p.fs.Lstat(p.join(lockName)); !errors.Is(err, fs.ErrNotExist) {
-					return PublishResult{}, false
-				}
-				installed.Reason = reasonRemoteCurrent
-				return installed, true
-			}
-			break
-		}
-	}
-	return PublishResult{}, false
 }
 
 // GetRemoteHome asks the remote host where the account's home is, through an

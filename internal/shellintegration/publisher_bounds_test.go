@@ -304,7 +304,7 @@ func TestSingleflightJoinsConcurrentCalls(t *testing.T) {
 	}
 	// Join as one more caller to observe the count, then release the
 	// leader once every waiter is in.
-	flight, leader := joinPublishFlight(pub.fs, pub.root, prodBundle("39"))
+	flight, leader := joinPublishFlight(pub.fs, pub.root, prodBundle("39"), false)
 	if leader {
 		t.Fatal("the observer became the leader: no flight was in progress")
 	}
@@ -348,27 +348,27 @@ func TestSingleflightDoesNotJoinDifferentDestinations(t *testing.T) {
 	if bundleDigest(a) == bundleDigest(b) {
 		t.Fatal("two versions hashed to one digest")
 	}
-	fa, leaderA := joinPublishFlight(pub.fs, pub.root, a)
+	fa, leaderA := joinPublishFlight(pub.fs, pub.root, a, false)
 	if !leaderA {
 		t.Fatal("the first call must lead")
 	}
-	if _, leader := joinPublishFlight(pub.fs, pub.root, b); !leader {
+	if _, leader := joinPublishFlight(pub.fs, pub.root, b, false); !leader {
 		t.Error("a different content digest was joined to another bundle's flight")
 	}
-	if _, leader := joinPublishFlight(pub.fs, pub.root+"-other", a); !leader {
+	if _, leader := joinPublishFlight(pub.fs, pub.root+"-other", a, false); !leader {
 		t.Error("a different root was joined to another destination's flight")
 	}
 	other := newCountingFS(NewOSFS())
-	if _, leader := joinPublishFlight(other, pub.root, a); !leader {
+	if _, leader := joinPublishFlight(other, pub.root, a, false); !leader {
 		t.Error("a different seam value was joined to another destination's flight")
 	}
 	_ = fa.finish(PublishResult{}, nil)
 	// And the same call joins.
-	fb, leaderB := joinPublishFlight(pub.fs, pub.root, a)
+	fb, leaderB := joinPublishFlight(pub.fs, pub.root, a, false)
 	if !leaderB {
 		t.Fatal("after the leader finished, the next call must lead")
 	}
-	if _, leader := joinPublishFlight(pub.fs, pub.root, a); leader {
+	if _, leader := joinPublishFlight(pub.fs, pub.root, a, false); leader {
 		t.Error("an identical call was not joined to the flight in progress")
 	}
 	_ = fb.finish(PublishResult{}, nil)
@@ -959,7 +959,7 @@ func TestPanickingLeaderReleasesItsWaiters(t *testing.T) {
 		defer wg.Done()
 		_, waiterErr = waiter.Publish(prodBundle("39"))
 	}()
-	flight, isLeader := joinPublishFlight(fsys, root, prodBundle("39"))
+	flight, isLeader := joinPublishFlight(fsys, root, prodBundle("39"), false)
 	if isLeader {
 		t.Fatal("the observer became the leader: no flight was in progress")
 	}

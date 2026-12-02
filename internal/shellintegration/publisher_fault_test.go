@@ -549,7 +549,7 @@ func TestConcurrentPublishSameVersion(t *testing.T) {
 	go publish(1)
 	// Join as one more waiter to observe the count, and release the leader
 	// only once the second caller is in.
-	flight, isLeader := joinPublishFlight(fsys, root, b)
+	flight, isLeader := joinPublishFlight(fsys, root, b, false)
 	if isLeader {
 		t.Fatal("the observer became the leader: no flight was in progress")
 	}

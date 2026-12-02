@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render, screen, fireEvent, cleanup } from '@solidjs/testing-library'
@@ -60,6 +62,49 @@ describe('Tab — where the session is (nocx-1el2h)', () => {
     expect(mark?.parentElement?.classList.contains('nocx-tab-line')).toBe(true)
     const title = document.querySelector('.nocx-tab-title')
     expect(mark!.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
+// ── The close mark's slot (nocx-ygfkq) ───────────────────────────────────
+// The close button is absolutely positioned over the row and invisible on an
+// inactive tab; the ACTIVE tab reveals it always, so the title has to stop
+// before it. The stylesheet reserves the slot only where the control is
+// shown, and reserves a second one when an adoptable tab adds a save beside
+// the close.
+describe('Tab — the trailing controls', () => {
+  const css = readFileSync(
+    resolve(import.meta.dirname ?? '.', 'styles/components/tab.css'),
+    'utf8',
+  ).replace(/\/\*[\s\S]*?\*\//g, '')
+
+  const ruleFor = (selector: string): string => {
+    const canonical = (v: string) => v.replace(/\s+/g, ' ').trim()
+    for (const block of css.split('}')) {
+      const [head, body] = block.split('{')
+      if (head !== undefined && body !== undefined && body.trim() !== '') {
+        if (head.split(',').map(canonical).includes(canonical(selector))) return body
+      }
+    }
+    throw new Error(`no rule for ${selector}`)
+  }
+
+  it('reserves the close slot on the active tab only', () => {
+    expect(ruleFor(".tabbar .nocx-tab[aria-selected='true'] .nocx-tab-label")).toMatch(
+      /margin-right:\s*26px/,
+    )
+  })
+
+  it('reserves a second slot when an adoptable tab carries a save too', () => {
+    expect(
+      ruleFor(".tabbar .nocx-tab[aria-selected='true'][data-adoptable] .nocx-tab-label"),
+    ).toMatch(/margin-right:\s*50px/)
+    subject({ adoptable: true })
+    expect(screen.getByRole('tab').hasAttribute('data-adoptable')).toBe(true)
+  })
+
+  it('puts the save beside the close instead of on top of it', () => {
+    // Both controls were `right: 4px`: one drawn over the other.
+    expect(ruleFor('.nocx-tab > .ui-icon-button:not(:last-of-type)')).toMatch(/right:\s*28px/)
   })
 })
 

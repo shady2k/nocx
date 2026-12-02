@@ -23,5 +23,12 @@ export function connectionLabel(name: string | undefined, host: string): string 
   // separator for a connection whose name field was left blank.
   const chosen = name?.trim() ?? ''
   if (host === '') return ''
-  return chosen === '' ? host : `${chosen} · ${host}`
+  // A NAME THAT IS THE HOST IS NOT A SECOND FACT (nocx-ygfkq). The owner's
+  // `macmini` connection was saved with its own hostname as its name, so
+  // every surface that says both printed `macmini · macmini` — a tab whose
+  // title is one word twice, and a composer line whose "which connection"
+  // and "which machine" answers are the same word. Comparing them here is
+  // the only place that can: both callers pass the same pair, and neither
+  // can see the other's rendering.
+  return chosen === '' || chosen === host ? host : `${chosen} · ${host}`
 }

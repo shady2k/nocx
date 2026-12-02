@@ -306,6 +306,33 @@
   transition: opacity 0.15s;
 }
 
+/* TWO CONTROLS, TWO SLOTS (nocx-ygfkq). An adoptable tab renders a save
+   button AND a close button, and both were absolutely positioned at
+   `right: 4px` — one control drawn on top of the other, which a person could
+   only see by hovering and then could not tell apart. The row's LAST button
+   is the close (it is the last button the JSX emits), so any button before it
+   is the save and takes the slot to its left. */
+.nocx-tab > .ui-icon-button:not(:last-of-type) {
+  right: 28px;
+}
+
+/* THE SPACE THE MARK NEEDS IS RESERVED WHILE THE MARK IS THERE (nocx-ygfkq).
+   The label's right margin does not keep a slot for the close button, which
+   is right for an inactive row — the control is invisible until hover and
+   reserving for it took 24px from every tab in the strip. It stops being
+   right on the ACTIVE tab, where the close mark is deliberately always
+   visible: the title ellipsised under it and the cross sat on the last
+   letter. So the slot is reserved exactly where the control is shown. */
+.tabbar .nocx-tab[aria-selected='true'] .nocx-tab-label {
+  margin-right: 26px;
+}
+
+/* …and twice over on an adoptable tab, which carries a save beside the
+   close. */
+.tabbar .nocx-tab[aria-selected='true'][data-adoptable] .nocx-tab-label {
+  margin-right: 50px;
+}
+
 /* Visible on hover, on the ACTIVE tab, and on approach by keyboard
    (decision 2026-09-15-terminal-screen-mockup-decision.md §1 item 10: "Keep
    the close button's slot visible for the active tab, hover and

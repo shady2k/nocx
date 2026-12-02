@@ -139,6 +139,18 @@ describe('the degraded-session card', () => {
     expect(pane.querySelector('.nocx-integration-notice')).not.toBeNull()
   })
 
+  // A BAND, NOT A CARD (nocx-ygfkq). The notice heads the pane it is about,
+  // so it takes the kit's band variance: full-bleed, no rounded box and no
+  // air below itself. And its actions sit in the card's own slot — the
+  // Toolbar that used to wrap them drew a second hairline under the buttons,
+  // which nobody asked for and the owner saw as a stray bar.
+  it('is a band, with its actions in the card’s own slot', () => {
+    const { pane } = mount()
+    expect(pane.querySelector('.ui-status-card')?.getAttribute('data-band')).toBe('')
+    expect(pane.querySelector('.ui-status-card__action .ui-toolbar')).toBeNull()
+    expect(pane.querySelector('.ui-status-card__action .ui-button')).not.toBeNull()
+  })
+
   // The owner's composition, measured on the installed build (nocx-aimo):
   // the remedy, the permanent silence, and the close. Details is gone —
   // it was a second surface holding what belongs behind the remedy.
@@ -279,6 +291,10 @@ describe('where the card sits', () => {
     // It never gives up its own height to the terminal: a card squeezed to
     // nothing is the overlay defect wearing a different hat.
     expect(block).toMatch(/flex\s*:\s*0\s+0\s+auto/)
+    // AND IT TAKES NO MARGIN OF ITS OWN (nocx-ygfkq): the card is a band
+    // attached to the pane's top edge, and a surface margin would put it back
+    // in the box it stopped being.
+    expect(block).toMatch(/margin\s*:\s*0/)
   })
 })
 

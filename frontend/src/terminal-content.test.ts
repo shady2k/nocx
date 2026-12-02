@@ -14351,6 +14351,54 @@ describe('a degraded session says so in the product (nocx-dvql, nocx-5uu5)', () 
     }
   })
 
+  // A PLAIN SSH SHELL HAS ONE BANNER ALREADY (nocx-ygfkq). Its head says
+  // `Plain SSH · the host uses a security key · Blocks unavailable` for the
+  // whole life of the shell, and the card repeated the integration half of
+  // that sentence in a second banner above it. Two surfaces for one condition
+  // is how a person learns to skip both.
+  it('raises no card when the backend says the shell is plain ssh', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      publish(client)
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // …and the other order, because the RPC and `pane.connection` travel
+  // separately: the fact can raise the card before the answer arrives.
+  it('takes the card away when the plain answer lands after it', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publish(client)
+      expect(cardIn(tab)).not.toBeNull()
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
   // nocx-wfxz, the owner reversing the once-per-(shell, reason) rule taken in
   // nocx-5uu5: the card used to be recorded as read the moment it was DRAWN,
   // so a user who closed it before working out what it meant never saw it

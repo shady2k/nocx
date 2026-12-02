@@ -182,6 +182,10 @@ export function Tab(props: TabProps) {
       data-group-colour={props.groupColour || undefined}
       data-pinned={props.pinned === true ? 'true' : undefined}
       data-hidden={props.hidden === true ? 'true' : undefined}
+      // THE SAVE SLOT IS THE STYLESHEET'S TO RESERVE (nocx-ygfkq): an
+      // adoptable tab carries two controls in its trailing edge, and the
+      // label gives up the second slot only where there is one.
+      data-adoptable={props.adoptable === true ? '' : undefined}
       data-depth={(props.depth ?? 0) > 0 ? String(props.depth) : undefined}
       // The kit's disclosure vocabulary, borrowed rather than reinvented:
       // TreeRow, RecordRow and Section all say expanded | collapsed | leaf,

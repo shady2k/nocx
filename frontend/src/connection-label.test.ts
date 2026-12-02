@@ -19,6 +19,17 @@ describe('a saved connection’s name', () => {
     expect(connectionLabel('   ', '10.0.0.5')).toBe('10.0.0.5')
   })
 
+  // The owner's `macmini` connection is named after its own hostname, so the
+  // tab and the composer both read `macmini · macmini` — one fact printed
+  // twice, which reads as two machines that happen to share a name.
+  it('does not repeat a name that is the host (nocx-ygfkq)', () => {
+    expect(connectionLabel('macmini', 'macmini')).toBe('macmini')
+    expect(connectionLabel(' macmini ', 'macmini')).toBe('macmini')
+    // Only an EXACT repeat collapses: a name that merely contains the host is
+    // still a different fact and is still said.
+    expect(connectionLabel('macmini-prod', 'macmini')).toBe('macmini-prod · macmini')
+  })
+
   it('says nothing when there is no host to say — a local pane is not a connection', () => {
     expect(connectionLabel(undefined, '')).toBe('')
     expect(connectionLabel('Production', '')).toBe('')

@@ -2350,6 +2350,12 @@ export class TerminalContent extends BasePaneContent {
     const state = observation?.transport.state
     if (state === 'connected' || state === 'plain') this._inputRefusalAnnounced = false
     this._connectionMark?.set(observation, this._connectionCondition)
+    // THE CARD'S OTHER END (nocx-ygfkq): the observation that says `plain` may
+    // arrive after the integration fact raised the card — the RPC and
+    // `pane.connection` travel separately — so the suppression above is
+    // repeated where the answer finally lands. One question, one answer:
+    // the card goes when the head says why it must not be there.
+    if (state === 'plain') this._dropIntegrationNotice()
     this.hooks.onConnectionConditionChange?.(this._connectionCondition)
     this._publishTabMark()
     this._publishAxisChange(observation)
@@ -9110,6 +9116,13 @@ export class TerminalContent extends BasePaneContent {
     const target = this._paneTarget
     const reason = fact.reason ?? 'unknown'
     if (!target || this._noticeDispose) return
+    // A PLAIN SSH SHELL ALREADY CARRIES THIS SENTENCE (nocx-ygfkq). The head
+    // states `Plain SSH · <why> · Blocks unavailable` for the whole life of
+    // the shell, and this card repeated the integration half of it in a second
+    // banner — two surfaces for one condition is how a person learns to skip
+    // both. The card is for a shell that SHOULD have integrated and did not;
+    // a plain shell never claimed it would.
+    if (this._connectionStore.current()?.observation?.transport.state === 'plain') return
     if (this._closedReasons.has(reason)) return
     if (this._silencedShells.isSilenced(fact.shell)) return
     this._noticeDispose = mountIntegrationNotice(target, {

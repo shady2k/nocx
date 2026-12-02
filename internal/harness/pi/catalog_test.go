@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,9 +19,11 @@ func TestReadinessAndModelsShareCatalogue(t *testing.T) {
 	script := `#!/bin/sh
 if [ "$1" = "auth" ]; then
  [ "$5" = "--no-refresh" ] || exit 2
+ printf 'auth\n' >> "$LAUNCH_LOG"
  exit 0
 fi
-printf 'launch\n' >> "$LAUNCH_LOG"
+if [ "$3" != "--no-session" ]; then exit 1; fi
+printf 'catalogue\n' >> "$LAUNCH_LOG"
 while IFS= read -r request; do
  case "$request" in
  *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"one"}]}}' ;;
@@ -31,9 +34,40 @@ done
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
 		t.Fatal(err)
 	}
-	c := newTestConnector(t.TempDir(), []string{"PATH=" + dir, "LAUNCH_LOG=" + log})
-	if ready := c.Readiness(context.Background()); ready.State != harness.Ready {
-		t.Fatalf("Readiness = %+v", ready)
+	shellEntered := make(chan struct{})
+	releaseShell := make(chan struct{})
+	var shells atomic.Int32
+	c := NewWithBase(t.TempDir(), []string{"PATH=" + dir, "LAUNCH_LOG=" + log}, harness.Base{
+		Environment: func(ctx context.Context) ([]string, error) {
+			if shells.Add(1) == 1 {
+				close(shellEntered)
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-releaseShell:
+				}
+			}
+			return nil, nil
+		},
+	})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	c.Warm("fixture/one")
+	<-shellEntered
+	results := make(chan harness.Readiness, 6)
+	for range cap(results) {
+		go func() { results <- c.ReadinessForModel(t.Context(), "fixture/one") }()
+	}
+	close(releaseShell)
+	for range cap(results) {
+		if ready := <-results; ready.State != harness.Ready {
+			t.Fatalf("Readiness = %+v", ready)
+		}
+	}
+	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+		t.Fatalf("warm default readiness = %+v", ready)
+	}
+	if _, err := c.sessionEnvironment(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	models, err := c.Models(context.Background())
 	if err != nil || len(models) != 1 {
@@ -44,21 +78,56 @@ done
 	if err != nil || models[0].ID != "fixture/one" {
 		t.Fatalf("shared catalogue mutated: %+v %v", models, err)
 	}
-	raw, err := os.ReadFile(log) //nolint:gosec // private fixture launch log
-	if err != nil || string(raw) != "launch\n" {
-		t.Fatalf("catalogue process launches = %q, %v", raw, err)
+	assertLaunches := func(want string, wantShells int32) {
+		t.Helper()
+		raw, err := os.ReadFile(log) //nolint:gosec // private fixture launch log
+		if err != nil || string(raw) != want || shells.Load() != wantShells {
+			t.Fatalf("probe launches = %q, %d shells, %v; want %q and %d shells", raw, shells.Load(), err, want, wantShells)
+		}
 	}
+	assertLaunches("catalogue\nauth\n", 1)
+	c.InvalidateModelAuth("fixture/one")
+	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+		t.Fatalf("refreshed auth readiness = %+v", ready)
+	}
+	assertLaunches("catalogue\nauth\nauth\n", 1)
+	settings := harness.NewCatalogue(map[string]harness.Harness{"pi": c})
+	if _, err := settings.Catalogue(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Catalogue(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\n", 2)
+	if _, err := c.CheckModel(t.Context(), "fixture/gone"); !errors.Is(err, harness.ErrModelNotOffered) {
+		t.Fatalf("missing model: %v", err)
+	}
+	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\ncatalogue\n", 3)
+	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+		t.Fatalf("readiness before launch = %+v", ready)
+	}
+	turn, err := c.Run(t.Context(), harness.TurnSpec{ConversationID: "failed-launch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range turn.Events() {
+	}
+	if _, err := turn.Wait(t.Context()); err == nil {
+		t.Fatal("fixture did not fail before the first prompt")
+	}
+	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+		t.Fatalf("readiness after launch failure = %+v", ready)
+	}
+	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\ncatalogue\nauth\ncatalogue\nauth\n", 4)
 }
 
-func TestCatalogueCacheWaitHonorsDeadline(t *testing.T) {
+func TestCatalogueRejectsCancelledCaller(t *testing.T) {
 	c := newTestConnector(t.TempDir(), nil)
-	c.catalogGate <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err := c.catalog(ctx); err != context.Canceled {
 		t.Fatalf("catalog = %v", err)
 	}
-	<-c.catalogGate
 }
 
 func TestCatalogueRejectsFailedAndIncompleteRPC(t *testing.T) {

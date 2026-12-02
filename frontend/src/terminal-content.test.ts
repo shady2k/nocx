@@ -16074,7 +16074,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
     }
   })
 
-  it('with no answering agent installed, a question surfaces the refusal on the surface — the toast, never a silent drop', async () => {
+  it('offers agent Settings for cached unavailability and still accepts the question', async () => {
     const client = makeClient()
     const openSettings = vi.fn()
     const dispatcherCalls: Array<{ method: string; params: unknown }> = []
@@ -16086,6 +16086,8 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
           message: 'Install an answering agent first',
         })
       }
+      if (method === 'agent.ask')
+        return Promise.resolve({ runId: 7, entryId: 'entry-7', model: '' })
       return Promise.resolve({ frameId: 'frame-1' })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -16097,6 +16099,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       content.setVisible(true)
       _resetThemeState()
       ed.show()
+      vi.mocked(showToast).mockClear()
 
       const marked = frozenBlockOf(content, 'git status', ['clean'])
       submitKey(ed, { metaKey: true })
@@ -16107,22 +16110,27 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       const grantChip = ed.root.querySelector<HTMLButtonElement>('[data-control="grant"]')!
       expect(grantChip.dataset.state).toBe('chosen')
 
+      await vi.waitFor(() =>
+        expect(ed.root.textContent).toContain('Install an answering agent first'),
+      )
       typeAndAsk(ed, content, 'why did it fail?')
 
-      await vi.waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
-      expect(dispatcherCalls.some((c) => c.method === 'agent.ask')).toBe(false)
       await vi.waitFor(() => {
+        expect(dispatcherCalls.some((c) => c.method === 'agent.ask')).toBe(true)
         expect(showToast).toHaveBeenCalledWith(
           expect.objectContaining({
             level: 'warning',
             message: 'Install an answering agent first',
           }),
         )
+        expect(marked.dataset.granted).not.toBe('true')
       })
-      expect(marked.dataset.granted).toBe('true')
-      expect(grantChip.dataset.state).toBe('chosen')
-      // The editor stays up for the next attempt — a refusal is not a
-      // handoff and not a dead end.
+      expect(openSettings).not.toHaveBeenCalled()
+      const offer = vi
+        .mocked(showToast)
+        .mock.calls.find(([options]) => options.message === 'Install an answering agent first')
+      offer?.[0].actions?.[0].onClick()
+      expect(openSettings).toHaveBeenCalledOnce()
       expect(ed.isVisible).toBe(true)
     } finally {
       teardown()
@@ -19203,6 +19211,46 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       }
     },
   )
+
+  it('opens on Enter with stale unavailability and a pending status read', async () => {
+    const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    let releaseRead!: (status: AgentStatusResult) => void
+    const statusRead = new Promise<AgentStatusResult>((resolve) => {
+      releaseRead = resolve
+    })
+    try {
+      editorOf(content).show()
+      switchToAsk(content)
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
+      const call = client.dispatcher.call.getMockImplementation()!
+      const status = vi.fn(() => statusRead)
+      client.dispatcher.call.mockImplementation((...args) =>
+        args[0] === 'agent.status' ? status() : call(...args),
+      )
+      content.setVisible(false)
+      content.setVisible(true)
+      await vi.waitFor(() => expect(status).toHaveBeenCalled())
+      const reads = status.mock.calls.length
+
+      submitFromComposer(content)
+      await vi.waitFor(() => {
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        )
+        expect(newChatButton(content).disabled).toBe(true)
+      })
+      expect(status).toHaveBeenCalledTimes(reads)
+      expect(editorOf(content).isVisible).toBe(true)
+      expect(state.answering.ready).toBe(false)
+    } finally {
+      releaseRead({ answering: READY_ANSWERING, message: null })
+      teardown()
+    }
+  })
 
   it('submits to the current chat when starting a new chat was refused', async () => {
     const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
@@ -23350,7 +23398,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(answer.classList.contains('nocx-answer-overlay')).toBe(true)
       expect(answer.querySelector('.cmd-header-text')?.textContent).toBe('what is on screen?')
       expect(answer.querySelector('[data-answer-body]')).not.toBeNull()
-      expect(editorOf(content).isVisible).toBe(false)
+      expect(editorOf(content).isVisible).toBe(true)
       expect(answer.querySelector('[data-md="h2"]')?.textContent).toBe('The answer')
       expect(answer.dataset.entryId).toBe('entry-42')
 
@@ -23495,7 +23543,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(delta).toBeDefined()
       expect(state).toBeDefined()
       delta!({ runId: 1, entryId: 'entry-1', text: 'first answer' })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       const repeatedSummon = dispatchSummon(content)
       await Promise.resolve()
       expect(repeatedSummon.defaultPrevented).toBe(true)
@@ -23531,7 +23579,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const followupResizeCalls = session.sendResize.mock.calls.length
       const second = await submitQuestion(content, client, 'what changed next?')
       delta!({ runId: 2, entryId: 'entry-2', text: 'second answer' })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       state!({ runId: 2, entryId: 'entry-2', state: 'completed', droppedDeltas: 0 })
 
       expect(ed.root).toBe(editorRoot)
@@ -23579,7 +23627,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       teardown()
     }
   })
-  it('keeps one composer unavailable across every call in an active turn', async () => {
+  it('keeps the composer available across every call in an active turn', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
       if (method === 'agent.ask') {
@@ -23600,7 +23648,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'what happens across calls?')
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
@@ -23608,8 +23656,8 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(state).toBeDefined()
 
       // The host command finishes while the assistant turn still owns the
-      // answer. Its intermediate lifecycle result must not return the
-      // keyboard to the composer.
+      // answer. Its intermediate lifecycle result preserves the composer
+      // and the answer in their overlay.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -23625,11 +23673,10 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-run')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       // Two assistant tool calls share the same turn. Each call opens and
-      // closes its own command block, but neither intermediate result owns the
-      // composer while the answer remains non-terminal.
+      // closes its own command block while the same composer stays available.
       const firstCall = content.submitAgentCommand('first call')
       await vi.waitFor(() =>
         expect(
@@ -23662,7 +23709,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         maskedCommand: 'first call',
         captures: [],
       })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -23678,7 +23725,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-first')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       await expect(firstCall).resolves.toEqual(expect.objectContaining({ status: 'success' }))
 
       const secondCall = content.submitAgentCommand('second call')
@@ -23713,7 +23760,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         maskedCommand: 'second call',
         captures: [],
       })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -23729,7 +23776,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-second')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       await expect(secondCall).resolves.toEqual(expect.objectContaining({ status: 'success' }))
 
       state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
@@ -23774,16 +23821,14 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 
       resolveSecond({ runId: 2, entryId: 'entry-2', model: 'test-model' })
       await vi.waitFor(() => expect(second.dataset.entryId).toBe('entry-2'))
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
       expect(state).toBeDefined()
       state!({ runId: 2, entryId: 'entry-2', state: 'completed', droppedDeltas: 0 })
-      // The older pre-ack turn still owns the composer even though the newer
-      // accepted turn terminalized first.
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       rejectFirst(new Error('first ask refused'))
       await vi.waitFor(() => expect(first.isConnected).toBe(false))
@@ -23848,6 +23893,44 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
       state?.({ runId: 1, entryId: 'entry-1', state: 'completed', droppedDeltas: 0 })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('Escape from the focused summon stops once and preserves the draft', async () => {
+    const client = makeClient()
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+      expect(editorOwnsKeyboard(content)).toBe(true)
+      ed.insertText('keep this draft')
+      const escape = (isComposing = false) =>
+        viewOf(ed).contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+            isComposing,
+          }),
+        )
+      escape(true)
+      expect(content.pinnedFrame()).not.toBeNull()
+      escape()
+      expect(content.pinnedFrame()).toBeNull()
+      expect(ed.getDoc()).toBe('keep this draft')
+      expect(editorOwnsKeyboard(content)).toBe(false)
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
     } finally {
       teardown()
     }
@@ -23995,7 +24078,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(command).not.toBeNull()
       expect(answerList).not.toBeNull()
       expect(answer.parentElement).toBe(answerList)
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       delta!({ runId: 42, entryId: 'entry-42', text: ' while it ends' })
       expect(answerBody).toBe(answer.querySelector('[data-answer-body]'))
@@ -24818,6 +24901,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       pane.append(input)
 
       input.focus()
+      expect(document.activeElement).toBe(input)
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
@@ -24886,9 +24970,9 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       session.signal.mockClear()
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
 
-      const chrome = document.createElement('button')
-      pane.append(chrome)
+      const chrome = answer.querySelector<HTMLButtonElement>('[data-block-actions]')!
       chrome.focus()
+      expect(document.activeElement).toBe(chrome)
       key(chrome)
       expect(session.signal.mock.calls.map((call: unknown[]) => call[0])).toEqual(['interrupt'])
 

@@ -207,3 +207,18 @@ describe('AgentReadiness invocation gate', () => {
     expect(repair).not.toHaveBeenCalled()
   })
 })
+
+it('reports a cached repair while a new read is pending', async () => {
+  const deferred = deferredSource()
+  const readiness = new AgentReadiness(deferred.source)
+  expect(readiness.cachedIssue).toBeNull()
+  const first = readiness.refresh()
+  deferred.settle(0, UNAVAILABLE)
+  await first
+  const refresh = readiness.refresh()
+  expect(readiness.cachedIssue?.fix?.page).toBe('agent-installed')
+  expect(deferred.asked).toBe(2)
+  deferred.settle(1, READY)
+  await refresh
+  expect(readiness.cachedIssue).toBeNull()
+})

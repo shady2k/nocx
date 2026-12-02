@@ -21,26 +21,27 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/shady2k/nocx/internal/agentapproval"
-	"github.com/shady2k/nocx/internal/agentdetect"
 	"github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/proc"
-	"github.com/shady2k/nocx/internal/shellenv"
 )
 
 // Connector exposes pi catalogue and readiness checks.
 type Connector struct {
-	dataDir       string
-	env           []string
-	catalogGate   chan struct{}
-	cachedModels  []catalogueModel
-	cachedDefault string
-	catalogUntil  time.Time
-	manager       *harness.SessionManager
+	dataDir         string
+	env             []string
+	manager         *harness.SessionManager
+	readEnvironment func(context.Context) ([]string, string, error)
+
+	mu           sync.Mutex
+	probeContext context.Context
+	cancelProbes context.CancelFunc
+	probes       sync.WaitGroup
+	generation   *probeGeneration
+	warmStarted  bool
 }
 
 func (*Connector) Facts() harness.Facts {
@@ -53,74 +54,9 @@ func (*Connector) Facts() harness.Facts {
 	}
 }
 
-type environment struct{ overrides []string }
-
-func (e environment) Environment(ctx context.Context) ([]string, string, error) {
-	env, dir, err := (agentdetect.LoginShell{}).Environment(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, v := range e.overrides {
-		key, _, _ := strings.Cut(v, "=")
-		for i := len(env) - 1; i >= 0; i-- {
-			if strings.HasPrefix(env[i], key+"=") {
-				env = append(env[:i], env[i+1:]...)
-			}
-		}
-		env = append(env, v)
-	}
-	return env, dir, nil
-}
-
 // Readiness reports whether pi's selected/default model can authenticate.
 func (c *Connector) Readiness(ctx context.Context) harness.Readiness {
 	return c.ReadinessForModel(ctx, "")
-}
-
-// ReadinessForModel checks a chosen model, or pi's reported default when empty.
-// Settings can check the same selection that a turn will use without changing
-// pi's saved configuration.
-func (c *Connector) ReadinessForModel(ctx context.Context, chosen string) harness.Readiness {
-	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
-	defer cancel()
-	env, dir, err := (environment{overrides: c.env}).Environment(ctx)
-	if err != nil {
-		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint("pi could not be checked: ", err)}
-	}
-	path, ok := shellenv.Path(env)
-	if !ok {
-		return harness.Readiness{State: harness.NotConfigured, Message: "pi could not be checked: the login shell did not provide a PATH."}
-	}
-	executable, err := agentapproval.LookupExecutableInPath("pi", path, dir)
-	if err != nil {
-		return harness.Readiness{State: harness.NotInstalled, Message: "Install pi to use this agent."}
-	}
-	models, defaultModel, err := c.catalog(ctx)
-	if err != nil {
-		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint("pi's models could not be checked: ", err)}
-	}
-	if len(models) == 0 {
-		return harness.Readiness{State: harness.NotConfigured, Message: "Configure a provider in pi, then check again."}
-	}
-	if chosen == "" {
-		chosen = catalogueDefault(models, defaultModel)
-	}
-	index := slices.IndexFunc(models, func(m catalogueModel) bool { return m.ID == chosen })
-	if index < 0 {
-		return harness.Readiness{State: harness.NotConfigured, Message: "The selected model is not in pi's catalogue: " + chosen}
-	}
-
-	probe := authProbe{executable: executable, env: env, dir: dir}
-	result := probe.check(ctx, "--model", chosen)
-	if result.reason == "invalid_state" {
-		result = probe.check(ctx, "--provider", models[index].provider)
-	}
-	// The RPC catalogue loads extensions and lists their available models.
-	// The standalone auth command cannot see those providers.
-	if result.err == nil || result.reason == "provider_not_found" {
-		return harness.Readiness{State: harness.Ready, Message: "pi is ready to answer."}
-	}
-	return harness.Readiness{State: harness.NotConfigured, Message: result.failureMessage()}
 }
 
 type authProbe struct {
@@ -220,9 +156,18 @@ func (w *authOutput) Write(p []byte) (int, error) {
 
 // Run submits a turn to its conversation's session actor.
 func (c *Connector) Run(ctx context.Context, spec harness.TurnSpec) (harness.Turn, error) {
-	return c.manager.Run(ctx, spec)
+	return c.manager.Run(context.WithValue(ctx, probeGenerationKey{}, c.currentGeneration()), spec)
 }
-func (c *Connector) Close(ctx context.Context) error { return c.manager.Close(ctx) }
+
+func (c *Connector) Close(ctx context.Context) error {
+	c.mu.Lock()
+	c.cancelProbes()
+	c.mu.Unlock()
+	err := c.manager.Close(ctx)
+	c.probes.Wait()
+	return err
+}
+
 func (c *Connector) CloseConversation(ctx context.Context, id string) error {
 	return c.manager.CloseConversation(ctx, id)
 }
@@ -252,35 +197,9 @@ func catalogueDefault(models []catalogueModel, selected string) string {
 	return selected
 }
 
-const (
-	readinessTimeout   = 10 * time.Second
-	catalogCacheWindow = 2 * time.Second
-)
+const readinessTimeout = 10 * time.Second
 
-// catalog shares successful discovery between Settings readiness and Models.
-func (c *Connector) catalog(ctx context.Context) ([]catalogueModel, string, error) {
-	select {
-	case c.catalogGate <- struct{}{}:
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
-	}
-	defer func() { <-c.catalogGate }()
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
-	}
-	if time.Now().Before(c.catalogUntil) {
-		return slices.Clone(c.cachedModels), c.cachedDefault, nil
-	}
-	models, selected, err := c.queryCatalog(ctx)
-	if err == nil {
-		c.cachedModels = slices.Clone(models)
-		c.cachedDefault = selected
-		c.catalogUntil = time.Now().Add(catalogCacheWindow)
-	}
-	return models, selected, err
-}
-
-func (c *Connector) queryCatalog(ctx context.Context) ([]catalogueModel, string, error) {
+func queryCatalog(ctx context.Context, setup probeEnvironment) ([]catalogueModel, string, error) {
 	var models []catalogueModel
 	var selected string
 	var gotModels, gotState bool
@@ -325,19 +244,8 @@ func (c *Connector) queryCatalog(ctx context.Context) ([]catalogueModel, string,
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
-	defer cancel()
-	env, dir, err := (environment{overrides: c.env}).Environment(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	path, _ := shellenv.Path(env)
-	executable, err := agentapproval.LookupExecutableInPath("pi", path, dir)
-	if err != nil {
-		return nil, "", err
-	}
-	cmd := exec.CommandContext(ctx, executable, "--mode", "rpc", "--no-session") //nolint:gosec // resolved pi executable, direct argv
-	cmd.Env, cmd.Dir = env, dir
+	cmd := exec.CommandContext(ctx, setup.executable, "--mode", "rpc", "--no-session") //nolint:gosec // resolved pi executable, direct argv
+	cmd.Env, cmd.Dir = setup.env, setup.dir
 	proc.InOwnGroup(cmd)
 	cmd.Cancel = func() error { return proc.KillGroupImmediately(cmd) }
 	cmd.WaitDelay = time.Second

@@ -1026,6 +1026,7 @@ export class CommandEditor {
     // (nocx-1ebrs.32): a key consumed further down reads as "does nothing" from
     // outside, and this line is what says whether the composer ever saw it.
     logKeydown('composer', e)
+    if (e.key === 'Escape' && e.defaultPrevented) return
     // IME in progress: the composition owns the key stream, and CM6 handles
     // composition itself. Interpreting a composing Enter as submit or a
     // composing Ctrl-C as interrupt would destroy the composition (spec

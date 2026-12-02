@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi } from 'vitest'
-import { AgentInputTarget } from './agent-ask'
+import { AgentInputTarget, type AgentAskSeams } from './agent-ask'
 import type { GrantBlock } from './ask-entry'
 import type { AnswerBlockHandle, RunningBlockActions } from './scrollback/blocks'
 import { BlockNotice } from './ui/block-notice'
@@ -84,7 +84,7 @@ function grant(
   return { itemId, blockEl, command, state, ...window }
 }
 
-function makeTarget(grants: GrantBlock[] = []) {
+function makeTarget(grants: GrantBlock[] = [], seams: Partial<AgentAskSeams> = {}) {
   const dispatcher = new FakeDispatcher()
   // The lines the turn drew for the person's messages, in the order they were
   // sent: the surface restates exactly these when a cancel drops one.
@@ -109,6 +109,7 @@ function makeTarget(grants: GrantBlock[] = []) {
   }
   const onRefusal = vi.fn()
   const consumeGrants = vi.fn()
+  const openAnswer = vi.fn(() => handle)
   const target = new AgentInputTarget({
     dispatcher: dispatcher as never,
     cancel: vi.fn(() =>
@@ -119,10 +120,11 @@ function makeTarget(grants: GrantBlock[] = []) {
     cwd: () => '/repo',
     grants: () => grants,
     consumeGrants,
-    openAnswer: vi.fn(() => handle),
+    openAnswer,
     onRefusal,
+    ...seams,
   })
-  return { dispatcher, handle, onRefusal, consumeGrants, steeredLines, target }
+  return { dispatcher, handle, openAnswer, onRefusal, consumeGrants, steeredLines, target }
 }
 
 describe('AgentInputTarget', () => {
@@ -895,26 +897,24 @@ describe('AgentInputTarget standing-answer receipt routing (nocx-2019q)', () => 
   })
 })
 
-it('opens agent settings before allocating an answer or calling ask when no agent is ready', async () => {
-  const dispatcher = new FakeDispatcher()
-  const openAnswer = vi.fn()
-  const ensureReady = vi.fn(() => Promise.resolve(false))
-  const target = new AgentInputTarget({
-    dispatcher: dispatcher as never,
-    cancel: vi.fn(),
-    sessionId: () => 'session-a',
-    cwd: () => '/repo',
-    steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
-    grants: () => [],
-    consumeGrants: vi.fn(),
-    openAnswer,
-    onRefusal: vi.fn(),
-    ensureReady,
+it('opens immediately, waits only for the model choice write, and steers without a preflight', async () => {
+  let finishWrite!: () => void
+  const pendingWrite = new Promise<void>((resolve) => {
+    finishWrite = resolve
   })
-  await expect(target.submit('help')).rejects.toThrow('The answering agent is not ready')
-  expect(ensureReady).toHaveBeenCalledOnce()
-  expect(openAnswer).not.toHaveBeenCalled()
+  const beforeAsk = vi.fn(() => pendingWrite)
+  const { target, dispatcher, handle, openAnswer } = makeTarget([], { beforeAsk })
+  const sending = target.submit('help')
+  expect(openAnswer).toHaveBeenCalledOnce()
+  expect(beforeAsk).toHaveBeenCalledOnce()
   expect(dispatcher.calls).toEqual([])
+  finishWrite()
+  await sending
+  await target.submit('more detail')
+  expect(beforeAsk).toHaveBeenCalledOnce()
+  expect(dispatcher.calls.map(({ method }) => method)).toEqual(['agent.ask', 'agent.steer'])
+  dispatcher.emit('agent.runState', { runId: 7, state: 'completed', model: 'provider/actual' })
+  expect(handle.close).toHaveBeenCalledWith('success', undefined, 'provider/actual', undefined)
 })
 
 describe('AgentInputTarget steering (nocx-a62cl.6.1)', () => {

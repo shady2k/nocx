@@ -3,6 +3,7 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,80 @@ done
 				t.Fatalf("readiness = %+v, want %s: %s", got, tc.state, tc.want)
 			}
 		})
+	}
+}
+
+func TestCloseCancelsAndJoinsWarmup(t *testing.T) {
+	entered := make(chan struct{})
+	exited := make(chan struct{})
+	c := NewWithBase(t.TempDir(), nil, harness.Base{
+		Environment: func(ctx context.Context) ([]string, error) {
+			close(entered)
+			defer close(exited)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	c.Warm("fixture/model")
+	c.Warm("fixture/another")
+	select {
+	case <-entered:
+	case <-t.Context().Done():
+		t.Fatal("warmup did not reach the login shell")
+	}
+	if err := c.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("Close returned before the login shell exited")
+	}
+	if _, err := c.Models(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cache still accepts probes after Close: %v", err)
+	}
+}
+
+func TestReadinessRecoversAfterProviderAndCredentialRepairs(t *testing.T) {
+	dir := t.TempDir()
+	repaired := filepath.Join(dir, "repaired")
+	provider := filepath.Join(dir, "provider")
+	script := `#!/bin/sh
+if [ "$1" = auth ]; then
+ if [ -f "$REPAIRED" ]; then exit 0; fi
+ printf '%s\n' '{"status":"invalid","reason":"credentials_expired"}'
+ exit 2
+fi
+while IFS= read -r request; do
+ case "$request" in
+ *get_available_models*)
+   if [ -f "$PROVIDER" ]; then
+     printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"one"}]}}'
+   else
+     printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[]}}'
+   fi ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"one"}}}' ;;
+ esac
+done
+`
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // private fixture
+		t.Fatal(err)
+	}
+	c := newTestConnector(t.TempDir(), []string{"PATH=" + dir, "REPAIRED=" + repaired, "PROVIDER=" + provider})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	if ready := c.Readiness(t.Context()); ready.State != harness.NotConfigured || ready.Message != "Configure a provider in pi, then check again." {
+		t.Fatalf("readiness without a provider = %+v", ready)
+	}
+	if err := os.WriteFile(provider, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ready := c.Readiness(t.Context()); ready.State != harness.NotConfigured || ready.Message != "pi's credentials have expired." {
+		t.Fatalf("first check = %+v", ready)
+	}
+	if err := os.WriteFile(repaired, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+		t.Fatalf("readiness after repairing credentials = %+v", ready)
 	}
 }

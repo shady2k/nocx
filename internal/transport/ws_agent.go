@@ -149,11 +149,8 @@ type agentAskResponse struct {
 	State     string `json:"state"`
 	IngestSeq int64  `json:"ingestSeq"`
 	Replayed  bool   `json:"replayed"`
-	// Model is the model id the run will answer with — the answering
-	// role's pair, pinned BEFORE the transaction (RunFacts.Model) and
-	// announced on the wire because the renderer draws it: the answer
-	// block names which model answered (bead nocx-e6kn2 acceptance: "a
-	// person must be able to tell which model answered").
+	// Model is the conversation pin, if one already exists. The model
+	// reported by the actor arrives in the terminal runState.
 	Model string `json:"model"`
 }
 
@@ -485,6 +482,7 @@ type agentRunReasoning struct {
 // human-readable sentence naming one bound that did not apply.
 type agentRunState struct {
 	Usage         *content.RunUsage `json:"usage,omitempty"`
+	Model         string            `json:"model,omitempty"`
 	RunID         int64             `json:"runId"`
 	State         string            `json:"state"`
 	Error         string            `json:"error,omitempty"`
@@ -1038,22 +1036,16 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	conversation := chat.Conversation
-	model, _, err := h.answeringModel(ctx, chat)
+	model, pinned, err := h.answeringChoice(ctx, chat)
 	if err != nil {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprint(err)})
+		h.answerError(req, err)
 		return
 	}
-	var ready agentharness.Readiness
-	if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
-		ready = checker.ReadinessForModel(ctx, model)
-	} else {
-		ready = h.harness.Readiness(ctx)
+	var pinnedModel string
+	if pinned {
+		pinnedModel = model
 	}
-	if ready.State != agentharness.Ready {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: ready.Message})
-		return
-	}
-	facts := content.RunFacts{Mode: "explain", Harness: h.harnessID, ConversationID: conversation, Model: model}
+	facts := content.RunFacts{Mode: "explain", Harness: h.harnessID, ConversationID: conversation, Model: pinnedModel}
 	in.Facts = facts
 
 	// Record the turn before the harness starts so streamed events have a durable entry.
@@ -1067,6 +1059,19 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	})
 	if err != nil {
 		h.answerError(req, err)
+		return
+	}
+
+	ack := agentAskResponse{
+		RunID:     askRes.RunID,
+		EntryID:   askRes.EntryID,
+		State:     string(content.RunPrepared),
+		IngestSeq: askRes.IngestSeq,
+		Replayed:  askRes.Replayed,
+		Model:     facts.Model,
+	}
+	if ack.Replayed {
+		_ = h.r.TryResult(req.ID, mustMarshal(ack))
 		return
 	}
 
@@ -1095,7 +1100,8 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		entryID:      askRes.EntryID,
 		conversation: conversation,
 		question:     in.Question,
-		model:        facts.Model,
+		model:        model,
+		pinnedModel:  pinnedModel,
 		grant:        runGrant,
 		// attempt is the run's attempt — the ledger inserted the run row at
 		// attempt 1 (SubmitAgentAsk), and it is the value the approval
@@ -1121,14 +1127,7 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	h.pendingRunsMu.Lock()
 	h.pendingRuns[rc.runID] = rc
 	h.pendingRunsMu.Unlock()
-	_ = h.r.TryResult(req.ID, mustMarshal(agentAskResponse{
-		RunID:     askRes.RunID,
-		EntryID:   askRes.EntryID,
-		State:     string(content.RunPrepared),
-		IngestSeq: askRes.IngestSeq,
-		Replayed:  askRes.Replayed,
-		Model:     facts.Model,
-	}))
+	_ = h.r.TryResult(req.ID, mustMarshal(ack))
 	if rej := h.askSub.TrySubmit(runCtx, control.Task{Run: func(taskCtx context.Context) {
 		defer cancelRun()
 		h.runAskStream(taskCtx, rc, h.r)
@@ -1154,6 +1153,7 @@ type askRunContext struct {
 	conversation string
 	question     string
 	model        string
+	pinnedModel  string
 	// grant is the run's authority (ADR-0020 decision 5), minted by the
 	// workspace policy the composition root named (runGrantFor). Nil: the
 	// run executes no tools — the model is offered none.
@@ -1273,6 +1273,27 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		// The transition was refused: the run is already terminal (closed
 		// by another path). Nothing to drive; stop.
 		return
+	}
+
+	if h.harness != nil {
+		ready, err := h.checkAnsweringModel(ctx, rc.model)
+		if ctx.Err() != nil {
+			streamErr = ctx.Err()
+			reason, sentence := classifyAskFailure(streamErr, rc.model)
+			emitStreamEnded()
+			h.terminalize(ctx, rc, content.RunInterrupted, reason, sentence, r)
+			return
+		}
+		if err != nil || ready.State != agentharness.Ready {
+			sentence := ready.Message
+			if err != nil {
+				sentence = err.Error()
+			}
+			streamErr = errors.New(sentence)
+			emitStreamEnded()
+			h.terminalize(ctx, rc, content.RunFailed, content.TermFailed, sentence, r)
+			return
+		}
 	}
 
 	// One drive, one answer, numbered from zero. A person's question blocks
@@ -2610,16 +2631,14 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 	if h.client != nil {
 		h.client.Discard(strconv.FormatInt(rc.runID, 10))
 	}
-	model := rc.model
+	var model string
 	var usage *content.RunUsage
 	var droppedSteers []string
 	if rc.control != nil {
 		rc.control.mu.Lock()
 		usage = rc.control.usage
 		droppedSteers = append([]string(nil), rc.control.droppedSteers...)
-		if rc.control.answeringModel != "" {
-			model = rc.control.answeringModel
-		}
+		model = rc.control.answeringModel
 		rc.control.mu.Unlock()
 	}
 	tctx := context.WithoutCancel(ctx)
@@ -2644,10 +2663,11 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 	}
 	unarmedBounds := unarmedRunLeaseSentences(rc)
 	notices := h.runNotices(rc.runID)
-	if model == "" && h.harness != nil {
+	if model == "" && rc.pinnedModel == "" && h.harness != nil && state == content.RunCompleted {
 		notices = append(notices, "the agent did not report which model answered; this conversation cannot promise to keep the same model")
 	}
 	notification := agentRunState{
+		Model:         model,
 		Usage:         usage,
 		RunID:         rc.runID,
 		State:         string(state),

@@ -39,11 +39,10 @@ export interface AgentAskSeams {
    *  question: the agent still holds the conversation. */
   steer: (runId: number, text: string) => Promise<AgentSteer>
   onRefusal: (message: string) => void
-  /** Called only after the backend accepts the turn, so a speculative
-   *  overlay can change presentation without hiding itself on refusal. */
+  /** Called after the backend accepts the turn and takes its grants. */
   onTurnAccepted?: (askId: string) => void
   onTurnEnd?: (askId: string) => void
-  ensureReady?: () => Promise<boolean>
+  beforeAsk?: () => Promise<unknown> | undefined
   /** Open the page where standing answers are managed — the receipt's second
    *  action. Injected because a pane cannot know where Settings lives; absent
    *  in a bare-bones embedding, and then the receipt simply does not offer
@@ -96,22 +95,11 @@ export class AgentInputTarget implements InputTarget {
 
   constructor(private readonly seams: AgentAskSeams) {}
 
-  private async offerAgentRepair(): Promise<void> {
-    try {
-      await this.seams.ensureReady?.()
-    } catch {
-      // The refusal is already visible; only the repair offer is lost.
-    }
-  }
-
   editorExtensions(): Extension[] {
     return this.seams.editorExtensions?.() ?? []
   }
 
   async submit(doc: string): Promise<void> {
-    if (this.seams.ensureReady && !(await this.seams.ensureReady())) {
-      throw new Error('The answering agent is not ready')
-    }
     this.ensureSubscribed()
     // A turn is running in this pane's conversation: the person is speaking to
     // the agent that is answering, not asking a new question (ADR-anntnxdj
@@ -169,22 +157,24 @@ export class AgentInputTarget implements InputTarget {
       isActive: (): boolean => runId !== null && !settled && !cancellationRequested,
     }
     const handle = this.seams.openAnswer(doc, cwd, running)
-    const ask = await this.seams.dispatcher
-      .call<AgentAsk>('agent.ask', askParams)
-      .catch((err: unknown) => {
-        this.seams.onTurnEnd?.(askId)
-        handle.el.remove()
-        const message = err instanceof Error ? err.message : String(err)
-        this.seams.onRefusal(message)
-        void this.offerAgentRepair()
-        throw err
-      })
+    let ask: AgentAsk
+    try {
+      const pendingChoice = this.seams.beforeAsk?.()
+      if (pendingChoice) await pendingChoice
+      ask = await this.seams.dispatcher.call<AgentAsk>('agent.ask', askParams)
+    } catch (err: unknown) {
+      this.seams.onTurnEnd?.(askId)
+      handle.el.remove()
+      const message = err instanceof Error ? err.message : String(err)
+      this.seams.onRefusal(message)
+      throw err
+    }
     this.seams.onTurnAccepted?.(askId)
     // The question took the marks it rode with it; nothing else claims them.
     this.seams.consumeGrants()
     runId = ask.runId
     handle.el.dataset.entryId = ask.entryId
-    handle.el.dataset.answeredBy = ask.model
+    if (ask.model) handle.el.dataset.answeredBy = ask.model
     this.runs.set(ask.runId, {
       handle,
       askId,
@@ -245,6 +235,7 @@ export class AgentInputTarget implements InputTarget {
     presentation: {
       state: AgentRunState['state']
       error?: string
+      model?: string
       droppedDeltas?: number
       droppedSteers?: string[]
       notices?: string[]
@@ -291,15 +282,16 @@ export class AgentInputTarget implements InputTarget {
     if (unarmed.length > 0) {
       run.handle.append(`— ${unarmed.join('; ')}; only the wall-clock deadline remains active —`)
     }
+    if (presentation.model) run.handle.el.dataset.answeredBy = presentation.model
     if (presentation.state === 'completed') {
       run.handle.close('success', undefined, run.handle.el.dataset.answeredBy, presentation.usage)
     } else if (presentation.state === 'cancelled') {
-      run.handle.close('cancelled', presentation.error, undefined, presentation.usage)
+      run.handle.close('cancelled', presentation.error, presentation.model, presentation.usage)
     } else {
       run.handle.close(
         'failure',
         presentation.error ?? presentation.state,
-        undefined,
+        presentation.model,
         presentation.usage,
       )
     }

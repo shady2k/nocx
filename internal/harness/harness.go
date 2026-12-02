@@ -11,7 +11,10 @@
 // fails it. Wait derives from exactly the terminal published on Events.
 package harness
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Harness runs one agent. It is the whole of what the core and the renderer
 // see; a connector implements it for one agent family.
@@ -64,6 +67,22 @@ type SteerHandback interface {
 // ModelReadiness checks a specific chosen model instead of the native default.
 type ModelReadiness interface {
 	ReadinessForModel(ctx context.Context, model string) Readiness
+}
+
+// ErrModelNotOffered distinguishes a removed explicit selection from an
+// unavailable connector or credentials.
+var ErrModelNotOffered = errors.New("the selected model is not in the agent's catalogue")
+
+// ModelCheck validates a selection and reports readiness from the same
+// catalogue snapshot. A connector can refresh discovery on an explicit miss.
+type ModelCheck interface {
+	CheckModel(ctx context.Context, model string) (Readiness, error)
+}
+
+// ModelAuthInvalidator forces the next check for a newly selected model to
+// read credentials again.
+type ModelAuthInvalidator interface {
+	InvalidateModelAuth(model string)
 }
 
 // Cataloguer is an optional capability: the models an agent can run, for the

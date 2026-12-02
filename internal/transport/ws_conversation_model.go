@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
@@ -32,9 +34,9 @@ func (h agentHandlers) agentChat(ctx context.Context, anchor string) (content.Ag
 	return chat, err
 }
 
-// answeringModel prefers the conversation pin, then the composer's choice,
-// then the Answering role. Catalogue validation never substitutes a model.
-func (h agentHandlers) answeringModel(ctx context.Context, chat content.AgentChat) (model string, pinned bool, err error) {
+// answeringChoice reads only persisted choices. Catalogue and process checks
+// belong to the asynchronous run, after the prepared response.
+func (h agentHandlers) answeringChoice(ctx context.Context, chat content.AgentChat) (model string, pinned bool, err error) {
 	if chat.Conversation != "" && h.op != nil {
 		if err = h.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
 			var readErr error
@@ -44,40 +46,45 @@ func (h agentHandlers) answeringModel(ctx context.Context, chat content.AgentCha
 			return "", false, err
 		}
 	}
-	pinned = model != ""
-	if !pinned && chat.Model != nil {
-		model = *chat.Model
-	}
-	var models []agentharness.Model
-	if catalogue, ok := h.harness.(agentharness.Cataloguer); ok {
-		var catalogErr error
-		models, catalogErr = catalogue.Models(ctx)
-		if catalogErr != nil {
-			return model, pinned, fmt.Errorf("the answering agent's model catalogue could not be read: %w", catalogErr)
-		}
-	}
 	if model != "" {
-		if _, ok := h.harness.(agentharness.Cataloguer); ok {
-			found := false
-			for _, candidate := range models {
-				if candidate.ID == model {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return model, pinned, fmt.Errorf("%w: %s", profile.ErrRoleModelGone, model)
-			}
-		}
-		return model, pinned, nil
+		return model, true, nil
 	}
-	if h.configOp == nil || chat.Model != nil {
+	if chat.Model != nil {
+		return *chat.Model, false, nil
+	}
+	if h.configOp == nil {
 		return "", false, nil
 	}
 	err = h.configOp.Run(ctx, func(_ context.Context, svc capability.ConfigService) error {
-		var roleErr error
-		model, roleErr = svc.ResolveRole(profile.RoleAnswering, h.harnessID, models)
-		return roleErr
+		assignments, loadErr := svc.ListRoleAssignments()
+		model = profile.AssignedModel(profile.RoleAnswering, h.harnessID, assignments)
+		return loadErr
 	})
-	return model, pinned, err
+	return model, false, err
+}
+
+func (h agentHandlers) checkAnsweringModel(ctx context.Context, model string) (agentharness.Readiness, error) {
+	if checker, ok := h.harness.(agentharness.ModelCheck); ok {
+		ready, err := checker.CheckModel(ctx, model)
+		if errors.Is(err, agentharness.ErrModelNotOffered) {
+			err = fmt.Errorf("%w: %s", profile.ErrRoleModelGone, model)
+		}
+		return ready, err
+	}
+	if catalogue, ok := h.harness.(agentharness.Cataloguer); ok {
+		models, err := catalogue.Models(ctx)
+		if err != nil {
+			if ready := h.harness.Readiness(ctx); ready.State != agentharness.Ready {
+				return ready, nil
+			}
+			return agentharness.Readiness{}, fmt.Errorf("the answering agent's model catalogue could not be read: %w", err)
+		}
+		if model != "" && !slices.ContainsFunc(models, func(m agentharness.Model) bool { return m.ID == model }) {
+			return agentharness.Readiness{}, fmt.Errorf("%w: %s", profile.ErrRoleModelGone, model)
+		}
+	}
+	if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
+		return checker.ReadinessForModel(ctx, model), nil
+	}
+	return h.harness.Readiness(ctx), nil
 }

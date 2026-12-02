@@ -281,7 +281,7 @@ func TestSessionsInventoryNamesTheHelperThatHoldsEachPane(t *testing.T) {
 // now about the whole inventory — nobody is holding a session for this
 // coordinator — rather than about the far registry alone.
 func TestSessionsInventoryRefusesWhenNoHelperCanBeAsked(t *testing.T) {
-	storagetest.Isolate(t)
+	storagetest.IsolateWithHome(t)
 	a := bootLocalAppOn(t, fakeArtifacts{payload: syntheticPayload})
 
 	conn := dialAppWS(t, a)

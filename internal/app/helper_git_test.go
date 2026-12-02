@@ -338,14 +338,13 @@ func endSessionsOnCleanup(t *testing.T, reg *session.Reg) {
 	t.Cleanup(func() { endSessions(reg) })
 }
 
-// endHelperChannels closes every helper channel reg holds. A method was not
-// added to helperRegistry because this IS what a coordinator's process exit
-// does and nothing in the product needs it: the registry is closed from the
-// composition root's shutdown, which walks its own hosts.
+// endHelperChannels closes the staged and adopted helper channels, as the
+// application's shutdown does.
 func endHelperChannels(reg *helperRegistry) {
 	if reg == nil {
 		return
 	}
+	reg.discardAllReadoptHelpers()
 	reg.mu.Lock()
 	helpers := make([]*hostedShellCarrier, 0, len(reg.hosts))
 	for _, h := range reg.hosts {

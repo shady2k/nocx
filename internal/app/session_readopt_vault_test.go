@@ -500,6 +500,29 @@ func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
 	}
 }
 
+func TestCoordinatorShutdownEndsAnUnclaimedReadoptLane(t *testing.T) {
+	provider := &fakeLaneProvider{owner: t.Name(), peer: helperPeerWithoutSession(t)}
+	coord := newCoordinatorWithoutFar(t, provider)
+	sid := session.NewID()
+	t.Cleanup(func() {
+		coord.reg.discardReadoptHelper(sid)
+		provider.awaitClosedPeers(t)
+	})
+	if err := coord.reg.stageReadoptHelper(t.Context(), &hostedShellBinding{
+		reg: coord.reg, sid: sid, host: "host.example",
+		install: installedHelper{generation: syntheticArtifactHash},
+	}); err != nil {
+		t.Fatalf("stage the helper for readoption: %v", err)
+	}
+	lane := provider.lane(0)
+	coord.quit()
+	select {
+	case <-lane.Done():
+	default:
+		t.Fatal(lane.leakLine())
+	}
+}
+
 func TestFailedReadoptDiscardsAnUnconsumedStagedHelper(t *testing.T) {
 	second := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	sid := session.ID("session")

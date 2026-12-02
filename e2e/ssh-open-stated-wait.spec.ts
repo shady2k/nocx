@@ -130,7 +130,7 @@ test('a slow open states its wait in the pane, cancels, and draws no cursor with
     await card.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(card).toHaveCount(0, { timeout: 60_000 })
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 60_000 })
-    await expect(page.locator('.pane-error')).toHaveCount(0)
+    await expect(page.locator('[data-testid="pane-start-error"]')).toHaveCount(0)
     // The same backend stopped waiting while the fault is still in place.
     await expect
       .poll(async () => (await readOpens()).find((line) => line.trimStart().startsWith('recent ')))

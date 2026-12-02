@@ -273,9 +273,26 @@
   user-select: none;
 }
 
+/* THE HEAD GIVES WAY TO THE ONE CARD THAT ALREADY STATES ITS FAILURE
+   (nocx-61bl1). A pane whose session would not start shows the danger band
+   above its content; the head's line would say the same thing a second time
+   in a different shape, and two red surfaces for one failure read as two
+   problems. An attribute rather than `hidden`, because `display: flex` above
+   is an author rule and the user agent's `[hidden]` loses to it. */
+.ui-command-block-frame[data-variant='connection'][data-covered] {
+  display: none;
+}
+
 .ui-connection-head__line {
   flex: 1 1 auto;
   min-width: 0;
+  /* THE MARK AND THE SENTENCE ARE ONE LINE, and without this they were not:
+     both children are inline-level, so they sat on the text baseline with no
+     gap at all and the owner read them as one glued token — `⚠Connection
+     ended`, `🔌Plain SSH`. The glyph box and the text are two things and the
+     sheet has to say so (nocx-61bl1). */
+  display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 

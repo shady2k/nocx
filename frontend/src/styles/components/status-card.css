@@ -36,11 +36,17 @@
    The leading edge stays. It is the tone's only paint, and the one part of the
    frame that carries a fact, so the other three sides go and the `border`
    shorthand is deliberately not used: it would reset the style the tone rules
-   colour. */
+   colour.
+
+   THE TRAILING EDGE COMES BACK (nocx-61bl1). A band is attached to the content
+   UNDER it, and with no bottom edge the card and the terminal ran together —
+   a pane whose session failed looked like a pane whose first line happens to
+   be red. The divider is the seam the rest of the pane chrome uses, and it is
+   the only side a band keeps besides the tone's. */
 .ui-status-card[data-band] {
   border-top: none;
   border-right: none;
-  border-bottom: none;
+  border-bottom: 1px solid var(--color-divider);
   border-radius: 0;
   /* The pane's own chrome colour, so the band and whatever chrome the pane
      draws under it read as one region rather than two cards that happen to

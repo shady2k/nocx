@@ -35,19 +35,35 @@ import {
   pathVariableExport,
 } from './fixtures/postman-path-variable'
 
-const test = base
-
 /** Lazily: the stand is started by globalSetup, after this file is collected. */
 const serverBin = (): string => readStand().server
 
-test.describe('a request-owned path variable sends its resolved value', () => {
-  // Three columns — tree, request, runs — must all be on screen for a person
-  // to do this. The container's default viewport is narrower than the app's.
-  test.use({ viewport: { width: 1400, height: 900 } })
-
+base.describe('a request-owned path variable sends its resolved value', () => {
   let disposable: DisposableRoot
   let backend: VaultBackend
   let server: PathVariableServer
+
+  const test = base.extend<{ appReady: void }>({
+    appReady: [
+      async ({ page }, use) => {
+        const endpoint = await backend.start()
+        await bindEndpoint(page, endpoint)
+        await page.goto('/')
+        await base.expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', {
+          timeout: 15_000,
+        })
+        await appReadyForInput(page)
+        await use()
+      },
+      // This spec owns its backend, so it waits for the cold renderer and
+      // input gate here before timing the import and send journey.
+      { auto: true, timeout: 60_000 },
+    ],
+  })
+
+  // Three columns — tree, request, runs — must all be on screen for a person
+  // to do this. The container's default viewport is narrower than the app's.
+  test.use({ viewport: { width: 1400, height: 900 } })
 
   test.beforeAll(async () => {
     disposable = { root: mkdtempSync(join(tmpdir(), 'nocx-e2e-path-variable-')) }
@@ -61,12 +77,6 @@ test.describe('a request-owned path variable sends its resolved value', () => {
   })
 
   test('imports, opens, and sends the request without an environment', async ({ page }) => {
-    const endpoint = await backend.start()
-    await bindEndpoint(page, endpoint)
-    await page.goto('/')
-    await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
-    await appReadyForInput(page)
-
     // The activity-bar entry is how a person reaches the API workbench.
     await page.locator('.activity-bar button[data-action="api"]').click()
     const workbench = page.locator('.api-workbench')

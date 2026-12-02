@@ -14,6 +14,7 @@ import { createSecretChipUnresolved } from '../ui/secret-chip'
 import type { AgentRunToolCall } from '../generated/agent.runToolCall'
 import { createDisclosure, type Disclosure } from '../ui/disclosure'
 import { BlockNotice, type BlockNoticeState } from '../ui/block-notice'
+import { blockCommandTextOf } from './block-receipt'
 import { PersonMessage, type PersonMessageState } from '../ui/person-message'
 import { reasoningStartsExpanded } from '../reasoning-expanded'
 import { showToast } from '../ui/toast'
@@ -1214,9 +1215,7 @@ export function blockOutputText(blockEl: HTMLElement | null): string {
  *  stored text: the label reads the same source the block shows (ADR-0021),
  *  never a second derivation of the line. */
 export function blockCommandText(blockEl: HTMLElement): string {
-  const recorded = blockEl.getAttribute('data-recorded-command')
-  if (recorded) return recorded
-  return blockEl.querySelector('.cmd-header-text')?.textContent ?? ''
+  return blockCommandTextOf(blockEl)
 }
 
 /** Place a chip in a header's right group, and keep the "⋮" last (nocx-kez4m).

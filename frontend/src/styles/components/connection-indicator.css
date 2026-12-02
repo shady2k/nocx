@@ -46,27 +46,12 @@
   background: color-mix(in srgb, var(--color-warning), var(--color-surface-raised) 88%);
 }
 
-/* Gone. */
-.ui-connection-indicator[data-condition='lost'] {
-  color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger), var(--color-surface-raised) 88%);
-}
-
-/* The overlay badge on the lost state: the plug, struck through by a warning
-   triangle, is the one condition that earns two glyphs — it is terminal and
-   the others are not. */
-.ui-connection-indicator__overlay {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: block;
-  color: var(--color-danger);
-}
-
-.ui-connection-indicator__overlay svg {
-  width: 9px;
-  height: 9px;
-}
+/* The mark draws the two LIVE conditions and nothing else (nocx-61bl1):
+   `lost` is a terminal state that belongs to the pane's own StatusCard, where
+   the action that answers it can be pressed. A `data-condition='lost'` rule
+   and the two-glyph overlay that went with it are deliberately absent — a
+   style for a state this component does not render is a promise the markup
+   does not keep. */
 
 /* The pane's host for the mark. It is positioned, not laid out: the mark
    overlays the grid and must take no height, or it would reflow the terminal

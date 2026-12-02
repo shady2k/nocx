@@ -187,6 +187,9 @@ export class Pane implements PaneHost {
   private _duplicable = false
   private _warning = false
   private _warningLabel = ''
+  /** This tab's session is on another machine (nocx-1el2h) — pushed in by the
+   *  content, which is the only surface that knows where the Enter key goes. */
+  private _remote = false
   private _disposed = false
   private _mountAbort = new AbortController()
   // ── B.5 geometry authority ──────────────────────────────────────────
@@ -432,6 +435,19 @@ export class Pane implements PaneHost {
 
   get warning(): boolean {
     return this._warning
+  }
+
+  /** Whether this tab's session is remote (nocx-1el2h). The pane stores and
+   *  republishes it; the strip draws the server mark from it. */
+  updateRemote(remote: boolean): void {
+    if (this._disposed) return
+    if (remote === this._remote) return
+    this._remote = remote
+    this.onDisplayChange?.()
+  }
+
+  get remote(): boolean {
+    return this._remote
   }
 
   get warningLabel(): string {
@@ -1115,6 +1131,7 @@ export class PaneManager {
       const name = this.sessionDisplayName(displaced.sessionId)
       showToast({
         level: 'warning',
+        key: `session-lifecycle:${displaced.sessionId}`,
         message: name
           ? t(
               'app.displaced.named',
@@ -1691,6 +1708,10 @@ export class PaneManager {
       showToast({
         level: 'warning',
         message: t('app.restore.helperUpdateEnded', 'Session ended due to application update'),
+        // ONE SESSION, ONE LIFECYCLE NOTICE (nocx-aua3h): a restoration that
+        // reports the same session twice replaces its own line instead of
+        // stacking a second one about the same end.
+        key: `session-lifecycle:${recovery.sessionId}`,
       })
       void this.client.acknowledgeHelperUpdate(recovery.sessionId).catch((err: unknown) => {
         log.warn('nocx: could not acknowledge helper update recovery', {
@@ -1732,6 +1753,7 @@ export class PaneManager {
             'The session this tab was running has ended ({error}) — a new shell was started',
             { error: message },
           ),
+          key: `session-lifecycle:${entry.sessionId}`,
         })
         return null
       }
@@ -1951,6 +1973,7 @@ export class PaneManager {
         sessionName: (id) => this.sessionDisplayName(id),
         adoptSession,
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,
@@ -2182,6 +2205,7 @@ export class PaneManager {
           }
         },
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,

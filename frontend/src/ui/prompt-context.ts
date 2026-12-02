@@ -11,7 +11,7 @@
 // Identity `ui-prompt-context`; variance on data-tone and a part's
 // data-emphasis. A surface places it and never repaints it (ui/README).
 
-import { FolderIcon, GitBranchIcon, iconElement } from './icons'
+import { FolderIcon, GitBranchIcon, ServerIcon, iconElement } from './icons'
 
 export interface PromptContextFacts {
   /** What a person CALLED the saved connection this pane was opened from,
@@ -58,12 +58,30 @@ function part(name: string, text: string, strong: boolean): HTMLSpanElement {
 function fill(el: HTMLSpanElement, facts: PromptContextFacts, opts: PromptContextOptions): void {
   el.dataset.tone = opts.tone ?? 'normal'
   el.dataset.presentation = opts.presentation ?? 'prompt'
+  // THE COMPOSER SAYS IT IS REMOTE, on the line itself (nocx-1el2h). The
+  // editor's frame reads this attribute to tint its border, and the frame may
+  // not derive it a second time: the line is the surface that knows where the
+  // Enter key goes, and a second derivation is how the two start disagreeing
+  // (AD-8). Absent for every other presentation — a block's prompt line is
+  // history and names the machine it already names.
+  if (opts.presentation === 'composer' && facts.host !== undefined && facts.host !== '') {
+    el.dataset.remote = 'true'
+  } else {
+    delete el.dataset.remote
+  }
 
   if (opts.presentation === 'history' && facts.branch) el.title = `${facts.path} · ${facts.branch}`
   else el.removeAttribute('title')
 
   const children: Element[] = []
-  if (opts.presentation === 'composer') children.push(iconElement(FolderIcon))
+  // ONE PLACE, ONE ICON (nocx-1el2h). The leading folder says "this path is on
+  // the machine you are talking to", and the host's own pill carries the
+  // server mark that says the same thing from the other side. Drawing both put
+  // two different machines' symbols at the head of one line — a folder and a
+  // server, adjacent — for a composer that is on exactly one of them. The
+  // server replaces the folder when there is a host, per the brand book's
+  // "where does Enter go" answer.
+  if (opts.presentation === 'composer' && !facts.host) children.push(iconElement(FolderIcon))
   if (facts.name) {
     children.push(part('name', facts.name, false))
     // A real span, not CSS `content`: the separator is part of the line a
@@ -75,7 +93,18 @@ function fill(el: HTMLSpanElement, facts: PromptContextFacts, opts: PromptContex
     children.push(divider)
   }
   if (facts.host) {
-    children.push(part('host', facts.host, facts.hostStrong === true))
+    const host = part('host', facts.host, facts.hostStrong === true)
+    // THE HOST, IN THE COMPOSER, IS A PLACE AND NOT A WORD (nocx-1el2h): the
+    // icon and the pill are one object, because the answer to "where does
+    // Enter go" is the one question a terminal must never let a person get
+    // wrong by skimming. The icon is INSIDE the host part so the pill wraps
+    // it, and so the composer's own direct-child icon rule (the folder) does
+    // not reach it.
+    if (opts.presentation === 'composer') {
+      host.dataset.variant = 'pill'
+      host.prepend(iconElement(ServerIcon))
+    }
+    children.push(host)
     const colon = document.createElement('span')
     colon.className = 'ui-prompt-context__colon'
     colon.setAttribute('aria-hidden', 'true')

@@ -11,16 +11,14 @@
  *
  * What the backend does with that is deliberate: the open refuses to decide the
  * method itself, releases its probe-only connection so a login nobody asked for
- * does not outlive the question, and reports `ended(released)` with a Reconnect
- * offer — the pane is the only interest left. Pressing it used to CLAIM that
- * connection, and nothing held it, so the supervisor answered
- * `hostconn: reconnect is no longer offered`: measured on ALX-2046 in 3/3 runs,
- * with the method dialog never appearing and the tab waiting forever.
+ * does not outlive the question. The pane shows a start-error band with Retry.
+ * Retrying opens the saved profile again in the original pane and presents
+ * the remaining method choice using the now-trusted host key.
  *
  * ## What this walks, in the order a person does
  *
  * A clean profile and a stand host whose key nobody has met. Trust the key,
- * press Reconnect in the ORIGINAL tab, answer the method question with HELPER,
+ * press Retry in the ORIGINAL tab, answer the method question with HELPER,
  * and type a command in THAT tab — the marker has to come back from the shell
  * this tab opened, which is what proves the tab finished rather than a new one
  * appearing beside it. Then reopen the same saved connection: the method is
@@ -47,7 +45,6 @@ import { readStand } from './stand'
 const TAB = '.nocx-tab'
 const EDITOR = '.nocx-editor-input'
 const QUICK_CONNECT = '.quick-connect__search input'
-const HEAD = '[data-testid="connection-head"]'
 const METHOD_ASK = 'Choose how nocx connects'
 const UNKNOWN_KEY = 'Unknown host key'
 
@@ -103,12 +100,6 @@ async function openProfileThroughQuickConnect(page: Page, profileName: string): 
 /** The pane element a tab's `data-pane-id` names (panes.ts: `pane-<id>`). */
 function paneOf(page: Page, paneId: string) {
   return page.locator(`#pane-${paneId}`)
-}
-
-/** The head's recovery offer, and only it: the head also carries the helper
- *  axis's own action, so the accessible name is what identifies this one. */
-function recoveryButton(pane: ReturnType<typeof paneOf>) {
-  return pane.locator(HEAD).getByRole('button', { name: /^(Reconnect|Retry shell)$/ })
 }
 
 /**
@@ -170,10 +161,11 @@ test.describe('first SSH connection: trust the key, then recover in the tab', ()
       await unknown.getByRole('button', { name: 'Trust host key' }).click()
       await expect(unknown).not.toBeVisible({ timeout: 20_000 })
 
-      // 2. THE ORIGINAL TAB IS OFFERED THE WAY OUT, and takes it.
-      const reconnect = recoveryButton(pane)
-      await expect(reconnect).toBeVisible({ timeout: 30_000 })
-      await reconnect.click()
+      // 2. The start-error band offers Retry in the original tab.
+      const retry = pane.getByTestId('pane-start-error').getByRole('button', { name: 'Retry' })
+      await expect(retry).toBeVisible({ timeout: 30_000 })
+      await expect(pane.getByTestId('connection-head')).toBeHidden()
+      await retry.click()
 
       // 3. THE PENDING METHOD CHOICE IS PRESENTED — the defect: this dialog
       // never appeared, and the press answered hostconn's refusal instead.

@@ -350,6 +350,40 @@ describe('the connection head', () => {
     ).toBe('starting')
   })
 
+  // A FAILURE HAS ONE ANSWER (nocx-61bl1). The owner read
+  // `Failed · the server rejected the sign-in · Preparing the nocx helper`:
+  // the helper's state at that instant is a consequence of the failure, not a
+  // second fact, and the last clause made the line claim the product was still
+  // working on something it had just given up on.
+  it('does not glue the helper’s state to a failed or ended line', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'failed', cause: 'auth-rejected', stateMs: 1200 },
+        observedAt: '2026-11-14T00:00:03Z',
+        helper: { state: 'starting', action: 'none' },
+      }),
+    )
+    expect(line()).toBe('Failed · the server rejected the sign-in')
+    // The axis is still drawn where it belongs — the head keeps its own
+    // attribute so a surface that asks what the helper is doing can answer.
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-helper'),
+    ).toBe('starting')
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        transport: { state: 'ended', cause: 'released', stateMs: 900 },
+        observedAt: '2026-11-14T00:00:04Z',
+        helper: { state: 'starting', action: 'none' },
+      }),
+    )
+    expect(line()).toBe('Connection ended · the connection closed')
+  })
+
   it('says nothing about a serving helper', () => {
     mount()
     wire.deliver(

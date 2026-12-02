@@ -331,7 +331,7 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string; user?: string; port?: number }
+  ssh?: { profileId: string; host: string; user?: string; port?: number; name?: string }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -7061,6 +7061,61 @@ describe('the composer chrome keeps its row height whatever it holds (nocx-i4h04
     expect(chrome).toMatch(/(^|;|\s)height\s*:\s*var\(--control-height-xs\)/)
     expect(chrome).not.toMatch(/min-height/)
     expect(chrome).not.toMatch(/justify-content\s*:\s*(space-between|space-around|space-evenly)/)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The owner's `macmini` connection is named after its own host, so the
+// composer drew `macmini · [server] macmini:~`. The tab dropped the duplicate
+// through connectionLabel; the composer does not use that string — it renders
+// the name and the host as two parts of one line — so it drops the same
+// duplicate before handing the name over.
+describe('the composer names a connection once', () => {
+  const namePartOf = (ed: ReturnType<typeof editorOf>): HTMLElement | null =>
+    ed.root.querySelector<HTMLElement>('[data-part="name"]')
+
+  const hostPart = (ed: ReturnType<typeof editorOf>): string | null | undefined =>
+    ed.root.querySelector<HTMLElement>('[data-part="host"]')?.textContent
+
+  it('drops a name that is the host it names', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'macmini' },
+      attachToDocument: true,
+    })
+    try {
+      // PREMISE: the composer does know the machine — without this the
+      // assertion below would hold on a product that drew no host at all.
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('drops the same name spelled user@host', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', user: 'dev', name: 'dev@macmini' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('dev@macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps a name that says something the host does not', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'Production' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)?.textContent).toBe('Production')
+    } finally {
+      teardown()
+    }
   })
 })
 
@@ -14345,6 +14400,54 @@ describe('a degraded session says so in the product (nocx-dvql, nocx-5uu5)', () 
     try {
       publish(client, { status: 'starting', reason: undefined })
       expect(warnings.some(([w]) => w)).toBe(false)
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // A PLAIN SSH SHELL HAS ONE BANNER ALREADY (nocx-ygfkq). Its head says
+  // `Plain SSH · the host uses a security key · Blocks unavailable` for the
+  // whole life of the shell, and the card repeated the integration half of
+  // that sentence in a second banner above it. Two surfaces for one condition
+  // is how a person learns to skip both.
+  it('raises no card when the backend says the shell is plain ssh', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      publish(client)
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // …and the other order, because the RPC and `pane.connection` travel
+  // separately: the fact can raise the card before the answer arrives.
+  it('takes the card away when the plain answer lands after it', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publish(client)
+      expect(cardIn(tab)).not.toBeNull()
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
       expect(cardIn(tab)).toBeNull()
     } finally {
       teardown()
@@ -27126,8 +27229,7 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).toHaveBeenCalledTimes(1)
-      expect(document.body.textContent ?? '').not.toContain('Terminal failed to start')
-      expect(document.querySelector('.pane-error')).toBeNull()
+      expect(document.querySelector('[data-testid="pane-start-error"]')).toBeNull()
       expect(tab).toBeTruthy()
     } finally {
       teardown()
@@ -27153,15 +27255,457 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).not.toHaveBeenCalled()
-      expect(tab.pane.querySelector('.pane-error')?.textContent).toContain(
-        'Terminal failed to start',
-      )
+      // ONE KIT SURFACE, and the message is the backend's own words inside it:
+      // the pane no longer prints a `<pre>` of its own making (nocx-61bl1).
+      const card = tab.pane.querySelector('[data-testid="pane-start-error"]')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-band')).toBe('')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card?.textContent ?? '').toContain('This terminal did not start')
+      expect(card?.textContent ?? '').toContain('host is down')
+      expect(tab.pane.querySelector('pre')).toBeNull()
     } finally {
       teardown()
     }
   })
 })
 
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane's start failure is ONE kit band (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The failure used to be a `<pre class="pane-error">`: a second vocabulary for
+// a condition every other surface states with a StatusCard, and one that gave
+// the person nothing to do. What is asserted here is the WIRING the card's own
+// unit test cannot see — which actions the pane offers, that the head's
+// duplicate line is covered, and that Retry really opens a session again.
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab learns where the session is (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The strip's server mark is drawn from this ONE fact, and the pane is the
+// only surface that knows it: an SSH pane is remote from its first frame, and
+// a hand-typed `ssh` makes a local tab remote until the inline shell ends.
+describe('a pane publishes whether its session is remote', () => {
+  it('says so for a pane opened as an SSH connection', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:prod', host: 'web-01' }, hooks: { onRemoteChange } },
+      client,
+    )
+    try {
+      expect(onRemoteChange).toHaveBeenCalledWith(true)
+      expect(onRemoteChange).not.toHaveBeenCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing for a local pane — a local tab has no mark to draw', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(makeClipboard(), { hooks: { onRemoteChange } }, client)
+    try {
+      expect(onRemoteChange).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab's server mark was published only for the two ways a pane becomes
+// remote that the pane itself recorded: an SSH connection, and a hand-typed
+// `ssh` it holds a plan for. A local tab that reached another host by any
+// other route — `ssh` inside a subshell or a script, a plain-OpenSSH fallback
+// — walked into a remote child domain with nothing published, so the strip
+// drew a local tab over a composer naming a far machine.
+describe('a pane that walked onto another host says so', () => {
+  it('marks the tab remote on entering a child domain, and local again on leaving', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { onRemoteChange } },
+      client,
+    )
+    const lifecycle = lifecycleHandler(client)
+    try {
+      content.setVisible(true)
+      // This machine's own domain, then the parent suspends as the child
+      // establishes (protocol §9) — the fact shape a hand-typed ssh produces.
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      expect(onRemoteChange).not.toHaveBeenCalled()
+
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'prompt_ready',
+        domain: 'd2',
+        epoch: 1,
+        destination: { host: '192.0.2.93', user: 'pi' },
+      })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(true)
+
+      // The far shell ends: the pane is back on this machine, and the mark
+      // goes with it.
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+})
+
+describe('a pane whose session will not start', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  it('offers the saved connection’s editor and the retry, and covers the head', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('system SSH cannot use the connection’s vault credential', -32603),
+    )
+    const edit = vi.fn()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onOpenHostSettings: edit },
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const labels = [...card!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Edit connection', 'Retry'])
+      // ONE FAILURE, ONE SURFACE: the head's line says the same thing in a
+      // second red shape under the band, so it gives way to it.
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-covered')).toBe('true')
+
+      card!.querySelectorAll<HTMLButtonElement>('button')[0].click()
+      expect(edit).toHaveBeenCalledWith('ssh:prod')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the head, and its plain SSH action, when the open is refused for the same reason', async () => {
+    // C14 of e2e/ssh-foundation.spec.ts: a changed host key is published as
+    // `failed` with the plain offer, and the open rejected after the key
+    // dialog's Cancel carries that same refusal. Covering the head for a card
+    // would hide `Open with plain ssh` — the one button that continues — and
+    // the card itself knows only the editor and Retry.
+    const client = makeClient()
+    const pane = anchoredPane()
+    client.openSSHSession.mockImplementation(() => {
+      client._firePaneConnection({
+        paneId: pane.paneId,
+        connectionId: 'conn-1',
+        connectionEpoch: 1,
+        generation: 1,
+        instanceId: CONNECTION_INSTANCE,
+        transport: { state: 'failed', cause: 'host-key-changed', stateMs: 0 },
+        helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+        attempt: { shown: 'none', candidate: 'none', reason: '' },
+        observedAt: new Date().toISOString(),
+      })
+      return Promise.reject(
+        new Error('The connection to 127.0.0.1 needs an answer before it can continue'),
+      )
+    })
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: '127.0.0.1' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      expect(cardOf(tab.pane)).toBeNull()
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+      const openPlain = [...head!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent === 'Open with plain ssh',
+      )
+      expect(openPlain).toBeDefined()
+      expect(openPlain!.disabled).toBe(false)
+      openPlain!.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledWith(pane.paneId))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers no editor when nothing can open one — a pane assembled without the hook', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const labels = [...cardOf(tab.pane)!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Retry'])
+    } finally {
+      teardown()
+    }
+  })
+
+  it('retries the open and takes the card away when a session binds', async () => {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const { tab, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const retry = [...card!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      expect(retry).toBeDefined()
+      retry!.click()
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      await vi.waitFor(() => expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull())
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A recovered pane takes the same gestures as any other (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The first bind failing used to take `mount()` out at its `catch`, before any
+// of its post-bind wiring ran — and Retry then bound a session without ever
+// running it. The recovered terminal looked alive and was deaf: a click on the
+// grid did not take the keyboard, ⌘/Ctrl+Enter summoned nothing, and a block's
+// right-click opened no menu. Asserted through the gestures a person makes,
+// because the wiring itself is invisible: every one of these passed on the
+// broken product when the test read the pane's fields instead of using it.
+describe('a pane recovered by Retry takes the same gestures as any other', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  /** The product's own path: a first open that fails, then the card's Retry
+   *  binding the replacement. */
+  async function mountFailedThenRecovered() {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const mounted = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    const retry = [...cardOf(mounted.tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Retry',
+    )
+    expect(retry).toBeDefined()
+    // The fixture's `lifecycleHandler` reads the FIRST `lifecycle.changed`
+    // subscription ever recorded, and the failed bind's listener is not the
+    // one a recovered pane hears through — a fact delivered to it changes
+    // nothing. Forgetting the dead subscription leaves the retry's own as the
+    // one every later helper finds. (Delivering through the wrong listener was
+    // this test's first draft: the chord looked unclaimed because the pane
+    // never learned a command was running.)
+    client.dispatcher.subscribe.mockClear()
+    retry!.click()
+    await vi.waitFor(() => expect(sessionOf(mounted.content).sessionId).toBe(replacement.sessionId))
+    mounted.content.setVisible(true)
+    return { ...mounted, client }
+  }
+
+  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const live = scrollbackFor(content).mountTarget
+      live.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+      )
+      await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('claims ⌘/Ctrl+Enter for the assistant instead of typing it into the program', async () => {
+    const { client, content, ed, teardown } = await mountFailedThenRecovered()
+    try {
+      // A command has to be RUNNING for the chord to mean "ask the assistant
+      // about it" — the gesture's own premise, stated here rather than
+      // assumed, because a chord that refuses for the wrong reason would
+      // still preventDefault and pass a weaker assertion.
+      //
+      const lifecycle = lifecycleHandler(client, sessionOf(content).sessionId)
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-recovered', state: 'open', origin: 'shell', command: 'sleep 5' },
+      })
+      expect(ed.isVisible).toBe(false)
+      const chord = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      sessionOf(content).intent.mockClear()
+      document.dispatchEvent(chord)
+      // CLAIMED: the pane answers the chord itself. The summon it starts then
+      // waits on the assistant, which this stand has none of — what this test
+      // is about is the listener the recovered pane used to be missing, so the
+      // assertion stops at the claim rather than at somebody's model.
+      expect(chord.defaultPrevented, 'the chord belongs to the pane').toBe(true)
+      // AND NOT PASSED ON: an unconsumed ⌘Enter becomes a CR in whatever is
+      // running, which is the failure a person would see as "the assistant
+      // ate my Enter".
+      expect(sessionOf(content).intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('opens a block’s own menu on a right-click inside it', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const scrollback = scrollbackFor(content)
+      const block = createCommandBlock(
+        'command',
+        1,
+        'echo recovered',
+        '~',
+        '',
+        '<span class="term-line">recovered-output</span>',
+        10,
+        0,
+        'success',
+        () => scrollback.scrollbackInner,
+        () => {},
+        new CommandSnapshotStore(),
+        'shell',
+      )
+      scrollback.scrollbackInner.appendChild(block)
+      block.querySelector('.term-line')!.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 40,
+        }),
+      )
+      const menu = document.querySelector<HTMLElement>('[data-testid="block-actions-menu"]')
+      expect(menu, 'the block’s ⋮ menu, opened by the pointer').not.toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // A CANCELLED RETRY IS NOT A NEW FAILURE (ADR-8eej3e66 §8), and a retry
+  // that binds nothing must not leave the pane blank: the card hid before the
+  // ask, so the attempt has to put the refusal it had back.
+  it('puts the refusal it had back when the retry is cancelled', async () => {
+    const client = makeClient()
+    const abort = new Error('The operation was aborted')
+    abort.name = 'AbortError'
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(abort)
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).not.toBeNull(),
+      )
+      const card = cardOf(tab.pane)!
+      // THE ORIGINAL REFUSAL, not the abort: the person cancelled the open,
+      // they did not discover a second, worse problem.
+      expect(card.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card.textContent ?? '').toContain('host is down')
+      expect(card.textContent ?? '').not.toContain('aborted')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('hands a locked vault to the Unlock dialog instead of a card', async () => {
+    const client = makeClient()
+    const onVaultSealed = vi.fn()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('the vault is locked', -32603, { reason: 'vault-sealed' }),
+    )
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onVaultSealed },
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(onVaultSealed).toHaveBeenCalledTimes(1))
+      // The card is not the answer to a locked vault: the dialog is, and it
+      // asks for the one thing the person can do.
+      expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane that WALKED onto another machine says so (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The composer does not name the machine twice (nocx-ygfkq)
 describe('a first SSH open with no session channel', () => {
   it.each(['before', 'after'] as const)(
     'allows Reconnect and resizes its shell when the offer arrives %s the RPC error',
@@ -27197,9 +27741,9 @@ describe('a first SSH open with no session channel', () => {
         client,
       )
       try {
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
         if (when === 'after') offerReconnect()
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
 
         const head = tab.pane.querySelector('[data-testid="connection-head"]')
         const button = head?.querySelector('button')
@@ -27217,7 +27761,7 @@ describe('a first SSH open with no session channel', () => {
         Object.defineProperty(area, 'clientWidth', { configurable: true, value: 960 })
         content.viewportChanged({ width: 960, height: 560 })
         await vi.waitFor(() => expect(replacement.sendResize).toHaveBeenCalled())
-        expect(tab.pane.querySelector('.pane-error')).toBeNull()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
       } finally {
         teardown()
       }

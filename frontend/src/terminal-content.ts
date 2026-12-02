@@ -95,6 +95,7 @@ import {
   type SessionInventoryOfferHandle,
 } from './session-inventory-offer'
 import { mountOpeningCard, type OpeningCardHandle, type OpeningCardState } from './opening-card'
+import { mountPaneErrorCard, type PaneErrorCardHandle } from './pane-error-card'
 import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
 import { ConnectionClient } from './connection/connection-client'
@@ -109,7 +110,7 @@ import {
 import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource, BranchRequest } from './where/branch-source'
-import { connectionLabel } from './connection-label'
+import { connectionLabel, nameRepeatsHost } from './connection-label'
 
 /** What a pane reads when nothing supplied the recording seam: the fact is
  *  unknown and stays unknown, so the card says nothing about this session's
@@ -856,6 +857,12 @@ export interface TerminalContentHooks {
    *  exec). Tab chrome renders at most this small warning mark
    *  (nocx-4t37.2); the capability statement itself lives in the rail. */
   onWarningChange?: (warning: boolean, label?: string) => void
+  /** Whether this tab's session is on another machine (nocx-1el2h). True for
+   *  a pane opened as an SSH connection and while a hand-typed `ssh` holds
+   *  the pane; false again when that inline shell ends. The strip draws one
+   *  server mark from it and derives nothing: the pane is the surface that
+   *  knows where the Enter key goes. */
+  onRemoteChange?: (remote: boolean) => void
   /** The pane's connection condition, whenever it changes (nocx: the
    *  reachability axis). The pane is the only place that holds every fact
    *  behind it — the liveness notifications and whether the session has ended
@@ -1978,6 +1985,24 @@ export class TerminalContent extends BasePaneContent {
   private _unreconciledNoticeDispose: (() => void) | null = null
   /** The pane the card mounts over. */
   private _paneTarget: HTMLElement | null = null
+  /** The one surface for a pane whose session would not start (nocx-61bl1):
+   *  the kit's danger band, above whatever content the pane already holds.
+   *  Null until a start fails, and hidden rather than disposed on a retry, so
+   *  a second failure restates the card instead of stacking a second one. */
+  private _paneErrorCard: PaneErrorCardHandle | null = null
+  /** A retry of the failed start is in flight. One press, one open: a second
+   *  press while the first is still opening would ask the backend for a
+   *  second shell on the same pane. */
+  private _retryingStart = false
+  /** The refusal the card is up for, as last stated by a bind that failed.
+   *  Kept because a retry HIDES the card and can end without a session of its
+   *  own — cancelled, or abandoned by the bind — and the pane must come back
+   *  to the refusal it had rather than to a blank pane with no way forward
+   *  (nocx-61bl1). */
+  private _startFailure: string | null = null
+  /** The post-bind wiring has run (nocx-61bl1). One guard for one step, so a
+   *  retry that binds cannot install the document's listeners a second time. */
+  private _mountCompleted = false
   /** Per-pane command names, populated only from backend session effects. */
   readonly snapshotStore = new CommandSnapshotStore()
   /** The pane's cell model (nocx-zg3k3.2.8): the client's picture of the
@@ -2042,6 +2067,9 @@ export class TerminalContent extends BasePaneContent {
   private _connectionHead: ConnectionHeadHandle | null = null
   private _connectionUnsub: () => void = () => undefined
   private _connectionCondition: ConnectionCondition = 'reachable'
+  /** The last remote fact published to the tab (nocx-1el2h). Compared so a
+   *  connection event that changes nothing does not repaint the strip. */
+  private _publishedRemote = false
   private _openedUnsub: () => void = () => undefined
   /** The last far-helper axis this pane published to origin-following
    *  surfaces (ADR-727g63tr decision 2). The hook fires on a CHANGE of the
@@ -2334,6 +2362,12 @@ export class TerminalContent extends BasePaneContent {
     const state = observation?.transport.state
     if (state === 'connected' || state === 'plain') this._inputRefusalAnnounced = false
     this._connectionMark?.set(observation, this._connectionCondition)
+    // THE CARD'S OTHER END (nocx-ygfkq): the observation that says `plain` may
+    // arrive after the integration fact raised the card — the RPC and
+    // `pane.connection` travel separately — so the suppression above is
+    // repeated where the answer finally lands. One question, one answer:
+    // the card goes when the head says why it must not be there.
+    if (state === 'plain') this._dropIntegrationNotice()
     this.hooks.onConnectionConditionChange?.(this._connectionCondition)
     this._publishTabMark()
     this._publishAxisChange(observation)
@@ -2425,7 +2459,29 @@ export class TerminalContent extends BasePaneContent {
     local.parkPane()
     this._parkedLocal = { handle: local, ref }
     this._typedSSH = typed ?? null
-    return (await this._bindSession(new AbortController().signal, 'rebind', remote)) === 'bound'
+    this._publishRemote()
+    // A REBIND THAT BINDS NOTHING LEAVES THE PANE A LOCAL ONE (nocx-1el2h).
+    // The typed plan and the tab's remote mark are stated BEFORE the bind —
+    // the head and the composer need them while it is in flight — so a bind
+    // that refuses or throws must take them back, or the shell that is still
+    // local is drawn as an ssh pane for the rest of this tab's life.
+    let outcome: 'bound' | 'uncertain' | 'no-channel' | 'aborted'
+    try {
+      outcome = await this._bindSession(new AbortController().signal, 'rebind', remote)
+    } catch (error) {
+      this._withdrawTypedSSH()
+      throw error
+    }
+    if (outcome !== 'bound') this._withdrawTypedSSH()
+    return outcome === 'bound'
+  }
+
+  /** Undo the remote claim a hosted open stated before its bind (nocx-1el2h):
+   *  the pane is on its own machine again, and the tab says so. */
+  private _withdrawTypedSSH(): void {
+    if (this._typedSSH === null) return
+    this._typedSSH = null
+    this._publishRemote()
   }
 
   private async _restoreIfLocalIsActive(
@@ -2469,6 +2525,7 @@ export class TerminalContent extends BasePaneContent {
       this._typedSSH = null
       this._connectionHead?.dispose()
       this._connectionHead = null
+      this._publishRemote()
     }
     const hadFocus = this._active && this._paneTarget?.contains(document.activeElement)
     const bind = this._bind
@@ -2660,6 +2717,27 @@ export class TerminalContent extends BasePaneContent {
   private get _hasUsableSession(): boolean {
     if (this.session === null) return false
     return this._connectionGate() !== 'drop'
+  }
+
+  /** Restate "this session is on another machine" to the tab, when it moved.
+   *  THREE things make it true — a pane opened as an SSH connection, a
+   *  hand-typed `ssh` that has taken the pane, and a pane that WALKED onto a
+   *  remote host by any other route (`ssh` typed into a subshell or a script,
+   *  a plain-OpenSSH fallback where no typed plan is held) — so the answer is
+   *  derived in ONE place and republished at each transition (nocx-1el2h).
+   *
+   *  The host is the part the first two cannot see: `_applyEnvironmentView`
+   *  publishes when the active domain reports one, and that is the only fact
+   *  that says where a pane that never became a managed connection now is.
+   *
+   *  This is NOT the answer `activeOrigin()` gives: that one's `kind` says how
+   *  the session was OPENED and must never be inferred from the host. This
+   *  one answers what the tab's server mark draws — where the session is now. */
+  private _publishRemote(): void {
+    const remote = this.sshOpts !== undefined || this._typedSSH !== null || this._host !== ''
+    if (remote === this._publishedRemote) return
+    this._publishedRemote = remote
+    this.hooks.onRemoteChange?.(remote)
   }
 
   /** The tab's warning mark, from ONE place.
@@ -3285,6 +3363,12 @@ export class TerminalContent extends BasePaneContent {
     this._isLocal = view.isLocal
     this._host = view.host
     this._user = view.user
+    // THE TAB'S MARK FOLLOWS THE PANE ONTO A HOST IT WALKED TO BY HAND
+    // (nocx-1el2h). `_host` is the only fact that says where the pane IS, so
+    // entering or leaving a remote child re-publishes it — a local tab that
+    // ran `ssh` inside a subshell is on another machine just as much as one
+    // opened from a profile, and the strip said otherwise.
+    this._publishRemote()
     this.programTitle = view.programTitle
     this.cwdTitle = directoryLabel(view.cwd, this.currentHome())
     this.editor?.setCwd(view.cwd)
@@ -3304,10 +3388,17 @@ export class TerminalContent extends BasePaneContent {
     // The composer hears the connection's NAME too (nocx-ouru5.1.2): its
     // place line answers "where does Enter go" with the saved connection first
     // and the host beside it. Dropped inside a remote child, where the pane is
-    // somewhere the saved connection does not name (connectionTitle says why).
+    // somewhere the saved connection does not name (connectionTitle says why) —
+    // and dropped when the name IS the machine it names, because the composer
+    // draws those as two separate parts of one line, and `macmini · [server]
+    // macmini` is one fact drawn twice (nocx-ygfkq). Both spellings a person
+    // can type into the name field are compared: the host and the `user@host`
+    // the line beside it shows.
     this.editor?.setLocation(
       location,
-      this._paneWalkedToRemoteChild ? '' : (this.sshOpts?.name ?? ''),
+      this._paneWalkedToRemoteChild || nameRepeatsHost(this.sshOpts?.name, view.host, location)
+        ? ''
+        : (this.sshOpts?.name ?? ''),
     )
     this.pushTitle()
     // The origin answer changed (cwd, host, or the active domain itself):
@@ -3864,6 +3955,7 @@ export class TerminalContent extends BasePaneContent {
     if (this.sshOpts !== undefined) {
       this._mountConnectionHead(target)
     }
+    this._publishRemote()
 
     // Wire the signal: if the tab is disposed during mount, abort.
     if (signal.aborted) {
@@ -5473,318 +5565,442 @@ export class TerminalContent extends BasePaneContent {
       // connection head can lead to a working session. An abandoned bind
       // ('aborted') takes the pane down.
       if ((await this._bindSession(signal, 'first')) === 'aborted') return
-
-      // ── Clipboard ────────────────────────────────────────────────────
-      // Live-cell selection copies through the backend-frame selection
-      // gesture above. DOM block selection uses the document selectionchange
-      // listener installed during mount; the painted grid has no DOM-text owner.
-
-      // Paste on middle-click. (Right-click used to paste too; it does not
-      // any more — nocx-a9x6u — and the chord is where paste lives.)
-      const doPaste = async () => {
-        try {
-          const text = await this.clipboard.readText()
-          if (!text) return
-          if (this.editor?.isVisible) {
-            this.editor.insertText(text)
-            return
-          }
-          if (text.includes('\n') && this._bufferType === 'normal') {
-            const confirmed = await showConfirm('Paste multi-line text?', 'Paste', 'Cancel')
-            if (!confirmed) return
-          }
-          this.onSessionIntent({ kind: 'paste', payload: text })
-        } catch (e) {
-          console.warn('nocx: clipboard read failed (paste)', e)
-        }
-      }
-
-      // A RIGHT-CLICK IS NOT A PASTE (nocx-a9x6u, owner 2026-11-08). It was
-      // one here, on the whole pane: the clipboard landed in the editor or in
-      // the running program, which is a destructive answer to a gesture people
-      // make while aiming at something else. Paste stays on the chord (and on
-      // the middle button); nothing in the pane pastes on this one.
-      //
-      // ON A BLOCK it opens that block's OWN menu, the one behind its ⋮, at
-      // the pointer — the block decides which rows it offers (`items()` in
-      // scrollback/blocks.ts, which is why this asks the block rather than
-      // listing anything here), so a running block offers Stop and a finished
-      // one offers copy/wrap.
-      //
-      // A FULL-SCREEN PROGRAM THAT REPORTS THE MOUSE KEEPS ITS RIGHT-CLICKS.
-      // The press and release are already on their way to it as pointer
-      // intents (IntentInput, from the grid's own listeners); what the pane
-      // must not do is put a menu over the program's screen. The live region
-      // is a RUNNING BLOCK'S BODY (ADR-0091), so `closest('.cmd-block')` would
-      // claim it — `insideLiveRegion` is the one answer to "is this the
-      // terminal's surface".
-      target.addEventListener('contextmenu', (e: MouseEvent) => {
-        // The native menu is never ours, in either case: a WebView's own
-        // Reload/Inspect entries over a terminal are chrome nobody asked for.
-        e.preventDefault()
-        if (this.mouseReporting && insideLiveRegion(e.target)) return
-        const block =
-          e.target instanceof Element ? e.target.closest<HTMLElement>('.cmd-block') : null
-        if (block !== null) openBlockMenuAt(block, e.clientX, e.clientY)
-      })
-
-      target.addEventListener('mousedown', (e: MouseEvent) => {
-        if (e.button === 1) {
-          e.preventDefault()
-          void doPaste()
-        }
-        // CLICKING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
-        // (nocx-zg3k3.3.1). The pane listener handles the click after the
-        // target's pointer path and focuses the input that emits key intent.
-        //
-        // ONLY FOR THE LIVE GRID. A click on a frozen block belongs to the
-        // scrollback (selection, and the editor's paste rescue, which stands
-        // down when the focus is already inside the pane) — taking the keyboard
-        // there would put the caret in the grid and swallow the rescue's own
-        // handoff, which is what the block-paste test measures.
-        const live = this.scrollback?.mountTarget ?? null
-        if (
-          e.button === 0 &&
-          live !== null &&
-          e.target instanceof Node &&
-          live.contains(e.target)
-        ) {
-          this.takeKeyboardToGrid()
-        }
-      })
-
-      // ── Clickable paths and urls (nocx-8yg.8) ─────────────────────────
-      const scrollbackArea = this.scrollback?.scrollbackArea
-      if (scrollbackArea) {
-        this._installLazyRows()
-        this._detachLinks = attachTerminalLinks(
-          scrollbackArea,
-          painterSurface,
-          () => this.activeOrigin(),
-          (x, y) => {
-            const snapshot = this._cellModel?.current()
-            const mapping = this._painter?.mapping()
-            if (!snapshot || !mapping) return null
-            const rect = painterSurface.getBoundingClientRect()
-            const cell = mapping.pixelToCell(x - rect.left, y - rect.top)
-            if (cell === null) return null
-            const row = snapshot.rows[cell.row]
-            if (!row) return null
-            const text = row.cells.map((item) => item.grapheme).join('')
-            const offset = row.cells
-              .slice(0, cell.col)
-              .reduce((total, item) => total + item.grapheme.length, 0)
-            return {
-              row: cell.row,
-              text,
-              offset: row.cells[cell.col]?.grapheme ? offset : Math.max(0, offset - 1),
-            }
-          },
-          this._painter,
-        )
-      }
-
-      // ── Native-mode escape (Ctrl/Cmd+Shift+.) ─────────────────────────
-      target.addEventListener('keydown', (e: KeyboardEvent) => {
-        if (e.key === '.' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
-          e.preventDefault()
-          e.stopPropagation()
-          this.enterNativeMode()
-        }
-      })
-
-      // ── THE TARGET CHORD HAS ONE OWNER (nocx-a7mw7.6) ─────────────────
-      //
-      // ⌘/Ctrl+Enter means one thing — "I want the assistant" — and it is
-      // recognised here and nowhere else. It used to be claimed in three
-      // places, each keyed on where the browser happened to have parked the
-      // focus: a capture listener on the editor's root flipped the target, a
-      // capture listener on the terminal input surface summoned the editor, and a third
-      // listener was added on document so a scrollback selection — which
-      // releases focus onto <body>, neither of the other two — could reach
-      // the flip at all. Three guard sets for one key, and between them two
-      // states where the gesture did nothing: the summon was unreachable
-      // from anywhere but the grid, and an open block menu swallowed the
-      // chord in silence.
-      //
-      // IN THE CAPTURE PHASE, and that is not a style choice. The terminal
-      // input surface handles keydown locally; capture at the document root
-      // runs before pane input listeners and prevents the chord from becoming
-      // a command intent. It also runs before
-      // CM6's keymap, which binds Mod-Enter to insertBlankLine, and before
-      // the editor's own root-capture listener. One position that precedes
-      // all three claimants is what lets there be one claimant.
-      //
-      // AND IT READS THE STATE, NOT THE FOCUS. `editor.isVisible` chooses
-      // between flipping and summoning — the same fact canSummonEditor's
-      // first line already tests — so the gesture means the same thing from
-      // the composer, from the grid, from a released selection on <body>.
-      this._targetChordKeydown = (e: KeyboardEvent) => {
-        if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
-        if (!this._active || !target.isConnected) return
-        // An overlay owns the keyboard while it is up (ui/overlay/stack), and
-        // a text control belonging to some other surface owns its own keys.
-        // Controls inside this pane are not "some other surface": the grid's
-        // helper textarea is exactly where this chord is pressed from.
-        if (hasOpenOverlays()) return
-        const active = document.activeElement
-        if (isTextEntry(active) && this._paneTarget?.contains(active) !== true) return
-        // The editor's surfaces get first refusal through the ONE arbiter
-        // chain, so an open recall, picker or dropdown keeps the keys it
-        // already owns and this does not become a second answer to "which
-        // surface has the keyboard".
-        if (this.editor?.isVisible === true && this.arbitrateEditorKey(e)) return
-        if (this.editor?.isVisible === true) {
-          e.preventDefault()
-          e.stopPropagation()
-          this.toggleInputTarget()
-          return
-        }
-        const decision = this.canSummonEditor()
-        // A capture in flight and a summon already open are silent but must
-        // still consume the chord so it cannot become a CR in the running
-        // program while the first one finishes. The other silent states —
-        // and every DOM invariant — leave the key alone.
-        if (
-          (decision.kind === 'silent' &&
-            decision.reason !== 'summon-pending' &&
-            decision.reason !== 'summon-active') ||
-          decision.kind === 'invariant'
-        )
-          return
-        // Every spoken refusal and successful summon consumes the chord
-        // before capture awaits the parse fence, so it cannot become a CR in
-        // the running program.
-        e.preventDefault()
-        e.stopPropagation()
-        void this.summonEditor(decision)
-      }
-      document.addEventListener('keydown', this._targetChordKeydown, true)
-
-      // ── THE COPY CHORD (nocx-1ebrs.19.1, the owner's decision of 2026-10-20)
-      // ──
-      //
-      // Cmd+C over a VISIBLE LIVE-GRID SELECTION copies that selection and
-      // clears it. With nothing selected the chord is unchanged, and CTRL+C IS
-      // NOT THIS CHORD AT ALL: it keeps interrupting the running command
-      // (`_globalKeydown` below) whether or not a selection is on screen,
-      // which is what every other terminal does and what a person reaching
-      // for a SIGINT means. The owner's decision names Cmd+C and only Cmd+C
-      // (nocx-1ebrs.19.1), and the split is the platform's: one chord copies,
-      // the other signals.
-      //
-      // WHY IT MUST BE HERE, IN CAPTURE. The owner it has to answer BEFORE is
-      // the program's input: the grid's own input element turns every keydown
-      // it receives into a session intent, with no notion of what is selected
-      // (intent-input.ts reads keys, not the painter's state), so the chord
-      // must be taken ahead of it or it is not a copy at all. A capture
-      // listener on the document is exactly the position the target chord
-      // already takes for the same reason, and it is the pane — not the
-      // gesture — that can answer "is this keystroke mine", which is why the
-      // claim lives here and the selection state stays in the gesture.
-      //
-      // The choice is the owner's and stated in nocx-1ebrs.19.1: a person who
-      // has selected text and pressed the copy chord asked for a copy, not to
-      // stop what is running. The text is already on the clipboard from the
-      // release (copy-on-select, docs/vision.md:113); the chord writes the
-      // same value again and takes the highlight away, which is the whole of
-      // what it adds — a second way to ask, never a second copy path.
-      this._copyChordKeydown = (e: KeyboardEvent) => {
-        if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
-        if (e.key.toLowerCase() !== 'c') return
-        if (!this._active || !target.isConnected) return
-        // Somebody else's text control (or an overlay) owns its own copy; the
-        // grid's input element is not somebody else's — it is this pane's, and
-        // it is exactly where this chord is pressed from.
-        if (hasOpenOverlays()) return
-        const active = document.activeElement
-        if (isTextEntry(active, this.scrollback?.terminalLiveContainer)) return
-        if (this.editor?.isVisible === true && active !== null && this.editor.rootContains(active))
-          return
-        // ONE CALL, ONE DECISION (AD-8): the gesture owns the selection, so it
-        // both answers "is one on screen" and copies it. Asking and then
-        // copying would be two reads of one state with a frame in between.
-        // False means nothing is selected, and every other meaning of the
-        // chord is left exactly as it was.
-        if (this._selectionGesture?.copyChord() !== true) return
-        e.preventDefault()
-        e.stopPropagation()
-      }
-      document.addEventListener('keydown', this._copyChordKeydown, true)
-
-      this.grantController = new GrantController({
-        chip:
-          this.editor.root.querySelector<HTMLButtonElement>('[data-control="grant"]') ?? undefined,
-        onChange: (blocks) => {
-          this.grantedBlocks = [...blocks]
-        },
-      })
-      const chipRow = this.editor.root.querySelector<HTMLElement>('.nocx-editor-controls')
-      if (chipRow) this.grantController.mount(chipRow)
-      this.editor.onGrantChipClick(() => this.grantController?.toggle())
-      this.grantController.setBlocks(this.grantedBlocks)
-      this.markAffordance = createMarkAffordance((grant) => {
-        this.ensureGrant(grant)
-        this.markAffordance?.hide()
-      })
-      this.reconcileGrantPresentation()
-      document.addEventListener('selectionchange', this.onSelectionChange)
-      document.addEventListener('pointerdown', this.onSelectionPointerDown, true)
-      document.addEventListener('pointerup', this.onSelectionPointerUp, true)
-      document.addEventListener('pointercancel', this.onSelectionPointerUp, true)
-      document.addEventListener('mouseup', this.onSelectionMouseUp)
-      this._mounted = true
-      this._readyResolve(true)
-      log.info('nocx: terminal content ready', {
-        sid: this.session?.sessionId ?? '',
-      })
-
-      // THE OTHER HALF OF THE SHOW/MOUNT PAIR (nocx-8won8). Drawing the past
-      // needs two things — somebody looking at the pane, and a scrollback to
-      // draw into — and either can arrive last. setVisible covers the case
-      // where the show is last; this covers the case where the MOUNT is, and
-      // that is the case a restored pane always takes: the activation seam
-      // runs between Pane.start() and the renderer being built, so the one
-      // show a restored tab ever gets finds no scrollback, and the tab then
-      // stays active, so no second show comes and a page load is not a
-      // reconnect. The read was never issued at all — not refused, not empty.
-      // The store had both blocks under the right pane ids the whole time.
-      if (this._active) void this.restorePast()
-
-      // B.5: replay the latest viewport after async mount completes.
-      // The presentation layer delivers viewports via viewportChanged;
-      // if one was buffered during mount, apply it now through the
-      // renderer's fitViewport path.
-      if (this._latestViewport) {
-        this.viewportChanged(this._latestViewport)
-      }
+      this._completeMount()
     } catch (err) {
       // Vault-sealed errors should surface as Unlock dialog, not generic error.
-      if (err instanceof RpcError) {
-        const data = err.data as { reason?: string } | undefined
-        if (data?.reason === 'vault-sealed') {
-          this.hooks.onVaultSealed?.()
-          this._readyResolve(false)
-          return
-        }
+      if (this._isVaultSealed(err)) {
+        this.hooks.onVaultSealed?.()
+        this._readyResolve(false)
+        return
       }
-      const notice = document.createElement('pre')
-      notice.className = 'pane-error'
-      notice.textContent = t('pane.failedToStart', 'Terminal failed to start:\n\n{error}', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-      // PREPEND, never replace (nocx-mb3x2). `replaceChildren` took out the
-      // scrollback the restored blocks had just been drawn into, so a pane
-      // whose session cannot start came back with a reason and no past — the
-      // two facts a person needs, made mutually exclusive. Above the past
-      // rather than below it: why the pane is dead is read first, and what it
-      // printed is underneath. Measured on the failure path by nocx-9y4ku's
-      // worker: restored 0 -> 1 with this one call changed, and it is not
-      // ssh-specific — any session that fails to start lost its past this way.
-      target.prepend(notice)
-      this._readyResolve(false)
+      this._showStartError(err)
       log.error('nocx: terminal content failed', { error: String(err) })
     }
+  }
+
+  /** Everything a pane does once a session is BOUND, exactly once (nocx-61bl1).
+   *
+   *  This used to be the second half of `mount()`, below the first bind, and
+   *  that placement was the defect: a pane whose first open failed left
+   *  `mount()` at its `catch`, so the Retry that later bound a session never
+   *  ran any of it. The recovered terminal looked alive and was deaf — a click
+   *  on the grid did not take the keyboard, ⌘/Ctrl+Enter summoned nothing, the
+   *  block menu never opened, links and lazy rows were never installed, and
+   *  no selection handler was ever registered.
+   *
+   *  So it is one idempotent step both paths take after a bind, and the guard
+   *  is on the step rather than on its callers: a retry that binds and a
+   *  first mount that binds must not wire the document twice.' */
+  private _completeMount(): void {
+    if (this._mountCompleted) return
+    this._mountCompleted = true
+    const target = this._paneTarget
+    const painterSurface = this._painterSurface
+    const editor = this.editor
+    if (target === null || painterSurface === null || editor === null) return
+
+    // ── Clipboard ────────────────────────────────────────────────────
+    // Live-cell selection copies through the backend-frame selection
+    // gesture above. DOM block selection uses the document selectionchange
+    // listener installed during mount; the painted grid has no DOM-text owner.
+
+    // Paste on middle-click. (Right-click used to paste too; it does not
+    // any more — nocx-a9x6u — and the chord is where paste lives.)
+    const doPaste = async () => {
+      try {
+        const text = await this.clipboard.readText()
+        if (!text) return
+        if (this.editor?.isVisible) {
+          this.editor.insertText(text)
+          return
+        }
+        if (text.includes('\n') && this._bufferType === 'normal') {
+          const confirmed = await showConfirm('Paste multi-line text?', 'Paste', 'Cancel')
+          if (!confirmed) return
+        }
+        this.onSessionIntent({ kind: 'paste', payload: text })
+      } catch (e) {
+        console.warn('nocx: clipboard read failed (paste)', e)
+      }
+    }
+
+    // A RIGHT-CLICK IS NOT A PASTE (nocx-a9x6u, owner 2026-11-08). It was
+    // one here, on the whole pane: the clipboard landed in the editor or in
+    // the running program, which is a destructive answer to a gesture people
+    // make while aiming at something else. Paste stays on the chord (and on
+    // the middle button); nothing in the pane pastes on this one.
+    //
+    // ON A BLOCK it opens that block's OWN menu, the one behind its ⋮, at
+    // the pointer — the block decides which rows it offers (`items()` in
+    // scrollback/blocks.ts, which is why this asks the block rather than
+    // listing anything here), so a running block offers Stop and a finished
+    // one offers copy/wrap.
+    //
+    // A FULL-SCREEN PROGRAM THAT REPORTS THE MOUSE KEEPS ITS RIGHT-CLICKS.
+    // The press and release are already on their way to it as pointer
+    // intents (IntentInput, from the grid's own listeners); what the pane
+    // must not do is put a menu over the program's screen. The live region
+    // is a RUNNING BLOCK'S BODY (ADR-0091), so `closest('.cmd-block')` would
+    // claim it — `insideLiveRegion` is the one answer to "is this the
+    // terminal's surface".
+    target.addEventListener('contextmenu', (e: MouseEvent) => {
+      // The native menu is never ours, in either case: a WebView's own
+      // Reload/Inspect entries over a terminal are chrome nobody asked for.
+      e.preventDefault()
+      if (this.mouseReporting && insideLiveRegion(e.target)) return
+      const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.cmd-block') : null
+      if (block !== null) openBlockMenuAt(block, e.clientX, e.clientY)
+    })
+
+    target.addEventListener('mousedown', (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault()
+        void doPaste()
+      }
+      // CLICKING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
+      // (nocx-zg3k3.3.1). The pane listener handles the click after the
+      // target's pointer path and focuses the input that emits key intent.
+      //
+      // ONLY FOR THE LIVE GRID. A click on a frozen block belongs to the
+      // scrollback (selection, and the editor's paste rescue, which stands
+      // down when the focus is already inside the pane) — taking the keyboard
+      // there would put the caret in the grid and swallow the rescue's own
+      // handoff, which is what the block-paste test measures.
+      const live = this.scrollback?.mountTarget ?? null
+      if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
+        this.takeKeyboardToGrid()
+      }
+    })
+
+    // ── Clickable paths and urls (nocx-8yg.8) ─────────────────────────
+    const scrollbackArea = this.scrollback?.scrollbackArea
+    if (scrollbackArea) {
+      this._installLazyRows()
+      this._detachLinks = attachTerminalLinks(
+        scrollbackArea,
+        painterSurface,
+        () => this.activeOrigin(),
+        (x, y) => {
+          const snapshot = this._cellModel?.current()
+          const mapping = this._painter?.mapping()
+          if (!snapshot || !mapping) return null
+          const rect = painterSurface.getBoundingClientRect()
+          const cell = mapping.pixelToCell(x - rect.left, y - rect.top)
+          if (cell === null) return null
+          const row = snapshot.rows[cell.row]
+          if (!row) return null
+          const text = row.cells.map((item) => item.grapheme).join('')
+          const offset = row.cells
+            .slice(0, cell.col)
+            .reduce((total, item) => total + item.grapheme.length, 0)
+          return {
+            row: cell.row,
+            text,
+            offset: row.cells[cell.col]?.grapheme ? offset : Math.max(0, offset - 1),
+          }
+        },
+        this._painter,
+      )
+    }
+
+    // ── Native-mode escape (Ctrl/Cmd+Shift+.) ─────────────────────────
+    target.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === '.' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        this.enterNativeMode()
+      }
+    })
+
+    // ── THE TARGET CHORD HAS ONE OWNER (nocx-a7mw7.6) ─────────────────
+    //
+    // ⌘/Ctrl+Enter means one thing — "I want the assistant" — and it is
+    // recognised here and nowhere else. It used to be claimed in three
+    // places, each keyed on where the browser happened to have parked the
+    // focus: a capture listener on the editor's root flipped the target, a
+    // capture listener on the terminal input surface summoned the editor, and a third
+    // listener was added on document so a scrollback selection — which
+    // releases focus onto <body>, neither of the other two — could reach
+    // the flip at all. Three guard sets for one key, and between them two
+    // states where the gesture did nothing: the summon was unreachable
+    // from anywhere but the grid, and an open block menu swallowed the
+    // chord in silence.
+    //
+    // IN THE CAPTURE PHASE, and that is not a style choice. The terminal
+    // input surface handles keydown locally; capture at the document root
+    // runs before pane input listeners and prevents the chord from becoming
+    // a command intent. It also runs before
+    // CM6's keymap, which binds Mod-Enter to insertBlankLine, and before
+    // the editor's own root-capture listener. One position that precedes
+    // all three claimants is what lets there be one claimant.
+    //
+    // AND IT READS THE STATE, NOT THE FOCUS. `editor.isVisible` chooses
+    // between flipping and summoning — the same fact canSummonEditor's
+    // first line already tests — so the gesture means the same thing from
+    // the composer, from the grid, from a released selection on <body>.
+    this._targetChordKeydown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      if (!this._active || !target.isConnected) return
+      // An overlay owns the keyboard while it is up (ui/overlay/stack), and
+      // a text control belonging to some other surface owns its own keys.
+      // Controls inside this pane are not "some other surface": the grid's
+      // helper textarea is exactly where this chord is pressed from.
+      if (hasOpenOverlays()) return
+      const active = document.activeElement
+      if (isTextEntry(active) && this._paneTarget?.contains(active) !== true) return
+      // The editor's surfaces get first refusal through the ONE arbiter
+      // chain, so an open recall, picker or dropdown keeps the keys it
+      // already owns and this does not become a second answer to "which
+      // surface has the keyboard".
+      if (this.editor?.isVisible === true && this.arbitrateEditorKey(e)) return
+      if (this.editor?.isVisible === true) {
+        e.preventDefault()
+        e.stopPropagation()
+        this.toggleInputTarget()
+        return
+      }
+      const decision = this.canSummonEditor()
+      // A capture in flight and a summon already open are silent but must
+      // still consume the chord so it cannot become a CR in the running
+      // program while the first one finishes. The other silent states —
+      // and every DOM invariant — leave the key alone.
+      if (
+        (decision.kind === 'silent' &&
+          decision.reason !== 'summon-pending' &&
+          decision.reason !== 'summon-active') ||
+        decision.kind === 'invariant'
+      )
+        return
+      // Every spoken refusal and successful summon consumes the chord
+      // before capture awaits the parse fence, so it cannot become a CR in
+      // the running program.
+      e.preventDefault()
+      e.stopPropagation()
+      void this.summonEditor(decision)
+    }
+    document.addEventListener('keydown', this._targetChordKeydown, true)
+
+    // ── THE COPY CHORD (nocx-1ebrs.19.1, the owner's decision of 2026-10-20)
+    // ──
+    //
+    // Cmd+C over a VISIBLE LIVE-GRID SELECTION copies that selection and
+    // clears it. With nothing selected the chord is unchanged, and CTRL+C IS
+    // NOT THIS CHORD AT ALL: it keeps interrupting the running command
+    // (`_globalKeydown` below) whether or not a selection is on screen,
+    // which is what every other terminal does and what a person reaching
+    // for a SIGINT means. The owner's decision names Cmd+C and only Cmd+C
+    // (nocx-1ebrs.19.1), and the split is the platform's: one chord copies,
+    // the other signals.
+    //
+    // WHY IT MUST BE HERE, IN CAPTURE. The owner it has to answer BEFORE is
+    // the program's input: the grid's own input element turns every keydown
+    // it receives into a session intent, with no notion of what is selected
+    // (intent-input.ts reads keys, not the painter's state), so the chord
+    // must be taken ahead of it or it is not a copy at all. A capture
+    // listener on the document is exactly the position the target chord
+    // already takes for the same reason, and it is the pane — not the
+    // gesture — that can answer "is this keystroke mine", which is why the
+    // claim lives here and the selection state stays in the gesture.
+    //
+    // The choice is the owner's and stated in nocx-1ebrs.19.1: a person who
+    // has selected text and pressed the copy chord asked for a copy, not to
+    // stop what is running. The text is already on the clipboard from the
+    // release (copy-on-select, docs/vision.md:113); the chord writes the
+    // same value again and takes the highlight away, which is the whole of
+    // what it adds — a second way to ask, never a second copy path.
+    this._copyChordKeydown = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      if (e.key.toLowerCase() !== 'c') return
+      if (!this._active || !target.isConnected) return
+      // Somebody else's text control (or an overlay) owns its own copy; the
+      // grid's input element is not somebody else's — it is this pane's, and
+      // it is exactly where this chord is pressed from.
+      if (hasOpenOverlays()) return
+      const active = document.activeElement
+      if (isTextEntry(active, this.scrollback?.terminalLiveContainer)) return
+      if (this.editor?.isVisible === true && active !== null && this.editor.rootContains(active))
+        return
+      // ONE CALL, ONE DECISION (AD-8): the gesture owns the selection, so it
+      // both answers "is one on screen" and copies it. Asking and then
+      // copying would be two reads of one state with a frame in between.
+      // False means nothing is selected, and every other meaning of the
+      // chord is left exactly as it was.
+      if (this._selectionGesture?.copyChord() !== true) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    document.addEventListener('keydown', this._copyChordKeydown, true)
+
+    this.grantController = new GrantController({
+      chip: editor.root.querySelector<HTMLButtonElement>('[data-control="grant"]') ?? undefined,
+      onChange: (blocks) => {
+        this.grantedBlocks = [...blocks]
+      },
+    })
+    const chipRow = editor.root.querySelector<HTMLElement>('.nocx-editor-controls')
+    if (chipRow) this.grantController.mount(chipRow)
+    editor.onGrantChipClick(() => this.grantController?.toggle())
+    this.grantController.setBlocks(this.grantedBlocks)
+    this.markAffordance = createMarkAffordance((grant) => {
+      this.ensureGrant(grant)
+      this.markAffordance?.hide()
+    })
+    this.reconcileGrantPresentation()
+    document.addEventListener('selectionchange', this.onSelectionChange)
+    document.addEventListener('pointerdown', this.onSelectionPointerDown, true)
+    document.addEventListener('pointerup', this.onSelectionPointerUp, true)
+    document.addEventListener('pointercancel', this.onSelectionPointerUp, true)
+    document.addEventListener('mouseup', this.onSelectionMouseUp)
+    this._mounted = true
+    this._readyResolve(true)
+    log.info('nocx: terminal content ready', {
+      sid: this.session?.sessionId ?? '',
+    })
+
+    // THE OTHER HALF OF THE SHOW/MOUNT PAIR (nocx-8won8). Drawing the past
+    // needs two things — somebody looking at the pane, and a scrollback to
+    // draw into — and either can arrive last. setVisible covers the case
+    // where the show is last; this covers the case where the MOUNT is, and
+    // that is the case a restored pane always takes: the activation seam
+    // runs between Pane.start() and the renderer being built, so the one
+    // show a restored tab ever gets finds no scrollback, and the tab then
+    // stays active, so no second show comes and a page load is not a
+    // reconnect. The read was never issued at all — not refused, not empty.
+    // The store had both blocks under the right pane ids the whole time.
+    if (this._active) void this.restorePast()
+
+    // B.5: replay the latest viewport after async mount completes.
+    // The presentation layer delivers viewports via viewportChanged;
+    // if one was buffered during mount, apply it now through the
+    // renderer's fitViewport path.
+    if (this._latestViewport) {
+      this.viewportChanged(this._latestViewport)
+    }
+  }
+
+  /** State a failed start as ONE kit surface (nocx-61bl1).
+   *
+   *  The failure used to be a `<pre class="pane-error">` — a second
+   *  vocabulary for a condition every other surface states with a
+   *  StatusCard, and one that offered the person nothing to do. The card is
+   *  the kit's danger band above whatever the pane already holds, and the
+   *  actions are the two moves that exist: open the saved connection's
+   *  editor when this pane was opened from one, and try again.
+   *
+   *  THE HEAD IS COVERED WHILE THE CARD IS UP. Both draw the same failure,
+   *  and a pane that says it twice — once in a red band and once in a red
+   *  line under it — reads as two problems. One failure, one surface. */
+  private _showStartError(err: unknown): void {
+    if (this._disposed || this._paneTarget === null) return
+    // THE HEAD ALREADY STATES THIS REFUSAL, and it is the surface that can
+    // answer it (nocx-61bl1). A refusal that leaves a plain offer — a changed
+    // host key above all — is published as `failed` before the open rejects,
+    // so the head names the cause and offers `Open with plain ssh`. The open
+    // that follows the key dialog's Cancel fails for that same reason, and
+    // covering the head to make room for the card hid the one button that
+    // continues the connection (e2e/ssh-foundation.spec.ts, C14). One
+    // refusal, one surface — and it is the surface carrying the action.
+    if (this._connectionHead !== null && this._connectionStore.plainOffer() !== null) {
+      this._readyResolve(false)
+      return
+    }
+    const message = err instanceof Error ? err.message : String(err)
+    this._startFailure = message
+    if (this._paneErrorCard === null) this._paneErrorCard = mountPaneErrorCard(this._paneTarget)
+    const profileId = this.sshOpts?.profileId ?? ''
+    const openSettings = this.hooks.onOpenHostSettings
+    this._paneErrorCard.show(message, {
+      // Only a pane opened from a saved connection has a record whose
+      // credentials or options can be edited; an ad-hoc host has none, and
+      // a button that opened an empty editor would be a lie.
+      ...(profileId !== '' && openSettings !== undefined
+        ? { editConnection: () => openSettings(profileId) }
+        : {}),
+      retry: () => void this.retryStart(),
+    })
+    this._setConnectionHeadCovered(true)
+    this._readyResolve(false)
+  }
+
+  /** The card's Retry: the same open again, in the mode for a pane that never
+   *  held a session. `recover` is exactly that — it leaves the pane as it was
+   *  if the retry is abandoned, instead of taking it down as a first bind
+   *  would (design §5.4). */
+  private async retryStart(): Promise<void> {
+    const signal = this.mountAbortController?.signal
+    if (this._disposed || this._retryingStart || signal === undefined || signal.aborted) return
+    this._retryingStart = true
+    this._paneErrorCard?.hide()
+    this._setConnectionHeadCovered(false)
+    this._connectionStore.beginOpen()
+    try {
+      const outcome = await this._bindSession(signal, 'recover')
+      if (outcome !== 'bound') {
+        this._restoreStartError()
+        return
+      }
+      // THE SAME POST-BIND WIRING THE FIRST MOUNT TAKES (nocx-61bl1). A
+      // recovered pane is an ordinary pane from here on: the click on its
+      // grid, its chords, its block menu and its scrollback links are not a
+      // privilege of having bound on the first attempt.
+      this._completeMount()
+      log.info('nocx: terminal content ready after a retry', {
+        sid: this.session?.sessionId ?? '',
+      })
+    } catch (err) {
+      if (this._disposed) return
+      // The vault is locked, not the host: the Unlock dialog answers this one,
+      // and a card offering Retry over a locked vault asks a question the
+      // person cannot answer here (nocx-61bl1).
+      if (this._isVaultSealed(err)) {
+        this.hooks.onVaultSealed?.()
+        this._readyResolve(false)
+        return
+      }
+      // A CANCELLED RETRY IS NOT A NEW FAILURE (ADR-8eej3e66 §8). `recover`
+      // is the one mode that hands the AbortError back to its caller, so the
+      // person's Cancel lands here: the pane is exactly as it was, and it gets
+      // the refusal it had rather than a red card naming an abort.
+      if (err instanceof Error && err.name === 'AbortError') {
+        this._restoreStartError()
+        return
+      }
+      this._showStartError(err)
+      log.error('nocx: the terminal retry failed', { error: String(err) })
+    } finally {
+      this._retryingStart = false
+    }
+  }
+
+  /** Hide the head's line while the start-error card states the same failure.
+   *  The attribute rather than `hidden`: the head's own `display: flex` is an
+   *  author rule and beats the user agent's `[hidden]` (the reason
+   *  command-block-frame.css carries the variance). */
+  /** Put the start failure back after a retry that bound nothing.
+   *
+   *  The retry hides the card before it asks, so an attempt that is cancelled
+   *  (ADR-8eej3e66 §8: a person's Cancel is an end, not a failure) or that the
+   *  bind abandons would otherwise leave the pane with no card, no session and
+   *  no words. What goes back up is the failure the pane already had — a retry
+   *  that produced no new refusal has no new sentence to say. */
+  private _restoreStartError(): void {
+    if (this._startFailure === null) return
+    this._showStartError(this._startFailure)
+  }
+
+  /** Whether a refusal is the vault being locked: that one is answered with
+   *  the Unlock dialog, never with a card that offers Retry (nocx-61bl1). */
+  private _isVaultSealed(err: unknown): boolean {
+    if (!(err instanceof RpcError)) return false
+    const data = err.data as { reason?: string } | undefined
+    return data?.reason === 'vault-sealed'
+  }
+
+  private _setConnectionHeadCovered(covered: boolean): void {
+    const head = this._connectionHead?.element
+    if (head === undefined) return
+    if (covered) head.dataset.covered = 'true'
+    else delete head.dataset.covered
   }
 
   /**
@@ -9064,6 +9280,13 @@ export class TerminalContent extends BasePaneContent {
     const target = this._paneTarget
     const reason = fact.reason ?? 'unknown'
     if (!target || this._noticeDispose) return
+    // A PLAIN SSH SHELL ALREADY CARRIES THIS SENTENCE (nocx-ygfkq). The head
+    // states `Plain SSH · <why> · Blocks unavailable` for the whole life of
+    // the shell, and this card repeated the integration half of it in a second
+    // banner — two surfaces for one condition is how a person learns to skip
+    // both. The card is for a shell that SHOULD have integrated and did not;
+    // a plain shell never claimed it would.
+    if (this._connectionStore.current()?.observation?.transport.state === 'plain') return
     if (this._closedReasons.has(reason)) return
     if (this._silencedShells.isSilenced(fact.shell)) return
     this._noticeDispose = mountIntegrationNotice(target, {
@@ -11496,14 +11719,16 @@ export class TerminalContent extends BasePaneContent {
       this._copyChordKeydown = null
     }
     this._endSummon(true)
-    if (reason === 'end-session') {
-      this.session?.close(() => {
+    const session = this.session
+    if (reason === 'end-session' && session !== null) {
+      session.close(() => {
         showToast({
           level: 'danger',
+          key: `session-lifecycle:${session.sessionId}`,
           message: t('session.close.failed', 'Could not end the session — it may still be running'),
         })
       })
-    } else this.session?.detach()
+    } else session?.detach()
     this._parkedLocal?.handle.forgetParkedPane()
     this._parkedLocal = null
     // The pane stops answering the seam with its death: a dead pane's
@@ -11523,6 +11748,8 @@ export class TerminalContent extends BasePaneContent {
     this._connectionHead = null
     this._inventoryOffer?.dispose()
     this._inventoryOffer = null
+    this._paneErrorCard?.dispose()
+    this._paneErrorCard = null
     this._connectionUnsub()
     this._connectionStore.dispose()
     this._openedUnsub()

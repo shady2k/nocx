@@ -84,9 +84,19 @@ interface HeadFacts {
 
 /** The helper axis rides the line the head already draws (design §5.8: one
  *  line above the transcript), except when it serves: "the helper is fine" is
- *  not news, and a green word about an invisible daemon is noise. */
+ *  not news, and a green word about an invisible daemon is noise.
+ *
+ *  AND NEVER BESIDE A FAILURE (nocx-61bl1). A connection that failed or ended
+ *  has a reason, and the helper's state at that instant is a consequence of
+ *  the failure rather than a second fact: the owner read `Failed · the server
+ *  rejected the sign-in · Preparing the nocx helper` and the last clause made
+ *  the sentence say the product was still working on something it had just
+ *  given up on. The axis keeps its own surface (`helper-axis-card.tsx`) and
+ *  the pane's danger band carries the failure; the one line carries one
+ *  answer. */
 function withAxis(facts: HeadFacts, axis: HelperAxis | null): HeadFacts {
   if (axis === null || axis.sentence === null) return { ...facts, axis }
+  if (facts.state === 'failed' || facts.state === 'ended') return { ...facts, axis }
   return {
     ...facts,
     text: `${facts.text} \u00b7 ${axis.sentence}`,

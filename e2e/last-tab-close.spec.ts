@@ -22,7 +22,7 @@ const TITLE = '.nocx-tab-title'
 const CLOSE = '[aria-label="Close tab"]'
 const COMMAND_BLOCK = '.pane.active .cmd-block[data-block-kind="command"]'
 const RUNNING_BLOCK = '.pane.active .cmd-block.cmd-block-running'
-const PANE_ERROR = '.pane-error'
+const PANE_ERROR = '[data-testid="pane-start-error"]'
 
 /** Run one command in the tab in front and wait for its block to SETTLE.
  *  Completed output is the premise of both tests: the close is racing output
@@ -133,7 +133,7 @@ test.describe('closing every tab leaves a usable tab (nocx-v408b)', () => {
     ).toBeVisible({ timeout: 15_000 })
 
     // "No removed pane is started": a start that named a pane the backend had
-    // already taken is the visible `.pane-error`, and there is none.
+    // already taken is the visible start-failure band, and there is none.
     await expect(page.locator(PANE_ERROR)).toHaveCount(0)
     // And the tab that is left is the one on screen, not an empty strip.
     await expect(page.locator(TITLE).first()).not.toHaveText('')

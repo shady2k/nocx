@@ -106,7 +106,7 @@ body {
    what it means: this text is terminal output, a command, or a value whose
    column alignment matters. The places that need it declare it —
    `.cmd-output` (and the `.term-line` spans inside it), `.cmd-header-text`,
-   `.nocx-editor-input`, `.pane-error` — and the terminal input declares its own
+   `.nocx-editor-input` — and the terminal input declares its own
    monospace font rule, so the terminal itself is unaffected either way. */
 #app {
   display: flex;
@@ -437,7 +437,7 @@ select:focus-visible {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
-   Terminal panes — .pane, .pane-manager, .pane-error
+   Terminal panes — .pane, .pane-manager
    ══════════════════════════════════════════════════════════════════════
 
    Inactive panes stay laid out (visibility, not display) so their
@@ -490,14 +490,4 @@ select:focus-visible {
 .pane-manager.active {
   pointer-events: auto !important;
   visibility: visible !important;
-}
-
-.pane-error {
-  margin: 0;
-  padding: 16px;
-  color: var(--color-danger);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-sm);
-  line-height: 1.5;
-  white-space: pre-wrap;
 }

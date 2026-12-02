@@ -999,6 +999,10 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
           expect(showToastMock).toHaveBeenCalledWith({
             level: 'warning',
             message: 'Session ended due to application update',
+            // ONE SESSION, ONE LIFECYCLE NOTICE (nocx-aua3h): the key is the
+            // event, so a second report about the same session replaces this
+            // line instead of stacking beside it.
+            key: `session-lifecycle:${'b'.repeat(32)}`,
           }),
         )
         await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
@@ -1056,6 +1060,7 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
       expect(showToastMock).toHaveBeenCalledWith({
         level: 'warning',
         message: 'Session ended due to application update',
+        key: `session-lifecycle:${sessionId}`,
       }),
     )
     await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
@@ -1389,7 +1394,9 @@ describe('a stored connection is reopened (nocx-9y4ku)', () => {
     // start. A degrade that lives only in a log is the anti-pattern; this is
     // the product saying it.
     await vi.waitFor(() => {
-      expect(panes.querySelector('.pane-error')?.textContent ?? '').toContain('no route to host')
+      expect(panes.querySelector('[data-testid="pane-start-error"]')?.textContent ?? '').toContain(
+        'no route to host',
+      )
     })
     // And the row is untouched — nothing tidied the chain on the pane's way
     // down, so the next start tries again.

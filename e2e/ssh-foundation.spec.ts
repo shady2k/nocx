@@ -1980,9 +1980,15 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     // while tabs 2..6 are still finishing `open` / shell spawn — waiting for
     // each pane's own `data-session-id` and verifying all six are live on the
     // backend guarantees `proxy.cut()` never lands mid-open.
-    const openedSessions = new Set<string>()
+    const openedPanes = new Map<string, string>()
+    const tabForPane = (paneId: string) => page.locator(`${TAB}[data-pane-id="${paneId}"]`)
+    const scrollback = page.locator(`${PANE} .scrollback-inner`)
     for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
-      await page.locator(TAB).nth(tabIdx).click()
+      const tab = page.locator(TAB).nth(tabIdx)
+      const paneId = await tab.getAttribute('data-pane-id')
+      if (paneId === null) throw new Error(`SSH tab ${tabIdx} has no pane ID`)
+      await tab.click()
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
@@ -1996,9 +2002,25 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
         timeout: 120_000,
       })
       const sid = await page.locator(PANE).getAttribute('data-session-id')
-      if (sid !== null) openedSessions.add(sid)
+      if (sid === null) throw new Error(`SSH pane ${paneId} has no session ID`)
+      openedPanes.set(paneId, sid)
+      await runAtPrompt(page, `C4-BEFORE-CUT-${paneId}`)
+      await expect(scrollback).toContainText(`NOCXC4-BEFORE-CUT-${paneId}`)
     }
-    expect(openedSessions.size, 'expected six distinct SSH sessions before the cut').toBe(6)
+    expect(openedPanes.size, 'expected six distinct SSH panes before the cut').toBe(6)
+    expect(new Set(openedPanes.values()).size, 'expected six distinct SSH sessions').toBe(6)
+    const expectOriginalTabs = async () => {
+      const paneIds = [...openedPanes.keys()]
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(TAB)
+              .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('data-pane-id'))),
+          { message: 'all six original SSH tab IDs must still be present' },
+        )
+        .toEqual(expect.arrayContaining(paneIds))
+    }
     await expect
       .poll(
         async () => {
@@ -2007,7 +2029,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
               await ask<{ sessions: { sessionId: string }[] }>(endpoint, 'sessions.live', {})
             ).sessions.map((s) => s.sessionId),
           )
-          return [...openedSessions].every((sid) => live.has(sid))
+          return [...openedPanes.values()].every((sid) => live.has(sid))
         },
         { timeout: 60_000, message: 'not all six SSH sessions were live before the cut' },
       )
@@ -2031,14 +2053,18 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     // ONE PROMPT, ANSWERED ONCE.
     const dialog = page.getByRole('dialog').filter({ hasText: 'Unlock the vault' })
     await expect(dialog).toBeVisible({ timeout: 60_000 })
+    await expectOriginalTabs()
     await page.locator('#vault-unlock-passphrase').fill(C4_PASSPHRASE)
     await page.getByRole('dialog').getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(dialog).not.toBeVisible()
+    await expectOriginalTabs()
 
     // ALL SIX COME BACK, and every single one answers a real shell command
     // before checking the prompt and sign-in counters (matching Q6).
-    for (let tabIdx = 1; tabIdx <= 6; tabIdx += 1) {
-      await page.locator(TAB).nth(tabIdx).click()
+    for (const paneId of openedPanes.keys()) {
+      const tab = tabForPane(paneId)
+      await tab.click()
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 300_000,
       })
@@ -2063,11 +2089,12 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
           },
           {
             timeout: 120_000,
-            message: `tab ${tabIdx}'s session was not live after vault unlock`,
+            message: `pane ${paneId}'s session was not live after vault unlock`,
           },
         )
         .toBe(true)
-      await runAtPrompt(page, `C4-RECOVERED-TAB-${tabIdx}`)
+      await runAtPrompt(page, `C4-RECOVERED-TAB-${paneId}`)
+      await expect(scrollback).toContainText(`NOCXC4-BEFORE-CUT-${paneId}`)
     }
 
     // THE COUNTS, read after the storm: one prompt and one sign-in.

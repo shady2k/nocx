@@ -578,11 +578,8 @@ func (rc *RealClient) dialRouteOnce(ctx context.Context, route []PooledHop, last
 // address directly when there is no upstream, and through the network of the
 // connection before it when there is.
 //
-// It answers the connection's own END MARKER with the client: every network
-// connection the library will close is wrapped so that the close sets the
-// marker at the instant it happens — inside x/crypto's teardown, before its
-// Wait returns — which is what lets admission refuse a transport that has ended
-// without waiting for any goroutine (nocx-oalo1.4.6, review finding 5).
+// It returns the connection's end marker with the client so holders can
+// observe a failed read or close without waiting for the client watcher.
 func (rc *RealClient) dialEndpoint(ctx context.Context, upstream *gossh.Client, ep routeHop) (*gossh.Client, *atomic.Bool, error) {
 	ended := &atomic.Bool{}
 	d := &dialer{client: rc}
@@ -611,12 +608,20 @@ func (rc *RealClient) dialEndpoint(ctx context.Context, upstream *gossh.Client, 
 	return client, ended, nil
 }
 
-// endMarked is the network connection the library closes, with the pool's
-// dead mark attached to that close. It reads nothing and changes nothing on the
-// wire; it is the moment the transport ends, made observable synchronously.
+// endMarked makes the transport's end observable to the pool synchronously.
 type endMarked struct {
 	net.Conn
 	ended *atomic.Bool
+}
+
+func (c *endMarked) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		// x/crypto can release Session.Wait before either Client.Wait or
+		// Close. Publish the failure before handing it to the SSH reader.
+		c.ended.Store(true)
+	}
+	return n, err
 }
 
 func (c *endMarked) Close() error {

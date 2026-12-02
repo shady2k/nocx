@@ -23,7 +23,7 @@ func (p *planProtocol) Start(context.Context, TurnSpec) (Launch, error) {
 	return Launch{Argv: []string{"/bin/sh", "-c", p.script}}, nil
 }
 
-func (p *planProtocol) NewCodec(info SessionInfo) Codec {
+func (p *planProtocol) NewCodec(info SessionInfo, _ Launch) Codec {
 	p.sessions <- info
 	if p.barrierFixture {
 		return &barrierCodec{}
@@ -67,6 +67,8 @@ func (c *planCodec) BeginTurn(TurnSpec) []Step {
 	}
 }
 func (*planCodec) CancelSequence() []Command { return []Command{{Name: "abort"}} }
+
+func (*planCodec) SteerCommand(string) (Command, bool) { return Command{}, false }
 func (c *planCodec) Encode(id string, command Command) ([]byte, error) {
 	if command.Name == "state" && !c.ready {
 		return nil, errors.New("state encoded before setup response")
@@ -87,7 +89,7 @@ func (*planCodec) Decode(line []byte) (Decoded, error) {
 		if len(fields) == 2 {
 			model = fields[1]
 		}
-		return Decoded{Events: []Event{{Kind: EventEnd, End: &End{Model: model}}}}, nil
+		return Decoded{Events: []Event{{Kind: EventEnd, Outcome: &Outcome{Model: model}}}}, nil
 	}
 	return Decoded{}, fmt.Errorf("bad fixture line: %q", line)
 }
@@ -199,6 +201,8 @@ func (*barrierCodec) BeginTurn(TurnSpec) []Step {
 	}
 }
 func (*barrierCodec) CancelSequence() []Command { return nil }
+
+func (*barrierCodec) SteerCommand(string) (Command, bool) { return Command{}, false }
 func (*barrierCodec) Encode(id string, command Command) ([]byte, error) {
 	return []byte(id + " " + command.Name + "\n"), nil
 }

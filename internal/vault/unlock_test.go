@@ -109,7 +109,6 @@ func waitForJoined(t *testing.T, v *Vault, n int) {
 // requester attached.
 func sealedVault(t *testing.T, req *fakeUnlockRequester) *Vault {
 	t.Helper()
-	loweredCost(t)
 	v, _, _ := testVault(t, newTestFileProvider(ProviderFile))
 	mustSetup(t, v, "hunter2")
 	v.Seal()
@@ -123,7 +122,6 @@ func sealedVault(t *testing.T, req *fakeUnlockRequester) *Vault {
 }
 
 func TestEnsureUnsealed_UnsealedReturnsNilWithoutPrompt(t *testing.T) {
-	loweredCost(t)
 	v, _, _ := testVault(t, newTestFileProvider(ProviderFile))
 	mustSetup(t, v, "hunter2")
 	req := &fakeUnlockRequester{entered: make(chan struct{}, 1)}
@@ -163,11 +161,12 @@ func TestEnsureUnsealed_SealedWithoutRequesterKeepsOldAnswer(t *testing.T) {
 	}
 }
 
-func TestEnsureUnsealed_ThreeCallersRaiseOnePrompt(t *testing.T) {
-	// The COUNT: three callers racing a sealed vault produce exactly one
-	// RequestUnlock, and one answer resolves all of them. The fake blocks
-	// until released, so the first prompt stays pending and callers two and
-	// three have no choice but to join it — the count is deterministic.
+func TestEnsureUnsealed_SixCallersRaiseOnePrompt(t *testing.T) {
+	// The COUNT (C4): six callers racing a sealed vault produce exactly one
+	// RequestUnlock, and one answer resolves all six. The fake blocks until
+	// released, so the first prompt stays pending and callers two through six
+	// have no choice but to join it — the count is deterministic.
+	const callers = 6
 	v := sealedVault(t, &fakeUnlockRequester{
 		entered: make(chan struct{}, 1),
 		release: make(chan error, 1),
@@ -178,8 +177,8 @@ func TestEnsureUnsealed_ThreeCallersRaiseOnePrompt(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	done := make(chan error, 3)
-	for i := 0; i < 3; i++ {
+	done := make(chan error, callers)
+	for i := 0; i < callers; i++ {
 		go func(n int) {
 			done <- v.EnsureUnsealed(ctx, "operation "+string(rune('a'+n)))
 		}(i)
@@ -191,11 +190,11 @@ func TestEnsureUnsealed_ThreeCallersRaiseOnePrompt(t *testing.T) {
 		t.Fatal("the first prompt was never raised")
 	}
 
-	// All three callers are waiting on that one prompt. Resolve it.
-	waitForJoined(t, v, 3)
+	// All six callers are waiting on that one prompt. Resolve it.
+	waitForJoined(t, v, callers)
 	req.release <- nil
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < callers; i++ {
 		select {
 		case err := <-done:
 			if err != nil {
@@ -207,7 +206,7 @@ func TestEnsureUnsealed_ThreeCallersRaiseOnePrompt(t *testing.T) {
 	}
 
 	if n := req.callCount(); n != 1 {
-		t.Fatalf("three racing callers raised %d prompts, want exactly 1", n)
+		t.Fatalf("six racing callers raised %d prompts, want exactly 1", n)
 	}
 }
 

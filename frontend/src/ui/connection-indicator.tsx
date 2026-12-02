@@ -25,10 +25,20 @@
  * WHAT IT DOES NOT OWN: whether the SESSION has ended. That is terminal, has
  * an action attached, and belongs to a StatusCard in the flow where the action
  * can be pressed. This axis is about reaching a host that has not ended.
+ *
+ * THAT SENTENCE IS NOW THE CODE (nocx-61bl1). The mark used to draw `lost` —
+ * failed, ended, a session gone under it — and a red warning triangle in the
+ * corner said "something is wrong" beside the pane's own red band that said
+ * WHAT, with the button that answers it. It draws the two live conditions and
+ * nothing else: `slow` and `unreachable`, where the work on the far side is
+ * very likely still running and there is no card, because nothing has ended.
+ * `lost` stays in the vocabulary — connection-condition.ts still folds it for
+ * the tab's warning and the input gate — it is simply not this component's to
+ * draw.
  */
 
 import { Show } from 'solid-js'
-import { AlertTriangleIcon, PlugIcon, ServerIcon } from './icons'
+import { PlugIcon, ServerIcon } from './icons'
 
 /**
  * What the indicator can say, in severity order.
@@ -96,8 +106,13 @@ function Glyph(props: { condition: ConnectionCondition }) {
 }
 
 export function ConnectionIndicator(props: ConnectionIndicatorProps) {
+  // A TERMINAL CONDITION IS NOT DRAWN HERE (nocx-61bl1) — see the header. The
+  // check is on the drawn set rather than on `!== 'lost'` so a member added to
+  // the vocabulary later is a decision this component has to make, not one it
+  // inherits by accident.
+  const shows = (): boolean => props.condition === 'slow' || props.condition === 'unreachable'
   return (
-    <Show when={props.condition !== 'reachable'}>
+    <Show when={shows()}>
       <span
         class="ui-connection-indicator"
         data-condition={props.condition}
@@ -106,11 +121,6 @@ export function ConnectionIndicator(props: ConnectionIndicatorProps) {
         title={detail(props.condition, props.roundTripMs, props.observedAgo)}
       >
         <Glyph condition={props.condition} />
-        <Show when={props.condition === 'lost'}>
-          <span class="ui-connection-indicator__overlay" aria-hidden="true">
-            <AlertTriangleIcon />
-          </span>
-        </Show>
       </span>
     </Show>
   )

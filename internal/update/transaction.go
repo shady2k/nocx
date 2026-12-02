@@ -2,12 +2,14 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/operation/catalog"
 
 	"github.com/shady2k/nocx/internal/log"
@@ -57,16 +59,29 @@ func (u *updater) Check(ctx context.Context) (*UpdateInfo, error) {
 	}
 
 	return &UpdateInfo{
-		Version:     m.Version,
-		NotesURL:    offerLink(fetched.Channel, m, u.currentBuild),
-		Channel:     fetched.Channel.String(),
-		Commit:      m.Build.Commit,
-		BuiltAt:     m.Build.BuiltAt,
-		BuildNumber: version.BuildNumberOf(m.Build.BuiltAt),
-		URL:         art.URL,
-		SHA256:      art.SHA256,
-		Size:        art.Size,
+		Version:              m.Version,
+		NotesURL:             offerLink(fetched.Channel, m, u.currentBuild),
+		Channel:              fetched.Channel.String(),
+		Commit:               m.Build.Commit,
+		BuiltAt:              m.Build.BuiltAt,
+		BuildNumber:          version.BuildNumberOf(m.Build.BuiltAt),
+		URL:                  art.URL,
+		SHA256:               art.SHA256,
+		Size:                 art.Size,
+		OfferID:              fmt.Sprintf("%x", sha256.Sum256(fetched.Body)),
+		HelperProtocolImpact: helperProtocolImpact(m.HelperProtocol),
 	}, nil
+}
+
+func helperProtocolImpact(protocol string) string {
+	switch protocol {
+	case "":
+		return "unknown"
+	case proto.Version:
+		return "matches"
+	default:
+		return "changes"
+	}
 }
 
 // buildNumberOf is one build's number as the update's log states it: the

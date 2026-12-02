@@ -49,16 +49,14 @@ test.beforeAll(async () => {
           baseUrl,
           api: 'openai-completions',
           apiKey: 'disposable-e2e-key',
-          models: [
-            {
-              id: 'e2e-model',
-              name: 'Disposable E2E model',
-              reasoning: false,
-              contextWindow: 128000,
-              maxTokens: 4096,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            },
-          ],
+          models: ['e2e-model', 'e2e-alternate'].map((id) => ({
+            id,
+            name: id === 'e2e-model' ? 'Disposable E2E model' : 'Alternate E2E model',
+            reasoning: false,
+            contextWindow: 128000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          })),
         },
       },
     }),
@@ -89,6 +87,40 @@ async function openAgentSection(page: Page): Promise<void> {
 test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
   test.setTimeout(120_000)
+
+  test('chooses an answering model from pi and the answer names that model (nocx-a62cl.5.3)', async ({
+    page,
+  }) => {
+    await openAgentSection(page)
+    const answering = page.locator(PI_ROW).getByRole('combobox', { name: 'Answering' })
+    await expect(answering).toBeEnabled({ timeout: 20_000 })
+    // The kit's bound combobox, not a native select: focus opens the list and
+    // the option is taken by a click (typing narrows, it does not commit).
+    await answering.click()
+    await page.getByRole('option', { name: 'Alternate E2E model (nocx-e2e/e2e-alternate)' }).click()
+    await expect(answering).toHaveValue('Alternate E2E model (nocx-e2e/e2e-alternate)')
+    await expect(answering).toBeEnabled()
+    await page.locator(TITLE).first().click()
+    const input = page.locator('.pane.active .nocx-editor-input')
+    await expect(input).toBeVisible()
+    await input.click()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator('.pane.active .ui-mode-indicator:visible')).toHaveAttribute(
+      'data-target',
+      'agent',
+    )
+    fake.setScript({ chunks: ['The selected model answered.'] })
+    await input.fill('Which selected model answers this question?')
+    await page.keyboard.press('Enter')
+    const answer = page
+      .locator('.cmd-block')
+      .filter({ hasText: 'Which selected model answers this question?' })
+      .first()
+    await expect(answer).toHaveAttribute('data-outcome', 'success', { timeout: 30_000 })
+    await expect(answer).toContainText('The selected model answered.')
+    await expect(answer).toHaveAttribute('data-answered-by', 'nocx-e2e/e2e-alternate')
+    await expect(answer.locator('.cmd-answer-provenance')).toContainText('nocx-e2e/e2e-alternate')
+  })
 
   test('shows pi ready with its configured model, then not configured without a provider', async ({
     page,
@@ -135,8 +167,11 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
 
     const pi = page.locator(PI_ROW)
     await expect(pi).toContainText('Ready', { timeout: 20_000 })
-    await expect(pi).toContainText('Disposable E2E model')
-    await expect(pi).toContainText('nocx-e2e/e2e-model')
+    // The catalogue is COUNTED, not dumped: its models are the combobox's
+    // options (two in this fixture), never a printed list in the row.
+    await expect(pi).toContainText(/\d+ models available/)
+    await expect(pi).not.toContainText('nocx-e2e/e2e-model')
+    await expect(pi).toContainText('Assistant connector')
     // The other half of the same answer, and the one a person reads as "nocx
     // cannot use this agent at all": no claude on the login shell's PATH.
     await expect(page.locator(CLAUDE_ROW)).toContainText('Not installed')
@@ -152,17 +187,16 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
         .getByRole('status')
         .filter({ hasText: 'Refreshing… Shown agents are from the previous result.' }),
     ).toBeVisible()
-    await expect(pi).toContainText('Disposable E2E model')
+    await expect(pi).toContainText(/\d+ models available/)
     await expect(pi).toContainText('Ready')
     await expect(refresh).toBeDisabled()
     releaseRefresh()
 
     await expect(list).toHaveAttribute('aria-busy', 'false')
-    await expect(
-      page.getByRole('status').filter({ hasText: 'Agent check complete.' }),
-    ).toBeVisible()
     await expect(pi).toContainText('Not configured', { timeout: 20_000 })
-    await expect(pi).not.toContainText('Disposable E2E model')
-    await expect(pi).not.toContainText('Models available to this agent:')
+    // The read state card exists only while a read is in flight: a finished
+    // read is read off the rows, with no completion banner to dismiss.
+    await expect(page.locator('.ui-status-card')).toHaveCount(0)
+    await expect(pi).not.toContainText('models available')
   })
 })

@@ -239,9 +239,10 @@ type ledgerHandlers struct {
 	broker   *Broker
 	r        Responder
 
-	// openRows retries the block stream after the durable bind. Lifecycle
-	// publication can race the renderer's ledger.bind, so the first open may
-	// legitimately see no ledger row yet.
+	ownedAttemptProjection func(session.ID, string) *attemptProjection
+
+	// openRows retries the block stream after a renderer-owned durable bind.
+	// For an app attempt, only the shell lifecycle can open rows.
 	openRows func(context.Context, session.ID, string)
 
 	// raiser is the notification pipeline's ingress (ADR-0029); nil when the
@@ -298,10 +299,56 @@ func (h ledgerHandlers) handleBind(ctx context.Context, req jsonrpcRequest) {
 	if h.broker != nil {
 		h.broker.startRunLeaseForAttempt(p.Envelope.AttemptID)
 	}
+	sid := session.ID(p.Envelope.SessionID)
+	if h.ownedAttemptProjection != nil && p.Envelope.ID == p.Envelope.AttemptID {
+		if projection := h.ownedAttemptProjection(sid, p.Envelope.AttemptID); projection != nil {
+			h.confirmOwnedBind(ctx, req, cmd, projection)
+			return
+		}
+	}
 	_, ok := h.apply(ctx, req, cmd)
 	if ok && h.openRows != nil {
-		h.openRows(ctx, session.ID(p.Envelope.SessionID), p.Envelope.AttemptID)
+		h.openRows(ctx, sid, p.Envelope.AttemptID)
 	}
+}
+
+// confirmOwnedBind is a read, not a second writer for the app's attempt. The
+// shell Start owns the execution and its alias. Wait before taking the content
+// gate so the frame that settles the projection can make progress.
+func (h ledgerHandlers) confirmOwnedBind(ctx context.Context, req jsonrpcRequest, cmd ledgerCommand, projection *attemptProjection) {
+	if h.op == nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: content store not wired"})
+		return
+	}
+	if err := projection.wait(ctx); err != nil {
+		h.answerError(req, err)
+		return
+	}
+	var out ledgerEventResponse
+	err := h.op.Run(ctx, func(ctx context.Context, svc capability.LedgerService) error {
+		row, err := svc.Entry(ctx, cmd.entry.ID)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return errHistoryOff
+		}
+		out = ledgerAckFor(row, cmd.clientSeq)
+		switch row.Phase {
+		case content.PhaseBound:
+			out.Outcome = ledgerReplay
+		case content.PhaseClosed:
+			out.Outcome = ledgerDropped
+		default:
+			return fmt.Errorf("ledger: attempt projection settled in phase %q", row.Phase)
+		}
+		return nil
+	})
+	if err != nil {
+		h.answerError(req, err)
+		return
+	}
+	_ = h.r.TryResult(req.ID, mustMarshal(out))
 }
 
 func (h ledgerHandlers) handleClose(ctx context.Context, req jsonrpcRequest) {
@@ -512,8 +559,8 @@ func sessionPtr(id session.ID) *string {
 	return &s
 }
 
-// apply is the whole of §6.3, in one place because the four rules are one
-// decision: what phase is this row in, and does this event move it forwards?
+// apply implements §6.3 for renderer-owned ledger events: what phase is
+// this row in, and does this event move it forwards?
 //
 //  1. seq is the total order and the backend assigns it (Submit).
 //  2. Phase is monotonic — an event that would move it backwards is dropped
@@ -547,13 +594,7 @@ func (h ledgerHandlers) apply(ctx context.Context, req jsonrpcRequest, cmd ledge
 			return err
 		}
 
-		out = ledgerEventResponse{
-			ID:          row.ID,
-			ClientSeq:   cmd.clientSeq,
-			Seq:         row.IngestSeq,
-			SubmittedAt: row.SubmittedAt,
-			Phase:       string(row.Phase),
-		}
+		out = ledgerAckFor(row, cmd.clientSeq)
 		switch {
 		case ledgerPhaseRank(cmd.target) < ledgerPhaseRank(row.Phase):
 			// Rule 2. Dropped, and never silent: an event the product
@@ -578,6 +619,16 @@ func (h ledgerHandlers) apply(ctx context.Context, req jsonrpcRequest, cmd ledge
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(out))
 	return out, true
+}
+
+func ledgerAckFor(row *content.LedgerEntry, clientSeq int64) ledgerEventResponse {
+	return ledgerEventResponse{
+		ID:          row.ID,
+		ClientSeq:   clientSeq,
+		Seq:         row.IngestSeq,
+		SubmittedAt: row.SubmittedAt,
+		Phase:       string(row.Phase),
+	}
 }
 
 // errHistoryOff is the refusal create answers when the store's History
@@ -840,9 +891,9 @@ func validateLedgerCloseRaw(raw json.RawMessage) string {
 
 // ── registration ──────────────────────────────────────────────────────────
 
-// ledgerSpecs declares the ledger lifecycle methods on the CONTENT operation
-// queue: the ledger is content's schema v1 (ADR-0019), so it shares the
-// content domain's gate and queue with history.* and agent.*.
+// ledgerSpecs gives the ledger methods the content operation gate: the
+// ledger is content's schema v1 (ADR-0019). An app-owned bind waits for its
+// projection before entering that gate.
 func (s *WSServer) ledgerSpecs(contentSub control.Submission, contentGate control.Admission) []methodSpec {
 	var op capability.LedgerOperation
 	if s.contentDB != nil {
@@ -862,8 +913,9 @@ func (s *WSServer) ledgerSpecs(contentSub control.Submission, contentGate contro
 			openRows: func(ctx context.Context, sid session.ID, attempt string) {
 				s.blockStream.openAttemptFor(ctx, s, sid, attempt)
 			},
-			raiser: s.notifyRaiser,
-			broker: s.broker,
+			raiser:                 s.notifyRaiser,
+			broker:                 s.broker,
+			ownedAttemptProjection: s.ownedAttemptProjection,
 		}
 	}
 	return []methodSpec{

@@ -17,7 +17,6 @@ import type { CommandSnapshotStore } from '../command-snapshot'
 import type { StoredBlockRows } from './block-rows'
 import { gridRows, publishCellMetric, publishRowPitch } from './cell-metric'
 import type { ExecutionAttempt } from '../lifecycle/state'
-import type { AgentDump } from '../generated/agent.dump'
 import { windowPet } from '../pets/window-pet'
 import { isAtTail, TailFollow } from './tail-follow'
 export type LiveRegionMode = 'idle' | 'running' | 'fullscreen' | 'unstructured'
@@ -89,6 +88,8 @@ export function headerFitsPinned(headerHeight: number, viewportHeight: number): 
 export interface ScrollbackControllerOpts {
   /** The pane this controller owns the scrollback inside. */
   pane: HTMLElement
+  /** Fit the full SSH grid while its live region stays collapsed. */
+  awaitingRemoteGrid?: boolean
   /** Current painter row height in CSS pixels, or null before its first frame. */
   liveContentHeight: () => number | null
   /** The painter's measured cell width and row pitch, when the frame is laid out. */
@@ -119,7 +120,6 @@ export interface ScrollbackControllerOpts {
    *  frames (nocx-v13pd). This controller neither fetches nor caches it. */
   answerText?: (entryId: string) => Promise<string | null>
   /** The recorded provider drives for one finished answer turn. */
-  dump?: (entryId: string) => Promise<AgentDump>
   /** Reads back what a tool call returned, for the call's own expansion
    *  (nocx-hp8p2.13). Absent and a call draws none. */
   toolResult?: (actionEntryId: string) => Promise<string | null>
@@ -169,7 +169,7 @@ export class ScrollbackController {
    *  the reserved-header question needs, and it must outlive a screen switch:
    *  a full-screen program inherits the header the running block had, and a
    *  markerless shell has none in either buffer (ADR-92zzg2y2). */
-  private _structured = true
+  private _structured: boolean
   /** How many whole screen rows the live grid is translated above its box.
    *  The stored body above the box must paint those rows too, or the row that
    *  leaves the screen top appears one row lower when it moves from the grid
@@ -231,6 +231,7 @@ export class ScrollbackController {
   private readonly _onTailFollow?: (following: boolean) => void
 
   constructor(opts: ScrollbackControllerOpts) {
+    this._structured = !opts.awaitingRemoteGrid
     this._liveContentHeight = opts.liveContentHeight
     this._cellMetrics = opts.cellMetrics
     this._onClear = opts.onClear
@@ -329,7 +330,6 @@ export class ScrollbackController {
       paintStoredRows: opts.paintStoredRows,
       sessionName: opts.sessionName,
       answerText: opts.answerText,
-      dump: opts.dump,
       toolResult: opts.toolResult,
       runningActions: opts.runningActions,
     })

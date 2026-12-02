@@ -546,6 +546,15 @@ test('a remote helper build survives a fresh coordinator, names what it lost, an
       timeout: 30_000,
     })
 
+    // The session that survives must be the one in the seeded repository.
+    await clickIntoEditor(first)
+    await first.keyboard.type(`cd '${remoteCwd}'`)
+    await first.keyboard.press('Enter')
+    await expect(commandPane.locator('.nocx-editor-context .ui-prompt-context')).toContainText(
+      basename(remoteCwd),
+      { timeout: 30_000 },
+    )
+
     // ── the build starts ──────────────────────────────────────────────────
     //
     // The filler is sized from the HOST's own window, read out of its
@@ -706,6 +715,32 @@ test('a remote helper build survives a fresh coordinator, names what it lost, an
       .toBe(true)
     expect(liveAfter!.sessionId).toBe(liveBefore.sessionId)
     expect(liveAfter!.attached).toBe(true)
+
+    // The coordinator reclaimed the session before this renderer connected.
+    const returnedHead = returnedPane.getByTestId('connection-head')
+    await expect(returnedHead).toContainText('Connected', { timeout: 30_000 })
+    await expect(returnedHead).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
+    await expect(returnedHead).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+
+    await showSidebarView(returned, 'files')
+    await expect(returned.locator('[data-testid="files-panel"]')).toBeVisible({ timeout: 30_000 })
+    await expect(returned.locator('[data-testid="files-helper-axis"]')).toHaveCount(0)
+    await expect(
+      returned.getByTestId('files-panel').getByText('base.txt', { exact: true }),
+    ).toBeVisible({
+      timeout: 30_000,
+    })
+
+    await showSidebarView(returned, 'ports')
+    await expect(returned.locator('[data-testid="ports-target-note"]')).toBeVisible({
+      timeout: 30_000,
+    })
+    await expect(returned.locator('[data-testid="ports-helper-axis"]')).toHaveCount(0)
+
+    await showSidebarView(returned, 'git')
+    await expect(returned.locator(GIT_PANEL)).toBeVisible({ timeout: 30_000 })
+    await expect(returned.locator('[data-testid="git-helper-axis"]')).toHaveCount(0)
+    await expect(returned.getByTestId('git-branch')).toContainText('main', { timeout: 30_000 })
 
     // THE SAME PROCESS ON THE HOST, not a new one wearing the old id.
     let hostAfter: InventorySession | null = null

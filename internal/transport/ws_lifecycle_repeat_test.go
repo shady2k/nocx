@@ -209,11 +209,8 @@ func TestARepeatedLifecycleFrameIsANoOpOnAFreshCoordinator(t *testing.T) {
 				// the store's own frame, so a repeat whose writes failed —
 				// an entry the store refused as a conflicting replay, say —
 				// fails the frame here rather than passing unseen.
-				var ingestErr error
-				if err := db.Ledger().ApplyLifecycleFrame(context.Background(), sid, 1<<20, func(ctx context.Context) error {
-					ingestErr = fresh.pub.Ingest(ctx, "T2", repeat)
-					return nil
-				}); err != nil {
+				ingestErr, frameErr := applyFrame(db, sid, 1<<20, fresh.pub, "T2", repeat)
+				if err := frameErr; err != nil {
 					t.Fatalf("the repeated %s failed its frame: %v", repeat.Event.Kind, err)
 				}
 				if ingestErr != nil {

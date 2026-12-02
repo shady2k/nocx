@@ -32,15 +32,16 @@ import {
   standalone as base,
   answerPermission,
   appReadyForInput,
+  ensureAssistantVault,
   bindEndpoint,
-  createAiEndpoint,
   promptReady,
-  setDefaultModel,
   settingsReady,
   VaultBackend,
 } from './harness'
 import { readStand } from './stand'
 import { FakeOpenAI } from './fake-openai'
+import { configurePiHome } from './pi-home'
+import { toolResults } from './ask-gesture'
 
 const serverBin = () => readStand().server
 
@@ -49,8 +50,6 @@ const INPUT = '.pane.active .nocx-editor-input'
 const GRID = '.pane.active .terminal-live-container'
 const FREEZE = '.pane.active .nocx-freeze-frame'
 const RUNNING_BLOCK = '.pane.active .cmd-block.cmd-block-running'
-const SETTINGS_AI_NAV = '.ui-grouped-nav__item[data-item="endpoints"]'
-const SETTINGS_ROLES_NAV = '.ui-grouped-nav__item[data-item="roles"]'
 const SETTINGS_POLICY_NAV = '.ui-grouped-nav__item[data-item="policy"]'
 
 const test = base
@@ -60,7 +59,6 @@ const DURING = `NOCX-DURING-FREEZE-${nonce}`
 const READY = `fullscreen-ready-${nonce}`
 const ARMED = `fullscreen-armed-${nonce}`
 const DURING_READY = `during-freeze-ready-${nonce}`
-const ENDPOINT_NAME = `E2E Full Screen Ask ${nonce}`
 const KEY_READY = `fullscreen-key-ready-${nonce}`
 const KEY_QUESTION = 'Can I still control this full-screen program?'
 
@@ -116,7 +114,7 @@ test.beforeAll(async () => {
   const root = mkdtempSync(join(tmpdir(), 'nocx-7l4ex-e2e-'))
   backend = new VaultBackend(serverBin(), { root })
   fixtureDir = mkdtempSync(join(tmpdir(), 'nocx-7l4ex-fullscreen-'))
-  endpoint = await backend.start()
+  endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
 
   scriptPath = join(fixtureDir, 'fullscreen-job.sh')
   probePath = join(fixtureDir, 'probe')
@@ -151,7 +149,7 @@ test.beforeAll(async () => {
       `while [ ! -e '${armPath}' ]; do sleep 0.1; done`,
       `printf '\\033]9;%s\\007' '${ARMED}'`,
       `while [ ! -e '${geometryRequestPath}' ]; do sleep 0.1; done`,
-      `while [ ! -e '${geometryAcceptedPath}' ]; do printf '%s\n' "$(stty size)" > '${geometrySamplePath}'; sleep 0.1; done`,
+      `while [ ! -e '${geometryAcceptedPath}' ]; do printf '%s\n' "$(stty size)" > '${geometrySamplePath}.tmp' && mv '${geometrySamplePath}.tmp' '${geometrySamplePath}'; sleep 0.1; done`,
       `while [ ! -e '${summonRequestPath}' ]; do sleep 0.1; done`,
       `printf '%s\n' "$(stty size)" > '${baselineSizePath}'`,
       `cp '${resizePath}' '${baselinePath}'`,
@@ -352,6 +350,8 @@ async function openApp(page: Page): Promise<void> {
   await page.goto('/')
   await expect(page.locator(TITLE).first()).not.toHaveText('', { timeout: 15_000 })
   await appReadyForInput(page)
+  await ensureAssistantVault(page, endpoint, `vault-pass-${nonce}`)
+  await page.locator(TITLE).first().click()
 }
 
 async function openSettings(page: Page, navSelector: string): Promise<void> {
@@ -451,33 +451,14 @@ async function summonStackGeometry(page: Page): Promise<{
   })
 }
 
-async function configureAssistant(page: Page, endpointName: string): Promise<void> {
-  await openSettings(page, SETTINGS_AI_NAV)
-  await expect(page.locator('.ep-root')).toBeVisible({ timeout: 10_000 })
-  await createAiEndpoint(page, {
-    name: endpointName,
-    baseUrl: fake.baseUrl(),
-    models: ['e2e-model'],
-    key: `e2e-key-${nonce}`,
-    vaultPassphrase: `vault-pass-${nonce}`,
-  })
-  await page.locator(SETTINGS_ROLES_NAV).click()
-  await setDefaultModel(page, endpointName, 'e2e-model')
-  await page.locator(SETTINGS_POLICY_NAV).click()
+async function configureAssistant(page: Page): Promise<void> {
+  await openSettings(page, SETTINGS_POLICY_NAV)
+  // Allow screen reads through the same policy page a person uses.
   await answerPermission(page, 'observe', 'Allowed')
 }
 
 function answerFromPinnedFrame(body: string): string[] {
-  let seen = ''
-  try {
-    const parsed = JSON.parse(body) as { messages?: { role?: string; content?: string }[] }
-    seen = (parsed.messages ?? [])
-      .filter((message) => message.role !== 'system' && message.role !== 'user')
-      .map((message) => message.content ?? '')
-      .join('\n')
-  } catch {
-    seen = ''
-  }
+  const seen = toolResults(body).join('\n')
   if (!seen.includes(INITIAL) || seen.includes(DURING)) {
     return ['The pinned screen was not the expected frame.']
   }
@@ -494,7 +475,7 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     test.setTimeout(120_000)
     await recordFrames(page)
     await openApp(page)
-    await configureAssistant(page, `${ENDPOINT_NAME} — stack`)
+    await configureAssistant(page)
     await backToTerminal(page)
     await promptReady(page)
     // Obtain the real session id from the product's own ask payload. The
@@ -552,6 +533,12 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     // class this gate exists to catch.
     writeFileSync(geometryRequestPath, 'geometry-request\n')
     let winchObserved = -1
+    // The settled PTY sample is captured in the observation that matched it to
+    // the rendered frame, not read again afterwards. The fixture keeps
+    // refreshing the sample until geometryAcceptedPath exists, so a later read
+    // can see a newer write than the geometry this gate compared with the
+    // frame (nocx-oalo1.6.21).
+    let sampledGeometry = ''
     await expect
       .poll(
         async () => {
@@ -562,7 +549,9 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
           const rendered = await renderedGridSize(page)
           const sampled = fileText(geometrySamplePath).trim()
           if (rendered === '' || sampled === '') return 'geometry not readable yet'
-          return rendered === sampled ? 'settled' : `rendered ${rendered} vs pty ${sampled}`
+          if (rendered !== sampled) return `rendered ${rendered} vs pty ${sampled}`
+          sampledGeometry = sampled
+          return 'settled'
         },
         {
           timeout: 15_000,
@@ -570,7 +559,7 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
         },
       )
       .toBe('settled')
-    const sampledGeometry = fileText(geometrySamplePath).trim()
+    expect(sampledGeometry).not.toBe('')
     writeFileSync(geometryAcceptedPath, 'geometry-accepted\n')
 
     // Request the geometry snapshot immediately before the summon action.
@@ -620,6 +609,8 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(chatRequests.length).toBeGreaterThanOrEqual(2)
     const answerRequest = chatRequests.at(-1)!
     await fake.waitForState(answerRequest.id, 'streaming', 15_000)
+    await expect(page.locator(INPUT)).toBeVisible()
+    await expect(page.locator(INPUT)).toBeFocused()
 
     // Open the fixture's probe only after the answer has been accepted and is
     // visibly streaming. It writes DURING after the captured frame exists.
@@ -646,10 +637,8 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(chatRequests[1].body).toContain(INITIAL)
     expect(chatRequests[1].body).not.toContain(DURING)
 
-    // Terminalizing the first answer returns the SAME composer while the TUI
-    // remains active. The pinned frame and first answer stay in the one
-    // absolute stack; terminal settlement, not elapsed time or text, is the
-    // return seam.
+    // The pinned frame, the answer and the composer stay in one stack
+    // while the full-screen program keeps running.
     fake.release(answerRequest.id)
     await answerFinished(page, question)
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
@@ -664,13 +653,15 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(firstGeometry.lastAnswerBottom).toBeGreaterThan(firstGeometry.answersTop)
     expect(fileText(resizePath)).toBe(fileText(baselinePath))
 
-    // Submit and finish a follow-up through that returned composer. Hold its
-    // stream so the product must hide the composer for a current turn, retain
-    // the first answer, and then reconcile the composer from the terminal
-    // runState while the alternate-buffer program still owns its PTY.
+    // Send a new question, then steer its held answer from the same composer.
     const followUpQuestion = 'What should I inspect next?'
     const followUpText = `The follow-up remains over ${INITIAL}.`
-    fake.setScript({ chunks: [followUpText, ' The composer is still usable.'], holdAfter: 1 })
+    const steeredText = 'The top line is the marker.'
+    fake.setScript({
+      chunks: [followUpText, ' The composer is still usable.'],
+      holdAfter: 1,
+      toolCalls: [{ name: 'session.read', arguments: {} }],
+    })
     const followUpRequestBase = fake.requests().length
     await page.locator(INPUT).fill(followUpQuestion)
     await page.keyboard.press('Enter')
@@ -682,14 +673,21 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     const followUpRequests = await fake.waitForRequests(followUpRequestBase + 1, 30_000)
     const followUpRequest = followUpRequests.at(-1)!
     await fake.waitForState(followUpRequest.id, 'streaming', 15_000)
-    await expect(page.locator(INPUT)).toBeHidden()
+    await expect(page.locator(INPUT)).toBeVisible()
+    await expect(page.locator(INPUT)).toBeFocused()
+    const steer = 'Focus on the top line.'
+    await page.locator(INPUT).fill(steer)
+    await page.keyboard.press('Enter')
+    await expect(followUpAnswer.locator('.ui-person-message__text')).toHaveText(steer)
     const overlayAnswers = summonedAnswers(page)
     await expect(overlayAnswers).toHaveCount(2)
     await expect(overlayAnswers.nth(0)).toContainText(question)
     await expect(overlayAnswers.nth(1)).toContainText(followUpQuestion)
 
+    fake.setScript({ chunks: [steeredText] })
     fake.release(followUpRequest.id)
     await answerFinished(page, followUpQuestion)
+    expect(fake.requests().at(-1)?.body).toContain(steer)
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
     await expect(page.locator(FREEZE)).toBeVisible()
     await expect(overlayAnswers).toHaveCount(2)
@@ -753,7 +751,9 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     await expect(answer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(followUpAnswer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(answer.locator('[data-answer-body]')).toContainText(INITIAL)
-    await expect(followUpAnswer.locator('[data-answer-body]')).toContainText(followUpText)
+    const followUpProse = followUpAnswer.locator('[data-answer-body]')
+    await expect(followUpProse.first()).toContainText(followUpText)
+    await expect(followUpProse.last()).toContainText(steeredText)
     await expect(page.locator('.cmd-block').filter({ hasText: question })).toHaveCount(1)
     await expect(page.locator('.cmd-block').filter({ hasText: followUpQuestion })).toHaveCount(1)
 
@@ -819,7 +819,7 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     test.setTimeout(120_000)
     await recordFrames(page)
     await openApp(page)
-    await configureAssistant(page, `${ENDPOINT_NAME} — recovery`)
+    await configureAssistant(page)
     await backToTerminal(page)
     await promptReady(page)
 

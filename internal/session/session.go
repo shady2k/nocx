@@ -18,11 +18,16 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/pty"
+	"github.com/shady2k/nocx/internal/sessionid"
 	"github.com/shady2k/nocx/internal/ssh"
-	gossh "golang.org/x/crypto/ssh"
 )
 
-type ID string
+// ID is a session's identity. It is an ALIAS rather than a defined type
+// so that a package which only needs to name a session depends on
+// internal/sessionid instead of on this package and, through it, on the
+// whole connection stack (design C24, C30). Every existing session.ID
+// call site keeps compiling without a conversion.
+type ID = sessionid.ID
 
 // InstanceID names one backend instance: minted once per registry (one per
 // backend start), so two instances are never equal and a record from a
@@ -140,11 +145,18 @@ const (
 )
 
 type Config struct {
-	Kind   Kind
-	Cwd    string
-	Host   string
-	Local  *pty.Config
-	Remote *ssh.ConnectConfig
+	Kind     Kind
+	Cwd      string
+	Host     string
+	Local    *pty.Config
+	Remote   *ssh.ConnectConfig
+	PlainSSH *proto.PlainSSHLaunch
+	// PlainSSHHostConfig holds the effective route of a fresh launch.
+	PlainSSHHostConfig *ssh.HostConfig
+	// AdoptedPlainSSH comes from the helper's record for an already-running process.
+	AdoptedPlainSSH       bool
+	PlainSSHReason        string
+	ProfileMatchAmbiguous bool
 	// Cols/Rows/XPixel/YPixel are the geometry the opening CLIENT REPORTED
 	// (nocx-eidfb.1). They are a measurement, not an instruction: only a
 	// webview knows its own font metrics and pane geometry, so the client
@@ -190,6 +202,30 @@ type Config struct {
 	// It is recorded rather than derived, unlike the workspace beside it —
 	// see the note on Session.PaneID.
 	PaneID string
+	// Options are the connection options this session rides, for a caller
+	// that holds them AS OPTIONS rather than as a Remote config — a
+	// re-attachment, whose route is the carrier's own option list and whose
+	// ConnectConfig nobody kept. When set they are used as they are, and
+	// Remote is not consulted for them.
+	//
+	// It is not a second spelling of Remote: a fresh open builds a
+	// ConnectConfig because that is what the resolver answers, and this is
+	// the same list after the one conversion that turns a config into it.
+	// A caller with a config leaves this empty.
+	Options []ssh.ConnectOption
+	// Hidden marks a session the OPEN ORDER spawned but has not shown
+	// (design §5.2, nocx-oalo1.8.7): a candidate of a race the pane has not
+	// decided yet. It is in this registry because its lifecycle leg is
+	// already writing against it and its helper session is real, but it is
+	// not a session any client may see or attach to until Publish makes it
+	// the pane's.
+	//
+	// FALSE IS THE SHAPE OF EVERY OTHER SESSION, and that is why it is a
+	// field a caller may set rather than a second constructor: a re-adoption,
+	// a single-spawn open and every session the backend opens itself are
+	// published the moment they exist, and only the order's two attempts are
+	// born invisible.
+	Hidden bool
 }
 
 // clientSize is the geometry this config reports, as one value. One reader
@@ -228,13 +264,6 @@ type Session interface {
 	// deciding an authority question from this value is the defect ADR-0020 §5
 	// names; the revocable delegation that does answer it is a later epic.
 	Parent() (Ref, bool)
-	// Liveness returns what the backend currently believes about this
-	// session: {liveness, livenessEpoch, observedAt} over alive | dead |
-	// unknown | interrupted (nocx-iarf9). See liveness.go — in particular
-	// that a terminal value is derived from this session's own end and can
-	// be asserted by nobody, and that `unknown` is what a session on an
-	// unreachable host reads as, because both other renderings would lie.
-	Liveness() LivenessState
 	// PaneID returns the pane this session is the pipe of, or empty when it
 	// is attached to none (nocx-rtg0.28). Immutable: a session is the pipe
 	// of one pane for its whole life, and the pane outlives it (D5) rather
@@ -402,13 +431,9 @@ type Session interface {
 	// beat the watcher) it is ExitInterrupted — a teardown is never dressed
 	// up as a shell's own exit.
 	ExitOutcome() (ExitCause, int)
-	// SSHOptions returns the connect options this session's SSH connection
-	// was opened with: exactly what Reg.Open handed to the SSH factory, in
-	// order. Nil for local sessions. The file manager's SFTP lease
-	// (ssh.FSConn) is acquired with these same options so it resolves to
-	// the same destination the shell did (fm-w8, spec D3) — the lease
-	// shares the tab's pooled connection (AD-4) only when the pool keys
-	// agree, and the options are what make them agree.
+	// SSHOptions returns the connect options this session opened with, in
+	// order. They identify the resolved route and credentials. Local
+	// sessions return nil.
 	SSHOptions() []ssh.ConnectOption
 	// HostKeyFingerprint returns the SHA256 fingerprint of the remote
 	// host's public key, as observed and verified when the connection was
@@ -500,11 +525,6 @@ type Reg struct {
 	// every session it opens. A record from a previous backend instance
 	// carries a different one, which is what the refusal compares.
 	instanceID InstanceID
-	// livenessObserver is told (by Ref) when a session's liveness value
-	// changes, so the transport can publish it (nocx-iarf9). Set at the
-	// composition root after the transport exists; nil until then, and nil
-	// forever in any build that does not publish it. Guarded by mu.
-	livenessObserver func(Ref)
 	// epochCounter mints the per-session epoch: atomic because Open is
 	// called concurrently (one per tab) and the counter has no other lock
 	// of its own — the sessions-map insert takes r.mu, but the mint must be
@@ -640,6 +660,7 @@ func (r *Reg) Open(ctx context.Context, cfg Config) (Session, error) {
 		writeDone: make(chan struct{}),
 	}
 	s.startWriteLoop()
+	s.published.Store(!cfg.Hidden)
 
 	r.mu.Lock()
 	r.sessions[id] = s
@@ -677,7 +698,9 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	eff := effectiveSize(cfg.clientSize())
 	epoch := r.epochCounter.Add(1)
 	var opts []ssh.ConnectOption
-	if cfg.Remote != nil {
+	if len(cfg.Options) > 0 {
+		opts = cfg.Options
+	} else if cfg.Remote != nil {
 		opts = sshOptionsFromConfig(cfg.Remote)
 	}
 	// The carried opened-at wins when a re-adoption supplies it; a fresh
@@ -689,10 +712,12 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 	s := &realSession{
 		id: id, openedAt: openedAt, identity: Identity{InstanceID: r.instanceID, Epoch: epoch},
 		parent: cfg.Parent, kind: cfg.Kind, host: cfg.Host, cwd: resolveSessionCwd(cfg.Cwd),
-		paneID: cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
+		plainSSH: cfg.PlainSSH != nil || cfg.AdoptedPlainSSH,
+		paneID:   cfg.PaneID, profileID: cfg.ProfileID, credentialID: cfg.CredentialID,
 		sshOpts: opts, ch: ch, size: eff, log: r.log.WithContext(ctx).With("session_id", string(id)),
 		writeCh: make(chan writeJob, writeQueueDepth), writeDone: make(chan struct{}),
 	}
+	s.published.Store(!cfg.Hidden)
 	r.mu.Lock()
 	if _, exists := r.sessions[id]; exists {
 		r.mu.Unlock()
@@ -726,6 +751,25 @@ func (r *Reg) Adopt(ctx context.Context, cfg Config, id ID, ch Channel) (Session
 // No lock: the field is written once, by newReg, before the registry is
 // reachable, and never again.
 func (r *Reg) InstanceID() InstanceID { return r.instanceID }
+
+// Publish makes a session an open order spawned visible to every client-facing
+// surface (nocx-oalo1.8.7, design §5.2). It is idempotent and one-way: a
+// published session cannot be hidden again, because the transition is "the
+// order showed this shell" and the pane's own teardown is what ends it.
+//
+// The session must still be here: a candidate the order closed before showing
+// (the plain shell won) answers not-found, which is the caller's signal that
+// there is nothing to publish.
+func (r *Reg) Publish(id ID) error {
+	r.mu.Lock()
+	s, ok := r.sessions[id]
+	r.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("session not found: %s", id)
+	}
+	s.published.Store(true)
+	return nil
+}
 
 func (r *Reg) Get(id ID) (Session, error) {
 	r.mu.Lock()
@@ -975,6 +1019,9 @@ func kindName(k Kind) string {
 // reported.
 func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	var opts []ssh.ConnectOption
+	if cfg.HostKeyFingerprint != "" {
+		opts = append(opts, ssh.WithHostKeyPin(cfg.HostKeyFingerprint))
+	}
 	if cfg.User != "" {
 		opts = append(opts, ssh.WithUser(cfg.User))
 	}
@@ -1040,12 +1087,12 @@ func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	if cfg.RemoteLifecycle != nil {
 		opts = append(opts, ssh.WithRemoteLifecycle(cfg.RemoteLifecycle))
 	}
-	// The resolved destination mode rides the same path (nocx-mlm7):
-	// without this the profile's effective desiredMode dies here and every
-	// profile — raw or helper included — would integrate at open. A field
-	// that is carried and discarded is worse than one that is missing.
-	if cfg.DesiredMode != "" {
-		opts = append(opts, ssh.WithDesiredMode(cfg.DesiredMode))
+	// The host's mode rides the same path (ADR-727g63tr decision 1): without
+	// this the open path's answer dies here and every session — raw included —
+	// would integrate at open. A field that is carried and discarded is worse
+	// than one that is missing.
+	if cfg.IntegrationMode != "" {
+		opts = append(opts, ssh.WithIntegrationMode(cfg.IntegrationMode))
 	}
 	// The shell pin rides the same path as the launcher: without this the
 	// pin dies here and the launcher always receives ShellAuto — a field
@@ -1074,13 +1121,13 @@ func sshOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 	// exit, no mark and nothing to reconnect from.
 	//
 	// This is the third time a field has been carried to this function and
-	// dropped by it (DesiredMode, nocx-mlm7; Shell, nocx-pu4.1), and both of
+	// dropped by it (the integration mode, nocx-mlm7; Shell, nocx-pu4.1), and both of
 	// those comments say why it is worse than a field that was never there:
 	// it looks configured. TestSSHOptions_Carry* is the ratchet — a field
 	// added to ConnectConfig and not to this list now fails a test rather
 	// than waiting to be noticed.
 	if cfg.KeepaliveInterval > 0 {
-		opts = append(opts, ssh.WithKeepalive(cfg.KeepaliveInterval, cfg.KeepaliveCountMax))
+		opts = append(opts, ssh.WithKeepalive(cfg.KeepaliveInterval))
 	}
 	if cfg.ReadyTimeout > 0 {
 		opts = append(opts, ssh.WithTimeout(cfg.ReadyTimeout))
@@ -1105,11 +1152,19 @@ func SSHOptionsFromConfig(cfg *ssh.ConnectConfig) []ssh.ConnectOption {
 // composition root records a process the backend opened for this session.
 // Zero means that this session has no backend-owned process.
 type realSession struct {
-	id           ID
+	id ID
+	// published answers whether a client-facing surface may see this session
+	// (nocx-oalo1.8.7). An open-order candidate is born false and Publish is
+	// the only thing that flips it; every other session is born true, which is
+	// the zero-value policy stated at Config.Hidden. Atomic because Publish
+	// runs on the opener's goroutine while `sessions.live` reads it on a
+	// client's, and there is no lock shared by the two.
+	published    atomic.Bool
 	identity     Identity // the incarnation identity: instance + epoch, immutable
 	parent       Ref      // who opened this session; zero for a root. Written once, at construction, and never again — there is no setter, and Parent hands out a copy
 	kind         Kind
 	host         string // empty for local sessions; the remote hostname for SSH
+	plainSSH     bool
 	cwd          string
 	paneID       string    // the pane this session is the pipe of; empty for none. Written once, at construction
 	openedAt     time.Time // when the pipe was opened. Written once, at construction; see Session.OpenedAt
@@ -1159,16 +1214,6 @@ type realSession struct {
 	sizeMu sync.Mutex
 	size   Size
 
-	// The liveness projection (nocx-iarf9). livenessMu guards the record;
-	// livenessEpochs is this session's own monotonic source of observation
-	// epochs, so any two observations of THIS session are ordered without a
-	// shared clock (an observation of another incarnation is refused by
-	// identity, never by number). The zero record means "not observed yet",
-	// which livenessLocked resolves on the first read.
-	livenessMu     sync.Mutex
-	liveness       LivenessState
-	livenessEpochs atomic.Uint64
-
 	// writeCh feeds a single write goroutine that serialises every write in
 	// arrival order. The readLoop hands frames over without waiting, so
 	// ordering has to be the queue's job: two frames for one session —
@@ -1193,6 +1238,25 @@ type realSession struct {
 	windowMu         sync.Mutex
 	window           *outputTap
 	inputQuarantined bool
+
+	// inputTap, when set, is told how many bytes of the person's input
+	// actually reached the session's channel. It is the one answer to "did a
+	// byte go to this shell" that the open order needs before it may replace
+	// that shell (design §5.2: "nothing typed" means no byte went to the
+	// channel, and a resize does not count). It lives at the write loop
+	// because that is the single place every user-input path — Write,
+	// EnqueueWrite, EnqueueInputIf — reaches the channel, so a second
+	// counter over the callers could only disagree with it.
+	inputTap atomic.Pointer[func(int)]
+
+	// inputGate, when set, orders the admission of the person's input against
+	// the open order's decision to replace this shell (design §5.2,
+	// nocx-oalo1.8.8). A writer holds it from BEFORE the byte is written until
+	// the byte is recorded on inputTap; the order holds the same lock from
+	// before it reads Typed until it has closed the shell it is replacing. The
+	// transport takes it through InputGate, the order through its candidate.
+	// nil means no order is racing this shell, so there is nothing to order.
+	inputGate atomic.Pointer[sync.Locker]
 }
 
 // writeJob carries a payload and its result channel. The result is
@@ -1216,14 +1280,23 @@ type writeResult struct {
 	err error
 }
 
-func (s *realSession) ID() ID              { return s.id }
-func (s *realSession) Identity() Identity  { return s.identity }
+func (s *realSession) ID() ID             { return s.id }
+func (s *realSession) Identity() Identity { return s.identity }
+
+// Published reports whether a client-facing surface may see this session
+// (nocx-oalo1.8.7). It is not part of the Session interface on purpose: only an
+// open order's candidate is ever unpublished, and the surfaces that must filter
+// it are in another package, so they assert this optional method rather than
+// every double in the tree growing a method it would answer true to anyway.
+func (s *realSession) Published() bool     { return s.published.Load() }
 func (s *realSession) Parent() (Ref, bool) { return s.parent, !s.parent.Zero() }
 func (s *realSession) Kind() Kind          { return s.kind }
 func (s *realSession) PaneID() string      { return s.paneID }
 func (s *realSession) OpenedAt() time.Time { return s.openedAt }
-func (s *realSession) Host() string        { return s.host }
-func (s *realSession) Cwd() string         { return s.cwd }
+func (s *realSession) PlainSSH() bool      { return s.plainSSH }
+
+func (s *realSession) Host() string { return s.host }
+func (s *realSession) Cwd() string  { return s.cwd }
 
 // OwnedProcessPID exposes the launch fact to transport projections without
 // exposing a mutator on Session.
@@ -1350,7 +1423,22 @@ func (s *realSession) startWriteLoop() {
 					}
 					continue
 				}
-				n, err := s.ch.Write(job.p)
+				gate := s.InputGate()
+				if gate != nil {
+					gate.Lock()
+				}
+				var n int
+				var err error
+				select {
+				case <-s.writeDone:
+					err = ErrSessionClosed
+				default:
+					n, err = s.ch.Write(job.p)
+					s.noteInput(n)
+				}
+				if gate != nil {
+					gate.Unlock()
+				}
 				if job.settle != nil {
 					// The caller that must not wait is told HERE, on this
 					// goroutine: this is the only place a queued payload's
@@ -1384,6 +1472,68 @@ func (s *realSession) startWriteLoop() {
 			}
 		}
 	}()
+}
+
+// SetInputTap installs the observer told the byte count of every input the
+// session's channel takes.
+//
+// It is an optional method rather than part of Session: only the open order
+// asks (design §5.2, nocx-oalo1.8.3), and a session constructed by a test or a
+// channel with no order beside it has no reason to carry a field it will never
+// fill. nil removes it.
+// NoteInput records input that reached this terminal on a path that is not
+// this session's write loop — today the bytes a structured intent committed
+// (session.intent, which the helper's own session owner writes against the
+// program's modes and never hands to the channel's queue here).
+//
+// ONE COUNTER, TWO PATHS. The write loop calls noteInput for every byte it
+// hands the channel; this is the same counter for a byte the helper wrote on
+// the person's behalf. They are one method so a second reader of "the person
+// typed" cannot be added that counts only one of them: the open order read a
+// pane somebody was typing into as untouched, and quietly replaced the shell
+// under them (nocx-oalo1.8.8).
+func (s *realSession) NoteInput(n int) { s.noteInput(n) }
+
+// noteInput is the one place the tap is told a byte reached the terminal.
+func (s *realSession) noteInput(n int) {
+	if n <= 0 {
+		return
+	}
+	if tap := s.inputTap.Load(); tap != nil {
+		(*tap)(n)
+	}
+}
+
+func (s *realSession) SetInputTap(fn func(int)) {
+	if fn == nil {
+		s.inputTap.Store(nil)
+		return
+	}
+	s.inputTap.Store(&fn)
+}
+
+// SetInputGate installs the lock that orders this session's input against the
+// open order's decision to replace the shell (design §5.2, nocx-oalo1.8.8).
+//
+// It is an optional method, like SetInputTap: only a session that has an open
+// order beside it carries one. nil removes it.
+func (s *realSession) SetInputGate(gate sync.Locker) {
+	if gate == nil {
+		s.inputGate.Store(nil)
+		return
+	}
+	s.inputGate.Store(&gate)
+}
+
+// InputGate returns the lock SetInputGate installed, or nil when no order is
+// racing this shell. A writer takes it before it writes and releases it after
+// the byte is recorded, so the order never decides a swap between the two.
+func (s *realSession) InputGate() sync.Locker {
+	gate := s.inputGate.Load()
+	if gate == nil {
+		return nil
+	}
+	return *gate
 }
 
 func (s *realSession) EffectiveSize() Size {
@@ -1470,6 +1620,17 @@ func (s *realSession) EndSession() error {
 	return err
 }
 
+// InputClosed reports whether this session has stopped accepting input. Callers
+// sharing InputGate check it after acquiring the gate, before dispatching input.
+func (s *realSession) InputClosed() bool {
+	select {
+	case <-s.writeDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *realSession) Done() <-chan struct{} {
 	return s.ch.Done()
 }
@@ -1511,7 +1672,7 @@ func (s *realSession) ShellIntegrationReason() ssh.RefusalReason {
 // (nocx-ictcq). The mapping is owned here, never by the transport, so no
 // second owner can decide what an *exec.ExitError means. Only an exit the
 // process itself reported — nil status 0, *exec.ExitError for a local shell,
-// *gossh.ExitError for a remote one — is authoritative; everything else,
+// or the helper's exit status — is authoritative; everything else,
 // including a channel that was closed before its watcher recorded, is a
 // loss, and a loss never carries a fabricated status.
 func (s *realSession) ExitOutcome() (ExitCause, int) {
@@ -1530,25 +1691,25 @@ func (s *realSession) ExitOutcome() (ExitCause, int) {
 	if errors.As(waitErr, &ee) {
 		return ExitExited, ee.ExitCode()
 	}
-	var se *gossh.ExitError
-	if errors.As(waitErr, &se) {
-		return ExitExited, se.ExitStatus()
-	}
 	// The helper client carries the same process code in its existing
 	// ExitStatus DTO, which implements ExitCode. This extends the established
 	// exit-error mapping without adding a third outcome vocabulary; signal
 	// termination keeps the existing -1 status semantics.
 	var helperStatus interface{ ExitCode() int }
 	if errors.As(waitErr, &helperStatus) {
-		// A keepalive giving up is connection loss, not an authoritative
-		// exit (nocx-y6fh7 item 6, round 3): the helper names the cause on
-		// its ExitStatus DTO, read here through the SAME kind of optional
-		// interface probe as ExitCode itself, so this mapping stays free of
-		// any dependency on the helper's own wire types. Anything else —
-		// including the far side hanging up with no status at all, which
-		// carries no cause — is unchanged: an authoritative exit.
+		// A CONNECTION THAT ENDED UNDER THE SHELL is connection loss, not an
+		// authoritative exit: the helper names the cause on its ExitStatus
+		// DTO, read here through the SAME kind of optional interface probe as
+		// ExitCode itself, so this mapping stays free of any dependency on the
+		// helper's own wire types. The cause used to be a shell's own
+		// keepalive prober giving up; since stage 2 it is the connection's
+		// supervisor (design §5.3, nocx-oalo1.4.3), and the fact named is the
+		// same one either way — the link is gone and the far command may still
+		// be running. Anything else — including the far side hanging up with
+		// no status at all, which carries no cause — is unchanged: an
+		// authoritative exit.
 		var causer interface{ ExitCause() string }
-		if errors.As(waitErr, &causer) && causer.ExitCause() == string(proto.ExitCauseKeepaliveLost) {
+		if errors.As(waitErr, &causer) && causer.ExitCause() == string(proto.ExitCauseLinkLost) {
 			return ExitInterrupted, helperStatus.ExitCode()
 		}
 		return ExitExited, helperStatus.ExitCode()

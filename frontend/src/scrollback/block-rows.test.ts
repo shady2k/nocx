@@ -1362,6 +1362,32 @@ describe('stored block rows', () => {
     expect(sealedEmpty.querySelector('[data-output-incomplete]')).toBeNull()
   })
 
+  // A TRANSITION BLOCK SAYS WHERE IT WENT (nocx-1el2h). `ssh host` prints
+  // nothing by design — the remote shell takes the screen — so the empty
+  // sentence described a broken command where the fact is that the person is
+  // somewhere else now.
+  it('gives a transition block its receipt instead of "printed no output"', () => {
+    const block = document.createElement('article')
+    const header = document.createElement('div')
+    header.className = 'cmd-header'
+    header.dataset.location = ''
+    const text = document.createElement('span')
+    text.className = 'cmd-header-text'
+    text.textContent = 'ssh dev@staging'
+    header.append(text)
+    block.append(header)
+
+    paintStoredRows(
+      block,
+      { ...stored, lines: [], sealed: true },
+      { metric: null, palette: DEFAULT_SNAPSHOT },
+    )
+
+    const empty = block.querySelector('[data-output-empty]')
+    expect(empty?.textContent).toBe('Connected to dev@staging')
+    expect(empty?.getAttribute('data-receipt')).toBe('true')
+  })
+
   it('replaces the empty statement when a later read carries rows', () => {
     const block = document.createElement('article')
     paintStoredRows(

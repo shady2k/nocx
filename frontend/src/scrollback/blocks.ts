@@ -14,7 +14,8 @@ import { createSecretChipUnresolved } from '../ui/secret-chip'
 import type { AgentRunToolCall } from '../generated/agent.runToolCall'
 import { createDisclosure, type Disclosure } from '../ui/disclosure'
 import { BlockNotice, type BlockNoticeState } from '../ui/block-notice'
-import type { Drive } from '../generated/agent.dump'
+import { blockCommandTextOf } from './block-receipt'
+import { PersonMessage, type PersonMessageState } from '../ui/person-message'
 import { reasoningStartsExpanded } from '../reasoning-expanded'
 import { showToast } from '../ui/toast'
 import { findReferences } from '../secret-reference'
@@ -43,8 +44,7 @@ import type { CommandAuthor } from '../command-ledger'
 import { createAnswerBody, type AnswerBody } from './answer-body'
 import { toolCallTitle } from './tool-call-title'
 import { paintShellInto } from './shell-paint'
-import { mountDumpPanel } from '../ui/dump-panel'
-import { codeBlockCopyWords, dumpLabels, secretChipTitles } from '../i18n/kit-labels'
+import { personMessageLabels, secretChipTitles } from '../i18n/kit-labels'
 import { decorateLinks } from '../terminal-links/decorate'
 import { cwdLabel } from '../cwd-label'
 import { createBadge } from '../ui/badge-element'
@@ -66,7 +66,6 @@ import {
   ArrowDownUpIcon,
   ChevronRightIcon,
   CopyIcon,
-  FileIcon,
   iconElement,
   MoreIcon,
   PinIcon,
@@ -80,6 +79,7 @@ import {
 } from '../ui/prompt-context'
 import { t } from '../i18n/locale-model'
 import { formatElapsed } from './elapsed'
+import { appendAgentFacts, type AgentUsage } from './agent-facts'
 // ── Clipboard helper ────────────────────────────────────────────────────────
 
 async function copyToClipboardImpl(text: string): Promise<void> {
@@ -475,9 +475,8 @@ export interface AnswerBlockHandle {
    *  A call that opened a block draws NO child of its own — the block the
    *  command opened is the account of it, and it takes the next seat.
    *
-   *  Idempotent per `callId`: the backend announces a call once per
-   *  EXECUTION, and an approved egress resume puts the same call through
-   *  the pipeline a second time. One call, one child. */
+   *  Idempotent per action entry. An approved egress resume can announce
+   *  another execution of the same action. */
   toolCall(this: void, call: AnswerToolCall): void
   /** Append one chunk of the model's thinking (agent.runReasoning) — into
    *  its own collapsed note, never into the answer text (nocx-s92so). The
@@ -494,6 +493,18 @@ export interface AnswerBlockHandle {
    *  The notice is handed back so the caller can restate it in place when
    *  an action changes what it says. */
   notice(this: void, state: BlockNoticeState): BlockNotice
+  /** Draw a message the PERSON sent while this turn was being written, in the
+   *  seat it was sent at — one turn, one block (ADR-anntnxdj decision 4). The
+   *  run of prose in flight is ended first, so the model's next words open a
+   *  new run BELOW it rather than continuing one above it and reading as
+   *  though they came first.
+   *
+   *  Only a message the run ACCEPTED is drawn: the surface calls this after the
+   *  backend answered, and `state` says what became of it — into this turn, or
+   *  kept to be asked once it ends (ADR-anntnxdj decision 4). A kept message is
+   *  drawn here too, marked, because this is where the person sent it; its
+   *  question opens a block of its own later. */
+  steer(this: void, text: string, state?: PersonMessageState): PersonMessage
   /** Close the block: success, failure with a renderable reason, or the
    *  distinct cancelled outcome shown as "stopped". */
   close(
@@ -501,6 +512,7 @@ export interface AnswerBlockHandle {
     status: 'success' | 'failure' | 'cancelled',
     error?: string,
     model?: string,
+    usage?: AgentUsage,
   ): void
 }
 
@@ -1203,9 +1215,7 @@ export function blockOutputText(blockEl: HTMLElement | null): string {
  *  stored text: the label reads the same source the block shows (ADR-0021),
  *  never a second derivation of the line. */
 export function blockCommandText(blockEl: HTMLElement): string {
-  const recorded = blockEl.getAttribute('data-recorded-command')
-  if (recorded) return recorded
-  return blockEl.querySelector('.cmd-header-text')?.textContent ?? ''
+  return blockCommandTextOf(blockEl)
 }
 
 /** Place a chip in a header's right group, and keep the "⋮" last (nocx-kez4m).
@@ -1235,9 +1245,6 @@ function placeHeaderChip(right: Element, chip: Element): void {
  *  stored any more. Injected, never constructed here: this module has no
  *  socket, and the one that does is wired at the composition root. */
 export type AnswerTextSource = (entryId: string) => Promise<string | null>
-
-/** Fetches the recorded provider drives for one finished answer turn. */
-export type DumpSource = (entryId: string) => Promise<{ request: Drive[]; response: Drive[] }>
 
 /** What a RUNNING block's ⋮ menu can do about the command in it, beyond
  *  copying its text (nocx-92gfl, nocx-23rph).
@@ -1287,7 +1294,6 @@ function buildOverflowMenu(
   blockEl: HTMLElement,
   command: string,
   answerText?: AnswerTextSource,
-  dump?: DumpSource,
   running?: RunningBlockActions,
 ): HTMLElement {
   /** Disposes the open menu's Solid root, or null while closed. The menu is a
@@ -1370,36 +1376,6 @@ function buildOverflowMenu(
 
   function items(): ContextMenuItem[] {
     const list: ContextMenuItem[] = []
-    const answerSettled =
-      dump !== undefined &&
-      isAnswer() &&
-      blockEl.dataset.turnState !== undefined &&
-      blockEl.dataset.turnState !== '' &&
-      blockEl.dataset.turnState !== 'waiting'
-    if (answerSettled) {
-      list.push({
-        id: 'dump',
-        label: 'Show dump',
-        icon: FileIcon,
-        busyLabel: 'Loading…',
-        onSelect: async () => {
-          const entryId = blockEl.dataset.entryId
-          if (!dump || !entryId) return
-          try {
-            const result = await dump(entryId)
-            const host = document.createElement('div')
-            document.body.appendChild(host)
-            mountDumpPanel(host, {
-              dump: result,
-              copy: { ...codeBlockCopyWords(), write: copyToClipboard },
-              labels: dumpLabels(),
-            })
-          } catch {
-            showToast({ level: 'danger', message: 'Could not load the model dump' })
-          }
-        },
-      })
-    }
     if (running?.toggleGrant && (running.grantsAvailable?.() ?? true)) {
       list.push({
         id: 'grant',
@@ -1698,7 +1674,6 @@ export function createCommandBlock(
   /** Durable ledger identity, when this block already has one. Renderer
    *  selection ids remain internal and never cross this DOM seam. */
   entryId?: string,
-  dump?: DumpSource,
   /** Command output is painted later from backend-owned stored rows. */
 ): HTMLElement {
   const wrapper = document.createElement('div')
@@ -1754,7 +1729,7 @@ export function createCommandBlock(
     // Overflow menu (P2-9) — always the LAST element of the header-right
     // group (owner directive: ⋮ never shifts position). It reads the block's
     // copyable text from the BLOCK, at click time (nocx-ex636).
-    const overflow = buildOverflowMenu(wrapper, command, answerText, dump, menuActions)
+    const overflow = buildOverflowMenu(wrapper, command, answerText, menuActions)
     const right = header.querySelector('.cmd-header-right')
     if (right) right.appendChild(overflow)
     wrapper.appendChild(header)
@@ -1950,7 +1925,7 @@ export function createRunningBlock(
   // Overflow menu — copying the command, plus what can be done ABOUT the
   // command while it is still running (nocx-92gfl, nocx-23rph).
   // Always the LAST element of header-right (owner directive).
-  const overflow = buildOverflowMenu(wrapper, command, undefined, undefined, running)
+  const overflow = buildOverflowMenu(wrapper, command, undefined, running)
   if (right) right.appendChild(overflow)
 
   wrapper.appendChild(header)
@@ -2011,7 +1986,6 @@ export function freezeBlock(
     undefined,
     menuActions,
     entryId,
-    undefined,
   )
   beforeSwap?.(newEl)
   if (el.parentNode) {
@@ -2122,8 +2096,6 @@ export interface BlockManagerOpts {
    *  embedding, and then copying an answer refuses rather than falling back
    *  to the painted text. */
   answerText?: AnswerTextSource
-  /** Fetches the recorded provider drives for a finished answer turn. */
-  dump?: DumpSource
   /** Reads back what a tool call returned (nocx-hp8p2.13). The manager holds
    *  no socket, so the caller that does supplies the reader. Absent in a
    *  bare-bones embedding, and then a call draws NO expansion at all — an
@@ -2204,7 +2176,6 @@ export class BlockManager {
   /** Reader for an answer's durable text — handed to the copy menu of every
    *  answer block this manager frames (nocx-v13pd). */
   private _answerText?: AnswerTextSource
-  private _dump?: DumpSource
   /** Reads back what a tool call returned — see BlockManagerOpts. */
   private _toolResult?: ToolResultSource
   private _runningActions?: RunningBlockActions
@@ -2275,7 +2246,6 @@ export class BlockManager {
     this._reclaimSeatedHeader = opts.reclaimSeatedHeader
     this._sessionName = opts.sessionName
     this._answerText = opts.answerText
-    this._dump = opts.dump
     this._toolResult = opts.toolResult
     this._runningActions = opts.runningActions
     this._ownsAppVisibility = opts.appVisibility === undefined
@@ -2598,7 +2568,10 @@ export class BlockManager {
     const boundary = document.createElement('div')
     boundary.className = 'scrollback-restore-boundary'
     boundary.dataset.reconnectBoundary = 'true'
-    boundary.textContent = t('scrollback.newShell', 'New shell — the one above is gone')
+    boundary.textContent = t(
+      'scrollback.newShell',
+      'New shell — what the old shell started may still be running',
+    )
     this._own(boundary, null)
   }
 
@@ -3724,7 +3697,6 @@ export class BlockManager {
       this._answerText,
       running,
       undefined,
-      this._dump,
     )
     // WHERE THE TURN'S CHILDREN GO. Its own element, under the header, so the
     // children are addressable as a list and the header stays exactly one
@@ -3869,15 +3841,15 @@ export class BlockManager {
       id,
       el,
       toolCall(call: AnswerToolCall): void {
-        // The dedupe exists for ONE case: an approved egress resume puts the
-        // same call through the pipeline a second time, and the backend
-        // announces the same callId again. An EMPTY callId is not an
-        // identity — a provider that omits the id is not malformed, and two
-        // distinct id-less calls must not merge because their empty keys
-        // collide (w-call-id-order). So the key is only consulted when there
-        // is one.
-        if (call.callId !== '' && seenCalls.has(call.callId)) return
-        if (call.callId !== '') seenCalls.add(call.callId)
+        // An egress resume keeps the same action entry. Separate actions can
+        // carry the same model ID. Embeddings without an entry use the model
+        // ID when available.
+        const actionEntryId = call.actionEntryId
+        const callKey = actionEntryId
+          ? `entry:${actionEntryId}`
+          : call.callId && `call:${call.callId}`
+        if (callKey && seenCalls.has(callKey)) return
+        if (callKey) seenCalls.add(callKey)
         // The run of prose above ends here whatever the call turns out to be:
         // the backend sealed its `text` block when this call arrived, and the
         // next delta names the next one.
@@ -3933,7 +3905,6 @@ export class BlockManager {
         // where something can actually read the record, and it reads
         // nothing until a person opens it: a turn of ten calls would
         // otherwise fetch ten bodies nobody asked to see.
-        const actionEntryId = call.actionEntryId
         if (actionEntryId !== undefined && actionEntryId !== '' && toolResult) {
           cel.appendChild(toolCallExpansion(actionEntryId, call.args ?? {}, toolResult))
         }
@@ -3953,6 +3924,16 @@ export class BlockManager {
         // decides — so the stand-in returns to the tail, where the next
         // thing written will land.
         showTyping()
+        return drawn
+      },
+      steer(text: string, state: PersonMessageState = 'steered'): PersonMessage {
+        endProse()
+        const drawn = new PersonMessage(text, personMessageLabels(), state)
+        if (text !== '') {
+          children.appendChild(drawn.root)
+          own(drawn.root)
+          showTyping()
+        }
         return drawn
       },
       reasoning(text: string): void {
@@ -3984,7 +3965,12 @@ export class BlockManager {
         proseBody(blockId).append(text)
         showTyping()
       },
-      close(status: 'success' | 'failure' | 'cancelled', error?: string, model?: string): void {
+      close(
+        status: 'success' | 'failure' | 'cancelled',
+        error?: string,
+        model?: string,
+        usage?: AgentUsage,
+      ): void {
         el.dataset.turnState = status
         el.dispatchEvent(new Event('nocx:block-settled'))
         stopWaiting()
@@ -4003,12 +3989,7 @@ export class BlockManager {
         // look it up. The value is the ask result's pinned model — this run's
         // fact, never a re-derivation. Last among the children, because it is
         // a caption on the whole turn rather than a piece of it.
-        if (status === 'success' && model) {
-          const note = document.createElement('div')
-          note.className = 'cmd-answer-provenance'
-          note.textContent = t('scrollback.answeredBy', 'answered by {model}', { model })
-          children.appendChild(note)
-        }
+        appendAgentFacts(children, status === 'success' ? model : undefined, usage)
         if (error) {
           const note = document.createElement('div')
           note.className = 'cmd-answer-error'

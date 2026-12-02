@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isInteractiveTransition, extractDestination } from './ssh-transition'
+import { isInteractiveTransition, extractDestination, typedSSHPlan } from './ssh-transition'
 
 describe('isInteractiveTransition — a case per refusal, each paired with an acceptance', () => {
   /** Every line here is one this parser cannot classify confidently, so the
@@ -155,5 +155,20 @@ describe('extractDestination — the consent key the connection offer carries', 
 
   it('keeps a metacharacter destination whole', () => {
     expect(extractDestination("ssh 'user@[fe80::1]%eth0'")).toBe('user@[fe80::1]%eth0')
+  })
+})
+
+describe('typedSSHPlan', () => {
+  it('carries option words and the literal destination from the existing parser', () => {
+    expect(typedSSHPlan('ssh -tp2222 -i ~/.ssh/key alice@host')).toEqual({
+      host: 'host',
+      user: 'alice',
+      typedOptions: ['-t', '-p2222', '-i~/.ssh/key'],
+    })
+    expect(typedSSHPlan('ssh -o "ProxyCommand=cat > /dev/null" host')).toEqual({
+      host: 'host',
+      typedOptions: ['-oProxyCommand=cat > /dev/null'],
+    })
+    expect(typedSSHPlan('ssh host uptime')).toBeNull()
   })
 })

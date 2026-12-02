@@ -69,6 +69,36 @@ describe('PageSection', () => {
     })
   })
 
+  describe('actions slot', () => {
+    it('renders the actions at the heading, inside it and after the title', () => {
+      subject({ actions: <button type="button">Refresh</button> })
+      const heading = screen.getByRole('heading', { name: /Interface/ })
+      const actions = heading.querySelector('.ui-page-section__actions')
+      expect(actions).not.toBeNull()
+      expect(actions!.querySelector('button')!.textContent).toBe('Refresh')
+      // The title is the heading's own first node, and the actions are
+      // BESIDE it rather than folded into it: the heading's text starts with
+      // the title, so reading the page list still says "Interface" first.
+      expect(heading.firstChild?.textContent).toBe('Interface')
+    })
+
+    it('renders no actions wrapper when the slot is absent', () => {
+      // An absent slot is an absent box: a column reserved for a control the
+      // section cannot offer is dead space on every page that has none.
+      subject()
+      expect(document.querySelector('.ui-page-section__actions')).toBeNull()
+    })
+
+    it('renders no actions wrapper when the slot is null', () => {
+      // `null` is the conditional caller's absent value — `<Show>` handing
+      // back nothing. The wrapper is drawn on what the slot RESOLVED to, so a
+      // null slot cannot leave an empty box behind the way a check against
+      // `undefined` did.
+      subject({ actions: null })
+      expect(document.querySelector('.ui-page-section__actions')).toBeNull()
+    })
+  })
+
   describe('divided', () => {
     it('forwards divided prop to inner Stack', () => {
       subject({ divided: true })

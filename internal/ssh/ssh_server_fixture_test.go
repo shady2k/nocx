@@ -13,6 +13,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/credential"
@@ -78,11 +79,23 @@ type testSSHServer struct {
 	liveMu    sync.Mutex
 	liveConns map[*gossh.ServerConn]struct{}
 
+	// authAttempts counts every public-key offer this server judged, i.e.
+	// every sign-in attempt that reached the userauth phase at all. A host
+	// key the client refused costs zero of them, because the host-key
+	// decision happens inside the key exchange and ends the handshake
+	// before the first SSH_MSG_USERAUTH_REQUEST is sent — which is what
+	// makes "zero auth signatures" a number a test can read here rather
+	// than a claim about ordering.
+	authAttempts *atomic.Int64
+
 	// logMu guards every call this server's GOROUTINES make into t, and
 	// `over` says the test that owns that t has finished. See logf.
 	logMu sync.Mutex
 	over  bool
 }
+
+// authAttemptCount answers how many sign-in attempts this server has judged.
+func (s *testSSHServer) authAttemptCount() int64 { return s.authAttempts.Load() }
 
 // logf is the only way a server goroutine may reach *testing.T, and the lock
 // is what makes it legal.
@@ -137,8 +150,10 @@ func startTestSSHServer(t *testing.T) *testSSHServer {
 	hostKey := generateSigner(t)
 	userKey := generateSigner(t)
 
+	var authAttempts atomic.Int64
 	config := &gossh.ServerConfig{
 		PublicKeyCallback: func(meta gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
+			authAttempts.Add(1)
 			if bytes.Equal(key.Marshal(), userKey.PublicKey().Marshal()) {
 				return nil, nil
 			}
@@ -161,6 +176,7 @@ func startTestSSHServer(t *testing.T) *testSSHServer {
 		windowChanged: make(chan struct{}, 8),
 		execCommands:  make(chan string, 8),
 		liveConns:     make(map[*gossh.ServerConn]struct{}),
+		authAttempts:  &authAttempts,
 	}
 
 	// The server outlives the test's body but not its t: close() ends the
@@ -496,7 +512,7 @@ func (s *memSecretStore) Get(_ context.Context, id credential.SecretID) (credent
 }
 
 func (s *memSecretStore) Resolve(ctx context.Context, id credential.SecretID, why credential.Stance) (credential.Secret, error) {
-	return credential.NewResolver(s, nil, nil).Resolve(ctx, id, why)
+	return credential.NewResolver(s, nil).Resolve(ctx, id, why)
 }
 
 func (s *memSecretStore) Delete(_ context.Context, id credential.SecretID) error {

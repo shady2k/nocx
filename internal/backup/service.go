@@ -690,11 +690,9 @@ func profileToBackup(p profile.SSHProfile) BackupProfile {
 		Auth:              authVal(p.Options.Auth),
 		KeyPath:           strVal(p.Options.KeyPath),
 		KeepaliveInterval: intVal(p.Options.KeepaliveInterval),
-		KeepaliveCountMax: intVal(p.Options.KeepaliveCountMax),
 		ReadyTimeout:      intVal(p.Options.ReadyTimeout),
 		JumpHost:          strVal(p.Options.JumpHost),
 		AgentForward:      boolVal(p.Options.AgentForward),
-		DesiredMode:       desiredVal(p.Options.DesiredMode),
 		HelperConsent:     consentVal(p.Options.HelperConsent),
 		PortDiscovery:     discoveryVal(p.Options.PortDiscovery),
 		CanBeJumpServer:   boolVal(p.Options.CanBeJumpServer),
@@ -762,13 +760,6 @@ func authVal(p *profile.AuthMode) profile.AuthMode {
 	return *p
 }
 
-func desiredVal(p *profile.DesiredMode) profile.DesiredMode {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
 func consentVal(p *profile.HelperConsent) profile.HelperConsent {
 	if p == nil {
 		return ""
@@ -805,13 +796,6 @@ func optBool(v bool) *bool {
 }
 
 func optAuth(v profile.AuthMode) *profile.AuthMode {
-	if v == "" {
-		return nil
-	}
-	return &v
-}
-
-func optDesired(v profile.DesiredMode) *profile.DesiredMode {
 	if v == "" {
 		return nil
 	}
@@ -885,11 +869,9 @@ func groupToBackup(g profile.ProfileGroup) (BackupGroup, int) {
 			User:              strVal(d.User),
 			Auth:              authVal(d.Auth),
 			KeepaliveInterval: intVal(d.KeepaliveInterval),
-			KeepaliveCountMax: intVal(d.KeepaliveCountMax),
 			ReadyTimeout:      intVal(d.ReadyTimeout),
 			JumpHost:          strVal(d.JumpHost),
 			AgentForward:      boolVal(d.AgentForward),
-			DesiredMode:       desiredVal(d.DesiredMode),
 			PortDiscovery:     discoveryVal(d.PortDiscovery),
 		}
 
@@ -990,9 +972,6 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 		if p.Options.KeepaliveInterval < 0 {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative keepaliveInterval", ErrInvalidDocument, p.ID)
 		}
-		if p.Options.KeepaliveCountMax < 0 {
-			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative keepaliveCountMax", ErrInvalidDocument, p.ID)
-		}
 		if p.Options.ReadyTimeout < 0 {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative readyTimeout", ErrInvalidDocument, p.ID)
 		}
@@ -1028,9 +1007,6 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 			}
 			if o.KeepaliveInterval < 0 {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default keepaliveInterval", ErrInvalidDocument, g.ID)
-			}
-			if o.KeepaliveCountMax < 0 {
-				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default keepaliveCountMax", ErrInvalidDocument, g.ID)
 			}
 			if o.ReadyTimeout < 0 {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default readyTimeout", ErrInvalidDocument, g.ID)
@@ -1539,11 +1515,9 @@ func backupToProfile(bp BackupProfile) profile.SSHProfile {
 			Auth:                 optAuth(bp.Options.Auth),
 			KeyPath:              optStr(bp.Options.KeyPath),
 			KeepaliveInterval:    optInt(bp.Options.KeepaliveInterval),
-			KeepaliveCountMax:    optInt(bp.Options.KeepaliveCountMax),
 			ReadyTimeout:         optInt(bp.Options.ReadyTimeout),
 			JumpHost:             optStr(bp.Options.JumpHost),
 			AgentForward:         optBool(bp.Options.AgentForward),
-			DesiredMode:          optDesired(bp.Options.DesiredMode),
 			HelperConsent:        optConsent(bp.Options.HelperConsent),
 			PortDiscovery:        optDiscovery(bp.Options.PortDiscovery),
 			Forwards:             optForwards(bp.Options.Forwards),
@@ -1569,11 +1543,9 @@ func backupToGroup(bg BackupGroup) profile.ProfileGroup {
 		g.Defaults.User = optStr(o.User)
 		g.Defaults.Auth = optAuth(o.Auth)
 		g.Defaults.KeepaliveInterval = optInt(o.KeepaliveInterval)
-		g.Defaults.KeepaliveCountMax = optInt(o.KeepaliveCountMax)
 		g.Defaults.ReadyTimeout = optInt(o.ReadyTimeout)
 		g.Defaults.JumpHost = optStr(o.JumpHost)
 		g.Defaults.AgentForward = optBool(o.AgentForward)
-		g.Defaults.DesiredMode = optDesired(o.DesiredMode)
 		g.Defaults.PortDiscovery = optDiscovery(o.PortDiscovery)
 	}
 	return g
@@ -1598,10 +1570,8 @@ func mergeProfile(bp BackupProfile, cp profile.SSHProfile) profile.SSHProfile {
 	mp.Options.KeyPath = optStr(bp.Options.KeyPath)
 	mp.Options.Auth = optAuth(bp.Options.Auth)
 	mp.Options.KeepaliveInterval = optInt(bp.Options.KeepaliveInterval)
-	mp.Options.KeepaliveCountMax = optInt(bp.Options.KeepaliveCountMax)
 	mp.Options.ReadyTimeout = optInt(bp.Options.ReadyTimeout)
 	mp.Options.JumpHost = optStr(bp.Options.JumpHost)
-	mp.Options.DesiredMode = optDesired(bp.Options.DesiredMode)
 	mp.Options.HelperConsent = optConsent(bp.Options.HelperConsent)
 	mp.Options.PortDiscovery = optDiscovery(bp.Options.PortDiscovery)
 	mp.Options.Forwards = optForwards(bp.Options.Forwards)
@@ -1651,11 +1621,9 @@ func mergeGroup(bg BackupGroup, cg profile.ProfileGroup) profile.ProfileGroup {
 		mg.Defaults.User = optStr(o.User)
 		mg.Defaults.Auth = optAuth(o.Auth)
 		mg.Defaults.KeepaliveInterval = optInt(o.KeepaliveInterval)
-		mg.Defaults.KeepaliveCountMax = optInt(o.KeepaliveCountMax)
 		mg.Defaults.ReadyTimeout = optInt(o.ReadyTimeout)
 		mg.Defaults.JumpHost = optStr(o.JumpHost)
 		mg.Defaults.AgentForward = optBool(o.AgentForward)
-		mg.Defaults.DesiredMode = optDesired(o.DesiredMode)
 		mg.Defaults.PortDiscovery = optDiscovery(o.PortDiscovery)
 	} else if mg.Defaults != nil {
 		cp := *mg.Defaults
@@ -1682,11 +1650,9 @@ func profileEqual(bp BackupProfile, cp profile.SSHProfile) bool {
 		bp.Options.User != strVal(cp.Options.User) || bp.Options.Auth != authVal(cp.Options.Auth) ||
 		bp.Options.KeyPath != strVal(cp.Options.KeyPath) ||
 		bp.Options.KeepaliveInterval != intVal(cp.Options.KeepaliveInterval) ||
-		bp.Options.KeepaliveCountMax != intVal(cp.Options.KeepaliveCountMax) ||
 		bp.Options.ReadyTimeout != intVal(cp.Options.ReadyTimeout) ||
 		bp.Options.JumpHost != strVal(cp.Options.JumpHost) ||
 		bp.Options.AgentForward != boolVal(cp.Options.AgentForward) ||
-		bp.Options.DesiredMode != desiredVal(cp.Options.DesiredMode) ||
 		bp.Options.HelperConsent != consentVal(cp.Options.HelperConsent) ||
 		bp.Options.PortDiscovery != discoveryVal(cp.Options.PortDiscovery) ||
 		bp.Options.CanBeJumpServer != boolVal(cp.Options.CanBeJumpServer) ||
@@ -1746,9 +1712,6 @@ func backupSSHToSafeMap(o BackupSSHOptions) map[string]any {
 	if o.KeepaliveInterval != 0 {
 		m["keepaliveInterval"] = o.KeepaliveInterval
 	}
-	if o.KeepaliveCountMax != 0 {
-		m["keepaliveCountMax"] = o.KeepaliveCountMax
-	}
 	if o.ReadyTimeout != 0 {
 		m["readyTimeout"] = o.ReadyTimeout
 	}
@@ -1757,9 +1720,6 @@ func backupSSHToSafeMap(o BackupSSHOptions) map[string]any {
 	}
 	if o.AgentForward {
 		m["agentForward"] = true
-	}
-	if o.DesiredMode != "" {
-		m["desiredMode"] = string(o.DesiredMode)
 	}
 	if o.PortDiscovery != "" {
 		m["portDiscovery"] = string(o.PortDiscovery)
@@ -1781,14 +1741,8 @@ func sparseDefaultsToSafeMap(d *profile.ProfileDefaults) map[string]any {
 	if d.KeepaliveInterval != nil {
 		m["keepaliveInterval"] = *d.KeepaliveInterval
 	}
-	if d.KeepaliveCountMax != nil {
-		m["keepaliveCountMax"] = *d.KeepaliveCountMax
-	}
 	if d.ReadyTimeout != nil {
 		m["readyTimeout"] = *d.ReadyTimeout
-	}
-	if d.DesiredMode != nil {
-		m["desiredMode"] = string(*d.DesiredMode)
 	}
 	if d.PortDiscovery != nil {
 		m["portDiscovery"] = string(*d.PortDiscovery)

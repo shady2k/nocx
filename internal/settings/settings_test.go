@@ -982,9 +982,10 @@ func TestGroups_DeclaredCatalogue(t *testing.T) {
 		order     int
 	}{
 		{"assistant", "Assistant", 0},
-		{"vault", "Vault", 1},
-		{"application", "Application", 2},
-		{"developer", "Developer", 3},
+		{"terminal-agents", "Terminal agents", 1},
+		{"vault", "Vault", 2},
+		{"application", "Application", 3},
+		{"developer", "Developer", 4},
 	} {
 		g, ok := byID[want.id]
 		if !ok {

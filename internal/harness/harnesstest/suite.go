@@ -181,7 +181,7 @@ func RunFakeProcessChecks(t *testing.T, factory Factory) {
 			factoryCalls++
 			return tools, harness.ToolBridge{Command: []string{server}, Env: []string{"NOCX_TEST_SECRET=session-bridge"}}, nil
 		}
-		h := factory(t, Setup{AgentPath: agent, ToolServerPath: server, Base: harness.Base{Tools: toolFactory}, Script: protocol.Script{PIDFile: pidFile, ResultFile: resultFile, Turns: [][]protocol.Step{
+		h := factory(t, Setup{AgentPath: agent, ToolServerPath: server, Base: harness.Base{Tools: toolFactory}, Script: protocol.Script{ProbeEnvironment: true, PIDFile: pidFile, ResultFile: resultFile, Turns: [][]protocol.Step{
 			{{Kind: protocol.StepEnd, Model: "fake-model"}},
 			{{Kind: protocol.StepTool, Name: "probe"}, {Kind: protocol.StepEnd, Model: "fake-model"}},
 		}}})
@@ -261,12 +261,16 @@ func RunFakeProcessChecks(t *testing.T, factory Factory) {
 		runSuccessful(t, h, dir)
 		waitFile(t, pidFile)
 		pid := readPID(t, pidFile)
-		trace.wait(t, "idle-expired", 1)
+		// The deferral is published as its own decision, so this wait returns
+		// after the loop has already decided not to retire: settling the
+		// approval here cannot be read by the tick that published the
+		// deferral, and the next expiry is a fresh decision (nocx-a62cl.16).
+		trace.wait(t, "idle-deferred", 1)
 		if !tools.pending.Load() || tools.retired.Load() || !alive(pid) {
 			t.Fatal("idle expiry retired an endpoint with a pending approval")
 		}
 		tools.pending.Store(false)
-		trace.wait(t, "idle-expired", 2)
+		trace.wait(t, "idle-expired", 1)
 		waittest.WaitFor(t, "agent expires after approval settles", func() bool { return !alive(pid) })
 	})
 	t.Run("synthetic failures", func(t *testing.T) { testFailures(t, factory, agent, server) })

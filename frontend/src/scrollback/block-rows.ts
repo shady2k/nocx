@@ -8,6 +8,7 @@ import type { FitCandidate } from './cell-fit'
 import type { RunMetric } from './run-geometry'
 import type { TerminalSnapshot } from './serializer'
 import { BlockNotice } from '../ui/block-notice'
+import { blockReceipt } from './block-receipt'
 import { tPlural } from '../i18n/locale-model'
 
 export interface StoredRowRange {
@@ -627,8 +628,16 @@ export function paintStoredRows(
     // running header already says as much. A block whose rows exist but have
     // not been paged in yet is neither: it is reserving its height, and
     // saying it printed nothing would be a lie until the page arrives.
-    const empty = new BlockNotice({ text: EMPTY_OUTPUT_SENTENCE, tone: 'saved' })
+    // A BLOCK THAT MOVED THE PERSON SAYS WHERE (nocx-1el2h). `ssh host` and
+    // `exit` print nothing by design — the remote shell takes the screen for
+    // one and the local prompt returns for the other — so "This command
+    // printed no output." described a broken command instead of the one fact
+    // that matters. The receipt is derived from the block's own record
+    // (block-receipt.ts) and drawn through the same kit statement line.
+    const receipt = blockReceipt(block)
+    const empty = new BlockNotice({ text: receipt ?? EMPTY_OUTPUT_SENTENCE, tone: 'saved' })
     empty.root.dataset.outputEmpty = 'true'
+    if (receipt !== null) empty.root.dataset.receipt = 'true'
     empty.mount(block)
   }
 }

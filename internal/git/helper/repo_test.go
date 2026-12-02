@@ -161,14 +161,18 @@ func TestHelperRepoStatusMatchesLocal(t *testing.T) {
 func helperPeer(t *testing.T) func(io.Reader, io.Writer) int {
 	t.Helper()
 	return func(in io.Reader, out io.Writer) int {
-		h := host.New(in, out, "testhash", "instance-1",
-			slog.New(slog.NewTextHandler(io.Discard, nil)))
-		h.Register(hostsvc.New(localgit.NewFactory()))
-		if serveErr := h.Serve(context.Background()); serveErr != nil {
-			return 1
-		}
-		return 0
+		return serveGitHelper(in, out, hostsvc.New(localgit.NewFactory()))
 	}
+}
+
+func serveGitHelper(in io.Reader, out io.Writer, service host.Service) int {
+	h := host.New(in, out, "testhash", "instance-1",
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.Register(service)
+	if serveErr := h.Serve(context.Background()); serveErr != nil {
+		return 1
+	}
+	return 0
 }
 
 // dialHelper brings up a client over the real host serving the real git
@@ -190,7 +194,7 @@ func dialHelper(t *testing.T, peer func(io.Reader, io.Writer) int) *client.Clien
 // repo, registering its close with the test.
 func openHelper(t *testing.T, c *client.Client, dir string) git.Repo {
 	t.Helper()
-	factory := helpergit.NewFactory(c)
+	factory := helpergit.NewFactory(*acquirePanelLease(t, c))
 	repo, outcome, err := factory.Open(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("helper open: %v", err)

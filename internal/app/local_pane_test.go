@@ -30,6 +30,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/loginshell"
 	"github.com/shady2k/nocx/internal/session"
@@ -108,7 +110,11 @@ func newLocalPaneApp(t *testing.T, opts ...Option) *App {
 	// from HOME, so a build under the disposable one would fill it with a
 	// module cache the test then cannot remove — and would pay for the
 	// download on every run.
-	src := realHelperArtifacts(t)
+	return newLocalPaneAppWithArtifacts(t, realHelperArtifacts(t), opts...)
+}
+
+func newLocalPaneAppWithArtifacts(t *testing.T, src fakeArtifacts, opts ...Option) *App {
+	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	binary := filepath.Join(helperRoot(home, src.hash()), "nocx-helper")
 	// WHAT THE DAEMON FORKED, collected before anything closes it and waited
@@ -371,35 +377,51 @@ func TestLocalPaneRecordsOwnedLaunchPID(t *testing.T) {
 	}
 }
 
-// endTheDaemon ends the helper this test started, by asking the OS which
-// process is running that binary. Signalled rather than killed: a helper's
-// SIGTERM path is the one it ships with, and a test that only ever killed one
-// would never exercise it.
-func endTheDaemon(t *testing.T, binary string) {
+func helperDaemonPIDs(t *testing.T, binary string) []int {
 	t.Helper()
-	out, err := exec.Command("pgrep", "-f", binary).Output() //nolint:gosec // the path is this test's own isolated home
+	pattern := "^" + regexp.QuoteMeta(binary) + " " + endpoint.ServeCommand + "$"
+	out, err := exec.Command("pgrep", "-f", pattern).Output() //nolint:gosec // the path is this test's own isolated home
 	if err != nil {
-		return // nothing is running it, which is the ordinary answer on a failed start
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		t.Fatalf("look up helper daemon %s: %v", binary, err)
 	}
+	var pids []int
 	for _, line := range strings.Fields(string(out)) {
 		pid, convErr := strconv.Atoi(line)
 		if convErr != nil || pid <= 0 {
-			continue
+			t.Fatalf("invalid PID %q for helper daemon %s", line, binary)
 		}
-		p, findErr := os.FindProcess(pid)
-		if findErr != nil {
-			continue
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// endTheDaemon exercises the helper's SIGTERM shutdown and verifies the
+// process has left before its disposable home is removed.
+func endTheDaemon(t *testing.T, binary string) {
+	t.Helper()
+	pids := helperDaemonPIDs(t, binary)
+	if len(pids) == 0 {
+		return
+	}
+	for _, pid := range pids {
+		p, err := os.FindProcess(pid)
+		if err == nil {
+			err = p.Signal(syscall.SIGTERM)
 		}
-		_ = p.Signal(syscall.SIGTERM)
-		// WAITED FOR, not merely signalled. The disposable home is removed
-		// after this cleanup returns, and a daemon still holding its endpoint
-		// under that home makes the removal fail — which is a red test about
-		// a tidy-up rather than about the product.
-		deadline := time.Now().Add(30 * time.Second)
-		for alive(pid) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
+		if err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("signal helper daemon %s (PID %d): %v", binary, pid, err)
 		}
 	}
+	waittest.WaitForTimeoutDetail(t, "helper daemon "+binary+" to exit", paneExitBound,
+		func() string { return fmt.Sprintf("live PIDs: %v", pids) },
+		func() bool {
+			pids = helperDaemonPIDs(t, binary)
+			return len(pids) == 0
+		})
 }
 
 // ── the shells the daemon forked, and the home they were given ──────────────

@@ -10,31 +10,83 @@
  */
 
 /**
- * The operation.row JSON-RPC notification: one row in the Operations list for work the BACKEND is doing inside a person's call (ADR-8eej3e66 §8). A first helper install is the case it exists for: the catalogue declares the install as work a person is watching (`row: always`), and without this the renderer can see only the call it made — "Opening your terminal" — for the several minutes a 15.3 MB upload takes on a slow link. It is an INDICATOR and never a ledger: frames are droppable, address the connection that made the call, and are not replayed, so nothing may be derived from having seen one. The row is ADDRESSED by the REQUEST: `requestId` is the id the call was sent with, and the Cancel on the row is the ordinary rpc.cancel for that id. It is not necessarily the identity the renderer gives the call itself, which outlives a sealed retry and a wait for credit; a renderer keeps both and resolves the one to the other, which is what makes one operation one row. The row exists from its first frame until operation.rowDone, and it leaves no finished entry — only transfers have an outcome worth keeping.
+ * The operation.row JSON-RPC notification: one background operation's row, as the Operations list draws it. The backend starts some work by itself — the helper install below a connection is the first — and the work outlives the tab or the panel that made it likely, so the ROW is a fact of the backend and not of a surface. Three events and only three: `started` and `progress` carry the whole row (identity, the catalogue's sentence, the machine, the stage and the counters), and `ended` names the attempt whose row must go. operationId is opaque and names ONE attempt, never reused; revision is monotonic within the attempt, so a receiver can refuse a progress frame that a newer one has already overtaken. The row is REPLAYED as `started` with its current state when a socket registers, which is what makes a reconnect during an install show the row again without a progress frame. No path, no secret and no raw error crosses the wire: the only things here are the display name of the machine, the stage's own word and the counters. There is no Cancel and no finished entry — the work belongs to the connection, so stopping it means changing the host's mode or the machine's consent, not pressing a row (ADR-tyekqwf3).
  */
-export interface OperationRow {
-  /**
-   * The JSON-RPC id of the call this work belongs to, exactly as the caller sent it (a number from this product's renderer, or a string from another client). It is the id the row is addressed by and the id rpc.cancel names. A renderer whose own identity for the call outlives this id — the wire id is per attempt, and a sealed retry sends under a fresh one — resolves it once, where it keeps both; a request id it does not hold names no call of its own.
-   */
-  requestId: number | string
-  /**
-   * What sort of work the row is, in the renderer's own vocabulary (frontend/src/ui/operation.ts, OperationKind). The backend names it because the backend started the work; a renderer that had to guess from the title would be a second author of the row's glyph and its cancel.
-   */
-  kind: 'install'
-  /**
-   * What the work is doing right now, in the person's terms. It may change while the row stays one row — "Copying the nocx helper" while bytes move, "Checking the nocx helper" while the verification read runs — because the row's identity is the request and not the sentence.
-   */
-  title: string
-  /**
-   * Which machine the work is on, as a person names it (frontend/src/machine-name.ts): user@host, or the bare host when no account is known. The list is global, so a row that named no machine would be ambiguous the moment a second connection was open. Empty only where the destination is genuinely unknown.
-   */
-  machine: string
-  /**
-   * How many bytes of the work have been accepted so far. It is the count after the last chunk the REMOTE accepted, so it can only move forwards. Zero is legitimate — it is the state at the first frame, which is what tells a person the transfer just started.
-   */
-  done: number
-  /**
-   * The size the work has to move, in bytes, repeated on every frame on purpose: a client that missed earlier frames can still draw a complete bar from the one it received. Zero means the stage counts nothing — the verification read is one read of the whole binary, so a row shows no bar rather than one that is full or empty by accident.
-   */
-  total: number
-}
+export type OperationRow =
+  | {
+      event: 'started'
+      /**
+       * Which attempt this row is about. Opaque, never reused, and one attempt only: a second install on the same connection is a second id, so a late frame from the first can never be applied to the second.
+       */
+      operationId: string
+      /**
+       * Monotonic within the attempt. A progress frame whose revision is not newer than the one already applied is stale and is dropped rather than drawn.
+       */
+      revision: number
+      /**
+       * What kind of work the row is. `install` is the background helper installation; the set grows only with a producer.
+       */
+      kind: 'install'
+      /**
+       * The catalogue's waiting sentence for the work, verbatim — `internal.helper.install` is the one owner of this wording and the row does not paraphrase it.
+       */
+      title: string
+      /**
+       * The machine the work is on, as a person names it: `user@host`, or the bare host when no account is known. It is a display name and never a path, a credential or a raw destination — the row is read minutes later, out of the context of the tab that started the work.
+       */
+      machine: string
+      /**
+       * What the work is doing, in the deploy package's own two words. `copying` moves counted bytes; `checking` is the verification read that counts nothing.
+       */
+      stage: 'copying' | 'checking'
+      /**
+       * How much of the stage has been confirmed. It can legitimately still be zero on the row's first frame: the stage is named before its first byte moves.
+       */
+      done: number
+      /**
+       * The stage's declared size. Zero means the stage's progress is not measurable — the shape a verification read has — and never an empty file's size, because an empty file is not something this row describes.
+       */
+      total: number
+    }
+  | {
+      event: 'progress'
+      /**
+       * Which attempt this row is about, the value its `started` carried.
+       */
+      operationId: string
+      /**
+       * Monotonic within the attempt, greater than the revision of the frame it succeeds. A receiver applies it only when it is newer than the one it holds.
+       */
+      revision: number
+      /**
+       * What kind of work the row is; it does not change during an attempt.
+       */
+      kind: 'install'
+      /**
+       * The catalogue's waiting sentence, repeated so one frame can draw a whole row.
+       */
+      title: string
+      /**
+       * The machine the work is on, as a person names it.
+       */
+      machine: string
+      /**
+       * What the work is doing now.
+       */
+      stage: 'copying' | 'checking'
+      /**
+       * How much of the stage has been confirmed.
+       */
+      done: number
+      /**
+       * The stage's declared size; zero means not measurable.
+       */
+      total: number
+    }
+  | {
+      event: 'ended'
+      /**
+       * The attempt whose row ends — the value its `started` carried.
+       */
+      operationId: string
+    }

@@ -398,14 +398,16 @@ func TestBashAgentInterruptDoesNotExitInteractiveShell(t *testing.T) {
 	if err := syscall.Kill(-s.cmd.Process.Pid, syscall.SIGINT); err != nil {
 		t.Fatalf("interrupt foreground process group: %v", err)
 	}
-	if _, err := s.ptmx.Write([]byte("echo SHELL_ALIVE\n")); err != nil {
-		t.Fatalf("type shell liveness check: %v", err)
-	}
-	waitUntil(t, "the interactive shell after interrupt", func() bool {
-		return strings.Contains(s.output(), "SHELL_ALIVE")
-	})
+	// The kernel holds its mutex through writing agent_withdrawn. Observing
+	// agent_withdraw through waitForEvent joins that write before teardown.
+	waitForEvent(t, k, "agent_withdraw")
 	waitUntil(t, "the interrupted launch directory cleanup", func() bool {
 		_, err := os.Stat(filepath.Dir(mcpPath))
 		return os.IsNotExist(err)
 	})
+	// Split the sentinel so the PTY's input echo cannot satisfy the assertion.
+	if _, err := s.ptmx.Write([]byte("printf '%s%s\\n' SHELL_ ALIVE\n")); err != nil {
+		t.Fatalf("type shell liveness check: %v", err)
+	}
+	waitForOutput(t, s, "SHELL_ALIVE")
 }

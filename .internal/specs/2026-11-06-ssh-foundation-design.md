@@ -228,6 +228,11 @@ Owner, 2026-11-06: the SSH transport must be replaceable by any other implementa
 
 The seam has two real implementations: x/crypto, and the system's `ssh` **where nocx starts the process itself**, which is an SSH tab whose resolver answered `plain` or whose head offered "Open with plain ssh". There `Dial` checks that the program exists, `OpenShell` starts it in a PTY through an interface the package declares (`internal/pty` already takes a `Command`), `Done` is its exit, and a `Link` holds one shell. **A typed `ssh` on the plain path is not a carrier and does not pretend to be.** That process is a child of the local shell, inside its PTY, and is the master and the session at once (`internal/app/typed_line.go:45`, ADR-0049), so nobody owns a `Dial` or an exit status to adapt. It keeps today's path; the pane reads `plain` and no supervisor exists for it. What exists: `session.Channel` and `ssh.SSH` hide the channel, but the state, the prober and the pool are x/crypto's, and `gossh.ExitError` is read in `internal/session/session.go:1575`.
 
+A system SSH tab uses the local helper's PTY. Helper protocol 42 adds a typed
+destination to `spawn`. The helper builds the OpenSSH invocation from the alias,
+account, port, file identity and jump route. The remote helper refuses this
+launch. The same PTY owner handles resize, attach and process exit.
+
 ```go
 // internal/hostconn/carrier.go, the shape rather than the final text
 type Carrier interface {
@@ -326,7 +331,7 @@ This moves install **out of the open path**. The owner's reason: a struggling se
 - **What no setting removes.** A byte left unacknowledged, a probe or a keystroke, is retransmitted until the kernel gives up: about 15 minutes on Linux by `tcp_retries2`, macOS to be measured `[H]`. That is a transport error, and "a person chooses" holds up to it, not past it. The person is told what ended it. Extending it per OS is not in the foundation.
 - **No channel is asked of a `stalled` connection.** `NewSession` takes no deadline and would park, so an acquire waits on the supervisor's state and reads the same head. A channel already parked when the state changes costs its attempt at the 30 s bound, and its goroutine ends with the connection.
 - **Reconnect closes the socket first.** Teardown that waits on a parked call would hang behind `globalSentMu`, so the transport's connection is closed before any cleanup.
-- **On a wake signal** the supervisor sends one probe at once, unless one is already parked: a parked `SendRequest` holds `globalSentMu`, so probes never accumulate and the parked one is the evidence. Unanswered for 5 s: `stalled`, which is Q4, and it means missing evidence, not a loss. Unanswered for 30 s: a helper-owned connection closes and reconnects, because a socket that crossed a sleep is usually dead; a connection carrying a plain shell follows the rule above and asks.
+- **On a wake signal** the supervisor sends one probe at once, unless one is already parked: a parked `SendRequest` holds `globalSentMu`, so probes never accumulate and the parked one is the evidence. Unanswered for 4 s: publish `stalled`, leaving 1 s for event delivery and painting within Q4’s 5 s end-to-end budget. The state records missing evidence, not a loss. Unanswered for 30 s: a helper-owned connection closes and reconnects, because a socket that crossed a sleep is usually dead; a connection carrying a plain shell follows the rule above and asks.
 - **sshd answers while the shell is hung:** nothing authoritative can see this for a plain channel, since terminal bytes create no authority (AD-6), and the design does not guess. The head stays `connected`, input is not blocked, and Stop and Reconnect work. On a helper-owned session the helper can say whether its process exists; that is the limit of the foundation.
 
 ### 5.4 After a return
@@ -337,7 +342,11 @@ The driver asks, in order:
 2. **Inventory unavailable:** keep trying and say so. Only **confirmed absence** justifies another shell, or a slow helper costs a person a second shell beside a live one.
 3. **Confirmed absent, or no far helper:** the open order again, with a divider saying this is a new shell and that what the old one started may still be running.
 
-`session_readopt.go:318` requires a `ProfileID` and refuses a route that changed. So a pane row persists its complete route (host, port, account, identity reference, jump route, profile id when there is one), and the path gains the same refusal for an unsaved route. A profile edited to another machine still refuses: that shell is reported as out of reach, not replaced silently.
+`session_readopt.go:318` requires a `ProfileID` and refuses a route that changed. So the session binding persists its complete route (canonical host, port, account, the first jump hop, identity **reference**, and the profile id when there is one), and the path gains the same refusal for an unsaved route. A profile edited to another machine still refuses: that shell is reported as out of reach, not replaced silently — and the refusal happens before any inventory query or spawn at the new destination.
+
+No secret is in the route. A saved route names the profile that holds the key; a typed route names the host `ssh` itself resolves, whose configuration files and agent are the reference and are re-resolved at re-adoption.
+
+**Delivered (`nocx-oalo1.7.2`).** The ask happens BEFORE the pane is torn down — ending a helper-held session asks its helper to end the shell — and the three answers (taken back, answered-and-absent, nobody could ask) are what `pane.opened`'s `newShell` reports. A transport loss inside one process takes its route from the hosted carrier that opened the shell; a cold start takes it from the binding's recorded route, so an unsaved route is re-adopted too. "Nobody could ask" is a `retryable` refusal: the pane says it is waiting and the automatic attempt loop keeps asking with its own backoff. A re-attachment delivers from its own resume point (`pane.opened`'s `replayFrom`), with one recorder, one pump and an incarnation-fenced teardown. Decided in ADR-ydcx00yd and ADR-amhn5ecr.
 
 Commands are never re-run. The drafted line in the editor stays and is not sent.
 
@@ -392,6 +401,13 @@ Reconnect is the head button:
 
 **Bent on purpose.** The agreed shape was "three axes in one notification". Integration stays on `lifecycle.changed`, because the authenticated kernel is its one owner (ADR-0024) and a second published copy is two derivations of one concept. The renderer's one fold reads both, so surfaces still have one source. `attempt` only describes the open order's candidates; it asserts nothing about whether a shell is integrated.
 
+WebSocket protocol 55 carries a closed `transport.reason` on `plain`, with the
+helper unavailable for `plain-ssh`. An explicit `pane.reconnect` action
+`open-plain` names the current failed observation. The new process owns its
+connection and performs its own host-key check without reusing a control master.
+After a changed host key, the action requires OpenSSH to check the same host and
+port against the same trust store.
+
 ### 5.7 The resolver and typed `ssh`
 
 Input is a `profileId` or a typed line. The renderer no longer builds a typed plan: `planSsh` and its refusal reasons were deleted with the rest of its dead rewrite (nocx-oalo1.3.3), and `ssh-transition.test.ts`'s refusal table is the specification the backend resolver ports into `plain{reason}`. The output:
@@ -435,13 +451,124 @@ root@prod-db : /root     ⚠ slow, 1.2 s
 
 Per connection: stage entered and left with durations, server version, chosen algorithms, host-key decision (fingerprint), methods offered and accepted (no secret material), probe outcomes on grade changes, cause of the close, and each attempt. Bounded in memory like `internal/diagnostics`, whose privacy rule stands for anything copied: no host, user, address, path, fingerprint or typed input leaves through Copy diagnostics. The connection's own screen may show them, later. **Never** a password, passphrase, key bytes or terminal bytes. Decrypted traffic is not available, and "raw" means protocol events.
 
+### 5.10 The far helper on the connection, and the panels (stage 4, 2026-11-16)
+
+Decided in ADR-727g63tr, which holds the decision in full; this section adds what the stages need. The owner's words of 2026-11-16: "availability must be on the connection", "raw/script/helper must be set on the host". Read at `ce81746c9`.
+
+**Packages and imports**, extending §5.1.1:
+
+| Where                           | What                                                                                  | May import                                                                             | May never import                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `internal/hostmode/`            | The host record: mode by host-key fingerprint, beside consent                         | `log`, the settings store                                                              | `internal/ssh`, `transport`, `app`                                                                |
+| `internal/farhelper/`           | Per `connectionId`: decide, dial, keep, redial, publish the axis                      | `hostconn`, `helper/client`, `helper/proto`, `hostmode`, `consent`, `log`              | `transport`, `app`, `panedriver`, `internal/ssh`                                                  |
+| `internal/portsprobe/`          | Ladder (`Detector` over an injected `Runner`, rungs as argv), parser and result types | `log`, `proc`                                                                          | `internal/ssh`, `x/crypto`, `helper/*`                                                            |
+| `internal/filesystem/helperfs/` | `filesystem.Provider` over the far helper's `fs`; leases, never reachability          | `filesystem`, `farhelper`, `helper/client`, `helper/proto`, `transfer`                 | `internal/ssh`, `x/crypto/ssh`, `pkg/sftp`, `transport`, `app`                                    |
+| `internal/git/helper/`          | Git consumes the far helper lease; never owns reachability                            | `git`, `git/hostsvc`, `farhelper`, `helper/client`                                     | `internal/ssh`, `transport`, `app`                                                                |
+| `internal/filesystem/hostsvc/`  | The far helper's `fs` service: `root`, `stat`, `list`, `canonical`, `read`            | `filesystem`, `filesystem/local`, `helper/proto`, `helper/host`, `os`                  | `farhelper`, `internal/ssh`, `x/crypto`, `hostconn`, `helper/client`, `helper/deploy`             |
+| `internal/portsprobe/hostsvc/`  | The far helper's `ports` service: one `sample` of the host's listening sockets        | `portsprobe`, `helper/proto`, `helper/host`, `os`                                      | `internal/ssh`, `x/crypto`, `pkg/sftp`, `hostconn`, `farhelper`, `helper/client`, `helper/deploy` |
+| `internal/discovery/`           | Port sampling cadence by connection id; the far helper serves remote samples          | `farhelper`, `helper/client`, `helper/proto`, `portsprobe`, `operation/catalog`, `log` | `internal/ssh`, `internal/helper/sshsvc`, `internal/remoteprobe`                                  |
+
+`panedriver` reads the axis through an interface it declares; `internal/app` only wires.
+
+**The plan's reversible clarifications (ALX-1756 §0), and where the read half stands (`nocx-oalo1.12.2`).** These were taken while the `nocx-oalo1.12` plan was written, and none of them changes ADR-727g63tr's decision; each is reversible without a new record while no generation ships them.
+
+- The helper-side `fs` service lives in `internal/filesystem/hostsvc/`, beside the provider it maps, and holds a `*local.Provider` injected by the composition root — the same division `git/hostsvc.New(factory)` keeps. It imports neither `farhelper` nor the connection stack; C30's dependency walk is the fence.
+- `fs` has `root` and `inventory` besides the file ops. `root` answers the navigation root: an optional caller-verified path is re-checked at call time, and an unusable one falls back to the account's home, inferred and labelled. `inventory` reports the temporary write sessions the helper still holds — a file it could not delete included — so a restarted helper's leftovers are visible rather than silently left. The record that makes them findable is a journal in `~/.nocx/fs-writes/<hostname>-<instanceID>/` (0700, one file per session, the daemon's `flock` on `lock` proving it is alive), and its one ordering is the guarantee: the entry is written and synced BEFORE the temporary exists, so the states a crash can leave are only "nothing to find" or "a record that names the file". A start-up sweep reaps a predecessor of this hostname whose lock it can take, deletes a regular `.nocx-write-<id>` and nothing else, and leaves the entry of any temporary it cannot remove — that is what a later start reports.
+- A write session's `commit` takes an optional `expect`, and one member is `absent: true`, "the target must not exist", beside the `{size, mtimeNs, sha256}` form. Upload is the same primitive without `expect`.
+- `identity` (dev:ino) and `version` (`{size, mtimeNs, sha256}`) are different claims: a range read answers the first, a whole-file read the second, and a write's expectation speaks the second. A caller tells an append from a replacement by the first and a change from a quiet file by the second.
+- **A watched folder is announced by the host, not polled over the wire** (`nocx-oalo1.12.10`). `fs.watch` takes a caller-minted id and a directory and answers the digest it starts from; `fs.unwatch` ends it by id; the `changed` notification carries `{id, rev}`. The poll itself runs on the HOST at the ladder the transport already owns (`filesystem.WatchPollWait`: 1, 2, 5, 10 seconds quiet, 10, 20, 40, 60 on failure), so a quiet folder costs the connection nothing and one change costs one listing of one directory. Two consequences a later leaf must not undo: a subscription belongs to the CONNECTION that asked (a hidden panel's is released, which is what stops the far poll, and the visible edge installs a new one), and a re-subscription after a cut announces ONCE when the digest it starts from differs from the last one the caller knew — the helper's own baseline is already after the change, so silence there would mean a lost update rather than a quiet folder.
+- The coordinator-side helper axis is a neutral type declared in `internal/filesystem` (`HelperAxis`) and reported by the panels' providers. `internal/filesystem` imports no `farhelper`: the axis is a VALUE about a connection, and the package that decides a connection stays the only one that dials it.
+
+The read half — `root`, `stat`, `list`, `canonical` and read with a version or an identity — lands with `nocx-oalo1.12.2`; the write session, `inventory` and `watch` land with their own leaves.
+
+**The checks, and where the hosted shell's carrier stands** (`nocx-oalo1.6.4`). C23 and C24 are
+the connection-owner ratchet's `helper-decider` and `panel-host-path` rules
+(`.githooks/check-connection-owners.mjs`, over the facts `cmd/conncheck` resolves by identity):
+outside `internal/farhelper` and the allowlisted hosted-shell carrier named below, a
+helper-client dial, a host-mode read, a machine-consent read and a `git/helper.NewFactory` built
+on a client are refused. The panel rules also refuse lease acquisition
+(`(*client.Client).AcquireProbeLease`) and `(*client.ProbeLease)` execs. Each rule
+has a negative fixture that fails and a positive one that passes. Carrier fixture pairs use
+`factsFor` deliberately: they test the analyser's function labels, which do not
+depend on package selection — the same reason the lease-ACQUISITION fixture (a panel calling
+`(*client.Client).AcquireProbeLease`) is an `analyseOne` fixture, a statement about the object
+the identifier resolves to and not about selection. The full-pass product test verifies the
+licensed functions are found. The store reads (a `Lookup` on a value, including the
+cross-package one behind a parenthesized callee) and a `(*client.ProbeLease)` exec read run
+through the full package selection the check uses, and so do both scheduler-connector fixtures.
+The C24 dependency test checks Linux and Darwin with cgo enabled and disabled, with
+and without each of the `release` and `nocx_local_ssh` build tags. It rejects imports
+of the retired Files provider, limits production SFTP imports to helper installation,
+shell integration, and the SSH fixture server, and checks that filesystem packages
+reach neither SFTP package.
+
+A `panel-host-path` connector fact is exempt only for a CONCRETE type declared in the module's
+`internal/farhelper` package, by value or behind a pointer: a neighbour called
+`internal/farhelperlegacy` is not the axis, and a named interface declared there is a shape
+anything can implement, so it is not exempt (ALX-685). The policy drops every fact whose FILE
+is under `internal/farhelper/`, so the positive connector fixture places the CALL in
+`internal/app` and asserts on the analyser's raw facts; a positive fixture inside
+`internal/farhelper/` passes whatever the analyser says. The candidate filter cannot silently
+hide those facts before `go/types` sees them. The admitted candidate-filter blind spots are an
+interface call, a method value without a tracked import (for example `f := x().Lookup`), and a
+value passed through a field or channel; these are known limits, not grounds for a CHANGES
+review finding. Licensed facts retain their source column: merging the default and
+`nocx_local_ssh` configurations counts the same source position once and distinct positions
+twice, even on one line. One licence never covers a second fact.
+
+**The hosted shell's carrier stays in `internal/app`** (the architect's decision in ALX-641,
+variant B): the one helper client a pane's screen and its inventory ride is dialled by
+`(*hostedShellCarrier).connectLocked`, and that one FUNCTION is an allowlist entry — an explicit
+object licence, never baseline debt, so a dial added to another function of the same file is
+still a second decider. So are the composition root's Dialer seam for the axis
+(`(*farHelperDial).Dial` in `internal/app/far_helper.go`), which performs the dial the axis
+decided and reads neither the mode nor the consent, and the Git panel's factory
+(`sessionFactory.Open` in `internal/app/helper_git.go`). For remote Git, `sessionFactory.Open`
+gets a lease through `farhelper.Acquire` (`Registry.Acquire`). The `helpergit.NewFactory`
+constructor takes a concrete `farhelper.Lease` with a private client field. Only `farhelper`
+creates a lease with a valid client. A zero lease gives a controlled refusal before any RPC
+is sent. C23 limits uses of the constructor and the owner's operations by Go-object identity
+and the number of licensed source positions. The API guarantees the client's provenance
+(ALX-1318). A constructor reference outside its permitted direct call is a finding, including
+assigning it to a local variable. The third object licence is the local
+helper's own door (`internal/helper/local`'s `openOnce`): a local helper is not a far-helper
+decision, and the licence names the function rather than the directory — `internal/helper/` is
+NOT exempt as a subtree, so a Git or pane road moved there is still a second decider. Files'
+SFTP lease remains baseline debt until Files goes through the helper (nocx-oalo1.12). Ports is
+guarded at its connector seam: the argument to the exact Go object `discovery.NewScheduler`
+whose parameter is `discovery.Connector` is a `panel-host-path` fact unless its static type belongs to
+`internal/farhelper`. Today the `probes` adapter in `internal/app/app.go` is baseline debt for
+stage 13 (nocx-oalo1.13); moving Ports to the far-helper connector makes the entry stale, and
+restoring `probes` creates a new violation. The shared lease acquisition remains licensed by
+function name because completion, command enumeration, platform probing, and helper install and
+publication consumers also use it (nocx-50w7p.9); it is not the Ports guard.
+
+**Lifecycle scenarios** (each a test in the stage that builds it):
+
+1. Two tabs, two profiles, one host: one mode, one far helper, one axis on both panes.
+2. The last pane closes while the far helper installs: the connection lives (a tunnel holds it) and the entry keeps deciding; the connection ends and the entry is removed, the late install result dropped.
+3. A cut: `serving` → `paused(connection)` → after the return, `serving` only after a hello at the expected generation; an `absent(consent-denied)` connection stays `unavailable` through the cut.
+4. The far helper daemon is killed with the transport up: `unavailable(helper-lost, refresh)`, redial with backoff, `serving` after hello; `refresh` redials at once and never installs. An `install-failed` connection shows no button.
+5. A transport generation replaced: results tagged with the old generation are dropped.
+6. The mode is set to `raw` while serving: the axis turns `unavailable(mode-raw, host-settings)` on every pane of the host; the open shell is untouched.
+7. Coordinator restart: entries are rebuilt for every connection the local helper reports, a zero-pane one included; nothing is read from disk.
+8. Helper serving, no sampling tool on the host: Ports shows the service's typed "no tool", Git and Files work.
+9. Conditional write: a change between read and commit is refused; an unchanged file commits; a lost commit reply asked again answers the first outcome and writes once; a crashed session's temp file is gone after the helper restarts.
+10. The mode is set to `raw` while an install or a hello is held pending by the test: the work is cancelled, the late result is dropped by the decision revision, and `serving` is never published.
+11. Consent is revoked while Files is listing: the axis turns `unavailable(consent-denied)` and the in-flight call ends with that reason.
+12. A file is rewritten in place while a versioned read runs: the read retries and then answers `changed-during-read`; a quiet file reads with its version.
+13. A temporary file the restarted helper cannot delete appears in the helper's inventory.
+14. Serving helper, a directory without read permission: Files shows the typed permission error, the axis stays `serving`.
+
+**Stages.** Four, each about a working day and its own pull request: (a) the mode on the host; (b) `internal/farhelper` and the axis on `pane.connection`, with Git on it — the walking skeleton through every layer; (c) Files through the far helper; (d) Ports through the far helper. (c) and (d) run in parallel after (b). `nocx-a62cl`'s last stage waits on the (c) task that delivers `helperfs` with the conditional write.
+
 ## 6. Runtime scenarios
 
 **Struggling host, first visit.** TCP is fast and `ssh-version` waits 40 s; the head says so with its clock. Sign-in. Script integration tries, and the pause expires at 3 s; a plain shell shows and takes input. The domain reaches `prompt_ready` at 25 s, after the person typed: the head says blocks are ready, and nothing is swapped. No install is attempted while `slow`.
 
 **Healthy host, helper installed.** About 1.4 s; the far spawn proves itself inside the pause; blocks paint; the raw shell was never opened. The connection block collapses.
 
-**Lid closed for an hour.** Wake signal. All supervisors probe. At 5 s tabs read `stalled`. At 30 s helper-owned connections close and go to `reconnecting`, one per `poolKey`. A connection carrying a plain shell stays `stalled` and offers Reconnect, unless a transport error has already settled it; the offer is one per connection, not one per tab. Vault locked: one `waiting_person(vault-unlock)`, drawn on every tab of that host and asked once. Host answers: helper-held shells reattach, others open anew with a divider.
+**Lid closed for an hour.** Wake signal. All supervisors probe. Within 5 s the silent tabs read `stalled`. At 30 s helper-owned connections close and go to `reconnecting`, one per `poolKey`. A connection carrying a plain shell stays `stalled` and offers Reconnect, unless a transport error has already settled it; the offer is one per connection, not one per tab. Vault locked: one `waiting_person(vault-unlock)`, drawn on every tab of that host and asked once. Host answers: helper-held shells reattach, others open anew with a divider.
 
 **Changed key at reconnect.** The supervisor's `HostKeyCallback` refuses before any signature. `failed(host-key-changed)`. All tabs on that host say so. Nothing retries. The existing host-key recovery applies.
 
@@ -476,29 +603,46 @@ Per connection: stage entered and left with durations, server version, chosen al
 
 ## 9. Constraints (closed)
 
-| #   | Requirement                                                                                                              | Source                               | Check                                                                                                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C1  | An SSH pane paints a stage under 1 s, before any network                                                                 | Q1                                   | C-open-paints-first                                                                                                                              |
-| C2  | Input reaches a shown shell whatever integration does                                                                    | ADR-0004, Q7                         | C-raw-input in every fault row                                                                                                                   |
-| C3  | No signature leaves after a changed host key                                                                             | Priority 2, Q8                       | C-key-change-no-signature                                                                                                                        |
-| C4  | One sign-in and one vault prompt per `poolKey` across **six** tabs                                                       | Q6                                   | C-six-tabs (fixture: 6 panes on one key, plus 1 on another user that must sign in apart)                                                         |
-| C5  | A silent link reads as `stalled` within 30 s                                                                             | Q3                                   | C-blackhole-30s                                                                                                                                  |
-| C6  | Wake yields a right state within 5 s                                                                                     | Q4                                   | C-wake-5s                                                                                                                                        |
-| C7  | Commands are never re-run                                                                                                | Owner                                | C-no-rerun: a marker file count stays 1                                                                                                          |
-| C8  | One host by profile and typed ssh uses one key                                                                           | Q9                                   | C-same-key, asserted at the server                                                                                                               |
-| C9  | No helper install while `quality.slow`, or before a shell                                                                | Owner                                | C-no-install-first                                                                                                                               |
-| C10 | The wire matches the schema                                                                                              | AGENTS rule 5                        | `…_OverTheWireConformsToContract` for `pane.connection`                                                                                          |
-| C11 | No transport state derives from terminal bytes                                                                           | AD-6                                 | Review, plus the supervisor's package does not import `sessionruntime`                                                                           |
-| C12 | No secret or typed input in the journal                                                                                  | Security                             | C-journal-privacy: scan with planted secrets                                                                                                     |
-| C13 | Every attempt and every ask has a declared finite lifetime; `waiting_person` stops the no-progress clock                 | ADR-8eej3e66, owner                  | Catalogue completeness test, C-person-stops-clock, C-ask-expires-no-loop                                                                         |
-| C14 | A plain host still opens                                                                                                 | Owner                                | C-plain-fallback for each `plain` reason, and from `failed` by the head's action                                                                 |
-| C15 | Blocks show only after an accepted domain; a failed acceptance keeps the fallback                                        | ADR-0024 §3                          | C-hello-then-refused                                                                                                                             |
-| C16 | Another shell opens only on confirmed absence                                                                            | Frame, priority 4                    | C-inventory-unavailable-no-second-shell                                                                                                          |
-| C17 | Imports run only as §5.1.1 says                                                                                          | AD-8, owner's question of 2026-11-06 | A Go test over `go list` refuses each forbidden edge, in the shape of `helper/deploy/dependency_test.go`, both with the local tag and without it |
-| C18 | `frontend/src/connection/` is in no import cycle and imports neither `panes.ts` nor `terminal-content.ts`                | AD-8, owner's question of 2026-11-06 | A lint rule added in stage 2, run by the frontend gate                                                                                           |
-| C19 | The machine, supervisor and driver pass the fault scenarios on an in-memory carrier                                      | Owner, 2026-11-06                    | Those tests build without `internal/ssh`                                                                                                         |
-| C20 | `hostconn` and `panedriver` import neither `internal/ssh` nor `x/crypto`, directly or through another package            | Owner, 2026-11-06, AD-8              | The C17 test, over the transitive graph                                                                                                          |
-| C21 | Silence ends no connection carrying a plain shell, through any closer, a hop's included, short of the kernel's own limit | Owner, 2026-11-06                    | C-plain-survives-blackhole past 150 s, C-barrier-silent-keeps-sibling, C-hop-counts-riders                                                       |
+| #   | Requirement                                                                                                                                       | Source                                         | Check                                                                                                                                                                                                                                                                              |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | An SSH pane paints a stage under 1 s, before any network                                                                                          | Q1                                             | C-open-paints-first                                                                                                                                                                                                                                                                |
+| C2  | Input reaches a shown shell whatever integration does                                                                                             | ADR-0004, Q7                                   | C-raw-input in every fault row                                                                                                                                                                                                                                                     |
+| C3  | No signature leaves after a changed host key                                                                                                      | Priority 2, Q8                                 | C-key-change-no-signature                                                                                                                                                                                                                                                          |
+| C4  | One sign-in and one vault prompt per `poolKey` across **six** tabs                                                                                | Q6                                             | C-six-tabs (fixture: 6 panes on one key, plus 1 on another user that must sign in apart)                                                                                                                                                                                           |
+| C5  | A silent link reads as `stalled` within 30 s                                                                                                      | Q3                                             | C-blackhole-30s                                                                                                                                                                                                                                                                    |
+| C6  | Wake yields a right state within 5 s                                                                                                              | Q4                                             | C-wake-5s                                                                                                                                                                                                                                                                          |
+| C7  | Commands are never re-run                                                                                                                         | Owner                                          | C-no-rerun: a marker file count stays 1                                                                                                                                                                                                                                            |
+| C8  | One host by profile and typed ssh uses one key                                                                                                    | Q9                                             | C-same-key, asserted at the server                                                                                                                                                                                                                                                 |
+| C9  | No helper install while `quality.slow`, or before a shell                                                                                         | Owner                                          | C-no-install-first                                                                                                                                                                                                                                                                 |
+| C10 | The wire matches the schema                                                                                                                       | AGENTS rule 5                                  | `…_OverTheWireConformsToContract` for `pane.connection`                                                                                                                                                                                                                            |
+| C11 | No transport state derives from terminal bytes                                                                                                    | AD-6                                           | Review, plus the supervisor's package does not import `sessionruntime`                                                                                                                                                                                                             |
+| C12 | No secret or typed input in the journal                                                                                                           | Security                                       | C-journal-privacy: scan with planted secrets                                                                                                                                                                                                                                       |
+| C13 | Every attempt and every ask has a declared finite lifetime; `waiting_person` stops the no-progress clock                                          | ADR-8eej3e66, owner                            | Catalogue completeness test, C-person-stops-clock, C-ask-expires-no-loop                                                                                                                                                                                                           |
+| C14 | A plain host still opens                                                                                                                          | Owner                                          | C-plain-fallback for each `plain` reason, and from `failed` by the head's action                                                                                                                                                                                                   |
+| C15 | Blocks show only after an accepted domain; a failed acceptance keeps the fallback                                                                 | ADR-0024 §3                                    | C-hello-then-refused                                                                                                                                                                                                                                                               |
+| C16 | Another shell opens only on confirmed absence                                                                                                     | Frame, priority 4                              | C-inventory-unavailable-no-second-shell                                                                                                                                                                                                                                            |
+| C17 | Imports run only as §5.1.1 says                                                                                                                   | AD-8, owner's question of 2026-11-06           | A Go test over `go list` refuses each forbidden edge, in the shape of `helper/deploy/dependency_test.go`, both with the local tag and without it                                                                                                                                   |
+| C18 | `frontend/src/connection/` is in no import cycle and imports neither `panes.ts` nor `terminal-content.ts`                                         | AD-8, owner's question of 2026-11-06           | A lint rule added in stage 2, run by the frontend gate                                                                                                                                                                                                                             |
+| C19 | The machine, supervisor and driver pass the fault scenarios on an in-memory carrier                                                               | Owner, 2026-11-06                              | Those tests build without `internal/ssh`                                                                                                                                                                                                                                           |
+| C20 | `hostconn` and `panedriver` import neither `internal/ssh` nor `x/crypto`, directly or through another package                                     | Owner, 2026-11-06, AD-8                        | The C17 test, over the transitive graph                                                                                                                                                                                                                                            |
+| C21 | Silence ends no connection carrying a plain shell, through any closer, a hop's included, short of the kernel's own limit                          | Owner, 2026-11-06                              | C-plain-survives-blackhole past 150 s, C-barrier-silent-keeps-sibling, C-hop-counts-riders                                                                                                                                                                                         |
+| C22 | The mode is the host's: every tab of a host resolves one mode, and the connect-time ask writes it to the host record                              | Owner, 2026-11-16; supersedes part of ADR-0069 | Lifecycle scenarios 1 and 6; `open.schema.json` and the profile schema have no `desiredMode`                                                                                                                                                                                       |
+| C23 | The far helper's reachability has one owner, `internal/farhelper`, and `pane.connection` carries it                                               | Owner, 2026-11-16; ADR-ba6xet1b                | `PaneConnection_OverTheWireConformsToContract` with `helper` required; the lease API and Go-object/source-position checks stated below enforce provenance and ownership                                                                                                            |
+| C24 | No panel reaches the host but through the far helper                                                                                              | Owner, 2026-11-13                              | `panel-host-path` fixtures cover probe lease acquisition, lease execs and scheduler connector ownership. `TestC24FilesReachesNoSFTP` checks the Files import boundary. The discovery dependency test excludes `internal/ssh`, `internal/helper/sshsvc` and `internal/remoteprobe`. |
+| C25 | A panel is unavailable only with the connection's reason, paused while the transport is not connected, and back only after the far helper answers | Owner, 2026-11-13                              | Lifecycle scenarios 2–5, 10, 11 in Go; e2e `ssh-panels.spec.ts` over the fault harness: `raw` host → each panel shows the reason and `host-settings`; cut → paused; return → serving                                                                                               |
+| C26 | No renderer source decides reachability from error text; services keep typed outcomes                                                             | ADR-ba6xet1b                                   | No `nocx/no-error-text-match` baseline entry in `git-panel.tsx` or `ports.tsx`; lifecycle scenarios 8, 14                                                                                                                                                                          |
+| C27 | A write whose file changed since it was read is refused on the host, an unchanged one commits, and a lost reply never writes twice                | `nocx-a62cl` commitment                        | Lifecycle scenarios 9, 12, 13 against the far helper's `fs`, with an adversarial writer between read and commit                                                                                                                                                                    |
+| C28 | The assistant's file tools see the same unavailable reason as the Files panel                                                                     | `nocx-a62cl`, ADR-anntnxdj                     | A Go test acquiring the files binding on a connection whose axis is `unavailable` reads the axis reason                                                                                                                                                                            |
+| C29 | An ad-hoc host has ports                                                                                                                          | Survey 2026-11-13                              | A Go test sampling ports for a pane opened without a profile                                                                                                                                                                                                                       |
+| C30 | The far helper still links no SSH client, and §5.10's import table holds                                                                          | ADR-0049, AD-8                                 | `TestDeployedHelperDependencyGraphHasNoSSHClient` with `fs` and `ports` registered; the C17 test extended to §5.10's rows                                                                                                                                                          |
+
+For C23, remote Git's `sessionFactory.Open` gets its lease through `farhelper.Acquire`
+(`Registry.Acquire`). `helpergit.NewFactory` takes a concrete `farhelper.Lease` with a private
+client field. Only `farhelper` creates a lease with a valid client. A zero lease gives a
+controlled refusal before any RPC. C23 limits uses of the constructor and the owner's
+operations by Go-object identity and the number of licensed source positions. The API
+guarantees client provenance. The ALX-641 hosted-shell dial exception and C24's panel-path
+restrictions remain unchanged (ALX-1318; §5.10).
 
 ## 10. Fault harness and checks
 

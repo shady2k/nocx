@@ -1,7 +1,11 @@
 import './style.css'
 import { ReportHealthy, SetUpdateChannel } from '../bindings/github.com/shady2k/nocx/wailsapp'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
 import { render } from 'solid-js/web'
-import { Show, createSignal, untrack } from 'solid-js'
+import { batch, Show, createSignal, untrack } from 'solid-js'
 import App from './App'
 import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
@@ -33,12 +37,14 @@ import type { AgentApprove } from './generated/agent.approve'
 import type { AgentApprovalRequested } from './generated/agent.approvalRequested'
 import type { FilesDropped } from './generated/files.dropped'
 import { VaultObserver } from './vault-observer'
-import { Dispatcher, RpcError } from './dispatcher'
+import { Dispatcher, RpcError, rpcRefusalCause } from './dispatcher'
+import type { PortsError } from './generated/ports.error'
+import { openForwardWithFallback } from './forward-retry'
 import { SettingsContent, SURFACE_SETTINGS, SINGLETON_SETTINGS } from './settings-content'
 import { HistoryStatusStore } from './history-status'
 import { CheckoutsStatusStore } from './checkouts-status'
 import { FootprintClient } from './footprint-client'
-import { EndpointClient } from './endpoints'
+import { RolesClient } from './roles-client'
 import { PolicyClient } from './policy-client'
 import { recordApprovalDecision } from './agent-approval-decision'
 import { createApprovalQueue } from './agent-approval-queue'
@@ -92,6 +98,7 @@ import {
   createPortsFilterControl,
   createPortsPanelServices,
   createPortsPauseControl,
+  portsHelperGate,
 } from './ports'
 import { profileRows } from './quick-connect-assembly'
 import { showToast } from './ui/toast'
@@ -128,7 +135,6 @@ import { applyTerminalFont, TERMINAL_FONT_KEY } from './terminal-font'
 import { REASONING_EXPANDED_KEY, applyReasoningExpanded } from './reasoning-expanded'
 import { applyOutputCap, OUTPUT_CAP_KEY } from './output-cap'
 import { applyRestoreOnStartup, RESTORE_ON_STARTUP_KEY } from './restore-setting'
-import { applySSHReconnect, SSH_RECONNECT_KEY } from './reconnect-setting'
 import { applyPetsSettings, PETS_ENABLED_KEY, PETS_PACK_KEY, PETS_SIZE_KEY } from './pets/setting'
 import { mountWindowPet } from './pets/window-pet'
 import type { TunnelOpenResult } from './generated/tunnel.open'
@@ -138,7 +144,7 @@ import {
   HelperConsentAskQueue,
   type HelperConsentAskRequest,
 } from './host-key-controller'
-import { HostKeyDialog, AgentApprovalDialog, type IntegrationMethod } from './host-key-dialog'
+import { HostKeyDialog, AgentApprovalDialog } from './host-key-dialog'
 import { SnippetsClient } from './snippets/snippets-client'
 import { SnippetsStore, type Snippet } from './snippets/snippets-store'
 import { createSessionFactsProvider } from './snippets/session-facts'
@@ -303,7 +309,7 @@ function main(): void {
   })
   const dialogClient = new DialogClient(dispatcher)
   const footprintClient = new FootprintClient(dispatcher)
-  const endpointsClient = new EndpointClient(dispatcher)
+  const rolesClient = new RolesClient(dispatcher)
   const agentClient = new AgentClient(dispatcher)
   // The UI-state document (ADR-0048): what the app remembers without being
   // asked — the sidebar's collapse, its active view, its width. Not the
@@ -504,40 +510,6 @@ function main(): void {
     }
   }
 
-  // decideIntegrationMethod answers the connect-time ask with a chosen
-  // method (ADR-0069): written through the SAME RPC the editor's Delivery
-  // mode field ultimately reaches (connections.setIntegrationMethod ->
-  // profiles.patch's desiredMode), plus the machine's helper grant when the
-  // method is helper. The chosen method rides the settled promise so
-  // terminal-content.ts can carry it on the retried open for a hand-typed
-  // connection, which has nothing else to persist it to.
-  const decideIntegrationMethod = async (
-    request: HelperConsentAskRequest,
-    method: IntegrationMethod,
-  ) => {
-    setHelperConsentAskBusy(true)
-    try {
-      await profileClient.setIntegrationMethod(
-        request.evidence.fingerprint,
-        method,
-        request.evidence.host,
-        request.evidence.profileId,
-      )
-      helperConsentAsks.settleMatchingQueued(request, method)
-      helperConsentAsks.settle(request, method)
-    } catch (err) {
-      showToast({
-        level: 'danger',
-        message: `Could not save the connection method for ${request.evidence.host}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        duration: 0,
-      })
-    } finally {
-      setHelperConsentAskBusy(false)
-    }
-  }
-
   // ── Vault activity signal (nocx-eg80) ──────────────────────────────
   // Throttled: at most one call every 3 seconds. Reports user activity
   // (keyboard, mouse, UI actions) so the vault can reset its idle timer.
@@ -678,17 +650,20 @@ function main(): void {
   // A question refused for want of an endpoint: the toast names the
   // problem, this opens where it is fixed — Settings → Endpoints with the
   // editor already up on a blank one.
-  tm.onCreateEndpoint = () => openSettingsPane().startNewEndpoint()
   // The composer's model chip names the model that will answer and IS the
   // way to change it (nocx-rikz5): the Roles page is where that choice is
-  // made. Beside onCreateEndpoint because it is the same idea — a state
+  // made. The same idea applies here — a state
   // names the one page that repairs it — and it reuses that seam for the
   // endpoints destination rather than growing a second one.
-  tm.onOpenRoles = () => openSettingsPane().openPage('roles')
+  tm.onOpenAgentSettings = () => openSettingsPane().openPage('agent-installed')
   // The approval receipt's Manage permissions: the page that governs the
   // standing answer the line is about (nocx-2019q). The same idea again — a
   // fact on screen names the one page that manages it.
   tm.onManagePermissions = () => openSettingsPane().openPage('policy')
+  // The far helper axis's `host-settings` action (ADR-727g63tr decision 2):
+  // the saved connection's editor, opened on the field that decides whether
+  // its host carries a helper at all.
+  tm.onOpenHostSettings = (profileId) => openSettingsPane().editConnection(profileId)
   tm.onActivity = reportActivity
 
   // ── Backend-initiated run requests (nocx-tjppv) ─────────────────────
@@ -725,7 +700,7 @@ function main(): void {
         vaultClient,
         dialogClient,
         footprintClient,
-        endpointsClient,
+        rolesClient,
         agentClient,
         snippetsStore,
         historyStatusStore,
@@ -789,10 +764,12 @@ function main(): void {
   // terminal and cannot do that. The view follows the ACTIVE tab: the
   // target accessor below is a Solid signal fed by PaneManager's
   // onActivePaneChange, so switching SSH tabs re-scopes the panel, a local
-  // tab scopes to the reserved "local" target and shows THIS machine's
-  // listeners, and a tab with no ports scope (alias, Settings) shows the
-  // no-connection state instead of a stale host's ports (nocx-wzc4.8).
+  // tab shows this machine's listeners, and a tab with no ports scope
+  // shows the no-connection state (nocx-wzc4.8).
   const portsServices = createPortsPanelServices(dispatcher)
+  const [portsIsLocal, setPortsIsLocal] = createSignal(
+    tm.activeTerminalContent()?.sshOptions() === null,
+  )
   const [portsTargetId, setPortsTargetId] = createSignal<string | null>(tm.portsTargetId())
   // Why the target is null, when it is null because the pane walked into an
   // environment we cannot enumerate (a hand-typed ssh has no managed
@@ -815,9 +792,12 @@ function main(): void {
   // is in).
   tm.onActiveTabChange = () => applyActiveTabPanel()
   tm.onActivePaneChange = () => {
-    setPortsTargetId(tm.portsTargetId())
-    setPortsUnavailable(tm.portsUnavailableReason())
-    setActiveOrigin(tm.activeOrigin())
+    batch(() => {
+      setPortsTargetId(tm.portsTargetId())
+      setPortsIsLocal(tm.activeTerminalContent()?.sshOptions() === null)
+      setPortsUnavailable(tm.portsUnavailableReason())
+      setActiveOrigin(tm.activeOrigin())
+    })
     rescopeFiles()
   }
   // ── Files panel (fm-w10) and its viewer (fm-w7) ──────────────────────
@@ -882,6 +862,25 @@ function main(): void {
   const downloadSurface = downloadSurfaceFor(dispatcher)
   let revealFilesPath: ((path: string) => Promise<boolean>) | null = null
   let revealFilesView: () => void = () => {}
+  /** THE AXIS CARD'S TWO ACTIONS, owned ONCE for both panels
+   *  (connection/helper-axis-card.tsx draws the same card in Files and Git).
+   *  The press names the pane its button was drawn for; the ACTIVE tab must
+   *  still BE that pane, or the press is about a tab that is no longer in
+   *  front and goes no further (ALX-1019) — the epoch is read inside the pane,
+   *  at press time. Two copies of this check is two places to forget it. */
+  const pressHelperRefresh = (paneId: string): void => {
+    const content = tm.activeTerminalContent()
+    if (content === null || content.backendPaneId !== paneId) {
+      log.warn('nocx: a helper refresh press names a pane that is not in front', { paneId })
+      return
+    }
+    content.pressHelperRefresh()
+  }
+  /** The saved connection the tab in front was opened from, read live: a
+   *  saved profile has a host record whose mode can be edited, a hand-typed
+   *  tab does not. The pane normalizes Quick Connect's empty id to null, so
+   *  both surfaces draw the one answer (helper-axis.ts's savedProfileId). */
+  const activeProfileId = (): string | null => tm.activeTerminalContent()?.savedProfileId() ?? null
   const filesView = createFilesView({
     services: filesServicesTracked,
     opener: { open: openFileViewer },
@@ -893,6 +892,14 @@ function main(): void {
       revealFilesPath = (path) => store.revealPath(path)
       rescopeFiles = () => store.rescope(untrack(() => activeOrigin()))
     },
+    // THE AXIS ACTIONS ARE THE SHARED CARD'S, and they are the same two the
+    // Git panel draws (connection/helper-axis-card.tsx): one answer about one
+    // connection, whichever panel is in front.
+    onRefreshHelper: pressHelperRefresh,
+    onHostSettings: (profileId) => openSettingsPane().editConnection(profileId),
+    // The tab's own opening option, read live — the same accessor the Git
+    // panel is handed.
+    activeProfileId,
   })
 
   // Everything running on somebody's behalf, in one list (nocx-hbdw4). Each
@@ -901,11 +908,10 @@ function main(): void {
   // it joins as a second source, and nothing in the model, the indicator or
   // the row changed to receive it.
   const callOps = callOperations(dispatcher)
-  // The work a backend does INSIDE a person's call is the fourth source
-  // (ADR-8eej3e66 §8): a first open's helper upload. It is listed LAST
-  // because those rows borrow the call's identity — the model shows one row
-  // per id and the later source is the more specific account, so a person
-  // sees the install rather than "Opening your terminal" while it runs.
+  // The backend's own background work (ADR-tyekqwf3): a helper install belongs
+  // to the connection, so its row arrives as a notification and not from a tab
+  // — which is why the source is built here, beside the others, and before
+  // dispatcher.start().
   const installOps = installOperations(dispatcher)
   const operations = createOperationsModel([
     uploadOperations(uploadSurface.store),
@@ -913,6 +919,8 @@ function main(): void {
     // A person's call past two seconds is the third source. It leaves no
     // finished entry; the dispatcher announces settle and the row goes.
     callOps.source,
+    // The background installation is the fourth. It, too, leaves no finished
+    // entry and offers no Cancel: the connection's own axis is what stops it.
     installOps.source,
   ])
   const operationsView = createOperationsView(operations)
@@ -1169,6 +1177,12 @@ function main(): void {
     services: gitServicesTracked,
     store: gitStore,
     activeOrigin,
+    // The axis action is the active pane's press — the same one the Files
+    // panel's card gets (see pressHelperRefresh, whose guard is the authority
+    // on whether the tab named is still in front).
+    onRefreshHelper: pressHelperRefresh,
+    onHostSettings: (profileId) => openSettingsPane().editConnection(profileId),
+    activeProfileId,
   })
 
   // ── Snippets: the palette (design §10.1) ─────────────────────────────
@@ -1370,23 +1384,43 @@ function main(): void {
     // Refresh, not Pause (nocx-wzc4.11). One sample costs ~12ms, so there is
     // nothing to protect a host from; what a user actually wants is to ask
     // again after starting something.
+    // THE HEADER ASKS NOTHING WHILE THE GATE IS CLOSED (ALX-1852). A pressed
+    // Refresh is a `ports.sample`, and this view sends no `ports.*` at all
+    // until the connection's helper serves — so the action is absent from the
+    // DOM rather than disabled, the same way a panel that cannot act draws no
+    // control (D14). The gate is the one `portsHelperGate` answer the body
+    // reads, so header and body cannot disagree about whether a tab may ask.
     actions: () => (
-      <IconButton
-        data-testid="ports-refresh"
-        size="sm"
-        ariaLabel={t('app.ports.refresh', 'Refresh ports')}
-        title={t('app.ports.refresh', 'Refresh ports')}
-        disabled={portsTargetId() === null}
-        onClick={() => void portsServices.sample(portsTargetId() as string)}
-      >
-        <RefreshIcon />
-      </IconButton>
+      <Show when={portsHelperGate(portsTargetId(), activeOrigin()) === null}>
+        <IconButton
+          data-testid="ports-refresh"
+          size="sm"
+          ariaLabel={t('app.ports.refresh', 'Refresh ports')}
+          title={t('app.ports.refresh', 'Refresh ports')}
+          disabled={portsTargetId() === null}
+          onClick={() => {
+            const paneId = portsTargetId()
+            if (paneId !== null) void portsServices.sample(paneId).catch(() => {})
+          }}
+        >
+          <RefreshIcon />
+        </IconButton>
+      </Show>
     ),
     // The view receives the shell's view props: visible gates sampling,
-    // activeProfileId re-scopes the panel to the tab in front.
+    // activePortsPaneId re-scopes the panel to the tab in front.
     view: (props) => (
       <PortsPanel
-        profileId={props.activeProfileId}
+        paneId={props.activePortsPaneId}
+        isLocal={portsIsLocal}
+        savedProfileId={() => (props.activePortsPaneId() === null ? null : activeProfileId())}
+        // The axis, through the same two seams Files and Git are handed
+        // (connection/helper-axis-card.tsx): the origin is a reactive
+        // accessor, and the card's actions are the composition root's one
+        // pair, whose press-time guard is pressHelperRefresh's.
+        activeOrigin={activeOrigin}
+        onRefreshHelper={pressHelperRefresh}
+        onHostSettings={(profileId) => openSettingsPane().editConnection(profileId)}
         onOpenAsConnection={(host, user) => tm.openAsConnection(host, user)}
         unavailableIn={portsUnavailable}
         services={portsServices}
@@ -1584,7 +1618,7 @@ function main(): void {
         save: (panel) => tm.setActiveTabPanel(panel),
       },
       /* eslint-disable solid/reactivity -- mountSidebar consumes these
-         accessors reactively (SidebarViewProps.activeProfileId and
+         accessors reactively (SidebarViewProps.activePortsPaneId and
          .activeOrigin, fed with the ports target and the Files origin, plus
          the settings-mode accessor below); the reads happen inside the
          views' tracked scopes, and the gate cannot see across the
@@ -1660,18 +1694,11 @@ function main(): void {
         scope: `palette:${profileId}`,
       })
     try {
-      announce(await open(port))
+      // A taken local port is the wire's typed `address-in-use` cause; the
+      // same one retry the Ports panel makes lives in forward-retry.ts.
+      announce(await openForwardWithFallback(open, port))
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (!/address already in use|EADDRINUSE/i.test(msg)) {
-        showToast({ level: 'danger', message: msg })
-        return
-      }
-      try {
-        announce(await open(0))
-      } catch (e2) {
-        showToast({ level: 'danger', message: e2 instanceof Error ? e2.message : String(e2) })
-      }
+      showToast({ level: 'danger', message: e instanceof Error ? e.message : String(e) })
     }
   }
 
@@ -1698,7 +1725,24 @@ function main(): void {
         name: 'port',
         fetch: async (selections) => {
           const server = selections[0]
-          const st = await portsServices.sample(server.item.id)
+          const paneId = tm.portsPaneForProfile(server.item.id)
+          const st =
+            paneId === null
+              ? null
+              : await portsServices.sample(paneId).catch((err: unknown) => {
+                  if (rpcRefusalCause<PortsError['reason']>(err) === 'unknown-pane') return null
+                  throw err
+                })
+          if (st === null) {
+            return [
+              {
+                id: '__no_ports_pane__',
+                label: t('ports.noConnection.title', 'No active connection'),
+                detail: t('ports.forward.openTab', 'Open this server in a tab to list its ports'),
+                system: true,
+              },
+            ]
+          }
           if (st.discovery.state === 'available' || st.discovery.state === 'available-limited') {
             if (st.discovery.listeners.length === 0) {
               return [
@@ -1760,8 +1804,11 @@ function main(): void {
     // Enter — which types a saved phrase into the pane in front — can never
     // sit in the server list or the command palette.
     snippetsProvider,
-    new SSHAliasQuickConnectProvider(profileClient, (host, user, port) =>
-      tm.newSSHPane('', host, user, port),
+    // The alias row opens the ALIAS and carries the config's user/port only
+    // as a snapshot for "Save as connection": sending them as overrides is
+    // what put a stale value ahead of the alias's own config (nocx-u0yy1).
+    new SSHAliasQuickConnectProvider(profileClient, (alias, snapshot) =>
+      tm.newSSHPane('', alias, undefined, undefined, undefined, snapshot),
     ),
     // Free-form fallback: "Connect to <host>" when the typed query matches
     // neither a saved profile nor an alias. Same host path as aliases — the
@@ -2063,6 +2110,7 @@ function main(): void {
               busy={openHostKeyBusy()}
               onAcceptHostKey={() => void acceptOpenHostKey(request)}
               onChooseMethod={() => {}}
+              onTrustAndConnect={() => {}}
               onClose={() => openHostKeys.settle(request, false)}
             />
           )}
@@ -2071,10 +2119,33 @@ function main(): void {
           {(request) => (
             <HostKeyDialog
               evidence={request.evidence.hostKey}
-              helperAsk={{ fingerprint: request.evidence.fingerprint }}
+              helperAsk={{
+                fingerprint: request.evidence.fingerprint,
+                profileId: request.evidence.profileId,
+              }}
               busy={helperConsentAskBusy()}
               onAcceptHostKey={() => void acceptHelperAskHostKey(request)}
-              onChooseMethod={(method) => void decideIntegrationMethod(request, method)}
+              onChooseMethod={(method) =>
+                void decideIntegrationMethod(request, method, {
+                  profileClient,
+                  helperConsentAsks,
+                  setHelperConsentAskBusy,
+                  showToast,
+                })
+              }
+              // ONE GESTURE ANSWERS BOTH (ADR-bkck70qh, `nocx-oalo1.8.1`): the
+              // ask arrived with an unknown key, so trusting it and recording
+              // the method are one decision and settle the ask once — the open
+              // that asked is retried immediately, as the single post-confirm
+              // auth round.
+              onTrustAndConnect={(method) =>
+                void trustAndDecideIntegrationMethod(request, method, {
+                  profileClient,
+                  helperConsentAsks,
+                  setHelperConsentAskBusy,
+                  showToast,
+                })
+              }
               onClose={() => helperConsentAsks.settle(request, null)}
             />
           )}
@@ -2142,7 +2213,6 @@ function main(): void {
         applyReasoningExpanded(snap.values[REASONING_EXPANDED_KEY])
         applyOutputCap(snap.values[OUTPUT_CAP_KEY])
         applyRestoreOnStartup(snap.values[RESTORE_ON_STARTUP_KEY])
-        applySSHReconnect(snap.values[SSH_RECONNECT_KEY])
         applyPetsSettings(
           snap.values[PETS_ENABLED_KEY],
           snap.values[PETS_SIZE_KEY],

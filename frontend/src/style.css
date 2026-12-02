@@ -59,6 +59,7 @@
 @import './styles/components/composer-frame.css';
 @import './styles/components/secret-value-field.css';
 @import './styles/components/block-notice.css';
+@import './styles/components/person-message.css';
 @import './styles/components/block-receipt.css';
 @import './styles/components/empty-state.css';
 @import './styles/components/status-card.css';
@@ -80,7 +81,6 @@
 @import './styles/components/toast.css';
 @import './styles/components/marker-list.css';
 @import './styles/components/code-block.css';
-@import './styles/components/dump-panel.css';
 @import './styles/components/spinner.css';
 @import './styles/components/collection-view.css';
 @import './styles/components/file-status-row.css';
@@ -99,13 +99,11 @@
 @import './styles/components/tree-empty.css';
 @import './styles/components/context-menu.css';
 @import './styles/components/file-viewer.css';
-@import './styles/components/endpoints.css';
 @import './styles/components/snippets.css';
 @import './styles/components/notes.css';
 @import './styles/components/api-workbench.css';
 @import './styles/components/notifications-panel.css';
 @import './styles/components/overview.css';
-@import './styles/components/roles.css';
 @import './styles/components/folder-picker.css';
 @import './styles/components/mark-affordance.css';
 @import './styles/components/toggle-matrix.css';
@@ -113,6 +111,7 @@
 @import './styles/components/pane-context.css';
 @import './styles/surfaces/banner.css';
 @import './styles/surfaces/integration-notice.css';
+@import './styles/surfaces/pane-error.css';
 @import './styles/surfaces/integration-waiting.css';
 @import './styles/surfaces/publish-notice.css';
 @import './styles/surfaces/unreconciled-notice.css';

@@ -7,8 +7,17 @@
 // See AD-7: sessionId is server-authoritative, cwd is set once at session
 // open. The fake must carry both.
 import type { PaneIdentity } from '../terminal-content'
-import type { OpenAnchor, SessionIntentKind, SessionAttachment, WSClient } from '../ipc'
-import { vi, type Mock } from 'vitest'
+import type {
+  OpenAnchor,
+  OpenWatch,
+  SessionAttachment,
+  SessionHandle,
+  SessionIntentKind,
+  WSClient,
+} from '../ipc'
+import type { PaneConnection } from '../generated/pane.connection'
+import type { LiveSession } from '../generated/sessions.live'
+import { afterEach, vi, type Mock } from 'vitest'
 import type { SessionFrame } from '../generated/session.frame'
 import type { SessionEffect } from '../generated/session.effect'
 import type { SessionIntentResult } from '../generated/session.intent'
@@ -21,7 +30,7 @@ import { LayoutStore } from '../layout/layout-store'
 import { UIStateClient } from '../uistate-client'
 import type { UIState } from '../generated/uistate'
 import { RpcError, type Dispatcher } from '../dispatcher'
-import type { LayoutClientLike } from '../layout/layout-client'
+import type { LayoutClientLike, PaneFacts } from '../layout/layout-client'
 import type {
   Tab as LayoutTab,
   Pane as LayoutPane,
@@ -31,8 +40,7 @@ import { type ClipboardAccess, type ClipboardGate } from '../clipboard'
 import type { ClipboardBanner } from '../banner'
 import type { SSHProfile } from '../profiles'
 import type { PaneManager } from '../panes'
-import type { DesiredMode } from '../capability'
-import type { SessionLiveness } from '../generated/session.liveness'
+import type { HostMode } from '../capability'
 import type { SessionEntry } from '../generated/sessions.inventory'
 import type { SessionObservationChanged } from '../generated/session.observationChanged'
 import type { DriverState } from '../pane-observation'
@@ -214,8 +222,10 @@ export function resetSessionCounter(): void {
 export interface SessionFake {
   sessionId: string
   cwd: string
-  /** The resolved destination mode from the open ack (nocx-mlm7). */
-  desiredMode: DesiredMode
+  paneRef: SessionHandle['paneRef']
+  /** The integration method the HOST keeps, from the open ack
+   *  (ADR-727g63tr decision 1). */
+  integrationMode: HostMode
   /** The opener the backend ADMITTED on the open ack, or null for a root
    *  session (nocx-9hu9d). Null by default: the product opens no session with
    *  a parent yet, so a fixture that claimed one would describe a tree the
@@ -276,9 +286,6 @@ export interface SessionFake {
   fireRecoveryChanged(recovery: SessionRecovery): void
   onProtocolError: ReturnType<typeof vi.fn>
   onInputStalled: ReturnType<typeof vi.fn>
-  /** The reachability axis (nocx-iarf9): the backend's revised belief about
-   *  reaching this session. */
-  onLiveness: ReturnType<typeof vi.fn>
   /** What an enrolled pane's driver says its screen is inviting
    *  (nocx-szb40.3). */
   onObservation: ReturnType<typeof vi.fn>
@@ -304,13 +311,6 @@ export interface SessionFake {
    *  is the grid the BACKEND says the session runs at — the one the recovered
    *  bytes were wrapped at (nocx-eidfb.3). Mirrors SessionHandle exactly. */
   recovered: SessionRecovery | null
-  /** Fire the registered liveness callback with one observation. */
-  fireLiveness(liveness: 'alive' | 'unknown', livenessEpoch?: number): void
-  /** Fire a liveness observation whose round trip the BACKEND graded slow.
-   *  Separate from fireLiveness because the grade is a different fact from
-   *  the value, and a test asking for one should not have to state the
-   *  other. */
-  fireSlowLiveness(livenessEpoch?: number): void
   /** Fire the registered pane-observation callback with one classification. */
   fireObservation(state: DriverState, agent?: string): void
 }
@@ -331,14 +331,14 @@ export function makeSession(overrides?: Partial<SessionFake>): SessionFake {
   let outputGapCb: ((gap: SessionOutputGap) => void) | null = null
   let integrationCb: ((fact: SessionIntegrationChanged) => void) | null = null
   let integrationFact: SessionIntegrationChanged | null = null
-  let livenessCb: ((l: SessionLiveness) => void) | null = null
   let observationCb: ((o: SessionObservationChanged) => void) | null = null
   const sessionId = `mock-sid-${++sessionCounter}`
   let recoveryChangedCb: (() => void) | null = null
   const handle: SessionFake = {
     sessionId,
     cwd: FIXTURE_CWD,
-    desiredMode: 'script',
+    paneRef: () => null,
+    integrationMode: 'script',
     parent: null,
     awaitsIntegration: false,
     recovered: null,
@@ -397,9 +397,6 @@ export function makeSession(overrides?: Partial<SessionFake>): SessionFake {
       protocolErrorCb = cb
     }),
     onInputStalled: vi.fn(),
-    onLiveness: vi.fn((cb: (l: SessionLiveness) => void) => {
-      livenessCb = cb
-    }),
     onObservation: vi.fn((cb: (o: SessionObservationChanged) => void) => {
       observationCb = cb
     }),
@@ -443,29 +440,6 @@ export function makeSession(overrides?: Partial<SessionFake>): SessionFake {
     fireScreenFrame: (frame: SessionFrame) => {
       screenCb?.(frame)
     },
-    fireLiveness: (liveness: 'alive' | 'unknown', livenessEpoch = 2) => {
-      livenessCb?.({
-        sessionId,
-        instanceId: 'fedcba9876543210fedcba9876543210',
-        sessionEpoch: 1,
-        liveness,
-        livenessEpoch,
-        observedAt: '2026-08-17T10:00:00Z',
-        roundTripMs: 12,
-      })
-    },
-    fireSlowLiveness: (livenessEpoch = 2) => {
-      livenessCb?.({
-        sessionId,
-        instanceId: 'fedcba9876543210fedcba9876543210',
-        sessionEpoch: 1,
-        liveness: 'alive',
-        livenessEpoch,
-        observedAt: '2026-08-17T10:00:00Z',
-        slow: true,
-        roundTripMs: 900,
-      })
-    },
     ...overrides,
   }
   return handle
@@ -508,8 +482,32 @@ interface DispatcherFake {
 export interface ClientFake {
   connect: ReturnType<typeof vi.fn>
   openSession: Mock<(size: SessionSize, anchor?: OpenAnchor) => Promise<SessionFake>>
-  openSSHSession: ReturnType<typeof vi.fn>
-  openSSHSessionByHost: ReturnType<typeof vi.fn>
+  openSSHSession: Mock<
+    (
+      size: unknown,
+      profileId: string,
+      anchor?: OpenAnchor,
+      watch?: OpenWatch,
+    ) => Promise<SessionFake>
+  >
+  openSSHSessionByHost: Mock<
+    (
+      size: unknown,
+      host: string,
+      user?: string,
+      anchor?: OpenAnchor,
+      watch?: OpenWatch,
+    ) => Promise<SessionFake>
+  >
+  /** The connection owner's reconnect (pane.reconnect), as the FIXTURE's own
+   *  answer: a new session. The real backend answers with the same open result
+   *  an open does, and the fake client hands whatever the mock resolves back
+   *  through adoptOpen. */
+  _reconnectPane: Mock<(paneId: string) => Promise<SessionFake>>
+  /** Takes an open/reconnect ack into the client and answers the handle, as
+   *  WSClient.adoptOpen does. In the fake the ack IS the handle its own open
+   *  mock resolved, so this is the identity. */
+  adoptOpen: (result: unknown) => SessionHandle
   close: ReturnType<typeof vi.fn>
   sendToSession: ReturnType<typeof vi.fn>
   sendResize: ReturnType<typeof vi.fn>
@@ -519,25 +517,6 @@ export interface ClientFake {
   onSessionReset: ReturnType<typeof vi.fn>
   onBlockOutputStart: (cb: (anchor: BlockOutputStart) => void) => () => void
   _fireBlockOutputStart: (anchor: BlockOutputStart) => void
-  /** The work the backend reports inside a person's call (nocx-q9od5): the
-   *  row a pane's stated wait draws. Returns an unsubscribe, like the real
-   *  one, and `_fireOperationRow` delivers a frame the way the socket does. */
-  onOperationRow: (
-    cb: (row: {
-      callID: number
-      title: string
-      done: number
-      total: number
-      machine: string
-    }) => void,
-  ) => () => void
-  _fireOperationRow: (row: {
-    callID: number
-    title: string
-    done: number
-    total: number
-    machine: string
-  }) => void
   /** Control-plane calls (history.record, history.query, …). Rejects by
    *  default — the no-store state, which the recall overlay labels
    *  source=session. */
@@ -577,7 +556,8 @@ export interface ClientFake {
    *  drawn (design D5). Answers an empty list by default, which is a cold
    *  backend and the ordinary case; a restore test that means to RECLAIM a
    *  pane overrides it with an entry naming that pane. */
-  listLiveSessions: ReturnType<typeof vi.fn>
+  listLiveSessions: Mock<WSClient['listLiveSessions']>
+  acknowledgeHelperUpdate: Mock<WSClient['acknowledgeHelperUpdate']>
   /** Helper-owned inventory returned to the overview reader. */
   listHelperSessions: ReturnType<typeof vi.fn>
   /** Take one of those back. Answers a fresh session by default, so a pane
@@ -589,6 +569,19 @@ export interface ClientFake {
    *  subscribe(method, handler) returns the unsubscribe, and tests capture
    *  the handler to deliver published facts (lifecycle.changed). */
   dispatcher: DispatcherFake
+  /** Deliver one unsolicited notification the way the socket does. */
+  _fireNotification: (method: string, params: unknown) => void
+  /** Deliver one pane.connection observation to every subscriber — the
+   *  connection store is the real one, so a pane test drives the real fold. */
+  _firePaneConnection: (observation: PaneConnection) => void
+  /** Register a live session the fixture's backend is holding, as the
+   *  production `sessions.live` would list it. */
+  _addLiveSession: (entry: LiveSession) => void
+  /** The backend identity the client currently knows, as WSClient reports it. */
+  backendInstanceId: () => string | null
+  /** Move the client to another backend instance, as a socket replacement
+   *  followed by a new ack does. */
+  _setBackendInstance: (id: string | null) => void
 }
 /** The handler a surface registered for one server-initiated method, so a
  *  test can deliver a published fact through the REAL subscription seam
@@ -702,9 +695,10 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
   const workerTabCreatedHandlers = new Set<(fact: WorkersTabCreated) => void>()
   const workerTabClosedHandlers = new Set<(fact: WorkersTabClosed) => void>()
   const blockOutputStartHandlers = new Set<(anchor: BlockOutputStart) => void>()
-  const operationRowHandlers = new Set<
-    (row: { callID: number; title: string; done: number; total: number; machine: string }) => void
-  >()
+  const notificationHandlers = new Map<string, Set<(params: unknown) => void>>()
+  let backendInstance: string | null = null
+  const connectionEpochs = new Map<string, number>()
+  const liveEntries: LiveSession[] = []
   const newSession = (): SessionFake => {
     const s = makeSession()
     sessions.push(s)
@@ -717,10 +711,21 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     ),
     openSSHSession: vi.fn(() => Promise.resolve(newSession())),
     openSSHSessionByHost: vi.fn(() => Promise.resolve(newSession())),
-    listLiveSessions: vi.fn(() => Promise.resolve([])),
+    listLiveSessions: vi.fn<WSClient['listLiveSessions']>(() => Promise.resolve([...liveEntries])),
+    acknowledgeHelperUpdate: vi
+      .fn<WSClient['acknowledgeHelperUpdate']>()
+      .mockResolvedValue(undefined),
     reclaimSession: vi.fn<
       (entry: Parameters<WSClient['reclaimSession']>[0]) => Promise<SessionFake>
-    >(() => Promise.resolve(newSession())),
+    >((entry) => {
+      // THE PRODUCTION CLAIM PATH, in the fixture: the entry names a session
+      // the fake already holds; a claim answers that one, not a new shell.
+      const known = client._sessions.find((candidate) => candidate.sessionId === entry.sessionId)
+      if (known !== undefined) return Promise.resolve(known)
+      const created = newSession()
+      created.sessionId = entry.sessionId
+      return Promise.resolve(created)
+    }),
     listHelperSessions: vi.fn(() => Promise.resolve([] as SessionEntry[])),
     close: vi.fn(),
     sendToSession: vi.fn(),
@@ -735,13 +740,6 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     },
     _fireBlockOutputStart: (anchor) => {
       for (const cb of [...blockOutputStartHandlers]) cb(anchor)
-    },
-    onOperationRow: (cb) => {
-      operationRowHandlers.add(cb)
-      return () => operationRowHandlers.delete(cb)
-    },
-    _fireOperationRow: (row) => {
-      for (const cb of [...operationRowHandlers]) cb(row)
     },
     notifyPaneClosed: vi.fn(),
     onReconnectResult: vi.fn((cb: (r: { resumed: number; lost: number }) => void) => {
@@ -778,19 +776,123 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     _fireWorkerTabClosed: (fact: WorkersTabClosed) => {
       for (const cb of [...workerTabClosedHandlers]) cb(fact)
     },
+    // The old renderer reconnect was an `open` for the same pane; the fake
+    // keeps that shape so a test that stated what its replacement open must
+    // answer still states it. A test that wants a different answer overrides
+    // this mock.
+    _reconnectPane: vi.fn(async () => {
+      const created = await client.openSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 })
+      return created
+    }),
+    // The fake's own open mock resolves the handle itself; the ack and the
+    // handle are one object here, which is the identity this asserts.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    adoptOpen: (result) => result as unknown as SessionHandle,
+    _addLiveSession: (entry) => {
+      liveEntries.push(entry)
+    },
+    backendInstanceId: () => backendInstance,
+    _setBackendInstance: (id) => {
+      backendInstance = id
+    },
+    _fireNotification: (method, params) => {
+      for (const handler of [...(notificationHandlers.get(method) ?? [])]) handler(params)
+    },
+    _firePaneConnection: (observation) => {
+      const last = connectionEpochs.get(observation.paneId) ?? 0
+      if (observation.connectionEpoch > last) {
+        connectionEpochs.set(observation.paneId, observation.connectionEpoch)
+      }
+      for (const handler of [...(notificationHandlers.get('pane.connection') ?? [])]) {
+        handler(observation)
+      }
+    },
     dispatcher: {
-      subscribe: vi.fn(() => () => undefined),
-      // A live prompt opens the attempt before the pty write; the default
-      // resolves so the write always proceeds (fail-open).
-      call: vi.fn<WSClient['call']>().mockResolvedValue({
-        id: 'att-0',
-        domain: 'd1',
-        state: 'open',
-        command: '',
-        cwd: '',
-        host: '',
-        origin: 'app',
-        startedAt: '2026-08-08T12:00:00Z',
+      subscribe: vi.fn((method: string, handler: (params: unknown) => void) => {
+        const set = notificationHandlers.get(method) ?? new Set()
+        set.add(handler)
+        notificationHandlers.set(method, set)
+        return () => {
+          set.delete(handler)
+        }
+      }),
+      // TWO CALLS COME FROM THE CONNECTION OWNER (task 5.5), not from a
+      // surface: its `open` and its `pane.reconnect`. They are routed to the
+      // fixture's own mocks so a test keeps asserting the arguments the old
+      // client methods took — the seam moved, the request did not. Everything
+      // else is the attempt-open the live prompt sends, which resolves so the
+      // write always proceeds (fail-open).
+      call: vi.fn<WSClient['call']>(async (method, params, _signal, options) => {
+        const record = (params ?? {}) as Record<string, unknown>
+        const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+        const watch =
+          options !== null && typeof options === 'object' && 'announced' in options
+            ? (options as { announced?: OpenWatch }).announced
+            : undefined
+        if (method === 'open' && record.kind === 'ssh') {
+          const anchor = text(record.paneId) === '' ? {} : { paneId: text(record.paneId) }
+          return (
+            text(record.profileId) !== ''
+              ? await client.openSSHSession(record, text(record.profileId), anchor, watch)
+              : await client.openSSHSessionByHost(
+                  record,
+                  text(record.host),
+                  typeof record.user === 'string' ? record.user : undefined,
+                  anchor,
+                  watch,
+                )
+          ) as never
+        }
+        if (method === 'pane.reconnect') {
+          // Reconnect acknowledges the request and answers the open separately.
+          const paneId = text(record.paneId)
+          const replacement = await client._reconnectPane(paneId)
+          const epoch = (connectionEpochs.get(paneId) ?? 0) + 1
+          client._firePaneConnection({
+            paneId,
+            connectionId: 'conn-1',
+            connectionEpoch: epoch,
+            generation: 1,
+            instanceId: backendInstance ?? 'test-instance',
+            sessionId: replacement.sessionId,
+            helper: { state: 'serving', action: 'none' },
+            transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+            attempt: { shown: 'none', candidate: 'none', reason: '' },
+            observedAt: new Date().toISOString(),
+          })
+          client._fireNotification('pane.opened', {
+            paneId,
+            generation: epoch,
+            // This fixture's reconnect always answers a NEW session id, which
+            // is the replacement half of design §5.4: the shell the pane had
+            // is gone, so the divider is drawn.
+            newShell: true,
+            replayFrom: 0,
+            open: { ...replacement, instanceId: backendInstance ?? 'test-instance' },
+          })
+          return { paneId, registered: true } as never
+        }
+        if (method === 'agent.status') {
+          return {
+            message: null,
+            answering: {
+              ready: true,
+              reason: null,
+              agentId: 'fixture-agent',
+              model: 'fixture-model',
+            },
+          } as never
+        }
+        return {
+          id: 'att-0',
+          domain: 'd1',
+          state: 'open',
+          command: '',
+          cwd: '',
+          host: '',
+          origin: 'app',
+          startedAt: '2026-08-08T12:00:00Z',
+        } as never
       }),
     },
     // What the backend answers when no content store is wired: a JSON-RPC
@@ -856,6 +958,23 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * The four route columns of a pane row with no saved connection and no stated
+ * route (nocx-oalo1.9.2, carrying nocx-yrgxc): a local pane's row, and an ssh
+ * row whose opener stated nothing beyond the endpoint.
+ *
+ * NULL IS THE VALUE, not an omission: the backend always sends the four keys,
+ * so a fixture that leaves them out describes a row the wire never carries.
+ * Spread it into a literal — `{ id, tabId, kind: 'local', endpoint: null,
+ * ...noRoute, sizeShare: 1 }` — so a row names the absence once.
+ */
+export const noRoute = {
+  profileId: null,
+  sshHost: null,
+  sshPort: null,
+  sshUser: null,
+} as const
+
+/**
  * A LayoutClientLike backed by three arrays, standing in for the backend that
  * owns the chain (nocx-isoph.4).
  *
@@ -866,6 +985,24 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
  * A fake that only recorded calls would let a test pass while the renderer
  * assumed a lifecycle the backend does not have.
  */
+
+/** The pane columns a create CARRIES — the four route fields included
+ *  (nocx-oalo1.9.2). A fake that copied only cwd, kind and endpoint would let
+ *  a store stop sending the saved connection while every UI test stayed green,
+ *  which is exactly the kind of half-wiring this chain's fakes exist to
+ *  refuse. */
+function paneColumnsOf<T extends PaneFacts>(facts: T): Partial<LayoutPane> {
+  return {
+    cwd: facts.cwd,
+    kind: facts.kind,
+    endpoint: facts.endpoint,
+    profileId: facts.profileId,
+    sshHost: facts.sshHost,
+    sshPort: facts.sshPort,
+    sshUser: facts.sshUser,
+  }
+}
+
 export function makeLayoutBackend(): LayoutClientLike & {
   rows: () => { tabs: LayoutTab[]; panes: LayoutPane[]; workspaces: LayoutWorkspace[] }
   fail: (method: keyof LayoutClientLike, err: Error) => void
@@ -917,6 +1054,13 @@ export function makeLayoutBackend(): LayoutClientLike & {
     cwd: '',
     kind: 'local',
     endpoint: null,
+    // The route columns are PART OF THE ROW (nocx-oalo1.9.2), not an optional
+    // decoration: a fake that omitted them would let a test pass while the
+    // wire never carried the saved connection a restore binds by.
+    profileId: null,
+    sshHost: null,
+    sshPort: null,
+    sshUser: null,
     sizeShare: 1,
     ...over,
   })
@@ -972,9 +1116,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       const workspace = { id: ws.id, name: ws.name, colour: ws.colour, position: ws.position }
       const tab = tabRow(ws.firstTab.id, { workspaceId: ws.id, position: 0 })
       const first = paneRow(ws.firstPane.id, ws.firstTab.id, {
-        cwd: ws.firstPane.cwd,
-        kind: ws.firstPane.kind,
-        endpoint: ws.firstPane.endpoint,
+        ...paneColumnsOf(ws.firstPane),
       })
       made = [...made, workspace]
       tabs = [...tabs, tab]
@@ -1052,11 +1194,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       // answer to a question the chain owns.
       const write = () => {
         const tab = tabRow(t.id, { position: 0, workspaceId: t.workspaceId })
-        const first = paneRow(t.firstPane.id, t.id, {
-          cwd: t.firstPane.cwd,
-          kind: t.firstPane.kind,
-          endpoint: t.firstPane.endpoint,
-        })
+        const first = paneRow(t.firstPane.id, t.id, paneColumnsOf(t.firstPane))
         tabs = [...tabs, tab]
         panes = [...panes, first]
         return { tab, firstPane: first, replayed: false }
@@ -1068,7 +1206,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
     },
 
     createPane: (p) => {
-      const row = paneRow(p.id, p.tabId, { cwd: p.cwd, kind: p.kind, endpoint: p.endpoint })
+      const row = paneRow(p.id, p.tabId, paneColumnsOf(p))
       panes = [...panes, row]
       return Promise.resolve({ pane: row, replayed: false })
     },
@@ -1192,6 +1330,45 @@ export function makeLayoutStore(backend?: ReturnType<typeof makeLayoutBackend>):
 // DOM setup helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Managers a test has mounted, so that one `afterEach` releases them all
+ *  instead of every case restating its own teardown. */
+const mountedManagers = new Set<{ dispose: () => void }>()
+
+/**
+ * REGISTER A MANAGER FOR THE FILE'S TEARDOWN.
+ *
+ * `mountPaneManager` calls this itself; a test that builds one by hand (to
+ * drive a mount failure, say) calls it too. It is not optional bookkeeping:
+ * a manager left alive holds a three-second settle backstop and a
+ * work-finished window, and one of those firing after the jsdom environment
+ * has gone is `ReferenceError: document is not defined` — the crash in
+ * `src/panes.test.ts` (nocx-gd87c).
+ */
+export function trackPaneManager<T extends { dispose: () => void }>(manager: T): T {
+  mountedManagers.add(manager)
+  return manager
+}
+
+/** Release every manager registered since the last call. */
+function disposeMountedPaneManagers(): void {
+  for (const manager of mountedManagers) manager.dispose()
+  mountedManagers.clear()
+}
+
+// THE TEARDOWN BELONGS TO THE FIXTURE, NOT TO EACH FILE THAT USES IT.
+//
+// It used to live inside one `describe` of `panes.test.ts`, which left every
+// `mountPaneManager` call outside it — and every other file that mounts a
+// window — without a teardown. A manager that is never disposed keeps a
+// pane's settle backstop armed, and that timer firing after the jsdom
+// environment has gone is `ReferenceError: document is not defined`
+// (nocx-gd87c). Registered here, at module level, the hook belongs to the
+// root suite of whichever test file imports this module, so one line covers
+// every case of every file rather than restating it per `describe`.
+afterEach(() => {
+  disposeMountedPaneManagers()
+})
+
 /** Create the bare bar + panes container elements and append them to body. */
 export function setupTabBarDOM(): { bar: HTMLElement; panes: HTMLElement } {
   document.body.innerHTML = ''
@@ -1264,6 +1441,11 @@ export async function mountPaneManager(
     l.store,
     ui,
   )
+  // REGISTERED BEFORE THE START, so a start that REFUSES still leaves the
+  // manager in the teardown's hands. `openInitialPane` mounts the strip and
+  // subscribes before its first await, so a rejection would otherwise strand
+  // a mounted window with nobody to dispose it.
+  trackPaneManager(manager)
   // Open the initial tab explicitly — the constructor mounts nothing.
   await manager.openInitialPane(initialPanel)
   return {

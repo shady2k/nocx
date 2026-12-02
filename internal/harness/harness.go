@@ -11,7 +11,10 @@
 // fails it. Wait derives from exactly the terminal published on Events.
 package harness
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Harness runs one agent. It is the whole of what the core and the renderer
 // see; a connector implements it for one agent family.
@@ -48,6 +51,40 @@ type Steerer interface {
 	Steer(ctx context.Context, text string) error
 }
 
+// SteerHandback is the capability a turn has after it was cancelled: it says
+// which of the person's messages the agent had queued and dropped with the
+// turn. Those are precisely the ones nobody used, so they are the ones the
+// caller asks as the conversation's next questions — a message pi had already
+// delivered is not handed back, because asking it again would run it twice
+// (ADR-4khgzeyp decision 3).
+//
+// It is read AFTER Wait returns; before that the turn has not finished dropping
+// anything.
+type SteerHandback interface {
+	DroppedSteers() []string
+}
+
+// ModelReadiness checks a specific chosen model instead of the native default.
+type ModelReadiness interface {
+	ReadinessForModel(ctx context.Context, model string) Readiness
+}
+
+// ErrModelNotOffered distinguishes a removed explicit selection from an
+// unavailable connector or credentials.
+var ErrModelNotOffered = errors.New("the selected model is not in the agent's catalogue")
+
+// ModelCheck validates a selection and reports readiness from the same
+// catalogue snapshot. A connector can refresh discovery on an explicit miss.
+type ModelCheck interface {
+	CheckModel(ctx context.Context, model string) (Readiness, error)
+}
+
+// ModelAuthInvalidator forces the next check for a newly selected model to
+// read credentials again.
+type ModelAuthInvalidator interface {
+	InvalidateModelAuth(model string)
+}
+
 // Cataloguer is an optional capability: the models an agent can run, for the
 // role picker. A connector without it runs on the agent's own default.
 type Cataloguer interface {
@@ -68,12 +105,32 @@ const (
 	NocxToolsByInstruction ToolBoundary = "nocx_tools_by_instruction"
 )
 
+// Steering states what a connector does with a person's message sent while a
+// turn runs. It is a FACT the connector states, never a capability guessed from
+// an error at call time: the block draws the message differently for each, and
+// the core decides whether to hand the message to the agent or keep it for the
+// next question (ADR-anntnxdj decision 4).
+type Steering string
+
+const (
+	// Steers means the message reaches the agent inside the running turn,
+	// before its next model call.
+	Steers Steering = "steers"
+	// QueuesNextQuestion means the agent cannot take it while it answers, and
+	// the message is kept and asked as the conversation's next question once
+	// the current turn ends.
+	QueuesNextQuestion Steering = "queues_next_question"
+)
+
 // Facts describes guarantees, not a guess based on the agent's name. A connector
 // unable to report the answering model cannot promise to pin it across turns.
 type Facts struct {
 	ToolBoundary              ToolBoundary
 	ContinuesConversationByID bool
 	ReportsAnsweringModel     bool
+	// Steering is what happens to a message a person sends while a turn runs.
+	// Every supported connector states one of the two.
+	Steering Steering
 }
 
 // EventKind names one kind of event in a turn's ordered stream. The set is
@@ -108,8 +165,8 @@ type Event struct {
 	Text string
 	// Tool is the call, for EventToolStarted and EventToolFinished.
 	Tool *ToolCall
-	// End is the end facts, for EventEnd.
-	End *End
+	// Outcome carries model and accumulated usage for every terminal, including failure and cancellation.
+	Outcome *Outcome
 	// Failure is the reason, for EventFailure.
 	Failure *Failure
 }
@@ -120,17 +177,6 @@ type Event struct {
 type ToolCall struct {
 	Name string
 	ID   string
-}
-
-// End is what the agent states when a turn succeeds.
-type End struct {
-	// Model is the model that actually answered. It is what the block names,
-	// and what a conversation pins.
-	Model string
-	// Usage is what the agent reported, or nil when it reported none. nil is
-	// not zero: an agent that says nothing about usage shows nothing rather
-	// than a made-up zero.
-	Usage *Usage
 }
 
 // Usage is what an agent states about one turn's model calls.
@@ -173,9 +219,14 @@ type Model struct {
 	Name string
 }
 
-// Outcome is what Wait reports for a successful turn.
+// Outcome is what the agent states about a turn, even when it fails or is cancelled.
 type Outcome struct {
+	// Model is the model that actually answered. It is what the block names,
+	// and what a conversation pins.
 	Model string
+	// Usage is what the agent reported, or nil when it reported none. nil is
+	// not zero: an agent that says nothing about usage shows nothing rather
+	// than a made-up zero.
 	Usage *Usage
 }
 
@@ -183,6 +234,10 @@ type Outcome struct {
 // here; nocx's system prompt does not, because it is the same bytes on every
 // turn and the cache prefix depends on that.
 type TurnSpec struct {
+	// ModelSelected records the resolved model before the first answer is published.
+	// A turn that produces no answer leaves the conversation unpinned.
+	ModelSelected func(context.Context, string) error
+
 	// ConversationID names the conversation whose agent session this turn
 	// continues.
 	ConversationID string

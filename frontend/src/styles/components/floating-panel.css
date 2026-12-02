@@ -310,3 +310,11 @@
   white-space: nowrap;
   font-size: var(--font-size-xs);
 }
+
+.ui-floating-panel[data-variant='model'] {
+  min-width: 0;
+}
+
+.ui-floating-panel[data-variant='model'] .ui-floating-panel__header {
+  padding: var(--space-2);
+}

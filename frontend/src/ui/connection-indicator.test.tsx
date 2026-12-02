@@ -28,16 +28,16 @@ describe('ConnectionIndicator', () => {
     expect(el?.getAttribute('title')).toBe(el?.getAttribute('aria-label'))
   })
 
-  // A slow host is not a lost one, and the two must not read alike: one is a
-  // warning about the link, the other says work is gone.
-  it('distinguishes slow from lost', () => {
+  // The mark draws the TWO LIVE conditions and nothing else (nocx-61bl1). A
+  // terminal condition — failed, ended, a session gone under it — is the
+  // pane's own danger band, where the action that answers it can be pressed;
+  // a red triangle in the corner beside it said "something is wrong" next to
+  // the surface that said what, and drew a second problem.
+  it('does not draw a terminal condition — that belongs to the pane’s own card', () => {
     const slow = render(() => <ConnectionIndicator condition="slow" />)
     const lost = render(() => <ConnectionIndicator condition="lost" />)
     expect(mark(slow.container)?.getAttribute('aria-label')).toMatch(/slowly/i)
-    expect(mark(lost.container)?.getAttribute('aria-label')).toMatch(/gone/i)
-    expect(mark(slow.container)?.getAttribute('aria-label')).not.toBe(
-      mark(lost.container)?.getAttribute('aria-label'),
-    )
+    expect(mark(lost.container)).toBeNull()
   })
 
   // The evidence rides the tooltip, never the screen: a number that changes

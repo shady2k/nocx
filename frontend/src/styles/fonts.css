@@ -32,6 +32,41 @@
   font-display: swap;
 }
 
+/* Unmodified OpenMono 1.001, SIL OFL 1.1.
+   https://github.com/anomalyco/openmono/releases/tag/v1.001
+   License: public/fonts/openmono/LICENSE-FONT.txt. */
+@font-face {
+  font-family: 'OpenMono';
+  src: url('/fonts/openmono/OpenMono-Regular.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'OpenMono';
+  src: url('/fonts/openmono/OpenMono-Italic.woff2') format('woff2');
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'OpenMono';
+  src: url('/fonts/openmono/OpenMono-Bold.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'OpenMono';
+  src: url('/fonts/openmono/OpenMono-BoldItalic.woff2') format('woff2');
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+}
+
 /* Nerd Fonts Symbols, Mono variant, v3.5.1, MIT (nocx-15b13).
    Unmodified glyphs: the released TTF converted to woff2 with fonttools and
    committed as that; source and license:
@@ -73,4 +108,8 @@
    Removing the attribute restores that stack without copying it here. */
 :root[data-terminal-font='nordwand-mono'] {
   --font-family-mono: 'Nordwand Mono', 'Apple Color Emoji', 'Apple Symbols', monospace;
+}
+
+:root[data-terminal-font='openmono'] {
+  --font-family-mono: 'OpenMono', 'Apple Color Emoji', 'Apple Symbols', monospace;
 }

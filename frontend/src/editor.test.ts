@@ -25,6 +25,7 @@ import { CompletionController } from './suggest/controller'
 import { CompletionDropdown } from './ui/completion-dropdown'
 import { commandWord, type SuggestionProvider } from './suggest/providers'
 import type { Candidate } from './suggest/candidate'
+import { setActiveLocale } from './i18n/locale-model'
 
 /**
  * The editor's internal CM6 view. CommandEditor keeps it private; tests
@@ -1242,126 +1243,145 @@ describe('command existence verdicts', () => {
 })
 
 // ───────────────────────────────────────────────────────────────────────────
-// The model chip in the chrome row (nocx-rikz5). The chip names the model
-// that will answer and IS the way to change it. Two claims the surface
-// tests cannot make: the listeners are installed ONCE and read a slot (a
-// listener per state change is how one click fires three times), and a
-// rung with nowhere to go is not a control.
-//
-// The height claim — a chip appearing must not move the chrome row —
-// deliberately lives in the Playwright spec, not here: jsdom computes no
-// layout, so getBoundingClientRect returns zeroes and such an assertion
-// passes while meaning nothing.
-describe('the model chip (nocx-rikz5)', () => {
-  const chipsOf = (ed: CommandEditor): HTMLElement[] =>
-    Array.from(ed.root.querySelectorAll<HTMLElement>('[data-control^="model"]')).filter(
-      (el) => el.style.display !== 'none',
+describe('the Ask model selector', () => {
+  const ready = {
+    kind: 'ready',
+    agentId: 'pi',
+    model: 'openai/gpt-5',
+    modelId: 'openai/gpt-5',
+  } as const
+  const modelButton = (ed: CommandEditor) =>
+    ed.root.querySelector<HTMLButtonElement>('[data-control="model"]')!
+  const newChat = (ed: CommandEditor) =>
+    ed.root.querySelector<HTMLButtonElement>('[data-control="new-chat"]')!
+  const settings = (ed: CommandEditor) =>
+    [...ed.root.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Assistant settings…',
+    )!
+
+  it('opens the 420px kit panel, groups and filters models, and picks with the keyboard', async () => {
+    const { ed } = setup()
+    const pick = vi.fn().mockResolvedValue(undefined)
+    const openSettings = vi.fn()
+    ed.configureModelPicker({
+      load: () =>
+        Promise.resolve([
+          { id: 'openai/gpt-5', name: 'GPT 5' },
+          { id: 'shady2k-gateway/GigaChat/4', name: 'GigaChat 4' },
+        ]),
+      pick,
+      newChat: vi.fn(),
+      openSettings,
+      reportError: vi.fn(),
+    })
+    ed.setModelChip(ready)
+    const chip = modelButton(ed)
+    expect(chip.textContent).toBe('pi · openai/gpt-5')
+    expect(chip.querySelector('svg')).not.toBeNull()
+    expect(chip.dataset.truncate).toBe('true')
+    chip.click()
+
+    const panel = ed.root.querySelector<HTMLElement>('[data-variant="model"]')!
+    const rows = () => Array.from(panel.querySelectorAll<HTMLElement>('[role="option"]'))
+    await vi.waitFor(() =>
+      expect(rows().map((row) => row.textContent)).toEqual([
+        'Agent default',
+        'GPT 5',
+        'GigaChat 4',
+      ]),
     )
+    expect(panel.style.width).toBe('420px')
+    expect(rows()[1].getAttribute('aria-selected')).toBe('true')
+    expect(rows()[1].querySelector('svg')).not.toBeNull()
+    expect(
+      [...panel.querySelectorAll('.ui-floating-panel__group')].map((group) => group.textContent),
+    ).toEqual(['openai', 'shady2k-gateway'])
+    expect(openSettings).not.toHaveBeenCalled()
 
-  const textsOf = (ed: CommandEditor): string[] => chipsOf(ed).map((el) => el.textContent ?? '')
-
-  it('shows nothing until a state arrives — the row grows no chip on its own', () => {
-    const { ed } = setup()
-    expect(textsOf(ed)).toEqual([])
-    ed.setModelChip(null)
-    expect(textsOf(ed)).toEqual([])
+    const filter = panel.querySelector<HTMLInputElement>('input')!
+    expect(filter.placeholder).toBe('Filter models…')
+    filter.value = 'gateway'
+    filter.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(rows().map((row) => row.textContent)).toEqual(['GigaChat 4'])
+    filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.waitFor(() => expect(chip.getAttribute('aria-expanded')).toBe('false'))
+    expect(pick).toHaveBeenCalledExactlyOnceWith('shady2k-gateway/GigaChat/4')
   })
 
-  it('names the endpoint and the model, each with the full value as its title and accessible name', () => {
+  it('keeps Settings in the footer and only goes there automatically for an unconfigured connector', async () => {
     const { ed } = setup()
-    const model = 'deepseek/deepseek-v4-flash-0731-preview'
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model })
-    expect(textsOf(ed)).toEqual(['openrouter', model])
-    const [endpointChip, modelChip] = chipsOf(ed)
-    expect(endpointChip.title).toBe('openrouter')
-    expect(endpointChip.getAttribute('aria-label')).toBe('Answers with openrouter. Open Endpoints.')
-    expect(modelChip.title).toBe(model)
-    expect(modelChip.getAttribute('aria-label')).toBe(
-      `Answers with the model ${model}. Open Roles.`,
-    )
-  })
-
-  it('opens Endpoints from the endpoint and Roles from the model', () => {
-    const { ed } = setup()
-    const opened: string[] = []
-    ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
-    const [endpointChip, modelChip] = chipsOf(ed)
-    endpointChip.click()
-    modelChip.click()
-    expect(opened).toEqual(['endpoints', 'roles'])
-  })
-
-  it('carries one rung sentence when the role does not resolve, and opens the page it names', () => {
-    const { ed } = setup()
-    const opened: string[] = []
-    ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'endpoints' })
-    expect(textsOf(ed)).toEqual(['Add an endpoint first'])
-    chipsOf(ed)[0].click()
-    expect(opened).toEqual(['endpoints'])
-  })
-
-  it('a rung no page repairs is not a control — the chip is disabled and clicking it does nothing', () => {
-    const { ed } = setup()
-    const opened: string[] = []
-    ed.onModelChipClick((page) => opened.push(page))
+    const openSettings = vi.fn()
+    const load = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(null)
+    ed.configureModelPicker({
+      load,
+      pick: vi.fn(),
+      newChat: vi.fn(),
+      reportError: vi.fn(),
+      openSettings,
+    })
+    ed.setModelChip(ready)
+    modelButton(ed).click()
+    await vi.waitFor(() => expect(settings(ed)).toBeDefined())
+    expect(openSettings).not.toHaveBeenCalled()
+    settings(ed).click()
+    expect(openSettings).toHaveBeenCalledTimes(1)
     ed.setModelChip({
       kind: 'action',
-      text: 'Settings could not be read — the assistant is unavailable',
-      page: null,
+      text: 'Check credentials',
+      page: 'agent-installed',
+      canChoose: true,
     })
-    const [chip] = chipsOf(ed)
-    expect((chip as HTMLButtonElement).disabled).toBe(true)
-    // A disabled button swallows the click in a real engine; jsdom's
-    // .click() does not, so the SLOT is what has to be empty.
-    chip.click()
-    expect(opened).toEqual([])
+    modelButton(ed).click()
+    await vi.waitFor(() => expect(openSettings).toHaveBeenCalledTimes(2))
   })
 
-  it('becomes a control again when the next state has somewhere to go', () => {
+  it('uses the current locale when a composer opened earlier shows its model picker', async () => {
     const { ed } = setup()
-    const opened: string[] = []
-    ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'action', text: 'unavailable', page: null })
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
-    const [endpointChip, modelChip] = chipsOf(ed)
-    expect((endpointChip as HTMLButtonElement).disabled).toBe(false)
-    expect((modelChip as HTMLButtonElement).disabled).toBe(false)
-    modelChip.click()
-    expect(opened).toEqual(['roles'])
-  })
-
-  it('one click is one call however many states the chip has worn', () => {
-    // The listener is installed once in the constructor and reads a
-    // mutable slot (recoveryChip's precedent). Re-adding it per state is
-    // how one click ends up firing three times.
-    const { ed } = setup()
-    const opened: string[] = []
-    ed.onModelChipClick((page) => opened.push(page))
-    ed.setModelChip({ kind: 'action', text: 'Choose a model', page: 'roles' })
-    ed.setModelChip({ kind: 'action', text: 'Add an endpoint first', page: 'endpoints' })
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
-    chipsOf(ed)[1].click()
-    expect(opened).toEqual(['roles'])
-  })
-
-  it('null takes both chips away again — a Run target has no model to name', () => {
-    const { ed } = setup()
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
-    expect(textsOf(ed)).toHaveLength(2)
-    ed.setModelChip(null)
-    expect(textsOf(ed)).toEqual([])
-  })
-
-  it('is a kit ghost Button that truncates, in the controls group (spec §5.2)', () => {
-    const { ed } = setup()
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
-    for (const chip of chipsOf(ed)) {
-      expect(chip.classList.contains('ui-button')).toBe(true)
-      expect(chip.dataset.truncate).toBe('true')
-      expect(chip.closest('.nocx-editor-controls')).not.toBeNull()
+    ed.configureModelPicker({
+      load: () => Promise.resolve([]),
+      pick: vi.fn(),
+      newChat: vi.fn(),
+      reportError: vi.fn(),
+      openSettings: vi.fn(),
+    })
+    try {
+      setActiveLocale('ru')
+      ed.setModelChip(ready, true)
+      modelButton(ed).click()
+      const panel = ed.root.querySelector<HTMLElement>('[data-variant="model"]')!
+      await vi.waitFor(() => expect(panel.querySelector('[role="option"]')).not.toBeNull())
+      expect(panel.querySelector('input')?.placeholder).toBe('Фильтр моделей…')
+      expect(panel.getAttribute('aria-label')).toBe('Выбрать модель')
+      expect(panel.textContent).toContain('Настройки ассистента…')
+      expect(newChat(ed).textContent).toBe('Новый чат')
+    } finally {
+      setActiveLocale('en')
     }
+  })
+
+  it('opens the installation repair and shows New chat only for an active conversation', () => {
+    const { ed } = setup()
+    const openSettings = vi.fn()
+    const start = vi.fn().mockResolvedValue(undefined)
+    ed.configureModelPicker({
+      load: vi.fn(),
+      pick: vi.fn(),
+      newChat: start,
+      reportError: vi.fn(),
+      openSettings,
+    })
+    ed.setModelChip({ kind: 'action', text: 'Install pi', page: 'agent-installed' })
+    modelButton(ed).click()
+    expect(openSettings).toHaveBeenCalledTimes(1)
+    expect(newChat(ed).style.display).toBe('none')
+    ed.setModelChip(ready, true)
+    expect(newChat(ed).style.display).toBe('')
+    newChat(ed).click()
+    expect(start).toHaveBeenCalledTimes(1)
+    ed.setModelChip(null)
+    expect(newChat(ed).style.display).toBe('none')
+    expect(modelButton(ed).style.display).toBe('none')
   })
 })
 describe('the grant chip (nocx-wcswn)', () => {
@@ -1375,7 +1395,7 @@ describe('the grant chip (nocx-wcswn)', () => {
     const grant = controls.querySelector<HTMLElement>('[data-control="grant"]')!
     expect(grant.classList.contains('ui-button')).toBe(true)
     expect([...controls.children].indexOf(grant)).toBe(controls.children.length - 1)
-    ed.setModelChip({ kind: 'ready', endpoint: 'openrouter', model: 'm-a' })
+    ed.setModelChip({ kind: 'ready', agentId: 'openrouter', model: 'm-a' })
     expect([...controls.children].indexOf(grant)).toBe(controls.children.length - 1)
   })
 

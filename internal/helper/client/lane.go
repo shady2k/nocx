@@ -154,3 +154,16 @@ func (l *LaneConn) LostErr() error {
 // Close ends the lane: the helper is told, which closes the far session and so
 // ends the bridge, and every reader here is unblocked.
 func (l *LaneConn) Close() error { return l.ChannelStream.Close() }
+
+// CloseLaneConfirmed requires the SSH helper to acknowledge closing this lane.
+// It also works for a lane whose application handshake failed.
+func CloseLaneConfirmed(ctx context.Context, conn HelperConn) error {
+	if lane, ok := conn.(*LaneConn); ok {
+		if err := lane.client.tellHelperChannelClosed(ctx, lane.id); err != nil {
+			return err
+		}
+		lane.client.forgetChannel(lane.id, ErrChannelClosed, endOfStream{local: true})
+		return nil
+	}
+	return conn.Close()
+}

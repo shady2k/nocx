@@ -26,6 +26,9 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
+	"sync"
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/log"
@@ -41,11 +44,12 @@ import (
 // The set is closed and each member is a different fact about the claim:
 const (
 	// reasonForeignInstance: the claim names a backend instance that is not
-	// this one. Every session that instance held died with it, so the claim
-	// could never be true here — as opposed to merely not being true now.
-	// This is the answer a binding remembered across a coordinator restart
-	// gets, and it is why the instance is judged before anything is looked up.
+	// this one. The binding is stale, but its helper shell may still be
+	// alive. Attach checks the authoritative inventory before answering:
+	// a live id keeps this verdict and can be re-adopted under its new identity.
 	reasonForeignInstance = "foreign-instance"
+	// A foreign claim whose session is absent from the authoritative inventory.
+	reasonSessionEndedAfterRestart = "session-ended-after-restart"
 	// reasonForeignIncarnation: this instance, this session id, a different
 	// epoch. The id resolves and it is not the session the claim was written
 	// against — the ambiguity the identity exists to remove (nocx-3oupk).
@@ -70,6 +74,42 @@ func refuseClaim(reason, message string) RPCError {
 	return RPCError{Code: -32602, Message: message, Data: claimRefusalData{Reason: reason}}
 }
 
+// HelperUpdateRecovery names the former host session that produced the verdict.
+type HelperUpdateRecovery struct {
+	SessionID string `json:"sessionId"`
+	Status    string `json:"status"`
+}
+
+type helperUpdateRecoveryFunc func(context.Context, string, string) map[string]HelperUpdateRecovery
+
+type sessionsLiveParams struct {
+	RetryPane          *string `json:"retryHelperUpdatePaneId"`
+	AcknowledgeSession *string `json:"acknowledgeHelperUpdateSessionId"`
+}
+
+func validateSessionsLiveRaw(raw json.RawMessage) string {
+	var p sessionsLiveParams
+	if msg := decodeObject(raw, &p, "retryHelperUpdatePaneId", "acknowledgeHelperUpdateSessionId"); msg != "" {
+		return msg
+	}
+	switch {
+	case p.RetryPane != nil && p.AcknowledgeSession != nil:
+		return "retry and acknowledgment must be separate requests"
+	case p.RetryPane != nil:
+		if *p.RetryPane == "" {
+			return "retryHelperUpdatePaneId is empty"
+		}
+		return validateStringBound("retryHelperUpdatePaneId", *p.RetryPane, maxIDRunes)
+	case p.AcknowledgeSession != nil:
+		sid := *p.AcknowledgeSession
+		if sid != strings.ToLower(sid) {
+			return "acknowledgeHelperUpdateSessionId must be lowercase hex"
+		}
+		return validateSessionIDShape(sid)
+	}
+	return ""
+}
+
 // sessionsLiveResult is the sessions.live payload, declared once
 // (contracts/sessions.live.schema.json) and pinned by the DTO and
 // over-the-wire contract tests.
@@ -77,7 +117,8 @@ type sessionsLiveResult struct {
 	// Sessions is never nil on the wire: the renderer maps over it on the
 	// first frame it draws, and a nil slice marshals as null (the defect this
 	// directory's first run found in vault.status's providers).
-	Sessions []liveSessionResult `json:"sessions"`
+	Sessions             []liveSessionResult             `json:"sessions"`
+	HelperUpdateRecovery map[string]HelperUpdateRecovery `json:"helperUpdateRecovery,omitempty"`
 }
 
 // liveSessionResult is one live session as a fresh client needs to see it: the
@@ -147,6 +188,36 @@ func (s *WSServer) instanceIdentity() session.InstanceID {
 	return s.registry.InstanceID()
 }
 
+// publishedSession is the optional half of a session that says whether a
+// client-facing surface may see it (nocx-oalo1.8.7). It is an assertion rather
+// than a Session method so only the registry implementation carries it, and a
+// session type that knows nothing of open orders reads as published — which is
+// what every session but an order's candidate is.
+type publishedSession interface {
+	Published() bool
+}
+
+// sessionPublished is the ONE predicate every outward projection of the
+// registry asks before it names a session, and the hidden candidate of an open
+// order is what it exists for (design §5.2). While the order races, the
+// candidate is a real helper session with a real lifecycle leg; it is not yet a
+// session the pane shows, and a fresh window that could see it in
+// `sessions.live` or attach to it by id would be racing the order from outside.
+//
+// A NIL SESSION IS NOT PUBLISHED — every caller treats nil as "no such session"
+// already — and a session type without the method is, because the alternative
+// (an interface method every double must grow) would make every test's session
+// assert something it has no opinion about.
+func sessionPublished(sess session.Session) bool {
+	if sess == nil {
+		return false
+	}
+	if typed, ok := sess.(publishedSession); ok {
+		return typed.Published()
+	}
+	return true
+}
+
 // ringOwner is the transport-owned half of an answer about a live session: its
 // replay ring and who is currently attached to it. Declared as the narrow seam
 // the sessions.live handler needs rather than taken as the whole server — the
@@ -159,10 +230,12 @@ type ringOwner interface {
 // SessionOperation (the registry read, under the session gate), the ring owner
 // and its Responder; never the *WSServer.
 type sessionsLiveHandlers struct {
-	op    capability.SessionOperation
-	rings ringOwner
-	r     Responder
-	log   log.Logger
+	helperUpdateRecovery helperUpdateRecoveryFunc
+	op                   capability.SessionOperation
+	rings                ringOwner
+	panes                *sync.Mutex
+	r                    Responder
+	log                  log.Logger
 }
 
 // handleSessionsLive answers with every session this backend is holding, each
@@ -178,11 +251,34 @@ type sessionsLiveHandlers struct {
 // the available answers — it says "that pane has no session" about a shell that
 // is running.
 func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrpcRequest) {
+	var recovery map[string]HelperUpdateRecovery
+	if h.helperUpdateRecovery != nil {
+		var p sessionsLiveParams
+		// Ingress validates the request before admitting this handler.
+		_ = json.Unmarshal(req.Params, &p)
+		var retryPane, ackSession string
+		if p.RetryPane != nil {
+			retryPane = *p.RetryPane
+		}
+		if p.AcknowledgeSession != nil {
+			ackSession = *p.AcknowledgeSession
+		}
+		// A retry may wait on the helper. Keep that outside the session and pane locks.
+		recovery = h.helperUpdateRecovery(ctx, retryPane, ackSession)
+	}
 	var boundaryErr string
 	err := h.op.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
+		h.panes.Lock()
+		defer h.panes.Unlock()
 		live := svc.List()
-		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live))}
+		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live)), HelperUpdateRecovery: recovery}
 		for _, sess := range live {
+			if !sessionPublished(sess) {
+				// A hidden open-order candidate is the order's to show, never a
+				// list's to reveal: it has no pane until Show, and a client that
+				// saw it here could attach to a shell the pane has not chosen.
+				continue
+			}
 			ident := sess.Identity()
 			entry := liveSessionResult{
 				SessionID:    string(sess.ID()),
@@ -193,6 +289,14 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 				entry.PaneID = &pane
 			}
 			if rx := h.rings.getRx(sess.ID()); rx != nil {
+				// A stack's foreground is the only entry that names its pane.
+				// The parked base and a superseded remote can still be live.
+				if parked := rx.parking.Load(); parked != nil {
+					active, _ := parked.stack.Active()
+					if active != refOf(sess) {
+						entry.PaneID = nil
+					}
+				}
 				entry.ReplayFrom = rx.ring.oldestLocked()
 				if msg := unsafeSessionOffset("replayFrom", entry.ReplayFrom); msg != "" {
 					boundaryErr = msg
@@ -248,9 +352,9 @@ func judgeClaim(mine session.InstanceID, claimedInstance string, claimedEpoch ui
 // foreignInstance reports whether a claim names a backend instance that is not
 // this one. Its own function because it is the one component of a claim that
 // can be judged with nothing looked up, and two callers need exactly that: the
-// attach handler asks BEFORE resolving the session id (so a binding from a dead
-// coordinator is not reported as a bad id), and judgeClaim asks again as the
-// first of the three verdicts. One owner, two moments.
+// attach handler asks before looking for a surviving shell in the inventory,
+// and judgeClaim asks again as the first of the three binding verdicts.
+// One owner, two moments.
 func foreignInstance(mine session.InstanceID, claimed string) bool {
 	return claimed != "" && session.InstanceID(claimed) != mine
 }

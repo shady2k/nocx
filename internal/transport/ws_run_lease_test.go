@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,6 +37,8 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
+	agentharness "github.com/shady2k/nocx/internal/harness"
+	"github.com/shady2k/nocx/internal/harness/fakeagent/protocol"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
@@ -45,9 +46,6 @@ import (
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
-	"github.com/shady2k/nocx/internal/storage"
-	"github.com/shady2k/nocx/internal/vault"
-	"github.com/shady2k/nocx/internal/vault/file"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -62,6 +60,16 @@ import (
 type socketTap struct {
 	data chan Frame
 	msgs chan json.RawMessage
+	// out is every data payload this socket has carried, per session, and off
+	// is where the next tapDataFor search starts, as a RAW byte offset into
+	// out[sid]. One frame can carry two things a test asks for one at a time —
+	// the echo of a submitted command and that command's output arrive
+	// together whenever the shell answers before the test reads — so a wait
+	// that consumed the frame it matched threw the second one away
+	// (nocx-06ddg). The payloads live on the tap rather than in a local buffer
+	// for exactly that reason.
+	out map[string][]byte
+	off map[string]int
 	// notices counts the session.signalUndelivered notifications the socket
 	// has carried. A test that asserts NONE arrived cannot wait for a message
 	// that is not coming, so the tap counts what it forwards (nocx-zas0d).
@@ -80,6 +88,8 @@ func newSocketTap(conn *websocket.Conn) *socketTap {
 	t := &socketTap{
 		data: make(chan Frame, 8192),
 		msgs: make(chan json.RawMessage, 4096),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
 	}
 	go func() {
 		defer close(t.data)
@@ -201,16 +211,29 @@ func tapNotify(t *testing.T, tap *socketTap, method string, timeout time.Duratio
 // byte before the CR is the byte after it. Anything else — a real CRLF, a
 // program's own carriage return — is left alone.
 func unwrap(s string) string {
+	text, _ := unwrapFrom([]byte(s), 0)
+	return text
+}
+
+// unwrapFrom emits text from the unconsumed part of raw. The byte before from
+// can identify a wrap that repeats the last consumed byte. rawEnd[p] is the raw
+// offset after the first p bytes of text, including their wrap repeats. If the
+// tail starts with a repeat, rawEnd[0] advances past it.
+func unwrapFrom(raw []byte, from int) (string, []int) {
 	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\r' && i > 0 && i+1 < len(s) && s[i-1] == s[i+1] {
+	b.Grow(len(raw) - from)
+	rawEnd := make([]int, 1, len(raw)-from+1)
+	rawEnd[0] = from
+	for i := from; i < len(raw); i++ {
+		if raw[i] == '\r' && i > 0 && i+1 < len(raw) && raw[i-1] == raw[i+1] {
+			rawEnd[len(rawEnd)-1] = i + 2
 			i++ // drop the CR and the byte it repeated
 			continue
 		}
-		b.WriteByte(s[i])
+		b.WriteByte(raw[i])
+		rawEnd = append(rawEnd, i+1)
 	}
-	return b.String()
+	return b.String(), rawEnd
 }
 
 // The wrap rule, stated as the cases that produced it. Every line here is a
@@ -248,11 +271,35 @@ func TestUnwrapUndoesTheMarginAndLeavesEverythingElseAlone(t *testing.T) {
 // The needle is looked for in the UNWRAPPED view and the RAW buffer is what is
 // returned: the wait is about what the shell echoed, and a caller that wants to
 // read the stream wants the bytes that actually arrived.
+//
+// What is buffered is searched before the budget is consulted, on every pass: a
+// frame that arrived just before the deadline is already appended, and a
+// goroutine descheduled between the append and the next search must find it
+// rather than report a timeout over bytes the buffer holds (nocx-06ddg).
 func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration) string {
 	t.Helper()
-	var buf strings.Builder
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	return tapDataForClock(t, tap, sid, needle, timeout, time.Now, func() <-chan time.Time {
+		return time.After(100 * time.Millisecond)
+	})
+}
+
+func tapDataForClock(
+	t *testing.T, tap *socketTap, sid, needle string, timeout time.Duration,
+	now func() time.Time, tick func() <-chan time.Time,
+) string {
+	t.Helper()
+	deadline := now().Add(timeout)
+	for {
+		if tap.matchData(sid, needle) {
+			return string(tap.out[sid])
+		}
+		if !now().Before(deadline) {
+			break
+		}
+		var wait <-chan time.Time
+		if tick != nil {
+			wait = tick()
+		}
 		select {
 		case f, ok := <-tap.data:
 			if !ok {
@@ -261,16 +308,153 @@ func tapDataFor(t *testing.T, tap *socketTap, sid, needle string, timeout time.D
 			if string(session.IDFromBytes(f.SessionID)) != sid {
 				continue
 			}
-			buf.Write(f.Payload)
-			if strings.Contains(unwrap(buf.String()), needle) {
-				return buf.String()
-			}
-		case <-time.After(100 * time.Millisecond):
+			tap.out[sid] = append(tap.out[sid], f.Payload...)
+		case <-wait:
 		}
 	}
 	t.Fatalf("the session's output never contained %q; got %q (unwrapped: %q)",
-		needle, buf.String(), unwrap(buf.String()))
+		needle, string(tap.out[sid]), unwrap(string(tap.out[sid])))
 	return ""
+}
+
+// matchData reports whether the session's output carries needle after the point
+// the previous match left off, and moves the cursor past this one. The cursor
+// is a RAW offset into the payload: a frame boundary changes how unwrap reads
+// the bytes on either side of it — a CR at the end of the stream is literal,
+// and becomes a wrap once a matching byte follows it in the next frame — so a
+// cursor into the unwrapped text re-reads consumed bytes under a new neighbour
+// and steps over output it never saw (nocx-06ddg). Unwrapping only the tail
+// keeps every passed byte passed. Starting after the previous match is what
+// keeps a later wait honest: output an earlier wait already accounted for never
+// satisfies it.
+func (t *socketTap) matchData(sid, needle string) bool {
+	raw := t.out[sid]
+	text, rawEnd := unwrapFrom(raw, t.off[sid])
+	i := strings.Index(text, needle)
+	if i < 0 {
+		return false
+	}
+	t.off[sid] = rawEnd[i+len(needle)]
+	return true
+}
+
+// One frame can answer two waits. Under load the shell echoes a submitted
+// command and runs it before the test reads, so the echo and the command's own
+// output arrive together; a wait that consumed the whole frame it matched threw
+// the output away, and the next wait timed out on bytes that had already
+// arrived (nocx-06ddg). This pins the tap's contract directly: the second wait
+// is satisfied by the frame the first one matched, with nothing left to read.
+func TestTapDataForKeepsTheTailOfAFrameItMatched(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{
+		data: make(chan Frame, 1),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	const command = "sh -c 'echo done'"
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte(command + "\r\n" + "done\r\n")}
+
+	tapDataFor(t, tap, sid, command, time.Second)
+	tapDataFor(t, tap, sid, "done", time.Second)
+}
+
+// The budget can be spent by the time the frame is drained, and a buffered
+// tail is still an answer: the wait searches what it holds before it consults
+// the deadline, so bytes that already arrived cannot be reported as "never
+// contained" because a goroutine was descheduled after the append (nocx-06ddg).
+// The negative budget makes the ordering deterministic: nothing is read from
+// the socket, so the search running first is the only way this can pass.
+func TestTapDataForReadsWhatItHoldsBeforeTheDeadline(t *testing.T) {
+	sid := string(session.NewID())
+	tap := &socketTap{
+		data: make(chan Frame, 1),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	tap.out[sid] = []byte("ready\r\n")
+	if got := tapDataFor(t, tap, sid, "ready", -time.Second); got != "ready\r\n" {
+		t.Fatalf("tapDataFor returned %q, want %q", got, "ready\r\n")
+	}
+}
+
+func TestTapDataForChecksFrameBeforeExpiredDeadline(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{data: make(chan Frame, 1), out: make(map[string][]byte), off: make(map[string]int)}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("ready\r\n")}
+	start := time.Unix(0, 0)
+	calls := 0
+	now := func() time.Time {
+		calls++
+		if calls <= 2 {
+			return start
+		}
+		return start.Add(2 * time.Second)
+	}
+	if got := tapDataForClock(t, tap, sid, "ready", time.Second, now, nil); got != "ready\r\n" {
+		t.Fatalf("tapDataForClock returned %q, want %q", got, "ready\r\n")
+	}
+}
+
+func TestUnwrapMatchConsumesRepeatedRawBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		next  string
+	}{
+		{name: "one wrap in one frame", first: "a\raX"},
+		{name: "two wraps in one frame", first: "a\ra\raX"},
+		{name: "one wrap across frames", first: "a", next: "\raX"},
+		{name: "two wraps across frames", first: "a", next: "\ra\raX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const sid = "session"
+			tap := &socketTap{out: map[string][]byte{sid: []byte(tc.first)}, off: make(map[string]int)}
+			if !tap.matchData(sid, "a") {
+				t.Fatal("first match missed a")
+			}
+			tap.out[sid] = append(tap.out[sid], tc.next...)
+			if tap.matchData(sid, "aX") {
+				t.Fatal("matched a previously consumed byte")
+			}
+			if !tap.matchData(sid, "X") {
+				t.Fatal("tail X was not preserved")
+			}
+		})
+	}
+}
+
+// A CR at the end of the stream is literal; let one more frame follow and the
+// same CR turns into a wrap over its neighbour. The cursor must stay on raw
+// bytes across that boundary, or the next search starts from an offset in the
+// unwrapped text that no longer names a byte in the buffer and skips the answer
+// (nocx-06ddg).
+func TestTapDataForKeepsTheCursorInRawBytesAtAFrameBoundary(t *testing.T) {
+	sid := string(session.NewID())
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatalf("id to bytes: %v", err)
+	}
+	tap := &socketTap{
+		data: make(chan Frame, 2),
+		out:  make(map[string][]byte),
+		off:  make(map[string]int),
+	}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("a\r")}
+	if got := tapDataFor(t, tap, sid, "a\r", time.Second); got != "a\r" {
+		t.Fatalf("first wait returned %q, want %q", got, "a\r")
+	}
+	tap.data <- Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("aX")}
+	if got := tapDataFor(t, tap, sid, "X", time.Second); got != "a\raX" {
+		t.Fatalf("second wait returned %q, want %q", got, "a\raX")
+	}
 }
 
 // submitLeaseCommand follows the renderer's assistant path: lifecycle.submitAttempt
@@ -368,7 +552,9 @@ func submitCommand(t *testing.T, conn *websocket.Conn, sid, command string) {
 // deliberate differences: the session registry spawns REAL local shells (a
 // stub pty has no process for the lease to kill), and the server runs under
 // the named lease config. The content store is real — the ledger assertion
-// (which bound ended the run) is read back from it.
+// (which bound ended the run) is read back from it. Like the ask harness it
+// keeps NO vault: none of these tests holds or seals a secret, and the
+// production KDF is the price of standing one up (nocx-oalo1.11.3).
 type runLeaseHarness struct {
 	t      *testing.T
 	ws     *WSServer
@@ -378,43 +564,24 @@ type runLeaseHarness struct {
 	domain lifecycle.DomainHandle
 	// fake is the run-tool provider: first request streams the run tool
 	// call, later requests stream the answer.
-	fake *runToolCallingServer
-	srv  *testSrv
+	agent           *scriptedAgentFixture
+	quietDecision   string
+	quietQuestion   string
+	failOnToolError bool
+	router          *runLeaseActor
 }
 
-// testSrv is the fake provider's server handle (URL + Close), so the
-// harness can name the endpoint after construction.
-type testSrv struct {
-	url string
-}
-
-func (s *testSrv) URL() string  { return s.url }
-func (s *testSrv) Close() error { return nil }
+type runLeaseActor struct{ agentharness.Harness }
 
 func newRunLeaseHarness(t *testing.T, leaseCfg RunLeaseConfig, extra ...WSServerOption) *runLeaseHarness {
 	t.Helper()
-	fake, srv := newRunToolCallingServer("")
-	t.Cleanup(srv.Close)
-	client, _, err := assistant.NewClientAndRegistry(nil, nil, content.Floor{})
-	if err != nil {
-		t.Fatalf("assistant.NewClient: %v", err)
-	}
 
+	router := &runLeaseActor{}
+	client, _, err := assistant.NewClientAndRegistry(nil, content.Floor{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
-	docStore := storage.NewDocumentStore(dir)
-	reg, err := vault.NewRegistry(file.New(docStore, "vault-blob.json"))
-	if err != nil {
-		t.Fatalf("vault.NewRegistry: %v", err)
-	}
-	logger := slog.New(slog.NewTextHandler(nil, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	v, err := vault.New(docStore, reg, logger)
-	if err != nil {
-		t.Fatalf("vault.New: %v", err)
-	}
-	t.Cleanup(v.Close)
-	if _, setupErr := v.Setup(t.Context(), vault.SetupRequest{Passphrase: "test"}); setupErr != nil {
-		t.Fatalf("vault Setup: %v", setupErr)
-	}
 	ps := profile.NewJSONStore(filepath.Join(dir, "p.json"))
 	key := make([]byte, 32)
 	for i := range key {
@@ -437,11 +604,10 @@ func newRunLeaseHarness(t *testing.T, leaseCfg RunLeaseConfig, extra ...WSServer
 	_, transportLogger := logtest.New(t)
 	ws := NewWSServer(transportLogger, newRegWithReal(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
-		WithCredentialStore(v), WithVaultLifecycle(v),
-		WithAgentKnownMaterial(adapterKnownMaterial(v)),
+		WithCredentialStore(newTestStore()), WithAgentKnownMaterial(noKnownMaterial{}),
 		WithContentDB(db),
 		WithAssistantClient(client),
-		WithAssistantProbeStore(assistant.NewProbeStore()),
+		WithAgentHarness("scripted", router),
 		WithAgentPolicy(autonomousPolicyStore(t)),
 		WithLifecyclePublisher(pub),
 		WithRunLease(leaseCfg),
@@ -456,7 +622,7 @@ func newRunLeaseHarness(t *testing.T, leaseCfg RunLeaseConfig, extra ...WSServer
 	t.Cleanup(func() { _ = ws.Stop(t.Context()) })
 	conn := connectWS(t, ws)
 	t.Cleanup(func() { _ = conn.Close() })
-	return &runLeaseHarness{t: t, ws: ws, conn: conn, db: db, pub: pub, fake: fake, srv: &testSrv{url: srv.URL}}
+	return &runLeaseHarness{t: t, ws: ws, conn: conn, db: db, pub: pub, router: router}
 }
 
 func (h *runLeaseHarness) openSession(t *testing.T) string {
@@ -478,34 +644,19 @@ func (h *runLeaseHarness) openSession(t *testing.T) string {
 	return sid
 }
 
-// createEndpointAt makes one answering-role endpoint against the fake
-// provider (the same shape the run wire tests use).
-func (h *runLeaseHarness) createEndpointAt() {
-	h.t.Helper()
-	e, code := decodeEndpointResult(h.t, jsonrpcCall(h.t, h.conn, "endpoints.create", map[string]any{
-		"name":    "Local",
-		"baseUrl": h.srv.url,
-		"schema":  "openai-compatible",
-		"key":     "sk-test-123",
-		"models":  []map[string]any{{"name": "qwen3"}},
-	}))
-	if code != 0 {
-		h.t.Fatalf("endpoints.create: code %d", code)
-	}
-	if isErrorResponse(h.t, jsonrpcCall(h.t, h.conn, "roles.assign", map[string]any{
-		"role":       "answering",
-		"endpointId": e.ID,
-		"model":      "qwen3",
-	})) {
-		h.t.Fatalf("roles.assign refused")
-	}
-}
-
 // askRunsTool drives one ask whose first model response calls the run tool
 // with the given session and command, and returns the ask result.
 func (h *runLeaseHarness) askRunsTool(sid, command string) askWireResult {
 	h.t.Helper()
-	h.fake.args = `{"command":` + strconv.Quote(command) + `}`
+	steps := []protocol.Step{{Kind: protocol.StepTool, Name: "session.run", Arguments: map[string]any{"command": command}, ResultFile: h.quietQuestion, FailOnError: h.failOnToolError}}
+	if h.quietDecision != "" {
+		steps = append(steps, protocol.Step{Kind: protocol.StepWaitRun, Decision: h.quietDecision})
+	}
+	steps = append(steps, protocol.Step{Kind: protocol.StepAnswer, Text: "ok"}, protocol.Step{Kind: protocol.StepEnd})
+	h.agent = newScriptedAgent(h.t, protocol.Script{Steps: steps})
+
+	h.router.Harness = h.agent.harness
+	h.ws.agentHarnessID = "scripted"
 	res, errObj := askOverWire(h.t, h.conn, map[string]any{
 		"askId":     "ask-lease-" + strconv.FormatInt(time.Now().UnixNano(), 10),
 		"sessionId": sid,
@@ -695,7 +846,6 @@ func TestRunLease_BoundBeforeBrokerDeliveryNamesExpiredSubmissionInRunState(t *t
 		WallClock:   time.Minute,
 		SignalGrace: 20 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 
 	deliverStarted := make(chan struct{})
@@ -711,6 +861,7 @@ func TestRunLease_BoundBeforeBrokerDeliveryNamesExpiredSubmissionInRunState(t *t
 	)
 	h.ws.broker = broker
 
+	h.failOnToolError = true
 	res := h.askRunsTool(sid, "echo never submitted")
 	<-deliverStarted
 
@@ -759,7 +910,6 @@ func TestRunLease_WallClockTerminalizesAndTheLedgerNamesIt(t *testing.T) {
 		Inactivity:  30 * time.Second, // cannot explain the outcome
 		SignalGrace: 200 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	res := h.askRunsTool(sid, "sh -c 'echo $$ > "+pidFile+"; exec sleep 100'")
@@ -785,8 +935,8 @@ func TestRunLease_WallClockTerminalizesAndTheLedgerNamesIt(t *testing.T) {
 	if sentence != "" {
 		t.Fatalf("completed runState carries an error: %q", sentence)
 	}
-	if len(h.fake.bodies) < 2 || !strings.Contains(h.fake.bodies[1], "wall-clock deadline") {
-		t.Fatalf("model request after lease = %v, want the wall-clock tool result", h.fake.bodies)
+	if !strings.Contains(h.agent.toolResult(), "wall-clock deadline") {
+		t.Fatalf("model request after lease = %v, want the wall-clock tool result", h.agent.toolResult())
 	}
 
 	// Criterion 2: the cancellation reached the CHILD — the pid the command
@@ -810,7 +960,6 @@ func TestRunLease_ConnectionLossKillsCommandAndRecordsTransportGone(t *testing.T
 		Inactivity:  30 * time.Second,
 		SignalGrace: 50 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := openLocalSession(t, h.conn)
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
@@ -881,10 +1030,10 @@ func TestRunLease_AQuietCommandIsNotKilledAndTheModelIsAsked(t *testing.T) {
 		Inactivity:  700 * time.Millisecond,
 		SignalGrace: 200 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; exec sleep 100'"
+	h.quietQuestion = filepath.Join(t.TempDir(), "quiet-question")
 	res := h.askRunsTool(sid, cmd)
 	tap := newSocketTap(h.conn)
 
@@ -907,8 +1056,12 @@ func TestRunLease_AQuietCommandIsNotKilledAndTheModelIsAsked(t *testing.T) {
 	if sentence != "" {
 		t.Fatalf("completed runState carries an error: %q", sentence)
 	}
-	if len(h.fake.bodies) < 2 || !strings.Contains(h.fake.bodies[1], "STILL RUNNING") {
-		t.Fatalf("model request after the quiet bound = %v, want the still-running question", h.fake.bodies)
+	question, err := os.ReadFile(h.quietQuestion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(question), "STILL RUNNING") {
+		t.Fatalf("model request after the quiet bound = %s, want the still-running question", question)
 	}
 	// THE ASSERTION THAT IS THE WHOLE BEAD: the command is still running.
 	waitChildAlive(t, pid)
@@ -926,7 +1079,6 @@ func TestRunLease_ShortCommandRunsUntouched(t *testing.T) {
 		OutputBudget: 1 << 20,
 		SignalGrace:  200 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	// An ordinary command that COMPLETES on its own — every lease bound is
 	// far beyond it, so none can explain anything that happens to it.
@@ -983,7 +1135,6 @@ func TestRunLease_EscalationReachesTermForAnIntIgnoringProcess(t *testing.T) {
 		WallClock:   1500 * time.Millisecond,
 		SignalGrace: 300 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; trap \"\" INT; sleep 100 & wait'"
@@ -1018,7 +1169,6 @@ func TestRunLease_EscalationReachesKillForAnIntAndTermIgnoringProcess(t *testing
 		WallClock:   1500 * time.Millisecond,
 		SignalGrace: 300 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; trap \"\" INT TERM; sleep 100 & wait'"
@@ -1057,7 +1207,6 @@ func TestRunLease_OutputBudgetBoundsAndTheBlockNamesIt(t *testing.T) {
 		OutputBudget: 512,
 		SignalGrace:  200 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	// Output that KEEPS COMING until something stops it, rather than one
@@ -1099,8 +1248,8 @@ func TestRunLease_OutputBudgetBoundsAndTheBlockNamesIt(t *testing.T) {
 	if sentence != "" {
 		t.Fatalf("completed runState carries an error: %q", sentence)
 	}
-	if len(h.fake.bodies) < 2 || !strings.Contains(h.fake.bodies[1], "output exceeded the budget") {
-		t.Fatalf("model request after lease = %v, want the output-budget tool result", h.fake.bodies)
+	if !strings.Contains(h.agent.toolResult(), "output exceeded the budget") {
+		t.Fatalf("model request after lease = %v, want the output-budget tool result", h.agent.toolResult())
 	}
 	waitChildDead(t, pid)
 
@@ -1120,7 +1269,6 @@ func TestRunLease_NoShellIntegrationMakesUnavailableBoundsVisible(t *testing.T) 
 		OutputBudget: 512,
 		SignalGrace:  200 * time.Millisecond,
 	})
-	h.createEndpointAt()
 	sid := openLocalSession(t, h.conn)
 	// The session's axis explicitly reports a conventional terminal: shell
 	// integration was attempted but no authenticated lifecycle lane exists.

@@ -29,6 +29,10 @@ export interface AgentRunState {
     | 'failed'
     | 'interrupted'
   /**
+   * The actual answering model reported by the actor. Present on a terminal state when the actor reported a model.
+   */
+  model?: string
+  /**
    * The reason, present for failed runs and only when a cancelled turn has additional turn-specific detail, such as inability to signal an owned assistant-run child. A user-started host command is outside agent.cancel and never appears here.
    */
   error?: string
@@ -36,6 +40,12 @@ export interface AgentRunState {
    * The authoritative whole-run count of streamed chunks the wire refused. Present only when non-zero: the renderer marks the block's gap instead of reading it as a complete answer. The ledger holds the whole answer regardless.
    */
   droppedDeltas?: number
+  /**
+   * The person's messages the cancelled turn's agent had queued for steering and dropped: nobody used them, so they are asked as this conversation's next questions (ADR-4khgzeyp decision 3). Present only when at least one was dropped; a message the agent had already delivered is never listed.
+   *
+   * @minItems 1
+   */
+  droppedSteers?: [string, ...string[]]
   /**
    * Human-readable sentences the RUN states about ITSELF — today, only that it stopped asking the person to widen a scope because it reached the bound on how often one answer may ask (design §5.3). Present only when there is one; a silent stop would be a soft degrade, and a notice on every run is a notice nobody reads.
    *
@@ -48,4 +58,13 @@ export interface AgentRunState {
    * @minItems 1
    */
   unarmedBounds?: [string, ...string[]]
+  /**
+   * Token counts stated by the agent for this run. Absent when the agent stated no usage; explicit zero counts are preserved.
+   */
+  usage?: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+  }
 }

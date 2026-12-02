@@ -14,7 +14,7 @@ import { ProfileClient } from './profiles'
 import type { VaultClient } from './vault-client'
 import { Dispatcher } from './dispatcher'
 import { fixedEndpoint } from './endpoint'
-import { setActiveLocale } from './i18n/locale-model'
+import { setActiveLocale, t } from './i18n/locale-model'
 
 function mountEmpty() {
   const pc = new ProfileClient(new Dispatcher(fixedEndpoint(9876)))
@@ -74,4 +74,29 @@ describe('connections surface renders through the catalogue', () => {
     const searchInput = container.querySelector<HTMLInputElement>('.ui-search-field__input')
     expect(searchInput?.getAttribute('aria-label')).toBe('Фильтр подключений')
   })
+})
+
+// Issue #870 / nocx-cfqbc: an HTML entity inside a JS string is not markup —
+// the catalogue hands the literal text to the <option>, so `&mdash;` was on
+// screen as seven characters. The catalogue decides the value, so it is the
+// catalogue the regression pins, in both locales.
+describe('dropdown placeholders carry a real em dash', () => {
+  const KEYS = [
+    'connections.editor.noGroup',
+    'connections.editor.none',
+    'connections.editor.inherited',
+    'connections.group.notSetInherit',
+  ]
+
+  for (const key of KEYS) {
+    it(`${key} is U+2014, never the entity`, () => {
+      for (const locale of ['en', 'ru'] as const) {
+        setActiveLocale(locale)
+        const value = t(key, '')
+        expect(value, `${locale}: ${key}`).toContain('\u2014')
+        expect(value, `${locale}: ${key}`).not.toContain('&mdash;')
+      }
+      setActiveLocale('en')
+    })
+  }
 })

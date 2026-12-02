@@ -383,6 +383,8 @@ func startLiveSshd(t *testing.T, allowForward bool, opts ...liveSshdOption) *liv
 	if !allowForward {
 		forward = "no"
 	}
+	// The install lease resolves "." over SFTP. SetEnv sets HOME for exec
+	// sessions, so set the SFTP working directory explicitly as well.
 	cfg := fmt.Sprintf(`Port %d
 ListenAddress 127.0.0.1
 HostKey %s
@@ -396,11 +398,11 @@ ChallengeResponseAuthentication no
 PubkeyAuthentication yes
 PermitRootLogin no
 AllowTcpForwarding %s
-Subsystem sftp internal-sftp
+Subsystem sftp internal-sftp -d %s
 SetEnv %s
 LogLevel VERBOSE
 %s
-`, port, hostKeyPath, filepath.Join(dir, "sshd.pid"), authKeys, forward,
+`, port, hostKeyPath, filepath.Join(dir, "sshd.pid"), authKeys, forward, home,
 		strings.Join(sessionEnv, " "), fxCfg.extraConfig)
 	cfgPath := filepath.Join(dir, "sshd_config")
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {

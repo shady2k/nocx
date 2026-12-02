@@ -95,7 +95,7 @@ func blockingProbeServerWithLogger(
 ) (*WSServer, *probeCallRecorder) {
 	t.Helper()
 	rec := &probeCallRecorder{started: make(chan struct{}), cancelled: make(chan struct{})}
-	srv := NewWSServer(logger, newRegWithStub(logger),
+	srv := newSSHTestServer(logger, newRegWithStub(logger),
 		WithProber(rec),
 		WithProfileResolver(probeResolver()),
 	)
@@ -126,7 +126,7 @@ func TestKeystrokeReachesLiveSessionWhileProbeBlocked(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	rec := &probeCallRecorder{started: make(chan struct{}), cancelled: make(chan struct{})}
 	// A REAL pty: the echo is the proof the keystroke reached the session.
-	srv := NewWSServer(logger, newRegWithReal(logger),
+	srv := newSSHTestServer(logger, newRegWithReal(logger),
 		WithProber(rec),
 		WithProfileResolver(probeResolver()),
 	)
@@ -363,7 +363,7 @@ func TestResponsesCorrelateOutOfOrder(t *testing.T) {
 		<-release
 		return nil
 	}}
-	srv := NewWSServer(logger, newRegWithStub(logger),
+	srv := newSSHTestServer(logger, newRegWithStub(logger),
 		WithProber(prober),
 		WithProfileResolver(probeResolver()),
 	)
@@ -509,7 +509,7 @@ func TestConflictingMutationsSameProtectionOneAndTwoSockets(t *testing.T) {
 	}
 
 	ps := profile.NewJSONStore(t.TempDir() + "/p.json")
-	srv := NewWSServer(logger, reg,
+	srv := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileRepository(ps),
 		WithGroupRepository(ps),
@@ -690,7 +690,7 @@ func TestAConflictingCallWaitsAndThenRuns(t *testing.T) {
 	}
 
 	ps := profile.NewJSONStore(t.TempDir() + "/p.json")
-	srv := NewWSServer(logger, reg,
+	srv := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileRepository(ps),
 		WithGroupRepository(ps),
@@ -770,7 +770,7 @@ func TestAWaitEndsWhenTheHoldingOperationReleases(t *testing.T) {
 		return HostedSessionOpen{}, true, &ssh.ErrAuthFailed{User: "test", Host: cfg.Host, Err: errors.New("blocked")}
 	}
 	ps := profile.NewJSONStore(t.TempDir() + "/p.json")
-	srv := NewWSServer(logger, reg,
+	srv := newSSHTestServer(logger, reg,
 		WithHelperSessionOpener(opener),
 		WithProfileRepository(ps),
 		WithGroupRepository(ps),
@@ -865,7 +865,7 @@ func TestDialInFlightRefusesNothing(t *testing.T) {
 	}
 
 	ps := profile.NewJSONStore(t.TempDir() + "/p.json")
-	srv := NewWSServer(logger, reg,
+	srv := newSSHTestServer(logger, reg,
 		// The ssh panes this test opens are this machine's helper's
 		// (nocx-50w7p.5). Its subject is that a second open reaches its own
 		// dial while the first is in flight — downstream of the pane existing,
@@ -984,3 +984,21 @@ func TestMutationAwaitedThenReadObservesIt(t *testing.T) {
 		t.Fatalf("profiles.list did not observe the awaited create: %s", listResp)
 	}
 }
+
+func errorCodeOf(t *testing.T, raw json.RawMessage) int {
+	t.Helper()
+	var env struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if env.Error == nil {
+		return 0
+	}
+	return env.Error.Code
+}
+
+var _ = websocket.TextMessage

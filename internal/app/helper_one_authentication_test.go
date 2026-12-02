@@ -6,8 +6,8 @@ package app
 //
 // WHAT A USER CAN DO THAT THEY COULD NOT BEFORE: open a pane on a host whose
 // only credential is a password stored in the vault, and cost that host ONE
-// login for it — and keep it at one when the Files panel beside it reads the
-// same host.
+// login for it, including when the helper installer takes another channel
+// to the same host.
 //
 // # The defect this pins
 //
@@ -45,16 +45,19 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/credential"
-	"github.com/shady2k/nocx/internal/filesystem"
-	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -75,9 +78,10 @@ type openSeam struct {
 
 func openSeamOver(t *testing.T, stand *filesStand) openSeam {
 	t.Helper()
-	consentStore, installStore := testConsentStores(t)
-	_, remote := helperGitFactory(stand.routes, refusingArtifactSource{}, consentStore, installStore, discardLogger(t))
+	consentStore, _ := testConsentStores(t)
+	remote := newHostedShellRegistry(stand.routes, refusingArtifactSource{}, consentStore, discardLogger(t))
 	remote.registry = stand.registry
+	remote.modes = stand.modes
 	return openSeam{
 		hosted: &hostedOpeners{local: stand.opener, remote: remote},
 		routes: stand.routes,
@@ -86,10 +90,7 @@ func openSeamOver(t *testing.T, stand *filesStand) openSeam {
 
 // paneDestination asks the far host for the password the vault holds.
 //
-// DesiredRaw is this test's starting state and not a product claim: the fixture
-// serves no remote forward, so an integrated pane could not keep a lifecycle
-// channel. What the count is about is the DIAL, and both modes dial the same way
-// — the probe and the spawn, on one pooled connection.
+// The fixture's credentials and destination are shared by the open and probe.
 func paneDestination(srv *pwSSHServer, secrets credential.Resolver) *ssh.ConnectConfig {
 	return &ssh.ConnectConfig{
 		User:               filesFixtureUser,
@@ -98,7 +99,6 @@ func paneDestination(srv *pwSSHServer, secrets credential.Resolver) *ssh.Connect
 		Secrets:            secrets,
 		SecretID:           filesFixtureSecret,
 		AuthorizedEndpoint: srv.addr,
-		DesiredMode:        string(profile.DesiredRaw),
 	}
 }
 
@@ -147,7 +147,7 @@ func openPanes(t *testing.T, ctx context.Context, seam openSeam, cfg session.Con
 // ── the acceptance ────────────────────────────────────────────────────────
 
 // TestOnePaneCostsTheFarHostOneAuthentication is the criterion: one pane open
-// costs the far host one login, and the Files panel beside that pane rides it.
+// costs the far host one login, and an install lease shares the pane's connection.
 func TestOnePaneCostsTheFarHostOneAuthentication(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hello from the far side"), 0o600); err != nil {
@@ -169,31 +169,69 @@ func TestOnePaneCostsTheFarHostOneAuthentication(t *testing.T) {
 		t.Fatalf("the far host authenticated %d connection(s) for one pane, want exactly 1 — the platform probe and the pane's own spawn are one open and must ride one pooled connection", got)
 	}
 
-	// 2. THE FILES PANEL BESIDE IT. The same machine's helper serves it, and
-	//    AD-4's pool is what makes it the same login: the pane's connection is
-	//    already up, so this lease rides it.
-	src := factorySession{kind: session.KindRemote, host: srv.addr, opts: session.SSHOptionsFromConfig(paneDestination(srv, secrets))}
-	provider, err := stand.factory(src, root)
+	// The install channel shares the pane's authenticated connection (AD-4).
+	opts := session.SSHOptionsFromConfig(paneDestination(srv, secrets))
+	install, err := seam.routes.HelperInstallConn(ctx, srv.addr, opts...)
 	if err != nil {
-		t.Fatalf("the Files provider for the pane's session: %v", err)
+		t.Fatalf("the helper install lease for the pane's endpoint: %v", err)
 	}
-	t.Cleanup(func() { _ = provider.Close() })
-	listing, err := provider.List(ctx, root, filesystem.Page{Limit: 50})
-	if err != nil {
-		t.Fatalf("listing the far directory through the helper's channel: %v", err)
-	}
-	if len(listing.Entries) == 0 {
-		t.Fatal("the listing through the helper's channel is empty: the Files panel reached nothing")
+	t.Cleanup(func() { _ = install.Close() })
+	content, err := install.ReadFile(filepath.Join(root, "hello.txt"))
+	if err != nil || string(content) != "hello from the far side" {
+		t.Fatalf("ReadFile through the helper install lease: %q, %v", content, err)
 	}
 
 	if got := srv.connCount(); got != 1 {
-		t.Errorf("the far host authenticated %d connection(s) for one pane and its Files panel, want exactly 1 — the Files lease must ride the pane's pooled connection, not raise one of its own", got)
+		t.Errorf("the far host authenticated %d connection(s) for one pane and an install lease, want exactly 1", got)
 	}
 	if seen := srv.subsystemsSeen(); len(seen) != 1 || seen[0] != "sftp" {
-		t.Errorf("the fixture was asked for subsystems %v, want exactly [sftp] — the Files panel is what opened one", seen)
+		t.Errorf("the fixture was asked for subsystems %v, want exactly [sftp] for the install lease", seen)
 	}
-	t.Logf("MEASURED %d authentication(s) for one pane plus its Files panel, subsystems %v",
-		srv.connCount(), srv.subsystemsSeen())
+}
+
+// A saved connection without a vault secret must retain the editor's raw
+// choice even though the non-interactive probe cannot authenticate. The fixture
+// accepts shell requests but rejects launch exec, so an accidental auto/script
+// open cannot pass merely by authenticating successfully.
+func TestOpenPath_SavedConnectionWithoutASecretKeepsRecordedRaw(t *testing.T) {
+	srv := startPasswordSSHServer(t)
+	stand := startFilesStand(t, srv, nil)
+	recordFixtureMode(t, stand, srv, hostmode.Raw)
+	seam := openSeamOver(t, stand)
+
+	asker := newDirectHostAsker(openPasswordFixturePassword)
+	stand.prompts.set(asker)
+	cfg := session.Config{
+		Kind:      session.KindRemote,
+		Host:      srv.addr,
+		ProfileID: "ssh:saved-without-secret",
+		PaneID:    "pane-saved-without-secret",
+		Cols:      80, Rows: 24,
+		Remote: &ssh.ConnectConfig{
+			User:               filesFixtureUser,
+			AuthMode:           "password",
+			ConnectionName:     "Saved without a password",
+			AuthorizedEndpoint: srv.addr,
+			PasswordRequester:  asker,
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	openPanes(t, ctx, seam, cfg, "claim-saved-without-secret")
+	if got := cfg.Remote.IntegrationMode; got != string(hostmode.Raw) {
+		t.Fatalf("open mode = %q, want the editor's recorded raw despite the password-only probe", got)
+	}
+	asker.awaitAsk(t, 1)
+	if got := asker.count(); got != 1 {
+		t.Fatalf("the person was asked %d time(s), want exactly 1", got)
+	}
+	if got := asker.asked()[0].Connection; got != cfg.Remote.ConnectionName {
+		t.Errorf("password ask names connection %q, want %q", got, cfg.Remote.ConnectionName)
+	}
+	if attempts := srv.authAttempts(); len(attempts) != 1 || attempts[0] != openPasswordFixturePassword {
+		t.Fatalf("server password attempts = %v, want only the interactive answer", attempts)
+	}
 }
 
 // TestASecondPaneOnADifferentDestinationAuthenticatesSeparately is the paired
@@ -258,13 +296,77 @@ func TestARefusedSpawnReleasesTheProbesLease(t *testing.T) {
 		t.Fatalf("the far host authenticated %d connection(s) for a refused open, want 1 — the probe dialed, and the spawn must not have dialed again", got)
 	}
 
-	// AND THE REFERENCE CAME BACK. The probe's lease was the last reference on
-	// the pooled connection, so releasing it closes the transport and the far
-	// side's own view of the connection ends. Waited on rather than slept on:
-	// the close is the observable, and a duration would be a guess about how
-	// long the helper takes to send it.
+	// A refused shell leaves its layout pane open for retry. The logical pane
+	// hold is released by the same PaneClosed route the transport calls when
+	// that pane leaves the layout, not by the failed spawn's probe release.
+	if got := srv.liveConns(); got != 1 {
+		t.Fatalf("failed pane retained %d connections, want 1 until pane closes", got)
+	}
+	owner := paneConnectionOwner{Driver: panedriver.New("refused-pane", nil), opener: stand.opener}
+	owner.PaneClosed("pane-refused")
+	// Once the pane is closed, the probe and logical hold must both be gone.
 	waittest.WaitForTimeout(t, "the far host's connection to close after the refused open", 30*time.Second,
 		func() bool { return srv.liveConns() == 0 })
 	t.Logf("MEASURED %d authentication(s) and %d connection(s) left open after a refused open",
 		srv.connCount(), srv.liveConns())
+}
+
+// A consent refusal ends the probe-only open; no shell exists to own its
+// connection. Retrying after the answer must start a fresh open, not retain
+// the authentication of a pane that was never admitted.
+func TestAConsentRefusalReleasesTheProvisionalConnection(t *testing.T) {
+	srv := startPasswordSSHServer(t)
+	secrets := &askRecorder{value: openPasswordFixturePassword}
+	stand := startFilesStand(t, srv, secrets)
+	stand.opener.paneConns = panedriver.New("consent-pane", nil)
+	seam := openSeamOver(t, stand)
+	seam.hosted.remote.source = stubArtifacts(t)
+	recordFixtureMode(t, stand, srv, hostmode.Helper)
+	cfg := paneConfig(srv, secrets, "pane-consent")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	opened, selected, err := seam.hosted.OpenHosted(ctx, cfg, "claim-consent")
+	var ask *transport.ErrHelperConsentNeeded
+	if !selected || opened.Session != nil || !errors.As(err, &ask) {
+		t.Fatalf("consent open = selected %v session %v error %v, want consent refusal", selected, opened.Session, err)
+	}
+	waittest.WaitForTimeout(t, "the probe-only connection to close after consent refusal", 5*time.Second,
+		func() bool { return srv.liveConns() == 0 })
+	recordFixtureMode(t, stand, srv, hostmode.Raw)
+	openPanes(t, ctx, seam, cfg, "claim-answered")
+	if got := srv.connCount(); got != 2 {
+		t.Fatalf("authenticated %d connections, want probe-only open plus answered open", got)
+	}
+}
+
+// Cancel at the end of selection, after the probe has authenticated but before
+// the consent refusal is returned. Cleanup must not inherit that cancellation.
+type cancellingConsentArtifacts struct {
+	deploy.ArtifactSource
+	cancel context.CancelFunc
+}
+
+func (a cancellingConsentArtifacts) Artifact(p deploy.Platform) ([]byte, string, error) {
+	data, hash, err := a.ArtifactSource.Artifact(p)
+	a.cancel()
+	return data, hash, err
+}
+
+func TestACancelledConsentOpenStillReleasesItsConnection(t *testing.T) {
+	srv := startPasswordSSHServer(t)
+	stand := startFilesStand(t, srv, &askRecorder{value: openPasswordFixturePassword})
+	stand.opener.paneConns = panedriver.New("cancelled-consent-pane", nil)
+	seam := openSeamOver(t, stand)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seam.hosted.remote.source = cancellingConsentArtifacts{ArtifactSource: stubArtifacts(t), cancel: cancel}
+	recordFixtureMode(t, stand, srv, hostmode.Helper)
+	cfg := paneConfig(srv, &askRecorder{value: openPasswordFixturePassword}, "pane-cancelled-consent")
+	_, _, err := seam.hosted.OpenHosted(ctx, cfg, "claim-cancelled-consent")
+	var ask *transport.ErrHelperConsentNeeded
+	if !errors.As(err, &ask) || ctx.Err() == nil {
+		t.Fatalf("open = %v, context = %v, want consent refusal after cancellation", err, ctx.Err())
+	}
+	waittest.WaitForTimeout(t, "cancelled consent open's connection to close", 5*time.Second,
+		func() bool { return srv.liveConns() == 0 })
 }

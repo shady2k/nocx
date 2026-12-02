@@ -36,6 +36,7 @@ import (
 
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -83,6 +84,11 @@ type pwSSHServer struct {
 	// the reference the probe held has to be given back — a held lease that
 	// outlives a failed open is a connection nobody will ever close.
 	refuseShell bool
+	// beforeShellReply and onGlobalRequest let acceptance tests order real
+	// shell and keepalive replies without delaying the transport itself.
+	supervisorClock  hostconn.Clock
+	beforeShellReply func()
+	onGlobalRequest  func(*gossh.Request)
 	// closeOnSFTPWrite closes the whole connection the moment the sftp
 	// subsystem's first packet arrives — a transport lost MID-PUBLISH, and
 	// deterministic: the subsystem handshake has already succeeded, so the
@@ -106,6 +112,12 @@ type pwSSHServer struct {
 	acceptLaunchExec bool
 	// launchExecs is every launch command this host was asked to run, in order.
 	launchExecs []string
+	// onUname, when set, runs once when the platform probe asks its one
+	// question — after authentication and BEFORE the answer. It is the moment
+	// a test can change what the next resolution would say, so that "one open,
+	// one destination" is measurable: a step that resolved again would land
+	// on the new answer, and the fixture would show it.
+	onUname func()
 	// events is what this host was asked to do, in the order it was asked:
 	// `exec:<command>` for a probe, `subsystem:<name>` for a subsystem, and
 	// `launch:<command>` for a launch. One list rather than three, because the
@@ -126,6 +138,7 @@ type pwSSHServer struct {
 	directTargets []string
 
 	mu        sync.Mutex
+	accepts   int
 	passwords []string
 	execs     int
 	// acceptedKey, when set, is a public key this host authenticates: the
@@ -209,8 +222,17 @@ func (s *pwSSHServer) acceptLoop(config *gossh.ServerConfig) {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		s.accepts++
+		s.mu.Unlock()
 		go s.serveConn(conn, config)
 	}
+}
+
+func (s *pwSSHServer) acceptCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepts
 }
 
 func (s *pwSSHServer) serveConn(conn net.Conn, config *gossh.ServerConfig) {
@@ -237,7 +259,18 @@ func (s *pwSSHServer) serveConn(conn net.Conn, config *gossh.ServerConfig) {
 		delete(s.live, sshConn)
 		s.liveMu.Unlock()
 	}()
-	go gossh.DiscardRequests(reqs)
+	s.mu.Lock()
+	onGlobalRequest := s.onGlobalRequest
+	s.mu.Unlock()
+	if onGlobalRequest == nil {
+		go gossh.DiscardRequests(reqs)
+	} else {
+		go func() {
+			for req := range reqs {
+				onGlobalRequest(req)
+			}
+		}()
+	}
 	for newChan := range chans {
 		if newChan.ChannelType() == "direct-tcpip" {
 			// What a jump host serves: the far side connects to a target on
@@ -298,8 +331,8 @@ func (s *pwSSHServer) serveDirectTCPIP(newChan gossh.NewChannel) {
 }
 
 // handleSession answers what the callers of this fixture ask of a far side: the
-// platform probe's pty-less exec, the session's own shell, and — since
-// nocx-50w7p.12 — the `sftp` subsystem the Files panel's lease runs on.
+// platform probe's pty-less exec, the session's own shell, and the install
+// lease's `sftp` subsystem.
 //
 // The requests are handled in THIS goroutine rather than beside the echo loop,
 // because a session serves one of the three and the choice is only known once
@@ -319,6 +352,12 @@ func (s *pwSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request
 				// reached".
 				_ = req.Reply(false, nil)
 				continue
+			}
+			s.mu.Lock()
+			beforeShellReply := s.beforeShellReply
+			s.mu.Unlock()
+			if beforeShellReply != nil {
+				beforeShellReply()
 			}
 			_ = req.Reply(true, nil)
 			s.echoLoop(ch)
@@ -377,6 +416,13 @@ func (s *pwSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request
 			// a directory nobody named.
 			switch m.Command {
 			case remoteprobe.UnameCommand:
+				s.mu.Lock()
+				hook := s.onUname
+				s.onUname = nil
+				s.mu.Unlock()
+				if hook != nil {
+					hook()
+				}
 				_ = req.Reply(true, nil)
 				_, _ = ch.Write([]byte("Linux x86_64\n"))
 			case remoteprobe.HomeCommand, remoteprobe.HomeFallbackCommand:

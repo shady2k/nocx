@@ -29,7 +29,6 @@ import (
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -53,18 +52,25 @@ func (s *blockingSpawner) SpawnSSH(context.Context, helpersession.SSHSpawnReques
 
 // registryOpener is the transport's seam answered by the real registry,
 // exactly as hostedOpeners' remote arm answers it.
-type registryOpener struct{ reg *helperRegistry }
+type registryOpener struct {
+	reg     *helperRegistry
+	binding sshPaneBinding
+}
 
 func (o registryOpener) OpenHosted(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, error) {
-	opened, hold, selected, err := o.reg.openHoldingLease(ctx, cfg, claim)
-	hold.release()
-	return opened, selected, err
+	return o.reg.OpenHosted(context.WithValue(ctx, sshPaneBindingKey{}, o.binding), cfg, claim)
 }
+
+const (
+	traceHost = "host.example"
+	traceUser = "tester"
+	tracePort = 22
+)
 
 type traceResolver struct{ host string }
 
 func (r traceResolver) Resolve(string) (string, *ssh.ConnectConfig, error) {
-	return r.host, &ssh.ConnectConfig{User: "tester", DesiredMode: string(profile.DesiredHelper)}, nil
+	return r.host, helperConnection(traceUser), nil
 }
 
 type traceProvider struct{}
@@ -85,22 +91,22 @@ func TestAFarOpenThatNeverAnswersNamesItsStageAndWhoClosedIt(t *testing.T) {
 		Log:        sl,
 	})
 	t.Cleanup(svc.Close)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc), home: t.TempDir()}
-	store, installs := testConsentStores(t)
-	_, reg := helperGitFactory(provider, stubArtifacts(t), store, installs, sl)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc), home: t.TempDir()}
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, stubArtifacts(t), store, sl)
 	endStandOnCleanup(t, provider, reg)
-	// AFTER endStandOnCleanup, so it runs FIRST (LIFO): the blocked far spawn
-	// must be released before the stand waits for its helper peer to end.
-	t.Cleanup(func() { close(spawner.release) })
 	reg.registry = session.New(appLog, nil)
+	destination := proto.SSHDestination{Host: traceHost, Port: tracePort, User: traceUser}
+	binding := serveFarShellFixture(t, reg, provider, destination)
+	// The blocked spawn must be released before either client is closed.
+	t.Cleanup(func() { close(spawner.release) })
 	pub := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
 	reg.lifecycle = pub
 	reg.tools = &fakeFarTools{}
 
 	rec := diagnostics.NewRecorder()
-	ws := transport.NewWSServer(appLog, reg.registry,
-		transport.WithProfileResolver(traceResolver{host: "host.example:22"}),
-		transport.WithHelperSessionOpener(registryOpener{reg: reg}),
+	ws := newSSHTestWSServer(appLog, reg.registry, traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))},
+		transport.WithHelperSessionOpener(registryOpener{reg: reg, binding: binding}),
 		transport.WithLifecyclePublisher(pub),
 		transport.WithDiagnostics(rec, traceProvider{}),
 	)
@@ -263,22 +269,19 @@ func waitForClosedBy(t *testing.T, rec *diagnostics.Recorder, closer string) {
 	})
 }
 
-// TestAFarOpensRecordNamesTheProbeAndTheInstall is nocx-b3j8r's first defect:
-// the two steps between sign-in and the tool socket had no stage of their own.
-// The probe and the install were invisible inside "dial", and the install was
-// recorded under "authentication" — a record that read "authentication 22 s"
-// over work that had nothing to do with signing in.
-//
-// The assertion is on the RECORD, not on a duration: a slow machine must not
-// be able to hide a stage behind a threshold.
-func TestAFarOpensRecordNamesTheProbeAndTheInstall(t *testing.T) {
+// The completed open names the probe and the per-shell connection hold. It
+// never claims that it installed a helper; the connection's background
+// decision had already found one. Assert on the record, not on durations.
+func TestAFarOpensRecordNamesTheProbeAndTheHold(t *testing.T) {
 	sl := logtest.Slog(t)
 	appLog := log.NewSlogAdapter(sl)
-	stand := startFarStand(t, &recordingSpawner{}, helpersession.ConnectedIdleGrace, func() {})
-	stand.reg.tools = &fakeFarTools{}
-	ws := transport.NewWSServer(appLog, stand.reg.registry,
-		transport.WithProfileResolver(traceResolver{host: "host.example:22"}),
-		transport.WithHelperSessionOpener(registryOpener{reg: stand.reg}),
+	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
+	reg := newTestRegistry(t, provider, seedGrantedDocument(t, t.TempDir(), "SHA256:fake"))
+	reg.tools = &fakeFarTools{}
+	destination := proto.SSHDestination{Host: traceHost, Port: tracePort, User: traceUser}
+	binding := serveFarShellFixture(t, reg, provider, destination)
+	ws := newSSHTestWSServer(appLog, reg.registry, traceResolver{host: net.JoinHostPort(traceHost, strconv.Itoa(tracePort))},
+		transport.WithHelperSessionOpener(registryOpener{reg: reg, binding: binding}),
 	)
 	if err := ws.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -301,8 +304,11 @@ func TestAFarOpensRecordNamesTheProbeAndTheInstall(t *testing.T) {
 	for _, stage := range snap.Recent[0].Stages {
 		seen[stage.Name] = true
 	}
+	if seen[diagnostics.StageInstall] {
+		t.Fatalf("the open's record names an install, which belongs to the background decision: %v", seen)
+	}
 	for _, want := range []string{
-		diagnostics.StageProbe, diagnostics.StageInstall, diagnostics.StageHold,
+		diagnostics.StageProbe, diagnostics.StageHold, diagnostics.StageSpawn,
 	} {
 		if !seen[want] {
 			t.Fatalf("the open's record does not name stage %q; it names %v", want, seen)

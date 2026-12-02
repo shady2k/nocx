@@ -964,7 +964,24 @@ func (s *WSServer) PublishAttemptStarted(_ context.Context, attempt lifecycle.At
 // never started) is the failure the whole notice exists for.
 func (s *WSServer) PublishAttemptClosed(ctx context.Context, attempt lifecycle.AttemptID) {
 	s.discardHeldStop(attempt, undeliveredAttemptClosed)
-	s.publishClosedAttemptHistory(ctx, attempt)
+	if s.lifecyclePub == nil {
+		return
+	}
+	att, ok := s.lifecyclePub.Attempt(attempt)
+	if !ok {
+		return
+	}
+	if lane, ok := ctx.Value(lifecycleWorkKey{}).(lifecycle.LaneID); ok && lane == att.Lane {
+		s.publishClosedAttemptHistory(ctx, attempt)
+		return
+	}
+	done := make(chan struct{})
+	if err := s.submitLifecycleWork(ctx, att.Lane, func(ctx context.Context) {
+		defer close(done)
+		s.publishClosedAttemptHistory(ctx, attempt)
+	}); err == nil {
+		<-done
+	}
 }
 
 // submitHeldStop runs one held Stop's delivery on the signal lane, and the

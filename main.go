@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,6 +49,36 @@ const appName = "nocx"
 // long a window can sit blank before it either has a backend or says why it
 // has not: never a hang, always an answer (design §4).
 const launchTimeout = 45 * time.Second
+
+func desktopAssetOptions() application.AssetOptions {
+	return application.AssetOptions{
+		// The bundled handler also serves /wails/runtime.js.
+		Handler: application.BundledAssetFileServer(assets),
+		Middleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Wails probes for an optional script at startup and loads it
+				// only when the response advertises JavaScript.
+				if r.Method == http.MethodHead && r.URL.Path == "/wails/custom.js" {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				// `frame-ancestors` is the one CSP directive a document may not
+				// deliver from a <meta> element (CSP Level 3 §2.3.1): a browser or
+				// WebView ignores it there, and WebKit reports the refusal as a
+				// console error on every load (nocx-ifn4a). A response header is
+				// where it belongs, so the policy finally applies instead of being
+				// dropped — and only the app document carries it, because every
+				// other response is not a page that can be framed. The rest of the
+				// policy stays in frontend/index.html's <meta>.
+				if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+					w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+				}
+				next.ServeHTTP(w, r)
+			})
+		},
+	}
+}
 
 func main() {
 	// THE WINDOW'S OWN LOG HAS A FILE, BEFORE ANYTHING WRITES A LINE
@@ -108,11 +139,7 @@ func main() {
 	shell := application.New(application.Options{
 		Name:        appName,
 		Description: "A local-first, Warp-style terminal",
-		Assets: application.AssetOptions{
-			// Bundled, not plain: it serves /wails/runtime.js, which the v3
-			// frontend runtime's HTTP transport fetches for every call.
-			Handler: application.BundledAssetFileServer(assets),
-		},
+		Assets:      desktopAssetOptions(),
 		Services: []application.Service{
 			application.NewService(&desktopIdentityService{}),
 			application.NewService(wailsApp),
@@ -379,8 +406,9 @@ type WailsApp struct {
 	// launch — see [coordinator.LaunchProbe] for why that order is forced.
 	probe *coordinator.LaunchProbe
 
-	// updateInfo holds the most recent Check result. Apply takes no
-	// arguments — it applies the update that Check already verified.
+	// updateInfo holds the most recent verified offer. Apply takes a snapshot
+	// under updateMu so a concurrent check cannot replace the chosen artifact.
+	updateMu   sync.Mutex
 	updateInfo *update.UpdateInfo
 
 	// updateInstallPath is chosen with the updater and reused for relaunch.
@@ -1292,7 +1320,9 @@ func (w *WailsApp) CheckForUpdate() (*update.UpdateInfo, error) {
 		w.logger.Warn("update check failed", "error", err)
 		return nil, fmt.Errorf("update check failed: %w", err)
 	}
+	w.updateMu.Lock()
 	w.updateInfo = info
+	w.updateMu.Unlock()
 	return info, nil
 }
 
@@ -1315,9 +1345,8 @@ func (w *WailsApp) SetUpdateChannel(channel string) error {
 	return nil
 }
 
-// ApplyUpdate applies a previously checked update. No arguments —
-// the update info is already verified and held in window state.
-func (w *WailsApp) ApplyUpdate() error {
+// ApplyUpdate applies the verified offer whose ID the renderer accepted.
+func (w *WailsApp) ApplyUpdate(offerID string) error {
 	if w.updater == nil {
 		if w.updatePlacementErr != nil {
 			logUpdateFailure(at(w.logger), "apply", w.updatePlacementErr)
@@ -1325,10 +1354,13 @@ func (w *WailsApp) ApplyUpdate() error {
 		}
 		return errors.New("the updater is not available in this window")
 	}
-	if w.updateInfo == nil {
-		return errors.New("no update available — call CheckForUpdate first")
+	w.updateMu.Lock()
+	info := w.updateInfo
+	w.updateMu.Unlock()
+	if info == nil || offerID == "" || offerID != info.OfferID {
+		return errors.New("the verified update offer changed — check for updates again")
 	}
-	if err := w.updater.Apply(context.Background(), w.updateInfo); err != nil {
+	if err := w.updater.Apply(context.Background(), info); err != nil {
 		// THE ERROR BEHIND THE TOAST (nocx-vh2hr.1.6, nocx-vh2hr.1.12).
 		// The renderer turns this error into "The update could not finish" or
 		// one of its remedies (frontend/src/update-failure.ts); the cause is

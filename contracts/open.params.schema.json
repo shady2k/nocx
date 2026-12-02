@@ -12,15 +12,24 @@
     "xpixel": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "ypixel": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "kind": { "type": "string", "enum": ["local", "ssh"] },
-    "profileId": { "type": "string", "maxLength": 128 },
-    "host": { "type": "string", "maxLength": 253 },
-    "user": { "type": "string", "maxLength": 256 },
-    "shell": { "type": "string", "maxLength": 32 },
-    "desiredMode": {
-      "type": "string",
-      "enum": ["raw", "script", "helper"],
-      "description": "A one-shot integration-method override for THIS open alone (ADR-0069). Set only by a retry after the connect-time ask was answered for a hand-typed ssh session with no saved connection — there is nowhere else to keep the choice, so it rides the very open it answers. Ignored (the resolved connection's own desiredMode governs) once a profileId or a matched saved connection is in play, since the answer for those was written to the connection itself."
+    "restore": {
+      "type": "boolean",
+      "description": "An SSH open restoring a stored pane. An address-only route keeps its own credentials and does not match a saved connection by endpoint."
     },
+    "profileId": { "type": "string", "maxLength": 128 },
+    "host": {
+      "type": "string",
+      "maxLength": 253,
+      "description": "The destination the person chose for a direct-host ssh open: a host name, an IP address, or an ~/.ssh/config alias. The alias is carried AS the alias — its own Port, IdentityFile and IdentitiesOnly are resolved once, where the connection is dialed, never here (nocx-u0yy1)."
+    },
+    "user": { "type": "string", "maxLength": 256 },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "The port the person chose for a direct-host ssh open (Quick Connect's host:port). Absent leaves the port to the destination's own configuration — an alias's Port directive, or ssh's 22. Only a direct-host open may name one: a saved profile's port belongs to the connection."
+    },
+    "shell": { "type": "string", "maxLength": 32 },
     "paneId": {
       "type": "string",
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
@@ -29,6 +38,22 @@
       "type": "string",
       "maxLength": 4096,
       "description": "The directory the pane's program starts in, for a LOCAL open (nocx-ouru5.1.4, the tab menu's Duplicate). A tab the person opens names none: its shell starts wherever an unconfigured local shell starts. A duplicate names the SOURCE pane's own verified report, because a copy standing in another directory is not one. Absent and empty are one answer. A far login shell cannot be moved, so an ssh open carrying one is refused rather than handed a value nothing acts on."
+    },
+    "park": {
+      "description": "The attached local session incarnation that a hosted SSH open parks under the new session.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "instanceId", "sessionEpoch"],
+      "properties": {
+        "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+        "instanceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+        "sessionEpoch": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "typedOptions": {
+      "description": "Option words from a typed interactive SSH login, bounded by the open request frame budget. An empty array still selects the typed path.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
     },
     "parent": {
       "type": ["object", "null"],
@@ -40,5 +65,38 @@
         "sessionEpoch": { "type": "integer", "minimum": 1 }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["restore"], "properties": { "restore": { "const": true } } },
+      "then": { "required": ["kind", "paneId"], "properties": { "kind": { "const": "ssh" } } }
+    },
+    {
+      "if": { "required": ["typedOptions"] },
+      "then": {
+        "required": ["host", "park"],
+        "properties": { "host": { "minLength": 1 } },
+        "not": { "required": ["profileId"] }
+      }
+    },
+    {
+      "if": { "required": ["park"] },
+      "then": {
+        "required": ["kind", "paneId"],
+        "properties": { "kind": { "const": "ssh" } }
+      }
+    },
+    {
+      "description": "A port belongs to a direct-host destination: the caller chose it for the host it named. A saved connection's port is part of the connection, and a local session has no destination at all. The test is the presence of the KEY, so `profileId: \"\"` beside a port is refused too — an empty id is still the caller naming a profile branch.",
+      "if": { "required": ["port"] },
+      "then": {
+        "required": ["kind", "host"],
+        "properties": {
+          "kind": { "const": "ssh" },
+          "host": { "minLength": 1 }
+        },
+        "not": { "required": ["profileId"] }
+      }
+    }
+  ]
 }

@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -88,7 +89,7 @@ func dialFSFixture(t *testing.T, rc *RealClient, srv *fsTestServer) *gossh.Clien
 		Auth:            []gossh.AuthMethod{gossh.PublicKeys(srv.userSigner)},
 		HostKeyCallback: gossh.FixedHostKey(srv.hostSigner.PublicKey()),
 	}
-	gclient, err := (&dialer{client: rc}).dialDirect(context.Background(), srv.addr, gcfg, srv.addr, "test")
+	gclient, err := (&dialer{client: rc}).dialDirect(context.Background(), srv.addr, gcfg, srv.addr, "test", nil, &atomic.Bool{})
 	if err != nil {
 		t.Fatalf("dial the fixture: %v", err)
 	}
@@ -123,7 +124,7 @@ func sftpStreamOver(t *testing.T, gclient *gossh.Client, srv *fsTestServer) io.R
 // install left) is removed wholesale, while the shell bundle's files beside
 // it survive — the capability's remit is the helper tree alone (D25).
 func TestUninstallHelper_RemovesTheWholeTreeAndNothingElse(t *testing.T) {
-	srv := startFSTestServer(t, fsModeReal)
+	srv := startFSTestServer(t)
 	rc := fsTestClient(t, srv)
 
 	root := filepath.Join(srv.rootDir, ".nocx", "helper")
@@ -196,7 +197,7 @@ func TestUninstallHelper_RemovesTheWholeTreeAndNothingElse(t *testing.T) {
 // by closing the session underneath it — the way a helper ending a channel ends
 // it — and the lease must report the loss rather than going quiet.
 func TestAnInstallLeaseOverAStreamEndsWhenItsStreamEnds(t *testing.T) {
-	srv := startFSTestServer(t, fsModeReal)
+	srv := startFSTestServer(t)
 	rc := fsTestClient(t, srv)
 	stream := helperStreamTo(t, rc, srv)
 

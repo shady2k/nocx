@@ -56,6 +56,7 @@ type Client struct {
 	cfg  Config
 	log  *slog.Logger
 
+	protocol   string
 	nonce      string
 	instanceID string
 
@@ -114,14 +115,22 @@ type Client struct {
 	// three name different things, are ended by different ops, and one entry
 	// keyed by another's identity is how a `close` becomes an `unlease`.
 	probeLeases map[proto.LeaseID]*ProbeLease
-	nextID      uint64
-	lost        bool
+	// fsWatches holds the handlers this coordinator registered for the fs
+	// service's `changed` notifications, keyed by the watch id it minted
+	// (watch.go). A fourth map rather than a reuse of any above for the reason
+	// the others are separate: an fs watch id and a probe lease id are
+	// different identities on the same wire, and one map would make one a
+	// possible key for the other.
+	fsWatches map[string]fsHandler
+	nextID    uint64
+	lost      bool
 
 	done      chan struct{}
 	hsCh      chan error
 	waitCh    chan waitResult
 	doneOnce  sync.Once
 	closeOnce sync.Once
+	closeErr  error
 	// closed is this SIDE ending the client, which is deliberately not the same
 	// event as done: Done reports transport loss and never closes on Close, so a
 	// watcher keyed on it alone would outlive every client the coordinator
@@ -152,9 +161,11 @@ type chunkStream struct {
 	buf        []byte
 }
 
-// InstanceID is the helper's self-issued instance id from the hello-ok
-// (D15): recorded and unused, reserved for a later reattach.
+// InstanceID is the helper's self-issued instance ID from hello-ok (D15).
 func (c *Client) InstanceID() string { return c.instanceID }
+
+// BuildHash is the content hash verified during the hello.
+func (c *Client) BuildHash() string { return c.cfg.ExpectHash }
 
 // PeerProcess is a carrier that can name the process at its other end. Only a
 // socket can: it was dialed, so the kernel stamped the peer, while an exec
@@ -270,17 +281,9 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 		return fmt.Errorf("%w: helper: write request: %v", ErrLost, err)
 	}
 
+	var resp proto.Response
 	select {
-	case resp := <-ch:
-		if resp.Error != nil {
-			return &RefusalError{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
-		}
-		if out != nil && len(resp.Result) > 0 {
-			if err := json.Unmarshal(resp.Result, out); err != nil {
-				return fmt.Errorf("helper: result: %w", err)
-			}
-		}
-		return nil
+	case resp = <-ch:
 	case <-ctx.Done():
 		// The caller gave up on the answer. Tell the helper, so the work
 		// actually stops on the remote host (D10) — abandoning the wait
@@ -290,8 +293,23 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 		c.Cancel(id)
 		return ctx.Err()
 	case <-c.done:
-		return fmt.Errorf("%w: %v", ErrLost, c.lostErr)
+		// A draining helper can close immediately after its last answer.
+		// Prefer the answer the read pump has already delivered.
+		select {
+		case resp = <-ch:
+		default:
+			return fmt.Errorf("%w: %v", ErrLost, c.lostErr)
+		}
 	}
+	if resp.Error != nil {
+		return &RefusalError{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
+	}
+	if out != nil && len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, out); err != nil {
+			return fmt.Errorf("helper: result: %w", err)
+		}
+	}
+	return nil
 }
 
 // Cancel sends a TypeCancel frame naming the request. Whether the helper
@@ -318,8 +336,27 @@ func (c *Client) Cancel(id uint64) {
 // happens: this call, or the loss (endLane, which lose reaches). The two are
 // one act and one once — a caller's Close after a loss closes nothing twice.
 func (c *Client) Close() error {
-	c.endLane()
-	return nil
+	return c.endLane()
+}
+
+// CloseConfirmed closes the SSH carrier and requires its close acknowledgement.
+// In particular, a locally closed or lost byte stream does not prove that
+// the remote SSH channel closed. The channel ID stays available for retries.
+func (c *Client) CloseConfirmed(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if lane, ok := c.conn.(*LaneConn); ok {
+		if err := CloseLaneConfirmed(ctx, lane); err != nil {
+			return err
+		}
+		c.closeOnce.Do(func() {
+			c.stopLossWatch()
+			c.cancelReverse()
+		})
+		return nil
+	}
+	return c.endLane()
 }
 
 // endLane ends the lane this client rides, once, whichever of the two ends
@@ -340,7 +377,7 @@ func (c *Client) Close() error {
 // ci-linux's stand leak caught: the fake helper process behind the lane was
 // still serving after every test had ended, because nothing ever closed the
 // lane the test's lost client rode.
-func (c *Client) endLane() {
+func (c *Client) endLane() error {
 	c.closeOnce.Do(func() {
 		// Closing ends the connection, which is the end of every reverse
 		// handler's lifetime too (reverse.go). Cancelled here as well as in
@@ -355,8 +392,9 @@ func (c *Client) endLane() {
 		// process (nocx-1ebrs.66.1.29: 81 of them on ci-linux, 121 with
 		// nocx_local_ssh).
 		c.stopLossWatch()
-		_ = c.conn.Close()
+		c.closeErr = c.conn.Close()
 	})
+	return c.closeErr
 }
 
 // stopLossWatch ends the goroutine Dial started to watch this lane's loss. It
@@ -424,6 +462,10 @@ func (c *Client) lose(reason error) {
 		// The parked ends go with them, for the same reason: nothing can claim
 		// a stream on a wire that is gone.
 		c.parkedEnds = make(map[proto.ChannelID]parkedEnd)
+		// Watch handlers do not outlive the connection either: the watches they
+		// belong to are re-subscribed on the next one, and a handler left here
+		// would be a subscription to a wire that no longer exists.
+		c.fsWatches = make(map[string]fsHandler)
 		c.mu.Unlock()
 		close(c.done)
 		for _, s := range channels {
@@ -454,7 +496,7 @@ func (c *Client) lose(reason error) {
 		// what a lane left open behind a lost client costs). LAST, so a
 		// reader released above cannot meet a carrier that is already closed
 		// and read that as a second, unexplained end.
-		c.endLane()
+		_ = c.endLane() // The client already reports the transport loss.
 	})
 }
 
@@ -512,6 +554,12 @@ func (c *Client) sessionNotify(payload []byte) {
 		return
 	}
 	switch n.Service {
+	case proto.ServiceFS:
+		// The fs service's one event: a watched directory's digest moved
+		// (watch.go). Routed by id, because the id is what the caller minted
+		// and the only thing that says which subscription this belongs to.
+		c.fsChanged(raw)
+		return
 	case proto.ServiceSSH:
 		// The ssh service's events: a proxied channel's remote end is gone, a
 		// connection arrived on a listener this coordinator asked for, and a
@@ -525,6 +573,8 @@ func (c *Client) sessionNotify(payload []byte) {
 			c.forwardedTCPIP(raw)
 		case proto.EventForwardClosed:
 			c.forwardClosed(raw)
+		case proto.EventConnectionState:
+			c.connectionState(raw)
 		}
 		return
 	case proto.ServiceSession:

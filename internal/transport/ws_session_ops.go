@@ -74,6 +74,9 @@ import (
 // request exactly once, on whichever goroutine settles the op (the read loop
 // for a superseded op, the lane worker for an applied or cancelled one).
 type resizeOp struct {
+	rx         *sessionRx
+	generation uint64
+	owner      *connState
 	// reported is the geometry the CLIENT measured. It is not the size the
 	// session will take: the session decides that (session.Size,
 	// nocx-eidfb.1), and what it decided is read back off the session after
@@ -352,6 +355,18 @@ func (l *sessionLane) apply(sess session.Session, op *resizeOp) error {
 		}
 		return errResizeCancelled
 	}
+	if op.rx != nil {
+		if !op.rx.lockActive(op.generation) {
+			return errResizeCancelled
+		}
+		defer op.rx.activityMu.RUnlock()
+	}
+	if op.owner != nil {
+		current, held := op.owner.get(sess.ID())
+		if !held || current != sess {
+			return errResizeCancelled
+		}
+	}
 	err := sess.Resize(l.ctx, op.reported)
 	if err == nil && l.resized != nil {
 		// The size the session TOOK, not the one the client reported: the
@@ -418,8 +433,10 @@ func (s *WSServer) laneFor(sid session.ID, sess session.Session) *sessionLane {
 // one means the session's close was admitted, so there is no channel left to
 // give a size to. Warning on either would report a terminal at the wrong grid
 // on every ordinary attach in which the client resized before this applied.
-func (s *WSServer) takeSize(sid session.ID, sess session.Session, reported session.Size) {
+func (s *WSServer) takeSize(rx *sessionRx, sess session.Session, reported session.Size) {
+	sid := sess.ID()
 	op := &resizeOp{
+		rx: rx, generation: rx.parkingGeneration.Load(),
 		reported: reported,
 		done: func(err error) {
 			if err == nil || errors.Is(err, errResizeSuperseded) || errors.Is(err, errResizeCancelled) {

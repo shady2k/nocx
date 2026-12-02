@@ -35,10 +35,11 @@ import {
 } from './unresolved-redactions'
 import type { SubmitPlan } from './submit'
 import type { ModelChipState } from './agent-readiness'
+import { ModelPicker, type ModelPickerOptions } from './model-picker'
 import { cwdLabel } from './cwd-label'
 import { createButton } from './ui/button-element'
 import { createIconButton } from './ui/icon-button-element'
-import { ArrowRightIcon, iconElement } from './ui/icons'
+import { ArrowRightIcon, ChevronDownIcon, iconElement } from './ui/icons'
 import { createComposerFrame, type ComposerFrameHandle } from './ui/composer-frame'
 import { markShellCommand } from './ui/shell-command'
 import {
@@ -240,24 +241,13 @@ export class CommandEditor {
    *  popover (nocx-atyf.2). */
   private recoveryChip: HTMLButtonElement
   private _recoveryOnClick: (() => void) | null = null
-  /** The model chip pair (nocx-rikz5): the endpoint that will answer and
-   *  the model it will answer with, or — when the answering role does not
-   *  resolve — one chip carrying the rung of the ladder the person is on.
-   *  Buttons, because they are controls: a chip that navigates must be
-   *  reachable by keyboard, and `recoveryChip` above is the precedent.
-   *  Hidden until setModelChip is called with a state, so the row's height
-   *  never moves (nocx-6c546). */
-  private modelEndpointChip: HTMLButtonElement
-  private modelChip: HTMLButtonElement
-  /** Where each chip goes when clicked. STORED rather than captured in a
-   *  closure: the chips' meaning changes with every state while the
-   *  listeners are permanent. Re-adding a listener per state change is how
-   *  one click ends up firing three times. */
-  private _modelChipTargets: {
-    endpoint: 'endpoints' | 'roles' | null
-    model: 'endpoints' | 'roles' | null
-  } = { endpoint: null, model: null }
-  private _onModelChipClick: ((page: 'endpoints' | 'roles') => void) | null = null
+  private readonly modelChip: HTMLButtonElement
+  private readonly modelChipLabel = document.createElement('span')
+  private readonly modelChipChevron = iconElement(ChevronDownIcon)
+  private readonly modelPicker: ModelPicker
+  private readonly newChatButton: HTMLButtonElement
+  private modelActions: (ModelPickerOptions & { newChat: () => Promise<void> }) | null = null
+  private repairModel = false
   /** Where the pending command would land: the SAME string the block header
    *  shows (routed from locationLine, never derived a second way). Empty
    *  for a local session, where the absence of a chip is the information. */
@@ -420,24 +410,6 @@ export class CommandEditor {
     this.recoveryChip.dataset.control = 'recovery'
     this.recoveryChip.style.display = 'none'
 
-    // The model that will answer, and the way to change it (nocx-rikz5).
-    // Hidden until setModelChip is called with a state, so the row never
-    // grows on its own; the row's height is fixed regardless (nocx-6c546,
-    // nocx-i4h04).
-    this.modelEndpointChip = createButton({
-      label: '',
-      variant: 'ghost',
-      size: 'sm',
-      truncate: true,
-      mono: true,
-      onClick: () => {
-        const page = this._modelChipTargets.endpoint
-        if (page) this._onModelChipClick?.(page)
-      },
-    })
-    this.modelEndpointChip.dataset.control = 'model-endpoint'
-    this.modelEndpointChip.style.display = 'none'
-
     this.modelChip = createButton({
       label: '',
       variant: 'ghost',
@@ -445,12 +417,27 @@ export class CommandEditor {
       truncate: true,
       mono: true,
       onClick: () => {
-        const page = this._modelChipTargets.model
-        if (page) this._onModelChipClick?.(page)
+        if (this.repairModel) this.modelActions?.openSettings()
+        else void this.modelPicker.toggle()
       },
     })
     this.modelChip.dataset.control = 'model'
+    this.modelChip.dataset.trailingIcon = 'true'
+    this.modelChipLabel.className = 'ui-button__label'
+    this.modelChip.append(this.modelChipLabel, this.modelChipChevron)
     this.modelChip.style.display = 'none'
+    this.modelPicker = new ModelPicker(this.root, this.modelChip)
+    this.newChatButton = createButton({
+      label: '',
+      variant: 'ghost',
+      size: 'sm',
+      onClick: () => {
+        const actions = this.modelActions
+        if (actions) void actions.newChat().catch(actions.reportError)
+      },
+    })
+    this.newChatButton.dataset.control = 'new-chat'
+    this.newChatButton.style.display = 'none'
 
     // The grant control: the editor owns the element and its place;
     // GrantController owns everything it says (nocx-5u3oz.13).
@@ -465,7 +452,7 @@ export class CommandEditor {
     this.grantChip.dataset.control = 'grant'
     this.grantChip.style.display = 'none'
 
-    this.controls.append(this.recoveryChip, this.modelEndpointChip, this.modelChip, this.grantChip)
+    this.controls.append(this.recoveryChip, this.modelChip, this.newChatButton, this.grantChip)
     this.chrome.append(this.context, this.controls)
 
     // The kit card + field (ui/composer-frame.ts, spec §4): the outer inset
@@ -694,76 +681,38 @@ export class CommandEditor {
     this.recoveryChip.textContent = label
   }
 
-  /** Where a model chip's click goes. Installed once by the host; the
-   *  chips themselves carry no destination — they read the slot the last
-   *  setModelChip wrote. */
-  onModelChipClick(handler: (page: 'endpoints' | 'roles') => void): void {
-    this._onModelChipClick = handler
+  configureModelPicker(actions: ModelPickerOptions & { newChat: () => Promise<void> }): void {
+    this.modelActions = actions
+    this.modelPicker.configure(actions)
   }
 
-  /**
-   * The model chip's ONE writer (nocx-rikz5). Null hides both of ITS chips —
-   * the endpoint and the model — which is the state a Run target is in, where
-   * no model answers anything and a chip claiming one would be decoration.
-   * The grant chip beside them is not this writer's: GrantController owns its
-   * visibility (nocx-a7mw7.5), and naming it here again would be the second
-   * owner that rule removed.
-   */
-  setModelChip(state: ModelChipState | null): void {
-    this._modelChipTargets = { endpoint: null, model: null }
-    if (state === null) {
-      this.modelEndpointChip.style.display = 'none'
-      this.modelChip.style.display = 'none'
-      return
+  setModelChip(state: ModelChipState | null, chatActive = false, busy = false): void {
+    this.newChatButton.style.display = state && chatActive ? '' : 'none'
+    this.newChatButton.textContent = t('editor.model.newChat', 'New chat')
+    this.newChatButton.disabled = busy
+    this.modelChip.style.display = state ? '' : 'none'
+    if (!state) this.modelPicker.close()
+    if (!state) return
+    this.repairModel = state.kind === 'action' && !state.canChoose && state.page !== null
+    const canChoose = state.kind === 'ready' || state.canChoose === true
+    this.modelChip.disabled = busy || (!canChoose && !this.repairModel)
+    const label = state.kind === 'ready' ? `${state.agentId} · ${state.model}` : state.text
+    this.modelChip.title = label
+    this.modelChipLabel.textContent = label
+    this.modelChipChevron.style.display = canChoose ? '' : 'none'
+    if (canChoose) {
+      this.modelChip.setAttribute('aria-haspopup', 'dialog')
+    } else {
+      this.modelPicker.close()
+      this.modelChip.removeAttribute('aria-haspopup')
     }
-    if (state.kind === 'ready') {
-      this._modelChipTargets = { endpoint: 'endpoints', model: 'roles' }
-      this.modelEndpointChip.disabled = false
-      this.modelEndpointChip.style.display = ''
-      this.modelEndpointChip.textContent = state.endpoint
-      this.modelEndpointChip.title = state.endpoint
-      this.modelEndpointChip.setAttribute(
-        'aria-label',
-        t('editor.chip.endpoint', 'Answers with {endpoint}. Open Endpoints.', {
-          endpoint: state.endpoint,
-        }),
-      )
-      // The id is long and must not wrap: a wrapped chip is the layout
-      // shift the row's single height exists to prevent. The CSS truncates
-      // it; the title and the accessible name carry the whole value, so
-      // nothing a person needs is only in the ellipsis.
-      this.modelChip.disabled = false
-      this.modelChip.style.display = ''
-      this.modelChip.textContent = state.model
-      this.modelChip.title = state.model
-      this.modelChip.setAttribute(
-        'aria-label',
-        t('editor.chip.model', 'Answers with the model {model}. Open Roles.', {
-          model: state.model,
-        }),
-      )
-      return
-    }
-    // An action rung. A rung with no destination ('unavailable') is not a
-    // control: a button that leads nowhere invites a click that does
-    // nothing, which reads as the app being broken rather than the store
-    // being unreadable. `disabled` is reset on the way OUT of that state
-    // too (the ready branch above) — a chip that stayed dead after the
-    // store came back would be the same defect with a longer fuse.
-    this._modelChipTargets = { endpoint: null, model: state.page }
-    this.modelEndpointChip.style.display = 'none'
-    this.modelChip.disabled = state.page === null
-    this.modelChip.style.display = ''
-    this.modelChip.textContent = state.text
-    this.modelChip.title = state.text
-    // No "Opens settings." when nothing opens: the accessible name may not
-    // promise an action the chip does not have.
     this.modelChip.setAttribute(
       'aria-label',
-      state.page === null
-        ? state.text
-        : t('editor.chip.opensSettings', '{text}. Opens settings.', { text: state.text }),
+      this.repairModel
+        ? t('editor.chip.opensSettings', '{text}. Opens settings.', { text: label })
+        : label,
     )
+    this.modelPicker.setCurrent(state.kind === 'ready' ? (state.modelId ?? '') : null)
   }
 
   private readonly onFocusIn = (): void => {
@@ -1077,6 +1026,7 @@ export class CommandEditor {
     // (nocx-1ebrs.32): a key consumed further down reads as "does nothing" from
     // outside, and this line is what says whether the composer ever saw it.
     logKeydown('composer', e)
+    if (e.key === 'Escape' && e.defaultPrevented) return
     // IME in progress: the composition owns the key stream, and CM6 handles
     // composition itself. Interpreting a composing Enter as submit or a
     // composing Ctrl-C as interrupt would destroy the composition (spec
@@ -1563,6 +1513,7 @@ export class CommandEditor {
    * back at its prompt inside the grace.
    */
   hide(): void {
+    this.modelPicker.close()
     this._inputActive = false
     this.view.contentDOM.blur()
     this.root.removeAttribute('inert')
@@ -1605,6 +1556,7 @@ export class CommandEditor {
   }
 
   dispose(): void {
+    this.modelPicker.destroy()
     // The arbiter outlives the overlay it points at otherwise; a closed tab
     // must not keep consuming keys through a dead closure.
     this.keyArbiter = null

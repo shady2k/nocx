@@ -19,6 +19,20 @@ const DefaultMaxLineBytes = 4 << 20
 
 var ErrCancelled = errors.New("the turn was cancelled")
 
+// ErrTurnNotRunning refuses a person's message that has no turn to land in —
+// the turn ended, was cancelled, or has not reached the agent yet.
+var ErrTurnNotRunning = errors.New("harness: the turn is not running")
+
+// ErrNotSteerable refuses a person's message when the agent's own protocol has
+// no steering: the message cannot be delivered into a turn already under way.
+var ErrNotSteerable = errors.New("harness: this agent does not take a message while it answers")
+
+// ErrSteerNotTaken is what a person's message gets when the turn could not take
+// it: the turn ended, was cancelled, or the agent did not accept it within the
+// turn's own bound. The message is not lost — it becomes the conversation's
+// next question (ADR-4khgzeyp decision 3).
+var ErrSteerNotTaken = errors.New("harness: the turn did not take the message")
+
 type TurnError struct{ Reason string }
 
 func (e *TurnError) Error() string { return e.Reason }
@@ -27,7 +41,13 @@ func (e *TurnError) Error() string { return e.Reason }
 // process incarnation. The actor owns command execution and response matching.
 type Protocol interface {
 	Start(context.Context, TurnSpec) (Launch, error)
-	NewCodec(SessionInfo) Codec
+	NewCodec(SessionInfo, Launch) Codec
+}
+
+// turnFailureObserver lets a protocol retire stale discovery after a failed
+// launch or a provider failure. The actor calls it before publishing the terminal.
+type turnFailureObserver interface {
+	TurnFailed(ctx context.Context, reason string, beforePrompt bool)
 }
 
 // SessionInfo identifies one process incarnation within a conversation.
@@ -44,8 +64,29 @@ type Codec interface {
 	Setup() []Step
 	BeginTurn(TurnSpec) []Step
 	CancelSequence() []Command
+	// SteerCommand is the command that carries a person's message into the
+	// turn already running. ok is false when the agent's protocol has no
+	// steering, and the actor refuses the message rather than writing a
+	// command the agent cannot read (ADR-anntnxdj decision 4).
+	SteerCommand(text string) (Command, bool)
 	Encode(id string, command Command) ([]byte, error)
 	Decode(line []byte) (Decoded, error)
+}
+
+// SteerRecovery is the optional codec capability of reading back the person's
+// messages a cancel dropped. The agent's own queue is the authority — pi's
+// clear_queue answers with the steering texts it removed — so the connector
+// decodes them rather than the actor guessing from timing (ADR-4khgzeyp
+// decision 3). ok is false for a response that is not such an answer.
+type SteerRecovery interface {
+	DroppedSteers(payload any) (texts []string, ok bool)
+	// QueueClear is the command that asks the agent what it still holds for
+	// steering, and whose answer DroppedSteers reads. A turn that ends with a
+	// message whose delivery is unknown asks this once, so the message is
+	// settled by the agent's own answer rather than by the actor's guess — and
+	// so nothing left in the agent's queue leaks into the next turn
+	// (ADR-4khgzeyp decision 3).
+	QueueClear() Command
 }
 
 // Step is a response-dependent command. Check may inspect the matched response
@@ -53,6 +94,9 @@ type Codec interface {
 // step must set Barrier: its matched response fences output from the previous
 // turn before any new turn events are admitted. Only the final step sets Prompt.
 type Step struct {
+	// Model reports the model resolved by a successful response check.
+	Model func() string
+
 	Command Command
 	Check   func(any) error
 	Barrier bool
@@ -69,13 +113,19 @@ type Response struct {
 	Payload any
 }
 type Decoded struct {
+	// Outcome is the latest accumulated turn facts, including completed model calls.
+	// The actor retains them if it must publish a terminal without the agent's terminal.
+	Outcome  *Outcome
 	Events   []Event
 	Response *Response
 }
 type Launch struct {
-	Argv []string
-	Env  []string
-	Dir  string
+	// PromptPath names the private system-prompt file owned by this launch.
+	// Connectors that use a prompt file pass this exact path to their codec.
+	PromptPath string
+	Argv       []string
+	Env        []string
+	Dir        string
 	// Cleanup releases launch resources after spawn failure or process teardown.
 	// The actor calls it once; it must tolerate resources already consumed by the child.
 	Cleanup func() error

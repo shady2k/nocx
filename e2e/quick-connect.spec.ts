@@ -1,4 +1,4 @@
-import { appReadyForInput, test, expect, type Page } from './harness'
+import { appReadyForInput, promptReady, test, expect, type Page } from './harness'
 
 const MORE = '[aria-label="More"]'
 const MENU_ITEM = '.ui-context-menu__item'
@@ -57,11 +57,11 @@ test.describe('quick-connect picker', () => {
   test('Escape closes the picker and restores focus to the prompt', async ({ page }) => {
     await page.goto('/')
     await expect(page.locator('.nocx-tab')).toHaveCount(1)
-    await appReadyForInput(page)
+    await promptReady(page)
 
     // Open the picker from the strip's menu.
     await openQuickConnect(page)
-    await expect(page.locator(QUICK_CONNECT_SEARCH)).toBeVisible()
+    await expect(page.locator(QUICK_CONNECT_SEARCH)).toBeFocused()
 
     // Press Escape to close.
     await page.keyboard.press('Escape')

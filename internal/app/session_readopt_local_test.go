@@ -57,7 +57,15 @@ func TestAReplacingCoordinatorTakesALiveLocalSessionBackOverTheConnectionItAsked
 	defer cancel()
 
 	first := bootLocalAppOn(t, src)
-	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{Cols: 80, Rows: 24})
+	// THE PANE EVERY REAL OPEN NAMES. Since the open order landed
+	// (nocx-oalo1.8.3.1) a carried-over row with no pane is never resumed —
+	// it may be a hidden candidate — so an acceptance about taking a session
+	// BACK has to open the shape the renderer opens: a tab whose first pane
+	// exists, and a session that is that pane's pipe.
+	paneID := createPaneOverTheWire(t, first)
+	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{
+		PaneID: paneID, Cols: 80, Rows: 24,
+	})
 	if err != nil {
 		t.Fatalf("opening a local pane through the shipped opener: %v", err)
 	}
@@ -168,7 +176,7 @@ func TestALocalSessionAnotherCoordinatorIsHoldingIsLeftToIt(t *testing.T) {
 	// A second coordinator's pass, over the same endpoint. Nothing of the
 	// holder is touched: the pass reads the binding a previous incarnation
 	// left and acts on what it finds.
-	other := newCoordinator(t, &fakeLaneProvider{})
+	other := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	adopter := &stubAdopter{}
 	pass := &readoptPass{
 		registry: other.reg, adopter: adopter,
@@ -245,4 +253,29 @@ func TestAReattachedPanesScreenIsReadFromTheDaemonThatHoldsIt(t *testing.T) {
 	if handle.Session != sid {
 		t.Fatalf("the frame is asked for session %s, want %s", handle.Session, sid)
 	}
+}
+
+// createPaneOverTheWire makes the durable tab-and-pane chain the renderer
+// creates before it asks for a shell, and answers the pane id. It is the
+// product's own path (workspaces.create) rather than a store write, so a test
+// that then opens a session with this pane is opening what a person's window
+// opens.
+func createPaneOverTheWire(t *testing.T, a *App) string {
+	t.Helper()
+	const (
+		workspaceID = "0198f2b0-0000-7000-8000-0000000000c1"
+		tabID       = "0198f2b0-0000-7000-8000-0000000000b1"
+		paneID      = "0198f2b0-0000-7000-8000-0000000000b2"
+	)
+	conn := dialAppWS(t, a)
+	defer func() { _ = conn.Close() }()
+	resp := callAppWS(t, conn, "workspaces.create", map[string]any{
+		"id": workspaceID, "name": "restart-acceptance", "position": 0,
+		"firstTab":  map[string]any{"id": tabID, "position": 0, "layout": "row"},
+		"firstPane": map[string]any{"id": paneID, "cwd": "/", "kind": "local", "sizeShare": 1},
+	}, 1)
+	if resp.Error != nil {
+		t.Fatalf("creating the pane an open names: %+v", resp.Error)
+	}
+	return paneID
 }

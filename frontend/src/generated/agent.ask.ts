@@ -41,7 +41,7 @@ export interface AgentAsk {
    */
   replayed: boolean
   /**
-   * The model id that answered — the answering role's pair, pinned into the run's facts at ask time (RunFacts.Model, bead nocx-e6kn2). Always present on a result: an ask whose role could not resolve is a refusal, never a result. The renderer shows this beside every answer, so a person can always tell which model answered.
+   * The conversation's pinned model id, or an empty string for an unpinned conversation. The actor's actual model is reported in the terminal agent.runState and persisted in the run facts.
    */
   model: string
 }

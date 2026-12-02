@@ -41,7 +41,6 @@ import (
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	nocxlog "github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -229,15 +228,9 @@ func pipeOpenedAt(mine *client.SessionEntry, fallback time.Time) time.Time {
 // hosts that were fine.
 const readoptAttemptTimeout = 15 * time.Second
 
-// readoptConsentRefusal is why a carried-over session's machine was not asked
-// about it, in the two words the resolver actually answered.
-//
-// UNANSWERED IS NOT THE SAME AS DECLINED, and since ADR-0105 a connection whose
-// delivery mode is `helper` can be either: a machine nobody has answered for
-// resolves to ConsentRequired rather than to the helper, so a restart after an
-// upgrade meets sessions whose machine has simply never been asked. The old
-// sentence — "this machine no longer consents" — would have said the opposite
-// of what happened to every one of them.
+// readoptConsentRefusal reports only the machine's consent decision. The
+// host's integration method governs new openings and helper panels, not a live
+// shell being re-adopted (ADR-727g63tr §1).
 func readoptConsentRefusal(outcome Outcome, host string) string {
 	if outcome == ConsentRequired {
 		return "nocx has not been told whether it may use its helper on " + host +
@@ -245,6 +238,37 @@ func readoptConsentRefusal(outcome Outcome, host string) string {
 	}
 	return "this machine no longer consents to the nocx helper"
 }
+
+// readoptMachineConsent is shared by staging and live re-adoption so they make
+// the same machine-keyed decision. Empty fingerprints retain the existing
+// behavior: there is no machine consent lookup to perform.
+func readoptMachineConsent(reg *helperRegistry, p content.PendingSession) string {
+	if reg == nil || reg.consent == nil || p.Fingerprint == "" {
+		return ""
+	}
+	resolver := newResolver(withStore(reg.consent), withHelperArtifactAvailable(true))
+	if got := resolver.forMachine(Machine{Fingerprint: p.Fingerprint}); got != DesiredHelper {
+		return readoptConsentRefusal(got, p.Host)
+	}
+	return ""
+}
+
+// resumable answers whether a carried-over row is a shell this coordinator may
+// take back: one that records the pane it was the pipe of.
+//
+// A SESSION NOBODY SHOWED IS NOT RESUMED (design §5.2, nocx-oalo1.8.3). A row
+// with no pane is either a hidden candidate of an open order that died, or a
+// shell a quiet swap replaced; neither was ever a pane's shell, and taking one
+// back would recreate a race nobody is running — two sessions for one pane,
+// one of them with no surface. The pane's own winner is the row that carries
+// it, and that one IS restored with its cursor. Answering no inventory for the
+// rest leaves their verdict `unknown`, which is honest: nobody has decided
+// their fate, and the age bound is what eventually removes them.
+//
+// A CLAIM IS NOT A SESSION. A durable spawn claim records the pane it is about
+// but no generation, because it names a request rather than an id space; nobody
+// can be asked whether it exists, so it is never resumed.
+func resumable(p content.PendingSession) bool { return p.PaneID != "" && p.Generation != "" }
 
 // Readopt is one attempt for one carried-over session.
 // stageReadopt prepares the registry-owned remote helper channel for one pending
@@ -265,23 +289,118 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 	if account := accountFromOptions(opts); host != p.Host || account != p.Account {
 		return fmt.Errorf("the saved connection no longer resolves to the host and account holding this session")
 	}
-	if rp.registry.consent != nil && p.Fingerprint != "" {
-		resolver := newResolver(withStore(rp.registry.consent), withHelperArtifactAvailable(true))
-		if got := resolver.Resolve(Machine{Fingerprint: p.Fingerprint, Mode: profile.DesiredMode(cfg.DesiredMode)}); got != DesiredHelper {
-			return errors.New(readoptConsentRefusal(got, p.Host))
-		}
+	if refusal := readoptMachineConsent(rp.registry, p); refusal != "" {
+		return errors.New(refusal)
 	}
-	f := &sessionFactory{
-		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account,
-		opts:    opts,
+	f := &hostedShellBinding{
+		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account, fp: p.Fingerprint,
+		opts:    append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{dir: path.Dir(p.HelperCommand), generation: p.Generation, command: p.HelperCommand},
 	}
 	return rp.registry.stageReadoptHelper(ctx, f)
 }
 
+// CloseClaimedSession asks this machine's daemon whether the request a durable
+// claim recorded is over, at the generation the claim named (nocx-oalo1.8.7,
+// design §5.2).
+//
+// IT IS AN OPTIONAL HALF OF THE READOPTER rather than a fourth answer on it:
+// the readopter answers questions about SESSIONS, and a claim is the row that
+// exists because no session id was ever learned. A readopter with no local
+// route has nothing to ask on this machine's behalf and says so with unknown,
+// which leaves the claim standing — the same conservative answer every other
+// failure produces.
+func (rp *readoptPass) CloseClaimedSession(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp == nil {
+		return client.ClaimUnknown, nil
+	}
+	// WHICH MACHINE RUNS THE REQUEST (ALX-2174). A local claim names this
+	// machine's helper and no installed command; a far claim carries the
+	// command the bridge execs there. The row is the only fact that can tell
+	// them apart at a restart, and asking the wrong one would judge somebody
+	// else's id space.
+	if p.HelperCommand == "" {
+		return rp.closeLocalClaim(ctx, p)
+	}
+	return rp.closeFarClaim(ctx, p)
+}
+
+func (rp *readoptPass) closeFarClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.registry == nil || p.ClaimGeneration == "" {
+		return client.ClaimUnknown, nil
+	}
+	// THE SAME PINNED ROUTE, NO INSTALL AND NO SPAWN (ALX-2174). The claim is
+	// settled by the helper that would have run the request: its installed
+	// binary, on the host and account the row recorded, with the host key the
+	// open verified. An install here would write to somebody's machine to ask
+	// a question about a request that may already be over.
+	host, cfg, err := rp.routeFor(p)
+	if err != nil {
+		return client.ClaimUnknown, err
+	}
+	opts := session.SSHOptionsFromConfig(cfg)
+	if p.Fingerprint != "" {
+		opts = append(opts, ssh.WithHostKeyPin(p.Fingerprint))
+	}
+	installed := installedHelper{
+		dir:        path.Dir(p.HelperCommand),
+		generation: p.ClaimGeneration,
+		command:    p.HelperCommand,
+	}
+	f := &hostedShellBinding{
+		reg: rp.registry, sid: session.NewID(), host: host,
+		account: cfg.User, fp: p.Fingerprint, opts: opts, install: installed,
+	}
+	h := &hostedShellCarrier{f: f, lanes: rp.registry.lanes, log: rp.registry.log}
+	c, outcome, cerr := h.connectLocked(ctx)
+	if cerr != nil {
+		return client.ClaimUnknown, cerr
+	}
+	if outcome.State != "" {
+		return client.ClaimUnknown, errors.New(outcome.Message)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer h.closeLocked()
+	return c.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
+}
+
+func (rp *readoptPass) closeLocalClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
+	if rp.local == nil {
+		return client.ClaimUnknown, nil
+	}
+	closer, ok := rp.local.(interface {
+		CloseClaimedSession(context.Context, string, string) (client.ClaimOutcome, error)
+	})
+	if !ok {
+		return client.ClaimUnknown, nil
+	}
+	return closer.CloseClaimedSession(ctx, p.ClaimGeneration, p.SessionID)
+}
+
 func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (sessionInventory, error) {
 	if rp == nil {
 		return nil, nil
+	}
+	if !resumable(p) {
+		// A LOCAL BINDING NOBODY SHOWED IS STILL A QUESTION (nocx-oalo1.8.7,
+		// correcting the gate .8.3.1 introduced). A row with a generation and
+		// no pane is a hidden candidate of a race that died or a shell a quiet
+		// swap replaced: it must never be TAKEN BACK, and it is not — the
+		// local half stops before the adoption when the row records no pane —
+		// but its daemon can still say whether the session exists, and that
+		// answer is what turns the recording's `unknown` into the truth. The
+		// alternative, answering noInventory for every pane-less local row,
+		// tells a person a command may still be running while nobody was ever
+		// asked.
+		if rp.local == nil || !isLocalBinding(p) {
+			return nil, nil
+		}
+		inv, _, err := rp.readoptLocal(ctx, p)
+		if err != nil && !errors.Is(err, errLocalReattachRefused) {
+			return inv, err
+		}
+		return inv, nil
 	}
 	// THIS MACHINE'S OWN SESSIONS ARE ASKED OVER A SOCKET (nocx-ie23r.2), and
 	// the branch comes FIRST because everything below it would refuse this
@@ -294,7 +413,15 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	// keep answering `noInventory` for every local session, which is the
 	// false "may still be running" this bead was filed to end.
 	if isLocalBinding(p) {
-		return rp.readoptLocal(ctx, p)
+		inv, _, err := rp.readoptLocal(ctx, p)
+		// A REFUSED ATTACH IS A LIVE SESSION (the daemon just said so). The
+		// error is the pane's own refusal to take it; a verdict is a different
+		// question, and answering `unknown` here would say a shell that
+		// answered is unreachable.
+		if err != nil && !errors.Is(err, errLocalReattachRefused) {
+			return inv, err
+		}
+		return inv, nil
 	}
 	if rp.registry == nil || rp.routes == nil || rp.adopter == nil {
 		return nil, nil
@@ -305,8 +432,13 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
+	release, err := rp.registry.admitHelper(p.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	defer func() {
-		if rp.registry != nil && p.SessionID != "" {
+		if p.SessionID != "" {
 			rp.registry.discardReadoptHelper(session.ID(p.SessionID))
 		}
 	}()
@@ -315,53 +447,32 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	// generation from a host, is exactly what nocx-k6p18.15's ordering exists
 	// to forbid: it turns one helper's truthful "I do not hold that" about
 	// somebody else's id into a deletion of live work.
+	//
+	// A SAVED CONNECTION IS NO LONGER THE ONLY ROUTE (design §5.4). The
+	// binding carries the complete route its open resolved, so a typed host —
+	// one no profile names — is asked again by the same host and the same
+	// account. Without it every unsaved session was declared unreachable by
+	// the first coordinator that restarted.
 	if p.SessionID == "" || p.Generation == "" || p.Host == "" ||
-		p.ProfileID == "" || p.HelperCommand == "" || p.PaneID == "" {
+		p.HelperCommand == "" || p.PaneID == "" ||
+		(p.ProfileID == "" && p.Route == nil) {
 		return nil, nil
 	}
 
-	host, cfg, err := rp.routes.Resolve(p.ProfileID)
+	_, cfg, err := rp.routeFor(p)
 	if err != nil {
 		// A sealed vault arrives here, and it is the one cause on the
 		// unreconciled list a person clears in one gesture. causeFor already
 		// classifies it; this only has to not swallow it.
-		return nil, fmt.Errorf("resolve the connection this session was opened on: %w", err)
-	}
-	if cfg == nil {
-		return nil, errors.New("the connection this session was opened on resolved to nothing")
+		return nil, err
 	}
 	opts := session.SSHOptionsFromConfig(cfg)
-	// THE ROUTE MUST STILL LEAD WHERE IT LED. A saved connection is editable:
-	// the host or the user behind one profile id can be changed between two
-	// runs, and asking THAT machine about this session's id would be asking a
-	// stranger about somebody else's id space. Refused as unreachable, which
-	// is what it is — the machine this session is on was not asked at all.
-	if account := accountFromOptions(opts); host != p.Host || account != p.Account {
-		return nil, fmt.Errorf(
-			"the saved connection now resolves to %s@%s and this session is on %s@%s, so its host was not asked",
-			account, host, p.Account, p.Host)
-	}
 	// CONSENT IS RE-ASKED, never assumed to have survived. Opening a helper
 	// channel to a machine is the act consent governs (ADR-0034, ADR-0068),
 	// and a person who withdrew it between two runs must not have one
 	// opened silently.
-	if rp.registry.consent != nil && p.Fingerprint != "" {
-		resolver := newResolver(
-			withStore(rp.registry.consent),
-			// The artifact is not consulted and nothing is installed: this
-			// path connects to a helper the machine is ALREADY running. What
-			// is being asked is the machine's own decision, so the input
-			// that decides it is supplied as satisfied and the answer comes
-			// from the store.
-			withHelperArtifactAvailable(true),
-		)
-		if got := resolver.Resolve(Machine{
-			Fingerprint: p.Fingerprint,
-			Mode:        profile.DesiredMode(cfg.DesiredMode),
-		}); got != DesiredHelper {
-			return nil, fmt.Errorf("%s, so %s was not asked about its sessions",
-				readoptConsentRefusal(got, p.Host), p.Host)
-		}
+	if refusal := readoptMachineConsent(rp.registry, p); refusal != "" {
+		return nil, fmt.Errorf("%s, so %s was not asked about its sessions", refusal, p.Host)
 	}
 
 	// The install is rebuilt from the two facts the durable route KEPT —
@@ -370,9 +481,9 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	// (consent.Install.Path records the same directory). Nothing here
 	// re-derives the install layout: a lane is opened with the directory the
 	// helper was installed into, whatever a later layout calls it.
-	f := &sessionFactory{
+	f := &hostedShellBinding{
 		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host,
-		account: p.Account, opts: opts,
+		account: p.Account, fp: p.Fingerprint, opts: append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{
 			dir:        path.Dir(p.HelperCommand),
 			generation: p.Generation,
@@ -465,7 +576,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		return inv, nil
 	}
 
-	if err := rp.readopt(ctx, p, session.Config{
+	if _, err := rp.readopt(ctx, p, session.Config{
 		Kind: session.KindRemote, Host: p.Host,
 		// The cwd is the HELPER's, read off the launch record it has kept
 		// since the shell started. The alternative is the pane's stored
@@ -500,6 +611,95 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	return inv, nil
 }
 
+// routeFor answers the host and connect configuration a binding's route
+// resolves to today, and refuses a route that no longer leads where it led.
+//
+// TWO ROUTES, ONE CHECK (design §5.4). A saved connection is resolved by its
+// profile id, and the profile is EDITABLE: the host, the port or the account
+// behind one id can change between the open and the re-adoption, and asking
+// THAT machine about this session's id space would be asking a stranger about
+// somebody else's ids. A typed host has no profile at all: its route is the
+// one the binding recorded, and the only thing that can move is the host's own
+// ssh configuration, which is the same reference the person's `ssh` uses.
+//
+// The refusal is the point in both cases, and it names the fact rather than a
+// verdict: "now resolves to X and this session is on Y, so its host was not
+// asked" is true even when the shell is long gone, and the caller states it as
+// the shell being out of reach.
+func (rp *readoptPass) routeFor(p content.PendingSession) (string, *ssh.ConnectConfig, error) {
+	if p.ProfileID == "" {
+		// A ROUTE WITH NO PROFILE. Its facts are the binding's own; the
+		// identity is whatever `ssh` offers for that host, resolved again
+		// exactly as the typed open resolved it.
+		route := p.Route
+		if route == nil || route.Host == "" {
+			return "", nil, errors.New("this session has no route recorded, so no host can be asked about it")
+		}
+		return route.Host, &ssh.ConnectConfig{
+			User:     route.User,
+			Port:     route.Port,
+			JumpHost: route.JumpHost,
+			JumpPort: route.JumpPort,
+			JumpUser: route.JumpUser,
+		}, nil
+	}
+	if rp.routes == nil {
+		return "", nil, fmt.Errorf("resolve the connection this session was opened on: no route resolver is wired")
+	}
+	host, cfg, err := rp.routes.Resolve(p.ProfileID)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve the connection this session was opened on: %w", err)
+	}
+	if cfg == nil {
+		return "", nil, errors.New("the connection this session was opened on resolved to nothing")
+	}
+	if err := checkRecordedRoute(p, host, cfg); err != nil {
+		return "", nil, err
+	}
+	return host, cfg, nil
+}
+
+func checkRecordedRoute(p content.PendingSession, host string, cfg *ssh.ConnectConfig) error {
+	// THE ROUTE MUST STILL LEAD WHERE IT LED. Host and account are compared to
+	// the binding, and the port to the route the binding recorded — a profile
+	// edited from port 22 to 2222 is a different endpoint on the same
+	// hostname, and it is exactly the edit a host-only comparison lets through.
+	if host != p.Host || cfg.User != p.Account {
+		return fmt.Errorf(
+			"re-adopt the session on %s: the saved connection now resolves to %s@%s, and this session is on %s@%s — refusing to adopt it against a destination nobody recorded, so its host was not asked",
+			p.Host, cfg.User, host, p.Account, p.Host)
+	}
+	if p.Route != nil && (p.Route.Port != 0 || cfg.Port != 0) && effectiveSSHPort(cfg.Port) != effectiveSSHPort(p.Route.Port) {
+		return fmt.Errorf(
+			"the saved connection now resolves to port %d and this session was opened on port %d, so its host was not asked",
+			effectiveSSHPort(cfg.Port), effectiveSSHPort(p.Route.Port))
+	}
+	if p.Route != nil && (cfg.JumpHost != p.Route.JumpHost ||
+		(p.Route.JumpHost != "" && (effectiveSSHPort(cfg.JumpPort) != effectiveSSHPort(p.Route.JumpPort) ||
+			(p.Route.JumpUser != "" && cfg.JumpUser != "" && cfg.JumpUser != p.Route.JumpUser)))) {
+		return fmt.Errorf(
+			"the saved connection now resolves through jump %q and this session was opened through %q, so its host was not asked",
+			cfg.JumpHost, p.Route.JumpHost)
+	}
+	return nil
+}
+
+// errLocalReattachRefused marks the one local failure that is NOT a failed ask:
+// the daemon answered and holds the session, but this coordinator could not
+// take it (another nocx holds its keyboard, the attach was refused). The
+// verdict is `live` — the shell exists — and a PANE's reconnect must refuse
+// rather than replace, so the two callers read this one fact differently.
+var errLocalReattachRefused = errors.New("this coordinator could not take the session back")
+
+// readoptTook is what a successful local re-adoption produced: the session it
+// adopted, and the config the registry adopted it under. The cold path needs
+// neither (it has already decided what the session is); a PANE's reconnect
+// needs both, because the open that follows builds its answer from them.
+type readoptTook struct {
+	Open   transport.HostedSessionOpen
+	Config session.Config
+}
+
 // readoptLocal is the local half of the same step: ask this machine's daemon
 // the ONE question, and — when it still holds the session — take it back.
 //
@@ -524,11 +724,19 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 // daemon has just said the shell is there. The verdict is `live` — the session
 // exists; this coordinator merely could not take it — and the warn line says
 // why the pane will show up as a new shell instead.
-func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSession) (sessionInventory, error) {
+// THE ADOPTED OPEN IS RETURNED BESIDE THE INVENTORY (nocx-oalo1.7.2): the
+// reconnect path takes a shell back for a PANE, and a verdict alone would leave
+// it with a session nobody can attach. The cold path ignores the second value;
+// both are consequences of the ONE answer this function captured.
+func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSession) (sessionInventory, *readoptTook, error) {
+	return rp.readoptLocalWithMode(ctx, p, false, nil)
+}
+
+func (rp *readoptPass) readoptLocalWithMode(ctx context.Context, p content.PendingSession, liveOnly bool, prepared *session.Config) (sessionInventory, *readoptTook, error) {
 	if rp.local == nil {
 		// No local route is wired. The caller's own `noInventory` stands, and
 		// the session is not deleted on the strength of a missing collaborator.
-		return nil, nil
+		return nil, nil, nil
 	}
 	bound := rp.timeout
 	if bound <= 0 {
@@ -543,14 +751,14 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 	defer cancel()
 	asked, err := rp.local.LocalSessions(ctx, p.Generation)
 	if err != nil {
-		return nil, fmt.Errorf("ask this machine's helper what it holds: %w", err)
+		return nil, nil, fmt.Errorf("ask this machine's helper what it holds: %w", err)
 	}
 	if asked == nil {
 		// No route was recorded for this binding. Nobody may be asked, which
 		// is the answer that stood before the local route existed. A daemon
 		// that ANSWERED with an empty list is a different thing and is judged
 		// `absent` below, which is why the two are not the same value.
-		return nil, nil
+		return nil, nil, nil
 	}
 	// THE ANSWER IS CAPTURED, not re-asked — the same rule and the same type
 	// the remote half uses, because the verdict and the re-adoption must be
@@ -572,6 +780,11 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 			mine = &asked[i]
 		}
 	}
+	if liveOnly && mine != nil && mine.Exit != nil {
+		// On a live pane reconnect, a session the daemon already marked exited
+		// is confirmed gone rather than a live shell to take back.
+		mine = nil
+	}
 	if mine == nil {
 		// THE DAEMON ANSWERED AND DOES NOT HOLD IT — the one path to `absent`.
 		// A pane that leaves this daemon leaves its set HERE, or the owner
@@ -579,13 +792,20 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 		// refusal a person reads would name the wrong helper.
 		rp.local.forgetHeld(session.ID(p.SessionID))
 	}
+	if p.PaneID == "" {
+		// JUDGED, NEVER ADOPTED (design §5.2). The row records no pane, so no
+		// pane may own it: the open order's loser and a replaced plain shell
+		// are both sessions whose recording still needs a verdict, and taking
+		// one back would recreate a race nobody is running.
+		return inv, nil, nil
+	}
 	if mine == nil || rp.adopter == nil || rp.registry == nil || rp.registry.registry == nil {
 		// Either the daemon answered and does not hold it — the one path to
 		// `absent`, which is the caller's to apply — or this coordinator has
 		// no transport to adopt into. Both answer with the inventory and
 		// nothing else: the ask released its own connection, so there is
 		// nothing here that could be left holding a socket.
-		return inv, nil
+		return inv, nil, nil
 	}
 	// THE CONFIG CARRIES THE DESTINATION, WHICH IS NOT ALWAYS LOCAL
 	// (nocx-50w7p.5). Being routed here says the CARRIER is this machine's
@@ -611,35 +831,36 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 		// A remote destination, carried locally. Its remote half resolves the
 		// way the remote route resolves one, because the registry adopts a
 		// KindRemote session against a ConnectConfig.
-		if rp.routes == nil {
-			return nil, fmt.Errorf("re-adopt the session on %s: no route resolver is wired", p.Host)
+		var rerr error
+		if prepared != nil && prepared.Remote != nil && prepared.Remote.HostConfigSnapshot != nil {
+			cfg.Host, cfg.Remote, cfg.ProfileID = prepared.Host, prepared.Remote, prepared.ProfileID
+			rerr = checkRecordedRoute(p, cfg.Host, cfg.Remote)
+		} else {
+			cfg.Host, cfg.Remote, rerr = rp.routeFor(p)
+			cfg.ProfileID = p.ProfileID
 		}
-		host, resolved, rerr := rp.routes.Resolve(p.ProfileID)
 		if rerr != nil {
-			return nil, fmt.Errorf("resolve the connection this session was opened on: %w", rerr)
-		}
-		// THE RESOLVED DESTINATION MUST BE THE ONE THE BINDING NAMES. A profile
-		// edited between two runs resolves to a different host, and adopting
-		// the pane against it would bind this session to a machine nobody
-		// recorded — the inference nocx-k6p18.15 exists to forbid. The remote
-		// route checks the same pair before it opens consent or a channel, and
-		// a local carrier is no reason to trust the resolver more.
-		if host != p.Host {
-			return nil, fmt.Errorf(
-				"re-adopt the session on %s: the saved connection now resolves to %s — refusing to adopt it against a destination nobody recorded",
-				p.Host, host)
-		}
-		if resolved != nil && p.Account != "" && resolved.User != p.Account {
-			return nil, fmt.Errorf(
-				"re-adopt the session on %s: the saved connection now resolves to account %q and the binding names %q — refusing to adopt it against a destination nobody recorded",
-				p.Host, resolved.User, p.Account)
+			return nil, nil, rerr
 		}
 		cfg.Kind = session.KindRemote
-		cfg.Host = host
-		cfg.Remote = resolved
-		cfg.ProfileID = p.ProfileID
 	}
-	if err := rp.readopt(ctx, p, cfg, nil, rp.local, *mine); err != nil {
+	if mine.Launch != nil && p.Route != nil {
+		// A locally forked system SSH process still belongs to the saved SSH
+		// pane. The daemon owns its PTY and there is no far shell to resolve.
+		cfg.Kind = session.KindRemote
+		cfg.Host = p.Route.Host
+		cfg.ProfileID = p.Route.ProfileID
+		cfg.AdoptedPlainSSH = mine.Launch.PlainSSH
+	}
+	taken, err := rp.readopt(ctx, p, cfg, nil, rp.local, *mine)
+	if err != nil {
+		if liveOnly && isNoSuchSession(err) {
+			// The session finished closing between LocalSessions and Attach:
+			// confirmed absent, so the pane may open a replacement shell.
+			rp.local.Release(p.SessionID)
+			rp.local.forgetHeld(session.ID(p.SessionID))
+			return inv, nil, nil
+		}
 		// The session is LIVE and this coordinator could not take it. Said out
 		// loud, because the pane will otherwise open a second shell beside the
 		// one still running, and the only trace of it would be the absence of
@@ -647,6 +868,12 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 		rp.registry.log.Warn("a local session that is still running could not be taken back; its pane will open a new shell instead",
 			"session_id", p.SessionID, "error", err)
 		rp.local.Release(p.SessionID)
+		// THE ERROR IS RETURNED BESIDE THE VERDICT, MARKED. The cold path
+		// keeps the `live` verdict it just earned and words the cause itself; a
+		// PANE's reconnect must not open a replacement over a shell that
+		// answered, so it needs the refusal rather than a verdict it would have
+		// to re-derive.
+		return inv, nil, fmt.Errorf("%w: %v", errLocalReattachRefused, err)
 	} else {
 		// THE SESSION ENTERS THIS DAEMON'S SET ON RE-ADOPTION TOO
 		// (nocx-50w7p.5), and it is the same interval open uses: taken back is
@@ -656,7 +883,7 @@ func (rp *readoptPass) readoptLocal(ctx context.Context, p content.PendingSessio
 		// holding.
 		rp.local.noteHeld(session.ID(p.SessionID))
 	}
-	return inv, nil
+	return inv, &readoptTook{Open: taken, Config: cfg}, nil
 }
 
 // isLocalBinding reports whether this session's CARRIER is this machine's
@@ -746,10 +973,10 @@ func (rp *readoptPass) readopt(
 	ctx context.Context,
 	p content.PendingSession,
 	cfg session.Config,
-	h *hostHelper,
+	h *hostedShellCarrier,
 	carrier hostedCarrier,
 	entry client.SessionEntry,
-) error {
+) (transport.HostedSessionOpen, error) {
 	sid := session.ID(p.SessionID)
 	// adopted names the interval this function has to be able to undo: it opens
 	// when Adopt puts the session in the registry and closes either when the
@@ -759,6 +986,8 @@ func (rp *readoptPass) readopt(
 	// pump and nothing reading it: a row a restored pane would claim and then
 	// find silent.
 	adopted := false
+	var taken transport.HostedSessionOpen
+	var adoptedSession session.Session
 	var replayCursor *lifecycleCursor
 	var reconciledThrough proto.StreamOffset
 	err := rp.adopter.ReadoptHostedSession(ctx, sid, func(ctx context.Context, from uint64) (transport.HostedSessionOpen, error) {
@@ -958,30 +1187,6 @@ func (rp *readoptPass) readopt(
 		// entry to write and says so by passing no helper: its channel is this
 		// attachment, and there is nothing else it could be reached through.
 		if h != nil {
-			// THE SAME HOLD openFarHelper TAKES (nocx-xn63t.6.3), taken here
-			// too (nocx-xn63t.6.5): from this point — before this session is
-			// even visible to a caller — until helperRegistry.SessionEnded
-			// reaches this entry, h's shared client is SESSION-HELD, and
-			// hostHelper.open's own refusing-outcome branch (refs==0) must
-			// not read that as "nothing references the helper" and close it
-			// out from under the PTY and lifecycle channel this same client
-			// carries. Without this, a re-adopted session's hostHelper kept
-			// hostedSession at its zero value forever — set-once like the
-			// fingerprint next to it — and the FIRST git.open against it (an
-			// ordinary notARepository refusal; frontend/src/git/git-store.ts's
-			// rescope() raises git.open for any SSH tab with a verified cwd,
-			// not only when the git panel is visible) closed the shared
-			// client and tore the session down with it. Measured against
-			// e2e/remote-coordinator-reclaim.spec.ts: a coordinator restart
-			// reconciled the session, and it went live-but-not-reclaimable
-			// the instant the returned pane's own cwd verification raised
-			// git.open — with no client ever asking for anything on it.
-			// Set under h.mu for the same reason openFarHelper does: helper(f)
-			// may already be finding this same entry from a concurrent
-			// git.open the instant this function returns.
-			h.mu.Lock()
-			h.hostedSession = true
-			h.mu.Unlock()
 			rp.registry.mu.Lock()
 			rp.registry.hosts[sid] = h
 			rp.registry.mu.Unlock()
@@ -989,6 +1194,7 @@ func (rp *readoptPass) readopt(
 			rp.rearmLocal(sess, entry)
 		}
 		adopted = true
+		adoptedSession = sess
 		open := transport.HostedSessionOpen{
 			Session: sess, Host: p.Host, Account: p.Account,
 			Generation: p.Generation, HelperCommand: p.HelperCommand,
@@ -1013,8 +1219,27 @@ func (rp *readoptPass) readopt(
 			IntegrationReason: adoption.reason,
 		}
 		adoption.attachTo(&open, attached)
+		taken = open
 		return open, nil
 	})
+	if err == nil && adopted && cfg.Kind == session.KindRemote && cfg.Remote != nil {
+		if binder, ok := rp.local.(interface {
+			readoptSSHConnection(context.Context, session.Config, session.Session, func(ssh.DialTarget, uint64)) error
+		}); ok {
+			var onBound func(ssh.DialTarget, uint64)
+			if recorder, ok := rp.adopter.(interface {
+				NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64)
+			}); ok {
+				onBound = func(target ssh.DialTarget, generation uint64) {
+					recorder.NoteReadoptedPaneSSH(cfg.PaneID, target, generation)
+				}
+			}
+			if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession, onBound); bindErr != nil {
+				nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
+					"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
+			}
+		}
+	}
 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
 		// Inventory alone says only that the helper still holds the session.
 		// The stale notice is cleared after the retained lifecycle window has
@@ -1041,7 +1266,36 @@ func (rp *readoptPass) readopt(
 		// nothing anywhere is left claiming to hold this session.
 		_ = rp.registry.registry.Close(sid)
 	}
-	return err
+	return taken, err
+}
+
+// readoptSSHConnection restores the same pane binding as an ordinary open.
+// Binding is deliberately after adoption: a failure to name the connection
+// may refuse panels, but must never cost the shell that survived the restart.
+func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, onBound func(ssh.DialTarget, uint64)) error {
+	if cfg.PaneID == "" || o.paneConnections() == nil {
+		return nil
+	}
+	if cfg.Remote == nil {
+		return errors.New("re-adopted ssh pane carries no destination")
+	}
+	target, err := o.resolvePaneTarget(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	client, _, err := o.connect(ctx)
+	if err != nil {
+		return err
+	}
+	binding, err := o.bindSSHConnection(ctx, cfg, client, target)
+	if err != nil {
+		return err
+	}
+	if onBound != nil {
+		onBound(target, binding.generation)
+	}
+	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
+	return nil
 }
 
 // launchCwd is the directory the HELPER recorded for a session, read off

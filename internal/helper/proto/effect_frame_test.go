@@ -159,13 +159,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number, so a bump that nothing asserts is a bump a later edit takes back
-// inside a change about something else. It names the LAST reason the number
-// moved — the removal of the unsent keepalive frame type (nocx-oalo1.3.2),
-// which changes the closed set a reader switches on.
+// number. Version 40 adds `close-claimed-session` to the session service; a
+// 39-helper answers `unknown_op` to it, so the two peers must never meet.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "26" {
-		t.Fatalf("helper protocol version = %q, want 26", Version)
+	if Version != "42" {
+		t.Fatalf("helper protocol version = %q, want 42", Version)
 	}
 }
 

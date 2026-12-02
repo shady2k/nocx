@@ -40,8 +40,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -99,6 +97,19 @@ const (
 	// and it is why the refusal comes BEFORE the attempt is opened rather
 	// than after.
 	RefusedExpired PolicyRefusalReason = "refused-expired"
+	// RefusedHelperUnavailable: the call could not reach the pane's host at
+	// all — the nocx helper on it is not serving, and its published reason
+	// (mode-raw, connection, helper-lost, …) is the same one the Files panel
+	// shows for that connection. The reason travels with the refusal because
+	// it is the only part a model can act on: a raw host is a setting a person
+	// changes, a lost helper is a connection to refresh, and a model told only
+	// "unavailable" would propose the same call again.
+	//
+	// It names the CALL's outcome, not the connection's: nocx does not probe
+	// the axis before a call (C28), so a call that would have been fine is never
+	// refused for the state another call would have found. What reaches here is
+	// the error a capability's own attempt produced.
+	RefusedHelperUnavailable PolicyRefusalReason = "refused-helper-unavailable"
 	// RefusedExpansionChanged: a value the person was shown beside the
 	// verbatim command moved between the question and this call, or could
 	// not be read again to check (nocx-4h0m7.5). Without substitution there
@@ -158,9 +169,11 @@ func (e *ToolFailedError) Message() string {
 	return e.Err.Error()
 }
 
-// capabilityRefusal reports whether a tool's error is the NARROWED CAPABILITY
-// refusing the call as outside what it holds — the carve-out from
-// ToolFailedError above, and the one place that question is decided.
+// capabilityRefusal says whether a tool's error is a REFUSAL the capability
+// itself made — the carve-out from ToolFailedError above — and which one, since
+// two of them are different answers to a model. It is the one place that
+// question is decided; the sentence stays refusalResult's, so no tool mints
+// one.
 //
 // The distinction is the whole of nocx-4yjwk.3. A tool that FAILED tried and
 // could not: the file was unreadable, the command would not start, the
@@ -170,20 +183,60 @@ func (e *ToolFailedError) Message() string {
 // does not check), so it is a refusal, and "a refusal is an answer"
 // (nocx-uvac6.1) applies to it exactly as it applies to the gate's own no.
 //
-// It reaches here at all only when the LEXICAL predicate the policy uses said
-// yes and the capability's canonical identity said no — a symlink inside the
-// fence resolving outside it. The policy asked, a person answered, and the
-// call then met the enforcement. Nothing about that ordering is wrong: the
-// lexical check is advisory by design and the capability is the enforcement.
-// What would be wrong is ending the run over it.
+// The out-of-scope half reaches here only when the LEXICAL predicate the policy
+// uses said yes and the capability's canonical identity said no — a symlink
+// inside the fence resolving outside it. The policy asked, a person answered,
+// and the call then met the enforcement. Nothing about that ordering is wrong:
+// the lexical check is advisory by design and the capability is the
+// enforcement. What would be wrong is ending the run over it.
+//
+// The helper half is stage 10's (.11.4): a pane on another machine is reached
+// through the nocx helper on it and through nothing else, so a helper that is
+// not serving (mode-raw, helper-lost, consent-denied, …) leaves the call with
+// no route at all. That is the same kind of fact as the fence — nothing this
+// call's arguments could change — and it carries the connection's own reason,
+// which the Files panel shows for the same connection: one source for the
+// token, two surfaces reading it (C28). The axis is never probed ahead of the
+// call; what reaches here is the error this call's own attempt produced.
 //
 // Sentinel, never text: the message names a path and belongs to the provider,
 // and a predicate reading it would break the first time a message was
 // reworded. The list grows by addition — a capability that gains its own
-// out-of-scope sentinel joins it here rather than growing a second answer to
-// this question somewhere else.
-func capabilityRefusal(err error) bool {
-	return errors.Is(err, filesystem.ErrOutOfScope)
+// refusal sentinel joins it here rather than growing a second answer to this
+// question somewhere else.
+func capabilityRefusal(err error) (PolicyRefusalReason, string) {
+	// A conditional write whose answer was lost is NOT this: the host may
+	// have installed the bytes, so "did not run" would be a lie a model could
+	// act on by retrying. ErrUnknownWriteOutcome wraps ErrUnavailable when the
+	// helper went away mid-commit (helperfs), and the editors answer it as
+	// their own result.
+	var unknownOutcome *filesystem.ErrUnknownWriteOutcome
+	if errors.As(err, &unknownOutcome) {
+		return "", ""
+	}
+	var unavailable *filesystem.ErrUnavailable
+	if errors.As(err, &unavailable) {
+		return RefusedHelperUnavailable, helperAxisRefusalDetail(unavailable)
+	}
+	if errors.Is(err, filesystem.ErrOutOfScope) {
+		return RefusedOutOfScope, ""
+	}
+	return "", ""
+}
+
+// helperAxisRefusalDetail is the clause refusalResult's helper sentence carries:
+// the connection's published reason and the action a surface would offer, in
+// the vocabulary the Files panel reads off the same axis.
+func helperAxisRefusalDetail(unavailable *filesystem.ErrUnavailable) string {
+	detail := "the nocx helper on this pane's host is not available"
+	if unavailable == nil || unavailable.Reason == "" {
+		return detail
+	}
+	detail += " (reason " + unavailable.Reason
+	if unavailable.Action != "" {
+		detail += ", action " + unavailable.Action
+	}
+	return detail + ")"
 }
 
 // EgressScreeningError marks a result withheld because the egress gate could
@@ -229,13 +282,6 @@ const (
 type modelResult struct {
 	text string
 	kind modelResultKind
-}
-
-func (r modelResult) forModel(frame func(string) string) string {
-	if r.kind == modelNocxMessage {
-		return r.text
-	}
-	return frame(r.text)
 }
 
 // ApprovalRequest is the user-facing ask (design §7.2): what was proposed,
@@ -509,6 +555,7 @@ func newEffectKernel(logger log.Logger, grant content.Grant, registry agenttools
 		runCtx: agenttools.RunContext{
 			RunID:                 runID,
 			Session:               sessionID,
+			Files:                 runSeams.files,
 			AutomaticSessionItems: append([]string(nil), attached.AutomaticItems...),
 			MarkedSessionWindows:  markedWindows(attached.MarkedWindows),
 			ControllerIdentity:    controllerIdentity,
@@ -699,13 +746,14 @@ func (k *effectKernel) announce(call Call, state *kernelCall) error {
 	decl := call.Declaration()
 	resources, _ := call.Resources()
 	return k.onCall(ToolCall{
-		Tool:       decl.Name,
-		CallID:     call.CallID(),
-		Args:       call.Arguments(),
-		EntryID:    state.entryID,
-		Effect:     decl.Effect,
-		Resource:   matchedResource(resources),
-		OpensBlock: decl.OpensBlock,
+		Tool:         decl.Name,
+		CallID:       call.CallID(),
+		AgentCallKey: call.agentCallKey,
+		Args:         call.Arguments(),
+		EntryID:      state.entryID,
+		Effect:       decl.Effect,
+		Resource:     matchedResource(resources),
+		OpensBlock:   decl.OpensBlock,
 	})
 }
 
@@ -955,7 +1003,14 @@ func (g kernelEvidenceGuard) Refuse(ctx context.Context, call Call) (string, boo
 	if !k.approvals.IsApproved(proposal) {
 		return "", false
 	}
-	if err := k.approvals.VerifyApprovedFileVersions(proposal); err != nil {
+	if err := k.approvals.VerifyApprovedFileVersions(ctx, k.runCtx.Files, proposal); err != nil {
+		// A re-read that could not reach the host at all is the connection's
+		// answer, not the file's: it names the helper axis the Files panel
+		// shows, and the model is told not to retry rather than told its
+		// file changed.
+		if reason, detail := capabilityRefusal(err); reason != "" {
+			return refusalResult(call.Tool(), reason, "", detail), true
+		}
 		return refusalResult(call.Tool(), RefusedFileChanged, "", err.Error()), true
 	}
 	if shown, ok := k.approvals.ApprovedExpansions(proposal); ok && len(shown) > 0 {
@@ -1202,10 +1257,20 @@ func matchedResource(resources []agenttools.ResourceRef) *content.GrantScope {
 }
 
 // bindApprovalFileVersions captures path identities before an approval is
-// requested. files.create treats ENOENT as NotApplicable because creating a
-// missing path is its successful precondition; every other capture failure
-// remains Required and therefore fails closed at execution.
-func bindApprovalFileVersions(ap *Approval, decl agenttools.Tool, resources []agenttools.ResourceRef) {
+// requested, through the run's own pane binding (RunContext.Files). On an SSH
+// pane that read reaches the host behind the helper, so the evidence describes
+// the file the call will act on and never this machine's same-named one.
+//
+// files.create treats a missing path as NotApplicable because creating a
+// missing path is its successful precondition, and it resolves the name the way
+// the editor will (the parent's canonical identity plus the base name), so a
+// path the model spelled absolutely but not cleanly is not refused for a
+// spelling the write itself resolves. Every other capture failure remains
+// Required and therefore fails closed at execution — "the evidence could not be
+// read" is never an approval that covers anything — and its CAUSE travels with
+// the record, because the refusal after the answer has to say what stopped it.
+func bindApprovalFileVersions(ctx context.Context, files filesystem.HandleSource, ap *Approval, decl agenttools.Tool, resources []agenttools.ResourceRef) {
+	create := decl.Name == "files.create"
 	pathCount := 0
 	versions := make([]FileVersion, 0, len(resources))
 	for _, resource := range resources {
@@ -1213,17 +1278,22 @@ func bindApprovalFileVersions(ap *Approval, decl agenttools.Tool, resources []ag
 			continue
 		}
 		pathCount++
-		version, err := CaptureFileVersion(resource.ID)
+		capture := CaptureFileVersion
+		if create {
+			capture = CaptureNewFileVersion
+		}
+		version, err := capture(ctx, files, resource.ID)
 		if err != nil {
-			if decl.Name == "files.create" && errors.Is(err, fs.ErrNotExist) {
+			if create && isNotFound(err) {
 				continue
 			}
 			ap.FileVersionState = FileVersionBindingRequired
+			ap.FileVersionFailure = err
 			return
 		}
 		versions = append(versions, version)
 	}
-	if pathCount == 0 || (decl.Name == "files.create" && len(versions) == 0) {
+	if pathCount == 0 || (create && len(versions) == 0) {
 		ap.FileVersionState = FileVersionBindingNotApplicable
 		return
 	}
@@ -1312,7 +1382,7 @@ func (m *effectKernel) escalate(ctx context.Context, decl agenttools.Tool, callI
 	// method, on another connection's turn, and by then only the record
 	// remembers which resource the widening would have to cover.
 	ap.OutOfScope = outOfScope
-	bindApprovalFileVersions(&ap, decl, resources)
+	bindApprovalFileVersions(ctx, m.runCtx.Files, &ap, decl, resources)
 	var entryID string
 	if m.ledger != nil {
 		id, err := m.recordProposal(ctx, decl, rawArgs, resources, ap)
@@ -1412,28 +1482,6 @@ func canonicalArgHash(raw string) string {
 // removes every class a declared tool can reach. The rows are named so a person
 // can understand the omission and change the policy, rather than seeing a
 // completed turn that silently skipped the tool.
-func withheldToolResult(tool string, effects []content.Effect) string {
-	rows := make([]string, 0, len(effects))
-	for _, effect := range effects {
-		rows = append(rows, string(effect))
-	}
-	return fmt.Sprintf("REFUSED: nocx did not offer tool %q: every effect it can reach is refused by policy (%s).", tool, strings.Join(rows, ", "))
-}
-
-// refusalResult is the TOOL RESULT a refused call returns to the model
-// (nocx-uvac6.1): the refusal is an answer, not a fault. The system prompt
-// promises exactly this — "A refusal is an answer: say what you could not do
-// and what you would need" — and a non-error tool result is how the promise
-// is kept: the refused call's own slot in the conversation carries the
-// refusal, the run continues, and the model answers in words, or proposes
-// something else. The text is OURS, written per reason (nocx-avogl.3: never
-// the framework's stringification), and it says nothing the policy keeps
-// from the person — no effect lattice, no scope list, no error internals.
-//
-// kind is the declined proposal's standing half (the person's own no); empty
-// for a policy refusal, which is standing only when the matrix row says so.
-// detail is supplied only by the fixed floor, whose sentence names the
-// operation rather than exposing policy internals.
 func refusalResult(tool string, reason PolicyRefusalReason, kind DeclineKind, detail ...string) string {
 	switch reason {
 	case RefusedOutOfScope:
@@ -1466,6 +1514,18 @@ func refusalResult(tool string, reason PolicyRefusalReason, kind DeclineKind, de
 		// keep trying. Only the person can start a turn, so the answer is
 		// to say so in words.
 		return "REFUSED: nocx did not run your call to " + tool + ": the authority this question was given has expired. Nothing further will run under it. Say what you were about to do, in words, so the person can ask again."
+	case RefusedHelperUnavailable:
+		// The sentence names the reason the connection published, because the
+		// model's next step depends on which one it is: a Raw host is a
+		// setting, a lost helper is a connection to refresh, a denied consent
+		// is an answer a person gave. What it must NOT say is that the call
+		// was wrong — it was not, and repeating it changes nothing.
+		reason := "the nocx helper on this pane's host is not available"
+		if len(detail) > 0 && detail[0] != "" {
+			reason = detail[0]
+		}
+		return "REFUSED: nocx did not run your call to " + tool + ": " + reason +
+			". nocx reaches a pane on another machine only through that helper, so this call cannot reach the files there. Do not propose it again; session.read and session.run still work on this pane, or say in words what you need from that host."
 	case RefusedFileChanged:
 		reason := "the file changed since approval, so the old approval no longer applies"
 		if len(detail) > 0 && detail[0] != "" {
@@ -1493,6 +1553,15 @@ func refusalResult(tool string, reason PolicyRefusalReason, kind DeclineKind, de
 // person said no", wherever the answer came from.
 func PersonDeclineResult(tool string, kind DeclineKind) string {
 	return refusalResult(tool, RefusedByPerson, kind)
+}
+
+// PersonMessageResult is the sentence a call's result carries when the person
+// answered its question with a MESSAGE instead of a button (ADR-anntnxdj
+// decision 4). Their words travel verbatim: the message is what the model must
+// act on, and it is the only account of why the call did not run that a person
+// actually gave.
+func PersonMessageResult(tool, message string) string {
+	return "REFUSED: nocx did not run your call to " + tool + ": the person answered with a message instead — \"" + message + "\". Do not run this call; act on their message instead."
 }
 
 // NoAnswerResult is the sentence an ask's declared limit puts in the call's
@@ -1891,6 +1960,11 @@ func (k *effectKernel) Invoke(ctx context.Context, name, callID, rawArgs string)
 }
 
 func (k *effectKernel) invokeClassified(ctx context.Context, name, callID, rawArgs string) (modelResult, error) {
+	return k.invokeInvocation(ToolInvocation{Context: ctx, Method: name, RunContext: k.runCtx, Grant: k.currentGrant(), RawParams: []byte(rawArgs)}, callID)
+}
+
+func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (modelResult, error) {
+	ctx, name := request.Context, request.Method
 	// The call runs through the authority pipeline (nocx-a62cl.3.2). What the
 	// kernel used to do in one gate closure is the chain's points now:
 	// command classification is a fact preparation derived, the matrix,
@@ -1899,7 +1973,14 @@ func (k *effectKernel) invokeClassified(ctx context.Context, name, callID, rawAr
 	// attempt opens between them and the narrowed capability, and the
 	// approver is an adapter that keeps the kernel's own suspension exactly
 	// until nocx-a62cl.3.4 replaces it with a service that blocks.
-	release, declined, enterErr := k.order.enter(ctx)
+	var release func()
+	var declined *Declined
+	var enterErr error
+	if request.orderReservation != nil {
+		release, declined, enterErr = request.orderReservation.enter(ctx)
+	} else {
+		release, declined, enterErr = k.order.enter(ctx)
+	}
 	if enterErr != nil {
 		return modelResult{}, &PipelineRefusal{
 			Call:   Call{runID: k.runID, tool: name},
@@ -1915,19 +1996,13 @@ func (k *effectKernel) invokeClassified(ctx context.Context, name, callID, rawAr
 		}
 		return modelResult{text: reason, kind: modelNocxMessage}, nil
 	}
+	request.Grant = k.currentGrant()
 	state := &kernelCall{kernel: k}
 	chain := k.authorityChain(state)
 	// The kernel retains the slot through outcome recording, beyond run.
 	pipeline, pipelineErr := NewPipeline(k.dispatcher, chain)
 	if pipelineErr != nil {
 		return modelResult{}, pipelineErr
-	}
-	request := ToolInvocation{
-		Context:    ctx,
-		Method:     name,
-		RunContext: k.runCtx,
-		Grant:      k.grant,
-		RawParams:  []byte(rawArgs),
 	}
 	outcome, dispatchErr := pipeline.runOrdered(request, k.attempt, callID, true)
 	if dispatchErr != nil {
@@ -2017,9 +2092,9 @@ func (k *effectKernel) invokeClassified(ctx context.Context, name, callID, rawAr
 	// reason: this attempt did not do what it was opened for.
 	// TermAgentDeclined names the agent's own no, which this is not, and
 	// content owns that vocabulary.
-	if runErr != nil && capabilityRefusal(runErr) {
+	if reason, detail := capabilityRefusal(runErr); reason != "" {
 		_ = k.closeAttempt(ctx, state.execID, content.TermFailed, content.EntryFailure)
-		return modelResult{text: refusalResult(decl.Name, RefusedOutOfScope, ""), kind: modelNocxMessage}, nil
+		return modelResult{text: refusalResult(decl.Name, reason, "", detail), kind: modelNocxMessage}, nil
 	}
 
 	// The egress screen ran inside the pipeline, after the tool and before

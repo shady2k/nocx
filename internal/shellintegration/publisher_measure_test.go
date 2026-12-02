@@ -1,6 +1,7 @@
 package shellintegration
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -318,9 +319,49 @@ import (
 // call sites and the flag that scopes them, in `nocx.bash` only — the zsh tier
 // polls with the `zselect` builtin and starts no child to read a death from,
 // and `nocx.posix` has no launch window at all.
+//
+// 2026-11-16, fourteenth move (nocx-a62cl.6.5): 93,830 -> 93,951, **+121**, and
+// `nocx.bash` again — the handshake wait is bounded by elapsed seconds instead
+// of ten rounds of a forked `sleep`, and the length prefix of an incoming
+// frame is read by one helper (`od -N4`) instead of a `dd | od | tr` pipeline.
+// The zsh and posix tiers still read a frame the way they did: neither is the
+// local pane's tier, and neither starts a child to poll. The 63-call maximum is
+// unchanged.
+//
+// 2026-11-16, fifteenth move (nocx-a62cl.6.5): 93,951 -> 93,965, **+14**, the
+// length prefix goes back to `dd bs=1 count=4 | od`: `od -N4` reads its input
+// through stdio, so on a socket it took the frame's body with its header and
+// ci-mac's nested bash child never sent prompt_ready. The elapsed-time wait
+// stays; the comment that says why dd is longer than the one it replaces.
+//
+// 2026-11-20, sixteenth move (nocx-pd55v): 93,965 -> 94,363, **+398**, and both
+// `nocx.bash` (41,930 -> 42,129) and `nocx.zsh` (34,460 -> 34,659) — the branch
+// that cancels an admitted enrolment withdraws the interval the admitted
+// enrolment opened. It is 199 bytes per script, which is what the comment
+// stripper leaves of the withdrawal: the `if (( __rc == 0 ))`, the withdrawal
+// frame, the read of its answer and the `fi`. The other half of the fix — the
+// check of the interrupt recorded while the resolution's answer was read — is in
+// the launch-setup block, and a published script never carries that block's
+// local form, so no published tier pays for it. The same fix moved the script
+// version 71 -> 72, which is a same-width token: the measured bytes are the same
+// on the 72 tree, and the bump is what makes them ARRIVE at a host whose agent
+// set did not change (nocx-pd55v, TestEnsureInstalledRemote_UpgradesAHostHoldingThePreviousScriptVersion).
+// No file is added, removed or written twice: the 63-call maximum is unchanged.
+//
+// 2026-11-20, seventeenth move (nocx-pd55v): 94,363 -> 94,147, **-216**, and
+// both `nocx.bash` (42,129 -> 42,021) and `nocx.zsh` (34,659 -> 34,551) — the
+// delivered branch above called two helpers that PUBLICATION strips, so the
+// branch that reaches a host printed `command not found` into the person's
+// remote shell on the one path it exists for. The teardown those helpers
+// perform is the resolution's — a published wrapper has no ticket to release
+// and no launch state to clear — so it is now a statement marker like the
+// setup block's, and a published script carries no call at all: three lines
+// removed per script, 108 bytes each. The local pane's bytes are unchanged,
+// which is what a marker that renders the same statement both ways buys. No
+// file is added, removed or written twice: the 63-call maximum is unchanged.
 const (
 	measuredMaxPublishCalls = 63
-	measuredMaxPublishBytes = 93830
+	measuredMaxPublishBytes = 94147
 
 	// measuredMaxBoundedResidue is the same figure for the worst attempt
 	// that is still inside the residue bounds the design asks P3 to enforce
@@ -1230,6 +1271,42 @@ func TestMeasureWorstBoundedAttempt(t *testing.T) {
 	if m.total != measuredMaxBoundedResidue {
 		t.Errorf("worst bounded attempt = %d FS calls, recorded %d — update REPORT-p3-measure.md and this constant together",
 			m.total, measuredMaxBoundedResidue)
+	}
+}
+
+func TestMeasureWorstBoundedRemotePublish(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	disk := NewOSFS()
+	pub := NewPublisher(testLogger(), disk, root)
+	for _, v := range []string{"39", "40"} {
+		if _, err := pub.Publish(prodBundle(v)); err != nil {
+			t.Fatalf("stage %s: %v", v, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, launchName)); err != nil {
+		t.Fatal(err)
+	}
+	plantOrphans(t, filepath.Join(root, tmpName), 1, 3)
+	if err := os.WriteFile(filepath.Join(root, tmpName, "manifest-dead.tmp"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(testLogger())
+	target := launchBundle(s.agentNames()).generation()
+	plantGeneration(t, filepath.Join(root, integrationDir), target)
+	plantLock(t, root)
+
+	cfs := newCountingFS(disk)
+	if err := s.EnsureInstalledRemote(context.Background(), cfs, home); err != nil {
+		t.Fatal(err)
+	}
+	if manifest := readManifestT(t, root); manifest.Generation != target {
+		t.Fatalf("published generation = %q; want %q", manifest.Generation, target)
+	}
+	m := cfs.snapshot()
+	t.Logf("bounded remote publish through EnsureInstalledRemote: %s", m)
+	if m.total > maxPublishFSOps {
+		t.Errorf("remote publish used %d FS calls; budget is %d", m.total, maxPublishFSOps)
 	}
 }
 

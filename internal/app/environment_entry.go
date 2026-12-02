@@ -138,16 +138,6 @@ func (r *environmentEntryRegistry) observeDepth(lane lifecycle.LaneID, depth int
 	return e.observer, true
 }
 
-// laneStacker is the one lifecyclepub.Publisher method environmentEntryEmitter
-// needs: the lane's current domain stack. A narrow interface rather than the
-// whole Publisher, for the same reason environmentEntryObserver is narrow —
-// and because the real Publisher's State is what the kernel's own
-// LaneSnapshot.Stack already answers (protocol §9's own field), so this adds
-// no derivation of its own.
-type laneStacker interface {
-	State(lane lifecycle.LaneID) (lifecycle.LaneSnapshot, error)
-}
-
 // environmentEntryEmitter decorates the app's real lifecyclepub.Emitter
 // (*transport.WSServer) with one extra observation: a lane's domain stack
 // GROWING. It forwards every other emitter interface unchanged — a decorator
@@ -157,51 +147,20 @@ type laneStacker interface {
 // assert on whatever pub.SetEmitter was given.
 type environmentEntryEmitter struct {
 	inner    lifecyclepub.Emitter
-	stacks   laneStacker
 	registry *environmentEntryRegistry
 }
 
-// newEnvironmentEntryEmitter wraps inner — the real emitter every other
-// lifecycle consumer already depends on — with the one new observation this
-// file adds. stacks is the publisher itself; registry is filled in as panes
-// spawn.
-func newEnvironmentEntryEmitter(inner lifecyclepub.Emitter, stacks laneStacker, registry *environmentEntryRegistry) *environmentEntryEmitter {
-	return &environmentEntryEmitter{inner: inner, stacks: stacks, registry: registry}
+func newEnvironmentEntryEmitter(inner lifecyclepub.Emitter, registry *environmentEntryRegistry) *environmentEntryEmitter {
+	return &environmentEntryEmitter{inner: inner, registry: registry}
 }
 
-// PublishLifecycle is the Emitter method every transport's Ingest reaches
-// unconditionally. checkGrowth runs first — before the real emitter, never
-// after — so a panic or a slow subscriber downstream can never suppress the
-// one fact this file exists to catch; forwarding is unconditional regardless
-// of what checkGrowth found.
 func (e *environmentEntryEmitter) PublishLifecycle(ctx context.Context, f lifecyclepub.Fact) {
-	e.checkGrowth(ctx, lifecycle.LaneID(f.Lane))
+	// The first domain enables integration; only a later growth is an entry
+	// into a nested environment. Use this fact's stack, not the live kernel.
+	if o, grew := e.registry.observeDepth(lifecycle.LaneID(f.Lane), f.StackDepth); grew {
+		o.ObserveEnvironmentEntry(ctx, f.Domain)
+	}
 	e.inner.PublishLifecycle(ctx, f)
-}
-
-// checkGrowth reads the lane's stack fresh — the fact just published was
-// derived from exactly this state, so the two can never disagree — and
-// compares it with what the SAME lane's stack was the last time this ran.
-// Growth from a depth already seen at least once, that reaches 2 or more, is
-// the one signal this file exists to raise: a lane's FIRST domain
-// establishing is depth 0 -> 1 (integration itself, not an entry into
-// anything), and a parent reclaiming the lane after a child closes is a
-// SHRINK, never counted here at all.
-func (e *environmentEntryEmitter) checkGrowth(ctx context.Context, lane lifecycle.LaneID) {
-	snap, err := e.stacks.State(lane)
-	if err != nil {
-		return
-	}
-	depth := len(snap.Stack)
-	// The depth is kept with the lane's registration, so it is forgotten with
-	// the pane (environmentEntryRegistry.observeDepth).
-	if o, grew := e.registry.observeDepth(lane, depth); grew {
-		// The entry is named by the child domain on top of the stack — the
-		// one whose establishment grew it. A domain id is minted once and
-		// never recurs, so it tells a retried delivery of this entry from
-		// the next entry (nocx-2v80t.3.28).
-		o.ObserveEnvironmentEntry(ctx, string(snap.Stack[depth-1]))
-	}
 }
 
 // PublishLifecycleProjection forwards to the real emitter's own

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/shady2k/nocx/internal/credential"
@@ -22,6 +23,7 @@ import (
 
 // Resolver maps profile IDs to ssh.ConnectConfig with credential wiring.
 type Resolver struct {
+	open     *resolutionAttempt
 	profiles profile.ProfileRepository
 	groups   profile.GroupRepository
 	secrets  credential.Resolver
@@ -98,7 +100,7 @@ func NewResolver(pr profile.ProfileRepository, gr profile.GroupRepository, secre
 //   - SecretStore + the bound secret references wired for late-bound
 //     password/key/passphrase resolution (ADR-0017 §1)
 //   - Jump host fields resolved recursively (with cycle detection)
-//   - KeepaliveInterval/KeepaliveCountMax/ReadyTimeout/AgentForward from the
+//   - KeepaliveInterval/ReadyTimeout/AgentForward from the
 //     effective profile
 //   - AuthorizedEndpoint from the profile's Host, resolved through
 //     ~/.ssh/config to the canonical hostname (not the alias). The secret is
@@ -120,9 +122,40 @@ func (r *Resolver) Resolve(profileID string) (host string, cfg *ssh.ConnectConfi
 	return prof.Options.Host, cfg, nil
 }
 
+// resolutionAttempt keeps a single view of the profile and group stores for one open.
+type resolutionAttempt struct {
+	ctx          context.Context
+	forcePlain   bool
+	typed        bool
+	explicitJump bool
+	profiles     func() ([]profile.SSHProfile, error)
+	groups       func() ([]profile.ProfileGroup, error)
+	oracle       map[oracleQuery]oracleAnswer
+}
+
+func (r *Resolver) loadProfiles() ([]profile.SSHProfile, error) {
+	if r.open == nil {
+		return r.profiles.LoadProfiles()
+	}
+	if r.open.profiles == nil {
+		r.open.profiles = sync.OnceValues(r.profiles.LoadProfiles)
+	}
+	return r.open.profiles()
+}
+
+func (r *Resolver) loadGroups() ([]profile.ProfileGroup, error) {
+	if r.open == nil {
+		return r.groups.LoadGroups()
+	}
+	if r.open.groups == nil {
+		r.open.groups = sync.OnceValues(r.groups.LoadGroups)
+	}
+	return r.open.groups()
+}
+
 // findProfile loads the profile by ID from the store.
 func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
-	profs, err := r.profiles.LoadProfiles()
+	profs, err := r.loadProfiles()
 	if err != nil {
 		return profile.SSHProfile{}, fmt.Errorf("load profiles: %w", err)
 	}
@@ -134,22 +167,46 @@ func (r *Resolver) findProfile(id string) (profile.SSHProfile, error) {
 	return profile.SSHProfile{}, fmt.Errorf("profile %s: %w", id, ErrProfileNotFound)
 }
 
-// Keepalive defaults applied when a profile names none. Thirty seconds is
-// quiet enough to be invisible on a healthy link; three consecutive misses
-// before closing keeps a single dropped probe on a congested network from
-// tearing down a working session.
-const (
-	defaultKeepaliveInterval = 30 * time.Second
-	defaultKeepaliveCountMax = 3
-)
+// There is no keepalive default HERE, and that is deliberate (design §5.3).
+// The cadence belongs to the connection's one prober, which lives in the
+// helper's supervisor, and its default is that policy's (15 s). A profile that
+// names no interval leaves ConnectConfig.KeepaliveInterval zero — "no
+// opinion" — and the prober answers with its own default; substituting a
+// number here would be a second default, and the helper cannot tell a
+// substituted one from a person's.
 
 // buildConfig constructs a ConnectConfig from a profile, handling credential
 // resolution, effective profile inheritance, and jump host recursion.
 func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool) (*ssh.ConnectConfig, error) {
+	if r.open == nil {
+		return r.buildConfigForHost(prof, visited, nil, nil)
+	}
+	eff, err := r.effective(*prof)
+	if err != nil {
+		return nil, err
+	}
+	oracle, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), eff.ResolvedOptions.KeyPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := r.buildConfigForHost(prof, visited, oracle.config, nil)
+	if cfg != nil {
+		cfg.HostConfigSnapshot = oracle.config
+	}
+	return cfg, err
+}
+
+// buildConfigForHost is buildConfig with the destination's canonical hostname
+// and route already decided by the caller.
+//
+// hc is the unified resolver's oracle answer. Nil preserves the legacy
+// profile resolution used by callers outside pane opens. A nil jumpProfileID
+// leaves the saved route in charge. An explicit empty override is a direct route.
+func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[string]bool, hc *ssh.HostConfig, jumpProfileID *string) (*ssh.ConnectConfig, error) {
 	cfg := &ssh.ConnectConfig{}
 
 	// Resolve effective profile (profile + group inheritance + defaults).
-	groups, err := r.groups.LoadGroups()
+	groups, err := r.loadGroups()
 	if err != nil {
 		return nil, fmt.Errorf("load groups: %w", err)
 	}
@@ -170,30 +227,17 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	// the NAT or firewall that drops packets and sends no RST. Nothing else
 	// in the stack can: a write into that connection simply never returns,
 	// and the session's write queue can only report that it is stuck, not
-	// end it. So a profile that asks for no keepalive gets one anyway
-	// (nocx-o2le); leaving it off is choosing a tab that hangs forever.
+	// end it. So a profile that names no interval still gets probed: ZERO
+	// here means "no opinion", and the connection manager's own default
+	// applies (nocx-o2le's promise, now kept by the party that holds the
+	// prober — design §5.3, "a zero never means do not probe").
 	if eff.ResolvedOptions.KeepaliveInterval > 0 {
 		cfg.KeepaliveInterval = time.Duration(eff.ResolvedOptions.KeepaliveInterval) * time.Millisecond
-	} else {
-		cfg.KeepaliveInterval = defaultKeepaliveInterval
-	}
-	if eff.ResolvedOptions.KeepaliveCountMax > 0 {
-		cfg.KeepaliveCountMax = eff.ResolvedOptions.KeepaliveCountMax
-	} else {
-		cfg.KeepaliveCountMax = defaultKeepaliveCountMax
 	}
 	if eff.ResolvedOptions.ReadyTimeout > 0 {
 		cfg.ReadyTimeout = time.Duration(eff.ResolvedOptions.ReadyTimeout) * time.Millisecond
 	}
 	cfg.AgentForward = eff.ResolvedOptions.AgentForward
-
-	// Desired mode (nocx-mlm7): the effective desiredMode is the
-	// connection-scope delivery axis (auto|raw|script|helper) and rides the
-	// config verbatim; the ssh layer gates open-time integration on it
-	// through profile.DesiredMode.DeliversScripts, which owns that rule
-	// (auto, script and helper publish and integrate; raw alone opens a
-	// plain shell).
-	cfg.DesiredMode = string(eff.ResolvedOptions.DesiredMode)
 
 	// A saved connection publishes the integration bundle over SFTP in
 	// every integrating mode. The installer is attached here, on the profile path,
@@ -205,6 +249,10 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	// authenticates with.
 	o := eff.ResolvedOptions
 	cfg.User = o.User
+	if hc != nil {
+		dest := effectiveDestination(profileDestination(eff, prof.Options.Host), hc)
+		cfg.User, cfg.Port = dest.User, dest.Port
+	}
 	cfg.AuthMode = string(o.Auth)
 	cfg.KeyFile = o.KeyPath
 
@@ -213,9 +261,15 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	// stored as the authorization identity. At connect time, the same
 	// resolution is applied to the dial target, so an alias connects and
 	// a HostName change (drift) is detected as a mismatch.
-	authHost, err := r.resolveProfileHost(prof.Options.Host)
-	if err != nil {
-		return nil, err
+	var authHost string
+	if hc != nil {
+		authHost = hc.HostName
+	} else {
+		var err error
+		authHost, err = r.resolveProfileHost(prof.Options.Host)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg.AuthorizedEndpoint = authHost
 	if cfg.Port > 0 {
@@ -241,7 +295,7 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	if r.asker != nil {
 		cfg.PasswordRequester = r.AskerFor(prof.ID)
 	}
-	if o.PasswordSecret != "" || o.KeySecret != "" || o.KeyPassphraseSecret != "" {
+	if usesVaultCredential(o) {
 		cfg.Secrets = r.secrets
 	}
 	if o.PasswordSecret != "" {
@@ -266,51 +320,58 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 
 	// Resolve jump host if set (from effective profile, which may inherit it).
 	jumpHostID := eff.ResolvedOptions.JumpHost
+	if jumpProfileID != nil {
+		jumpHostID = *jumpProfileID
+	}
 	if jumpHostID != "" {
-		if visited[jumpHostID] {
-			return nil, fmt.Errorf("cyclic jump host reference: %s -> %s", prof.ID, jumpHostID)
-		}
-		visited[jumpHostID] = true
-
-		jumpProf, err := r.findProfile(jumpHostID)
-		if err != nil {
-			return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-		}
-
-		jumpCfg, err := r.buildConfig(&jumpProf, visited)
-		if err != nil {
-			return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-		}
-
-		// Populate flat fields for single-hop readers and JumpConfig for
-		// multi-hop support: JumpConfig carries the full recursive config, so
-		// whoever resolves a route can follow the chain without a second
-		// reading of the flat fields.
-		cfg.JumpHost = jumpProf.Options.Host
-		cfg.JumpPort = jumpCfg.Port
-		cfg.JumpUser = jumpCfg.User
-		cfg.JumpKeyFile = jumpCfg.KeyFile
-		cfg.JumpAuthMode = jumpCfg.AuthMode
-		cfg.JumpConfig = jumpCfg
-
-		if jumpCfg.Secrets != nil {
-			cfg.JumpSecrets = jumpCfg.Secrets
-			cfg.JumpSecretID = jumpCfg.SecretID
-			cfg.JumpPassphraseSecretID = jumpCfg.PassphraseSecretID
-			// Authorized endpoint for the jump credential: resolved through
-			// ~/.ssh/config, same as the target credential.
-			jumpAuthHost, err := r.resolveProfileHost(jumpProf.Options.Host)
-			if err != nil {
-				return nil, fmt.Errorf("jump host %s: %w", jumpHostID, err)
-			}
-			cfg.JumpAuthorizedEndpoint = jumpAuthHost
-			if jumpCfg.Port > 0 {
-				cfg.JumpAuthorizedEndpoint = net.JoinHostPort(jumpAuthHost, strconv.Itoa(jumpCfg.Port))
-			}
+		if err := r.attachJumpRoute(cfg, jumpHostID, visited, prof.ID); err != nil {
+			return nil, err
 		}
 	}
 
 	return cfg, nil
+}
+
+// attachJumpRoute points cfg at the given saved connection as its jump host:
+// the flat fields a single-hop reader uses, and JumpConfig carrying the whole
+// recursive chain so whoever resolves a route follows it without a second
+// reading of the flat fields.
+//
+// It is one function because two doors reach it — a profile whose own options
+// name a jump host, and a destination whose configuration's ProxyJump resolved
+// to one — and a hop's route fields must be derived the same way whichever
+// door was used.
+func (r *Resolver) attachJumpRoute(cfg *ssh.ConnectConfig, jumpHostID string, visited map[string]bool, from string) error {
+	if visited[jumpHostID] {
+		return fmt.Errorf("cyclic jump host reference: %s -> %s", from, jumpHostID)
+	}
+	visited[jumpHostID] = true
+
+	jumpProf, err := r.findProfile(jumpHostID)
+	if err != nil {
+		return fmt.Errorf("jump host %s: %w", jumpHostID, err)
+	}
+
+	jumpCfg, err := r.buildConfig(&jumpProf, visited)
+	if err != nil {
+		return fmt.Errorf("jump host %s: %w", jumpHostID, err)
+	}
+
+	cfg.JumpHost = jumpProf.Options.Host
+	cfg.JumpPort = jumpCfg.Port
+	cfg.JumpUser = jumpCfg.User
+	cfg.JumpKeyFile = jumpCfg.KeyFile
+	cfg.JumpAuthMode = jumpCfg.AuthMode
+	cfg.JumpConfig = jumpCfg
+
+	if jumpCfg.Secrets != nil {
+		cfg.JumpSecrets = jumpCfg.Secrets
+		cfg.JumpSecretID = jumpCfg.SecretID
+		cfg.JumpPassphraseSecretID = jumpCfg.PassphraseSecretID
+		cfg.JumpAuthorizedEndpoint = jumpCfg.AuthorizedEndpoint
+	}
+
+	return nil
 }
 
 // resolveProfileHost applies the ConfigResolver's HostName resolution to a

@@ -33,6 +33,10 @@ import (
 // precisely where the frozen ABI says the choice belongs: no caller over the
 // wire can name a program.
 func hostedSessions(t *testing.T) *client.Client {
+	return hostedSessionsInspecting(t, func(in io.Reader) io.Reader { return in })
+}
+
+func hostedSessionsInspecting(t *testing.T, inspect func(io.Reader) io.Reader) *client.Client {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := session.New(session.Options{
@@ -45,7 +49,7 @@ func hostedSessions(t *testing.T) *client.Client {
 	t.Cleanup(svc.Close)
 
 	conn := newFakeConn(func(in io.Reader, out io.Writer) int {
-		h := hostFor(in, out, log)
+		h := hostFor(inspect(in), out, log)
 		h.Register(svc)
 		release := svc.Bind(h)
 		defer release()

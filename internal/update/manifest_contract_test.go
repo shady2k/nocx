@@ -1,12 +1,18 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/version"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -87,6 +93,8 @@ func TestUpdateManifest_ContractRejectsDrift(t *testing.T) {
 		mutate func(map[string]any)
 	}{
 		{"missing build", func(d map[string]any) { delete(d, "build") }},
+		{"numeric helper protocol", func(d map[string]any) { d["helperProtocol"] = 42 }},
+		{"empty helper protocol", func(d map[string]any) { d["helperProtocol"] = "" }},
 		{"unknown top-level field", func(d map[string]any) { d["future"] = true }},
 		{"missing commit", func(d map[string]any) { delete(contractBuild(t, d), "commit") }},
 		{"missing build time", func(d map[string]any) { delete(contractBuild(t, d), "builtAt") }},
@@ -114,4 +122,89 @@ func contractBuild(t *testing.T, doc map[string]any) map[string]any {
 		t.Fatal("fixture must contain an object build")
 	}
 	return build
+}
+
+func TestSignedManifestReportsHelperProtocolImpact(t *testing.T) {
+	private := channelTestKey(t)
+	keys := []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+	var firstOffer string
+	for _, tc := range []struct {
+		protocol, impact string
+	}{
+		{"", "unknown"},
+		{proto.Version, "matches"},
+		{"9999", "changes"},
+	} {
+		t.Run(tc.impact, func(t *testing.T) {
+			body := contractDocument()
+			if tc.protocol != "" {
+				body = bytes.Replace(body, []byte(`"version":`), fmt.Appendf(nil, `"helperProtocol":%q,"version":`, tc.protocol), 1)
+			}
+			validateManifestContract(t, body)
+			srv := signedChannelRelay(t, body, private)
+			fetch := NewGitHubManifestFetcher(nil)
+			fetch.BaseURL = srv.URL
+			ctx, logger := logtest.New(t)
+			u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: keys, CurrentVersion: "0.7.0", Logger: logger})
+			offer, err := u.Check(ctx)
+			if err != nil || offer == nil || offer.HelperProtocolImpact != tc.impact {
+				t.Fatalf("signed offer = %+v, error = %v, want impact %q", offer, err, tc.impact)
+			}
+			if offer.OfferID == "" || offer.OfferID == firstOffer {
+				t.Fatalf("offer ID %q must change when the signed offer changes", offer.OfferID)
+			}
+			if firstOffer == "" {
+				firstOffer = offer.OfferID
+			}
+		})
+	}
+}
+
+func TestSignedOfferIDChangesWhenTheSameVersionNamesNewArtifactBytes(t *testing.T) {
+	private := channelTestKey(t)
+	keys := []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+	initial := contractDocument()
+	replacement := bytes.ReplaceAll(initial, []byte(strings.Repeat("c", 64)), []byte(strings.Repeat("d", 64)))
+	check := func(body []byte) *UpdateInfo {
+		srv := signedChannelRelay(t, body, private)
+		fetch := NewGitHubManifestFetcher(nil)
+		fetch.BaseURL = srv.URL
+		ctx, logger := logtest.New(t)
+		u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: keys, CurrentVersion: "0.7.0", Logger: logger})
+		offer, err := u.Check(ctx)
+		if err != nil || offer == nil {
+			t.Fatalf("signed offer = %+v, error = %v", offer, err)
+		}
+		return offer
+	}
+	first, second := check(initial), check(replacement)
+	if first.Version != second.Version || first.URL != second.URL || first.SHA256 == second.SHA256 || first.OfferID == second.OfferID {
+		t.Fatalf("offers do not distinguish the replacement artifact: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestV081ManifestReaderAcceptsSignedHelperProtocol(t *testing.T) {
+	// The manifest DTO and JSON decoding used by v0.8.1, before helperProtocol.
+	type manifestV081 struct {
+		Version   string                `json:"version"`
+		Build     version.BuildIdentity `json:"build"`
+		Helpers   []HelperArtifact      `json:"helpers"`
+		Released  string                `json:"released"`
+		NotesURL  string                `json:"notesUrl"`
+		Artifacts []Artifact            `json:"artifacts"`
+	}
+	body := bytes.Replace(contractDocument(), []byte(`"version":`), []byte(`"helperProtocol":"42","version":`), 1)
+	private := channelTestKey(t)
+	encodedSignature := base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))
+	signature, err := base64.StdEncoding.DecodeString(encodedSignature)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(private[ed25519.SeedSize:]), body, signature) {
+		t.Fatalf("v0.8.1 signature verification failed: %v", err)
+	}
+	var old manifestV081
+	if err := json.Unmarshal(body, &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Version != "0.8.0" || len(old.Artifacts) != 3 {
+		t.Fatalf("v0.8.1 decoded %+v", old)
+	}
 }

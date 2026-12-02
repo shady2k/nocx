@@ -38,9 +38,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { expect, appReadyForInput, promptReady, resolveBackend, test } from './harness'
+import { expect, appReadyForInput, resolveBackend, test } from './harness'
 import { readStand } from './stand'
-import { rpc, startSshd, type SshdFixture } from './sshd-fixture'
+import {
+  hostKeyFingerprint,
+  recordHostMethod,
+  rpc,
+  startSshd,
+  type SshdFixture,
+} from './sshd-fixture'
 
 const PANE = '.pane.active'
 const EDITOR = `${PANE} .nocx-editor-input`
@@ -107,10 +113,10 @@ test('a submit queued during an ssh open waits for the shell’s prompt (nocx-ev
         port: fixture.port,
         user: 'e2e',
         keyPath: fixture.userKey,
-        desiredMode: 'script',
       },
     })
     profileId = created.id
+    await recordHostMethod(page, info, hostKeyFingerprint(fixture.knownHosts), 'script')
 
     await page.keyboard.press('Control+Shift+P')
     const search = page.locator('.quick-connect__search input')
@@ -139,20 +145,39 @@ test('a submit queued during an ssh open waits for the shell’s prompt (nocx-ev
     // been written into the cooked tty before the prompt, this would name it.
     await expect(pane).toContainText('EARLY:<none>', { timeout: 120_000 })
 
-    // The prompt arrives, and only then does the queued line run.
-    await promptReady(page)
+    // THE PLAIN SHELL WON THE RACE, so the proved shell behind it is swapped in
+    // quietly once it has finished — the pane's own `data-attempt` is the fact
+    // that says which shell it shows (design §5.2). The held line is never
+    // written into either: it is the person's draft again, in the shell that
+    // replaced the one it was held for (ALX-2189).
+    const head = pane.locator('[data-testid="connection-head"]')
+    await expect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 180_000 })
+    await expect(editor).toBeVisible()
+    await expect(editor).toHaveText(LINE)
+    await editor.focus()
+
+    // ONLY NOW, at a prompt that has been proved ready, does the line run — one
+    // explicit Enter, counted exactly once by the far side's input log below.
+    await editor.press('Enter')
     const block = pane.locator('.cmd-block', { hasText: 'after-the-prompt' })
     await expect(block.first()).toBeVisible({ timeout: 60_000 })
 
-    // And the far side received exactly the typed line and its Enter, after the
-    // bootstrap frames.
-    const logLine = fixture.lines().find((line) => line.startsWith('INPUTLOG='))
-    expect(logLine, 'the fixture never announced an input log').toBeDefined()
-    const logPath = logLine!.slice('INPUTLOG='.length).split(' ')[0]
+    // THE FAR SIDE'S TWO CHANNELS ARE NOT INTERCHANGEABLE
+    // (cmd/e2e-sshd/main.go, startCommand): the launcher's is `KIND=exec` —
+    // it writes the bootstrap frames and then execs the integrated shell —
+    // and the plain login shell's is `KIND=shell`. Reading "the first
+    // announced" is reading the order the fixture happened to start them in,
+    // so the channel the line belongs to is named.
+    const launcherLine = fixture
+      .lines()
+      .filter((line) => line.startsWith('INPUTLOG=') && line.endsWith(' KIND=exec'))
+      .at(-1)
+    expect(launcherLine, 'the fixture never announced the launcher channel').toBeDefined()
+    const launcherPath = launcherLine!.slice('INPUTLOG='.length).split(' ')[0]
     await expect
       .poll(
         () => {
-          const all = readFileSync(logPath)
+          const all = readFileSync(launcherPath)
           const end = bootstrapFramesEnd(all)
           if (end === null) return null
           return all.subarray(end).toString('utf8')
@@ -160,6 +185,31 @@ test('a submit queued during an ssh open waits for the shell’s prompt (nocx-ev
         { timeout: 60_000, intervals: [200] },
       )
       .toBe(`${LINE}\r`)
+
+    // AND THE PLAIN SHELL RECEIVED NOTHING AT ALL — the other half of "no
+    // early input", said by the fixture rather than inferred from the pane.
+    // Its channel may be announced after the swap, so the wait for that line
+    // IS part of the check: an absence never announced is not a fact.
+    await expect
+      .poll(
+        () => {
+          const line = fixture
+            .lines()
+            .filter(
+              (candidate) => candidate.startsWith('INPUTLOG=') && candidate.endsWith(' KIND=shell'),
+            )
+            .at(-1)
+          if (line === undefined) return -1
+          const path = line.slice('INPUTLOG='.length).split(' ')[0]
+          return readFileSync(path).length
+        },
+        {
+          timeout: 60_000,
+          intervals: [200],
+          message: 'the plain shell channel was never announced, or it received input',
+        },
+      )
+      .toBe(0)
   } finally {
     try {
       if (profileId !== null) {
@@ -224,10 +274,10 @@ test('a submit during a plain sh startup stays in the composer until the person 
         port: fixture.port,
         user: 'nocx-e2e-long-bound',
         keyPath: fixture.userKey,
-        desiredMode: 'script',
       },
     })
     profileId = created.id
+    await recordHostMethod(page, info, hostKeyFingerprint(fixture.knownHosts), 'script')
 
     await page.keyboard.press('Control+Shift+P')
     const search = page.locator('.quick-connect__search input')
@@ -250,21 +300,34 @@ test('a submit during a plain sh startup stays in the composer until the person 
     // The shell may start; the queue must not write the line.
     writeFileSync(holdPath, '')
 
-    const logLine = () => fixture.lines().find((line) => line.startsWith('INPUTLOG=')) ?? ''
-    await expect.poll(logLine, { timeout: 60_000 }).not.toBe('')
-    const logPath = logLine().slice('INPUTLOG='.length).split(' ')[0]
-    // The settled-conventional card: the startup is over.
-    await expect(page.locator(`${PANE} .nocx-integration-notice`)).toBeVisible({ timeout: 60_000 })
+    const logLine = (kind: string) =>
+      fixture
+        .lines()
+        .filter((line) => line.startsWith('INPUTLOG=') && line.endsWith(` KIND=${kind}`))
+        .at(-1) ?? ''
+    await expect.poll(() => logLine('exec'), { timeout: 60_000 }).not.toBe('')
+    await expect.poll(() => logLine('shell'), { timeout: 60_000 }).not.toBe('')
+    const execPath = logLine('exec').slice('INPUTLOG='.length).split(' ')[0]
+    const shellPath = logLine('shell').slice('INPUTLOG='.length).split(' ')[0]
+    // THE SETTLED PLAIN, from the pane's own frame: the candidate that could
+    // never prove has failed, and the head names why the blocks are not there.
+    // A card here would be the hidden candidate's failure announced on the
+    // plain session, which is exactly the second owner this row removed
+    // (nocx-oalo1.8.8).
+    const head = page.locator(`${PANE} [data-testid="connection-head"]`)
+    await expect(head).toHaveAttribute('data-attempt', 'plain:failed', { timeout: 60_000 })
+    await expect(head).toContainText('Blocks unavailable')
 
     // THE LINE IS STILL THE PERSON'S: no prompt mark is coming, so the queue
     // returned it to the composer, and the far side read nothing.
     await expect(editor).toHaveText(LINE)
-    expect(bootstrapFramesEnd(readFileSync(logPath))).not.toBeNull()
-    const framesEnd = bootstrapFramesEnd(readFileSync(logPath))!
+    expect(bootstrapFramesEnd(readFileSync(execPath))).not.toBeNull()
+    const framesEnd = bootstrapFramesEnd(readFileSync(execPath))!
     expect(
-      readFileSync(logPath).subarray(framesEnd).toString('utf8'),
+      readFileSync(execPath).subarray(framesEnd).toString('utf8'),
       'the line reached the far pty before the person submitted after the prompt',
     ).toBe('')
+    expect(readFileSync(shellPath).length).toBe(0)
 
     // The restored draft owns the keyboard even after a click on live output.
     // Keep typing as a person would: the suffix must extend that draft, not
@@ -273,10 +336,11 @@ test('a submit during a plain sh startup stays in the composer until the person 
     await page.locator(`${PANE} .terminal-live-container`).click()
     await page.keyboard.type(suffix)
     await expect(editor).toHaveText(`${LINE}${suffix}`)
-    expect(readFileSync(logPath).subarray(framesEnd).toString('utf8')).toBe('')
+    expect(readFileSync(execPath).subarray(framesEnd).toString('utf8')).toBe('')
+    expect(readFileSync(shellPath).length).toBe(0)
     await page.keyboard.press('Enter')
     await expect
-      .poll(() => readFileSync(logPath).subarray(framesEnd).toString('utf8'), {
+      .poll(() => readFileSync(shellPath).toString('utf8'), {
         timeout: 60_000,
         intervals: [200],
       })
@@ -289,11 +353,12 @@ test('a submit during a plain sh startup stays in the composer until the person 
     await page.keyboard.type(rawLine)
     await page.keyboard.press('Enter')
     await expect
-      .poll(() => readFileSync(logPath).subarray(framesEnd).toString('utf8'), {
+      .poll(() => readFileSync(shellPath).toString('utf8'), {
         timeout: 60_000,
         intervals: [200],
       })
       .toBe(`${LINE}${suffix}\r${rawLine}\r`)
+    expect(readFileSync(execPath).subarray(framesEnd).toString('utf8')).toBe('')
   } finally {
     try {
       if (profileId !== null) {

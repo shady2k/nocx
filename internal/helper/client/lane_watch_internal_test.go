@@ -22,13 +22,13 @@ import (
 )
 
 // laneWatchers counts the goroutines a Dial leaves watching one lane: the loss
-// watcher and the exit-status watcher, both spelled Dial.funcN.
+// watcher and the exit-status watcher, both created by dial.funcN.
 func laneWatchers() int {
 	buf := make([]byte, 1<<20)
 	for {
 		n := runtime.Stack(buf, true)
 		if n < len(buf) {
-			return bytes.Count(buf[:n], []byte("client.Dial.func"))
+			return bytes.Count(buf[:n], []byte("client.dial.func"))
 		}
 		buf = make([]byte, 2*len(buf))
 	}

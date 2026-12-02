@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 			for _, g := range left {
 				fmt.Fprintf(os.Stderr, "  %3d × %s (ends when %s)\n", g.count, g.frame, g.ends)
 			}
+			for _, line := range laneLeakReport() {
+				fmt.Fprintln(os.Stderr, line)
+			}
 			code = 1
 		}
 	}
@@ -82,7 +85,7 @@ var standGoroutines = []standGoroutine{
 		ends:  "the session's Close, which closes writeDone",
 	},
 	{
-		frame: "internal/helper/client.Dial.func5(",
+		frame: "internal/helper/client.dial.func5(",
 		ends:  "the lane's Done, which closes when its connection dies",
 	},
 	{

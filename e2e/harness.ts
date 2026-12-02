@@ -997,6 +997,33 @@ export async function readVaultState(
   }
 }
 
+/** Initialize protection for tool-result screening without creating an endpoint.
+ * Leaves Settings open after setup; callers choose their next surface. */
+export async function ensureAssistantVault(
+  page: Page,
+  endpoint: BackendEndpoint,
+  passphrase: string,
+): Promise<void> {
+  const state = await readVaultState(endpoint)
+  if (state === 'unsealed') return
+  if (state === 'sealed') {
+    const wire = await openControlPlane(endpoint.port, endpoint.token)
+    try {
+      await wire.call('vault.unseal', { means: 'passphrase', secret: passphrase })
+    } finally {
+      wire.close()
+    }
+  } else {
+    await page.keyboard.press('ControlOrMeta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="vault"]').click()
+    await baseExpect(page.getByText('Where it is stored')).toBeVisible()
+    await page.getByRole('button', { name: 'Set up protection', exact: true }).click()
+    await setUpVaultThroughTheSheet(page, passphrase)
+  }
+  await baseExpect.poll(() => readVaultState(endpoint)).toBe('unsealed')
+}
+
 /**
  * Where the backend keeps its documents — settings, profiles, the vault — under
  * a given isolated home.
@@ -1876,6 +1903,19 @@ export class VaultBackend {
     } catch (error) {
       this.helperGoroutineDump = `not captured: ${String(error)}`
     }
+  }
+
+  /** Lose the coordinator without delivering session exits to it. Wait for
+   * the child to release the profile lock before a replacement may start. */
+  async crash(): Promise<void> {
+    this.preserveLog()
+    const proc = this.proc
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise<void>((resolveExit) => proc.once('exit', () => resolveExit()))
+      proc.kill('SIGKILL')
+      await exited
+    }
+    this.proc = null
   }
 
   /** Stop the running server. */

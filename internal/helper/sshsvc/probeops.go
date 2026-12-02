@@ -47,8 +47,8 @@ import (
 
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/remoteprobe"
-	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // errBadLeaseParams is a probe this helper will not run: a request that names
@@ -65,7 +65,7 @@ var errBadLeaseParams = errors.New("probe lease params are incomplete")
 // auxiliary session is the only thing that stops a remote exec.
 type probeLease struct {
 	id          proto.LeaseID
-	pool        *ssh.PooledConn
+	pool        *pooledConn
 	fingerprint string
 
 	mu       sync.Mutex
@@ -120,7 +120,6 @@ func (s *Service) probeOps() []string {
 		proto.OpUnlease,
 		proto.OpUname,
 		proto.OpHome,
-		proto.OpSamplePorts,
 		proto.OpCompletion,
 		proto.OpCommandNames,
 		proto.OpInflate,
@@ -142,7 +141,7 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	if err := validateDestinationAddress(p.Destination); err != nil {
 		return proto.LeaseResult{}, err
 	}
-	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, "", 0, 0, nil)
+	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, p.HostKeyFingerprint, false, 0)
 	if err != nil {
 		// THE DIAL'S OWN ANSWER, typed (nocx-1ebrs.18). A lease that failed
 		// because the server refused the credential used to leave here as a
@@ -274,15 +273,6 @@ func (s *Service) home(ctx context.Context, p proto.HomeParams) (proto.HomeResul
 	return proto.HomeResult{}, nil
 }
 
-// samplePorts runs one rung of port discovery's ladder, named by the caller.
-func (s *Service) samplePorts(ctx context.Context, p proto.SamplePortsParams) (proto.ProbeExecResult, error) {
-	command, ok := remoteprobe.PortCommand(remoteprobe.PortProbe(p.Probe))
-	if !ok {
-		return proto.ProbeExecResult{}, fmt.Errorf("%w: unknown port probe %q", errBadLeaseParams, p.Probe)
-	}
-	return s.runProbe(ctx, p.Lease, command)
-}
-
 // completion runs the completion probe for one line at one caret.
 func (s *Service) completion(ctx context.Context, p proto.CompletionParams) (proto.ProbeExecResult, error) {
 	if p.Nonce == "" {
@@ -392,13 +382,15 @@ func (s *Service) runProbeOn(ctx context.Context, lease *probeLease, command str
 	}
 	// The exit status is an ANSWER, not a failure: 127 means the tool is
 	// missing, 1 from lsof means nothing matched, and a policy wrapper may exit
-	// anything at all. Only a failure to run AT ALL is a refusal.
-	var exitErr *gossh.ExitError
+	// anything at all. Only a failure to run AT ALL is a refusal. "Did the peer
+	// report a status" is the carrier's question (sshconn.Exit), asked once for
+	// the whole helper.
+	status, exited := sshconn.Exit(runErr)
 	switch {
 	case runErr == nil:
 		return result, nil
-	case errors.As(runErr, &exitErr):
-		result.ExitStatus = exitErr.ExitStatus()
+	case exited:
+		result.ExitStatus = status
 		return result, nil
 	case errors.Is(runErr, errProbeOutputCapped), capFired:
 		// We stopped it ourselves, so whatever Run reports afterwards is a

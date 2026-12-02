@@ -9,6 +9,7 @@ import (
 // EnsureInstalledRemote publishes the integration bundle through an injected
 // filesystem carrier. The composition root owns adapting SSH/SFTP to FS, so
 // this package remains usable by the helper without linking an SSH client.
+// The carrier must support concurrent reads of different directories.
 func (s *Impl) EnsureInstalledRemote(_ context.Context, fs FS, remoteHome string) error {
 	if remoteHome == "" {
 		return fmt.Errorf("shellintegration: remote home directory is empty")
@@ -36,7 +37,7 @@ func (s *Impl) UninstallRemote(_ context.Context, fs FS, remoteHome string) (rem
 
 // EnsureInstalledOverPipe publishes the bundle through the same FS seam as
 // EnsureInstalledRemote. The caller adapts its already-open auxiliary channel
-// to FS at the composition root.
+// to FS at the composition root, with support for concurrent directory reads.
 func (s *Impl) EnsureInstalledOverPipe(_ context.Context, fs FS, remoteHome string) error {
 	if remoteHome == "" {
 		return fmt.Errorf("shellintegration: remote home directory is empty")
@@ -47,18 +48,12 @@ func (s *Impl) EnsureInstalledOverPipe(_ context.Context, fs FS, remoteHome stri
 func (s *Impl) publishRemote(fs FS, remoteHome, event string) error {
 	root := path.Join(remoteHome, dirName)
 	publisher := NewPublisher(s.log, fs, root)
+	publisher.retireLegacy = true
 	res, err := publisher.Publish(launchBundle(s.agentNames()))
 	if err != nil {
 		s.log.Info("remote bundle publish refused",
 			"root", root, "error", err)
 		return fmt.Errorf("shellintegration: remote publish: %w", err)
-	}
-	// Retirement is separate from manifest activation: an inert target cannot
-	// create a mixed generation, and failure does not invalidate a committed
-	// bundle. A fresh bounded attempt gives this fixed-size cleanup its own
-	// deadline rather than inheriting time spent publishing the bundle.
-	if err := publisher.attempt().retireLegacyScripts(res.Generation); err != nil {
-		return fmt.Errorf("shellintegration: retire legacy remote loader: %w", err)
 	}
 	s.log.Info(event,
 		"root", root, "version", res.Version, "generation", res.Generation,

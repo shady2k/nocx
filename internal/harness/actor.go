@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,13 +56,18 @@ func (m *SessionManager) Run(ctx context.Context, spec TurnSpec) (Turn, error) {
 
 func (m *SessionManager) CloseConversation(ctx context.Context, id string) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	s := m.sessions[id]
-	delete(m.sessions, id)
-	m.mu.Unlock()
 	if s == nil {
 		return nil
 	}
-	return s.close(ctx)
+	// Keep the incarnation registered until its bearer and process settle.
+	// A reconnect must not start another actor with the same generation.
+	if err := s.close(ctx); err != nil {
+		return err
+	}
+	delete(m.sessions, id)
+	return nil
 }
 
 func (m *SessionManager) Close(ctx context.Context) error {
@@ -82,18 +88,63 @@ type request struct {
 	cancel bool
 	reply  chan error
 	close  bool
+	// steer is a person's message for the running turn, and steering says a
+	// request carries one. Its acceptance, or the refusal, is answered on
+	// reply.
+	steer    string
+	steering bool
 }
 type actorTurn struct {
-	ctx      context.Context
-	spec     TurnSpec
-	session  *session
-	events   chan Event
-	done     chan struct{}
-	terminal Event
-	number   uint64
+	ctx           context.Context
+	spec          TurnSpec
+	session       *session
+	events        chan Event
+	done          chan struct{}
+	terminal      Event
+	number        uint64
+	selectedModel string
+	// dropped is what the agent had queued for steering and the cancel threw
+	// away. The actor writes it before publishing the terminal, so it is safe
+	// to read once Done is closed.
+	dropped []string
+}
+
+// DroppedSteers reports the person's messages the cancelled turn dropped out of
+// the agent's own queue. They were never used, so they become the
+// conversation's next questions (ADR-4khgzeyp decision 3).
+func (t *actorTurn) DroppedSteers() []string {
+	select {
+	case <-t.done:
+		return append([]string(nil), t.dropped...)
+	default:
+		return nil
+	}
 }
 
 func (t *actorTurn) Events() <-chan Event { return t.events }
+
+// Steer delivers a person's message into the turn while it runs
+// (ADR-anntnxdj decision 4). It returns once the agent has accepted the
+// message, and ErrTurnNotRunning when there is no turn left to land in.
+func (t *actorTurn) Steer(ctx context.Context, text string) error {
+	reply := make(chan error, 1)
+	select {
+	case <-t.done:
+		return ErrTurnNotRunning
+	case t.session.in <- request{turn: t, steer: text, steering: true, reply: reply}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.session.done:
+		return ErrTurnNotRunning
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (t *actorTurn) Cancel(ctx context.Context) error {
 	reply := make(chan error, 1)
 	select {
@@ -118,13 +169,17 @@ func (t *actorTurn) Cancel(ctx context.Context) error {
 func (t *actorTurn) Wait(ctx context.Context) (Outcome, error) {
 	select {
 	case <-t.done:
+		var out Outcome
+		if t.terminal.Outcome != nil {
+			out = *t.terminal.Outcome
+		}
 		if t.terminal.Kind == EventEnd {
-			return Outcome{Model: t.terminal.End.Model, Usage: t.terminal.End.Usage}, nil
+			return out, nil
 		}
 		if t.terminal.Failure.Reason == "cancelled" {
-			return Outcome{}, ErrCancelled
+			return out, ErrCancelled
 		}
-		return Outcome{}, &TurnError{Reason: t.terminal.Failure.Reason}
+		return out, &TurnError{Reason: t.terminal.Failure.Reason}
 	case <-ctx.Done():
 		return Outcome{}, ctx.Err()
 	}
@@ -301,7 +356,67 @@ type pendingStep struct {
 	id               string
 	generation, turn uint64
 	step             Step
+	// steerAck answers a person's message when the agent accepts it. Nil for
+	// every other command: only a steer's response means somebody is waiting.
+	steerAck chan error
 }
+
+// queuedSteer is a person's message the turn has taken but the agent has not:
+// one command is outstanding at a time, so a message typed while the agent is
+// starting, or while its answer is being read, waits here until its turn comes.
+// deadline is the turn's own bound (Base.ShutdownTimeout) — the same ten
+// seconds a cancel gets — after which the message is handed back to be asked as
+// the next question.
+type queuedSteer struct {
+	text     string
+	ack      chan error
+	deadline time.Time
+}
+
+// resolveDroppedSteers reconciles the agent's queue answer with what this turn
+// was holding, and answers exactly one channel per message (nocx-a62cl.6.3):
+//
+//   - a message the agent ACKNOWLEDGED and the answer names was never used: its
+//     sender was already told the turn had taken it, so it is RETURNED for the
+//     run to report (the `droppedSteers` presentation), never answered twice;
+//   - a message the actor WROTE but was never acknowledged is still waiting on
+//     its own reply: the answer names it, so it never landed, and the caller is
+//     told so directly — and NOT returned, or the same words would be asked
+//     twice;
+//   - anything else the answer names (a message from another window, an
+//     extension's) is the person's all the same, and is returned.
+func resolveDroppedSteers(texts []string, acknowledged map[string]int, written **queuedSteer, pending *pendingStep) []string {
+	var returned []string
+	for _, text := range texts {
+		if acknowledged[text] > 0 {
+			acknowledged[text]--
+			returned = append(returned, text)
+			continue
+		}
+		if current := *written; current != nil && current.text == text {
+			current.ack <- ErrSteerNotTaken
+			*written = nil
+			if pending != nil {
+				pending.steerAck = nil
+			}
+			continue
+		}
+		returned = append(returned, text)
+	}
+	// A written message the answer does NOT name was DELIVERED: the agent had
+	// it before the turn stopped, and asking the same words again would run them
+	// twice. This is the one place that decides, and the cancel's answer and the
+	// turn's own end both come through here.
+	if current := *written; current != nil {
+		current.ack <- nil
+		*written = nil
+		if pending != nil {
+			pending.steerAck = nil
+		}
+	}
+	return returned
+}
+
 type (
 	settlement struct {
 		generation, turn uint64
@@ -318,6 +433,7 @@ type (
 		child      *child
 		tools      ToolSession
 		bridge     ToolBridge
+		launch     Launch
 		err        error
 	}
 )
@@ -348,16 +464,45 @@ func (s *session) loop() {
 	var tools ToolSession
 	var bridge ToolBridge
 	var barrierPassed bool
+	var pinnedModel string
+	var retryFromExplicitModel bool
 	var current *actorTurn
 	var queue []*actorTurn
 	var generation, turnNumber, serial uint64
 	var starting, retiring, closing, cancelling, promptWritten, settling, settlementDone bool
 	var deathPending, retired bool
+	// exitBy is the bound by which an exited agent's stdout must reach EOF. The
+	// agent's exit is not its turn's terminal: what it wrote before leaving is
+	// still in the pipe, and a survivor of its group can hold that pipe open.
+	var exitBy time.Time
 	var retirementErr error
 	var terminal *Event
+	var outcome Outcome
 	var plan []Step
 	var cancelCommands []Command
+	var cancelPrepared bool
+	var pendingTools map[string]struct{}
 	var pending *pendingStep
+	// ONE DISPOSITION PER MESSAGE (nocx-a62cl.6.3). A message the actor has not
+	// written is its own to hand back at any point. A message it HAS written
+	// belongs to the agent until the agent answers it: acknowledged, it is the
+	// agent's (delivered, or named later by the cancel's queue answer); and a
+	// written message the queue answer does not name was delivered. So the
+	// actor keeps three things: the messages waiting to be written, the written
+	// one, and the messages the agent has acknowledged — the last so a queue
+	// answer can say which of them the cancel threw away.
+	var steers []queuedSteer
+	var writtenSteer *queuedSteer
+	var acknowledged map[string]int
+	// queueRecovered records that the agent answered the command that clears
+	// its queue: from then on a missing message means delivered, not unknown.
+	var queueRecovered bool
+	// recovering holds a turn's terminal back while the agent is asked what
+	// became of the messages it was given: a turn that ends with a message whose
+	// delivery is unknown must not publish "asked next" over an agent that may
+	// have used it. recoverDeadline bounds that wait by the turn's own bound.
+	var recovering bool
+	var recoverDeadline time.Time
 	var frame []byte
 	var frameWritten int
 	var frameStep Step
@@ -366,6 +511,10 @@ func (s *session) loop() {
 	var stopStart context.CancelFunc
 	var settleCancel context.CancelFunc
 	idleAt := time.Now().Add(idle)
+	// idleDeferred records that the current idle bound was already published as
+	// deferred, so a pending approval is reported once rather than once per
+	// tick while it stays open.
+	idleDeferred := false
 	starts := make(chan incarnationStart)
 	settlements := make(chan settlement)
 	cleanups := make(chan cleanupResult)
@@ -467,11 +616,58 @@ func (s *session) loop() {
 		if current == nil || terminal != nil {
 			return
 		}
+		// The turn is ending: settle every message it holds, ONCE each.
+		//
+		// A message the actor never WROTE was never the agent's to lose, so it
+		// is handed back now. A message it WROTE is settled by the agent's own
+		// queue answer wherever the agent can still give one — at a cancel that
+		// is the cancel sequence's clear_queue, and at a turn that ends on its
+		// own the actor ASKS for it before publishing anything. Only when no
+		// answer is possible (the process is gone, the bound passed) is the
+		// missing acknowledgement read as "not taken".
+		for _, steer := range steers {
+			steer.ack <- ErrSteerNotTaken
+		}
+		steers = nil
+		if writtenSteer != nil || len(acknowledged) > 0 {
+			_, canRecover := codec.(SteerRecovery)
+			switch {
+			case recovering:
+				// Already asking; the answer (or the bound) settles it.
+			case !cancelling && canRecover && process != nil && !retiring && !queueRecovered:
+				// THE TURN ENDED WITH A MESSAGE WHOSE DELIVERY IS UNKNOWN. Ask
+				// the agent what it still holds, and do not publish the terminal
+				// until it answers or the turn's bound passes: a message the
+				// agent used must not be asked again, and one it kept must not be
+				// left in its queue for the next turn.
+				recovering = true
+				recoverDeadline = time.Now().Add(bound)
+				observe("steer-recovering", nil)
+			default:
+				if writtenSteer != nil {
+					writtenSteer.ack <- ErrSteerNotTaken
+					writtenSteer = nil
+					if pending != nil && pending.steerAck != nil {
+						pending = nil
+					}
+				}
+				acknowledged = nil
+			}
+		}
+		if ev.Outcome == nil {
+			snapshot := outcome
+			ev.Outcome = &snapshot
+		}
 		if cancelling {
-			ev = failure("cancelled")
+			ev.Kind = EventFailure
+			ev.Failure = &Failure{Reason: "cancelled"}
 		}
 		terminal = &ev
 		plan = nil
+		// The recovery asks the agent's own queue, and THAT answer is the
+		// authority for a message whose acceptance never came: the message's
+		// caller is still held by writtenSteer, so the outstanding match for its
+		// command is dropped here rather than waited for.
 		pending = nil
 		// A selected terminal prevents new work. A partially written work frame
 		// cannot be reused by any later command.
@@ -495,6 +691,7 @@ func (s *session) loop() {
 			return
 		}
 		cancelling = true
+		cancelPrepared = false
 		deadline = time.Now().Add(bound)
 		observe("cancel", nil)
 		delivery = nil
@@ -513,16 +710,25 @@ func (s *session) loop() {
 			retire(false)
 			return
 		}
-		cancelCommands = codec.CancelSequence()
+		// The agent must receive tool cancellation results before abort can
+		// abandon its MCP waiters. The existing deadline still bounds settlement.
 	}
 	begin := func(t *actorTurn) {
+		if pinnedModel != "" {
+			t.spec.Model = pinnedModel
+		}
 		current = t
+		pendingTools = make(map[string]struct{})
+		acknowledged = make(map[string]int)
+		queueRecovered = false
+		recovering = false
 		cancelling = false
 		promptWritten = false
 		barrierPassed = false
 		settling = false
 		settlementDone = false
 		terminal = nil
+		outcome = Outcome{}
 		delivery = nil
 		frame = nil
 		pending = nil
@@ -542,17 +748,63 @@ func (s *session) loop() {
 			fail("agent turn plan has no admission barrier")
 		}
 	}
+	// admitSteer takes a person's message for the running turn. It is QUEUED
+	// and written after the prompt, one command at a time; the caller is
+	// answered when the agent accepts it, and handed the message back if the
+	// turn ends first (ADR-4khgzeyp decision 3). The command cannot be built
+	// yet while the agent is still starting — its codec belongs to the process
+	// incarnation — so the text waits and is encoded when its turn comes.
+	admitSteer := func(r request) error {
+		if r.turn != current || terminal != nil || cancelling || retiring || !exitBy.IsZero() {
+			return ErrTurnNotRunning
+		}
+		if codec == nil && !starting {
+			return ErrTurnNotRunning
+		}
+		if codec != nil {
+			// The connector states whether its agent steers at all; a message
+			// for one that does not is refused here, before anything is
+			// queued (Facts().Steering is how the core learns the same fact
+			// without asking).
+			if _, ok := codec.SteerCommand(r.steer); !ok {
+				return ErrNotSteerable
+			}
+		}
+		steers = append(steers, queuedSteer{text: r.steer, ack: r.reply, deadline: time.Now().Add(bound)})
+		observe("steer-queued", []byte(r.steer))
+		return nil
+	}
 	for {
+		// Endpoint settlement confirms response delivery, not that the agent has
+		// consumed it. Wait for its tool-finished events before abandoning waiters.
+		if cancelling && settlementDone && len(pendingTools) == 0 && !cancelPrepared && terminal == nil && codec != nil {
+			cancelPrepared = true
+			cancelCommands = codec.CancelSequence()
+		}
 		// Publication is the only point at which Wait and Events become terminal.
-		if current != nil && terminal != nil && settlementDone && !retiring && len(delivery) == 0 {
+		if current != nil && terminal != nil && settlementDone && !retiring && len(delivery) == 0 && !recovering {
+			retryFromExplicitModel = terminal.Kind == EventFailure && pinnedModel == "" && current.spec.Model != ""
 			observe("terminal", nil)
+			if terminal.Kind == EventFailure && !cancelling {
+				if observer, ok := s.protocol.(turnFailureObserver); ok {
+					observer.TurnFailed(current.ctx, terminal.Failure.Reason, !promptWritten)
+				}
+			}
 			publish(current, *terminal)
 			current = nil
 			terminal = nil
+			outcome = Outcome{}
 			plan = nil
 			pending = nil
 			frame = nil
+			recovering = false
+			acknowledged = nil
+			queueRecovered = false
 			idleAt = time.Now().Add(idle)
+			idleDeferred = false
+		}
+		if closing && current == nil && (process != nil || starting) && !retiring {
+			retire(false)
 		}
 		if closing && current == nil && !starting && !retiring && process == nil {
 			return
@@ -598,6 +850,10 @@ func (s *session) loop() {
 				return
 			}
 			decoded, err := codec.Decode(line)
+			if decoded.Outcome != nil {
+				outcome = *decoded.Outcome
+			}
+
 			if err != nil {
 				fail(fmt.Sprint("agent protocol: ", err))
 				return
@@ -606,12 +862,30 @@ func (s *session) loop() {
 				fail("agent response envelope also carried turn events")
 				return
 			}
+			// A cancelling agent answers the command that clears its queue with
+			// the messages it removed: those are exactly the ones this turn
+			// never used, and they are handed back to the caller to be asked
+			// next (ADR-4khgzeyp decision 3). The connector decodes them,
+			// because its own queue is the authority on what was left.
+			if response := decoded.Response; response != nil && cancelling {
+				if recovery, ok := codec.(SteerRecovery); ok {
+					if texts, ok := recovery.DroppedSteers(response.Payload); ok {
+						queueRecovered = true
+						recovered := resolveDroppedSteers(texts, acknowledged, &writtenSteer, pending)
+						if len(recovered) > 0 {
+							current.dropped = append(current.dropped, recovered...)
+							observe("steer-dropped", []byte(strings.Join(recovered, "\n")))
+						}
+					}
+				}
+			}
 			if response := decoded.Response; response != nil {
 				if pending == nil || pending.id != response.ID || pending.generation != generation || current == nil || pending.turn != current.number {
 					return
 				}
 				if pending != nil && pending.id == response.ID && pending.generation == generation && current != nil && pending.turn == current.number {
 					step := pending.step
+					steerAck := pending.steerAck
 					pending = nil
 					if response.Error != "" {
 						fail(response.Error)
@@ -621,6 +895,44 @@ func (s *session) loop() {
 						if err := step.Check(response.Payload); err != nil {
 							fail(fmt.Sprint("agent response: ", err))
 							return
+						}
+					}
+					if step.Model != nil {
+						if model := step.Model(); model != "" {
+							if pinnedModel != "" && model != pinnedModel {
+								fail("agent changed the conversation's pinned model")
+								return
+							}
+							current.selectedModel = model
+						}
+					}
+					if steerAck != nil {
+						// The agent has taken the person's message: this is the
+						// acceptance their call waits for, and the point after
+						// which the agent owns it. It is remembered so a later
+						// queue answer can say whether the cancel threw it away.
+						steerAck <- nil
+						if writtenSteer != nil {
+							acknowledged[writtenSteer.text]++
+						}
+						writtenSteer = nil
+					}
+					// THE RECOVERY'S ANSWER, and the one place a written message's
+					// fate is decided when the turn ends without one: named by the
+					// agent's queue → never used (handed back once); missing →
+					// delivered. The same function serves the cancel.
+					if recovering {
+						if recovery, ok := codec.(SteerRecovery); ok {
+							if texts, dropped := recovery.DroppedSteers(response.Payload); dropped {
+								queueRecovered = true
+								returned := resolveDroppedSteers(texts, acknowledged, &writtenSteer, nil)
+								if len(returned) > 0 {
+									current.dropped = append(current.dropped, returned...)
+									observe("steer-dropped", []byte(strings.Join(returned, "\n")))
+								}
+								recovering = false
+								observe("steer-recovered", nil)
+							}
 						}
 					}
 					if step.Barrier {
@@ -640,6 +952,26 @@ func (s *session) loop() {
 				if terminal != nil {
 					fail("agent output after the turn terminal")
 					return
+				}
+				// An admission selects the turn's model. Its first answer makes
+				// that choice durable before any answer text reaches the reader.
+				answers := ev.Kind == EventEnd || (ev.Kind == EventAnswerDelta && ev.Text != "")
+				if !cancelling && answers && pinnedModel == "" && current.selectedModel != "" {
+					if record := current.spec.ModelSelected; record != nil {
+						if err := record(context.WithoutCancel(current.ctx), current.selectedModel); err != nil {
+							fail(fmt.Sprint("record conversation model: ", err))
+							return
+						}
+					}
+					pinnedModel = current.selectedModel
+				}
+				if ev.Tool != nil {
+					switch ev.Kind {
+					case EventToolStarted:
+						pendingTools[ev.Tool.ID] = struct{}{}
+					case EventToolFinished:
+						delete(pendingTools, ev.Tool.ID)
+					}
 				}
 				if ev.Kind == EventEnd || ev.Kind == EventFailure {
 					choose(ev)
@@ -667,7 +999,7 @@ func (s *session) loop() {
 					retire(false)
 				}
 			}
-			if r.turn != nil && !r.cancel {
+			if r.turn != nil && !r.cancel && !r.steering {
 				if closing {
 					publish(r.turn, failure("cancelled"))
 				} else {
@@ -677,6 +1009,11 @@ func (s *session) loop() {
 					if s.base.Observe != nil {
 						s.base.Observe(Transition{Kind: "turn-queued", Generation: generation, Turn: r.turn.number})
 					}
+				}
+			}
+			if r.steering {
+				if err := admitSteer(r); err != nil {
+					r.reply <- err
 				}
 			}
 			if r.cancel {
@@ -713,13 +1050,14 @@ func (s *session) loop() {
 				stopStart = nil
 			}
 			process, tools = result.child, result.tools
+			exitBy = time.Time{}
 			bridge = result.bridge
 			barrierPassed = false
 			if result.err != nil {
 				fail(fmt.Sprint(result.err))
 				continue
 			}
-			codec = s.protocol.NewCodec(SessionInfo{ConversationID: current.spec.ConversationID, Generation: generation})
+			codec = s.protocol.NewCodec(SessionInfo{ConversationID: current.spec.ConversationID, Generation: generation}, result.launch)
 			spec := current.spec
 			if len(result.bridge.Command) > 0 {
 				spec.Tools = result.bridge
@@ -756,6 +1094,8 @@ func (s *session) loop() {
 				}
 				if retirementErr != nil {
 					ev := failure(fmt.Sprint("tool calls could not be confirmed stopped: ", retirementErr))
+					snapshot := outcome
+					ev.Outcome = &snapshot
 					terminal = &ev
 				}
 			}
@@ -781,6 +1121,8 @@ func (s *session) loop() {
 				}
 				if result.toolErr != nil && current != nil {
 					ev := failure(fmt.Sprint("tool calls could not be confirmed stopped: ", result.toolErr))
+					snapshot := outcome
+					ev.Outcome = &snapshot
 					terminal = &ev
 				}
 				if deathPending {
@@ -795,22 +1137,96 @@ func (s *session) loop() {
 		case line := <-lines:
 			handleLine(line)
 		case <-exited:
+			// The agent is gone, but its last words are not yet read. Converge on
+			// the EOF path below, which retires the incarnation once stdout has
+			// ended; only the bound tears the pipes down first.
 			deathPending = true
 			settle()
-			retire(false)
+			exitBy = time.Now().Add(bound)
 		case now := <-tick.C:
+			// A message the actor never WROTE within the turn's bound is handed
+			// back to be asked next, and the turn goes on untouched
+			// (nocx-a62cl.6.3). A message it DID write is not on a timer: the
+			// agent may hold it, and asking the same words again would run them
+			// twice. Its fate is settled by the agent (acknowledged) or by the
+			// cancel's queue answer.
+			for len(steers) > 0 && !now.Before(steers[0].deadline) {
+				steers[0].ack <- ErrSteerNotTaken
+				steers = steers[1:]
+			}
+			// RECOVERY: a turn that ended with a message the agent has not
+			// settled asks the agent what it still holds, once, and the answer
+			// decides. The wait is the turn's own bound; an agent that cannot or
+			// will not answer hands the message back (it is the person's, and a
+			// duplicate is the lesser harm — ADR-4khgzeyp decision 3).
+			if recovering {
+				if !now.Before(recoverDeadline) {
+					if writtenSteer != nil {
+						writtenSteer.ack <- ErrSteerNotTaken
+						writtenSteer = nil
+						if pending != nil && pending.steerAck != nil {
+							pending = nil
+						}
+					}
+					acknowledged = nil
+					recovering = false
+					observe("steer-recovery-expired", nil)
+				} else if pending == nil && len(frame) == 0 && codec != nil && process != nil && !retiring && !queueRecovered {
+					if recovery, ok := codec.(SteerRecovery); ok && current != nil {
+						serial++
+						id := strconv.FormatUint(generation, 10) + "/" + strconv.FormatUint(current.number, 10) + "/" + strconv.FormatUint(serial, 10)
+						command := recovery.QueueClear()
+						encoded, err := codec.Encode(id, command)
+						if err != nil {
+							fail(fmt.Sprint(err))
+						} else {
+							ask := Step{Command: command}
+							frame = encoded
+							frameWritten = 0
+							frameStep = ask
+							pending = &pendingStep{id: id, generation: generation, turn: current.number, step: ask}
+							observe("steer-asked", nil)
+						}
+					}
+				}
+			}
 			if current != nil && cancelling && !deadline.IsZero() && !now.Before(deadline) {
 				choose(failure("cancelled"))
 				retire(false)
 			}
+			if process != nil && !retiring && !exitBy.IsZero() && !now.Before(exitBy) {
+				retire(false)
+			}
+			// THE OBSERVATION IS THE DECISION. A passed idle bound retires the
+			// generation unless an approval is still open; deciding first and
+			// publishing the decision is what makes the two outcomes tellable
+			// apart. Published before the decision, they differ only by a
+			// re-read of the endpoint's state after the fact, and a test that
+			// settles the approval in that same instant cannot say which one
+			// happened — which is how the harness suite failed once in CI with
+			// "waiting for idle-expired occurrence 2" (nocx-a62cl.16).
 			if current == nil && process != nil && !retiring && !now.Before(idleAt) {
-				observe("idle-expired", nil)
-				if tools == nil || !tools.Pending() {
+				switch {
+				case tools != nil && tools.Pending():
+					if !idleDeferred {
+						idleDeferred = true
+						observe("idle-deferred", nil)
+					}
+				default:
+					observe("idle-expired", nil)
 					retire(false)
 				}
 			}
-			if current == nil && !retiring && !starting && len(queue) > 0 && !closing {
+			// A dead incarnation cannot take a new prompt: its cleanup frees the
+			// process, and only then may the queued turn start another.
+			if current == nil && !retiring && !starting && len(queue) > 0 && !closing && (process == nil || exitBy.IsZero()) {
 				t := queue[0]
+				if process != nil && retryFromExplicitModel && t.spec.Model == "" {
+					// A return to the default after an unanswered turn
+					// must discard the explicit selection in the live process.
+					retire(false)
+					continue
+				}
 				queue = queue[1:]
 				if process != nil {
 					begin(t)
@@ -818,12 +1234,20 @@ func (s *session) loop() {
 					generation++
 					retired = false
 					retirementErr = nil
+					if pinnedModel != "" {
+						t.spec.Model = pinnedModel
+					}
 					current = t
+					pendingTools = make(map[string]struct{})
+					acknowledged = make(map[string]int)
+					queueRecovered = false
+					recovering = false
 					cancelling = false
 					promptWritten = false
 					settling = false
 					settlementDone = false
 					terminal = nil
+					outcome = Outcome{}
 					deadline = time.Time{}
 					starting = true
 					observe("begin-turn", nil)
@@ -849,7 +1273,7 @@ func (s *session) loop() {
 						if err == nil {
 							child, err = spawn(ctx, s.base, launch)
 						}
-						result := incarnationStart{generation: info.Generation, child: child, tools: ts, bridge: bridge, err: err}
+						result := incarnationStart{generation: info.Generation, child: child, tools: ts, bridge: bridge, launch: launch, err: err}
 						select {
 						case starts <- result:
 						case <-ctx.Done():
@@ -870,11 +1294,16 @@ func (s *session) loop() {
 					}()
 				}
 			}
-			if process == nil || current == nil || terminal != nil {
+			// A dead agent's turn is already ending; its stdin is not a place to
+			// learn that, and a broken pipe would replace the exit as its cause.
+			// A turn in RECOVERY is past its terminal and still writing: the one
+			// command it asks the agent is the queue answer above.
+			if process == nil || current == nil || (terminal != nil && !recovering) || !exitBy.IsZero() {
 				continue
 			}
 			if len(frame) == 0 {
 				var step Step
+				var steering *queuedSteer
 				if cancelling {
 					if len(cancelCommands) == 0 {
 						continue
@@ -882,10 +1311,28 @@ func (s *session) loop() {
 					step = Step{Command: cancelCommands[0]}
 					cancelCommands = cancelCommands[1:]
 				} else {
-					if pending != nil || len(plan) == 0 {
+					if pending != nil {
 						continue
 					}
-					step = plan[0]
+					if len(plan) > 0 {
+						step = plan[0]
+					} else {
+						// The turn's own plan is done — the prompt was answered
+						// — so a person's message is what comes next, in the
+						// order the person sent them.
+						if len(steers) == 0 || !promptWritten {
+							continue
+						}
+						command, ok := codec.SteerCommand(steers[0].text)
+						if !ok {
+							steers[0].ack <- ErrNotSteerable
+							steers = steers[1:]
+							continue
+						}
+						step = Step{Command: command}
+						steering = &steers[0]
+						steers = steers[1:]
+					}
 				}
 				serial++
 				id := strconv.FormatUint(generation, 10) + "/" + strconv.FormatUint(current.number, 10) + "/" + strconv.FormatUint(serial, 10)
@@ -899,6 +1346,10 @@ func (s *session) loop() {
 				frameStep = step
 				if !cancelling {
 					pending = &pendingStep{id: id, generation: generation, turn: current.number, step: step}
+					if steering != nil {
+						pending.steerAck = steering.ack
+						writtenSteer = steering
+					}
 				}
 			}
 			if len(frame) > 0 {

@@ -3,6 +3,9 @@ import type { ConnectionTestResult } from './generated/connections.probe'
 import type { SettingsSet } from './generated/settings.set'
 import type { TrustHostKeyResult } from './generated/connections.trustHostKey'
 import type { ConnectionsSetIntegrationMethodResult } from './generated/connections.setIntegrationMethod'
+import type { ConnectionsHostModeResult } from './generated/connections.hostMode'
+import type { ConnectionsSetHostModeResult } from './generated/connections.setHostMode'
+import type { HostMode } from './capability'
 import type { SaveKeyMaterialMintResult } from './generated/secrets.saveKeyMaterial'
 import type { BackupCreateResult } from './generated/backup.create'
 import type { BackupRestorePreview as RestorePreview } from './generated/backup.preview'
@@ -41,7 +44,7 @@ export interface Base {
   isTemplate?: boolean
 }
 
-export interface SSHProfileOptions {
+interface SSHProfileOptions {
   host: string
   port?: number
   // Secret bindings (ADR-0017 §1): the vault row handles this connection
@@ -56,7 +59,6 @@ export interface SSHProfileOptions {
   // exclusive.
   keyPath?: string
   keepaliveInterval?: number
-  keepaliveCountMax?: number
   readyTimeout?: number
   jumpHost?: string // Profile name or ID of the jump server
   jumpPort?: number // Jump server port
@@ -64,17 +66,14 @@ export interface SSHProfileOptions {
   jumpPassword?: string // Jump server password
   jumpAuthMode?: AuthMode // Jump server auth mode
   agentForward?: boolean
-  /** Desired destination mode (raw|script|helper, nocx-mlm7): the
-   *  connection-scope default the tab's capability control starts from.
-   *  script (the default — N3) wraps and installs automatically; raw adds
-   *  nothing; helper is consent-gated. */
-  desiredMode?: 'raw' | 'script' | 'helper'
   /** Helper consent (unknown|granted|denied, spec §3.5). A persisted
    *  per-connection value that NO decision reads: consent to deploy the
    *  helper belongs to the machine, keyed by its host-key fingerprint
-   *  (ADR-0034), and is answered at connect — a connection's `desiredMode`
-   *  is not it (ADR-0105, nocx-1kejz.3). Kept on the wire until the field
-   *  itself is removed; nothing in the renderer offers it any more. */
+   *  (ADR-0034), and is answered at connect. The integration method is not it
+   *  either (ADR-0105, nocx-1kejz.3) — and that has no per-connection field at
+   *  all any more: it is the HOST's, read through `hostMode` (ADR-727g63tr
+   *  decision 1). Kept on the wire until the field itself is removed; nothing
+   *  in the renderer offers it any more. */
   helperConsent?: 'unknown' | 'granted' | 'denied'
   canBeJumpServer?: boolean // Whether this profile can be used as a jump server
   portDiscovery?: 'auto' | 'ask' | 'off'
@@ -188,10 +187,19 @@ export function resolveGroupPath(groups: ProfileGroup[], id: string): string[] {
 
 // parseQuickConnect parses "ssh://user@host:port", "user@host:port", "user@host",
 // "host", "[host]:port" into a sparse SSHProfile (quick-connect entry).
+//
+// A PORT IS ONLY WHAT THE PERSON WROTE (nocx-u0yy1). No suffix leaves `port`
+// absent, and `:22` writes 22: the destination still gets an answer when nobody
+// chose one (an ~/.ssh/config Port directive, or ssh's own 22), and 22 names
+// something the person really typed. A parser that defaulted to 22 erased that
+// difference and made the pane send a port nobody chose.
+//
+// A suffix that is not a decimal port in 1…65535 is NOT read as "no port" and
+// not as 22 — that would connect somewhere the person did not name. It leaves
+// `host` empty, which is the parse-failure branch every caller already has
+// (connections.tsx's form and the palette's ad-hoc row both refuse it by name).
 export function parseQuickConnect(query: string): SSHProfile {
   let user = ''
-  let host = ''
-  let port = 22
   let rest = query.trim()
 
   // Strip ssh:// prefix — accept "ssh://user@host:port" as well as "user@host:port"
@@ -200,6 +208,17 @@ export function parseQuickConnect(query: string): SSHProfile {
     rest = rest.slice(SSH_SCHEME.length)
   }
 
+  // The account comes off BEFORE the host, so `user@[::1]:22` reaches the
+  // bracketed IPv6 branch with the address intact rather than falling into the
+  // hostname branch with its brackets still on.
+  const atIdx = rest.lastIndexOf('@')
+  if (atIdx !== -1) {
+    user = rest.slice(0, atIdx)
+    rest = rest.slice(atIdx + 1)
+  }
+
+  let host = rest
+  let portText: string | undefined
   if (rest.startsWith('[')) {
     // IPv6: [::1]:port or [::1]
     const closeBracket = rest.indexOf(']')
@@ -207,32 +226,39 @@ export function parseQuickConnect(query: string): SSHProfile {
       host = rest
     } else {
       host = rest.slice(1, closeBracket)
-      if (rest[closeBracket + 1] === ':') {
-        port = parseInt(rest.slice(closeBracket + 2), 10) || 22
-      }
+      if (rest[closeBracket + 1] === ':') portText = rest.slice(closeBracket + 2)
     }
   } else {
-    // IPv4 or hostname
-    const atIdx = rest.lastIndexOf('@')
-    if (atIdx !== -1) {
-      user = rest.slice(0, atIdx)
-      rest = rest.slice(atIdx + 1)
-    }
     const colonIdx = rest.lastIndexOf(':')
     if (colonIdx !== -1) {
       host = rest.slice(0, colonIdx)
-      port = parseInt(rest.slice(colonIdx + 1), 10) || 22
-    } else {
-      host = rest
+      portText = rest.slice(colonIdx + 1)
     }
   }
 
+  let port: number | undefined
+  if (portText !== undefined) {
+    port = parsePortText(portText)
+    if (port === undefined) host = ''
+  }
+
+  const options: SSHProfileOptions = { host, user: user || undefined }
+  if (port !== undefined) options.port = port
   return {
     id: '',
     type: 'ssh',
     name: host,
-    options: { host, port, user: user || undefined },
+    options,
   }
+}
+
+/** parsePortText reads a Quick Connect port suffix: the WHOLE suffix must be
+ *  decimal digits and name a TCP port. */
+function parsePortText(text: string): number | undefined {
+  if (!/^[0-9]+$/.test(text)) return undefined
+  const port = Number(text)
+  if (port < 1 || port > 65535) return undefined
+  return port
 }
 
 /** Build a saved SSHProfile from an SSH config alias. The host is set to the
@@ -492,20 +518,39 @@ export class ProfileClient {
    * connections.setIntegrationMethod — record the person's answer to the
    * connect-time ask (ADR-0069): a choice of integration method, not a
    * yes/no about the helper. fingerprint is echoed verbatim from the open
-   * failure's helperConsentData; host travels for the backend's log line
-   * only. profileId names the saved connection the method is written to
-   * (through the SAME write path the connection editor uses) — absent for a
-   * hand-typed connection, which has nowhere to keep the answer. Choosing
-   * helper also grants the machine's consent by fingerprint (ADR-0034); raw
-   * and script write nothing to that store.
+   * failure's helperConsentData, and the answer is written to the HOST record
+   * under it (ADR-727g63tr decision 1) — a saved connection has no copy.
+   * host travels for the backend's log line only. Choosing helper also grants
+   * the machine's consent by fingerprint (ADR-0034); raw and script write
+   * nothing to that store.
    */
   setIntegrationMethod(
     fingerprint: string,
     method: 'raw' | 'script' | 'helper',
     host?: string,
-    profileId?: string,
   ): Promise<ConnectionsSetIntegrationMethodResult> {
-    return this.call('connections.setIntegrationMethod', { fingerprint, method, host, profileId })
+    return this.call('connections.setIntegrationMethod', { fingerprint, method, host })
+  }
+
+  /** The integration method a saved connection's HOST keeps, in the closed set
+   *  the host record carries (ADR-727g63tr decision 1). `auto` is not an
+   *  answer but the absence of one: the connect-time ask decides, and for a
+   *  destination known_hosts holds no key for it is the only value there is.
+   *  The backend resolves the connection's destination — alias, port, jump
+   *  route — exactly as an open would, because the record is keyed by the
+   *  host-key fingerprint that resolution produces. */
+  hostMode(profileId: string): Promise<ConnectionsHostModeResult> {
+    return this.call('connections.hostMode', { profileId })
+  }
+
+  /** Set the integration method for the connection's HOST. `auto` forgets the
+   *  record so the next open asks again. Choosing helper here records the
+   *  METHOD only: permission to deploy the binary is the machine's and is
+   *  asked at connect (ADR-0105). A record that could not be persisted is an
+   *  RPC error whose message is the reason the editor puts after "Not saved: "
+   *  — nothing about the host changes, so the same Save can be pressed again. */
+  setHostMode(profileId: string, mode: HostMode): Promise<ConnectionsSetHostModeResult> {
+    return this.call('connections.setHostMode', { profileId, mode })
   }
 
   /**

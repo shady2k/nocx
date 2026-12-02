@@ -20,7 +20,10 @@ var extension []byte
 // NewWithBase allows composition to supply the session endpoint and bounds.
 func NewWithBase(dataDir string, env []string, base harness.Base) *Connector {
 	sweepOrphanConfigs(context.Background(), dataDir)
-	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), catalogGate: make(chan struct{}, 1)}
+	probeContext, cancelProbes := context.WithCancel(context.Background())
+	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), probeContext: probeContext, cancelProbes: cancelProbes, generation: newProbeGeneration()}
+	c.readEnvironment = environmentSource(base)
+	base.Environment = c.sessionEnvironment
 	c.manager = harness.NewSessionManager(base, c)
 	return c
 }
@@ -32,6 +35,28 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(spec.ConversationID)))
+	model := spec.Model
+	if model == "" {
+		// A resumed pi session can remember an explicit selection made
+		// before its first answer. The shared catalogue resolves the agent
+		// default without resuming that session.
+		resume := filepath.Join(root, "resume", key+".json")
+		_, statErr := os.Stat(resume)
+		switch {
+		case statErr == nil:
+			models, selected, probeErr := c.catalog(ctx)
+			if probeErr != nil {
+				return harness.Launch{}, fmt.Errorf("resolve pi's default for the resumed conversation: %w", probeErr)
+			}
+			model = catalogueDefault(models, selected)
+			if model == "" {
+				return harness.Launch{}, errors.New("pi has no default model available for the resumed conversation")
+			}
+		case !errors.Is(statErr, os.ErrNotExist):
+			return harness.Launch{}, fmt.Errorf("check pi's resume record: %w", statErr)
+		}
+	}
+
 	dir := filepath.Join(root, "workspaces", key)
 	sessions := filepath.Join(root, "sessions")
 	configs := filepath.Join(root, "configs")
@@ -47,10 +72,18 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	configPath := config.Name()
+	privateDir := configPath + ".d"
+	if err = os.Mkdir(privateDir, 0o700); err != nil {
+		_ = config.Close()
+		_ = os.Remove(configPath)
+		return harness.Launch{}, err
+	}
+	promptPath := filepath.Join(privateDir, "prompt.txt")
 	ready := false
 	defer func() {
 		if !ready {
 			_ = os.Remove(configPath)
+			_ = os.RemoveAll(privateDir)
 		}
 	}()
 	env := make(map[string]string, len(spec.Tools.Env))
@@ -61,15 +94,18 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		}
 	}
 	raw, err := json.Marshal(struct {
-		Command      []string          `json:"command"`
-		Env          map[string]string `json:"env"`
-		SystemPrompt string            `json:"systemPrompt"`
-	}{spec.Tools.Command, env, spec.SystemPrompt})
+		Command    []string          `json:"command"`
+		Env        map[string]string `json:"env"`
+		PromptFile string            `json:"promptFile"`
+	}{spec.Tools.Command, env, promptPath})
 	if err != nil {
 		return harness.Launch{}, err
 	}
 	_, configErr := config.Write(raw)
 	if err = errors.Join(configErr, config.Close()); err != nil {
+		return harness.Launch{}, err
+	}
+	if err = os.WriteFile(promptPath, []byte(spec.SystemPrompt), 0o600); err != nil {
 		return harness.Launch{}, err
 	}
 	// Atomic replacement keeps concurrent conversation starts from seeing a
@@ -93,23 +129,26 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	argv := []string{"pi", "--mode", "rpc", "--session-dir", sessions, "--session-id", spec.ConversationID, "--no-builtin-tools", "--tools", "mcp__nocx__*"}
-	if spec.Model != "" {
-		argv = append(argv, "--model", spec.Model)
+	if model != "" {
+		argv = append(argv, "--model", model)
 	}
 	argv = append(argv, "-e", extensionPath)
 	ready = true
-	return harness.Launch{Argv: argv, Dir: dir, Env: append(append([]string(nil), c.env...), "NOCX_PI_SESSION_FILE="+configPath), Cleanup: func() error {
-		err := os.Remove(configPath)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	return harness.Launch{PromptPath: promptPath, Argv: argv, Dir: dir, Env: []string{"NOCX_PI_SESSION_FILE=" + configPath}, Cleanup: func() error {
+		var errs []error
+		if err := os.Remove(configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
 		}
-		return err
+		if err := os.RemoveAll(privateDir); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
 	}}, nil
 }
 
-func (c *Connector) NewCodec(info harness.SessionInfo) harness.Codec {
+func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) harness.Codec {
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(info.ConversationID)))
-	codec := &codec{markerPath: filepath.Join(c.dataDir, "pi", "resume", key+".json")}
+	codec := &codec{markerPath: filepath.Join(c.dataDir, "pi", "resume", key+".json"), promptPath: launch.PromptPath}
 	raw, err := os.ReadFile(codec.markerPath) //nolint:gosec // connector-owned conversation metadata
 	if err == nil {
 		codec.markerErr = json.Unmarshal(raw, &codec.expected)
@@ -126,7 +165,10 @@ type resumeMarker struct {
 }
 
 type codec struct {
+	promptPath  string
+	prompt      string
 	model       string
+	outcome     harness.Outcome
 	decode      func([]byte) ([]harness.Event, error)
 	markerPath  string
 	markerErr   error
@@ -136,7 +178,9 @@ type codec struct {
 
 func (*codec) Setup() []harness.Step { return nil }
 func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
-	c.decode = newDecoder()
+	c.outcome = harness.Outcome{}
+	c.decode = newDecoder(&c.outcome)
+	c.prompt = spec.SystemPrompt
 	selectModel := spec.Model != "" && spec.Model != c.model
 	steps := []harness.Step{{Command: harness.Command{Name: "get_state"}, Barrier: true, Check: func(payload any) error {
 		if err := c.readState(payload); err != nil {
@@ -146,6 +190,11 @@ func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 			return fmt.Errorf("pi changed the pinned model: wanted %q, selected %q", spec.Model, c.model)
 		}
 		return nil
+	}, Model: func() string {
+		if spec.Model == "" || c.model == spec.Model {
+			return c.model
+		}
+		return ""
 	}}}
 	if selectModel {
 		provider, model, _ := strings.Cut(spec.Model, "/")
@@ -159,7 +208,7 @@ func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 					return fmt.Errorf("pi did not select the exact model %q (selected %q)", spec.Model, c.model)
 				}
 				return nil
-			}})
+			}, Model: func() string { return c.model }})
 	}
 	return append(steps, harness.Step{Command: harness.Command{Name: "prompt", Payload: map[string]any{"message": spec.Text}}, Prompt: true})
 }
@@ -200,7 +249,49 @@ func (*codec) CancelSequence() []harness.Command {
 	return []harness.Command{{Name: "clear_queue"}, {Name: "abort"}}
 }
 
-func (*codec) Encode(id string, command harness.Command) ([]byte, error) {
+// QueueClear is pi's own: it removes the steering and follow-up messages still
+// queued and answers with their text, so a message the turn never used comes
+// back here instead of waiting for the next turn.
+func (*codec) QueueClear() harness.Command { return harness.Command{Name: "clear_queue"} }
+
+// DroppedSteers reads what pi's clear_queue removed: its answer lists the
+// steering AND follow-up texts it dropped, and only the steering ones are a
+// person's message to this turn. The queue's own answer is the authority on
+// what was never delivered — no timing is inferred from it.
+func (*codec) DroppedSteers(payload any) ([]string, bool) {
+	data, ok := payload.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	raw, present := data["steering"]
+	if !present {
+		return nil, false
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, false
+	}
+	texts := make([]string, 0, len(list))
+	for _, entry := range list {
+		if text, ok := entry.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	return texts, true
+}
+
+// SteerCommand is pi's own steer: it answers "queued" and is delivered before
+// the next model call, after the running tool and the streamed text.
+func (*codec) SteerCommand(text string) (harness.Command, bool) {
+	return harness.Command{Name: "steer", Payload: map[string]any{"message": text}}, true
+}
+
+func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
+	if command.Name == "prompt" {
+		if err := os.WriteFile(c.promptPath, []byte(c.prompt), 0o600); err != nil {
+			return nil, fmt.Errorf("pi prompt file: %w", err)
+		}
+	}
 	wire := map[string]any{"id": id, "type": command.Name}
 	if payload, ok := command.Payload.(map[string]any); ok {
 		for key, value := range payload {
@@ -234,7 +325,8 @@ func (c *codec) Decode(line []byte) (harness.Decoded, error) {
 		return harness.Decoded{Response: &harness.Response{ID: wire.ID, Error: reason, Payload: wire.Data}}, nil
 	}
 	if c.decode == nil {
-		c.decode = newDecoder()
+		c.outcome = harness.Outcome{}
+		c.decode = newDecoder(&c.outcome)
 	}
 	events, err := c.decode(line)
 	// turn_end follows persistence of a completed model call and its tool
@@ -242,5 +334,5 @@ func (c *codec) Decode(line []byte) (harness.Decoded, error) {
 	if err == nil && (wire.Type == "turn_end" || wire.Type == "agent_settled") {
 		err = c.checkpoint()
 	}
-	return harness.Decoded{Events: events}, err
+	return harness.Decoded{Events: events, Outcome: &c.outcome}, err
 }

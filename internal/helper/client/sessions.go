@@ -23,6 +23,7 @@ type HostSessionID struct {
 }
 
 type LaunchRecord struct {
+	PlainSSH           bool   `json:"plainSSH,omitempty"`
 	Shell              string `json:"shell"`
 	IntegrationRefusal string `json:"integrationRefusal,omitempty"`
 	ShellVersion       string `json:"shellVersion,omitempty"`
@@ -80,9 +81,9 @@ func (e *ExitStatus) Error() string {
 func (e *ExitStatus) ExitCode() int { return e.Code }
 
 // ExitCause exposes Cause through the same optional-interface seam
-// session.ExitOutcome already probes ExitCode() through, so a keepalive-lost
-// connection reads as Interrupted rather than an anonymous Exited (nocx-y6fh7
-// item 6, round 3).
+// session.ExitOutcome already probes ExitCode() through, so a connection that
+// ended under its shell reads as Interrupted rather than an anonymous Exited
+// (design §5.3, nocx-oalo1.4.3).
 func (e *ExitStatus) ExitCause() string { return e.Cause }
 
 // RemoteLaunch is the SSH branch of the wire's launch union
@@ -141,6 +142,11 @@ type SessionEntry struct {
 	Writer          *string       `json:"writer"`
 	WriterEpoch     uint64        `json:"writerEpoch"`
 	Exit            *ExitStatus   `json:"exit"`
+	// Reused reports that the spawn reply that produced this entry answered
+	// an idempotency key already held: the shell ran before the request. It is
+	// a fact of the REPLY, never of the inventory, so it is not marshalled and
+	// every inventory entry answers false (nocx-oalo1.8.8).
+	Reused bool `json:"-"`
 }
 
 // IsRemote reports whether this session's process is on a remote host.
@@ -170,6 +176,62 @@ func (c *Client) CloseSession(ctx context.Context, id HostSessionID) error {
 			Session:    id.Session,
 		},
 	}, nil)
+}
+
+// ClaimOutcome is the helper's answer to CloseClaimedSession, mirrored here so
+// nothing above this boundary sees a proto type (the same rule HostSessionID
+// states). The three values are the wire's own spellings.
+type ClaimOutcome string
+
+const (
+	// ClaimClosed: a session the key held in that generation was found and
+	// ended. The request is over and the claim may go.
+	ClaimClosed ClaimOutcome = "closed"
+	// ClaimAbsent: no request under that key is running in that generation —
+	// the spawn never arrived, failed, or its session was closed and the key
+	// released. Final, and answered only after an in-flight spawn has
+	// finished.
+	ClaimAbsent ClaimOutcome = "absent"
+	// ClaimUnknown: the helper declined to judge (another generation, a wait
+	// that ran out, a session somebody else was closing). NEVER a licence to
+	// drop a claim.
+	ClaimUnknown ClaimOutcome = "unknown"
+)
+
+// CloseClaimedSession asks ONE helper generation to settle the spawn the
+// caller's idempotency key recorded (nocx-oalo1.8.7, design §5.2).
+//
+// It exists for the coordinator that wrote a pane's claim durably before the
+// spawn and died before learning the session id: the row names a request, no
+// inventory can judge it, and if the spawn reached the helper a shell is
+// running that nothing will ever claim. The helper is the only party that knows
+// what became of that request, and the key is the only name both parties hold.
+//
+// THE THREE OUTCOMES ARE NOT THREE DEGREES OF ONE. Only Closed and Absent are
+// final; Unknown is the helper saying it cannot tell, and a caller that reads it
+// as "gone" deletes the record of work that may still be running. Transport
+// failures are errors and are kept separate from all three for the same reason.
+func (c *Client) CloseClaimedSession(ctx context.Context, generation, key string) (ClaimOutcome, error) {
+	var result proto.CloseClaimedSessionResult
+	err := c.Call(ctx, proto.ServiceSession, proto.OpCloseClaimedSession, proto.CloseClaimedSessionParams{
+		Generation: proto.GenerationID(generation),
+		Key:        key,
+	}, &result)
+	if err != nil {
+		return ClaimUnknown, err
+	}
+	switch result.Outcome {
+	case proto.ClaimOutcomeClosed:
+		return ClaimClosed, nil
+	case proto.ClaimOutcomeAbsent:
+		return ClaimAbsent, nil
+	default:
+		// UNKNOWN, INCLUDING A SPELLING THIS BUILD DOES NOT KNOW. A generation
+		// that answered a fourth value is not evidence the request is over,
+		// and the caller's only safe act on an answer it cannot read is to
+		// leave the claim standing.
+		return ClaimUnknown, nil
+	}
 }
 
 // ErrLifecycleAdoptUnsupported is a helper generation that does not know the
@@ -244,7 +306,8 @@ func mapSessionEntry(in proto.SessionEntry) SessionEntry {
 	switch {
 	case in.Launch.Local != nil:
 		out.Launch = &LaunchRecord{
-			Shell: in.Launch.Local.Shell, Cwd: in.Launch.Local.Cwd, Pid: in.Launch.Local.Pid,
+			PlainSSH: in.Launch.Local.PlainSSH,
+			Shell:    in.Launch.Local.Shell, Cwd: in.Launch.Local.Cwd, Pid: in.Launch.Local.Pid,
 			IntegrationRefusal: in.Launch.Local.IntegrationRefusal,
 			ShellVersion:       in.Launch.Local.ShellVersion,
 			Pgid:               in.Launch.Local.Pgid, Cols: in.Launch.Local.Cols, Rows: in.Launch.Local.Rows,
@@ -543,7 +606,9 @@ func (c *Client) Spawn(ctx context.Context, params proto.SpawnParams) (SessionEn
 	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawn, params, &result); err != nil {
 		return SessionEntry{}, err
 	}
-	return mapSessionEntry(result.Entry), nil
+	entry := mapSessionEntry(result.Entry)
+	entry.Reused = result.Reused
+	return entry, nil
 }
 
 // SpawnSSH opens a session whose process is a shell channel on a FAR host —
@@ -566,7 +631,9 @@ func (c *Client) SpawnSSH(ctx context.Context, params proto.SSHSpawnParams) (Ses
 	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawnSSH, params, &result); err != nil {
 		return SessionEntry{}, err
 	}
-	return mapSessionEntry(result.Entry), nil
+	entry := mapSessionEntry(result.Entry)
+	entry.Reused = result.Reused
+	return entry, nil
 }
 
 // Attach subscribes this coordinator to a helper-owned session and returns its

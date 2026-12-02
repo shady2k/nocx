@@ -1665,7 +1665,7 @@ func TestWSServer_OpenSSHError_ClassifiedError(t *testing.T) {
 		return HostedSessionOpen{}, true, &ssh.ErrAuthFailed{User: "test", Host: "host.example.com", Err: errors.New("bad password")}
 	}
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5), and the HELPER's error must be the subject: a
@@ -1722,7 +1722,7 @@ func TestWSServer_OpenEmptyHost_NoDialAttempt(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(profileID string) (string, *ssh.ConnectConfig, error) {
@@ -2698,7 +2698,7 @@ func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarne
 		t.Fatalf("CreateProfile: %v", err)
 	}
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), reg,
 		// The ssh pane this harness opens is this machine's helper's
 		// (nocx-50w7p.5). The three replay cases measure what a stored-forward
@@ -2790,7 +2790,7 @@ func TestOpen_ReplaysTwoStoredForwards(t *testing.T) {
 // forward whose local port is taken must report that against its OWN row
 // (stopped with the bind error) while the session stays usable and the
 // other forward keeps forwarding — the failure never degrades anything
-// else. Both rows stay in the ledger, which is what ports.status reads.
+// else. Both rows stay in the ledger, which is what tunnel.list reads.
 func TestOpen_ReplayBusyPort_ReportsOwnRowAndLeavesSessionUsable(t *testing.T) {
 	h := newReplayHarness(t, []profile.ForwardSpec{
 		{Direction: "local", BindPort: busyPort(t), Destination: startEchoTarget(t)},
@@ -2854,7 +2854,7 @@ func shellCaptureHarness(t *testing.T) (*websocket.Conn, func() *ssh.ConnectConf
 			captured = *cfg.Remote
 		}
 	}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), reg,
 		// The ssh pane this harness opens is this machine's helper's
 		// (nocx-50w7p.5). Its subject is the resolved destination the helper is

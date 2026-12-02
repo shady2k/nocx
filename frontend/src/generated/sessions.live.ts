@@ -14,6 +14,15 @@
  */
 export interface SessionsLiveResult {
   /**
+   * Startup helper-upgrade recovery by pane ID. Ended requires a confirmed close. Pending means the old session could still be running.
+   */
+  helperUpdateRecovery?: {
+    [k: string]: {
+      sessionId: string
+      status: 'ended' | 'pending'
+    }
+  }
+  /**
    * The live sessions, in no defined order. An empty array is the ordinary answer on a backend that holds nothing — an array, never null, because the renderer maps over it.
    */
   sessions: LiveSession[]
@@ -32,7 +41,7 @@ export interface LiveSession {
    */
   sessionEpoch: number
   /**
-   * The pane this session is the pipe of — the durable identity the renderer minted and the backend recorded at open — or null when the session is the pipe of no recorded pane, which is a legitimate state and not a missing value. This is the whole association: it is what lets a fresh window put a live session back into the pane it belongs to.
+   * The pane this session actively presents, named by the durable identity the renderer minted and the backend recorded at open. Null means the session is parked or has no recorded pane. A fresh window uses this association to reclaim the active session.
    */
   paneId: string | null
   /**

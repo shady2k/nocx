@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,7 +61,6 @@ func TestMintedIDsRespectThe128RuneBound(t *testing.T) {
 		"profile unicode name":   func() string { return NewProfileID("ssh", longUnicode) },
 		"profile long namespace": func() string { return NewProfileID(longUnicode, "host") },
 		"group":                  func() string { return NewGroupID(longASCII) },
-		"endpoint":               func() string { return NewEndpointID(longASCII) },
 	}
 	for name, mint := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -84,7 +84,6 @@ func TestMintedIDSlugBudgetsAreInclusive(t *testing.T) {
 	}{
 		{name: "profile", budget: 84, mint: func(name string) string { return NewProfileID("ssh", name) }},
 		{name: "group", budget: 82, mint: NewGroupID},
-		{name: "endpoint", budget: 79, mint: NewEndpointID},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -510,6 +509,26 @@ func TestProfileDefaultsUnmarshal_UnknownKeyRecorded(t *testing.T) {
 	}
 }
 
+func TestProfileDefaultsUnmarshal_DropsLegacyDesiredMode(t *testing.T) {
+	var d ProfileDefaults
+	if err := json.Unmarshal([]byte(`{"desiredMode":"helper"}`), &d); err != nil {
+		t.Fatalf("UnmarshalJSON: %v", err)
+	}
+	if err := d.Validate(); err != nil {
+		t.Fatalf("legacy desiredMode must not be treated as an unknown key: %v", err)
+	}
+	if got := d.UnknownKeys(); len(got) != 0 {
+		t.Fatalf("UnknownKeys = %v, want none", got)
+	}
+	encoded, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(encoded), "desiredMode") {
+		t.Fatalf("marshaled defaults retain legacy desiredMode: %s", encoded)
+	}
+}
+
 func TestProfileDefaultsUnmarshal_ValidKeys(t *testing.T) {
 	data := []byte(`{"passwordSecret":"sec:x","port":2222,"agentForward":true}`)
 	var d ProfileDefaults
@@ -904,5 +923,30 @@ func TestAllowedDefaultKeysMatchesSparseSSHOptionsTags(t *testing.T) {
 		if !allowedFields[name] {
 			t.Errorf("SparseSSHOptions field %q (json:%q) is missing from allowedFields", f.Name, name)
 		}
+	}
+}
+
+// TestProfileDefaults_RetiredKeepaliveCountMaxIsRefused is the consequence of
+// deleting keepaliveCountMax from the product (design §5.3 replaced "N missed
+// intervals" with a fixed soft deadline): it is no longer a field, so a stored
+// GROUP DEFAULT that still carries it holds an unknown key, and unknown keys
+// are refused — at write (the store's CreateGroup/UpdateGroup) and at
+// resolution (ResolveEffectiveProfile). This repository is greenfield and
+// carries no compatibility shims, so a document from before the deletion is
+// refused rather than quietly accepted; a backup document carrying the key is
+// refused by the same rule (internal/backup decodes with
+// DisallowUnknownFields).
+func TestProfileDefaults_RetiredKeepaliveCountMaxIsRefused(t *testing.T) {
+	data := []byte(`{"keepaliveInterval":30000,"keepaliveCountMax":3}`)
+	var d ProfileDefaults
+	if err := d.UnmarshalJSON(data); err != nil {
+		t.Fatalf("UnmarshalJSON records unknown keys rather than failing the decode: %v", err)
+	}
+	keys := d.UnknownKeys()
+	if len(keys) != 1 || keys[0] != "keepaliveCountMax" {
+		t.Fatalf("UnknownKeys = %v, want [keepaliveCountMax]", keys)
+	}
+	if err := d.Validate(); err == nil {
+		t.Fatal("Validate accepted the retired keepaliveCountMax: a stored group default carrying it must be refused")
 	}
 }

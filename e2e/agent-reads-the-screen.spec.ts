@@ -5,7 +5,7 @@
  * WHAT THIS FILE IS FOR, AND WHY THE GO TEST BESIDE IT IS NOT ENOUGH.
  * internal/transport/ws_agent_locates_itself_test.go already watches the
  * whole loop over the real socket: the model reads the session id out of the
- * system prompt, calls session.read with it, and the answer reaches the
+ * turn message, calls session.read with it, and the answer reaches the
  * block.
  * The app's backend now captures the session runtime's screen directly; the
  * renderer is not asked to mint or resolve a screen frame. This check proves
@@ -52,23 +52,22 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   standalone as base,
+  ensureAssistantVault,
   answerPermission,
   appReadyForInput,
   bindEndpoint,
-  createAiEndpoint,
-  setDefaultModel,
   settingsReady,
   VaultBackend,
 } from './harness'
 import { readStand } from './stand'
 import { FakeOpenAI } from './fake-openai'
+import { configurePiHome } from './pi-home'
+import { toolResults } from './ask-gesture'
 
 const serverBin = () => readStand().server
 
 const TITLE = '.nocx-tab-title'
 const INPUT = '.pane.active .nocx-editor-input'
-const SETTINGS_AI_NAV = '.ui-grouped-nav__item[data-item="endpoints"]'
-const SETTINGS_ROLES_NAV = '.ui-grouped-nav__item[data-item="roles"]'
 const SETTINGS_POLICY_NAV = '.ui-grouped-nav__item[data-item="policy"]'
 
 const test = base
@@ -81,7 +80,6 @@ const MARKER = `NOCX-SCREEN-${nonce}`
 /** The OSC 9 body the background job writes AFTER the marker — the ordering
  *  signal, never a delay. */
 const SIGNAL = `screen-ready-${nonce}`
-const ENDPOINT_NAME = `E2E Read Screen ${nonce}`
 
 let backend: VaultBackend
 let fake: FakeOpenAI
@@ -99,7 +97,7 @@ test.beforeAll(async () => {
   await fake.start()
   const root = mkdtempSync(join(tmpdir(), 'nocx-z4hgm-e2e-'))
   backend = new VaultBackend(serverBin(), { root })
-  endpoint = await backend.start()
+  endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
 
   fixtureDir = mkdtempSync(join(tmpdir(), 'nocx-z4hgm-screen-'))
   scriptPath = join(fixtureDir, 'put-marker-on-screen.sh')
@@ -201,6 +199,8 @@ async function openApp(page: Page): Promise<void> {
   await page.goto('/')
   await expect(page.locator(TITLE).first()).not.toHaveText('', { timeout: 15_000 })
   await appReadyForInput(page)
+  await ensureAssistantVault(page, endpoint, `vault-pass-${nonce}`)
+  await page.locator(TITLE).first().click()
 }
 
 async function openSettings(page: Page, navSelector: string): Promise<void> {
@@ -252,45 +252,22 @@ async function answerFinished(page: Page, question: string): Promise<void> {
 }
 
 async function configureAssistant(page: Page): Promise<void> {
-  await openSettings(page, SETTINGS_AI_NAV)
-  await expect(page.locator('.ep-root')).toBeVisible({ timeout: 10_000 })
-  await createAiEndpoint(page, {
-    name: ENDPOINT_NAME,
-    baseUrl: fake.baseUrl(),
-    models: ['e2e-model'],
-    key: `e2e-key-${nonce}`,
-    vaultPassphrase: `vault-pass-${nonce}`,
-  })
-  await page.locator(SETTINGS_ROLES_NAV).click()
-  await setDefaultModel(page, ENDPOINT_NAME, 'e2e-model')
-  // The `observe` row is set to Allowed through the page a person uses, so
-  // the proposed session.read EXECUTES rather than suspending on an approval.
-  // The asking is agent-policy.spec.ts's subject, not this file's.
-  await page.locator(SETTINGS_POLICY_NAV).click()
+  await openSettings(page, SETTINGS_POLICY_NAV)
+  // Allow screen reads; approval itself is covered by agent-policy.spec.ts.
   await answerPermission(page, 'observe', 'Allowed')
 }
 
 /**
  * The answer the fake model writes FROM the request it is answering.
  *
- * It looks for the marker only in what the PRODUCT told the model — every
- * message that is not the system prompt and not the person's own words — so
- * a marker found there arrived in a tool result and nowhere else. Not found:
+ * It looks for the marker only in the current turn's tool results, including
+ * pi's text-part arrays, so neither earlier turns nor assistant prose can
+ * supply the evidence. Not found:
  * the model says so, and this spec's assertion on the answer text is what
  * turns that into a red run with the reason on it.
  */
 function answerFromWhatTheModelWasSent(body: string): string[] {
-  let seen = ''
-  try {
-    const parsed = JSON.parse(body) as { messages?: { role?: string; content?: string }[] }
-    seen = (parsed.messages ?? [])
-      .filter((m) => m.role !== 'system' && m.role !== 'user')
-      .map((m) => m.content ?? '')
-      .join('\n')
-  } catch {
-    seen = ''
-  }
-  return seen.includes(MARKER)
+  return toolResults(body).some((result) => result.includes(MARKER))
     ? ['The screen shows ', MARKER, '.']
     : ['I could not see the screen.']
 }
@@ -301,7 +278,7 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
   test('the answer names what was on that pane’s screen, and nothing else could have told it', async ({
     page,
   }) => {
-    // Vault setup, an endpoint, a role, a policy row, a real shell command
+    // A policy row, a real shell command
     // and two asks — each of them a wait on an observable state, none of
     // them a clock. The number is a hang detector for a run that has
     // already gone wrong, never an expectation about how fast the machine
@@ -357,20 +334,12 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
       })
       .toBe(true)
 
-    // The question is raised over the still-running command. The renderer
-    // freezes its current frame for the overlay and automatically attaches
-    // the owning block id; no person mark or copied rows are involved.
+    // The shell already returned to the prompt, so the chord switches the
+    // inline composer to Ask. Its capture attaches the background program's
+    // screen without adding a manual mark.
     await page.keyboard.press('ControlOrMeta+Enter')
-    // The chip is a count in a narrow row, so the sentence lives in its
-    // accessible name and the visible label carries the short form
-    // (nocx-hp8p2.5). Both are asserted: the name is what a screen reader
-    // says, the label is what the row shows.
-    await expect(page.locator('[data-control="grant"]')).toHaveAttribute(
-      'aria-label',
-      /frozen screen attached automatically/,
-      { timeout: 10_000 },
-    )
-    await expect(page.locator('[data-control="grant"]')).toContainText('+ screen')
+    await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent')
+    await expect(page.locator('[data-control="grant"]')).toBeHidden()
 
     // ── The question ─────────────────────────────────────────────────────
     // Two model responses, because a real tool-calling run is two: the
@@ -395,15 +364,18 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
     // that belong to it rather than counting across the whole file.
     const firstRequestOfTheRun = fake.requests().length
     await askFromPrompt(page, QUESTION)
-    const frozenAsk = (await recorded(page)).asks.at(-1)
-    expect(frozenAsk?.attachedContent).toEqual([
-      expect.objectContaining({
-        itemId: expect.any(String),
-        command: expect.stringContaining('put-marker-on-screen.sh'),
-        state: 'running',
-        automatic: true,
-      }),
-    ])
+    // Submission first refreshes agent readiness. Wait for this ask's wire
+    // frame, not the earlier general question still last in the recording.
+    await expect
+      .poll(async () => (await recorded(page)).asks.at(-1)?.attachedContent)
+      .toEqual([
+        expect.objectContaining({
+          itemId: expect.any(String),
+          command: expect.stringContaining('put-marker-on-screen.sh'),
+          state: 'running',
+          automatic: true,
+        }),
+      ])
     await answerFinished(page, QUESTION)
 
     const body = answerBlock(page, QUESTION).locator('[data-answer-body]')
@@ -462,10 +434,7 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
         .locator('.pane.active .cmd-block.cmd-block-running')
         .filter({ hasText: 'put-marker-on-screen.sh' }),
     ).toHaveCount(0, { timeout: 20_000 })
-    await expect(page.locator('[data-control="grant"]')).not.toHaveAttribute(
-      'aria-label',
-      /frozen screen attached automatically/,
-    )
+    await expect(page.locator('[data-control="grant"]')).toBeHidden()
 
     // 4. And the model was told the marker by the TOOL and by nothing else.
     //    This run sent two requests: the first carries the system prompt and
@@ -476,9 +445,7 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
     const runBodies = fake
       .requests()
       .slice(firstRequestOfTheRun)
-      // Chat requests only. The endpoint's connection check is a GET to
-      // /models with an empty body and is recorded like any other request;
-      // counting it here would shift the pair by one.
+      // Chat requests only, excluding model discovery.
       .filter((r) => r.body.includes('"messages"'))
       .map((r) => r.body)
     expect(runBodies.length).toBeGreaterThanOrEqual(2)

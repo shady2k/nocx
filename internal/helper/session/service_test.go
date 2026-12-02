@@ -1244,6 +1244,11 @@ func TestTheServiceIsNamedAfterTheReservedNameAndTakesNoArgv(t *testing.T) {
 		// all, and no free-form []string, which is the rule this list
 		// exists to hold.
 		proto.OpHistoryPage: true,
+		// Closing by the claim's key (nocx-oalo1.8.7): the generation and
+		// the opaque idempotency key, two scalars and nothing else. It names
+		// no session because the caller that needs it never learned one, and
+		// no free-form []string rides past the registration rule below.
+		proto.OpCloseClaimedSession: true,
 	}
 	for _, op := range svc.Ops() {
 		if !want[op] {

@@ -185,7 +185,7 @@ func passwordPendingSessions(n int) []content.PendingSession {
 func TestReconcileSessions_PreListenPassRefusesPromptlyEvenWithNPendingSessions(t *testing.T) {
 	const n = 3
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	coord := newCoordinator(t, provider)
 
 	v := sealedVaultForReadopt(t)
@@ -233,7 +233,7 @@ func TestReconcileSessions_PreListenPassRefusesPromptlyEvenWithNPendingSessions(
 func TestReconcileSessions_IfPresenceIsPrimedTooEarlyEachSessionCostsItsBound(t *testing.T) {
 	const n = 3
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	coord := newCoordinator(t, provider)
 
 	v := sealedVaultForReadopt(t)
@@ -274,7 +274,7 @@ func TestReconcileSessions_IfPresenceIsPrimedTooEarlyEachSessionCostsItsBound(t 
 // than the retry.
 func TestReconcileSessions_ASessionLeftPendingIsTakenBackOnceAttachedAndUnsealed(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 
 	// A REAL session, opened while the vault is unsealed (a person is
 	// present, exactly as they were when they first connected this saved
@@ -398,7 +398,7 @@ func (r *suspendingUnlockRequester) RequestUnlock(ctx context.Context, _ string)
 // wire, the attempt returned, the unseal done.
 func TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMissed(t *testing.T) {
 	svc := sharedHelperService(t)
-	provider := &fakeLaneProvider{peer: sharedHelperPeer(t, svc)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 
 	v := freshlySetUpVaultForReadopt(t)
 	first := newCoordinator(t, provider)
@@ -484,7 +484,7 @@ func TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMis
 }
 
 func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
-	second := newCoordinator(t, &fakeLaneProvider{})
+	second := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	pass := &readoptPass{registry: second.reg, routes: &stubRoutes{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -500,11 +500,34 @@ func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
 	}
 }
 
+func TestCoordinatorShutdownEndsAnUnclaimedReadoptLane(t *testing.T) {
+	provider := &fakeLaneProvider{owner: t.Name(), peer: helperPeerWithoutSession(t)}
+	coord := newCoordinatorWithoutFar(t, provider)
+	sid := session.NewID()
+	t.Cleanup(func() {
+		coord.reg.discardReadoptHelper(sid)
+		provider.awaitClosedPeers(t)
+	})
+	if err := coord.reg.stageReadoptHelper(t.Context(), &hostedShellBinding{
+		reg: coord.reg, sid: sid, host: "host.example",
+		install: installedHelper{generation: syntheticArtifactHash},
+	}); err != nil {
+		t.Fatalf("stage the helper for readoption: %v", err)
+	}
+	lane := provider.lane(0)
+	coord.quit()
+	select {
+	case <-lane.Done():
+	default:
+		t.Fatal(lane.leakLine())
+	}
+}
+
 func TestFailedReadoptDiscardsAnUnconsumedStagedHelper(t *testing.T) {
-	second := newCoordinator(t, &fakeLaneProvider{})
+	second := newCoordinatorWithoutFar(t, &fakeLaneProvider{owner: t.Name()})
 	sid := session.ID("session")
 	second.reg.mu.Lock()
-	second.reg.pendingReadopts[sid] = &hostHelper{f: &sessionFactory{reg: second.reg, sid: sid}, lanes: second.reg.lanes, log: second.reg.log}
+	second.reg.pendingReadopts[sid] = &hostedShellCarrier{f: &hostedShellBinding{reg: second.reg, sid: sid}, lanes: second.reg.lanes, log: second.reg.log}
 	second.reg.mu.Unlock()
 	pass := &readoptPass{registry: second.reg, routes: &stubRoutes{err: errors.New("route lookup failed")}, adopter: &stubAdopter{}}
 	binding := content.PendingSession{SessionID: string(sid), Host: "host", Account: "account", ProfileID: "profile", Generation: "generation", HelperCommand: "/helper", PaneID: "pane"}

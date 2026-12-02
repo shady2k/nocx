@@ -6,6 +6,7 @@ import {
   RestartWindow,
 } from '../bindings/github.com/shady2k/nocx/wailsapp'
 import { showToast, updateToast, dismissToast, type ToastOptions } from './ui/toast'
+import { showConfirm } from './ui/dialog'
 import { log } from './log'
 import { updateFailureMessage } from './update-failure'
 import {
@@ -39,6 +40,8 @@ interface DownloadReading extends UpdateStateReading {
 const DOWNLOAD_PROGRESS_POLL_MS = 250
 
 export interface UpdateOffer {
+  offerId: string
+  helperProtocolImpact: string
   /** The channel whose signed manifest offered the build. Only `nightly`
    *  changes the notice's words and link. */
   channel: string
@@ -74,7 +77,7 @@ type UpdateFailureStage = 'apply' | 'restart' | 'finish'
 type UpdateFailureRetry = Extract<UpdateState, { kind: 'available' | 'held' | 'pending' }>
 
 export interface UpdateControllerDeps {
-  apply?: () => Promise<void>
+  apply?: (offerId: string) => Promise<void>
   /** Where the download's progress is read from: the window's own update
    *  state, the same binding the notice already consults. */
   getState?: () => Promise<DownloadReading>
@@ -94,9 +97,8 @@ export interface UpdateControllerDeps {
 
 export interface UpdateController {
   state: () => UpdateState
-  /** Announce an available update. `offer` is the build behind it; without
-   *  one the announcement is the stable-shaped one it has always been. */
-  showAvailable: (version: string, notesUrl: string, offer?: UpdateOffer) => void
+  /** Announce an available update from a verified offer. */
+  showAvailable: (version: string, notesUrl: string, offer: UpdateOffer) => void
   showOffer: () => void
   apply: () => Promise<void>
   showHeldByCoordinator: (version: string) => void
@@ -138,16 +140,12 @@ function offerKey(version: string, offer: UpdateOffer): string {
   return `${version} ${offeredBuildLabel(offer)}`
 }
 
-const STABLE_OFFER: UpdateOffer = {
-  channel: 'stable',
-  build: { commit: '', builtAt: '', number: '' },
-}
-
 /** One owner for update state and its one kit surface. The sidebar is rebuilt
  * on reconnect; this controller lives for the whole window run (AD-8). */
 export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateController {
   const [state, setState] = createSignal<UpdateState>({ kind: 'hidden' })
-  const applyUpdate = deps.apply ?? (() => ApplyUpdate())
+  const applyUpdate = deps.apply ?? ApplyUpdate
+  let confirming = false
   const finishUpdate = deps.finish ?? (() => FinishPendingUpdate())
   const restartWindow = deps.restart ?? (() => RestartWindow())
   let toastId: number | null = null
@@ -394,7 +392,32 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
   }
   const apply = async (): Promise<void> => {
     const current = state()
-    if (current.kind !== 'available') return
+    if (current.kind !== 'available' || confirming) return
+    const { offerId, helperProtocolImpact } = current.offer
+    if (helperProtocolImpact !== 'matches') {
+      confirming = true
+      const accepted = await showConfirm(
+        helperProtocolImpact === 'changes'
+          ? t(
+              'update.confirm.sessionsWillEnd',
+              'Open terminal sessions will end when nocx restarts to apply this update.',
+            )
+          : t(
+              'update.confirm.sessionsMayEnd',
+              'Open terminal sessions may end when nocx restarts to apply this update.',
+            ),
+        t('update.confirm.install', 'Install update'),
+        t('update.confirm.cancel', 'Cancel'),
+      ).finally(() => {
+        confirming = false
+      })
+      const latest = state()
+      if (latest.kind !== 'available' || latest.offer.offerId !== offerId) return
+      if (!accepted) {
+        showOffer()
+        return
+      }
+    }
     setState({ kind: 'downloading', version: current.version })
     showOffer()
     // THE AUTHORITATIVE SYNC OF PROGRESS IS THE BACKEND'S STATE
@@ -404,7 +427,7 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
     // toast is a progress line rather than a flicker.
     const stop = followDownload(current.version)
     try {
-      await applyUpdate()
+      await applyUpdate(offerId)
       stop()
       setState({ kind: 'pending', version: current.version })
       showOffer()
@@ -473,9 +496,8 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
         (current.kind === 'error' && current.retry.kind !== 'available')
       )
         return
-      const resolved = offer ?? STABLE_OFFER
-      setState({ kind: 'available', version, notesUrl, offer: resolved })
-      const key = offerKey(version, resolved)
+      setState({ kind: 'available', version, notesUrl, offer })
+      const key = offerKey(version, offer)
       if (!announced.has(key)) {
         announced.add(key)
         showOffer('Install now')

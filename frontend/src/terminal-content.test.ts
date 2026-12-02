@@ -15,6 +15,15 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  decideIntegrationMethod,
+  trustAndDecideIntegrationMethod,
+} from './integration-method-decision'
+import { HostKeyDialog } from './host-key-dialog'
+import { createComponent, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { fireEvent, waitFor } from '@solidjs/testing-library'
+import { HelperConsentAskQueue } from './host-key-controller'
 // node builtins are untyped here (@types/node is not installed), so the
 // imports sit behind @ts-expect-error and the calls behind a contained
 // no-unsafe disable — the same trade theme-catalogue.test.ts makes at file
@@ -34,7 +43,12 @@ const COMMAND_BLOCK_FRAME_STYLE_ENTRY = resolve(srcDir, 'styles/components/comma
 const COMMAND_BLOCK_SURFACE_STYLE_ENTRY = resolve(srcDir, 'styles/surfaces/command-block.css')
 const COMPOSER_STYLE = resolve(srcDir, 'styles/surfaces/composer.css')
 
-import type { PaneIdentity, PaneScreenReading } from './terminal-content'
+import type {
+  HelperConsentAnswer,
+  HelperConsentAskEvidence,
+  PaneIdentity,
+  PaneScreenReading,
+} from './terminal-content'
 import { notifyAiConfigChanged } from './ai-config'
 import type { SessionEffect } from './generated/session.effect'
 import type { Row, SessionFrame } from './generated/session.frame'
@@ -82,15 +96,18 @@ import {
   type SnippetFire,
   type TerminalContentHooks,
 } from './terminal-content'
-import { LOCAL_TARGET_ID } from './ports-client'
 import { Pane } from './panes'
 import { SURFACE_TERMINAL, type ContentViewport } from './pane-content'
 import { LifecycleKernel, shouldShowEditor } from './lifecycle/state'
 import { ProfileClient, type SSHProfile } from './profiles'
 import { Dispatcher, RpcError } from './dispatcher'
 import { fixedEndpoint } from './endpoint'
-import { SessionNotAttachedError } from './ipc'
-import type { SessionHandle, SessionRecovery, WSClient } from './ipc'
+import {
+  SessionNotAttachedError,
+  type SessionHandle,
+  type SessionRecovery,
+  type WSClient,
+} from './ipc'
 import type { SessionIntent } from './intent-input'
 import type { SessionIntentResult } from './generated/session.intent'
 import type { SessionSignal } from './generated/session.signal'
@@ -108,7 +125,7 @@ import {
 } from './scrollback/block-rows'
 import type { AgentRunCompletion } from './run-command'
 import { CommandSnapshotStore } from './command-snapshot'
-import type { ActionFacts, DesiredMode } from './capability'
+import type { ActionFacts, HostMode } from './capability'
 import type * as Capability from './capability'
 import type { ScrollbackController } from './scrollback/controller'
 import { pushOverlay, popOverlay } from './ui/overlay/stack'
@@ -294,6 +311,16 @@ const viewOf = (ed: CommandEditor): EditorView => {
   return withView.view
 }
 
+/** Type one line into the composer and press Enter; the line leaves for the
+ *  host's queue, so the draft must be empty afterwards. */
+const holdOne = (editor: CommandEditor, view: EditorView, line: string): void => {
+  editor.insertText(line)
+  view.contentDOM.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+  )
+  expect(view.state.doc.toString()).toBe('')
+}
+
 /** Mount options. */
 interface MountOpts {
   /** Append the tab's pane to document.body. The document-level keydown
@@ -304,7 +331,7 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string }
+  ssh?: { profileId: string; host: string; user?: string; port?: number; name?: string }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -394,6 +421,67 @@ async function mountTerminal(
       paneParent.remove()
     },
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Driving a pane's connection the way the backend does (task 5.5)
+//
+// The store is a real one subscribed to the fixture dispatcher, so these push
+// a real pane.connection document through the real fold. Nothing here reaches
+// into the pane's private state: a test says what the backend observed and the
+// pane reacts as it would in a window.
+
+const CONNECTION_INSTANCE = 'test-instance'
+const connectionEpochs = new Map<string, number>()
+
+function paneIdOf(content: TerminalContent): string {
+  return (content as unknown as { pane: { paneId: string } }).pane.paneId
+}
+
+function publishConnection(
+  client: ClientFake,
+  content: TerminalContent,
+  over: Partial<import('./generated/pane.connection').PaneConnection> = {},
+): void {
+  const paneId = paneIdOf(content)
+  const epoch = (connectionEpochs.get(paneId) ?? 0) + 1
+  connectionEpochs.set(paneId, epoch)
+  const session = (content as unknown as { session: { sessionId: string } | null }).session
+  client._firePaneConnection({
+    paneId,
+    connectionId: 'conn-1',
+    connectionEpoch: epoch,
+    generation: 1,
+    instanceId: CONNECTION_INSTANCE,
+    ...(session !== null ? { sessionId: session.sessionId } : {}),
+    helper: { state: 'serving', action: 'none' },
+    transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+    attempt: { shown: 'none', candidate: 'none', reason: '' },
+    observedAt: new Date().toISOString(),
+    ...over,
+  })
+}
+
+/** The backend's answer that this connection is not usable, with the one
+ *  action it offers. */
+function publishLost(client: ClientFake, content: TerminalContent, endsShells = 1): void {
+  publishConnection(client, content, {
+    transport: { state: 'failed', cause: 'auth-rejected', stateMs: 0 },
+    reconnect: { endsShells },
+  })
+}
+
+function publishStalled(client: ClientFake, content: TerminalContent, endsShells = 1): void {
+  publishConnection(client, content, {
+    transport: { state: 'stalled', stateMs: 45_000, plainShells: endsShells },
+    reconnect: { endsShells },
+  })
+}
+
+function publishConnected(client: ClientFake, content: TerminalContent): void {
+  publishConnection(client, content, {
+    transport: { state: 'connected', stateMs: 1000, plainShells: 1 },
+  })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -861,7 +949,6 @@ describe('SSH open host-key recovery', () => {
           ...routeEvidence,
           storedFingerprint: undefined,
           changed: false,
-          profileId: 'ssh:test:1',
         },
         expect.any(AbortSignal),
       )
@@ -902,6 +989,131 @@ describe('SSH open host-key recovery', () => {
 })
 
 describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
+  for (const trustFails of [false, true]) {
+    it(`combines the real dialog and recovery with delayed writes (trust fails: ${trustFails})`, async () => {
+      const key = {
+        host: 'db.example.com:22',
+        knownHostsHost: 'nocx-v1-route:22',
+        algorithm: 'ssh-ed25519',
+        fingerprint: 'SHA256:offered',
+        key: 'a2V5',
+        changed: false,
+      }
+      const openSSHSession = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new RpcError('decision required', -32603, {
+            host: key.host,
+            fingerprint: key.fingerprint,
+            helperAsk: true,
+            hostKey: key,
+          }),
+        )
+        .mockResolvedValue(makeSession())
+      let finishTrust!: () => void
+      let failTrust!: () => void
+      const trustHostKey = vi.fn(
+        () =>
+          new Promise<{ fingerprint: string }>((resolve, reject) => {
+            finishTrust = () => resolve({ fingerprint: key.fingerprint })
+            failTrust = () => reject(new Error('trust failed'))
+          }),
+      )
+      let finishMethod!: () => void
+      const setIntegrationMethod = vi.fn(
+        () =>
+          new Promise<{
+            fingerprint: string
+            method: 'script'
+            hostRecordSaved: boolean
+            helperConsentSaved: boolean
+          }>((resolve) => {
+            finishMethod = () =>
+              resolve({
+                fingerprint: key.fingerprint,
+                method: 'script',
+                hostRecordSaved: true,
+                helperConsentSaved: false,
+              })
+          }),
+      )
+      const reportFailure = vi.fn()
+      const host = document.createElement('div')
+      document.body.append(host)
+      let disposeDialog = () => {}
+      const queue = new HelperConsentAskQueue((request) => {
+        if (!request) return
+        disposeDialog = render(() => {
+          const [busy, setBusy] = createSignal(false)
+          return createComponent(HostKeyDialog, {
+            evidence: key,
+            helperAsk: { fingerprint: key.fingerprint },
+            get busy() {
+              return busy()
+            },
+            onAcceptHostKey: () => {},
+            onChooseMethod: () => {},
+            onTrustAndConnect: (method) => {
+              void trustAndDecideIntegrationMethod(request, method, {
+                helperConsentAsks: queue,
+                profileClient: { trustHostKey, setIntegrationMethod },
+                setHelperConsentAskBusy: setBusy,
+                showToast: reportFailure,
+              })
+            },
+            onClose: () => queue.settle(request, null),
+          })
+        }, host)
+      })
+      const onHelperConsentAsk = (evidence: HelperConsentAskEvidence, signal: AbortSignal) =>
+        queue.request(evidence, signal)
+      const mounting = mountTerminal(
+        makeClipboard(),
+        {
+          ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
+          hooks: { onHelperConsentAsk },
+          expectedReady: !trustFails,
+        },
+        makeClient({ openSSHSession }),
+      )
+      let mounted: Awaited<typeof mounting> | undefined
+      try {
+        await waitFor(() => expect(host.textContent).toContain('Trust and connect'))
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Script')!,
+        )
+        fireEvent.click(
+          Array.from(host.querySelectorAll('button')).find(
+            (b) => b.textContent === 'Trust and connect',
+          )!,
+        )
+        expect(trustHostKey).toHaveBeenCalledOnce()
+        expect(setIntegrationMethod).not.toHaveBeenCalled()
+        expect(openSSHSession).toHaveBeenCalledTimes(1)
+        if (trustFails) {
+          failTrust()
+          await waitFor(() => expect(reportFailure).toHaveBeenCalledOnce())
+          expect(setIntegrationMethod).not.toHaveBeenCalled()
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          fireEvent.click(
+            Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!,
+          )
+        } else {
+          finishTrust()
+          await waitFor(() => expect(setIntegrationMethod).toHaveBeenCalledOnce())
+          expect(openSSHSession).toHaveBeenCalledTimes(1)
+          finishMethod()
+        }
+        mounted = await mounting
+        expect(openSSHSession).toHaveBeenCalledTimes(trustFails ? 1 : 2)
+      } finally {
+        mounted?.teardown()
+        disposeDialog()
+        host.remove()
+      }
+    })
+  }
+
   it('on an already-trusted machine, asks about the method alone and retries once answered', async () => {
     const openSSHSession = vi
       .fn()
@@ -913,11 +1125,14 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
             host: 'db.example.com:22',
             fingerprint: 'SHA256:trusted',
             helperAsk: true,
+            // The ask names the connection it belongs to, so the dialog can
+            // say where the answer can be changed later (frame 7).
+            profileId: 'ssh:test:1',
           },
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('script')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'script' })
     const onHostKeyError = vi.fn()
     const client = makeClient({ openSSHSession })
 
@@ -934,8 +1149,8 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         {
           host: 'db.example.com:22',
           fingerprint: 'SHA256:trusted',
-          hostKey: null,
           profileId: 'ssh:test:1',
+          hostKey: null,
         },
         expect.any(AbortSignal),
       )
@@ -972,7 +1187,7 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('helper')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'helper' })
     const onHostKeyError = vi.fn()
     const client = makeClient({ openSSHSession })
 
@@ -997,16 +1212,18 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
             storedFingerprint: undefined,
             key: 'a2V5',
             changed: false,
-            profileId: 'ssh:test:1',
           },
-          profileId: 'ssh:test:1',
         },
         expect.any(AbortSignal),
       )
       // ONE dialog answers both: the plain host-key hook never fires for a
       // refusal the combined ask already claimed (owner's decision,
-      // 2026-09-16 — never two dialogs in sequence).
+      // 2026-09-16 — never two dialogs in sequence), and the single answer
+      // buys exactly ONE more auth round (`nocx-oalo1.8.1`: `Trust and
+      // connect` trusts the key and records the method before this retry, so
+      // the retry is the post-confirm round and nothing asks again).
       expect(onHostKeyError).not.toHaveBeenCalled()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
       expect(openSSHSession).toHaveBeenCalledTimes(2)
     } finally {
       teardown()
@@ -1047,11 +1264,79 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
     }
   })
 
-  // A hand-typed ssh with no saved connection has nowhere to keep the
-  // answer — connections.setIntegrationMethod writes nothing for it to
-  // persist — so the retry itself must carry the chosen method, for this
-  // session alone (ADR-0069's own words).
-  it('a hand-typed connection with no saved profile carries the chosen method on the retried open', async () => {
+  // ASSERTION 4's VISIBLE HALF (ADR-727g63tr decision 1). The host's record
+  // could not be written: the backend kept the answer for this run and said so,
+  // the renderer's answer carries that sentence, and the pane's head is where a
+  // statement about a host belongs — a toast fades whether or not the fact
+  // still holds, and a silent failure is the soft degrade AGENTS.md forbids.
+  for (const { hostRecordSaved, method } of [
+    { hostRecordSaved: false, method: 'script' as const },
+    { hostRecordSaved: true, method: 'script' as const },
+    { hostRecordSaved: false, method: 'helper' as const },
+  ]) {
+    it(`uses the decision result in the head and reopens without another ask (method=${method}, saved=${hostRecordSaved})`, async () => {
+      const openSSHSession = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new RpcError('method required', -32603, {
+            host: 'db.example.com:22',
+            fingerprint: 'SHA256:trusted',
+            helperAsk: true,
+          }),
+        )
+        .mockImplementation(() => Promise.resolve(makeSession()))
+      const setIntegrationMethod = vi.fn().mockResolvedValue({
+        fingerprint: 'SHA256:trusted',
+        method,
+        hostRecordSaved,
+        helperConsentSaved: method === 'helper',
+      })
+      const queue = new HelperConsentAskQueue((request) => {
+        if (request)
+          void decideIntegrationMethod(request, method, {
+            helperConsentAsks: queue,
+            profileClient: { setIntegrationMethod },
+            setHelperConsentAskBusy: vi.fn(),
+            showToast: vi.fn(),
+          })
+      })
+      const onHelperConsentAsk = vi.fn((evidence: HelperConsentAskEvidence, signal: AbortSignal) =>
+        queue.request(evidence, signal),
+      )
+      const client = makeClient({ openSSHSession })
+      const options = {
+        ssh: { profileId: 'ssh:test:1', host: 'db.example.com' },
+        hooks: { onHelperConsentAsk },
+      }
+      const first = await mountTerminal(makeClipboard(), options, client)
+      try {
+        expect(openSSHSession).toHaveBeenCalledTimes(2)
+        const note =
+          method === 'helper'
+            ? `The helper method is in force for this host, but the host’s method was not saved. Permission to deploy the helper was saved and can be reused after a restart without asking again.`
+            : `The method is in force for this host, but the host’s method was not saved. After a restart, nocx will use the previously saved method (or Auto if none) and any permission already saved for this machine.`
+        if (hostRecordSaved) expect(first.tab.pane.textContent).not.toContain(note)
+        else await vi.waitFor(() => expect(first.tab.pane.textContent).toContain(note))
+        const second = await mountTerminal(makeClipboard(), options, client)
+        try {
+          expect(openSSHSession).toHaveBeenCalledTimes(3)
+          expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+          expect(setIntegrationMethod).toHaveBeenCalledTimes(1)
+        } finally {
+          second.teardown()
+        }
+      } finally {
+        first.teardown()
+      }
+    })
+  }
+
+  // THE RETRY CARRIES NO METHOD (ADR-727g63tr decision 1). The answer was
+  // recorded for the HOST by the fingerprint the ask named, so the second open
+  // reads the same record the first would have — there is no per-connection or
+  // per-open copy left to carry, and a parameter that carried one would be a
+  // second place the choice lives.
+  it('a hand-typed connection retries the same open, with the host record holding the answer', async () => {
     const openSSHSessionByHost = vi
       .fn()
       .mockRejectedValueOnce(
@@ -1066,7 +1351,7 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
         ),
       )
       .mockResolvedValueOnce(makeSession())
-    const onHelperConsentAsk = vi.fn().mockResolvedValue('script')
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'script' })
     const client = makeClient({ openSSHSessionByHost })
 
     const { teardown } = await mountTerminal(
@@ -1079,12 +1364,67 @@ describe('SSH open connect-time-ask recovery (ADR-0069)', () => {
     )
     try {
       expect(openSSHSessionByHost).toHaveBeenCalledTimes(2)
-      // First attempt: no override, since nothing has been answered yet.
-      expect(openSSHSessionByHost.mock.calls[0][4]).toBeUndefined()
-      // Retry: the method just chosen rides this open alone.
-      expect(openSSHSessionByHost.mock.calls[1][4]).toBe('script')
+      expect(openSSHSessionByHost.mock.calls[1][0]).toEqual(openSSHSessionByHost.mock.calls[0][0])
+      expect(openSSHSessionByHost.mock.calls[1][1]).toBe('db.example.com')
+      expect(JSON.stringify(openSSHSessionByHost.mock.calls[1][0])).not.toContain('desiredMode')
     } finally {
       teardown()
+    }
+  })
+
+  // THE PORT THE PERSON CHOSE REACHES THE WIRE (nocx-u0yy1). The pane stores
+  // the endpoint it applies at — the port included — and the open used to
+  // carry only the host and the account, so a Quick Connect line typed as
+  // `host:2222` opened the pane's shell on 22 while the pane's own endpoint
+  // still named 2222 (ALX-999/ALX-1005).
+  it('sends the port the pane applies at (nocx-u0yy1)', async () => {
+    const client = makeClient()
+
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01', user: 'pi', port: 2222 } },
+      client,
+    )
+    try {
+      await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+      const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+      expect(params).toMatchObject({ kind: 'ssh', host: 'srv-01', user: 'pi', port: 2222 })
+    } finally {
+      teardown()
+    }
+  })
+
+  // 22 IS A CHOICE WHEN SOMEBODY TYPED IT (nocx-u0yy1). The parser keeps an
+  // omitted port absent and `:22` present, and the pane must not flatten the
+  // two back together: an omitted port lets the destination's Port directive
+  // answer, while an explicit 22 outranks it, exactly as ssh's -p does.
+  it('sends an explicit 22 and leaves the key off when nobody named one', async () => {
+    for (const [port, expected] of [
+      [22, 22],
+      [undefined, undefined],
+    ] as const) {
+      const client = makeClient()
+      const { teardown } = await mountTerminal(
+        makeClipboard(),
+        {
+          ssh: {
+            profileId: '',
+            host: 'srv-01',
+            user: 'pi',
+            ...(port !== undefined ? { port } : {}),
+          },
+        },
+        client,
+      )
+      try {
+        await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+        const [params] = client.openSSHSessionByHost.mock.calls[0] as unknown[]
+        const record = params as Record<string, unknown>
+        if (expected === undefined) expect('port' in record).toBe(false)
+        else expect(record.port).toBe(expected)
+      } finally {
+        teardown()
+      }
     }
   })
 })
@@ -2697,10 +3037,10 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
   /** A client whose SSH open session carries the given destination mode.
    *  The refusal reason no longer rides the ack (nocx-dvql) — it arrives on
    *  session.integrationChanged, which the integration tests drive. */
-  const clientWithPolicy = (desiredMode: DesiredMode): ClientFake => {
+  const clientWithPolicy = (integrationMode: HostMode): ClientFake => {
     const client = makeClient({
       openSSHSession: vi.fn(() => {
-        const s = makeSession({ desiredMode })
+        const s = makeSession({ integrationMode })
         client._sessions.push(s)
         return Promise.resolve(s)
       }),
@@ -2967,6 +3307,174 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
+  it.each([1, 5])('restores %i startup submits when the plain candidate fails', async (count) => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      integrationHandler(
+        client,
+        session,
+      )({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      session.intent.mockClear()
+      session.send.mockClear()
+      const lines = Array.from({ length: count }, (_, i) => `echo plain-${i}`)
+      for (const line of lines) {
+        ed.insertText(line)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        expect(ed.getDoc()).toBe('')
+      }
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'failed', reason: 'unsupported' },
+      })
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(lines.join('\n')))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'echo new-command' } })
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo new-command'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // nocx-oalo1.8.8 (ALX-2189): the quiet swap rebinds while a startup submit
+  // is still held. Nothing settles the old bind — the integrated shell was
+  // proved before the swap, so no `conventional` fact and no prompt for the
+  // OLD bind ever arrives — and replacing the bind object used to drop its
+  // `held` queue with it. The line is the person's: it must come back to the
+  // composer, and it must never be written into the shell that replaced it.
+  it('a shell swap restores the startup draft and keeps its first command through the old shell’s exit', async () => {
+    const session = makeSession({ awaitsIntegration: true })
+    const client = makeClient()
+    client.openSession.mockResolvedValue(session)
+    const fireIntegration = integrationHandler(client, session)
+    const { content, ed, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const scrollback = scrollbackFor(content)
+    const line = 'echo survives-the-quiet-swap'
+    try {
+      content.setVisible(true)
+      fireIntegration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/sh' })
+      session.intent.mockClear()
+      session.send.mockClear()
+
+      ed.insertText(line)
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      // Held: the composer gave the line up and nothing reached the pty.
+      expect(ed.getDoc()).toBe('')
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+
+      // The backend's quiet swap, through the observation alone (no
+      // pane.opened travels for it): plain was on screen, the proved
+      // candidate is now.
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+      })
+      const promoted = makeSession({ awaitsIntegration: true })
+      promoted.sessionId = 'promoted-shell'
+      client._sessions.push(promoted)
+      client._addLiveSession({
+        sessionId: 'promoted-shell',
+        instanceId: CONNECTION_INSTANCE,
+        sessionEpoch: 1,
+        paneId: paneIdOf(content),
+        replayFrom: 0,
+        attached: false,
+      })
+      publishConnection(client, content, {
+        sessionId: 'promoted-shell',
+        transport: { state: 'connected', stateMs: 10, plainShells: 0 },
+        attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+      })
+
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe('promoted-shell'))
+      // The line is the draft again — not the new session's input.
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(line))
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+      expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(promoted.send).not.toHaveBeenCalled()
+
+      // The proved shell says so, as the backend's replay does for a rebind.
+      integrationHandler(
+        client,
+        promoted,
+      )({
+        sessionId: 'promoted-shell',
+        status: 'integrated',
+        shell: '/bin/zsh',
+      })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: 'promoted-shell',
+        lane: 'lane-quiet-swap',
+        lifecycle: 'prompt_ready',
+        domain: 'd-quiet-swap',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      expect(ed.getDoc()).toBe(line)
+
+      // The person presses Enter once, at the prompt they can see.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(promoted.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', line, 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(promoted.send).not.toHaveBeenCalled()
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      expect(session.send).not.toHaveBeenCalled()
+
+      const submit = client.dispatcher.call.mock.calls.find(
+        ([method]) => method === 'lifecycle.submitAttempt',
+      )
+      const { submitId } = submit?.[1] as { submitId: string }
+      client._fireNotification('lifecycle.changed', {
+        sessionId: 'promoted-shell',
+        lane: 'lane-quiet-swap',
+        lifecycle: 'running',
+        domain: 'd-quiet-swap',
+        epoch: 1,
+        attempt: { id: 'att-after-swap', state: 'open', origin: 'app', submitId, command: line },
+      })
+      expect(scrollback.blockManager.runningBlock?.command).toBe(line)
+
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        Parameters<SessionHandle['onExit']>[0] | undefined
+      expect(exit).toBeDefined()
+      exit?.({
+        sessionId: session.sessionId,
+        instanceId: CONNECTION_INSTANCE,
+        sessionEpoch: 1,
+        cause: 'interrupted',
+      })
+
+      expect(scrollback.blockManager.runningBlock?.command).toBe(line)
+    } finally {
+      teardown()
+    }
+  })
+
   it.each(['before-settlement', 'after-settlement'] as const)(
     'submits the restored startup draft exactly once with attachment %s',
     async (attachmentOrder) => {
@@ -3065,16 +3573,6 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     }
   })
 
-  /** Type one line into the composer and press Enter; the line leaves for the
-   *  host's queue, so the draft must be empty afterwards. */
-  const holdOne = (editor: CommandEditor, view: EditorView, line: string): void => {
-    editor.insertText(line)
-    view.contentDOM.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-    )
-    expect(view.state.doc.toString()).toBe('')
-  }
-
   /** The dispatcher's lifecycle.submitAttempt seam, programmed per call: the
    *  release has to survive one attempt landing late while the next is refused
    *  (sequence 2 of the review). */
@@ -3083,9 +3581,15 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
     answers: Array<() => Promise<unknown>>,
   ): { calls: () => number } {
     let n = 0
-    client.dispatcher.call.mockImplementation((method: string) => {
+    const previous = client.dispatcher.call.getMockImplementation()
+    client.dispatcher.call.mockImplementation((method: string, params?: unknown) => {
       if (method !== 'lifecycle.submitAttempt') {
-        return Promise.reject(new RpcError('no store wired (fake)', -32601))
+        // EVERYTHING ELSE STAYS THE FIXTURE'S ANSWER. The connection owner's
+        // `pane.reconnect` and `open` travel this seam too (task 5.5), and a
+        // script for one method must not become a refusal of the other.
+        return previous
+          ? previous(method, params)
+          : Promise.reject(new RpcError('no store wired (fake)', -32601))
       }
       const answer = answers[Math.min(n, answers.length - 1)]
       n += 1
@@ -3924,6 +4428,127 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   // write happens after the attempt round trip, and .sendIntent uses
   // THIS.session — the new one — so an unfenced write reconnects a command into
   // a shell nobody typed it for.
+  it('a local pane shows the ordinary open offer only after an interrupted session is confirmed ended by restart', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        ((fact: import('./generated/exit').Exit) => void) | undefined
+      expect(exit).toBeDefined()
+      const identity = {
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+      }
+      const head = () =>
+        (content as unknown as { _connectionHead: { element: HTMLElement } | null })._connectionHead
+      expect(head()).toBeNull()
+      exit!({ ...identity, cause: 'interrupted' })
+      expect(head()).toBeNull()
+      expect(await content.pressReconnect()).toBe(false)
+      exit!({ ...identity, cause: 'backend-restarted' })
+      await vi.waitFor(() => expect(head()?.element.textContent).toContain('Reconnect'))
+      expect(tab.pane.firstChild).toBe(head()?.element)
+      const before = client.dispatcher.call.mock.calls.length
+      const openedBefore = client.openSession.mock.calls.length
+      expect(await content.pressReconnect()).toBe(true)
+      expect(head()).toBeNull()
+      expect(client.openSession).toHaveBeenCalledTimes(openedBefore + 1)
+      expect(client._sessions[client._sessions.length - 1]?.sessionId).not.toBe(session.sessionId)
+      const calls = client.dispatcher.call.mock.calls.slice(before)
+      expect(calls.some(([method]) => method === 'pane.reconnect')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the pane and displays the OpenSSH exit status when system SSH exits 255', async () => {
+    const client = makeClient()
+    const onCloseRequested = vi.fn()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'work-alias' }, onCloseRequested },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'identity-agent' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+      })
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        Parameters<SessionHandle['onExit']>[0] | undefined
+      if (!exit) throw new Error('the terminal did not subscribe to session exits')
+      exit({
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+        cause: 'exited',
+        status: 255,
+        plainSSH: true,
+      })
+      await vi.waitFor(() =>
+        expect(tab.pane.textContent).toContain('System SSH exited with status 255'),
+      )
+      expect(onCloseRequested).not.toHaveBeenCalled()
+      expect(tab.pane.textContent).not.toContain('connection was lost')
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each([
+    { profileId: 'saved-route', host: 'example.test' },
+    { profileId: '', host: 'unsaved.example' },
+  ])('a backend restart end opens again through its persisted route $host', async (route) => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: route,
+      },
+      client,
+    )
+    try {
+      const session = client._sessions[0]
+      const exit = session.onExit.mock.calls[0]?.[0] as
+        ((fact: import('./generated/exit').Exit) => void) | undefined
+      expect(exit).toBeDefined()
+      expect(await content.pressReconnect()).toBe(false)
+      exit!({
+        sessionId: session.sessionId,
+        instanceId: 'test-instance',
+        sessionEpoch: 1,
+        cause: 'backend-restarted',
+      })
+      await vi.waitFor(() =>
+        expect(
+          (content as unknown as { _connectionHead: { element: HTMLElement } })._connectionHead
+            .element.textContent,
+        ).toContain('Reconnect'),
+      )
+      const before = client.dispatcher.call.mock.calls.length
+      expect(await content.pressReconnect()).toBe(true)
+      const calls = client.dispatcher.call.mock.calls.slice(before)
+      expect(calls.some(([method]) => method === 'pane.reconnect')).toBe(false)
+      expect(calls).toEqual(
+        expect.arrayContaining([
+          expect.arrayContaining([
+            'open',
+            expect.objectContaining(
+              route.profileId
+                ? { kind: 'ssh', profileId: route.profileId }
+                : { kind: 'ssh', host: route.host },
+            ),
+          ]),
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
   it('a released command whose session is replaced before its write is dropped (sequence 8)', async () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
@@ -3951,7 +4576,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       expect(onExit).toBeDefined()
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       const replacement = client._sessions[client._sessions.length - 1]
       expect(replacement.sessionId).not.toBe(session.sessionId)
       replacement.intent.mockClear()
@@ -4020,7 +4646,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const onExit = session.onExit.mock.calls[0]?.[0] as
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       const replacement = client._sessions[client._sessions.length - 1]
       replacement.intent.mockClear()
       replacement.send.mockClear()
@@ -4108,7 +4735,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const onExit = session.onExit.mock.calls[0]?.[0] as
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       const replacement = client._sessions[client._sessions.length - 1]
       replacement.intent.mockClear()
       replacement.send.mockClear()
@@ -4160,7 +4788,11 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   // prompt. It never runs in the session that is gone.
   it('a command typed while the rebind is in flight waits for the new session, then returns (sequence 11)', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     content.setVisible(true)
     const session = client._sessions[0]
     const editor = editorOf(content)
@@ -4174,13 +4806,15 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const onExit = session.onExit.mock.calls[0]?.[0] as
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
       const replacement = makeSession({ awaitsIntegration: true })
       client.openSession.mockImplementation(async () => {
         await newOpen
         client._sessions.push(replacement)
         return replacement
       })
-      const reopening = content.reconnect()
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
 
       // The person types into the composer that never left the screen. This is
       // after the generation moved and before the new handle exists.
@@ -4248,7 +4882,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         await newOpen
         return defaultOpen!(size, anchor)
       })
-      const reopening = content.reconnect()
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
 
       // A reference line typed while the rebind is in flight, then withdrawn.
       editor.insertText('echo {{secret:x}}')
@@ -4292,8 +4927,12 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   it('a plain command typed during a raw session’s reconnect comes back to the composer (sequence 13)', async () => {
     const client = makeClient()
     const session = makeSession({ awaitsIntegration: false })
-    client.openSession.mockResolvedValue(session)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    client.openSSHSession.mockResolvedValue(session)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     content.setVisible(true)
     const editor = editorOf(content)
     const view = editorViewOf(editor)
@@ -4311,7 +4950,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         client._sessions.push(next)
         return next
       })
-      const reopening = content.reconnect()
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
 
       // Typed while the rebind is in flight, into a session that will never
       // report a prompt: no integration verdict is coming.
@@ -4339,7 +4979,11 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   // else could withdraw it, and the replacement ran it.
   it('a cancel during a reconnect drops a command already held for it (sequence 14)', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     content.setVisible(true)
     const session = client._sessions[0]
     const editor = editorOf(content)
@@ -4358,15 +5002,17 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
         client._sessions.push(replacement)
         return replacement
       })
-      const reopening = content.reconnect()
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
 
-      // Accepted while the replacement open is pending: the line leaves the
-      // composer for the held queue.
+      // NOTHING IS ACCEPTED WHILE THE CONNECTION IS NOT USABLE (task 5.1):
+      // the line stays in the composer, so there is no held command for the
+      // replacement to run even after a later Ctrl-C.
       editor.insertText('echo cancelled-during-reconnect')
       view.contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      expect(editor.getDoc()).toBe('')
+      expect(editor.getDoc()).toBe('echo cancelled-during-reconnect')
 
       // And withdrawn with the same keystroke every other cancel uses.
       view.contentDOM.dispatchEvent(
@@ -4394,7 +5040,11 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
   // attempt. A new bind starts with an UNKNOWN verdict.
   it('a command held across a reconnect waits for the NEW session’s verdict (sequence 15)', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     content.setVisible(true)
     const session = client._sessions[0]
     const editor = editorOf(content)
@@ -4415,13 +5065,15 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const onExit = session.onExit.mock.calls[0]?.[0] as
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
       const replacement = makeSession({ awaitsIntegration: true })
       client.openSession.mockImplementation(async () => {
         await newOpen
         client._sessions.push(replacement)
         return replacement
       })
-      const reopening = content.reconnect()
+      publishLost(client, content)
+      const reopening = content.pressReconnect()
 
       editor.insertText('echo waits-for-the-new-verdict')
       view.contentDOM.dispatchEvent(
@@ -4487,10 +5139,12 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const onExit = session.onExit.mock.calls[0]?.[0] as
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       onExit!({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
       const replacement = makeSession({ awaitsIntegration: true })
       client.openSession.mockResolvedValue(replacement)
       client._sessions.push(replacement)
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       replacement.intent.mockClear()
 
       // The replacement takes two more lines, which its own settle releases.
@@ -4607,7 +5261,8 @@ describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
       const replacement = makeSession({ awaitsIntegration: false })
       client.openSession.mockResolvedValue(replacement)
       client._sessions.push(replacement)
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       replacement.intent.mockClear()
 
       // The person's next command, in the replacement, before the old
@@ -5269,6 +5924,456 @@ describe('lifecycle kernel transition table (ADR-0024 §6)', () => {
   })
 })
 
+function typedInput(session: SessionFake) {
+  return session.intent.mock.calls.filter(
+    ([kind]) => kind === 'text' || kind === 'paste' || kind === 'key',
+  )
+}
+
+async function mountTypedSSHRegression() {
+  const client = makeClient()
+  const terminal = await mountTerminal(makeClipboard(), { attachToDocument: true }, client)
+  const { content, ed, tab } = terminal
+  tab.setActive(true)
+  const local = sessionOf(content)
+  const ref = { sessionId: local.sessionId, instanceId: CONNECTION_INSTANCE, sessionEpoch: 1 }
+  const localHandle = Object.assign(local, {
+    paneRef: () => ref,
+    parkPane: vi.fn(),
+    resumePane: vi.fn().mockResolvedValue('resumed'),
+    forgetParkedPane: vi.fn(),
+  })
+  integrationHandler(
+    client,
+    local,
+  )({
+    sessionId: local.sessionId,
+    status: 'integrated',
+    shell: '/bin/bash',
+  })
+  lifecycleHandler(
+    client,
+    local.sessionId,
+  )({
+    lane: 'local',
+    lifecycle: 'prompt_ready',
+    domain: 'local',
+    epoch: 1,
+  })
+
+  let accept!: (remote: SessionFake) => void
+  let reject!: (error: Error) => void
+  const pending = new Promise<SessionFake>((resolve, refuse) => {
+    accept = resolve
+    reject = refuse
+  })
+  const open = vi.fn(() => pending)
+  const call = client.dispatcher.call
+  const original = call.getMockImplementation()
+  call.mockImplementation((method, ...args) =>
+    method === 'open' ? open() : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+  )
+  holdOne(ed, editorViewOf(ed), 'ssh saved-host')
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+  return { ...terminal, client, local: localHandle, ref, accept, reject, open }
+}
+
+it.each(['auth-rejected', 'host-key-changed'] as const)(
+  'offers explicit OpenSSH after a typed SSH %s failure',
+  async (cause) => {
+    const { client, content, local, open, reject, tab, teardown } = await mountTypedSSHRegression()
+    try {
+      publishConnection(client, content, { transport: { state: 'failed', cause, stateMs: 0 } })
+      const refuseOpen = (): void => reject(new RpcError(cause, -32603))
+      if (cause === 'auth-rejected') refuseOpen()
+      const plain = (): HTMLButtonElement | undefined =>
+        [...tab.pane.querySelectorAll('button')].find(
+          (button) => button.textContent?.trim() === 'Open with plain ssh',
+        )
+      await vi.waitFor(() => expect(plain()?.disabled).toBe(false))
+      expect(typedInput(local)).toEqual([])
+      expect(local.parkPane).not.toHaveBeenCalled()
+      plain()!.click()
+      if (cause === 'host-key-changed') {
+        expect(typedInput(local)).toEqual([])
+        refuseOpen()
+      }
+      await vi.waitFor(() =>
+        expect(local.intent).toHaveBeenCalledWith('paste', 'ssh saved-host', 'bare'),
+      )
+      expect(open).toHaveBeenCalledOnce()
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it.each(['integrated', 'conventional'] as const)(
+  'holds typed SSH input until the shell is confirmed %s',
+  async (verdict) => {
+    const { client, content, ed, accept, teardown } = await mountTypedSSHRegression()
+    const remote = makeSession({ awaitsIntegration: true })
+    try {
+      typeIntoPane(content, 'echo', '\r')
+      accept(remote)
+      await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+      publishConnection(client, content)
+      typeIntoPane(content, 'later', '\r')
+      expect(typedInput(remote)).toEqual([])
+
+      const integration = integrationHandler(client, remote)
+      if (verdict === 'integrated') {
+        integration({ sessionId: remote.sessionId, status: verdict, shell: '/bin/bash' })
+        expect(typedInput(remote)).toEqual([])
+        client._fireNotification('lifecycle.changed', {
+          sessionId: remote.sessionId,
+          lane: 'remote',
+          lifecycle: 'prompt_ready',
+          domain: 'remote',
+          epoch: 1,
+        })
+        await vi.waitFor(() => expect(ed.getDoc()).toBe('echolater'))
+        expect(typedInput(remote)).toEqual([])
+      } else {
+        integration({
+          sessionId: remote.sessionId,
+          status: verdict,
+          reason: 'handshake-timeout',
+          shell: '/bin/bash',
+        })
+        await vi.waitFor(() =>
+          expect(
+            typedInput(remote)
+              .map(([kind, payload]) => (kind === 'key' && payload === 'enter' ? '\n' : payload))
+              .join(''),
+          ).toBe('echo\nlater\n'),
+        )
+        expect(ed.getDoc()).toBe('')
+      }
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it('delivers a typed SSH command when the running fact precedes the attempt reply', async () => {
+  const { client, content, ed, view, local, accept, teardown } = await mountTypedSSHRegression()
+  const remote = makeSession({ awaitsIntegration: true })
+  try {
+    accept(remote)
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    publishConnection(client, content)
+    integrationHandler(
+      client,
+      remote,
+    )({
+      sessionId: remote.sessionId,
+      status: 'integrated',
+      shell: '/bin/bash',
+    })
+    const domain = { sessionId: remote.sessionId, lane: 'remote', domain: 'remote', epoch: 1 }
+    client._fireNotification('lifecycle.changed', { ...domain, lifecycle: 'prompt_ready' })
+    expect(content.shellState).toBe('integrated')
+    expect(ed.isVisible).toBe(true)
+
+    const call = client.dispatcher.call
+    const original = call.getMockImplementation()
+    const command = 'echo first remote command'
+    call.mockImplementation((method, ...args) => {
+      if (method !== 'lifecycle.submitAttempt') {
+        return original?.(method, ...args) ?? Promise.resolve(undefined)
+      }
+      const attempt = {
+        id: 'remote-attempt',
+        state: 'open',
+        origin: 'app',
+        submitId: submitToken(client),
+        command,
+        startedAt: new Date().toISOString(),
+      }
+      client._fireNotification('lifecycle.changed', {
+        ...domain,
+        lifecycle: 'running',
+        attempt,
+      })
+      return Promise.resolve(attempt)
+    })
+    holdOne(ed, view, command)
+    await vi.waitFor(() =>
+      expect(scrollbackFor(content).blockManager.runningBlock?.command).toBe(command),
+    )
+    await vi.waitFor(() =>
+      expect(typedInput(remote)).toEqual([
+        ['paste', command, 'bare'],
+        ['key', 'enter'],
+      ]),
+    )
+    expect(typedInput(local)).toEqual([])
+  } finally {
+    teardown()
+  }
+})
+
+it('does not release typed SSH type-ahead from before or during a password question', async () => {
+  const { client, content, accept, teardown } = await mountTypedSSHRegression()
+  const remote = makeSession()
+  try {
+    typeIntoPane(content, 'before the question', '\r')
+    publishConnection(client, content, {
+      transport: { state: 'waiting_person', person: 'password', stateMs: 0 },
+    })
+    typeIntoPane(content, 'during the question', '\r')
+    accept(remote)
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    publishConnection(client, content, {
+      attempt: { shown: 'plain', candidate: 'none', reason: '' },
+    })
+    typeIntoPane(content, 'a')
+    await vi.waitFor(() => expect(typedInput(remote)).toEqual([['text', 'a']]))
+  } finally {
+    teardown()
+  }
+})
+
+it('closes an accepted typed SSH open when Ctrl+C arrived before the answer', async () => {
+  const { content, local, ref, accept, teardown } = await mountTypedSSHRegression()
+  const remote = Object.assign(makeSession(), {
+    cancelParkedOpen: vi.fn().mockResolvedValue({}),
+  })
+  try {
+    typeIntoPane(content, 'discard', '\x03')
+    accept(remote)
+    await vi.waitFor(() => expect(remote.cancelParkedOpen).toHaveBeenCalledOnce())
+    expect(typedInput(remote)).toEqual([])
+    const exit = remote.onExit.mock.calls[0]?.[0] as (event: unknown) => void
+    exit({ sessionId: remote.sessionId, cause: 'interrupted', restored: ref })
+    await vi.waitFor(() => expect(local.resumePane).toHaveBeenCalledOnce())
+    expect(sessionOf(content)).toBe(local)
+    typeIntoPane(content, 'x')
+    await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+  } finally {
+    teardown()
+  }
+})
+
+it.each(['reconnect', 'quiet swap'] as const)(
+  'recovers the parked local shell from inventory after a %s misses its exit notification',
+  async (path) => {
+    const { client, content, local, ref, accept, teardown } = await mountTypedSSHRegression()
+    const remote = Object.assign(makeSession(), { forgetEndedSession: vi.fn() })
+    try {
+      accept(remote)
+      await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+      publishConnection(client, content, {
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      client._addLiveSession({ ...ref, paneId: paneIdOf(content), replayFrom: 0, attached: false })
+      if (path === 'reconnect') {
+        remote.fireAttachment({ kind: 'attaching' })
+        remote.fireAttachment({ kind: 'unavailable', message: 'The SSH session ended' })
+      } else {
+        publishConnection(client, content, {
+          sessionId: 'quiet-winner',
+          attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+        })
+      }
+      await vi.waitFor(() => expect(local.resumePane).toHaveBeenCalledOnce())
+      expect(sessionOf(content)).toBe(local)
+      typeIntoPane(content, 'x')
+      await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+    } finally {
+      teardown()
+    }
+  },
+)
+
+it('opens a typed SSH block and reattaches the parked local prompt on exit', async () => {
+  const client = makeClient()
+  const { content, ed, tab, teardown } = await mountTerminal(
+    makeClipboard(),
+    { attachToDocument: true },
+    client,
+  )
+  const local = sessionOf(content)
+  const remote = makeSession()
+  const ref = { sessionId: local.sessionId, instanceId: 'backend', sessionEpoch: 1 }
+  const localHandle = Object.assign(local, {
+    paneRef: () => ref,
+    parkPane: vi.fn(),
+    resumePane: vi.fn().mockResolvedValue('resumed'),
+    forgetParkedPane: vi.fn(),
+  })
+  const ask = client.dispatcher.call
+  const original = ask.getMockImplementation()
+  ask.mockImplementation((method, ...args) =>
+    method === 'open'
+      ? Promise.resolve(remote)
+      : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+  )
+  const close = vi.fn()
+  tab.onCloseRequested = close
+
+  try {
+    tab.setActive(true)
+    local.fireScreenFrame(screenFrame(1, ['local prompt']))
+    await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('local prompt'))
+    const oldLocalFrame = local.onScreenFrame.mock.calls[0]?.[0] as (frame: SessionFrame) => void
+
+    const failedOpen = vi.fn().mockRejectedValue(new Error('Cannot open hosted session'))
+    await expect(content.openHostedOverLocal(failedOpen)).rejects.toThrow(
+      'Cannot open hosted session',
+    )
+    expect(sessionOf(content)).toBe(local)
+    expect(localHandle.parkPane).not.toHaveBeenCalled()
+
+    integrationHandler(
+      client,
+      local,
+    )({
+      sessionId: local.sessionId,
+      status: 'integrated',
+      shell: '/bin/bash',
+    })
+    lifecycleHandler(
+      client,
+      local.sessionId,
+    )({
+      lane: 'local',
+      lifecycle: 'prompt_ready',
+      domain: 'local',
+      epoch: 1,
+    })
+    holdOne(ed, editorViewOf(ed), 'ssh saved-host')
+    await vi.waitFor(() => expect(sessionOf(content)).toBe(remote))
+    expect(ask).toHaveBeenCalledWith(
+      'open',
+      expect.objectContaining({
+        kind: 'ssh',
+        host: 'saved-host',
+        typedOptions: [],
+        paneId: paneIdOf(content),
+        park: ref,
+      }),
+      expect.any(AbortSignal),
+      expect.anything(),
+    )
+    expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).toContain(
+      'ssh saved-host',
+    )
+    expect(local.intent).not.toHaveBeenCalledWith('paste', 'ssh saved-host', 'bare')
+    expect(content.activeOrigin()?.kind).toBe('ssh')
+    expect(localHandle.parkPane).toHaveBeenCalledOnce()
+    remote.fireScreenFrame(screenFrame(2, ['remote prompt']))
+    await vi.waitFor(() => expect(paneScreen()?.rows[0]).toBe('remote prompt'))
+    oldLocalFrame(screenFrame(99, ['late local frame']))
+    expect(paneScreen()?.rows[0]).toBe('remote prompt')
+
+    const exit = remote.onExit.mock.calls[0]?.[0] as (event: unknown) => void
+    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0, restored: ref })
+    await vi.waitFor(() => expect(localHandle.resumePane).toHaveBeenCalledOnce())
+    expect(sessionOf(content)).toBe(local)
+    expect(content.activeOrigin()?.kind).toBe('local')
+    expect(tab.pane.querySelector('[data-testid="connection-head"]')).toBeNull()
+    expect(close).not.toHaveBeenCalled()
+
+    local.fireScreenFrame(screenFrame(3, ['parked local output', 'local prompt']))
+    await vi.waitFor(() =>
+      expect(paneScreen()?.rows.slice(0, 2)).toEqual(['parked local output', 'local prompt']),
+    )
+    remote.fireScreenFrame(screenFrame(99, ['late remote frame']))
+    exit({ sessionId: remote.sessionId, cause: 'exited', status: 0 })
+    oldLocalFrame(screenFrame(99, ['late local frame']))
+    expect(paneScreen()?.rows[1]).toBe('local prompt')
+    expect(close).not.toHaveBeenCalled()
+
+    content.focus()
+    await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
+    typeIntoPane(content, 'x')
+    await vi.waitFor(() => expect(local.intent).toHaveBeenCalledWith('text', 'x'))
+    expect(remote.intent).not.toHaveBeenCalled()
+
+    const promptSubscription = client.dispatcher.subscribe.mock.calls
+      .filter(([method]) => method === 'lifecycle.changed')
+      .pop()
+    const deliverPrompt = promptSubscription?.[1] as (event: unknown) => void
+    deliverPrompt({
+      sessionId: local.sessionId,
+      lane: 'parked-local',
+      lifecycle: 'prompt_ready',
+      domain: 'local',
+      epoch: 1,
+    })
+    await vi.waitFor(() => expect(ed.rootContains(document.activeElement)).toBe(true))
+    expect(tab.pane.isConnected).toBe(true)
+    expect(local.close).not.toHaveBeenCalled()
+  } finally {
+    teardown()
+  }
+})
+
+it.each(['plain', 'remote'] as const)(
+  'submits the original SSH line at a %s prompt',
+  async (route) => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSession.mockResolvedValue(session)
+    const ask = client.dispatcher.call
+    const original = ask.getMockImplementation()
+    ask.mockImplementation((method, ...args) =>
+      method === 'open' && route === 'plain'
+        ? Promise.reject(new RpcError('Run locally', -32015, { reason: 'proxy-command' }))
+        : method === 'open'
+          ? Promise.resolve(session)
+          : (original?.(method, ...args) ?? Promise.resolve(undefined)),
+    )
+    const { ed, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      route === 'remote' ? { ssh: { host: 'outer', profileId: '' } } : {},
+      client,
+    )
+    const line = 'ssh -o ProxyCommand=false inner'
+    try {
+      tab.setActive(true)
+      Object.assign(session, {
+        paneRef: () => ({ sessionId: session.sessionId, instanceId: 'backend', sessionEpoch: 1 }),
+      })
+      integrationHandler(
+        client,
+        session,
+      )({
+        sessionId: session.sessionId,
+        status: 'integrated',
+        shell: '/bin/bash',
+      })
+      lifecycleHandler(
+        client,
+        session.sessionId,
+      )({
+        lane: 'current',
+        lifecycle: 'prompt_ready',
+        domain: 'current',
+        epoch: 1,
+      })
+      const opensBefore = ask.mock.calls.filter(([method]) => method === 'open').length
+      vi.mocked(showToast).mockClear()
+      holdOne(ed, editorViewOf(ed), line)
+      await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', line, 'bare'))
+      const opens = ask.mock.calls.filter(([method]) => method === 'open')
+      expect(opens.length - opensBefore).toBe(route === 'plain' ? 1 : 0)
+      if (route === 'plain') {
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'info',
+          message: 'Running with OpenSSH: The host uses ProxyCommand',
+        })
+      } else {
+        expect(showToast).not.toHaveBeenCalled()
+      }
+    } finally {
+      teardown()
+    }
+  },
+)
+
 describe('the lifecycle fact wires editor ownership (ADR-0024 §6)', () => {
   // The registration seam, which is the half of nocx-upqz the renderer owns:
   // the shell can authenticate while session.open is still dialing, and the
@@ -5663,8 +6768,13 @@ describe('the restoration episode (ADR-0024 decision 8)', () => {
       resolve: (value: unknown) => void
       reject: (reason?: unknown) => void
     }> = []
-    client.dispatcher.call.mockImplementation((method: string) => {
-      if (method !== 'lifecycle.recoverAck') return Promise.resolve({})
+    const previousCall = client.dispatcher.call.getMockImplementation()
+    client.dispatcher.call.mockImplementation((method: string, params?: unknown) => {
+      // The connection owner's calls travel this seam too (task 5.5): a
+      // script for one method must not answer every other with `{}`.
+      if (method !== 'lifecycle.recoverAck') {
+        return previousCall ? previousCall(method, params) : Promise.resolve({})
+      }
       let resolve!: (value: unknown) => void
       let reject!: (reason?: unknown) => void
       const promise = new Promise<unknown>((release, fail) => {
@@ -5695,7 +6805,14 @@ describe('the restoration episode (ADR-0024 decision 8)', () => {
       expect(onExit).toBeDefined()
       if (!onExit) throw new Error('the first session did not register an exit handler')
       onExit({ sessionId: first.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
+      await vi.waitFor(() => expect(subscriptions().length).toBe(2))
+      await vi.waitFor(() =>
+        expect((content as unknown as { session: { sessionId: string } }).session.sessionId).toBe(
+          client._sessions[1].sessionId,
+        ),
+      )
 
       const second = client._sessions[1]
       const secondHandler = subscriptions()[1]?.[1] as (params: unknown) => void
@@ -5944,6 +7061,61 @@ describe('the composer chrome keeps its row height whatever it holds (nocx-i4h04
     expect(chrome).toMatch(/(^|;|\s)height\s*:\s*var\(--control-height-xs\)/)
     expect(chrome).not.toMatch(/min-height/)
     expect(chrome).not.toMatch(/justify-content\s*:\s*(space-between|space-around|space-evenly)/)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The owner's `macmini` connection is named after its own host, so the
+// composer drew `macmini · [server] macmini:~`. The tab dropped the duplicate
+// through connectionLabel; the composer does not use that string — it renders
+// the name and the host as two parts of one line — so it drops the same
+// duplicate before handing the name over.
+describe('the composer names a connection once', () => {
+  const namePartOf = (ed: ReturnType<typeof editorOf>): HTMLElement | null =>
+    ed.root.querySelector<HTMLElement>('[data-part="name"]')
+
+  const hostPart = (ed: ReturnType<typeof editorOf>): string | null | undefined =>
+    ed.root.querySelector<HTMLElement>('[data-part="host"]')?.textContent
+
+  it('drops a name that is the host it names', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'macmini' },
+      attachToDocument: true,
+    })
+    try {
+      // PREMISE: the composer does know the machine — without this the
+      // assertion below would hold on a product that drew no host at all.
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('drops the same name spelled user@host', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', user: 'dev', name: 'dev@macmini' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('dev@macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps a name that says something the host does not', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'Production' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)?.textContent).toBe('Production')
+    } finally {
+      teardown()
+    }
   })
 })
 
@@ -6239,6 +7411,150 @@ describe('activeOrigin (B.9) — the machine the tab speaks for', () => {
       teardown()
     }
   })
+
+  it('S8: a quality sample with the same axis does not wake the origin surfaces', async () => {
+    // ADR-727g63tr: the axis is a fact of the CONNECTION, published on the
+    // observation. The origin carries the member verbatim so a panel can
+    // gate on it; it never derives a state of its own.
+    const onActiveOriginChange = vi.fn()
+    const client = makeClient()
+    const session = makeSession()
+    client.openSSHSessionByHost.mockResolvedValue(session)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01' }, hooks: { onActiveOriginChange } },
+      client,
+    )
+    try {
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(1)
+      expect(content.activeOrigin()?.connection ?? null).toBeNull()
+
+      publishConnection(client, content, {
+        helper: { state: 'starting', action: 'none' },
+      })
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(2)
+      const starting = content.activeOrigin()?.connection
+      expect(starting?.helper).toEqual({ state: 'starting', action: 'none' })
+      expect(starting?.paneId).toBe(paneIdOf(content))
+
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+      })
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(3)
+      expect(content.activeOrigin()?.connection?.helper).toEqual({
+        state: 'unavailable',
+        reason: 'helper-lost',
+        action: 'refresh',
+      })
+
+      // THE EPOCH IS THE PRESS'S, NOT THE SNAPSHOT'S (ALX-1019). A quality
+      // sample publishes a new observation — a new connectionEpoch — without
+      // moving the axis. The press reads the live epoch from the pane's
+      // ConnectionStore at the moment of the press, so the origin snapshot
+      // carries no copy and the surfaces that follow the origin are not
+      // woken for a change none of them can act on.
+      const epoch = connectionEpochs.get(paneIdOf(content)) ?? 0
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+        transport: { state: 'connected', stateMs: 200, plainShells: 1 },
+      })
+      expect(connectionEpochs.get(paneIdOf(content))).toBeGreaterThan(epoch)
+      expect(onActiveOriginChange).toHaveBeenCalledTimes(3)
+      expect(content.activeOrigin()?.connection).not.toHaveProperty('connectionEpoch')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('S10: the head and the one press method redial with the live observation epoch', async () => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSSHSessionByHost.mockResolvedValue(session)
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+      })
+      // The quality sample the Git panel used to wake for: same axis, new
+      // epoch. Both presses below must carry the NEW one.
+      publishConnection(client, content, {
+        helper: { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+      })
+      const liveEpoch = connectionEpochs.get(paneIdOf(content)) ?? 0
+      const presses = () =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'connection.helperRefresh')
+
+      const head = tab.pane.querySelector<HTMLButtonElement>(
+        '[data-testid="connection-head"] .ui-button',
+      )
+      expect(head?.textContent).toBe('Refresh')
+      head!.click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: liveEpoch,
+      })
+
+      // The Git panel presses through the same method; this is that method
+      // (the panel's prop call is covered in git-view.test.tsx).
+      content.pressHelperRefresh()
+      await vi.waitFor(() => expect(presses()).toHaveLength(2))
+      expect(presses()[1]?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: liveEpoch,
+      })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a local tab has no connection axis', async () => {
+    const client = makeClient()
+    client.openSession.mockResolvedValue(makeSession())
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      expect(content.activeOrigin()?.connection ?? null).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('answers the saved-profile question once, with Quick Connect’s empty id spelled as none', async () => {
+    // main.tsx's Quick Connect calls newSSHPane('', …): the tab has no saved
+    // connection. Ports still has the backend pane id.
+    const adhocClient = makeClient()
+    adhocClient.openSSHSessionByHost.mockResolvedValue(makeSession())
+    const adhoc = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: '', host: 'srv-01' } },
+      adhocClient,
+    )
+    try {
+      expect(adhoc.content.savedProfileId()).toBeNull()
+      expect(adhoc.content.portsTargetId).toBe(adhoc.content.backendPaneId)
+    } finally {
+      adhoc.teardown()
+    }
+
+    const savedClient = makeClient()
+    savedClient.openSSHSessionByHost.mockResolvedValue(makeSession())
+    const saved = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'profile-1', host: 'srv-01' } },
+      savedClient,
+    )
+    try {
+      expect(saved.content.savedProfileId()).toBe('profile-1')
+      expect(saved.content.portsTargetId).toBe(saved.content.backendPaneId)
+    } finally {
+      saved.teardown()
+    }
+  })
 })
 
 describe("the pane's where-facts, fed from fake sources (nocx-9bpeq.16)", () => {
@@ -6407,6 +7723,47 @@ describe("the pane's where-facts, fed from fake sources (nocx-9bpeq.16)", () => 
       await Promise.resolve()
       fireFrameMetadata(sessionOf(content), 3, { cwd: { host: '', path: '/home/nocx/two' } })
       expect(sessionHome.ensureCalls).toHaveLength(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('asks for the home again when the helper starts serving, so the prompt line shortens without a `cd` (m3)', async () => {
+    // On an SSH tab the first home ask is spent while the helper is still
+    // starting, and the source answers "not known" without opening anything
+    // (design §5.10, C25). Nothing else would ask again until the shell
+    // reported a NEW directory, so a person sitting at their prompt kept
+    // reading the absolute path on a host that had been answering for
+    // minutes. The axis becoming `serving` is that trigger.
+    const client = makeClient()
+    const sessionHome = makeFakeSessionHome()
+    sessionHome.failNext = 1
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { sessionHome } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      fireFrameMetadata(sessionOf(content), 1, { cwd: { host: '', path: '/home/nocx/project' } })
+      expect(sessionHome.ensureCalls).toHaveLength(1)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // The helper starts serving: nobody pressed anything, and the home is
+      // now readable instead of refused.
+      publishConnection(client, content)
+      expect(sessionHome.ensureCalls).toHaveLength(2)
+      expect(sessionHome.ensureCalls[1]).toMatchObject({ cwd: '/home/nocx/project' })
+
+      // A later observation of the same axis is not a new reason to ask.
+      publishConnection(client, content)
+      expect(sessionHome.ensureCalls).toHaveLength(2)
+
+      // And once it lands, the `~` arrives on its own.
+      sessionHome.resolveHome(sessionOf(content).sessionId, '/home/nocx')
+      await Promise.resolve()
+      expect(partText(editorOf(content).root, 'path')).toBe('~/project')
     } finally {
       teardown()
     }
@@ -6681,7 +8038,11 @@ describe('an interrupted session is marked, never destroyed (nocx-ictcq)', () =>
     const closeRequested = vi.fn()
     tab.onCloseRequested = closeRequested
     try {
+      publishConnected(client, content)
       exitCbOf(session)({ sessionId: session.sessionId, cause: 'interrupted' })
+      // The connection's verdict is the backend's next observation, never the
+      // exit's (review finding A).
+      publishLost(client, content)
 
       // Not closed: the tab and its scrollback survive.
       expect(closeRequested).not.toHaveBeenCalled()
@@ -6722,13 +8083,15 @@ describe('an interrupted session is marked, never destroyed (nocx-ictcq)', () =>
     const client = makeClient()
     client.openSession.mockResolvedValue(session)
     const fireIntegration = integrationHandler(client, session)
-    const { teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { hooks: { onWarningChange: (w, l) => warnings.push([w, l]) } },
       client,
     )
     try {
+      publishConnected(client, content)
       exitCbOf(session)({ sessionId: session.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
       const markedAt = warnings.length
 
       // A recovered-looking fact ("integrated", no reason) arriving late:
@@ -6760,7 +8123,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
     const client = makeClient()
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -6777,7 +8140,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       // seeded from the session facts; its destination is deliberately not
       // the child's.)
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       // The parent suspends as the child establishes (protocol §9: the
       // kernel rejects a second prompt_ready without a native between).
       handler({ lane: 'lane-1', lifecycle: 'native' })
@@ -6831,7 +8194,7 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       handler({ lane: 'lane-1', lifecycle: 'native' })
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       expect(onPortsTargetChange).toHaveBeenCalledTimes(2)
-      expect(content.portsTargetId).toBe(LOCAL_TARGET_ID)
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -6846,14 +8209,14 @@ describe('the ports target follows where the pane IS, not how it was opened (noc
       client,
     )
     try {
-      expect(content.portsTargetId).toBe('ct-pihole')
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
       // Even once the session's own root domain is live — whose host IS the
       // profile host — the pane is still on the machine the profile owns.
       // Host presence alone must not void the scope.
       const handler = factHandler(client)
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(content.portsTargetId).toBe('ct-pihole')
+      expect(content.portsTargetId).toBe(content.backendPaneId)
       expect(content.portsUnavailableReason).toBe('')
     } finally {
       teardown()
@@ -7524,7 +8887,8 @@ describe('the projections consume the kernel through the composition root (ADR-0
             ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
           if (!onExit) throw new Error('the session did not register an exit handler')
           onExit({ sessionId: session.sessionId, cause: 'interrupted' })
-          expect(await pane.content.reconnect()).toBe(true)
+          publishLost(pane.client, pane.content)
+          expect(await pane.content.pressReconnect()).toBe(true)
           const replacementRows = stored(
             {
               label: 'replacement',
@@ -8925,23 +10289,15 @@ describe('the projections consume the kernel through the composition root (ADR-0
         expect(bodyText(block!.el)).toBe('row 0\nrow 1\nrow 2\nrow 3\nrow 4\nrow 5'),
       )
 
-      // THE SCREEN ENDS: the pane is off the session, and the rows held for
-      // it are painted in that same step.
-      client._sessions[0].fireAttachment({ kind: 'attaching' })
+      // THE SCREEN ENDS: the session is lost, and the rows held for it are
+      // painted in that same step. The renderer no longer has an attachment
+      // state to ask (task 5.5); the authoritative end is the exit.
+      const onExit = client._sessions[0].onExit.mock.calls[0]?.[0] as (exit: {
+        sessionId: string
+        cause: 'interrupted'
+      }) => void
+      onExit({ sessionId: client._sessions[0].sessionId, cause: 'interrupted' })
       expect(bodyText(block!.el)).toBe(whole)
-
-      // THE SAME SESSION COMES BACK, and that is the case the hold must not
-      // answer for: the reattach completes, frames of the screen arrive
-      // again, and every one of them still belongs to the row space this
-      // pane ended. A count measured on it would take the rows away again on
-      // the next delivery, which is e2e/connection-overlay.spec.ts's defect.
-      client._sessions[0].fireAttachment({ kind: 'attached' })
-      const late = screenFrame(8, ['', ''])
-      late.state.baseRow = 20
-      client._sessions[0].fireScreenFrame(late)
-      await flushDisplayFrame()
-      grew?.({ entryId: 'att-hold', from: 0, count: 1 })
-      await vi.waitFor(() => expect(bodyText(block!.el)).toBe(whole))
     } finally {
       teardown()
     }
@@ -13050,6 +14406,54 @@ describe('a degraded session says so in the product (nocx-dvql, nocx-5uu5)', () 
     }
   })
 
+  // A PLAIN SSH SHELL HAS ONE BANNER ALREADY (nocx-ygfkq). Its head says
+  // `Plain SSH · the host uses a security key · Blocks unavailable` for the
+  // whole life of the shell, and the card repeated the integration half of
+  // that sentence in a second banner above it. Two surfaces for one condition
+  // is how a person learns to skip both.
+  it('raises no card when the backend says the shell is plain ssh', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      publish(client)
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // …and the other order, because the RPC and `pane.connection` travel
+  // separately: the fact can raise the card before the answer arrives.
+  it('takes the card away when the plain answer lands after it', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'web-01' } },
+      client,
+    )
+    try {
+      publish(client)
+      expect(cardIn(tab)).not.toBeNull()
+      publishConnection(client, content, {
+        transport: { state: 'plain', stateMs: 0, reason: 'sk-identity-file' },
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        attempt: { shown: 'plain', candidate: 'none', reason: '' },
+      })
+      expect(cardIn(tab)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
   // nocx-wfxz, the owner reversing the once-per-(shell, reason) rule taken in
   // nocx-5uu5: the card used to be recorded as read the moment it was DRAWN,
   // so a user who closed it before working out what it meant never saw it
@@ -13411,7 +14815,6 @@ describe('shell submit input intent ordering (nocx-zg3k3.3.1)', () => {
         expect(showToast).toHaveBeenCalled()
         const notice = vi.mocked(showToast).mock.lastCall?.[0]
         expect(notice?.level).toBe('danger')
-        expect(notice?.duration).toBe(0)
         expect(notice?.message).toContain(
           state === 'refused' ? 'cannot_encode' : 'will not be sent again',
         )
@@ -13429,125 +14832,6 @@ describe('shell submit input intent ordering (nocx-zg3k3.3.1)', () => {
       }
     },
   )
-
-  it.each(['reject-before-detach', 'reject-after-detach', 'negative'] as const)(
-    'keeps the unsent submit after an earlier focus call fails (%s)',
-    async (failure) => {
-      const client = makeClient()
-      const { ed, content, teardown } = await mountTerminal(
-        makeClipboard(),
-        { attachToDocument: true },
-        client,
-      )
-      const session = sessionOf(content)
-      const success: SessionIntentResult = { state: 'executed', bytesWritten: 1, fenceAfter: 0 }
-      let rejectFocus!: (err: Error) => void
-      let resolveFocus!: (result: SessionIntentResult) => void
-      const focus = new Promise<SessionIntentResult>((resolve, reject) => {
-        resolveFocus = resolve
-        rejectFocus = reject
-      })
-      let attached = true
-      session.intent.mockImplementation((kind: string) => {
-        if (kind === 'focus') return focus
-        if (!attached)
-          return Promise.reject(new SessionNotAttachedError('Session is not attached.'))
-        return Promise.resolve(success)
-      })
-      vi.mocked(showToast).mockClear()
-      try {
-        content.setVisible(true)
-        intentElementOf(content).dispatchEvent(new FocusEvent('focus'))
-        await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('focus', 'in'))
-        await submitOnce(content, ed, session, 'echo survives focus')
-        const pending = content as unknown as {
-          _sessionCallQueue: Array<{ intent: SessionIntent }>
-          _sessionCallSending: boolean
-        }
-        await vi.waitFor(() =>
-          expect(pending._sessionCallQueue.map((c) => c.intent.payload)).toContain(
-            'echo survives focus',
-          ),
-        )
-        if (failure !== 'reject-before-detach') {
-          attached = false
-          session.fireAttachment({ kind: 'attaching' })
-        }
-        if (failure === 'negative')
-          resolveFocus({ state: 'delivery_unknown', bytesWritten: 0, fenceAfter: 0 })
-        else rejectFocus(new Error('ws closed'))
-        await vi.waitFor(() => expect(pending._sessionCallSending).toBe(false))
-        if (failure !== 'reject-before-detach') {
-          attached = true
-          session.fireAttachment({ kind: 'attached' })
-        }
-        await vi.waitFor(() =>
-          expect(
-            session.intent.mock.calls.filter((c) => c[0] !== 'focus' && c[0] !== 'paste'),
-          ).toEqual([['key', 'enter']]),
-        )
-        expect(session.intent).toHaveBeenCalledWith('paste', 'echo survives focus')
-        expect(showToast).not.toHaveBeenCalled()
-      } finally {
-        resolveFocus(success)
-        teardown()
-      }
-    },
-  )
-
-  it('holds an accepted submit if attachment drops before the lifecycle attempt answers', async () => {
-    const client = makeClient()
-    let resolveAttempt!: (value: unknown) => void
-    const attempt = new Promise<unknown>((resolve) => {
-      resolveAttempt = resolve
-    })
-    const ordinaryCall = client.dispatcher.call.getMockImplementation()!
-    client.dispatcher.call.mockImplementation((method, params) => {
-      if (method === 'lifecycle.submitAttempt') return attempt
-      return ordinaryCall(method, params)
-    })
-    const { ed, content, view, teardown } = await mountTerminal(makeClipboard(), {}, client)
-    const session = sessionOf(content)
-    try {
-      content.setVisible(true)
-      lifecycleHandler(client)({
-        lane: 'lane-1',
-        lifecycle: 'prompt_ready',
-        domain: 'd1',
-        epoch: 1,
-      })
-      ed.insertText('echo pre-send-held')
-      view.contentDOM.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      )
-      expect(client.dispatcher.call).toHaveBeenCalledWith(
-        'lifecycle.submitAttempt',
-        expect.objectContaining({ command: 'echo pre-send-held' }),
-      )
-      expect(ed.getDoc()).toBe('')
-      session.fireAttachment({ kind: 'attaching' })
-      resolveAttempt({ id: 'pre-send-attempt' })
-      await attempt
-      // The accepted submit is past its lifecycle round trip, but the same
-      // handle cannot send yet. No private queue state manufactures the hold.
-      await Promise.resolve()
-      expect(session.intent).not.toHaveBeenCalled()
-
-      session.fireAttachment({ kind: 'attached' })
-      await vi.waitFor(() =>
-        expect(session.intent.mock.calls).toEqual([
-          ['paste', 'echo pre-send-held', 'bare'],
-          ['key', 'enter'],
-        ]),
-      )
-      session.fireAttachment({ kind: 'attached' })
-      expect(session.intent).toHaveBeenCalledTimes(2)
-      expect(sessionOf(content)).toBe(session)
-    } finally {
-      resolveAttempt({ id: 'pre-send-attempt' })
-      teardown()
-    }
-  })
 
   it.each(['executed', 'cancelled', 'delivery_unknown'] as const)(
     'drops the refused submit queued after an interrupt while the stale %s call settles',
@@ -13600,63 +14884,12 @@ describe('shell submit input intent ordering (nocx-zg3k3.3.1)', () => {
         const notice = notices[notices.length - 1]?.[0]
         expect(notice?.message).toContain('invalid session.intent params')
         expect(notice?.level).toBe('danger')
-        expect(notice?.duration).toBe(0)
       } finally {
         releaseFirst()
         teardown()
       }
     },
   )
-
-  it('holds a command the renderer could not send, and writes it once when the session is attached again', async () => {
-    const client = makeClient()
-    const session = makeSession()
-    client.openSession.mockResolvedValue(session)
-    const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
-    const result: SessionIntentResult = { state: 'executed', bytesWritten: 1, fenceAfter: 0 }
-    const delivered: Array<[string, string]> = []
-    let reachable = false
-    session.intent.mockImplementation((kind: string, payload: string) => {
-      if (!reachable) {
-        return Promise.reject(new SessionNotAttachedError('Session is not attached.'))
-      }
-      delivered.push([kind, payload])
-      return Promise.resolve(result)
-    })
-    vi.mocked(showToast).mockClear()
-    try {
-      await submitOnce(content, ed, session, 'echo held')
-
-      // The paste is rejected before any frame; the Enter is NOT presented on
-      // its own — the line is one submission and its text goes first.
-      expect(delivered).toEqual([])
-      const queued = (
-        content as unknown as {
-          _sessionCallQueue: Array<{ intent?: { payload: string }; session?: unknown }>
-        }
-      )._sessionCallQueue
-      expect(queued.map((call) => call.intent?.payload)).toEqual(['echo held', 'enter'])
-
-      // Attached again: the whole line goes, in the order it was made, to the
-      // handle the pane is attached to — `call.session` and the pane's own
-      // session are one object across a reattach (the queue belongs to the
-      // bind, so a replacement session brings a replacement queue).
-      reachable = true
-      session.fireAttachment({ kind: 'attached' })
-      await vi.waitFor(() =>
-        expect(delivered).toEqual([
-          ['paste', 'echo held'],
-          ['key', 'enter'],
-        ]),
-      )
-      // Exactly once: nothing was re-presented, and nothing was said because
-      // nothing went wrong that the person must act on.
-      expect(delivered.filter(([kind]) => kind === 'paste')).toHaveLength(1)
-      expect(showToast).not.toHaveBeenCalled()
-    } finally {
-      teardown()
-    }
-  })
 
   it.each(['paste', 'key'])(
     'never re-presents a line whose %s answer was lost, and says it may have gone',
@@ -13696,6 +14929,100 @@ describe('shell submit input intent ordering (nocx-zg3k3.3.1)', () => {
         expect(String(calls[calls.length - 1]?.[0]?.message)).toContain(
           'may not have reached the shell',
         )
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('keeps a submitted command on the shell queue while its connection is opening', async () => {
+    const client = makeClient()
+    const session = makeSession({ awaitsIntegration: true })
+    client.openSSHSession.mockResolvedValue(session)
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'test-host' } },
+      client,
+    )
+    const lifecycle = lifecycleHandler(client, session.sessionId)
+    try {
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      publishConnection(client, content, {
+        transport: { state: 'opening', stage: 'tcp', stateMs: 0 },
+      })
+      expect((content as unknown as { _connectionGate(): string })._connectionGate()).toBe('hold')
+      content.setVisible(true)
+      ed.show()
+      ed.insertText('echo opening submit')
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() => expect(ed.getDoc()).toBe(''))
+      await vi.waitFor(() =>
+        expect((content as unknown as { _heldRaw: unknown })._heldRaw).toBeNull(),
+      )
+      expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([])
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-opening', state: 'open', origin: 'app' },
+      })
+      publishConnected(client, content)
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo opening submit', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(ed.getDoc()).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each(['before-rejection', 'after-rejection'] as const)(
+    'holds a locally unwritten submit and sends it once with attachment %s',
+    async (order) => {
+      const client = makeClient()
+      const { ed, content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const session = sessionOf(content)
+      let attached = false
+      const delivered: Array<[string, string]> = []
+      session.intent.mockImplementation((kind: string, payload: string) => {
+        if (!attached) {
+          if (order === 'before-rejection') {
+            attached = true
+            session.fireAttachment({ kind: 'attached' })
+          }
+          return Promise.reject(new SessionNotAttachedError('not attached'))
+        }
+        delivered.push([kind, payload])
+        return Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 })
+      })
+      vi.mocked(showToast).mockClear()
+      try {
+        await submitOnce(content, ed, session, 'echo held submit')
+        await vi.waitFor(() =>
+          expect((content as unknown as { _sessionCallSending: boolean })._sessionCallSending).toBe(
+            false,
+          ),
+        )
+        expect(showToast).not.toHaveBeenCalled()
+        if (order === 'after-rejection') {
+          expect(delivered).toEqual([])
+          attached = true
+          session.fireAttachment({ kind: 'attached' })
+        }
+        await vi.waitFor(() =>
+          expect(delivered).toEqual([
+            ['paste', 'echo held submit'],
+            ['key', 'enter'],
+          ]),
+        )
+        session.fireAttachment({ kind: 'attached' })
+        expect(delivered).toHaveLength(2)
       } finally {
         teardown()
       }
@@ -13788,13 +15115,10 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
         // predated that field and omitted it, which is a payload the
         // backend cannot send.
         return Promise.resolve({
-          endpointConfigured: status.endpointConfigured ?? true,
-          credential: status.credential ?? 'resolvable',
-          lastProbe: null,
           answering: status.answering ?? {
             ready: true,
             reason: null,
-            endpoint: 'openrouter',
+            agentId: 'openrouter',
             model: 'm-a',
           },
         })
@@ -14703,27 +16027,79 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
     }
   })
 
-  it('with no endpoint configured, a question surfaces the refusal on the surface — the toast, never a silent drop', async () => {
+  it('asks in the pinned conversation when the new-conversation role is unavailable', async () => {
     const client = makeClient()
+    const fallback = client.dispatcher.call.getMockImplementation()!
+    const openSettings = vi.fn()
+    let roleUnavailable = false
+    client.dispatcher.call.mockImplementation((method, params) => {
+      if (method === 'agent.status') {
+        const conversation = (params as { sessionId?: string }).sessionId
+        return Promise.resolve({
+          answering: {
+            ready: !roleUnavailable || Boolean(conversation),
+            reason: roleUnavailable && !conversation ? 'model-gone' : null,
+            agentId: 'fixture',
+            model: conversation ? 'pinned' : 'removed-choice',
+          },
+          message: 'Choose an available model',
+        })
+      }
+      return fallback(method, params)
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { onOpenAgentSettings: openSettings } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      ed.show()
+      typeAndAsk(ed, content, 'first turn')
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith('agent.ask', expect.anything()),
+      )
+      client.dispatcher.call.mockClear()
+      roleUnavailable = true
+      typeAndAsk(ed, content, 'continue the conversation')
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'continue the conversation' }),
+        ),
+      )
+      expect(openSettings).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers agent Settings for cached unavailability and still accepts the question', async () => {
+    const client = makeClient()
+    const openSettings = vi.fn()
     const dispatcherCalls: Array<{ method: string; params: unknown }> = []
     client.dispatcher.call.mockImplementation((method: string, params: unknown) => {
       dispatcherCalls.push({ method, params })
-      if (method === 'agent.ask') {
-        const err = new Error('no endpoint configured') as Error & { code?: number }
-        err.code = -32603
-        return Promise.reject(err)
+      if (method === 'agent.status') {
+        return Promise.resolve({
+          answering: { ready: false, reason: 'not-installed', agentId: null, model: null },
+          message: 'Install an answering agent first',
+        })
       }
+      if (method === 'agent.ask')
+        return Promise.resolve({ runId: 7, entryId: 'entry-7', model: '' })
       return Promise.resolve({ frameId: 'frame-1' })
     })
     const { ed, content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { attachToDocument: true, hooks: { onOpenAgentSettings: openSettings } },
       client,
     )
     try {
       content.setVisible(true)
       _resetThemeState()
       ed.show()
+      vi.mocked(showToast).mockClear()
 
       const marked = frozenBlockOf(content, 'git status', ['clean'])
       submitKey(ed, { metaKey: true })
@@ -14734,20 +16110,27 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       const grantChip = ed.root.querySelector<HTMLButtonElement>('[data-control="grant"]')!
       expect(grantChip.dataset.state).toBe('chosen')
 
+      await vi.waitFor(() =>
+        expect(ed.root.textContent).toContain('Install an answering agent first'),
+      )
       typeAndAsk(ed, content, 'why did it fail?')
 
       await vi.waitFor(() => {
         expect(dispatcherCalls.some((c) => c.method === 'agent.ask')).toBe(true)
-      })
-      await vi.waitFor(() => {
         expect(showToast).toHaveBeenCalledWith(
-          expect.objectContaining({ level: 'warning', message: 'no endpoint configured' }),
+          expect.objectContaining({
+            level: 'warning',
+            message: 'Install an answering agent first',
+          }),
         )
+        expect(marked.dataset.granted).not.toBe('true')
       })
-      expect(marked.dataset.granted).toBe('true')
-      expect(grantChip.dataset.state).toBe('chosen')
-      // The editor stays up for the next attempt — a refusal is not a
-      // handoff and not a dead end.
+      expect(openSettings).not.toHaveBeenCalled()
+      const offer = vi
+        .mocked(showToast)
+        .mock.calls.find(([options]) => options.message === 'Install an answering agent first')
+      offer?.[0].actions?.[0].onClick()
+      expect(openSettings).toHaveBeenCalledOnce()
       expect(ed.isVisible).toBe(true)
     } finally {
       teardown()
@@ -15603,10 +16986,9 @@ describe('the running command names the tab (nocx-n8n82)', () => {
 // identical to one that is simply quiet.
 describe('the reachability axis', () => {
   // It used to be two toasts, and that was the wrong shape for it. A dropped
-  // connection is a PERSISTENT CONDITION, and the product already said so in
-  // its own words — "a toast fades whether or not the condition has come
-  // back" (connection-notice.tsx). So the statement is a mark that lasts
-  // exactly as long as the condition, and the pane is its one owner.
+  // connection is a PERSISTENT CONDITION, so the statement is a mark that
+  // lasts exactly as long as the condition, and the pane is its one reader of
+  // the backend's fold (task 5.5, design §5.6).
   it('states an unreachable host, and takes it back when the host answers', async () => {
     const client = makeClient()
     const conditions: ConnectionCondition[] = []
@@ -15618,13 +17000,10 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      expect(session.onLiveness).toHaveBeenCalled()
-
-      session.fireLiveness('unknown')
+      publishStalled(client, content)
       expect(latest()).toBe('unreachable')
 
-      session.fireLiveness('alive', 3)
+      publishConnected(client, content)
       expect(latest()).toBe('reachable')
     } finally {
       teardown()
@@ -15645,12 +17024,13 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-
-      session.fireSlowLiveness(3)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+        quality: { slow: true, roundTripMs: 1200 },
+      })
       expect(latest()).toBe('slow')
 
-      session.fireLiveness('unknown', 4)
+      publishStalled(client, content)
       expect(latest()).toBe('unreachable')
     } finally {
       teardown()
@@ -15671,8 +17051,10 @@ describe('the reachability axis', () => {
     )
     try {
       content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      session.fireLiveness('alive', 3)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 100, plainShells: 1 },
+        quality: { slow: false, roundTripMs: 9000 },
+      })
       expect(latest()).toBe('reachable')
     } finally {
       teardown()
@@ -15687,117 +17069,46 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
     cb({ sessionId: session.sessionId, cause: 'interrupted' })
   }
 
-  it('keeps a refused attachment recoverable without opening another shell', async () => {
-    const client = makeClient()
-    const { content, tab, teardown } = await mountTerminal(
-      makeClipboard(),
-      { attachToDocument: true },
-      client,
-    )
-    try {
-      content.setVisible(true)
-      const session = client._sessions[0]
-      session.intent.mockClear()
-      session.fireAttachment({ kind: 'unavailable', message: 'Replay is unavailable' })
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-      expect(tab.pane.querySelector('.nocx-reconnect-offer')).toBeNull()
-      expect(content.sessionLost()).toBe(false)
-      expect(intentElementOf(content).disabled).toBe(true)
-      typeIntoPane(content, 'must not send', '\r')
-      expect(session.intent).not.toHaveBeenCalled()
-      expect(await content.reconnect()).toBe(false)
-      expect(client._sessions).toHaveLength(1)
-
-      // The project targets ES2021, before Promise.withResolvers.
-      let finish!: (ok: boolean) => void
-      session.retryAttach.mockImplementation(() => {
-        session.fireAttachment({ kind: 'attaching' })
-        return new Promise<boolean>((resolve) => {
-          finish = resolve
-        })
-      })
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      expect(session.retryAttach).toHaveBeenCalledTimes(1)
-      expect(card!.querySelector('button')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(true)
-      session.fireAttachment({ kind: 'unavailable', message: 'Still unavailable' })
-      finish(false)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBe(card)
-      expect(card!.querySelector('button')).not.toBeNull()
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      expect(session.retryAttach).toHaveBeenCalledTimes(2)
-      session.fireAttachment({ kind: 'attached' })
-      finish(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(false)
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(session.intent).toHaveBeenCalled())
-      expect(client._sessions).toHaveLength(1)
-    } finally {
-      teardown()
-    }
-  })
-
-  it('marks the tab while the session is not attached, and clears the mark when it returns', async () => {
+  it('marks the tab from the connection state, and clears it when the connection is usable again', async () => {
     const warnings: [boolean, string | undefined][] = []
     const client = makeClient()
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true, hooks: { onWarningChange: (w, l) => warnings.push([w, l]) } },
+      {
+        ssh: { profileId: 'p1', host: 'h' },
+        attachToDocument: true,
+        hooks: { onWarningChange: (w, l) => warnings.push([w, l]) },
+      },
       client,
     )
     try {
       content.setVisible(true)
-      const session = client._sessions[0]
-      session.fireAttachment({ kind: 'unavailable', message: 'Replay is unavailable' })
-      expect(warnings[warnings.length - 1]).toEqual([true, 'Session not attached'])
-      session.fireAttachment({ kind: 'attached' })
+      publishLost(client, content)
+      expect(warnings[warnings.length - 1]).toEqual([true, 'Connection lost'])
+      publishStalled(client, content)
+      expect(warnings[warnings.length - 1]).toEqual([true, 'Host not answering'])
+      publishConnected(client, content)
       expect(warnings[warnings.length - 1]?.[0]).toBe(false)
     } finally {
       teardown()
     }
   })
 
-  it('does not offer attachment recovery after a replacement shell fails to open', async () => {
+  it('does not offer reconnect when the backend offers none, and opens nothing', async () => {
     const client = makeClient()
-    const { content, tab, teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { ssh: { profileId: 'p1', host: 'h' } },
       client,
     )
     try {
       content.setVisible(true)
-      const previous = client._sessions[0]
-      previous.fireAttachment({ kind: 'attaching' })
-      // This is the pane-facing outcome of an authoritative unknown-session
-      // attach refusal; IPC's wire-level regression checks that classification.
-      loseSession(previous)
-      expect(content.sessionLost()).toBe(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-
-      client.openSession.mockRejectedValueOnce(new Error('replacement open refused'))
-      tab.pane.querySelector<HTMLButtonElement>('.nocx-reconnect-offer button')!.click()
-      await vi.waitFor(() => {
-        expect(client.openSession).toHaveBeenCalledTimes(2)
-        expect(tab.pane.querySelector('.nocx-reconnect-offer button')).not.toBeNull()
+      publishConnection(client, content, {
+        transport: { state: 'stalled', stateMs: 10, plainShells: 1 },
       })
-      expect(content.sessionLost()).toBe(true)
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(previous.retryAttach).not.toHaveBeenCalled()
-
-      tab.pane.querySelector<HTMLButtonElement>('.nocx-reconnect-offer button')!.click()
-      await vi.waitFor(() => {
-        expect(content.sessionLost()).toBe(false)
-        expect(client._sessions).toHaveLength(2)
-        expect(tab.pane.querySelector('.nocx-reconnect-offer')).toBeNull()
-      })
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
-      expect(intentElementOf(content).disabled).toBe(false)
-      const replacement = client._sessions[1]
-      replacement.intent.mockClear()
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(replacement.intent).toHaveBeenCalled())
+      expect(content.connectionCondition()).toBe('unreachable')
+      expect(await content.pressReconnect()).toBe(false)
+      expect(client._sessions).toHaveLength(1)
     } finally {
       teardown()
     }
@@ -15808,39 +17119,25 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
   // whose work it is.
   it('gets a new usable session after an authoritative loss', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' } },
+      client,
+    )
     try {
       content.setVisible(true)
       const first: SessionFake = client._sessions[0]
-
       loseSession(first)
+      publishLost(client, content)
       expect(content.connectionCondition()).toBe('lost')
 
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       // A SECOND session, not the first one revived.
       expect(client._sessions.length).toBe(2)
+      publishConnected(client, content)
       expect(content.connectionCondition()).toBe('reachable')
-      // And the pane is usable again: the loss is no longer terminal.
       expect(content.sessionLost()).toBe(false)
-    } finally {
-      teardown()
-    }
-  })
-
-  // A pane whose host has merely stopped answering may still have a live
-  // shell on the far side. Replacing it would kill work that was never in
-  // danger, so the offer is refused rather than merely not shown.
-  it('refuses to reconnect a session that has not ended', async () => {
-    const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
-    try {
-      content.setVisible(true)
-      const session: SessionFake = client._sessions[0]
-      session.fireLiveness('unknown')
-      expect(content.connectionCondition()).toBe('unreachable')
-
-      expect(await content.reconnect()).toBe(false)
-      expect(client._sessions.length).toBe(1)
     } finally {
       teardown()
     }
@@ -15853,13 +17150,13 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true },
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
       client,
     )
     try {
       content.setVisible(true)
-      loseSession(client._sessions[0])
-      await content.reconnect()
+      publishLost(client, content)
+      await content.pressReconnect()
       expect(document.querySelector('[data-reconnect-boundary]')).not.toBeNull()
     } finally {
       teardown()
@@ -15871,13 +17168,365 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
   // that has moved on.
   it('does not start a second attempt while one is in flight', async () => {
     const client = makeClient()
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    let release!: (session: SessionFake) => void
+    client._reconnectPane.mockImplementation(
+      () => new Promise<SessionFake>((resolve) => (release = resolve)),
+    )
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
-      loseSession(client._sessions[0])
-      const [a, b] = await Promise.all([content.reconnect(), content.reconnect()])
-      expect([a, b].filter(Boolean).length).toBe(1)
-      expect(client._sessions.length).toBe(2)
+      publishLost(client, content)
+      // THE HEAD'S OWN GUARD: a person double-clicking must not send two
+      // presses. The button disables on the first, and the backend refuses a
+      // second in any case; this watches the surface a person touches.
+      const button = tab.pane.querySelector<HTMLButtonElement>(
+        '[data-testid="connection-head"] .ui-button',
+      )!
+      button.click()
+      button.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledTimes(1))
+      release(makeSession())
+      await vi.waitFor(() => expect(client._sessions.length).toBe(1))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers the head button at the pane, and the press carries the epoch of the observation', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishLost(client, content, 2)
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      const button = head!.querySelector<HTMLButtonElement>('.ui-button')!
+      expect(button.textContent).toBe('Reconnect')
+      expect(button.title).toContain('2 shell(s)')
+      button.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledTimes(1))
+      const call = client.dispatcher.call.mock.calls.find((c) => c[0] === 'pane.reconnect')
+      expect(call?.[1]).toEqual({
+        paneId: paneIdOf(content),
+        connectionEpoch: connectionEpochs.get(paneIdOf(content)),
+      })
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ── The question a Reconnect press may have to ask (nocx-oalo1.7.3) ───────
+//
+// Design §5.4: "The question depends on the connection, not on the pane
+// pressed." A press that would end plain shells says how many first — from any
+// pane riding that connection, a helper-owned one included — unless the head's
+// own line has already named the number, which is what a stalled or stopped
+// connection does. There the press is the answer, and a dialog would be the
+// product asking twice.
+describe('a Reconnect press that ends plain shells', () => {
+  /** A proved blocks shell offers a replacement while the plain shell is displayed. */
+  function publishUncounted(
+    client: ClientFake,
+    content: TerminalContent,
+    endsShells: number,
+  ): void {
+    publishConnection(client, content, {
+      transport: { state: 'connected', stateMs: 1000, plainShells: endsShells },
+      attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+      reconnect: { endsShells },
+    })
+  }
+
+  const dialog = (): HTMLDialogElement | null =>
+    document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')
+  const answer = (label: string): void => {
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.nocx-dialog__actions .ui-button'),
+    )
+    const button = buttons.find((b) => (b.textContent ?? '') === label)
+    expect(button, `no dialog button "${label}"`).toBeDefined()
+    button!.click()
+  }
+  const headButton = (tab: Pane): HTMLButtonElement =>
+    tab.pane.querySelector<HTMLButtonElement>('[data-testid="connection-head"] .ui-button')!
+
+  it('confirms switch to blocks before adopting a new integrated shell', async () => {
+    const client = makeClient()
+    const replacement = makeSession({ awaitsIntegration: true })
+    replacement.sessionId = 'switch-to-blocks-shell'
+    client._reconnectPane.mockResolvedValue(replacement)
+    const { content, tab, ed, view, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+      })
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Switch to blocks')
+      button.click()
+      await vi.waitFor(() =>
+        expect(dialog()?.textContent).toContain('Switch to blocks and end 1 shell(s)?'),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+      ).toEqual([])
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(
+          client.dispatcher.call.mock.calls.filter((call) => call[0] === 'pane.reconnect'),
+        ).toHaveLength(1),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.find((call) => call[0] === 'pane.reconnect')?.[1],
+      ).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      integrationHandler(
+        client,
+        replacement,
+      )({ sessionId: replacement.sessionId, status: 'integrated', shell: '/bin/bash' })
+      client._fireNotification('lifecycle.changed', {
+        sessionId: replacement.sessionId,
+        lane: 'switch-lane',
+        lifecycle: 'prompt_ready',
+        domain: 'switch-domain',
+        epoch: 1,
+      })
+      await vi.waitFor(() => expect(ed.isVisible).toBe(true))
+      await vi.waitFor(() => expect(content.shellState).toBe('integrated'))
+      tab.setActive(true)
+      ed.insertText('echo switched')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(replacement.intent.mock.calls.filter((call) => call[0] !== 'focus')).toEqual([
+          ['paste', 'echo switched', 'bare'],
+          ['key', 'enter'],
+        ]),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it('asks once, naming the count, and presses only on the answer', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const epoch = connectionEpochs.get(paneIdOf(content))
+      const button = headButton(tab)
+      expect(button.textContent).toBe('Switch to blocks')
+      // Nothing on the line says what this press ends: the tooltip is not the
+      // question, so the person has not been told yet.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).not.toContain(
+        'ends 2 shell(s)',
+      )
+
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      button.click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(dialog()?.textContent).toContain('Switch to blocks and end 2 shell(s)?')
+      expect(presses()).toHaveLength(0)
+
+      answer('Switch to blocks')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: epoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('sends nothing when the question is declined, and gives the button back', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      expect(presses()).toHaveLength(0)
+
+      // NO OBSERVATION FOLLOWS A DECLINED QUESTION, so the head's pressed guard
+      // is the pane's to release: otherwise the one action a lost pane offers
+      // would stay disabled for good.
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Once per PRESS, not once per connection: the question is asked again
+      // when the person presses again.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      expect(presses()).toHaveLength(0)
+      answer('Cancel')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not press for a count the person never agreed to', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // The connection moved on while the dialog was open: pressing now would
+      // end three shells, and nobody agreed to three.
+      publishUncounted(client, content, 3)
+      answer('Switch to blocks')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 2)
+      const firstEpoch = connectionEpochs.get(paneIdOf(content))
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      // A newer observation arrives with the same shell count but a newer
+      // connectionEpoch: sending the old epoch would be rejected as stale.
+      publishUncounted(client, content, 2)
+      const secondEpoch = connectionEpochs.get(paneIdOf(content))
+      expect(secondEpoch).not.toBe(firstEpoch)
+
+      answer('Switch to blocks')
+      await vi.waitFor(() => expect(dialog()).toBeNull())
+      await Promise.resolve()
+      expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
+
+      // Pressing again confirms the newer offer and sends its fresh epoch.
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+      answer('Switch to blocks')
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when the line has already named what a press ends', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishStalled(client, content, 2)
+      // The warning the head already carries IS the question: "No answer for
+      // 0:45 · ends 2 shell(s)" has said what the press does.
+      expect(tab.pane.querySelector('[data-testid="connection-head"]')?.textContent).toContain(
+        'ends 2 shell(s)',
+      )
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once on a connection that has already stopped', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'lost-link', stateMs: 400 },
+        reconnect: { endsShells: 2 },
+      })
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('presses at once when nothing would end', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 400 },
+        reconnect: { endsShells: 0 },
+      })
+      const presses = (): typeof client.dispatcher.call.mock.calls =>
+        client.dispatcher.call.mock.calls.filter((c) => c[0] === 'pane.reconnect')
+      headButton(tab).click()
+      await vi.waitFor(() => expect(presses()).toHaveLength(1))
+      expect(dialog()).toBeNull()
     } finally {
       teardown()
     }
@@ -15889,14 +17538,13 @@ describe('reconnecting a lost pane (nocx-rtzo4)', () => {
 // A FAILED inventory or reclaim is uncertainty, never proof the shell ended.
 // The pane this rule is about was restored while the coordinator still held
 // its shell; opening a second shell over it is what duplicated ten helpers
-// into eighteen. The pane therefore takes the SAME recovery card a failed
-// reattach already uses (mountAttachOffer), and its retry re-asks the one
-// question that was left unanswered — never "open a replacement".
-describe('an uncertain adoption keeps the pane and offers the same recovery', () => {
+// into eighteen. The pane therefore offers an inventory retry, which re-asks
+// the one question left unanswered — never "open a replacement".
+describe('an uncertain adoption keeps the pane and opens no replacement', () => {
   const UNCERTAIN =
     'The coordinator could not say whether this tab\u2019s session is still running. No new shell was started.'
 
-  it('opens no replacement shell and retries the same adoption', async () => {
+  it('keeps an inventory retry that reclaims the same session without opening a replacement', async () => {
     const client = makeClient()
     const adopted = makeSession()
     let attempts = 0
@@ -15908,13 +17556,9 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
           : Promise.resolve(asSessionHandleForTest(adopted))
       },
     }
-    const warnings: [boolean, string | undefined][] = []
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
-      {
-        attachToDocument: true,
-        hooks: { ...hooks, onWarningChange: (w, l) => warnings.push([w, l]) },
-      },
+      { attachToDocument: true, hooks },
       client,
     )
     try {
@@ -15923,48 +17567,119 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
       expect(client.openSession).not.toHaveBeenCalled()
       expect(client._sessions).toHaveLength(0)
       expect(content.sessionLost()).toBe(false)
-      // The pane is usable as a surface and says what it is waiting for.
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-      expect(card!.textContent).toContain('No new shell was started')
-      expect(warnings[warnings.length - 1]).toEqual([true, 'Session not attached'])
-
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      await vi.waitFor(() => expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull())
+      const offer = tab.pane.querySelector('.nocx-attach-offer')
+      expect(offer?.textContent).toContain(UNCERTAIN)
+      const retry = offer?.querySelector('button')
+      expect(retry?.textContent).toBe('Retry attachment')
+      expect(attempts).toBe(1)
+      retry?.click()
+      await vi.waitFor(() => {
+        expect(content.sessionId()).toBe(adopted.sessionId)
+        expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
+      })
       expect(attempts).toBe(2)
       expect(client.openSession).not.toHaveBeenCalled()
-      expect(content.sessionLost()).toBe(false)
-
-      // And the recovered session is the pane's, so input reaches it.
-      adopted.intent.mockClear()
-      typeIntoPane(content, 'ok')
-      await vi.waitFor(() => expect(adopted.intent).toHaveBeenCalled())
     } finally {
       teardown()
     }
   })
 
-  it('keeps the card while the answer stays unavailable, and still opens nothing', async () => {
+  it('keeps the offer after another unanswered inventory and serializes the retry', async () => {
     const client = makeClient()
-    const hooks = {
-      adoptSession: (): Promise<SessionHandle | null> =>
-        Promise.reject(new LiveSessionUncertainError(UNCERTAIN)),
-    }
+    const adopted = makeSession()
+    let resolveRetry: ((session: SessionHandle) => void) | undefined
+    const adopt = vi
+      .fn<() => Promise<SessionHandle | null>>()
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve
+          }),
+      )
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
-      { attachToDocument: true, hooks },
+      { attachToDocument: true, hooks: { adoptSession: adopt } },
       client,
     )
     try {
-      content.setVisible(true)
-      const card = tab.pane.querySelector('.nocx-attach-offer')
-      expect(card).not.toBeNull()
-
-      card!.querySelector<HTMLButtonElement>('button')!.click()
-      await vi.waitFor(() => expect(card!.querySelector('button')).not.toBeNull())
-      expect(tab.pane.querySelector('.nocx-attach-offer')).toBe(card)
+      const button = () => tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')
+      button()?.click()
+      await vi.waitFor(() => {
+        expect(adopt).toHaveBeenCalledTimes(2)
+        expect(button()).not.toBeNull()
+      })
+      const retry = button()
+      retry?.click()
+      retry?.click()
+      expect(tab.pane.querySelector('.nocx-attach-offer button')).toBeNull()
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(3))
+      resolveRetry?.(asSessionHandleForTest(adopted))
+      await vi.waitFor(() => expect(content.sessionId()).toBe(adopted.sessionId))
+      expect(tab.pane.querySelector('.nocx-attach-offer')).toBeNull()
       expect(client.openSession).not.toHaveBeenCalled()
-      expect(content.sessionLost()).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it.each([false, true])(
+    'honours end-session=%s for a late reclaimed session',
+    async (endsSession) => {
+      const client = makeClient()
+      const adopted = makeSession()
+      let resolveRetry: ((session: SessionHandle) => void) | undefined
+      const adopt = vi
+        .fn<() => Promise<SessionHandle | null>>()
+        .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveRetry = resolve
+            }),
+        )
+      const { content, tab, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true, hooks: { adoptSession: adopt } },
+        client,
+      )
+      try {
+        tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')?.click()
+        await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(2))
+        content.dispose(endsSession ? 'end-session' : undefined)
+        resolveRetry?.(asSessionHandleForTest(adopted))
+        await vi.waitFor(() =>
+          expect(endsSession ? adopted.close : adopted.detach).toHaveBeenCalled(),
+        )
+        expect(endsSession ? adopted.detach : adopted.close).not.toHaveBeenCalled()
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('restores an actionable offer when a recovery open is cancelled', async () => {
+    const client = makeClient()
+    client.openSession.mockRejectedValueOnce(
+      Object.assign(new Error('Cancelled'), { name: 'AbortError' }),
+    )
+    const adopt = vi
+      .fn<() => Promise<SessionHandle | null>>()
+      .mockRejectedValueOnce(new LiveSessionUncertainError(UNCERTAIN))
+      .mockResolvedValueOnce(null)
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { adoptSession: adopt } },
+      client,
+    )
+    try {
+      tab.pane.querySelector<HTMLButtonElement>('.nocx-attach-offer button')?.click()
+      await vi.waitFor(() => {
+        expect(client.openSession).toHaveBeenCalledTimes(1)
+        expect(tab.pane.querySelector('.nocx-attach-offer button')).not.toBeNull()
+      })
+      expect(client._sessions).toHaveLength(0)
     } finally {
       teardown()
     }
@@ -15972,7 +17687,7 @@ describe('an uncertain adoption keeps the pane and offers the same recovery', ()
 
   it('opens a fresh shell when the adoption answers that nothing is held', async () => {
     // The pair of the rule above: an ANSWERED absence is proof, and a pane
-    // whose shell really is gone must not be left dead over a retry card.
+    // whose shell really is gone must not be left dead.
     const client = makeClient()
     const hooks = { adoptSession: (): Promise<SessionHandle | null> => Promise.resolve(null) }
     const { teardown } = await mountTerminal(makeClipboard(), { hooks }, client)
@@ -17208,36 +18923,54 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
   const READY_ANSWERING: AgentStatusResult['answering'] = {
     ready: true,
     reason: null,
-    endpoint: 'openrouter',
+    agentId: 'openrouter',
     model: 'm-a',
   }
-  const UNASSIGNED_ANSWERING: AgentStatusResult['answering'] = {
+  const MISSING_MODEL_ANSWERING: AgentStatusResult['answering'] = {
     ready: false,
-    reason: 'unassigned',
-    endpoint: null,
+    reason: 'model-gone',
+    agentId: null,
     model: null,
   }
-  const NO_ENDPOINTS_ANSWERING: AgentStatusResult['answering'] = {
+  const NOT_INSTALLED_ANSWERING: AgentStatusResult['answering'] = {
     ready: false,
-    reason: 'no-endpoints',
-    endpoint: null,
+    reason: 'not-installed',
+    agentId: null,
     model: null,
   }
 
   /** A client whose agent.status answer is whatever `answering` currently
    *  holds — so a test can change the FACTS and then make the surface ask
-   *  again, exactly as adding an endpoint does. */
+   *  again, exactly as changing an agent model does. */
   function statusClient(initial: AgentStatusResult['answering']) {
     const client = makeClient()
     const state = { answering: initial, asks: 0 }
     client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agentRecords.catalogue') {
+        return Promise.resolve({
+          agents: [
+            {
+              id: 'openrouter',
+              models: [
+                { id: 'm-a', name: 'Model A' },
+                { id: 'm-b', name: 'Model B' },
+              ],
+            },
+          ],
+        })
+      }
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'm-a' })
+      }
+      if (method === 'agent.newChat') {
+        state.answering = { ...state.answering, model: 'm-b', chatActive: false }
+        return Promise.resolve({ ok: true })
+      }
       if (method === 'agent.status') {
         state.asks += 1
         return Promise.resolve({
-          endpointConfigured: state.answering.ready,
-          credential: state.answering.ready ? 'resolvable' : null,
-          lastProbe: null,
           answering: state.answering,
+          message: null,
         })
       }
       return Promise.resolve({
@@ -17306,7 +19039,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
@@ -17317,14 +19050,14 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       switchToAsk(content) // the switch is a toggle
       expect(chipsOf(content)).toEqual([])
     } finally {
       teardown()
     }
   })
-  it('shows the grant chip only while the target is Ask', async () => {
+  it('keeps an empty grant hidden in Run and Ask', async () => {
     const { client } = statusClient(READY_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
@@ -17333,8 +19066,8 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       expect(grant.style.display).toBe('none')
 
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      expect(grant.style.display).toBe('')
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      expect(grant.style.display).toBe('none')
 
       switchToAsk(content)
       expect(grant.style.display).toBe('none')
@@ -17348,28 +19081,29 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       const left = editorOf(content).root.querySelector<HTMLElement>('.nocx-editor-controls')!
       const children = [...left.children]
       const grant = left.querySelector<HTMLElement>('[data-control="grant"]')!
       const visibleModels = chipEls(content)
-      expect(visibleModels).toHaveLength(2)
+      expect(visibleModels).toHaveLength(1)
       expect(visibleModels.every((chip) => children.indexOf(chip) < children.indexOf(grant))).toBe(
         true,
       )
-      const chips = children.filter((child) => child.hasAttribute('data-control'))
-      expect(chips[chips.length - 1]).toBe(grant)
+      expect(grant.nextElementSibling?.getAttribute('data-control')).toBe('clear-grant')
     } finally {
       teardown()
     }
   })
 
-  it('offers the rung, not the model, when nothing is chosen', async () => {
-    const { client } = statusClient(UNASSIGNED_ANSWERING)
+  it('offers the repair action when the chosen model is missing', async () => {
+    const { client } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
     } finally {
       teardown()
     }
@@ -17377,46 +19111,267 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('opens the page the rung names', async () => {
     const opened: string[] = []
-    const { client } = statusClient(NO_ENDPOINTS_ANSWERING)
+    const { client } = statusClient(NOT_INSTALLED_ANSWERING)
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
         hooks: {
-          onCreateEndpoint: () => opened.push('endpoints'),
-          onOpenRoles: () => opened.push('roles'),
+          onOpenAgentSettings: () => opened.push('agent-installed'),
         },
       },
       client,
     )
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Add an endpoint first']))
-      clickChip(content, 'Add an endpoint first')
-      expect(opened).toEqual(['endpoints'])
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
+      clickChip(content, 'The answering agent is unavailable.')
+      expect(opened).toEqual(['agent-installed'])
     } finally {
       teardown()
     }
   })
 
-  it('opens Endpoints from the provider and Roles from the model', async () => {
+  it('closes the model picker after the choice is saved and allows Ask during status refresh', async () => {
     const opened: string[] = []
     const { client } = statusClient(READY_ANSWERING)
+    let releaseRead!: (status: AgentStatusResult) => void
+    const statusRead = new Promise<AgentStatusResult>((resolve) => {
+      releaseRead = resolve
+    })
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
         hooks: {
-          onCreateEndpoint: () => opened.push('endpoints'),
-          onOpenRoles: () => opened.push('roles'),
+          onOpenAgentSettings: () => opened.push('agent-installed'),
         },
       },
       client,
     )
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      clickChip(content, 'openrouter')
-      clickChip(content, 'm-a')
-      expect(opened).toEqual(['endpoints', 'roles'])
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      clickChip(content, 'openrouter · m-a')
+      const editor = editorOf(content)
+      const modelRow = () =>
+        [...editor.root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+          (row) => row.textContent === 'Model B',
+        )
+      await vi.waitFor(() => expect(modelRow()).toBeDefined())
+      const call = client.dispatcher.call.getMockImplementation()!
+      const refresh = vi.fn(() => statusRead)
+      client.dispatcher.call.mockImplementation((...args) =>
+        args[0] === 'agent.status' ? refresh() : call(...args),
+      )
+      modelRow()?.click()
+      await vi.waitFor(() => {
+        expect(modelRow()).toBeUndefined()
+        expect(refresh).toHaveBeenCalledOnce()
+      })
+      expect(client.dispatcher.call).toHaveBeenCalledWith(
+        'agent.newChat',
+        expect.objectContaining({ model: 'm-b' }),
+      )
+      submitFromComposer(content)
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        ),
+      )
+      releaseRead({ answering: { ...READY_ANSWERING, model: 'm-b' }, message: null })
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-b']))
+      expect(opened).toEqual([])
+    } finally {
+      releaseRead({ answering: READY_ANSWERING, message: null })
+      teardown()
+    }
+  })
+
+  const newChatButton = (content: TerminalContent) =>
+    editorOf(content).root.querySelector<HTMLButtonElement>('[data-control="new-chat"]')!
+
+  function submitFromComposer(content: TerminalContent) {
+    const editor = editorOf(content)
+    editor.insertText('Which model will answer?')
+    viewOf(editor).contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+  }
+
+  it.each(['failed', 'cancelled', 'completed'] as const)(
+    'uses the durable chat status after a %s first turn',
+    async (terminalState) => {
+      const { client, state } = statusClient({ ...READY_ANSWERING, chatActive: false })
+      const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      try {
+        content.setVisible(true)
+        switchToAsk(content)
+        await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+        expect(newChatButton(content).style.display).toBe('none')
+
+        submitFromComposer(content)
+        await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+        expect(newChatButton(content).disabled).toBe(true)
+
+        const notify = client.dispatcher.subscribe.mock.calls.find(
+          ([method]) => method === 'agent.runState',
+        )?.[1] as ((params: unknown) => void) | undefined
+        expect(notify).toBeDefined()
+        const reads = state.asks
+        const chatActive = terminalState === 'completed'
+        state.answering = { ...READY_ANSWERING, chatActive }
+        notify!({ runId: 42, entryId: 'entry-42', state: terminalState })
+        await vi.waitFor(() => {
+          expect(state.asks).toBeGreaterThan(reads)
+          expect(newChatButton(content).style.display).toBe(chatActive ? '' : 'none')
+          expect(newChatButton(content).disabled).toBe(false)
+        })
+      } finally {
+        teardown()
+      }
+    },
+  )
+
+  it('opens on Enter with stale unavailability and a pending status read', async () => {
+    const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    let releaseRead!: (status: AgentStatusResult) => void
+    const statusRead = new Promise<AgentStatusResult>((resolve) => {
+      releaseRead = resolve
+    })
+    try {
+      editorOf(content).show()
+      switchToAsk(content)
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
+      const call = client.dispatcher.call.getMockImplementation()!
+      const status = vi.fn(() => statusRead)
+      client.dispatcher.call.mockImplementation((...args) =>
+        args[0] === 'agent.status' ? status() : call(...args),
+      )
+      content.setVisible(false)
+      content.setVisible(true)
+      await vi.waitFor(() => expect(status).toHaveBeenCalled())
+      const reads = status.mock.calls.length
+
+      submitFromComposer(content)
+      await vi.waitFor(() => {
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        )
+        expect(newChatButton(content).disabled).toBe(true)
+      })
+      expect(status).toHaveBeenCalledTimes(reads)
+      expect(editorOf(content).isVisible).toBe(true)
+      expect(state.answering.ready).toBe(false)
+    } finally {
+      releaseRead({ answering: READY_ANSWERING, message: null })
+      teardown()
+    }
+  })
+
+  it('restores New chat and model selection when the ask is refused', async () => {
+    const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
+    const call = client.dispatcher.call.getMockImplementation()!
+    let rejectAsk!: (error: Error) => void
+    const pending = new Promise<never>((_resolve, reject) => {
+      rejectAsk = reject
+    })
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.ask' ? pending : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+      submitFromComposer(content)
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(true))
+
+      rejectAsk(new Error('Could not send the question'))
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(false))
+
+      clickChip(content, 'openrouter · m-a')
+      await vi.waitFor(() =>
+        expect(
+          [...editorOf(content).root.querySelectorAll('[role="option"]')].some(
+            (option) => option.textContent === 'Model B',
+          ),
+        ).toBe(true),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it('submits to the current chat when starting a new chat was refused', async () => {
+    const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
+    const call = client.dispatcher.call.getMockImplementation()!
+    let rejectNewChat!: (error: Error) => void
+    const pending = new Promise<never>((_resolve, reject) => {
+      rejectNewChat = reject
+    })
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.newChat' ? pending : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+      newChatButton(content).click()
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(true))
+      submitFromComposer(content)
+      rejectNewChat(new Error('Could not start a new chat'))
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'agent.ask',
+          expect.objectContaining({ question: 'Which model will answer?' }),
+        ),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  it('reads the new chat after a pending status of the previous chat settles', async () => {
+    const previousChat = { ...READY_ANSWERING, chatActive: true }
+    const { client, state } = statusClient(previousChat)
+    const call = client.dispatcher.call.getMockImplementation()!
+    let settlePreviousRead!: (status: AgentStatusResult) => void
+    const staleStatus = new Promise<AgentStatusResult>((resolve) => {
+      settlePreviousRead = resolve
+    })
+    let previousReadInFlight = false
+    const joinedStatus = vi.fn(() => staleStatus)
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.status' && previousReadInFlight ? joinedStatus() : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+
+      previousReadInFlight = true
+      content.setVisible(false)
+      content.setVisible(true)
+      await vi.waitFor(() => expect(joinedStatus).toHaveBeenCalled())
+      newChatButton(content).click()
+      await vi.waitFor(() => expect(state.answering.chatActive).toBe(false))
+
+      previousReadInFlight = false
+      settlePreviousRead({ answering: previousChat, message: null })
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe('none'))
+      expect(chipsOf(content)).toEqual(['openrouter · m-b'])
     } finally {
       teardown()
     }
@@ -17427,31 +19382,35 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // read "Add an endpoint first" after an endpoint had been added. The
     // pane coming back to the front is the moment the facts can have
     // changed — the Endpoints form lives in another pane.
-    const { client, state } = statusClient(NO_ENDPOINTS_ANSWERING)
+    const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Add an endpoint first']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
 
       // An endpoint was added and a model chosen on the Settings pane;
       // the person comes back to the composer.
       state.answering = READY_ANSWERING
       content.setVisible(true)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
   })
 
   it('asks again when the socket comes back', async () => {
-    const { client, state } = statusClient(UNASSIGNED_ANSWERING)
+    const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
       state.answering = READY_ANSWERING
       client._fireReconnect()
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     } finally {
       teardown()
     }
@@ -17464,18 +19423,20 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // ever issued. The write announces its own landing now, and this is that
     // announcement, made while the chip is on screen and nobody is
     // navigating anywhere.
-    const { client, state } = statusClient(UNASSIGNED_ANSWERING)
+    const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       content.setVisible(true)
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['Choose a model']))
+      await vi.waitFor(() =>
+        expect(chipsOf(content)).toEqual(['The answering agent is unavailable.']),
+      )
       const before = state.asks
 
       state.answering = READY_ANSWERING
       notifyAiConfigChanged()
 
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       expect(state.asks).toBe(before + 1)
     } finally {
       teardown()
@@ -17505,7 +19466,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     try {
       switchToAsk(content)
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
       content.setVisible(false)
       const before = state.asks
       notifyAiConfigChanged()
@@ -17522,7 +19483,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
     content.setVisible(true)
     switchToAsk(content)
-    await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
+    await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
     const before = state.asks
     teardown()
     notifyAiConfigChanged()
@@ -17572,17 +19533,15 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
       await vi.waitFor(() => expect(pending.length).toBe(2))
 
       const body = (answering: AgentStatusResult['answering']) => ({
-        endpointConfigured: answering.ready,
-        credential: answering.ready ? 'resolvable' : null,
-        lastProbe: null,
         answering,
+        message: null,
       })
       pending[1](body(READY_ANSWERING)) // the newer ask answers FIRST
-      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter', 'm-a']))
-      pending[0](body(NO_ENDPOINTS_ANSWERING)) // the older ask answers LAST
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      pending[0](body(NOT_INSTALLED_ANSWERING)) // the older ask answers LAST
       await Promise.resolve()
       await Promise.resolve()
-      expect(chipsOf(content)).toEqual(['openrouter', 'm-a'])
+      expect(chipsOf(content)).toEqual(['openrouter · m-a'])
     } finally {
       teardown()
     }
@@ -17673,10 +19632,11 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
   /** ⌘/Ctrl+Enter, dispatched where a person's keystroke lands while the
    *  grid owns input: on the live grid, so it travels the same path. */
-  async function summonChord(content: TerminalContent): Promise<void> {
+  async function summonChord(content: TerminalContent, waitForCapture = false): Promise<void> {
     if (!Object.prototype.hasOwnProperty.call(content, 'captureLiveFrame')) {
       content.captureLiveFrame = vi.fn().mockResolvedValue(defaultPinnedFrame())
     }
+    const capture = vi.spyOn(content, 'captureLiveFrame')
     gridOf(content).dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Enter',
@@ -17685,7 +19645,10 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         cancelable: true,
       }),
     )
-    await Promise.resolve()
+    await vi.waitFor(() => {
+      if (waitForCapture) expect(capture).toHaveBeenCalledOnce()
+      else expect(editorOf(content).isVisible).toBe(true)
+    })
   }
 
   function escapeOn(el: HTMLElement): void {
@@ -18158,6 +20121,65 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  it('refuses an unready summon before capturing or changing the live pane', async () => {
+    const client = makeClient()
+    const fallback = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation((method, params) => {
+      if (method === 'agent.status')
+        return Promise.resolve({
+          answering: { ready: false, reason: 'not-installed', agentId: null, model: null },
+          message: 'Install an answering agent first',
+        })
+      return fallback(method, params)
+    })
+    const openSettings = vi.fn()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        attachToDocument: true,
+        hooks: { onOpenAgentSettings: openSettings },
+      },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      const capture = vi.fn().mockResolvedValue(defaultPinnedFrame())
+      content.captureLiveFrame = capture
+      const session = sessionOf(content)
+      session.sendResize.mockClear()
+      vi.mocked(showToast).mockClear()
+      gridOf(content).dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      await vi.waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warning',
+          message: 'Install an answering agent first',
+        }),
+      )
+      expect(capture).not.toHaveBeenCalled()
+      expect(client.dispatcher.call.mock.calls.some(([method]) => method === 'agent.ask')).toBe(
+        false,
+      )
+      expect(ed.isVisible).toBe(false)
+      expect(ed.root.dataset.placement).toBe('inline')
+      expect(content.pinnedFrame()).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-stack')).toBeNull()
+      expect(session.sendResize).not.toHaveBeenCalled()
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
   it('waits for the pinned frame before showing the editor or marker', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(
@@ -18177,7 +20199,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           }),
       )
 
-      await summonChord(content)
+      await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(content.pinnedFrame()).toBeNull()
       expect(ed.root.querySelector('[role="status"]')).toBeNull()
@@ -18204,7 +20226,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       startCommand(client)
       content.captureLiveFrame = vi.fn().mockRejectedValue(new Error('capture refused'))
 
-      await summonChord(content)
+      await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(ed.root.dataset.placement).toBe('inline')
       expect(content.pinnedFrame()).toBeNull()
@@ -18274,9 +20296,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -19039,7 +21059,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         expect(document.activeElement).toBe(document.body)
 
         chordOn(document.body)
-        await Promise.resolve()
+        await vi.waitFor(() => expect(ed.isVisible).toBe(true))
 
         expect(ed.isVisible).toBe(true)
         expect(targetNamed(ed)).toBe('agent')
@@ -19134,6 +21154,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       alternate.state.bufferKind = 'alternate'
       session.fireScreenFrame(alternate)
       const dimensions = { cols: alternate.geometry.cols, rows: alternate.geometry.rows }
+      // Let the accepted frame's initial geometry report settle before the
+      // gesture: only a resize caused by summoning violates this assertion.
+      await vi.waitFor(() => expect(session.sendResize).toHaveBeenCalled())
       const resizeCalls = session.sendResize.mock.calls.length
 
       await summonChord(content)
@@ -21412,9 +23435,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -21437,7 +23458,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(answer.classList.contains('nocx-answer-overlay')).toBe(true)
       expect(answer.querySelector('.cmd-header-text')?.textContent).toBe('what is on screen?')
       expect(answer.querySelector('[data-answer-body]')).not.toBeNull()
-      expect(editorOf(content).isVisible).toBe(false)
+      expect(editorOf(content).isVisible).toBe(true)
       expect(answer.querySelector('[data-md="h2"]')?.textContent).toBe('The answer')
       expect(answer.dataset.entryId).toBe('entry-42')
 
@@ -21502,10 +23523,11 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask') {
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
+      if (method === 'agent.steer') {
+        return Promise.resolve({ runId: 42, outcome: 'steered' })
+      }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -21518,6 +23540,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       startCommand(client)
       await summon(content)
       await submitQuestion(content, client, 'what is on screen?')
+      const editor = editorOf(content)
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
       const list = pane.querySelector<HTMLElement>('.nocx-summon-answers')
       expect(list).not.toBeNull()
@@ -21529,6 +23552,16 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 
       // The person is following: the first chunk leaves the list at its tail.
       delta!({ runId: 42, entryId: 'entry-42', text: `${'a'.repeat(200)}\n` })
+      expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+
+      const steer = 'Look at the first line.'
+      editor.insertText(steer)
+      viewOf(editor).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      await vi.waitFor(() =>
+        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer),
+      )
       expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
 
       // The freeze/thaw transition measures the nested surface mid-layout, so
@@ -21555,9 +23588,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId, entryId: `entry-${runId}`, model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -21570,6 +23601,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const handler = startCommand(client)
       const editorRoot = ed.root
       await summon(content)
+      await vi.waitFor(() => expect(sessionOf(content).sendResize).toHaveBeenCalled())
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
       const session = sessionOf(content)
       session.send.mockClear()
@@ -21585,7 +23617,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(delta).toBeDefined()
       expect(state).toBeDefined()
       delta!({ runId: 1, entryId: 'entry-1', text: 'first answer' })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       const repeatedSummon = dispatchSummon(content)
       await Promise.resolve()
       expect(repeatedSummon.defaultPrevented).toBe(true)
@@ -21621,7 +23653,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const followupResizeCalls = session.sendResize.mock.calls.length
       const second = await submitQuestion(content, client, 'what changed next?')
       delta!({ runId: 2, entryId: 'entry-2', text: 'second answer' })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       state!({ runId: 2, entryId: 'entry-2', state: 'completed', droppedDeltas: 0 })
 
       expect(ed.root).toBe(editorRoot)
@@ -21669,16 +23701,14 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       teardown()
     }
   })
-  it('keeps one composer unavailable across every call in an active turn', async () => {
+  it('keeps the composer available across every call in an active turn', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
       if (method === 'agent.ask') {
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -21692,7 +23722,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'what happens across calls?')
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
@@ -21700,8 +23730,8 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(state).toBeDefined()
 
       // The host command finishes while the assistant turn still owns the
-      // answer. Its intermediate lifecycle result must not return the
-      // keyboard to the composer.
+      // answer. Its intermediate lifecycle result preserves the composer
+      // and the answer in their overlay.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -21717,11 +23747,10 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-run')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       // Two assistant tool calls share the same turn. Each call opens and
-      // closes its own command block, but neither intermediate result owns the
-      // composer while the answer remains non-terminal.
+      // closes its own command block while the same composer stays available.
       const firstCall = content.submitAgentCommand('first call')
       await vi.waitFor(() =>
         expect(
@@ -21754,7 +23783,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         maskedCommand: 'first call',
         captures: [],
       })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -21770,7 +23799,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-first')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       await expect(firstCall).resolves.toEqual(expect.objectContaining({ status: 'success' }))
 
       const secondCall = content.submitAgentCommand('second call')
@@ -21805,7 +23834,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         maskedCommand: 'second call',
         captures: [],
       })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -21821,7 +23850,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       })
       blockClosedHandler(client)('att-second')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
       await expect(secondCall).resolves.toEqual(expect.objectContaining({ status: 'success' }))
 
       state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
@@ -21849,9 +23878,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return asks === 1 ? firstAsk : secondAsk
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -21868,16 +23895,14 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 
       resolveSecond({ runId: 2, entryId: 'entry-2', model: 'test-model' })
       await vi.waitFor(() => expect(second.dataset.entryId).toBe('entry-2'))
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
       expect(state).toBeDefined()
       state!({ runId: 2, entryId: 'entry-2', state: 'completed', droppedDeltas: 0 })
-      // The older pre-ack turn still owns the composer even though the newer
-      // accepted turn terminalized first.
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       rejectFirst(new Error('first ask refused'))
       await vi.waitFor(() => expect(first.isConnected).toBe(false))
@@ -21911,9 +23936,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return asks === 1 ? firstAsk : secondAsk
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -21944,6 +23967,44 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
       state?.({ runId: 1, entryId: 'entry-1', state: 'completed', droppedDeltas: 0 })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('Escape from the focused summon stops once and preserves the draft', async () => {
+    const client = makeClient()
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+      expect(editorOwnsKeyboard(content)).toBe(true)
+      ed.insertText('keep this draft')
+      const escape = (isComposing = false) =>
+        viewOf(ed).contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+            isComposing,
+          }),
+        )
+      escape(true)
+      expect(content.pinnedFrame()).not.toBeNull()
+      escape()
+      expect(content.pinnedFrame()).toBeNull()
+      expect(ed.getDoc()).toBe('keep this draft')
+      expect(editorOwnsKeyboard(content)).toBe(false)
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
     } finally {
       teardown()
     }
@@ -21994,9 +24055,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22044,9 +24103,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { ed, content, teardown } = await mountTerminal(
@@ -22095,7 +24152,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(command).not.toBeNull()
       expect(answerList).not.toBeNull()
       expect(answer.parentElement).toBe(answerList)
-      expect(ed.isVisible).toBe(false)
+      expect(ed.isVisible).toBe(true)
 
       delta!({ runId: 42, entryId: 'entry-42', text: ' while it ends' })
       expect(answerBody).toBe(answer.querySelector('[data-answer-body]'))
@@ -22131,9 +24188,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     let teardown: (() => void) | undefined
@@ -22212,9 +24267,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22264,9 +24317,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22359,9 +24410,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22453,9 +24502,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22557,9 +24604,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22654,12 +24699,31 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(attached).toHaveLength(1)
       expect(attached[0]).toMatchObject({ start: 1, count: 2, automatic: true })
 
+      // Finish the answer before returning to the composer's grant control.
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(state).toBeDefined()
+      state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+
+      // A successful ask consumed its marks. Mark the band again for the next question.
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button'),
+        ).not.toBeNull(),
+      )
+      document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button')!.click()
+      await vi.waitFor(() => expect(chip?.textContent).toContain('· 1'))
+
       // And dismissing the row mark leaves the whole screen attached: the
       // person took back the narrowing, not the attachment.
       chip!.click()
       document.querySelector<HTMLButtonElement>('[data-action="dismiss-grant"]')!.click()
-      expect(chip?.textContent).toContain('· 0')
-      expect(chip?.textContent).toContain('+ screen')
+      expect(chip?.style.display).toBe('none')
       expect(rows[1].dataset.granted).toBeUndefined()
       await submitQuestion(content, client, 'and the whole screen?')
       const second = client.dispatcher.call.mock.calls.filter(
@@ -22684,9 +24748,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22767,9 +24829,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22807,9 +24867,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22851,9 +24909,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22896,9 +24952,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.cancel')
         return Promise.resolve({ runId: 43, state: 'cancelled', cancelled: true })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22921,6 +24975,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       pane.append(input)
 
       input.focus()
+      expect(document.activeElement).toBe(input)
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
@@ -22960,9 +25015,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 44, entryId: 'entry-44', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -22991,9 +25044,9 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       session.signal.mockClear()
       const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
 
-      const chrome = document.createElement('button')
-      pane.append(chrome)
+      const chrome = answer.querySelector<HTMLButtonElement>('[data-block-actions]')!
       chrome.focus()
+      expect(document.activeElement).toBe(chrome)
       key(chrome)
       expect(session.signal.mock.calls.map((call: unknown[]) => call[0])).toEqual(['interrupt'])
 
@@ -23047,9 +25100,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask')
         return Promise.resolve({ runId: 45, entryId: 'entry-45', model: 'test-model' })
       return Promise.resolve({
-        endpointConfigured: true,
-        credential: 'resolvable',
-        answering: { ready: true, reason: null, endpoint: 'test', model: 'test-model' },
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
     const { content, teardown } = await mountTerminal(
@@ -23066,7 +25117,16 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const state = client.dispatcher.subscribe.mock.calls.find(
         ([method]) => method === 'agent.runState',
       )?.[1] as ((params: unknown) => void) | undefined
-      state!({ runId: 45, entryId: 'entry-45', state: 'completed', droppedDeltas: 0 })
+      state!({
+        runId: 45,
+        entryId: 'entry-45',
+        state: 'completed',
+        droppedDeltas: 0,
+        usage: { input: 104, output: 27, cacheRead: 40, cacheWrite: 8 },
+      })
+      expect(answer.querySelector('.cmd-agent-usage')?.textContent).toBe(
+        '104 input · 27 output · 40 from cache',
+      )
       await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
 
       viewOf(editorOf(content)).contentDOM.dispatchEvent(
@@ -23732,7 +25792,10 @@ describe('the pane screen mapping follows the session lifetime', () => {
         ((exit: { sessionId: string; cause: 'interrupted' }) => void) | undefined
       expect(onExit).toBeDefined()
       onExit!({ sessionId: first.sessionId, cause: 'interrupted' })
-      await expect(content.reconnect()).resolves.toBe(true)
+      publishLost(client, content)
+      await expect(content.pressReconnect()).resolves.toBe(true)
+      // The replacement is adopted from pane.opened, not from the reconnect ack.
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).not.toBe(first.sessionId))
 
       // Exercise the public renderer seam with the departed session identity.
       tab.pane.setAttribute('data-session-id', first.sessionId)
@@ -24233,6 +26296,51 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
     }
   })
 
+  it('reverses queued wheel steps at the same cell without crossing another cell or axis', async () => {
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['wheel target'])
+      frame.state.mouseTracking = true
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('wheel target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const wheel = (deltaY: number, clientX = 26, deltaX = 0): void => {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, deltaY, deltaX, clientX, clientY: 44 }),
+        )
+      }
+      // The first report is already on the wire. The opposite gesture may
+      // replace only the unsent suffix at its own coordinates and axis.
+      wheel(32)
+      wheel(16, 42)
+      wheel(0, 26, 16)
+      wheel(96)
+      wheel(-32)
+      await vi.waitFor(() => {
+        expect(session.intent.mock.calls.filter(([kind]) => kind === 'mouse')).toEqual([
+          ['mouse', 'press wheel-down 2 1'],
+          ['mouse', 'press wheel-down 2 1'],
+          ['mouse', 'press wheel-down 4 1'],
+          ['mouse', 'press wheel-right 2 1'],
+          ['mouse', 'press wheel-up 2 1'],
+          ['mouse', 'press wheel-up 2 1'],
+        ])
+      })
+    } finally {
+      teardown()
+    }
+  })
+
   it('keeps local selection and scrolling when the accepted backend mode is off', async () => {
     const client = makeClient()
     const { tab, teardown } = await mountTerminal(
@@ -24466,6 +26574,7 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
       session.sendResize.mock.calls.map((call) => call[0])
     await vi.waitFor(() => expect(fits().length).toBeGreaterThan(0))
     return {
+      client,
       content,
       session,
       tab: mounted.tab,
@@ -24698,7 +26807,7 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
   })
 
   it('a replaced session receives no command or held input from pending geometry', async () => {
-    const { content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
+    const { client, content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
     let applied!: () => void
     session.resizeApplied.mockImplementation(
       () =>
@@ -24717,7 +26826,8 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
         cause: 'interrupted'
       }) => void
       onExit({ sessionId: session.sessionId, cause: 'interrupted' })
-      expect(await content.reconnect()).toBe(true)
+      publishLost(client, content)
+      expect(await content.pressReconnect()).toBe(true)
       const replacement = sessionOf(content)
       replacement.intent.mockClear()
       applied()
@@ -24787,6 +26897,23 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
     }
   })
 
+  it('does not report a new size when only the alternate frame grid changes', async () => {
+    const { session, fits, openCommand, restore } = await paneWithLayout()
+    vi.useFakeTimers()
+    try {
+      openCommand()
+      const before = fits().length
+      const alternate = screenFrame(10, ['ALT'], { cols: 40, rows: 20 })
+      alternate.state.bufferKind = 'alternate'
+      session.fireScreenFrame(alternate)
+      await vi.runOnlyPendingTimersAsync()
+      expect(fits()).toHaveLength(before)
+    } finally {
+      vi.useRealTimers()
+      restore()
+    }
+  })
+
   it('gives the alternate screen the same grid, and keeps it on return', async () => {
     const { content, session, tab, sb, fits, openCommand, resize, restore } = await paneWithLayout()
     try {
@@ -24815,11 +26942,19 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
       typeIntoPane(content, 'x')
       await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('text', 'x'))
       resize(776)
-      await vi.waitFor(() => expect(fits()).toHaveLength(before + 1))
-      const resized = fits()[fits().length - 1]
       // The pane grew by a hundred pixels: 744px above the header is 46 rows,
       // and the program is told all 46 — no margin row is taken from it.
-      expect(resized).toEqual({ cols: 115, rows: 46, xpixel: 920, ypixel: 736 })
+      // A pending report for the previous grid is not the resize completing.
+      await vi.waitFor(() =>
+        expect(fits()[fits().length - 1]).toEqual({
+          cols: 115,
+          rows: 46,
+          xpixel: 920,
+          ypixel: 736,
+        }),
+      )
+      expect(fits()).toHaveLength(before + 1)
+      const resized = fits()[fits().length - 1]
       session.fireScreenFrame(screenFrame(12, ['PRIMARY'], { cols: 40, rows: 20 }))
       expect(sb.mode).toBe('running')
       expect(fits()).toHaveLength(before + 1)
@@ -25297,8 +27432,7 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).toHaveBeenCalledTimes(1)
-      expect(document.body.textContent ?? '').not.toContain('Terminal failed to start')
-      expect(document.querySelector('.pane-error')).toBeNull()
+      expect(document.querySelector('[data-testid="pane-start-error"]')).toBeNull()
       expect(tab).toBeTruthy()
     } finally {
       teardown()
@@ -25310,9 +27444,9 @@ describe('a cancelled open', () => {
     // notice and does not close the tab, so the Cancel path cannot quietly
     // swallow every failure.
     const client = makeClient()
-    client.openSSHSession.mockRejectedValue(new Error('host is down'))
+    client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))
     const closed = vi.fn()
-    const { teardown } = await mountTerminal(
+    const { tab, teardown } = await mountTerminal(
       makeClipboard(),
       {
         ssh: { profileId: 'ssh:down', host: 'web-01' },
@@ -25324,11 +27458,518 @@ describe('a cancelled open', () => {
     )
     try {
       expect(closed).not.toHaveBeenCalled()
-      expect(document.body.textContent ?? '').toContain('Terminal failed to start')
+      // ONE KIT SURFACE, and the message is the backend's own words inside it:
+      // the pane no longer prints a `<pre>` of its own making (nocx-61bl1).
+      const card = tab.pane.querySelector('[data-testid="pane-start-error"]')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-band')).toBe('')
+      expect(card?.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card?.textContent ?? '').toContain('This terminal did not start')
+      expect(card?.textContent ?? '').toContain('host is down')
+      expect(tab.pane.querySelector('pre')).toBeNull()
     } finally {
       teardown()
     }
   })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane's start failure is ONE kit band (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The failure used to be a `<pre class="pane-error">`: a second vocabulary for
+// a condition every other surface states with a StatusCard, and one that gave
+// the person nothing to do. What is asserted here is the WIRING the card's own
+// unit test cannot see — which actions the pane offers, that the head's
+// duplicate line is covered, and that Retry really opens a session again.
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab learns where the session is (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The strip's server mark is drawn from this ONE fact, and the pane is the
+// only surface that knows it: an SSH pane is remote from its first frame, and
+// a hand-typed `ssh` makes a local tab remote until the inline shell ends.
+describe('a pane publishes whether its session is remote', () => {
+  it('says so for a pane opened as an SSH connection', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:prod', host: 'web-01' }, hooks: { onRemoteChange } },
+      client,
+    )
+    try {
+      expect(onRemoteChange).toHaveBeenCalledWith(true)
+      expect(onRemoteChange).not.toHaveBeenCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing for a local pane — a local tab has no mark to draw', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { teardown } = await mountTerminal(makeClipboard(), { hooks: { onRemoteChange } }, client)
+    try {
+      expect(onRemoteChange).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab's server mark was published only for the two ways a pane becomes
+// remote that the pane itself recorded: an SSH connection, and a hand-typed
+// `ssh` it holds a plan for. A local tab that reached another host by any
+// other route — `ssh` inside a subshell or a script, a plain-OpenSSH fallback
+// — walked into a remote child domain with nothing published, so the strip
+// drew a local tab over a composer naming a far machine.
+describe('a pane that walked onto another host says so', () => {
+  it('marks the tab remote on entering a child domain, and local again on leaving', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { onRemoteChange } },
+      client,
+    )
+    const lifecycle = lifecycleHandler(client)
+    try {
+      content.setVisible(true)
+      // This machine's own domain, then the parent suspends as the child
+      // establishes (protocol §9) — the fact shape a hand-typed ssh produces.
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      expect(onRemoteChange).not.toHaveBeenCalled()
+
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'prompt_ready',
+        domain: 'd2',
+        epoch: 1,
+        destination: { host: '192.0.2.93', user: 'pi' },
+      })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(true)
+
+      // The far shell ends: the pane is back on this machine, and the mark
+      // goes with it.
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+})
+
+describe('a pane whose session will not start', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  it('offers the saved connection’s editor and the retry, and covers the head', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('system SSH cannot use the connection’s vault credential', -32603),
+    )
+    const edit = vi.fn()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onOpenHostSettings: edit },
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const labels = [...card!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Edit connection', 'Retry'])
+      // ONE FAILURE, ONE SURFACE: the head's line says the same thing in a
+      // second red shape under the band, so it gives way to it.
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-covered')).toBe('true')
+
+      card!.querySelectorAll<HTMLButtonElement>('button')[0].click()
+      expect(edit).toHaveBeenCalledWith('ssh:prod')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the head, and its plain SSH action, when the open is refused for the same reason', async () => {
+    // C14 of e2e/ssh-foundation.spec.ts: a changed host key is published as
+    // `failed` with the plain offer, and the open rejected after the key
+    // dialog's Cancel carries that same refusal. Covering the head for a card
+    // would hide `Open with plain ssh` — the one button that continues — and
+    // the card itself knows only the editor and Retry.
+    const client = makeClient()
+    const pane = anchoredPane()
+    client.openSSHSession.mockImplementation(() => {
+      client._firePaneConnection({
+        paneId: pane.paneId,
+        connectionId: 'conn-1',
+        connectionEpoch: 1,
+        generation: 1,
+        instanceId: CONNECTION_INSTANCE,
+        transport: { state: 'failed', cause: 'host-key-changed', stateMs: 0 },
+        helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+        attempt: { shown: 'none', candidate: 'none', reason: '' },
+        observedAt: new Date().toISOString(),
+      })
+      return Promise.reject(
+        new Error('The connection to 127.0.0.1 needs an answer before it can continue'),
+      )
+    })
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: '127.0.0.1' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      expect(cardOf(tab.pane)).toBeNull()
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+      const openPlain = [...head!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent === 'Open with plain ssh',
+      )
+      expect(openPlain).toBeDefined()
+      expect(openPlain!.disabled).toBe(false)
+      openPlain!.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledWith(pane.paneId))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers no editor when nothing can open one — a pane assembled without the hook', async () => {
+    const client = makeClient()
+    client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const labels = [...cardOf(tab.pane)!.querySelectorAll('button')].map((b) => b.textContent)
+      expect(labels).toEqual(['Retry'])
+    } finally {
+      teardown()
+    }
+  })
+
+  it('retries the open and takes the card away when a session binds', async () => {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const { tab, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const retry = [...card!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      expect(retry).toBeDefined()
+      retry!.click()
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+      await vi.waitFor(() => expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull())
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A recovered pane takes the same gestures as any other (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The first bind failing used to take `mount()` out at its `catch`, before any
+// of its post-bind wiring ran — and Retry then bound a session without ever
+// running it. The recovered terminal looked alive and was deaf: a click on the
+// grid did not take the keyboard, ⌘/Ctrl+Enter summoned nothing, and a block's
+// right-click opened no menu. Asserted through the gestures a person makes,
+// because the wiring itself is invisible: every one of these passed on the
+// broken product when the test read the pane's fields instead of using it.
+describe('a pane recovered by Retry takes the same gestures as any other', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  /** The product's own path: a first open that fails, then the card's Retry
+   *  binding the replacement. */
+  async function mountFailedThenRecovered() {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const mounted = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    const retry = [...cardOf(mounted.tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Retry',
+    )
+    expect(retry).toBeDefined()
+    // The fixture's `lifecycleHandler` reads the FIRST `lifecycle.changed`
+    // subscription ever recorded, and the failed bind's listener is not the
+    // one a recovered pane hears through — a fact delivered to it changes
+    // nothing. Forgetting the dead subscription leaves the retry's own as the
+    // one every later helper finds. (Delivering through the wrong listener was
+    // this test's first draft: the chord looked unclaimed because the pane
+    // never learned a command was running.)
+    client.dispatcher.subscribe.mockClear()
+    retry!.click()
+    await vi.waitFor(() => expect(sessionOf(mounted.content).sessionId).toBe(replacement.sessionId))
+    mounted.content.setVisible(true)
+    return { ...mounted, client }
+  }
+
+  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const live = scrollbackFor(content).mountTarget
+      live.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+      )
+      await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('claims ⌘/Ctrl+Enter for the assistant instead of typing it into the program', async () => {
+    const { client, content, ed, teardown } = await mountFailedThenRecovered()
+    try {
+      // A command has to be RUNNING for the chord to mean "ask the assistant
+      // about it" — the gesture's own premise, stated here rather than
+      // assumed, because a chord that refuses for the wrong reason would
+      // still preventDefault and pass a weaker assertion.
+      //
+      const lifecycle = lifecycleHandler(client, sessionOf(content).sessionId)
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-recovered', state: 'open', origin: 'shell', command: 'sleep 5' },
+      })
+      expect(ed.isVisible).toBe(false)
+      const chord = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      sessionOf(content).intent.mockClear()
+      document.dispatchEvent(chord)
+      // CLAIMED: the pane answers the chord itself. The summon it starts then
+      // waits on the assistant, which this stand has none of — what this test
+      // is about is the listener the recovered pane used to be missing, so the
+      // assertion stops at the claim rather than at somebody's model.
+      expect(chord.defaultPrevented, 'the chord belongs to the pane').toBe(true)
+      // AND NOT PASSED ON: an unconsumed ⌘Enter becomes a CR in whatever is
+      // running, which is the failure a person would see as "the assistant
+      // ate my Enter".
+      expect(sessionOf(content).intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('opens a block’s own menu on a right-click inside it', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const scrollback = scrollbackFor(content)
+      const block = createCommandBlock(
+        'command',
+        1,
+        'echo recovered',
+        '~',
+        '',
+        '<span class="term-line">recovered-output</span>',
+        10,
+        0,
+        'success',
+        () => scrollback.scrollbackInner,
+        () => {},
+        new CommandSnapshotStore(),
+        'shell',
+      )
+      scrollback.scrollbackInner.appendChild(block)
+      block.querySelector('.term-line')!.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 40,
+        }),
+      )
+      const menu = document.querySelector<HTMLElement>('[data-testid="block-actions-menu"]')
+      expect(menu, 'the block’s ⋮ menu, opened by the pointer').not.toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // A CANCELLED RETRY IS NOT A NEW FAILURE (ADR-8eej3e66 §8), and a retry
+  // that binds nothing must not leave the pane blank: the card hid before the
+  // ask, so the attempt has to put the refusal it had back.
+  it('puts the refusal it had back when the retry is cancelled', async () => {
+    const client = makeClient()
+    const abort = new Error('The operation was aborted')
+    abort.name = 'AbortError'
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(abort)
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).not.toBeNull(),
+      )
+      const card = cardOf(tab.pane)!
+      // THE ORIGINAL REFUSAL, not the abort: the person cancelled the open,
+      // they did not discover a second, worse problem.
+      expect(card.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card.textContent ?? '').toContain('host is down')
+      expect(card.textContent ?? '').not.toContain('aborted')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('hands a locked vault to the Unlock dialog instead of a card', async () => {
+    const client = makeClient()
+    const onVaultSealed = vi.fn()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('the vault is locked', -32603, { reason: 'vault-sealed' }),
+    )
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onVaultSealed },
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(onVaultSealed).toHaveBeenCalledTimes(1))
+      // The card is not the answer to a locked vault: the dialog is, and it
+      // asks for the one thing the person can do.
+      expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane that WALKED onto another machine says so (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The composer does not name the machine twice (nocx-ygfkq)
+describe('a first SSH open with no session channel', () => {
+  it.each(['before', 'after'] as const)(
+    'allows Reconnect and resizes its shell when the offer arrives %s the RPC error',
+    async (when) => {
+      const client = makeClient()
+      const pane = anchoredPane()
+      const replacement = makeSession()
+      client._reconnectPane.mockResolvedValue(replacement)
+
+      const offerReconnect = (): void => {
+        client._firePaneConnection({
+          paneId: pane.paneId,
+          connectionId: 'conn-1',
+          connectionEpoch: 1,
+          generation: 1,
+          instanceId: CONNECTION_INSTANCE,
+          transport: { state: 'failed', cause: 'no-channel', stateMs: 0 },
+          helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+          attempt: { shown: 'none', candidate: 'none', reason: 'administratively prohibited' },
+          reconnect: { endsShells: 0 },
+          observedAt: new Date().toISOString(),
+        })
+      }
+      client.openSSHSession.mockImplementation(() => {
+        if (when === 'before') offerReconnect()
+        return Promise.reject(
+          new RpcError('the far side granted no session channel', -32603, { reason: 'no-channel' }),
+        )
+      })
+      const { content, tab, teardown } = await mountTerminal(
+        makeClipboard(),
+        { pane, ssh: { profileId: 'p1', host: 'web-01' }, attachToDocument: true },
+        client,
+      )
+      try {
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
+        if (when === 'after') offerReconnect()
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
+
+        const head = tab.pane.querySelector('[data-testid="connection-head"]')
+        const button = head?.querySelector('button')
+        expect(head?.getAttribute('data-state')).toBe('failed')
+        expect(button?.textContent).toBe('Reconnect')
+        expect(button?.disabled).toBe(false)
+        tab.setActive(true)
+        button!.click()
+        await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+
+        replacement.fireScreenFrame(screenFrame(1, ['$ ']))
+        await vi.waitFor(() => expect(paneScreen()?.revision).toBe(1))
+        replacement.sendResize.mockClear()
+        const area = scrollbackFor(content).scrollbackArea
+        Object.defineProperty(area, 'clientWidth', { configurable: true, value: 960 })
+        content.viewportChanged({ width: 960, height: 560 })
+        await vi.waitFor(() => expect(replacement.sendResize).toHaveBeenCalled())
+        expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
+      } finally {
+        teardown()
+      }
+    },
+  )
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -25353,7 +27994,6 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
           _host: string,
           _user: string | undefined,
           _anchor: unknown,
-          _mode: string | undefined,
           watch?: (call: {
             id: number
             method: string
@@ -25405,7 +28045,43 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
     }
   }
 
-  it('mounts no card until the open outlives the grace, then names the call’s own work', async () => {
+  it('opens SSH with no header reservation and hides the grid until fallback', async () => {
+    let resolve!: (session: SessionFake) => void
+    const pending = new Promise<SessionFake>((done) => {
+      resolve = done
+    })
+    const session = makeSession({ awaitsIntegration: true })
+    const { clientFake, content, tab, started, teardown } = mountOpeningSsh(pending, vi.fn())
+    try {
+      await vi.waitFor(() => expect(clientFake.openSSHSessionByHost).toHaveBeenCalledOnce())
+      const scrollback = scrollbackFor(content)
+      expect(scrollback.reservedHeaderHeightPx).toBe(0)
+      expect(scrollback.terminalLiveContainer.classList.contains('live-idle')).toBe(true)
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
+      resolve(session)
+      await started
+      const integration = integrationHandler(clientFake, session)
+      integration({ sessionId: session.sessionId, status: 'starting', shell: '/bin/bash' })
+      expect(scrollback.scrollbackLayout.style.display).toBe('none')
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).toBeNull()
+
+      integration({
+        sessionId: session.sessionId,
+        status: 'conventional',
+        reason: 'handshake-timeout',
+        shell: '/bin/bash',
+      })
+      session.fireScreenFrame(screenFrame(1, ['remote prompt']))
+      expect(scrollback.scrollbackLayout.style.display).toBe('')
+      expect(scrollback.reservedHeaderHeightPx).toBe(0)
+      expect(tab.pane.querySelector('.live-unstructured .terminal-live-grid')).not.toBeNull()
+    } finally {
+      resolve(session)
+      teardown()
+    }
+  })
+
+  it('mounts no card until the open outlives the grace, then names the terminal being opened', async () => {
     // Promise.withResolvers needs ES2024 and this project targets ES2021.
     let resolve!: (s: SessionFake) => void
     const promise = new Promise<SessionFake>((done) => {
@@ -25425,28 +28101,9 @@ describe('a slow open states what it is doing in the pane (nocx-q9od5)', () => {
       expect(card).not.toBeNull()
       expect(card?.textContent).toContain('Opening your terminal')
       expect(card?.textContent).toContain('192.0.2.57')
-
-      // The backend's account of the work inside THIS call replaces the
-      // title and adds the numbers — the same words the Operations row uses.
-      clientFake._fireOperationRow({
-        callID: 7,
-        title: 'Copying the nocx helper',
-        done: 3_200_000,
-        total: 15_300_000,
-        machine: 'root@192.0.2.57',
-      })
-      expect(card?.textContent).toContain('Copying the nocx helper')
-      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
-
-      // A ROW ABOUT ANOTHER CALL IS NOT THIS PANE'S (somebody else's install).
-      clientFake._fireOperationRow({
-        callID: 99,
-        title: 'Copying the nocx helper',
-        done: 1,
-        total: 15_300_000,
-        machine: 'other@elsewhere',
-      })
-      expect(card?.textContent).toContain('3.2 MB of 15.3 MB')
+      expect(tab.pane.querySelector('.term-grid-row')).toBeNull()
+      const cursor = tab.pane.querySelector<HTMLElement>('.term-grid-cursor')
+      expect(cursor === null || cursor.hidden).toBe(true)
 
       // Cancel is the call's own withdrawal, not a second one.
       const button = card?.querySelector('button')
@@ -25523,6 +28180,310 @@ describe('a repeated block.closed reads the stored rows again', () => {
       reads[1](artifact('echo'))
       await Promise.all([first, second])
       await vi.waitFor(() => expect(rec.storedRows?.lines).toHaveLength(1))
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The method question a RECONNECT can raise (nocx-oalo1.25)
+//
+// On the first connection the ask arrives as the `open` refusal and the mount
+// loop raises the dialog. A press has no such round trip: the backend registers
+// the reopen, runs it, and reports the outcome on this channel. So the same
+// question arrives as the pane's shellFailure — and it must raise the same
+// dialog, or the person is left with a Retry button that asks forever, which is
+// exactly the state ALX-2046 measured.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('a reconnect whose own open needs the method answer', () => {
+  const askData = {
+    host: 'db.example.com:22',
+    fingerprint: 'SHA256:trusted',
+    helperAsk: true,
+    profileId: 'ssh:test:1',
+  }
+
+  /** The observation the backend sends after a press whose reopen found the
+   *  host's helper use unanswered: the release it came from, the offer it still
+   *  stands for, and the refusal the reopen produced. A failed shell carries no
+   *  session (there is none any more). The refusal is REPUBLISHED on every
+   *  later frame until a shell is adopted, under a new epoch each time — that
+   *  republication is what the identity exists for. */
+  function publishReopenRefused(client: ClientFake, content: TerminalContent, sequence = 1): void {
+    publishConnection(client, content, {
+      sessionId: undefined,
+      transport: { state: 'ended', cause: 'released', stateMs: 40 },
+      reconnect: { endsShells: 0 },
+      shellFailure: {
+        code: -32603,
+        message: 'nocx has not been told whether it may use its helper on db.example.com:22',
+        data: askData,
+        sequence,
+        retryable: false,
+      },
+    })
+  }
+
+  it('raises the same ask and presses again once the person has answered', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn().mockResolvedValue({ method: 'helper' })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      // The connection was released with nobody holding it: the offer stands,
+      // and pressing it runs the pane's own open again (the reported state).
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      const pressesBefore = client.dispatcher.call.mock.calls.filter(
+        ([method]) => method === 'pane.reconnect',
+      ).length
+
+      publishReopenRefused(client, content)
+
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      expect(onHelperConsentAsk.mock.calls[0]?.[0]).toEqual({
+        host: 'db.example.com:22',
+        fingerprint: 'SHA256:trusted',
+        profileId: 'ssh:test:1',
+        hostKey: null,
+      })
+      // THE ANSWER TURNS INTO THE PRESS, not into a message the person has to
+      // act on: the dialog recorded the host's method, and the same press is
+      // made again against a host that has now answered.
+      await vi.waitFor(() =>
+        expect(
+          client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect')
+            .length,
+        ).toBeGreaterThan(pressesBefore),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
+  // THE DEFECT THE FIRST CANDIDATE SHIPPED (ALX-2085 finding 1): every new
+  // connectionEpoch was read as a new question, and the pane republishes its
+  // retained refusal on every frame — a bind after the press included. So a
+  // dialog could come back in front of a shell the person had already answered
+  // for. The question belongs to the refusal, whose identity the backend mints.
+  it('does not ask again when the same refusal is republished under a new epoch', async () => {
+    const client = makeClient()
+    // A dialog nobody has answered yet: the person is still reading it when the
+    // pane binds again, which is the moment the second dialog used to appear.
+    const onHelperConsentAsk = vi.fn(() => new Promise<HelperConsentAnswer | null>(() => {}))
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      // The same refusal arrives twice more, under new epochs each time: the
+      // one open question must not become three dialogs.
+      publishReopenRefused(client, content)
+      publishReopenRefused(client, content)
+      await Promise.resolve()
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('asks again about a refusal the backend names for the first time', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn().mockResolvedValue(null)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      // The person closed the dialog. The next press refuses again — a NEW
+      // refusal with the same words, which is the case an identity by content
+      // could not tell apart and an epoch identity got wrong the other way.
+      await Promise.resolve()
+      publishReopenRefused(client, content, 2)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(2)
+    } finally {
+      teardown()
+    }
+  })
+
+  // ALX-2085 finding 2: the dialog outlives the refusal. The connection can
+  // come back and open shells while the person is still reading, and an answer
+  // that pressed then would take an action nobody agreed to.
+  it('does not press when the offer changed while the answer was pending', async () => {
+    const client = makeClient()
+    let answer: ((value: HelperConsentAnswer | null) => void) | null = null
+    const onHelperConsentAsk = vi.fn(
+      () => new Promise<HelperConsentAnswer | null>((resolve) => (answer = resolve)),
+    )
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        transport: { state: 'ended', cause: 'released', stateMs: 40 },
+        reconnect: { endsShells: 0 },
+      })
+      publishReopenRefused(client, content)
+      expect(onHelperConsentAsk).toHaveBeenCalledTimes(1)
+      const presses = (): number =>
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect').length
+      const before = presses()
+      // The shell this pane was waiting for is alive, and its transport has
+      // since stalled: the offer now ends two shells. The refusal is still on
+      // the frame — the backend keeps it until a replacement shell is adopted
+      // — so the question is still outstanding and only the offer moved.
+      publishConnection(client, content, {
+        sessionId: undefined,
+        transport: { state: 'stalled', stateMs: 45_000, plainShells: 2 },
+        reconnect: { endsShells: 2 },
+        shellFailure: {
+          code: -32603,
+          message: 'nocx has not been told whether it may use its helper on db.example.com:22',
+          data: askData,
+          sequence: 1,
+          retryable: false,
+        },
+      })
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      answer!({ method: 'helper' })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(presses()).toBe(before)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing about a shell failure that is not the method ask', async () => {
+    const client = makeClient()
+    const onHelperConsentAsk = vi.fn()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' }, hooks: { onHelperConsentAsk } },
+      client,
+    )
+    try {
+      publishConnection(client, content, {
+        sessionId: undefined,
+        transport: { state: 'connected', stateMs: 1000, plainShells: 1 },
+        reconnect: { endsShells: 0 },
+        shellFailure: {
+          code: -32001,
+          message: 'Unlock the vault',
+          data: { reason: 'vault-sealed' },
+          sequence: 1,
+          retryable: false,
+        },
+      })
+      await Promise.resolve()
+      expect(onHelperConsentAsk).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+describe('a slow content store never holds a running command (nocx-oalo1.6.17)', () => {
+  // THE CLAIM: a running command's output reaches its pane within a moment,
+  // and a content store that answers nothing does not hold it.
+  //
+  // The renderer's live path is the pane's own cell model — the command's
+  // screen arrives on the frame carrier and is painted in the running
+  // block's own container. The store is on the DURABLE half only: the
+  // attempt's bind, and the block's rows, which the backend names with
+  // block.grew and the renderer fetches afterwards (ADR-0078, ADR-0091).
+  //
+  // The submit here is a PERSON'S submit — Enter in the composer — so the
+  // renderer opens its ledger record and mints the token the runtime's fact
+  // echoes, and the bind the projection makes is the one this test holds.
+  // A shell-originated fact binds no record and would ask the store
+  // nothing, which is why the token is what this fixture is about.
+  it('paints a running command while the store answers nothing (nocx-oalo1.6.17)', async () => {
+    const client = makeClient()
+    const outstanding = (): Promise<never> => new Promise<never>(() => {})
+    const asked = new Set<string>()
+    client.call.mockImplementation((method: string) => {
+      asked.add(method)
+      if (method === 'ledger.bind' || method === 'ledger.get' || method === 'ledger.artifact') {
+        return outstanding()
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = lifecycleHandler(client)
+    const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+    const session = sessionOf(content)
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.insertText('make')
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-1',
+          state: 'open',
+          origin: 'app',
+          submitId: submitToken(client),
+          command: 'make',
+        },
+      })
+      // THE BLOCK'S ROWS ARE NAMED; the rows themselves are a further fetch
+      // (ledger.get then ledger.artifact), and this test holds that too.
+      const blockGrew = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'block.grew',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(blockGrew).toBeDefined()
+      blockGrew?.({ entryId: 'att-1' })
+
+      // THE STORE ANSWERED NOTHING: the bind and the block's own read were
+      // asked for and are still outstanding.
+      await vi.waitFor(() => expect(asked.has('ledger.bind')).toBe(true))
+      expect(asked.has('ledger.get')).toBe(true)
+
+      // AND THE COMMAND'S OUTPUT IS ON SCREEN: the frame carrier delivers the
+      // command's own screen, and the running block paints it.
+      session.fireScreenFrame(screenFrame(3, ['make', 'OUTPUT WHILE THE STORE IS STUCK']))
+      await vi.waitFor(() =>
+        expect(scrollback.terminalLiveContainer.textContent).toContain(
+          'OUTPUT WHILE THE STORE IS STUCK',
+        ),
+      )
+      const block = scrollback.blockManager.blockForAttempt('att-1')
+      expect(block).not.toBeNull()
+      expect(block?.storedRows).toBeUndefined()
+      expect(block?.el.contains(scrollback.terminalLiveContainer)).toBe(true)
     } finally {
       teardown()
     }

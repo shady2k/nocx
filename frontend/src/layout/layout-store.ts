@@ -31,6 +31,23 @@ const EMPTY: LayoutReadResult = {
   panes: [],
 }
 
+/** Where an ssh pane was opened FROM, beside the endpoint it applies at
+ *  (nocx-oalo1.9.2, carrying nocx-yrgxc).
+ *
+ *  IT TRAVELS WITH THE CREATE AND IS STORED, because the endpoint cannot
+ *  answer the question it is asked at restore: `deploy@srv-01:22` is one
+ *  string for a profile and for a hand-typed destination, `::1` and `[::1]`
+ *  are one host spelled twice, and two saved connections on one host told
+ *  apart by port are one string apart. A null field is a fact nobody stated —
+ *  an absent port is ssh's own default, not 0. */
+export interface PaneRoute {
+  /** The saved connection's id, or null when the pane was not opened from one. */
+  profileId: string | null
+  host: string | null
+  port: number | null
+  user: string | null
+}
+
 /** What a pane is opened as, minus the id the store mints. */
 export interface NewPane {
   kind: 'local' | 'ssh'
@@ -41,6 +58,10 @@ export interface NewPane {
    *  is opened — the cwd arrives from the session a round trip later, and
    *  there is no method that revises it until restore (nocx-l21ib) needs one. */
   cwd: string
+  /** Where the pane was opened from, when its opener knows. Absent for a local
+   *  pane entirely, and absent for an ssh pane whose opener knew no route — in
+   *  which case the four fields are stored null rather than guessed. */
+  route?: PaneRoute
 }
 
 /**
@@ -513,14 +534,20 @@ export class LayoutStore {
 }
 
 function paneFacts(id: string, pane: NewPane): PaneFacts {
+  const ssh = pane.kind === 'ssh'
   return {
     id,
     cwd: pane.cwd,
     kind: pane.kind,
     // An endpoint on a local pane is refused on the way in — the empty string
     // is a real value meaning the local machine, so there is nowhere honest
-    // to put it.
-    endpoint: pane.kind === 'ssh' ? pane.endpoint : null,
+    // to put it. The route and the profile follow the same rule for the same
+    // reason: they are ssh facts, and a local pane has none.
+    endpoint: ssh ? pane.endpoint : null,
+    profileId: ssh ? (pane.route?.profileId ?? null) : null,
+    sshHost: ssh ? (pane.route?.host ?? null) : null,
+    sshPort: ssh ? (pane.route?.port ?? null) : null,
+    sshUser: ssh ? (pane.route?.user ?? null) : null,
     // One pane fills its tab. A share below 1 arrives with the split
     // (nocx-8m2x6), which is where the second member comes from.
     sizeShare: 1,

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestFakeProcessChecks(t *testing.T) {
 func fakeDriver(t *testing.T, setup harnesstest.DriverSetup) harnesstest.Fixture {
 	t.Helper()
 	path := func(name string) string { return filepath.Join(setup.Dir, name) }
-	script := protocol.Script{EnvironmentFile: path("environment"), PIDFile: path("agent.pid"), PromptFile: path("prompt"), ResultFile: path("result"), HangFile: path("hang")}
+	script := protocol.Script{ProbeEnvironment: true, EnvironmentFile: path("environment"), PIDFile: path("agent.pid"), PromptFile: path("prompt"), ResultFile: path("result"), HangFile: path("hang")}
 	end := protocol.Step{Kind: protocol.StepEnd, Model: "fake-model", Usage: &protocol.Usage{InputTokens: 3, OutputTokens: 5, CacheReadTokens: 2}}
 	switch setup.Scenario {
 	case harnesstest.ModelPin:
@@ -45,6 +46,14 @@ func fakeDriver(t *testing.T, setup harnesstest.DriverSetup) harnesstest.Fixture
 		script.Steps = []protocol.Step{{Kind: protocol.StepAnswer, Text: "Hel"}, {Kind: protocol.StepGate}, {Kind: protocol.StepReasoning, Text: "thinking"}, {Kind: protocol.StepAnswer, Text: "lo"}, end}
 	case harnesstest.Tool, harnesstest.CancelTool, harnesstest.ParentTool:
 		script.Steps = []protocol.Step{{Kind: protocol.StepTool, Name: "probe", Arguments: map[string]any{"note": "hello"}}, end}
+	case harnesstest.Steering:
+		// The turn is held open after its first words, so the message is sent
+		// while it is genuinely running.
+		script.Gate = path("gate")
+		if err := syscall.Mkfifo(script.Gate, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script.Steps = []protocol.Step{{Kind: protocol.StepAnswer, Text: "Hel"}, {Kind: protocol.StepGate}, {Kind: protocol.StepEnd, Model: "fake-model"}}
 	case harnesstest.CancelStream:
 		script.Steps = []protocol.Step{{Kind: protocol.StepAnswer, Text: "Hel"}, {Kind: protocol.StepHang}}
 	case harnesstest.ParentIdle:
@@ -52,13 +61,27 @@ func fakeDriver(t *testing.T, setup harnesstest.DriverSetup) harnesstest.Fixture
 	case harnesstest.ParentStream:
 		script.Steps = []protocol.Step{{Kind: protocol.StepAnswer, Text: "Hel"}, {Kind: protocol.StepBridge}, {Kind: protocol.StepHang}}
 	case harnesstest.Failure:
-		script.Steps = []protocol.Step{{Kind: protocol.StepFail, Reason: "the provider is down"}}
+		script.Steps = []protocol.Step{{Kind: protocol.StepFail, Reason: "the provider is down", Model: "fake-model", Usage: end.Usage}}
 	}
 	waitFile := func(name string) {
 		waittest.WaitFor(t, "fixture "+name, func() bool { raw, err := os.ReadFile(path(name)); return err == nil && len(raw) > 0 })
 	}
+	var base harness.Base
+	if setup.Scenario == harnesstest.CancelTool {
+		gate := path("cancel-tool")
+		if err := syscall.Mkfifo(gate, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		base.Tools = func(context.Context, harness.SessionInfo) (harness.ToolSession, harness.ToolBridge, error) {
+			bridge := harness.ToolBridge{Command: []string{setup.ToolServerPath}, Env: []string{
+				"MCP_BLOCK=1", "MCP_BLOCKEDFILE=" + path("blocked"), "MCP_CANCEL_GATE=" + gate,
+				"MCP_PIDFILE=" + path("server.pid"), "NOCX_TEST_SECRET=bridge-only-secret",
+			}}
+			return &cancelToolSession{gate: gate}, bridge, nil
+		}
+	}
 	return harnesstest.Fixture{
-		Harness: fakeconnectortest.New(fakeconnectortest.Config{AgentPath: setup.AgentPath, Script: script}), Model: "fake-model", ToolName: "probe",
+		Harness: fakeconnectortest.New(fakeconnectortest.Config{AgentPath: setup.AgentPath, Script: script, Base: base}), Model: "fake-model", ToolName: "probe",
 		ChangeDefaultModel: func() string {
 			if err := os.WriteFile(script.DefaultModelFile, []byte("changed-model"), 0o600); err != nil {
 				t.Fatal(err)
@@ -114,10 +137,26 @@ func fakeDriver(t *testing.T, setup harnesstest.DriverSetup) harnesstest.Fixture
 	}
 }
 
+// cancelToolSession supplies the fixture endpoint's cancellation boundary.
+// Its server returns a cancelled result before the agent reports tool_finished.
+type cancelToolSession struct {
+	gate string
+	once sync.Once
+	err  error
+}
+
+func (*cancelToolSession) BeginTurn(harness.TurnAuthority) error { return nil }
+func (s *cancelToolSession) EndTurn(context.Context) error {
+	s.once.Do(func() { s.err = os.WriteFile(s.gate, []byte("cancel"), 0o600) })
+	return s.err
+}
+func (*cancelToolSession) Pending() bool                { return false }
+func (*cancelToolSession) Retire(context.Context) error { return nil }
+
 func TestProtocolCommandsAndResponse(t *testing.T) {
 	c := fakeconnectortest.New(fakeconnectortest.Config{})
 	defer func() { _ = c.Close(context.Background()) }()
-	codec := c.NewCodec(harness.SessionInfo{ConversationID: "conversation", Generation: 7})
+	codec := c.NewCodec(harness.SessionInfo{ConversationID: "conversation", Generation: 7}, harness.Launch{})
 	setup := codec.Setup()
 	if len(setup) != 1 || setup[0].Command.Name != "initialize" || setup[0].Prompt || setup[0].Check == nil {
 		t.Fatalf("setup: %+v", setup)
@@ -172,17 +211,32 @@ func TestProtocolCommandsAndResponse(t *testing.T) {
 	if err != nil || decoded.Response == nil || decoded.Response.Error != "rejected" || len(decoded.Events) != 0 {
 		t.Fatalf("response: %+v, %v", decoded, err)
 	}
-	if got := codec.CancelSequence(); len(got) != 1 || got[0].Name != "abort" {
+	// pi's order, and its answer: the queue is cleared first (the answer names
+	// what it dropped) and then the turn is aborted.
+	if got := codec.CancelSequence(); len(got) != 2 || got[0].Name != "clear_queue" || got[1].Name != "abort" {
 		t.Fatalf("cancel: %+v", got)
+	}
+	// The fixture decodes that answer the way pi's own does, so the actor's
+	// hand-back path is exercised without a real agent.
+	recovery, ok := codec.(harness.SteerRecovery)
+	if !ok {
+		t.Fatal("the fixture codec cannot read back what a cancel dropped")
+	}
+	dropped, ok := recovery.DroppedSteers(map[string]any{"steering": []any{"first", "second"}})
+	if !ok || len(dropped) != 2 || dropped[0] != "first" || dropped[1] != "second" {
+		t.Fatalf("dropped: %v, %v", dropped, ok)
+	}
+	if _, ok := recovery.DroppedSteers(map[string]any{"other": 1}); ok {
+		t.Fatal("an answer that names no queue reported dropped messages")
 	}
 }
 
 func TestCodecsArePerIncarnation(t *testing.T) {
 	c := fakeconnectortest.New(fakeconnectortest.Config{})
 	defer func() { _ = c.Close(context.Background()) }()
-	first := c.NewCodec(harness.SessionInfo{ConversationID: "one", Generation: 1})
-	second := c.NewCodec(harness.SessionInfo{ConversationID: "two", Generation: 2})
-	restarted := c.NewCodec(harness.SessionInfo{ConversationID: "one", Generation: 3})
+	first := c.NewCodec(harness.SessionInfo{ConversationID: "one", Generation: 1}, harness.Launch{})
+	second := c.NewCodec(harness.SessionInfo{ConversationID: "two", Generation: 2}, harness.Launch{})
+	restarted := c.NewCodec(harness.SessionInfo{ConversationID: "one", Generation: 3}, harness.Launch{})
 	if first == second || first == restarted || second == restarted {
 		t.Fatal("codec instances shared")
 	}

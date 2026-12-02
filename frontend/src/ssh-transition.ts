@@ -75,7 +75,7 @@ const FLAG_LETTERS: Record<string, true> = {
  * going somewhere and expects a shell, not running a remote command.
  */
 export function isInteractiveTransition(line: string): boolean {
-  return interactiveDestination(line) !== null
+  return interactiveLogin(line) !== null
 }
 
 /**
@@ -84,7 +84,7 @@ export function isInteractiveTransition(line: string): boolean {
  * is not an interactive transition.
  */
 export function extractDestination(line: string): string {
-  return interactiveDestination(line) ?? ''
+  return interactiveLogin(line)?.destination ?? ''
 }
 
 /**
@@ -98,7 +98,7 @@ export function extractDestination(line: string): string {
  * resolve, so the line is refused rather than classified. `~` is allowed: the
  * local shell expands it, so the spelling stays faithful.
  */
-function interactiveDestination(line: string): string | null {
+function interactiveLogin(line: string): { destination: string; options: string[] } | null {
   const trimmed = line.trim()
   if (trimmed === '') return null
   if (trimmed.includes('\n')) {
@@ -122,7 +122,7 @@ function interactiveDestination(line: string): string | null {
 
   // The refusal cascade. -L/-R are refused only when they build a
   // non-interactive session (with -N or -f); the rest are refused outright.
-  const { letters, positionals } = parsed
+  const { letters, positionals, options } = parsed
   if ((letters.has('L') || letters.has('R')) && (letters.has('N') || letters.has('f'))) return null
   if (letters.has('T')) return null // explicit no-PTY
   if (letters.has('N')) return null // no remote command, so no shell
@@ -134,13 +134,37 @@ function interactiveDestination(line: string): string | null {
 
   if (positionals.length === 0 || positionals[0] === '') return null
   if (positionals.length > 1) return null // a remote command follows the host
-  return positionals[0]
+  return { destination: positionals[0], options }
+}
+
+export interface TypedSSHPlan {
+  host: string
+  user?: string
+  typedOptions: string[]
+}
+
+/** Parse the shell syntax once. The backend decides which options can run
+ * through the hosted transport and which need the original line. */
+export function typedSSHPlan(line: string): TypedSSHPlan | null {
+  const login = interactiveLogin(line)
+  if (!login) return null
+  const { destination, options } = login
+  // An SSH URI carries its own argument structure and stays with OpenSSH.
+  const at = destination.lastIndexOf('@')
+  const host = at === -1 ? destination : destination.slice(at + 1)
+  if (host === '' || host.startsWith('-') || destination.includes('://')) return null
+  return {
+    host,
+    ...(at === -1 ? {} : { user: destination.slice(0, at) }),
+    typedOptions: options,
+  }
 }
 
 interface ParsedArgs {
   /** Every option letter seen, for the refusal cascade. */
   letters: Set<string>
   positionals: string[]
+  options: string[]
 }
 
 /** Walk the tokens after 'ssh' with getopt semantics: flags cluster, a
@@ -149,6 +173,7 @@ interface ParsedArgs {
 function parseOptions(tokens: string[]): ParsedArgs | null {
   const positionals: string[] = []
   const letters = new Set<string>()
+  const options: string[] = []
 
   for (let i = 1; i < tokens.length; i++) {
     const tok = tokens[i]
@@ -160,19 +185,22 @@ function parseOptions(tokens: string[]): ParsedArgs | null {
         const letter = tok[j]
         if (FLAG_LETTERS[letter]) {
           letters.add(letter)
+          options.push(`-${letter}`)
           j++
           continue
         }
         if (VALUE_LETTERS[letter]) {
           letters.add(letter)
-          if (tok.slice(j + 1).length === 0) {
+          let value = tok.slice(j + 1)
+          if (value.length === 0) {
             if (i + 1 >= tokens.length) {
               // A value-taking option with no value left: refuse rather than
               // guess what ssh would have done.
               return null
             }
-            i++ // the value is the next token
+            value = tokens[++i]
           }
+          options.push(`-${letter}${value}`)
           break
         }
         return null // unknown option
@@ -182,7 +210,7 @@ function parseOptions(tokens: string[]): ParsedArgs | null {
     positionals.push(tok)
   }
 
-  return { letters, positionals }
+  return { letters, positionals, options }
 }
 
 /**
@@ -195,7 +223,7 @@ function grammarIsClean(line: string): boolean {
   let i = 0
   while (i < line.length) {
     const c = line[i]
-    if (c === ' ' || c === '\t') {
+    if (/\s/.test(c)) {
       i++
       continue
     }

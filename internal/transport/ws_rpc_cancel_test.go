@@ -51,7 +51,7 @@ func cancelRig(t *testing.T) (*websocket.Conn, *cancelWatchingCompleter, string)
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	remote := newCancelWatchingCompleter()
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		logger,
 		reg,
 		// The ssh pane this stand opens is this machine's helper's

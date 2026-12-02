@@ -161,65 +161,6 @@ func TestInteractiveAuthAnswersAPasswordOnlyServerThroughTheConnectionPasswordAs
 	}
 }
 
-// TestKeepaliveReportsAFailingRoundThenEndsTheSessionLikeAnyOtherExit is
-// nocx-y6fh7 item 6's own proof.
-//
-// A fixture that answers EVERY unrecognised global request with a fast,
-// explicit "false" (serveGlobalRequests' default case, which every other
-// spawn test in this file already dials against) is NOT unresponsive as far
-// as the prober is concerned: x/crypto/ssh's SendRequest reports that as a
-// completed round trip, and ssh_keepalive.go's sendProbe reads only err,
-// never the reply's own boolean — measured by running this test against
-// that ordinary fixture first and finding every report said responsive=true.
-// silenceKeepalive is what actually produces silence: no Reply at all, which
-// is what makes the prober's own budget time out.
-//
-// Two facts, in the order the prober itself produces them:
-//
-//  1. the round that times out reports EventSessionLiveness{Responsive:
-//     false} on its way out (ssh_keepalive.go's errProbeSilent branch) — the
-//     non-terminal half, which has no exit to ride and needed the new wire
-//     event;
-//  2. the SAME branch then closes the connection itself, which ends this
-//     session's channel exactly as any other end does, and is reported
-//     through the SAME EventSessionExit path TestAChannelLostMidSession
-//     already proves, needing no change here at all.
-func TestKeepaliveReportsAFailingRoundThenEndsTheSessionLikeAnyOtherExit(t *testing.T) {
-	f := newSSHFixture(t, "pw", "cat")
-	f.silenceKeepalive()
-	stand := newSSHStand(t, f, &sshCoordinator{
-		password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.fingerprint(),
-	})
-	p := stand.spawnParams(t, proto.SSHModeRaw)
-	p.KeepaliveIntervalMS = 20
-	p.KeepaliveCountMax = 1
-
-	entry := stand.mustSpawn(t, p)
-	id := proto.HostSessionID{
-		Generation: proto.GenerationID(entry.HostSessionID.Generation),
-		Session:    entry.HostSessionID.Session,
-	}
-
-	live := stand.exits.waitLiveness(t, id)
-	if live.Responsive {
-		t.Fatalf("the first liveness report says responsive=true; want false, since this fixture answers no keepalive request at all")
-	}
-
-	exit := stand.exits.waitExit(t, id)
-	if exit.Status.Code != -1 {
-		t.Fatalf("exit code = %d, want -1: the connection was closed by the prober giving up, not by the far command exiting", exit.Status.Code)
-	}
-	// nocx-y6fh7 item 6, round 3: this exit must be distinguishable from the
-	// far side hanging up with no status at all (TestAChannelLostMidSession
-	// EndsTheSessionWithAStatus, which carries no cause and is unchanged) —
-	// the coordinator's ExitOutcome maps THIS one to Interrupted so the pane
-	// is offered the way back, and it can only do that if the wire names
-	// the cause.
-	if exit.Status.Cause != proto.ExitCauseKeepaliveLost {
-		t.Fatalf("exit cause = %q, want %q: a keepalive give-up is connection loss, not a bare exit", exit.Status.Cause, proto.ExitCauseKeepaliveLost)
-	}
-}
-
 // contains reports whether a recorded op list names op.
 func contains(ops []string, op string) bool {
 	for _, seen := range ops {
@@ -497,7 +438,7 @@ func TestAPaneReachesAHostBehindAJumpHost(t *testing.T) {
 		HostKeyFingerprint: target.fingerprint(),
 		Cols:               80,
 		Rows:               24,
-		DesiredMode:        proto.SSHModeRaw,
+		IntegrationMode:    proto.SSHModeRaw,
 	}
 
 	entry := stand.mustSpawn(t, params)
@@ -610,7 +551,7 @@ func TestSpawnSSHRefusesByNameWithAPairedSuccess(t *testing.T) {
 	})
 
 	t.Run("a pinned fingerprint that does not match", func(t *testing.T) {
-		run(t, string(proto.ProbeHostKeyChanged), func(p *proto.SSHSpawnParams, _ *sshCoordinator) func() {
+		run(t, proto.ErrCodeHostKeyPinMismatch, func(p *proto.SSHSpawnParams, _ *sshCoordinator) func() {
 			// The caller's OWN expectation, enforced before anything is
 			// authenticated: the coordinator's verdict says the key is the
 			// recorded one and the request pinned another value, so the two
@@ -653,8 +594,8 @@ func TestTheHostKeyRefusalCarriesTheEvidenceItRefusedOn(t *testing.T) {
 	p.HostKeyFingerprint = "SHA256:not-the-key-this-host-presents"
 
 	_, err := stand.spawn(t, p)
-	if got := refusalCode(err); got != string(proto.ProbeHostKeyChanged) {
-		t.Fatalf("answered %v (code %q), want host-key-changed", err, got)
+	if got := refusalCode(err); got != proto.ErrCodeHostKeyPinMismatch {
+		t.Fatalf("answered %v (code %q), want host-key-pin-mismatch", err, got)
 	}
 	details := refusalDetails(err)
 	if len(details) == 0 {

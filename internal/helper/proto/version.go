@@ -1,5 +1,7 @@
 package proto
 
+import "strconv"
+
 // Version is the protocol version the helper and the backend must agree on.
 // A hello carrying another version is refused with exit code 42 before the
 // helper writes anything to stdout (D5).
@@ -80,10 +82,10 @@ package proto
 // (nocx-50w7p.2's rationale, two generations on).
 //
 // This is 7 rather than 6 because the wire grew the NAMED PROBES and the lease
-// they run on: `lease`, `unlease`, `uname`, `home`, `sample-ports`,
+// they run on: `lease`, `unlease`, `uname`, `home`,
 // `completion` and `command-names` on the same `ssh` service (nocx-50w7p.9).
-// Seven ops added would each have been answerable as `unknown_op`, and the
-// bump is still taken because of what the SEVEN MEAN: they are the ops by which
+// The added ops would each have been answerable as `unknown_op`. The bump
+// marks a change in where probes run. With these ops,
 // every shell command the coordinator used to compose is now composed by the
 // helper from internal/remoteprobe. A coordinator speaking 6 has no ops to ask
 // these questions with and would fall back to its own dial — which is the state
@@ -192,7 +194,9 @@ package proto
 // hello in both directions, which is what makes the number the whole of the
 // compatibility story.
 // This is 15 rather than 14 because the wire grew keepalive: `session
-// .spawn-ssh.params` gained `keepaliveIntervalMs` and `keepaliveCountMax`,
+// .spawn-ssh.params` gained `keepaliveIntervalMs` and `keepaliveCountMax`
+// (the count max has since been retired with design §5.3, which replaced "N
+// missed intervals" with a fixed soft deadline; the interval stayed),
 // and the `session` service gained the `liveness` event (nocx-y6fh7 item 6).
 // The helper is the party holding the ssh connection since ADR-0057, so it
 // is the only party that can arm a prober against it at all — greenfield, so
@@ -350,4 +354,183 @@ package proto
 // switches on is part of this number, so the number moves: a 25-generation
 // that still recognised 9 would have no reason to refuse it, and two peers
 // disagreeing about the set is exactly what hello exists to catch.
-const Version = "26"
+//
+// This is 27 rather than 26 because the wire grew a CONNECTION vocabulary
+// (nocx-oalo1.5.3): the `connection` op, which answers which supervisor a
+// destination's shell will ride before any socket exists, and the
+// `connection-state` notification, which revises that supervisor's state for
+// the pane's whole life. The op is the half that degrades: a 26-helper answers
+// `unknown_op`, which a coordinator reads as "this machine's helper is older
+// than this app" — and that is exactly the refusal a coordinator needs, because
+// a pane with no connection state would be a blank head rather than a wrong
+// one. The event is the half that does not: a 26-coordinator has no handler for
+// a notification it did not expect, drops it, and loses no state it ever had.
+// The bump is taken anyway, and the freeze's own rule is why: a generation
+// whose closed set of events differs is a generation that disagrees about what
+// the wire carries, and hello is where that is decided rather than discovered.
+// Nothing has shipped at 26, so the two peers this fences are both ours; the
+// number moves now so that the generation after this one inherits a truthful
+// statement rather than a widened one.
+// This is 28 rather than 27 because the wire grew the RECONNECT's two halves
+// (nocx-oalo1.5.4): the `disconnect` op, which closes the connection a
+// destination rides so the shell that follows dials afresh rather than joining
+// a stalled flow, and a `reconnect` field on `session.spawn-ssh.params` that
+// asks for exactly that before the shell is opened.
+//
+// The FIELD is the half that cannot be added: both spawn shapes are
+// `additionalProperties: false`, so a 27-helper REJECTS a payload carrying
+// `reconnect` and answers `bad_params` — a sentence about a request that is
+// well-formed, spoken by a helper that is old. The op is the half that
+// degrades: a 27-helper answers `unknown_op`, which a coordinator reads as
+// "this machine's helper is older than this app" — and that refusal is the one
+// that stops a reconnect from becoming a second shell on a stalled connection.
+// Two peers that disagree refuse each other at hello in both directions, which
+// is what makes the number the whole of the compatibility story.
+// Version 29 adds hostKeyFingerprint to the frozen ssh.lease, ssh.open and
+// ssh.lane params, and the host-key-pin-mismatch refusal for an acquired connection
+// whose key differs from the caller's accepted key. A 28-helper rejects the
+// new params under additionalProperties:false, so peers must fence at hello.
+//
+// This is 30 rather than 29 because the wire grew the CONNECTION TABLE
+// (nocx-oalo1.6.2): the `connections` op, which subscribes a coordinator to
+// every connection this helper holds and answers them as a list, and a
+// `generation` field on the connection observation, which says which LINK the
+// observation is about.
+//
+// The op WOULD be the half that degrades — an older helper answers
+// `unknown_op`, which a coordinator reads as "this machine's helper is older
+// than this app" — but hello is what actually answers it: a 29-helper does not
+// admit a 30-coordinator, so the op-level refusal is the fallback for a
+// generation that ever grows an op without moving the number, not a path two
+// shipped peers take. The FIELD is the half that must be fenced: a
+// 29-coordinator is handed an event whose `additionalProperties: false` forbids
+// `generation` and refuses it, which would cost it every connection state it
+// has, not the one fact it did not ask for. A field on a frozen shape is the
+// half that must be fenced at hello, so the number moves; and the generation is
+// not derivable on the receiving side (a `reconnecting` overtaken by
+// `connected` reads as one `connected`), which is why the field has to exist at
+// all.
+//
+// This is 31 rather than 30 because the wire grew a SERVICE (nocx-oalo1.12.2):
+// `fs`, whose five read ops — `root`, `stat`, `list`, `canonical` and `read` —
+// are how a coordinator reads a host's filesystem through this helper instead
+// of opening SFTP on the connection itself (ADR-727g63tr, design §5.10). Every
+// op is one a 30-helper answers `unknown_op` to, and that is the half that
+// must not be misread: the refusal means "this machine's helper is older than
+// this app" — the same sentence every generation boundary states — and not
+// "this host refuses files", which is what a person would be told by a panel
+// that read the empty answer as a permission problem. The service is also the
+// closed set of ops a reader switches on, and two peers that disagree refuse
+// each other at hello in both directions, which is what makes the number the
+// whole of the compatibility story. Later expansions move this number again
+// because published generations keep their wire contracts.
+//
+// This is 32 rather than 31 because the wire grew the WRITE SESSION
+// (nocx-oalo1.12.3): `write-open`, `write`, `write-commit` and `write-abort` on
+// the same `fs` service, and with them the expectation a commit is checked
+// against and the outcome it answers. Four ops added would each have been
+// answerable as `unknown_op`, and the bump is taken anyway because of what they
+// mean together: a 31-helper has no conditional write at all, and a caller that
+// read an unchanged answer from it would be reading a refusal — "this machine's
+// helper is older than this app" — as "the file was fine to overwrite". The
+// other half is the SHAPE: an outcome carries `current` and a `version`, both
+// `additionalProperties: false` on their own terms, and a generation that never
+// answered an outcome would not be reaching for this one. Two peers that
+// disagree refuse each other at hello in both directions, which is what makes
+// the number the whole of the compatibility story.
+// This is 33 rather than 32 because the wire grew the WRITE-SESSION JOURNAL's
+// reader (nocx-oalo1.12.4): `inventory` on the same `fs` service, whose answer
+// names every temporary an earlier generation left behind and could not
+// delete. The op alone would have been answerable as `unknown_op` — a sentence
+// a coordinator reads as "this machine's helper is older than this app" — and
+// the bump is still taken, for the reason 32 took it: a generation whose closed
+// set of ops differs is a generation that disagrees about what the wire
+// carries, and hello is where that is decided rather than discovered. The
+// second half is the ANSWER's shape: `stranded` is a list whose empty case must
+// be `[]` and never `null`, and a 32-generation has no op to ask it with, so
+// there is no shape to misread — only a question that never gets asked, and a
+// coordinator that would then report a host whose leftovers it never saw.
+//
+// This is 34 rather than 33 because fs.stat now records the same object's
+// size and dev:ino. A ranged download must pin both before its first read:
+// matching only the lengths lets a replacement supply a different file.
+// `identity` is a required field on a frozen response, so hello must fence a
+// peer that cannot send or accept it. The next fs.watch extension moves the
+// number again (nocx-oalo1.12.10).
+//
+// This is 35 rather than 34 because the wire grew a SERVICE (nocx-oalo1.13.2):
+// `ports`, whose single `sample` op answers the listening sockets of the host
+// the helper is deployed to, read by that host's own tools. It is the far
+// helper's half of port discovery — the ladder and its parsers moved into
+// internal/portsprobe in .13.1, and this is the op a coordinator asks them
+// with.
+//
+// Every op of it is one a 34-helper answers `unknown_service` to — there is no
+// service by that name at all — and that is the half that must be read
+// correctly: the refusal says "this machine's helper is older than this app",
+// the same sentence every generation boundary states, and not "this host has
+// no ports", which is what a panel would be told by a reader that treated an
+// empty answer as an empty host. The states the op answers with are NOT a
+// refusal at all: a host with no port tool is `unavailable`, an ANSWER, so the
+// connection's helper axis stays `serving` and Git and Files keep working on
+// the same connection (design scenario 8). The number moves because a
+// generation whose closed set of services differs is a generation that
+// disagrees about what the wire carries, and hello is where that is decided
+// rather than discovered. The next expansion — `fs.watch` in .12.10 — moves it
+// again, by the same rule.
+//
+// "36" removes the named SSH port probe. The coordinator now samples TCP
+// listeners through the ports service on the connection's far helper.
+//
+// Version 37 adds fs.watch, fs.unwatch and fs.changed (nocx-oalo1.12.10).
+// A version 36 helper would reject the watch request as an unknown operation.
+// It also cannot send fs.changed. The hello handshake fences that generation
+// before a coordinator can subscribe and treat the missing change events as
+// a quiet directory.
+//
+// Version 38 carries the known_hosts refusal across this wire (nocx-oalo1.7.1).
+// A store that does not parse is answered by the coordinator with the code
+// `known-hosts-invalid` and the file and line in its details, and this
+// generation is the one that rebuilds it into ssh.ErrKnownHostsParse and so
+// fails the dial closed with no retry. A version 37 helper does not know that
+// code: it would forward the refusal as an ordinary failure, the carrier would
+// read it as a lost link, and a file nobody can read would be re-dialled until
+// somebody stopped it. The reverse direction alone is enough to move the
+// number by the rule the other comments state.
+//
+// Version 39 adds shellReady to the SSH connection event and table. An older
+// coordinator rejects the new field, and a coordinator waiting for it cannot
+// infer readiness from an older helper's plain-shell protection count.
+//
+// This is 40 rather than 39 because the session service grew an OP
+// (nocx-oalo1.8.7): `close-claimed-session`, which settles the spawn a durable
+// claim recorded by the idempotency key that claim was written under. A
+// 39-helper answers `unknown_op`, and that is the sentence a coordinator
+// already reads as "this machine's helper is older than this app" — the claim
+// is then left standing for a later start, which is the conservative answer
+// and the only one that cannot close somebody else's shell. The number moves
+// because a generation whose closed set of ops differs is a generation that
+// disagrees about what the wire carries, and the rule every bump above states
+// applies unchanged: the generation is published, installs land beside one
+// another, and hello — not discovery — is where the disagreement is settled.
+//
+// Version 41 adds `reused` to the spawn REPLY (nocx-oalo1.8.8). A spawn that
+// answers an idempotency key already held returns the session the first
+// attempt made, and a 40-helper omits the fact. A coordinator that reads the
+// omission as "fresh" would close a shell somebody is using when its own
+// attach failed; reading it as "reused" would leak a shell it had just
+// spawned. The field is optional on the wire and the reply says which it is,
+// which is why only a generation that knows the key can be trusted with the
+// rollback — hence the bump.
+// Version 42 adds the local helper's typed system SSH launch to spawn.
+const Version = "42"
+
+// FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
+const FirstLegacyUpdateVersion = 25
+
+// IsLegacyUpdateVersion bounds the frozen hello and close-session exchange.
+func IsLegacyUpdateVersion(version string) bool {
+	n, err := strconv.Atoi(version)
+	current, curErr := strconv.Atoi(Version)
+	return err == nil && curErr == nil && n >= FirstLegacyUpdateVersion && n < current && version == strconv.Itoa(n)
+}

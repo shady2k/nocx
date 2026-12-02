@@ -122,6 +122,10 @@ describe('StatusCard', () => {
     const body = rule![1]
     expect(body).toMatch(/margin-bottom:\s*0/)
     expect(body).toMatch(/border-radius:\s*0/)
+    // THE SEAM UNDER IT COMES BACK (nocx-61bl1): a band is attached to the
+    // content below, and with no bottom edge the card and the terminal ran
+    // together — a failed pane looked like a pane whose first line is red.
+    expect(body).toMatch(/border-bottom:\s*1px solid var\(--color-divider\)/)
     // The tone's leading edge is the one part of the frame that carries a
     // fact, so the band gives up the other three sides and never the left: a
     // `border:` shorthand here would drop the colour the tone rules set.

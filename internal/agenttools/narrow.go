@@ -1,13 +1,12 @@
 package agenttools
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/filesystem"
-	"github.com/shady2k/nocx/internal/filesystem/local"
 )
 
 // The effect ROW each general-purpose file tool's capability is bounded by.
@@ -27,17 +26,55 @@ const (
 	filesWriteRowEffect = content.EffectMutateReversible
 )
 
+// errNoFileBinding is why a file tool has no capability when the run carries no
+// HandleSource: nothing bound the pane's files to this run, and a constructor
+// cannot invent one. It is an error rather than a silent nil capability for the
+// reason every other constructor refusal is — the call must fail closed, and the
+// failure must say what is missing.
+var errNoFileBinding = errors.New("no file binding is bound to this run")
+
+// The five file tools act through the pane's OWN file binding: RunContext.Files
+// is the source each capability acquires a short-lived Handle from, so an SSH
+// pane reads and writes that server's files and a local pane reads this
+// machine's — with one implementation and no path by which the tool could name
+// the other (ADR-anntnxdj §5, stage 10).
+//
+// The one guarantee left is the constructor declining to construct: a run with
+// no Files source gets no capability at all. Refusing HERE is what makes "the
+// tool cannot exceed what it was given" true by the same mechanism the grant's
+// deadline uses (withinGrantLifetime). The pane's own host is reached through
+// the binding and nowhere else, so which machine a call acts on is a property
+// of the binding the transport minted for that pane's session — never of the
+// pane's kind, which is why this file no longer asks what it is.
+
 // narrowFilesRead is the files.read row's capability constructor. It receives
 // the resources resolved from this call and keeps only the path identities
 // that are also in the grant; other grant paths are not authority for this
 // call.
 func narrowFilesRead(grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
-	paths := resourceIDs(grant, resources, content.ResourcePath)
-	r, err := filesystem.NewScopedReaderWithExactFiles(context.Background(), local.New(), filesystemRoots(grant, filesReadRowEffect), paths)
-	if err != nil {
-		return nil, fmt.Errorf("narrow files.read: %w", err)
+	return narrowFilesQuery("files.read", grant, resources, runCtx)
+}
+
+// narrowFilesList and narrowFilesSearch are files.list's and files.search's
+// constructors, and they are files.read's: listing a directory and searching
+// its files are reads within the grant's paths, with the same exact-path
+// narrowing and the same refusal with no binding at all. One
+// constructor, so the three cannot drift into three answers about what a file
+// capability may reach.
+func narrowFilesList(grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
+	return narrowFilesQuery("files.list", grant, resources, runCtx)
+}
+
+func narrowFilesSearch(grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
+	return narrowFilesQuery("files.search", grant, resources, runCtx)
+}
+
+func narrowFilesQuery(tool string, grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
+	if runCtx.Files == nil {
+		return nil, fmt.Errorf("narrow %s: %w", tool, errNoFileBinding)
 	}
-	return r, nil
+	paths := resourceIDs(grant, resources, content.ResourcePath)
+	return filesystem.NewScopedReaderWithExactFiles(runCtx.Files, filesystemRoots(grant, filesReadRowEffect), paths), nil
 }
 
 // filesystemRoots is the containment scope the narrowed capability holds for
@@ -67,15 +104,17 @@ func filesystemRoots(grant content.Grant, effect content.Effect) []string {
 }
 
 func narrowFilesEdit(grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
-	paths := resourceIDs(grant, resources, content.ResourcePath)
-	editor, err := filesystem.NewScopedEditorWithExactFiles(context.Background(), local.New(), filesystemRoots(grant, filesWriteRowEffect), paths)
-	if err != nil {
-		return nil, fmt.Errorf("narrow files.edit: %w", err)
+	if runCtx.Files == nil {
+		return nil, fmt.Errorf("narrow files.edit: %w", errNoFileBinding)
 	}
-	return editor, nil
+	paths := resourceIDs(grant, resources, content.ResourcePath)
+	return filesystem.NewScopedEditorWithExactFiles(runCtx.Files, filesystemRoots(grant, filesWriteRowEffect), paths), nil
 }
 
 func narrowFilesCreate(grant content.Grant, resources []ResourceRef, runCtx RunContext) (Capability, error) {
+	if runCtx.Files == nil {
+		return nil, fmt.Errorf("narrow files.create: %w", errNoFileBinding)
+	}
 	// A new target cannot itself be canonicalized until it exists. Bind the
 	// capability to the existing parent directories of the resolved targets;
 	// ScopedEditor.Create canonicalizes that parent before writing.
@@ -84,11 +123,7 @@ func narrowFilesCreate(grant content.Grant, resources []ResourceRef, runCtx RunC
 	for _, path := range paths {
 		parents = append(parents, filepath.Dir(path))
 	}
-	editor, err := filesystem.NewScopedEditorWithExactParents(context.Background(), local.New(), filesystemRoots(grant, filesWriteRowEffect), parents)
-	if err != nil {
-		return nil, fmt.Errorf("narrow files.create: %w", err)
-	}
-	return editor, nil
+	return filesystem.NewScopedEditorWithExactParents(runCtx.Files, filesystemRoots(grant, filesWriteRowEffect), parents), nil
 }
 
 // narrowSession is the session.list and session.read constructor. The

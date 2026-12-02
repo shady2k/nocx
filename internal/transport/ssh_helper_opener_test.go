@@ -159,7 +159,7 @@ func TestAnSSHOpenWithNoHelperOpenerIsANamedRefusal(t *testing.T) {
 	reg := newRegWithStub(logger)
 	// No WithHelperSessionOpener: this machine has no helper, and that is the
 	// condition under test.
-	ws := NewWSServer(logger, reg, WithProfileResolver(&fakeResolver{
+	ws := newSSHTestServer(logger, reg, WithProfileResolver(&fakeResolver{
 		resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 			return "host.example.com", &ssh.ConnectConfig{User: "test", Port: 22}, nil
 		},

@@ -31,12 +31,21 @@ type TurnOrder struct {
 	// release for it.
 	slot chan struct{}
 
-	mu sync.Mutex
-	// declined is the first decline of this turn, and the sentence every
-	// call behind it is refused with. The first one stands: the later calls
-	// are refused because of it, and their own refusals must not overwrite
-	// what actually happened.
+	mu   sync.Mutex
+	tail <-chan struct{}
+	// declined is the first decline of this turn, and the sentence the calls
+	// QUEUED BEHIND IT AT THAT MOMENT are refused with. The first one stands:
+	// those calls are refused because of it, and their own refusals must not
+	// overwrite what actually happened.
 	declined *Declined
+	// declinedThrough is the arrival number of the last call that existed
+	// when declined was recorded. A call that arrives LATER is not covered:
+	// a person's message during a pending approval answered the calls they
+	// could see, and the model that reads the refusal and proposes again is
+	// asking a new question (ADR-anntnxdj decision 4).
+	declinedThrough uint64
+	// arrivals numbers this turn's calls in arrival order.
+	arrivals uint64
 }
 
 func newTurnOrder() *TurnOrder {
@@ -49,34 +58,105 @@ func newTurnOrder() *TurnOrder {
 // ends while waiting ends the wait: a queued call does not outlive the turn it
 // was queued in.
 func (o *TurnOrder) enter(ctx context.Context) (func(), *Declined, error) {
-	// An already-ended context whose turn is free takes the slot: the
-	// pipeline leaves such a call to its caller (the kernel's run lease ends
-	// the run context as an OUTCOME to record), and refusing it here would
-	// stop that record from being written. A context that ends while the
-	// call is QUEUED does stop the wait.
-	select {
-	case o.slot <- struct{}{}:
-	default:
-		select {
-		case o.slot <- struct{}{}:
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		}
+	reservation, finish := o.reserve()
+	release, declined, err := reservation.enter(ctx)
+	if err != nil {
+		finish()
+		return nil, nil, err
 	}
-	release := func() { <-o.slot }
-	o.mu.Lock()
-	declined := o.declined
-	o.mu.Unlock()
-	return release, declined, nil
+	return func() { release(); finish() }, declined, nil
 }
 
-// declinedBy records a person's no as this turn's answer for the calls behind
-// the one they declined.
+// turnReservation fixes arrival order without blocking the endpoint read loop.
+type turnReservation struct {
+	order    *TurnOrder
+	previous <-chan struct{}
+	// arrival is where this call stands in the turn's order of arrivals,
+	// which is what a decline recorded before it decides.
+	arrival uint64
+}
+
+func (o *TurnOrder) reserve() (*turnReservation, func()) {
+	o.mu.Lock()
+	o.arrivals++
+	arrival := o.arrivals
+	previous := o.tail
+	done := make(chan struct{})
+	o.tail = done
+	o.mu.Unlock()
+	var once sync.Once
+	finish := func() {
+		once.Do(func() {
+			// A cancelled queued call cannot release the call behind it past
+			// the still-running predecessor.
+			select {
+			case <-previous:
+				close(done)
+			default:
+				if previous == nil {
+					close(done)
+				} else {
+					go func() { <-previous; close(done) }()
+				}
+			}
+		})
+	}
+	return &turnReservation{order: o, previous: previous, arrival: arrival}, finish
+}
+
+func (r *turnReservation) enter(ctx context.Context) (func(), *Declined, error) {
+	if r.previous != nil {
+		select {
+		case <-r.previous:
+		default:
+			select {
+			case <-r.previous:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+	}
+	r.order.slot <- struct{}{}
+	r.order.mu.Lock()
+	declined := r.order.declined
+	if r.arrival > r.order.declinedThrough {
+		// This call arrived after the person answered: their message is not
+		// its answer.
+		declined = nil
+	}
+	r.order.mu.Unlock()
+	return func() { <-r.order.slot }, declined, nil
+}
+
+// declinedBy records a person's no as this turn's answer for the calls queued
+// behind the one they declined. It covers exactly the calls that had arrived
+// when the ANSWER settled — the cutoff the answer carries — so a call that
+// arrived between the settlement and this call is a new question and is asked
+// about like any other.
+//
+// A NEWER decline REPLACES the earlier one: the person has spoken again, and
+// their latest words are the answer the calls behind the newest declined call
+// are given. It is safe because the calls of the earlier batch have already
+// entered — the order serializes them — and `declinedThrough` only grows, so
+// nothing that was already refused changes its reason after the fact.
 func (o *TurnOrder) declinedBy(answer Declined) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.declined == nil {
-		refusal := answer
-		o.declined = &refusal
+	refusal := answer
+	o.declined = &refusal
+	through := answer.Through
+	if through > o.arrivals {
+		// A cutoff from another turn's order, or none at all: never wider than
+		// what this turn has actually accepted.
+		through = o.arrivals
 	}
+	o.declinedThrough = through
+}
+
+// ArrivalCutoff is how many calls this turn has accepted so far: the boundary
+// a person's answer covers, read at the moment it settles (ADR-anntnxdj §2).
+func (o *TurnOrder) ArrivalCutoff() uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.arrivals
 }

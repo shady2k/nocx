@@ -5,12 +5,20 @@ import { createUpdateController } from './update-controller'
 import { downloadProgressLabel } from './update-details'
 import { ToastHost } from './ui/toast'
 import { mountSidebar } from './sidebar'
+import { setActiveLocale } from './i18n/locale-model'
 
 const { logWarn } = vi.hoisted(() => ({ logWarn: vi.fn() }))
 vi.mock('./log', () => ({ log: { warn: logWarn } }))
 
 const NOTES = 'https://example.com/releases/2.0.0'
+const VERIFIED_PROTOCOL = { offerId: 'verified', helperProtocolImpact: 'matches' }
+const STABLE = {
+  ...VERIFIED_PROTOCOL,
+  channel: 'stable',
+  build: { commit: '', builtAt: '', number: '' },
+}
 afterEach(() => {
+  setActiveLocale('en')
   cleanup()
   document.body.replaceChildren()
 })
@@ -40,6 +48,72 @@ function mountIndicator(controller: ReturnType<typeof createUpdateController>) {
 }
 
 describe('shared update offer', () => {
+  const offer = (offerId: string, helperProtocolImpact: 'changes' | 'unknown' | 'matches') => ({
+    channel: 'nightly',
+    build: { commit: 'a'.repeat(40), builtAt: '', number: '' },
+    offerId,
+    helperProtocolImpact,
+  })
+
+  it.each(['Cancel', 'Escape'])('keeps the verified offer available after %s', async (action) => {
+    const apply = vi.fn().mockResolvedValue(undefined)
+    const controller = createUpdateController({ apply })
+    render(() => <ToastHost />)
+    controller.showAvailable('2.0.0', NOTES, offer('checked', 'changes'))
+
+    const installing = controller.apply()
+    expect(screen.getByText(/open terminal sessions will end/i)).toBeTruthy()
+    expect(apply).not.toHaveBeenCalled()
+    if (action === 'Cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    else fireEvent.keyDown(document, { key: 'Escape' })
+
+    await installing
+    expect(apply).not.toHaveBeenCalled()
+    expect(controller.state().kind).toBe('available')
+  })
+
+  it('localizes the unknown-protocol warning and cancel button in Russian', async () => {
+    setActiveLocale('ru')
+    const apply = vi.fn().mockResolvedValue(undefined)
+    const controller = createUpdateController({ apply })
+    render(() => <ToastHost />)
+    controller.showAvailable('2.0.0', NOTES, offer('checked', 'unknown'))
+
+    const installing = controller.apply()
+    expect(screen.getByText(/сеансы терминала могут завершиться/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+    await installing
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('requires fresh confirmation when a same-version check replaces the offer', async () => {
+    const apply = vi.fn().mockResolvedValue(undefined)
+    const controller = createUpdateController({ apply })
+    render(() => <ToastHost />)
+    controller.showAvailable('2.0.0', NOTES, offer('first', 'changes'))
+
+    const first = controller.apply()
+    await controller.apply() // Duplicate clicks share the decision already open.
+    controller.showAvailable('2.0.0', NOTES, offer('second', 'unknown'))
+    fireEvent.click(screen.getByRole('button', { name: 'Install update' }))
+    await first
+    expect(apply).not.toHaveBeenCalled()
+
+    const second = controller.apply()
+    expect(screen.getByText(/open terminal sessions may end/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Install update' }))
+    await second
+    expect(apply).toHaveBeenCalledExactlyOnceWith('second')
+  })
+
+  it('applies the checked offer directly when the helper protocol matches', async () => {
+    const apply = vi.fn().mockResolvedValue(undefined)
+    const controller = createUpdateController({ apply })
+    controller.showAvailable('2.0.0', NOTES, offer('matching', 'matches'))
+    await controller.apply()
+    expect(apply).toHaveBeenCalledExactlyOnceWith('matching')
+  })
+
   it.each(['throw', 'string'])('keeps held update retryable after a %s refusal', async (shape) => {
     const raw = 'stop failed /private/state Errno 5'
     const finish = vi
@@ -62,7 +136,7 @@ describe('shared update offer', () => {
     )
     expect(screen.getByRole('status').textContent).not.toMatch(/\/|Errno/)
     expect(logWarn).toHaveBeenCalledWith('update action failed', { error: raw })
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     expect(screen.getByRole('status').textContent).toContain('2.0.0 installed')
     fireEvent.click(screen.getByRole('button', { name: 'Close nocx' }))
@@ -75,11 +149,11 @@ describe('shared update offer', () => {
       const controller = createUpdateController({ finish: vi.fn() })
       render(() => <ToastHost />)
       mountIndicator(controller)
-      if (order === 'check-first') controller.showAvailable('2.0.1', NOTES)
+      if (order === 'check-first') controller.showAvailable('2.0.1', NOTES, STABLE)
       await controller.restore({
         getState: () => Promise.resolve({ HeldByOlderCoordinator: true, Version: '2.0.0' }),
       })
-      if (order === 'held-first') controller.showAvailable('2.0.1', NOTES)
+      if (order === 'held-first') controller.showAvailable('2.0.1', NOTES, STABLE)
       fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
       expect(screen.getByRole('status').textContent).toContain('2.0.0 installed')
       expect(screen.getByRole('status').textContent).toContain('closes open sessions')
@@ -116,7 +190,7 @@ describe('shared update offer', () => {
     render(() => <ToastHost />)
     const first = mountIndicator(controller)
     controller.showHeldByCoordinator('2.0.0')
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     first.handle.destroy()
     first.bar.remove()
     first.panel.remove()
@@ -140,7 +214,7 @@ describe('shared update offer', () => {
     const controller = createUpdateController({ finish })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     controller.showHeldByCoordinator('2.0.0')
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     fireEvent.click(screen.getByRole('button', { name: 'Close nocx' }))
@@ -324,7 +398,7 @@ describe('shared update offer', () => {
       const controller = createUpdateController({ apply })
       render(() => <ToastHost />)
       mountIndicator(controller)
-      controller.showAvailable('2.0.0', NOTES)
+      controller.showAvailable('2.0.0', NOTES, STABLE)
       if (route === 'indicator')
         fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
       fireEvent.click(
@@ -350,7 +424,7 @@ describe('shared update offer', () => {
       const controller = createUpdateController({ apply: vi.fn() })
       render(() => <ToastHost openUrl={open} />)
       mountIndicator(controller)
-      controller.showAvailable('2.0.0', NOTES)
+      controller.showAvailable('2.0.0', NOTES, STABLE)
       if (route === 'indicator')
         fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
       const link = screen.getByRole('link', { name: 'Release notes' })
@@ -373,20 +447,20 @@ describe('shared update offer', () => {
     const controller = createUpdateController({ apply: vi.fn() })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('2.0.0', NOTES)
+    controller.showAvailable('2.0.0', NOTES, STABLE)
     expect(screen.getAllByRole('button', { name: 'Install now' })).toHaveLength(1)
     expect(document.querySelectorAll('.ui-toast')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Later' }))
-    controller.showAvailable('2.0.0', NOTES)
+    controller.showAvailable('2.0.0', NOTES, STABLE)
     expect(document.querySelectorAll('.ui-toast')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     expect(screen.getAllByRole('button', { name: /^Install$/ })).toHaveLength(1)
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     expect(document.querySelectorAll('.ui-toast')).toHaveLength(1)
     expect(screen.getByRole('status').textContent).toContain('2.0.1')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
-    controller.showAvailable('2.0.1', NOTES)
-    controller.showAvailable('2.0.0', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
+    controller.showAvailable('2.0.0', NOTES, STABLE)
     expect(document.querySelectorAll('.ui-toast')).toHaveLength(0)
   })
 
@@ -402,12 +476,12 @@ describe('shared update offer', () => {
     const controller = createUpdateController({ apply, restart })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('2.0.0', NOTES)
+    controller.showAvailable('2.0.0', NOTES, STABLE)
     fireEvent.click(screen.getByRole('button', { name: 'Install now' }))
     expect(screen.getByRole('status').textContent).toContain('Downloading nocx 2.0.0')
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     await controller.apply()
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     expect(apply).toHaveBeenCalledTimes(1)
     expect(document.querySelectorAll('.ui-toast')).toHaveLength(1)
     resolve()
@@ -433,7 +507,7 @@ describe('shared update offer', () => {
         <ToastHost />
       </>
     ))
-    controller.showAvailable('2.0.0', NOTES)
+    controller.showAvailable('2.0.0', NOTES, STABLE)
     const first = mountIndicator(controller)
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     expect(screen.getByRole('status').textContent).toContain('2.0.0')
@@ -447,7 +521,7 @@ describe('shared update offer', () => {
     first.panel.remove()
     mountIndicator(controller)
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
-    controller.showAvailable('2.0.1', NOTES)
+    controller.showAvailable('2.0.1', NOTES, STABLE)
     await controller.apply()
     expect(apply).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
@@ -490,6 +564,7 @@ describe('a nightly offer names the build (nocx-vh2hr.1.5)', () => {
   const OFFERED = '60caa03d' + 'b'.repeat(32)
   const COMPARE = `https://github.com/shady2k/nocx/compare/${FROM}...${OFFERED}`
   const NIGHTLY = {
+    ...VERIFIED_PROTOCOL,
     channel: 'nightly',
     build: { commit: OFFERED, builtAt: '2026-10-30T07:50:35Z', number: '202610300750' },
   }
@@ -530,6 +605,7 @@ describe('a nightly offer names the build (nocx-vh2hr.1.5)', () => {
     render(() => <ToastHost />)
     mountIndicator(controller)
     controller.showAvailable('2.0.1', NOTES, {
+      ...VERIFIED_PROTOCOL,
       channel: 'stable',
       build: { commit: OFFERED, builtAt: '2026-10-30T07:50:35Z', number: '202610300750' },
     })
@@ -549,6 +625,7 @@ describe('a nightly offer names the build (nocx-vh2hr.1.5)', () => {
 
     const later = '70caa03d' + 'c'.repeat(32)
     controller.showAvailable('0.8.1', COMPARE, {
+      ...VERIFIED_PROTOCOL,
       channel: 'nightly',
       build: { commit: later, builtAt: '2026-10-31T07:50:35Z', number: '202610310750' },
     })
@@ -588,7 +665,7 @@ describe('the notice shows the download (nocx-vh2hr.1.15)', () => {
     const controller = createUpdateController({ apply, getState })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('0.9.0', '')
+    controller.showAvailable('0.9.0', '', STABLE)
 
     void controller.apply()
     await vi.waitFor(() => {
@@ -636,7 +713,7 @@ describe('the notice shows the download (nocx-vh2hr.1.15)', () => {
     const controller = createUpdateController({ apply, getState })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('0.9.0', '')
+    controller.showAvailable('0.9.0', '', STABLE)
     void controller.apply()
     await vi.waitFor(() => {
       expect(screen.getByRole('status').textContent).toContain('Downloading nocx 0.9.0')
@@ -651,7 +728,7 @@ describe('the notice shows the download (nocx-vh2hr.1.15)', () => {
     const controller = createUpdateController({ apply, getState })
     render(() => <ToastHost />)
     mountIndicator(controller)
-    controller.showAvailable('0.9.0', '')
+    controller.showAvailable('0.9.0', '', STABLE)
 
     await controller.apply()
     await vi.waitFor(() => {
@@ -682,6 +759,7 @@ describe('copy details on a failed update (nocx-vh2hr.1.16)', () => {
   const RAW =
     'update apply: download write: context deadline exceeded: /Users/ada/Library/Caches/nocx/update.zip'
   const OFFER = {
+    ...VERIFIED_PROTOCOL,
     channel: 'nightly',
     build: { commit: 'a'.repeat(40), builtAt: '2026-11-02T11:01:00Z', number: '202611021101' },
   }

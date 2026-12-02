@@ -111,7 +111,9 @@ var ErrCommandTooLong = errors.New("ssh: the remote command is longer than the b
 type RefusalReason string
 
 const (
-	ReasonNone                   RefusalReason = ""
+	ReasonNone RefusalReason = ""
+	// No authenticated host identity was available to authorise delivery.
+	ReasonHostKeyUnconfirmed     RefusalReason = "host-key-unconfirmed"
 	ReasonUnsupportedShell       RefusalReason = "unsupported-shell"
 	ReasonUnsupportedFishStartup RefusalReason = "unsupported-fish-startup"
 	ReasonNoSecureTemp           RefusalReason = "no-secure-temp"
@@ -439,12 +441,18 @@ type RemoteLauncher interface {
 type ConnectOption func(*ConnectConfig)
 
 type ConnectConfig struct {
-	User         string
-	Port         int
-	KeyFile      string
-	UseAgent     bool
-	AuthMethods  []gossh.AuthMethod
-	KeyExchanges []string
+	// HostConfigSnapshot is the oracle answer for a jump resolved as part of a pane open.
+	HostConfigSnapshot *HostConfig
+
+	// HostKeyFingerprint pins each acquired connection to the host identity
+	// approved for this operation, including reuse of a warm pooled connection.
+	HostKeyFingerprint string
+	User               string
+	Port               int
+	KeyFile            string
+	UseAgent           bool
+	AuthMethods        []gossh.AuthMethod
+	KeyExchanges       []string
 	// RemoteInstaller publishes the integration bundle on the far host, over
 	// the transport the carrier owns: this machine's helper since
 	// nocx-50w7p.15, which opens an sftp channel on the destination's pooled
@@ -470,16 +478,18 @@ type ConnectConfig struct {
 	// prompt. Nil means no channel.
 	RemoteLifecycle RemoteLifecycle
 
-	// DesiredMode is the resolved destination mode (auto|raw|script|helper,
-	// nocx-mlm7) stamped by the profile resolver. It is the open-time gate,
-	// read through profile.DesiredMode.DeliversScripts: auto (the default —
-	// ADR-0033), script, and empty (the direct-host default) publish the
-	// bundle and integrate; raw publishes nothing and opens a plain shell;
-	// helper does not integrate either, which is nocx-7k8ma. The transport
-	// also carries it verbatim to the open ack so the renderer sees the
-	// AXIS value — every mode must stay distinguishable from every other
-	// even where two of them gate integration the same way.
-	DesiredMode string
+	// IntegrationMode is the mode the HOST keeps (auto|raw|script|helper,
+	// ADR-727g63tr decision 1), stamped by the open path after a dial has seen
+	// the host key. It is the open-time gate, read through
+	// hostmode.Mode.DeliversScripts: auto (the default — ADR-0033), script, and
+	// empty (a local session, and the direct-host value before a dial answers)
+	// publish the bundle and integrate; raw publishes nothing and opens a plain
+	// shell; helper integrates too — the tiers are additive (§5.2). The
+	// transport also carries it verbatim to the open ack so the renderer sees
+	// the AXIS value — every mode must stay distinguishable from every other
+	// even where two of them gate integration the same way. A saved connection
+	// has no copy of it (ADR-727g63tr).
+	IntegrationMode string
 
 	// SessionID is the backend-assigned session ID (AD-7) for the session
 	// this connection serves. The launcher embeds it as NOCX_SESSION_ID;
@@ -584,17 +594,14 @@ type ConnectConfig struct {
 	// passphrase in the SecretStore.
 	JumpPassphraseSecretID credential.SecretID
 
-	// KeepaliveInterval controls how often the SSH keepalive probe
-	// ("keepalive@openssh.com") is sent on the connection. Zero disables
-	// keepalive. The profile stores this value in milliseconds; callers
-	// convert to a time.Duration before setting this field.
+	// KeepaliveInterval is the cadence the profile asks the connection's ONE
+	// prober to use, as milliseconds the profile stored and a Duration here.
+	// Zero means "no opinion", never "do not probe": the prober belongs to the
+	// helper's connection supervisor, and zero selects its own default
+	// (design §5.3 — a zero never means do not probe). The helper reads it to
+	// build spawn-ssh's keepaliveIntervalMs; no coordinator-side dial uses it,
+	// because a prober here would be a second one.
 	KeepaliveInterval time.Duration
-
-	// KeepaliveCountMax is the number of consecutive keepalive failures
-	// before the connection is considered dead and closed. Only meaningful
-	// when KeepaliveInterval > 0. Zero or negative means a single failure
-	// closes the connection.
-	KeepaliveCountMax int
 
 	// ReadyTimeout is the maximum time to wait for the SSH TCP dial and
 	// handshake to complete. Zero means use the default of 30 seconds.
@@ -609,6 +616,12 @@ type ConnectConfig struct {
 	// CredentialID identifies which credential this config was resolved from.
 	// Used by revocation to scope session matching by credential.
 	CredentialID string
+}
+
+// WithHostKeyPin requires the acquired connection to carry this host key.
+// An empty fingerprint leaves the operation unpinned.
+func WithHostKeyPin(fingerprint string) ConnectOption {
+	return func(c *ConnectConfig) { c.HostKeyFingerprint = fingerprint }
 }
 
 func WithUser(user string) ConnectOption {
@@ -630,14 +643,12 @@ func WithAgent() ConnectOption {
 	return func(c *ConnectConfig) { c.UseAgent = true }
 }
 
-// WithKeepalive sets the keepalive interval and consecutive-failure limit.
-// A zero interval disables keepalive. Negative countMax means a single
-// failure closes the connection.
-func WithKeepalive(interval time.Duration, countMax int) ConnectOption {
-	return func(c *ConnectConfig) {
-		c.KeepaliveInterval = interval
-		c.KeepaliveCountMax = countMax
-	}
+// WithKeepalive carries the profile's cadence onto the config, where the
+// helper reads it for the connection's one prober (KeepaliveInterval's own
+// note). A zero means no opinion and is carried as such rather than skipped:
+// the prober's default is the policy's to apply, not this option's.
+func WithKeepalive(interval time.Duration) ConnectOption {
+	return func(c *ConnectConfig) { c.KeepaliveInterval = interval }
 }
 
 // WithTimeout sets the connect timeout for the TCP dial and SSH handshake.
@@ -670,12 +681,12 @@ func WithRemoteLauncher(l RemoteLauncher) ConnectOption {
 	return func(c *ConnectConfig) { c.RemoteLauncher = l }
 }
 
-// WithDesiredMode sets the resolved destination mode (raw|script|helper,
-// nocx-mlm7), the open-time gate shellStartCommand consults: script (or
-// empty — the pre-mode default) publishes and integrates; raw and helper
-// open a plain shell and publish nothing.
-func WithDesiredMode(mode string) ConnectOption {
-	return func(c *ConnectConfig) { c.DesiredMode = mode }
+// WithIntegrationMode sets the mode the HOST keeps (ADR-727g63tr decision 1),
+// the open-time gate the spawn consults: script (or empty) publishes and
+// integrates, helper integrates too, and raw alone opens a plain shell and
+// writes nothing.
+func WithIntegrationMode(mode string) ConnectOption {
+	return func(c *ConnectConfig) { c.IntegrationMode = mode }
 }
 
 // WithShell pins the far shell the launcher must target, winning over the

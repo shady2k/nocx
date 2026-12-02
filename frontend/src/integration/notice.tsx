@@ -53,7 +53,6 @@ import { CloseIcon } from '../ui/icons'
 import { MarkerList, type MarkerListItem } from '../ui/marker-list'
 import { Stack } from '../ui/stack'
 import { StatusCard } from '../ui/status-card'
-import { Toolbar } from '../ui/toolbar'
 import { showToast } from '../ui/toast'
 import type { SessionIntegrationChanged } from '../generated/session.integrationChanged'
 import {
@@ -141,12 +140,22 @@ function IntegrationNotice(props: IntegrationNoticeProps): JSX.Element {
     <Show when={msg()} keyed>
       {(m) => (
         <>
+          {/* A BAND, AND THE ACTIONS IN THE CARD'S OWN SLOT (nocx-ygfkq).
+              The card heads the pane it is about, so it gives up its rounded
+              box and the air below it and reads as the pane's first strip.
+              The Toolbar that used to wrap the three actions is gone with it:
+              a Toolbar draws its own bottom edge and its own padding, which
+              inside the card's action slot put a second hairline under the
+              buttons — a border nobody drew on purpose, between two rows that
+              are one object. StatusCard's slot already lays actions out in a
+              row with the kit's gap. */}
           <StatusCard
+            band
             tone="warning"
             title={m.title}
             description={m.description}
             action={
-              <Toolbar ariaLabel="Shell integration">
+              <>
                 {/* The one action this card exists for: the remedy when
                     there is one, and what nocx knows when there is not. */}
                 <Button variant="primary" onClick={() => setOpen(true)}>
@@ -167,7 +176,7 @@ function IntegrationNotice(props: IntegrationNoticeProps): JSX.Element {
                 <IconButton ariaLabel="Dismiss" size="sm" onClick={() => props.onDismiss()}>
                   <CloseIcon />
                 </IconButton>
-              </Toolbar>
+              </>
             }
           />
           {/* One dialog, in the order a person reads it: what to do, then

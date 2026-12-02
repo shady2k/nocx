@@ -6,5 +6,11 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["sessionId"],
-  "properties": { "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" } }
+  "properties": {
+    "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+    "restoreLocal": {
+      "type": "boolean",
+      "description": "Cancel an accepted SSH open by ending the named remote session and restoring the local shell parked beneath it."
+    }
+  }
 }

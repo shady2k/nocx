@@ -25,9 +25,21 @@ from urllib.request import Request, urlopen
 from common import (ProofError, channel_pair, command, download_artifact,
                     is_dated_nightly, plain_version, read_pending, require, sha256,
                     verify_manifest)
-from controls import (ACTIVATE, FOCUS, REFUSE, Channel, Option, Rail, Reveal,
-                      channel_settled)
+from controls import (ACTIVATE, FOCUS, PRESS, REFUSE, UNREADABLE, Channel, Option,
+                      Rail, Reveal, channel_action, channel_settled)
 from transport import Relay
+
+
+def install_offered_update(desktop):
+    def visible(*controls):
+        return next((name for name in controls if desktop.named(name, "push button")), None)
+
+    desktop.click(wait_for("newer published update offer", lambda: visible("Install now", "Install")))
+    next_control = wait_for("install confirmation or restart",
+                            lambda: visible("Restart now", "Install update"))
+    if next_control == "Install update":
+        desktop.click(next_control)
+        wait_for("installed update restart control", lambda: visible("Restart now"))
 
 
 def wait_for(description, probe, timeout=120, describe=None):
@@ -339,18 +351,38 @@ class Desktop:
                          "from its sentence the tree reads " + " → ".join(roles))
 
     def select_channel(self, channel):
-        """Set the update channel through the shipped select, by its own value."""
+        """Set the update channel through the shipped select, by its own value.
+
+        The combo's value is read BEFORE it is touched, and the row is pressed
+        only when it differs. Pressing the row that is already the value is
+        not a no-op in WebKitGTK: the list closes without a change and the
+        combo then marks NO row SELECTED, so the value became unreadable by
+        the press that was supposed to confirm it. A release build starts on
+        the stable channel, so `--channel stable` pressed Stable every time
+        and could never read the value back (v0.9.0 post-release run
+        46758484795, `last reading: Stable | Nightly`, nocx-86e2f).
+        """
         label = {"nightly": "Nightly", "stable": "Stable"}[channel]
         self.click("Settings")
         self.click("Updates")
         combo = wait_for("Update channel", lambda: self.named("Update channel", "combo box"))
-        require(combo.queryAction().nActions > 0 and combo.queryAction().doAction(0),
-                "channel select did not accept its press")
-        # Every option is a menu item in the tree whether or not it is the
-        # value, so the row is addressed without requiring it to be on screen.
-        option = wait_for("the " + label + " option",
-                          lambda: self.named(label, "menu item", showing=False))
-        require(option.queryAction().doAction(0), label + " option refused selection")
+
+        def readable():
+            reading = self.channel()
+            if reading is None or channel_action(reading, channel) == UNREADABLE:
+                return None
+            return reading
+
+        reading = wait_for("the update channel to read its own value", readable,
+                           describe=lambda: (self.channel() or Channel()).describe())
+        if channel_action(reading, channel) == PRESS:
+            require(combo.queryAction().nActions > 0 and combo.queryAction().doAction(0),
+                    "channel select did not accept its press")
+            # Every option is a menu item in the tree whether or not it is the
+            # value, so the row is addressed without requiring it to be on screen.
+            option = wait_for("the " + label + " option",
+                              lambda: self.named(label, "menu item", showing=False))
+            require(option.queryAction().doAction(0), label + " option refused selection")
         self.wait_for_channel(channel)
         # About is the last row of the rail and starts below the fold.
         self.rail_click("About")
@@ -658,11 +690,7 @@ def run(args, evidence):
         relay.verify_live()
         relay.mode = "live"
         desktop.check()
-        wait_for("newer published nightly offer",
-                 lambda: desktop.named("Install now", "push button")
-                 or desktop.named("Install", "push button"))
-        desktop.click("Install now" if desktop.named("Install now", "push button") else "Install")
-        wait_for("installed update restart control", lambda: desktop.named("Restart now", "push button"))
+        install_offered_update(desktop)
         pending = read_pending(journal, install, {**after, "version": version})
         evidence["pendingBeforeRestart"] = pending
         require(sha256(install) == after["sha256"], "$APPIMAGE was not replaced")
@@ -828,8 +856,51 @@ def stable_status(tags, promoted=None):
                "lower": lower, "tags": list(tags)}
 
 
+def github_token():
+    """The token the step was handed, or "" when this run has none.
+
+    A runner's shared address is rate-limited without one: Nightly run
+    46429799017 read this list unauthenticated and GitHub answered `HTTP Error
+    403: rate limit exceeded`, which reads as a release set that does not exist
+    (nocx-32ebm). GH_TOKEN is what the workflow steps set and what `gh` uses
+    locally; GITHUB_TOKEN is the name a runner sets for itself.
+    """
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        token = os.environ.get(name, "").strip()
+        if not token:
+            continue
+        # A token is a header value, and a value carrying a newline or any other
+        # whitespace can append headers of its own (a split credential). Refuse
+        # it rather than send it; the value itself is never quoted, in the error
+        # or anywhere else, because the defect is precisely that it is a secret
+        # nobody validated.
+        if any(ord(character) < 0x20 or ord(character) == 0x7f
+               or character.isspace() for character in token):
+            raise ProofError("GH_TOKEN/GITHUB_TOKEN contains invalid header characters")
+        return token
+    return ""
+
+
+def release_list_request():
+    """The releases request, carrying the token only when there is one.
+
+    The token is registered as an UNREDIRECTED header: urllib copies `headers`
+    onto a request it follows a redirect with, and copies `unredirected_hdrs`
+    not at all, so a redirect aimed at another host cannot take the credential
+    with it. A local run without either variable keeps asking unauthenticated,
+    which is what it always did; the token is never printed.
+    """
+    request = Request(RELEASE_LIST,
+                      headers={"User-Agent": "nocx-update-proof",
+                               "Accept": "application/vnd.github+json"})
+    token = github_token()
+    if token:
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    return request
+
+
 def publication_status(channel="nightly", promoted=None):
-    request = Request(RELEASE_LIST, headers={"User-Agent": "nocx-update-proof"})
+    request = release_list_request()
     with urlopen(request, timeout=60) as response:
         releases = json.load(response)
     if channel == "stable":

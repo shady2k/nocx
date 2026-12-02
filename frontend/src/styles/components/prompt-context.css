@@ -68,17 +68,24 @@
 .ui-prompt-context[data-presentation='composer'] {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  /* NO FLEX GAP, deliberately (nocx-1el2h). A gap applies between EVERY pair
+     of children, and the host, its colon and the path are three adjacent
+     spans that read as one token: `dev@host : ~/repo` with two holes in it,
+     which is what the owner photographed. The parts that genuinely need air
+     carry it themselves, below. */
+  gap: 0;
   /* The key hints' register (composer-frame.css): mono, sm, dim. */
   font-family: var(--font-family-mono);
   font-size: var(--font-size-sm);
   color: var(--color-text-dim);
   line-height: var(--terminal-ui-line-height);
 }
-.ui-prompt-context[data-presentation='composer'] svg {
+/* The two icons the composer places itself — the folder before the line and
+   the branch after "on" — take the air the flex gap used to give them. */
+.ui-prompt-context[data-presentation='composer'] > svg {
   width: var(--icon-size-sm);
   height: var(--icon-size-sm);
-  margin-right: 0;
+  margin-right: var(--space-2);
 }
 .ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part[data-part='on'] {
   height: var(--icon-size-sm);
@@ -86,8 +93,52 @@
   margin-inline: var(--space-2);
 }
 
-/* Every part and icon of the composer's line in the same dim ink. */
-.ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part,
-.ui-prompt-context[data-presentation='composer'] svg {
+/* Every part and icon of the composer's line in the same dim ink — EXCEPT the
+   host, which is the one fact on the line that must not read as context
+   (nocx-1el2h). This selector used to take every part, and it came after the
+   host rules with the same specificity, so the strong host was repainted dim
+   and the pill's own colour never survived. */
+.ui-prompt-context[data-presentation='composer'] .ui-prompt-context__part:not([data-part='host']),
+.ui-prompt-context[data-presentation='composer'] > svg {
   color: var(--color-text-dim);
+}
+
+/* THE PATH IN THE COMPOSER steps up to `muted` (nocx-1el2h): `dim` was the
+   same ink as the key hints around it, and the directory a command will run
+   in is a fact, not a hint. */
+.ui-prompt-context[data-presentation='composer'][data-remote='true']
+  .ui-prompt-context__part[data-part='path'] {
+  color: var(--color-text-muted);
+}
+
+/* THE REMOTE HOST, IN THE COMPOSER: a pill, not a word (nocx-1el2h). The host
+   is the answer to "where does Enter go", and the one misread a terminal
+   cannot afford; an accent-washed pill with the server glyph reads as a place
+   before it is read as text. Tokens only — the wash is mixed against
+   `--color-accent`, so it follows every shipped theme. */
+.ui-prompt-context[data-presentation='composer']
+  .ui-prompt-context__part[data-part='host'][data-variant='pill'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0 var(--space-2);
+  border-radius: var(--control-radius-sm);
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.ui-prompt-context[data-presentation='composer']
+  .ui-prompt-context__part[data-part='host'][data-variant='pill']
+  > svg {
+  width: var(--icon-size-sm);
+  height: var(--icon-size-sm);
+  margin-right: 0;
+  color: var(--color-accent);
+}
+
+/* The colon belongs to the host it follows: it takes no air of its own and
+   inherits the muted ink the parts around it use. */
+.ui-prompt-context[data-presentation='composer'] .ui-prompt-context__colon {
+  color: var(--color-text-muted);
 }

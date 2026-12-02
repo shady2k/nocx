@@ -583,16 +583,22 @@ ci-full: ci-os-split ci-local-ssh-split ci ci-mac ci-backend ci-linux ci-fronten
 # (nocx-a62cl.14): a session watches its agent's exit and process group
 # through the kernel (lifecycle_linux.go waitid, lifecycle_darwin.go kqueue),
 # and the conformance suite reads process state the same per-platform way.
+# internal/filesystem/hostsvc joined with the fs service it serves through
+# internal/filesystem/local (nocx-oalo1.12.2): a read's identity is its
+# descriptor's dev:ino, which only a unix kernel numbers — identity_unix.go,
+# and identity_other.go answering emptiness rather than an identity. ci-os-split
+# noticed it, as it noticed internal/git above.
 OS_PKG_DIRS := cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
                internal/coordinator internal/desktopidentity \
-               internal/filesystem/local internal/git \
+               internal/filesystem/local internal/filesystem/hostsvc \
+               internal/git \
                internal/helper/endpoint internal/helper/fishchannel \
                internal/helper/session internal/lifecyclechannel \
                internal/loginshell internal/nativeports internal/procwatch \
                internal/pty internal/reveal internal/ssh/mux \
                internal/storage internal/update internal/vault/system \
                internal/peerpin internal/monoclock internal/emulator/ghostty/ghosttytest \
-               internal/harness internal/harness/harnesstest
+               internal/harness internal/harness/harnesstest internal/wakesource internal/helper/notices
 # One list owns both partitions; a second hand-kept regex can silently leave a
 # new OS package in the portable set even after OS_PKG_DIRS is corrected.
 os_pkg_empty :=
@@ -806,9 +812,10 @@ print-darwin-pkgs:
 # otherwise run in no job at all.
 LOCAL_SSH_TAG := nocx_local_ssh
 LOCAL_SSH_RE := ^//go:build.*nocx_local_ssh
-LOCAL_SSH_PKG_DIRS := cmd/nocx-helper internal/app internal/helper/session \
+LOCAL_SSH_PKG_DIRS := cmd/nocx-helper internal/app internal/helper/client internal/helper/session \
+                      internal/helper/notices internal/helper/sshconn \
                       internal/helper/sshdial internal/helper/sshsvc \
-                      internal/helper/tunnelchan internal/ssh
+                      internal/helper/tunnelchan internal/ssh internal/wakesource
 LOCAL_SSH_PKGS := $(addprefix ./,$(addsuffix /...,$(LOCAL_SSH_PKG_DIRS)))
 LOCAL_SSH_OS_PKGS := $(addprefix ./,$(addsuffix /...,$(filter $(OS_PKG_DIRS),$(LOCAL_SSH_PKG_DIRS))))
 LOCAL_SSH_PORTABLE_PKGS := $(filter-out $(LOCAL_SSH_OS_PKGS),$(LOCAL_SSH_PKGS))

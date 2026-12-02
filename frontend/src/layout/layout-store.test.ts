@@ -4,6 +4,7 @@ import { tabLabel } from './tab-label'
 import { isUuidv7 } from './uuid7'
 import type { LayoutClientLike, Replacement, PaneFacts } from './layout-client'
 import type { LayoutReadResult, Tab, Pane } from '../generated/layout.read'
+import { noRoute } from '../test-support/panes-fixtures'
 
 // The renderer's cache of a chain it does not own (nocx-isoph.4). What these
 // tests are about is the line between the two: the cache may hold what the
@@ -31,7 +32,7 @@ function tab(id: string, over: Partial<Tab> = {}): Tab {
 }
 
 function pane(id: string, tabId: string, over: Partial<Pane> = {}): Pane {
-  return { id, tabId, cwd: '', kind: 'local', endpoint: null, sizeShare: 1, ...over }
+  return { id, tabId, cwd: '', kind: 'local', endpoint: null, ...noRoute, sizeShare: 1, ...over }
 }
 
 function snapshot(over: Partial<LayoutReadResult> = {}): LayoutReadResult {
@@ -245,10 +246,52 @@ describe('LayoutStore', () => {
     expect(params).toMatchObject({
       id: opened.tabId,
       workspaceId: DEFAULT_WS,
-      firstPane: { id: opened.paneId, kind: 'local', endpoint: null, sizeShare: 1 },
+      // A LOCAL PANE CARRIES FOUR NULLS (nocx-oalo1.9.2): the saved connection
+      // and the route are ssh facts, and null rather than an omission is what
+      // the wire declares — the backend refuses a route on kind = local.
+      firstPane: {
+        id: opened.paneId,
+        kind: 'local',
+        endpoint: null,
+        profileId: null,
+        sshHost: null,
+        sshPort: null,
+        sshUser: null,
+        sizeShare: 1,
+      },
     })
     expect(store.tabs().map((t) => t.id)).toEqual([opened.tabId])
     expect(store.tabOf(opened.paneId)?.id).toBe(opened.tabId)
+  })
+
+  it('carries the saved connection and the route an ssh pane was opened at (nocx-oalo1.9.2)', async () => {
+    const client = fakeClient()
+    const store = new LayoutStore(client)
+    await store.load()
+
+    const opened = store.openTab({
+      kind: 'ssh',
+      endpoint: 'deploy@[::1]:2222',
+      cwd: '',
+      route: { profileId: 'profile-srv-01', host: '::1', port: 2222, user: 'deploy' },
+    })
+    await opened.created
+
+    const [, params] = client.calls.find(([m]) => m === 'tabs.create')!
+    expect(params).toMatchObject({
+      firstPane: {
+        id: opened.paneId,
+        kind: 'ssh',
+        endpoint: 'deploy@[::1]:2222',
+        // The route's own spelling of a bare IPv6 host, not the bracketed one
+        // the endpoint forces on it: that difference is the whole reason the
+        // route is a column rather than a parse (nocx-yrgxc).
+        profileId: 'profile-srv-01',
+        sshHost: '::1',
+        sshPort: 2222,
+        sshUser: 'deploy',
+      },
+    })
   })
 
   it('asks the store to seat a new tab after the active tab without computing a position', async () => {

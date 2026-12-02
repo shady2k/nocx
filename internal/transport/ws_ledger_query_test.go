@@ -299,7 +299,7 @@ func TestLedgerQuery_HostRungExcludesTheOtherMachine(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	db := newLedgerStore(t)
 	reg := newRegWithStub(logger)
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh pane is a helper's now (nocx-50w7p.5); this test's subject is
 		// the ledger's host rung, not the route, so the pane gets the helper
 		// route it has in production.

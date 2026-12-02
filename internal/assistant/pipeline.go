@@ -15,6 +15,7 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/shady2k/nocx/internal/agenttools"
@@ -34,12 +35,13 @@ import (
 // parse and the grant. A point that reads them reads what preparation
 // validated and what the tool will run with.
 type Call struct {
-	runID   string
-	attempt int
-	tool    string
-	callID  string
-	argHash string
-	facts   *callFacts
+	runID        string
+	attempt      int
+	tool         string
+	callID       string
+	agentCallKey string
+	argHash      string
+	facts        *callFacts
 }
 
 // callFacts is what preparation derived from one call. The pipeline builds it
@@ -212,7 +214,19 @@ type Answer interface{ answer() }
 type Approved struct{}
 
 // Declined refuses the call, and Reason is the person's own no.
-type Declined struct{ Reason string }
+//
+// Through is how many of the turn's calls had arrived when the person's answer
+// SETTLED — the cutoff, taken at that moment and carried here (ADR-anntnxdj §2).
+// Every call up to it is refused with Reason because it was queued behind the
+// one the person answered; a call that arrived later is a new question and is
+// not covered. It is a fact about the answer rather than a reading taken when
+// the pipeline gets round to it, because the two are different moments and the
+// calls that arrive in between belong to neither. Zero is an answer from a
+// caller with no turn to order.
+type Declined struct {
+	Reason  string
+	Through uint64
+}
 
 // Unanswered is an approver that could not put the question to anybody, or
 // whose answer never arrived. Err says what went wrong, when the approver knows.
@@ -436,11 +450,12 @@ func (p *Pipeline) runOrdered(invocation ToolInvocation, attempt int, callID str
 		return dispatchOutcome{}, err
 	}
 	call := Call{
-		runID:   invocation.RunContext.RunID,
-		attempt: attempt,
-		tool:    prepared.decl.Name,
-		callID:  callID,
-		argHash: canonicalArgHash(string(invocation.RawParams)),
+		runID:        invocation.RunContext.RunID,
+		attempt:      attempt,
+		tool:         prepared.decl.Name,
+		callID:       callID,
+		agentCallKey: invocation.AgentCallKey,
+		argHash:      canonicalArgHash(string(invocation.RawParams)),
 		facts: &callFacts{
 			decl:              prepared.decl,
 			args:              prepared.args,
@@ -510,6 +525,12 @@ func (p *Pipeline) runOrdered(invocation ToolInvocation, attempt int, callID str
 	// run is over. The refusal carries the context's own error, so a caller
 	// records it as the cancellation it is rather than as a tool failure.
 	if refusal := cancelled(ctx, call, enteredCancelled, "while the tool was running"); refusal != nil {
+		// An expired submission is a known product failure, not a caller
+		// abandoning the call. Nothing ran and no result may leave.
+		var lease *RunLeaseError
+		if errors.As(outcome.runErr, &lease) && lease.SubmissionExpired {
+			return outcome, lease
+		}
 		return dispatchOutcome{}, refusal
 	}
 	outbound := Outbound{Text: outcome.output, WasError: outcome.runErr != nil}

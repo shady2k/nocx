@@ -15,6 +15,7 @@ package content
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -22,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,55 +44,12 @@ import (
 
 func (s *sqliteContent) CreateSession(ctx context.Context, sess Session) error {
 	return s.run(ctx, func(ctx context.Context) error {
-		payload := struct {
-			Generation string `json:"generation,omitempty"`
-			Host       string `json:"host,omitempty"`
-			Account    string `json:"account,omitempty"`
-			// The route back (nocx-k6p18.30). omitempty on all three: a
-			// session with no route recorded writes the same payload it
-			// always did, so "no route" and "an older row" are one state
-			// rather than two that have to be told apart.
-			Pane          string `json:"pane,omitempty"`
-			Profile       string `json:"profile,omitempty"`
-			HelperCommand string `json:"helperCommand,omitempty"`
-			Fingerprint   string `json:"fingerprint,omitempty"`
-			// The coordinator's lifecycle cursor (ADR-0077), omitted when
-			// the binding records none — "no record" and "offset 0" are
-			// two states a re-adopt must tell apart.
-			LifecycleApplied *uint64 `json:"lifecycleApplied,omitempty"`
-		}{
-			Generation:       sess.Generation,
-			Host:             sess.Host,
-			Account:          sess.Account,
-			Pane:             sess.PaneID,
-			Profile:          sess.ProfileID,
-			HelperCommand:    sess.HelperCommand,
-			Fingerprint:      sess.Fingerprint,
-			LifecycleApplied: sess.LifecycleApplied,
-		}
-		raw, err := json.Marshal(payload)
+		raw, err := sessionPayload(sess)
 		if err != nil {
-			return fmt.Errorf("content: encode session metadata: %w", err)
+			return err
 		}
-		// THE DEFAULT WORKSPACE IS A FALLBACK ROW THIS REPOSITORY ALREADY
-		// WRITES, and it is written here for the same reason it is written in
-		// ensureSessionRecorded: sessions.workspace_id is a foreign key, the
-		// default workspace is a coordinator-side CONSTANT rather than
-		// something a person created, and on a fresh profile nothing has
-		// created its row yet. Without this, the first pane a new install
-		// opens fails on a FOREIGN KEY constraint — which nothing noticed
-		// while no open wrote a session row on that path (nocx-ie23r.3).
-		//
-		// Guarded on the default, deliberately. Any other workspace id came
-		// off the pane → tab → workspace chain, so its row exists by
-		// construction, and inserting one here would be this repository
-		// minting a workspace — which belongs to LayoutRepository (AD-8) and
-		// would turn a caller's typo into a new workspace.
 		if sess.WorkspaceID == DefaultWorkspaceID {
-			if _, werr := s.conn(ctx).ExecContext(ctx,
-				`INSERT INTO workspaces (id, name, created_at) VALUES (?, 'default', ?)
-				 ON CONFLICT(id) DO NOTHING`,
-				DefaultWorkspaceID, time.Now().UnixMilli()); werr != nil {
+			if werr := ensureDefaultWorkspace(ctx, s.conn(ctx)); werr != nil {
 				return werr
 			}
 		}
@@ -97,9 +57,225 @@ func (s *sqliteContent) CreateSession(ctx context.Context, sess Session) error {
 			`INSERT INTO sessions (id, workspace_id, started_at, payload) VALUES (?, ?, ?, ?)`,
 			// string(raw), not raw: `sessions` is STRICT and `payload` is
 			// TEXT, so a []byte binds as a BLOB and the constraint refuses it.
-			sess.ID, sess.WorkspaceID, time.Now().UnixMilli(), string(raw))
+			sess.ID, sess.WorkspaceID, time.Now().UnixMilli(), raw)
 		return err
 	})
+}
+
+// BindSpawnedSession records the session a spawn just produced and ends the
+// claim it was asked under, as ONE transaction (design §5.2, nocx-oalo1.8.3).
+//
+// IT IS THE HIDDEN CANDIDATE'S FIRST WRITE. A session the open order is
+// racing is spawned before anything knows whether it will be shown, and its
+// lifecycle leg starts the moment the spawn answers — so the row that leg's
+// frames are applied against has to exist before those frames, and this is the
+// one statement that writes it. PaneID stays empty here: the pane binding is
+// the WINNER's, and a candidate that never proves itself has no pane to name.
+//
+// A REPEAT IS IDEMPOTENT BY SESSION ID, not by the key: a row that already
+// exists is left alone — its lifecycle cursor is never reset and a pane it
+// already records is never overwritten — and the claim is still released,
+// because a claim whose session exists is over either way. That is what makes
+// a retried spawn (the same SID answered for the same key, or a later open
+// naming a session this coordinator already bound) safe to record twice.
+//
+// THE WORKSPACE COMES FROM THE CLAIM when the claim row is still there: it was
+// written by the open that resolved the pane's workspace, and re-deriving it
+// here would be a second answer to which workspace a session belongs to. A
+// binding completed after the claim is gone (recordHostedBinding's own call)
+// passes the workspace it was handed.
+func (s *sqliteContent) BindSpawnedSession(ctx context.Context, sess Session, claim string) error {
+	if sess.ID == "" {
+		return errors.New("content: a spawned session with no id cannot be bound")
+	}
+	return s.run(ctx, func(ctx context.Context) error {
+		raw, err := sessionPayload(sess)
+		if err != nil {
+			return err
+		}
+		tx, txEnd, err := s.beginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer txEnd.rollback()
+
+		workspace := sess.WorkspaceID
+		if claim != "" && claim != sess.ID {
+			var fromClaim string
+			err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM sessions WHERE id = ?`, claim).Scan(&fromClaim)
+			switch {
+			case err == nil:
+				workspace = fromClaim
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+		}
+		if workspace == "" {
+			// THE PANE IS THE OTHER ANSWER. A direct opener that never
+			// claimed has no workspace in hand, and the pane's own chain is
+			// where an open's workspace comes from in the first place.
+			err := tx.QueryRowContext(ctx,
+				`SELECT tabs.workspace_id FROM panes JOIN tabs ON tabs.id = panes.tab_id WHERE panes.id = ?`,
+				sess.PaneID).Scan(&workspace)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if workspace == "" {
+			workspace = DefaultWorkspaceID
+		}
+		if workspace == DefaultWorkspaceID {
+			if err := ensureDefaultWorkspace(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO sessions (id, workspace_id, started_at, payload) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(id) DO NOTHING`,
+			sess.ID, workspace, time.Now().UnixMilli(), raw); err != nil {
+			return err
+		}
+		// THE PANE IS COMPLETED, NEVER REWRITTEN. A hidden candidate has none;
+		// the winner's binding sets it; a row that already names a different
+		// pane belongs to whoever recorded it, and this call must not take it.
+		if sess.PaneID != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sessions SET payload = json_set(payload, '$.pane', ?)
+				  WHERE id = ? AND json_type(payload, '$.pane') IS NULL`,
+				sess.PaneID, sess.ID); err != nil {
+				return err
+			}
+		}
+		// Keep the winning session's alias in endpoint and its effective
+		// address in ssh_host for restore after profile deletion.
+		if route := sess.Route; sess.PaneID != "" && route != nil && route.ProfileID != "" && route.Host != "" {
+			var endpoint string
+			if route.Port > 0 {
+				host := strings.TrimSuffix(strings.TrimPrefix(route.Host, "["), "]")
+				endpoint = net.JoinHostPort(host, strconv.Itoa(route.Port))
+				if route.User != "" {
+					endpoint = route.User + "@" + endpoint
+				}
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE panes SET profile_id = ?, endpoint = COALESCE(NULLIF(?, ''), endpoint),
+				                  ssh_host = ?, ssh_port = NULLIF(?, 0), ssh_user = NULLIF(?, '')
+				  WHERE id = ? AND kind = 'ssh' AND closed_at IS NULL AND profile_id = ?
+				    AND EXISTS (SELECT 1 FROM sessions WHERE id = ?
+				                AND json_extract(payload, '$.pane') = panes.id
+				                AND json_extract(payload, '$.profile') = ?)`,
+				route.ProfileID, endpoint, cmp.Or(route.EffectiveHost, route.Host), route.Port, route.User, sess.PaneID, route.ProfileID, sess.ID, route.ProfileID); err != nil {
+				return err
+			}
+		}
+
+		// THE CLAIM'S CLOSING END, in the same transaction as the row that
+		// supersedes it: a crash between the two leaves both rather than
+		// neither, which is the direction a later cleanup can judge.
+		if claim != "" && claim != sess.ID {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, claim); err != nil {
+				return err
+			}
+		}
+		return txEnd.commit()
+	})
+}
+
+// SwapSessionPane moves a pane from one recorded session to another in one
+// transaction (design §5.2): the shell the pane showed loses the pane and
+// stays as the row its teardown removes, and the shell taking its place gains
+// it. Both rows must be exactly as expected — the old one naming this pane and
+// the new one naming none — or nothing is written and the caller keeps the
+// shell it has. A swap nobody could complete is a pane still on the plain
+// shell, never one bound to nothing.
+func (s *sqliteContent) SwapSessionPane(ctx context.Context, paneID, fromID, toID string) error {
+	if paneID == "" || fromID == "" || toID == "" || fromID == toID {
+		return fmt.Errorf("content: a pane swap needs one pane and two different sessions")
+	}
+	return s.run(ctx, func(ctx context.Context) error {
+		tx, txEnd, err := s.beginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer txEnd.rollback()
+		res, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET payload = json_remove(payload, '$.pane')
+			  WHERE id = ? AND json_extract(payload, '$.pane') = ?`,
+			fromID, paneID)
+		if err != nil {
+			return err
+		}
+		n, nerr := res.RowsAffected()
+		if nerr != nil {
+			return nerr
+		}
+		if n != 1 {
+			return fmt.Errorf("content: the pane %s is not recorded on the session being replaced", paneID)
+		}
+		res, err = tx.ExecContext(ctx,
+			`UPDATE sessions SET payload = json_set(payload, '$.pane', ?)
+			  WHERE id = ? AND json_type(payload, '$.pane') IS NULL`,
+			paneID, toID)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("content: the session %s records no binding this pane may take", toID)
+		}
+		return txEnd.commit()
+	})
+}
+
+// sessionPayload encodes one binding as the table's payload column. Moved out
+// of CreateSession when the hidden candidate became a second writer of the
+// same row shape: two encoders would be two shapes a re-adopt has to agree
+// about, and the cursor's omission is a decision each would have to remember.
+func sessionPayload(sess Session) (string, error) {
+	payload := struct {
+		Generation string `json:"generation,omitempty"`
+		Host       string `json:"host,omitempty"`
+		Account    string `json:"account,omitempty"`
+		// The route back (nocx-k6p18.30). omitempty on all three: a
+		// session with no route recorded writes the same payload it
+		// always did, so "no route" and "an older row" are one state
+		// rather than two that have to be told apart.
+		Pane          string `json:"pane,omitempty"`
+		Profile       string `json:"profile,omitempty"`
+		HelperCommand string `json:"helperCommand,omitempty"`
+		Fingerprint   string `json:"fingerprint,omitempty"`
+		// The complete route back (design §5.4), omitted when the open
+		// recorded none — "no route" and "an older row" stay one state.
+		Route *SessionRoute `json:"route,omitempty"`
+		// The install generation a durable spawn claim was written under
+		// (nocx-oalo1.8.7), omitted for every binding and for a claim whose
+		// coordinator could name none — "no generation" is a real state and
+		// is left to the age bound rather than guessed at.
+		ClaimGeneration string `json:"claimGeneration,omitempty"`
+		// The coordinator's lifecycle cursor (ADR-0077), omitted when
+		// the binding records none — "no record" and "offset 0" are
+		// two states a re-adopt must tell apart.
+		LifecycleApplied *uint64 `json:"lifecycleApplied,omitempty"`
+	}{
+		Generation:       sess.Generation,
+		ClaimGeneration:  sess.ClaimGeneration,
+		Host:             sess.Host,
+		Account:          sess.Account,
+		Pane:             sess.PaneID,
+		Profile:          sess.ProfileID,
+		HelperCommand:    sess.HelperCommand,
+		Fingerprint:      sess.Fingerprint,
+		Route:            sess.Route,
+		LifecycleApplied: sess.LifecycleApplied,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("content: encode session metadata: %w", err)
+	}
+	return string(raw), nil
 }
 
 // recordLifecycleApplied moves the binding's lifecycle cursor forward
@@ -1142,6 +1318,22 @@ func (s *sqliteContent) FinishExecution(ctx context.Context, executionID int64, 
 		// just FinishAgentRun. An ordinary command has no agent run and
 		// this is a no-op.
 		if err := sealTurnBody(ctx, tx, entryID); err != nil {
+			return err
+		}
+		return txEnd.commit()
+	})
+}
+
+// AbandonUnstarted closes only an intent that never acquired an execution.
+func (s *sqliteContent) AbandonUnstarted(ctx context.Context, entryID string, endedAt int64) error {
+	return s.run(ctx, func(ctx context.Context) error {
+		tx, txEnd, err := s.beginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer txEnd.rollback()
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET phase = 'closed', status = 'unknown', ended_at = ?
+			WHERE id = ? AND phase = 'open'`, endedAt, entryID); err != nil {
 			return err
 		}
 		return txEnd.commit()

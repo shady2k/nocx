@@ -29,6 +29,25 @@ const MODULE = /(?<![$\w])[\w.-]+(?:\/[\w.-]+)+\.mjs\b/g
 
 const referenced = (text) => [...text.matchAll(MODULE)].map((match) => match[0])
 
+test('CI cancels running checks only on pull requests', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  assert.match(
+    workflow,
+    /^concurrency:\n {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m,
+  )
+})
+
+test('each changed Go test pass in CI repeats five times', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const counts = [
+    ...workflow.matchAll(/node scripts\/changed-tests\.mjs run [^\n]*--count (\d+)\b/g),
+  ]
+  assert.deepEqual(
+    counts.map(([, count]) => Number(count)),
+    [5, 5, 5, 5, 5],
+  )
+})
+
 test('every module a workflow names exists in the tree', () => {
   const missing = []
   for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith('.yml'))) {
@@ -340,4 +359,33 @@ test('ci-mac runs the derived macOS-only selection, and ci-linux excludes it', (
   for (const name of select.replace(/^\^\(|\)\$$/g, '').split('|')) {
     assert.ok(!code.includes(name), `${name} is written in ci.yml; the selection has one owner`)
   }
+})
+
+test('CI runs the changed-spec repeat regression tests', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const runLines = workflow.split('\n').filter((line) => /^\s+run:/.test(line))
+  assert.ok(
+    runLines.some((line) =>
+      /\bnode --test\s+.*\bscripts\/repeat-changed-specs\.test\.mjs(?:\s|$)/.test(line),
+    ),
+    'no CI run line runs scripts/repeat-changed-specs.test.mjs',
+  )
+})
+
+test('changed e2e repeats follow the ordinary run on every chromium leg outside quarantine', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const job = workflow.slice(workflow.indexOf('  ci-e2e:'))
+  assert.match(job, /timeout-minutes: 90/)
+  assert.match(job, /shard: \[1, 2, 3, 4\]/)
+  assert.match(job, /PROJECT_TOTAL: 2\n\s+SHARD_TOTAL: 4/)
+  const repeatAt = job.indexOf('- name: Repeat the specs this pull request adds or changes')
+  assert.ok(job.indexOf('scripts/ci-run-logged.sh "e2e-') > -1)
+  assert.ok(repeatAt > job.indexOf('scripts/ci-run-logged.sh "e2e-'))
+  const step = job.slice(repeatAt, job.indexOf('\n\n', repeatAt))
+  assert.match(step, /matrix.project == 'chromium'/)
+  assert.match(step, /SHARD_NUMBER: \$\{\{ matrix.shard \}\}/)
+  assert.match(step, /SHARD_TOTAL: 4/)
+  assert.match(step, /REPEAT_SPECS: \$\{\{ needs.changes.outputs.e2e_specs \}\}/)
+  assert.match(step, /run: node scripts\/repeat-changed-specs.mjs/)
+  assert.doesNotMatch(step, /ci-run-logged|quarantine/)
 })

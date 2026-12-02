@@ -1625,63 +1625,6 @@ describe('overflow menu (P1-6)', () => {
 
     document.body.removeChild(container)
   })
-  it('loads a finished answer dump through the menu with its entry id', async () => {
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-    const seen: string[] = []
-    const dump = (entryId: string) => {
-      seen.push(entryId)
-      return Promise.resolve({
-        request: [{ text: 'request bytes', truncated: false }],
-        response: [],
-      })
-    }
-    const el = createCommandBlock(
-      'ask',
-      1,
-      'what happened?',
-      '~',
-      '',
-      '',
-      null,
-      null,
-      'settled',
-      () => container,
-      noopSelect,
-      freshStore(),
-      'shell',
-      undefined,
-      undefined,
-      'turn-entry-1',
-      dump,
-    )
-    el.dataset.turnState = 'success'
-    container.appendChild(el)
-
-    ;(el.querySelector('[data-block-actions]') as HTMLElement).click()
-    const item = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="block-actions-menu"] .ui-context-menu__item',
-      ),
-    ).find((button) => button.textContent === 'Show dump')
-    expect(item).toBeDefined()
-    item!.click()
-    await new Promise<void>((resolve) => queueMicrotask(resolve))
-
-    expect(seen).toEqual(['turn-entry-1'])
-    document.querySelector('[data-testid="block-actions-menu"]')?.remove()
-    document.querySelector('.nocx-dialog')?.remove()
-    document.body.removeChild(container)
-  })
-})
-
-describe('frozen block header highlighting', () => {
-  // The frozen header is highlighted by the same Shiki tokenizer as the live
-  // editor; the grammar loads asynchronously at module init, so wait for it.
-  beforeAll(async () => {
-    await shellHighlightReady
-  })
-
   it('highlights the frozen header with the same token classes as the live editor', () => {
     const container = document.createElement('div')
     const el = createCommandBlock(
@@ -2745,6 +2688,42 @@ describe('BlockManager.addAnswerBlock', () => {
     expect(h.el.textContent).not.toContain('sess-9bb9')
   })
 
+  it('draws a person\u2019s message in the seat they sent it, and the answer goes on below', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('what went wrong?', '/')
+    h.append('let me look')
+    h.steer('also check the second log')
+    h.append('line 3 is wrong')
+    // The message is between the prose written before it and the prose written
+    // after: one turn, one block, and the position in the flow is the claim
+    // about when the person spoke (ADR-anntnxdj decision 4).
+    expect(flowOf(h)).toEqual(['text:let me look', 'ui-person-message', 'text:line 3 is wrong'])
+    expect(h.el.querySelector('.ui-person-message__text')?.textContent).toBe(
+      'also check the second log',
+    )
+    // The label says whose words these are, so the line cannot be read as the
+    // answer's own.
+    expect(h.el.querySelector('.ui-person-message__label')?.textContent).toBe('You')
+  })
+
+  it('restates a message as waiting when the turn drops what its agent had queued', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('what is in the log?', '/')
+    h.append('let me look')
+    const line = h.steer('check the second log')
+    // Taken by the agent: the words are in this turn, unmarked.
+    expect(line.root.dataset.state).toBe('steered')
+    expect(line.root.querySelector('.ui-person-message__note')).toBeNull()
+    // The cancel dropped it: the SAME line says so — one line, one truth — and
+    // the run of prose above it is not disturbed.
+    line.markQueued()
+    expect(line.root.dataset.state).toBe('next_question')
+    expect(line.root.querySelector('.ui-person-message__note')?.textContent).toBe(
+      'asked when this answer ends',
+    )
+    expect(flowOf(h)).toEqual(['text:let me look', 'ui-person-message'])
+  })
+
   it('renders one child per call id, however many times the backend announces it', () => {
     const { manager } = newManager()
     const h = manager.addAnswerBlock('q', '/')
@@ -2763,6 +2742,28 @@ describe('BlockManager.addAnswerBlock', () => {
     // second time, so the same announcement arrives twice.
     h.toolCall(call)
     expect(flowOf(h)).toEqual(['call:files.read'])
+  })
+
+  it('renders distinct actions when the model reuses a call id', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    const first = {
+      callId: 'call_1',
+      actionEntryId: 'read-action',
+      tool: 'files.read',
+      effect: 'observe' as const,
+      opensBlock: false,
+    }
+    const second = {
+      ...first,
+      actionEntryId: 'edit-action',
+      tool: 'files.edit',
+      effect: 'mutate-reversible' as const,
+    }
+    h.toolCall(first)
+    h.toolCall(second)
+    h.toolCall(second)
+    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.edit'])
   })
 
   it('renders two calls when BOTH lack an id — an empty key is not an identity', () => {
@@ -2978,6 +2979,28 @@ describe('BlockManager.addAnswerBlock', () => {
     h.append('the answer')
     h.close('success')
     expect(h.el.querySelector('.cmd-answer-provenance')).toBeNull()
+  })
+
+  it.each([
+    [
+      { input: 104, output: 27, cacheRead: 40, cacheWrite: 8 },
+      '104 input · 27 output · 40 from cache',
+    ],
+    [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, '0 input · 0 output · 0 from cache'],
+  ])('shows stated usage facts, including zero counts', (usage, expected) => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.close('success', undefined, 'test-model', usage)
+    const row = h.el.querySelector('.cmd-agent-usage')
+    expect(row?.textContent).toBe(expected)
+    expect(row?.querySelector('.ui-meta')).not.toBeNull()
+  })
+
+  it('does not invent usage when the harness did not state any', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.close('success', undefined, 'test-model')
+    expect(h.el.querySelector('.cmd-agent-usage')).toBeNull()
   })
 
   it('clearAll removes answer blocks too', () => {

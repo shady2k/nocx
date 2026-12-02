@@ -18,6 +18,10 @@ import (
 // What a handler may touch is exactly these two methods — nothing reaches a
 // store the operation was not constructed with.
 type AgentService interface {
+	PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error
+	ConversationModel(ctx context.Context, conversationID, harnessID string) (string, error)
+	AgentChat(ctx context.Context, anchor, harnessID string) (content.AgentChat, error)
+	SetAgentChat(ctx context.Context, anchor, harnessID string, chat content.AgentChat) error
 	// CaptureFrame ingests one renderer-minted frame and returns the
 	// backend-minted frame id.
 	CaptureFrame(ctx context.Context, in content.CaptureFrame) (content.CaptureFrameResult, error)
@@ -38,9 +42,6 @@ type AgentService interface {
 	// is the run printing it, recorded on the block so a turn with more than
 	// one attempt can be read back one attempt at a time.
 	OpenProse(ctx context.Context, turnID string, runID int64) (content.ProseBlock, error)
-	// PriorTurns returns every agent turn before beforeEntryID in paneID,
-	// oldest first, with prose and ledger-derived tool lines already arranged.
-	PriorTurns(ctx context.Context, paneID, beforeEntryID string) ([]content.PriorTurn, error)
 	// SealProse seals one prose block's body: the boundary arrived (the next
 	// tool call) and nothing more may be appended to it.
 	SealProse(ctx context.Context, entryID string) error
@@ -52,6 +53,14 @@ type AgentService interface {
 	// every agent.runDelta notification. Passing it makes a retried delta a
 	// no-op rather than a duplicated paragraph in the answer (nocx-2f0f).
 	AppendRunDelta(ctx context.Context, artifactID string, seq int, body []byte) error
+	// SubmitSteer writes one person's message into the turn's order: a `text`
+	// child with `source` set to the person and its words as that child's body
+	// (nocx-a62cl.6.4). The words are complete, so the body is born sealed.
+	SubmitSteer(ctx context.Context, turnID string, runID int64, text string) (content.ProseBlock, error)
+	// SteerTarget answers what a message naming runID can still reach: the
+	// session its turn belongs to, and whether the run has closed
+	// (nocx-a62cl.6.1).
+	SteerTarget(ctx context.Context, runID int64) (content.SteerTarget, error)
 	// FrameText returns the referenced frame's durable text (its artifact
 	// body) — the context assembly for the ask (question + referenced
 	// frames, design §4.2).
@@ -79,6 +88,20 @@ func newAgentService(g *guard, db content.ContentDB) *agentService {
 type agentService struct {
 	guard  *guard
 	ledger content.LedgerRepository
+}
+
+func (s *agentService) PinConversationModel(ctx context.Context, conversationID, harnessID, model string) error {
+	if err := s.guard.check(); err != nil {
+		return err
+	}
+	return s.ledger.PinConversationModel(ctx, conversationID, harnessID, model)
+}
+
+func (s *agentService) ConversationModel(ctx context.Context, conversationID, harnessID string) (string, error) {
+	if err := s.guard.check(); err != nil {
+		return "", err
+	}
+	return s.ledger.ConversationModel(ctx, conversationID, harnessID)
 }
 
 func (s *agentService) CaptureFrame(ctx context.Context, in content.CaptureFrame) (content.CaptureFrameResult, error) {
@@ -116,18 +139,25 @@ func (s *agentService) OpenProse(ctx context.Context, turnID string, runID int64
 	return s.ledger.OpenProse(ctx, turnID, runID)
 }
 
-func (s *agentService) PriorTurns(ctx context.Context, paneID, beforeEntryID string) ([]content.PriorTurn, error) {
-	if err := s.guard.check(); err != nil {
-		return nil, err
-	}
-	return s.ledger.PriorTurns(ctx, paneID, beforeEntryID)
-}
-
 func (s *agentService) SealProse(ctx context.Context, entryID string) error {
 	if err := s.guard.check(); err != nil {
 		return err
 	}
 	return s.ledger.SealProse(ctx, entryID)
+}
+
+func (s *agentService) SteerTarget(ctx context.Context, runID int64) (content.SteerTarget, error) {
+	if err := s.guard.check(); err != nil {
+		return content.SteerTarget{}, err
+	}
+	return s.ledger.SteerTarget(ctx, runID)
+}
+
+func (s *agentService) SubmitSteer(ctx context.Context, turnID string, runID int64, text string) (content.ProseBlock, error) {
+	if err := s.guard.check(); err != nil {
+		return content.ProseBlock{}, err
+	}
+	return s.ledger.SubmitSteer(ctx, turnID, runID, text)
 }
 
 func (s *agentService) AppendRunDelta(ctx context.Context, artifactID string, seq int, body []byte) error {
@@ -168,4 +198,18 @@ func (s *agentService) FrameText(ctx context.Context, frameID string) (string, e
 		}
 	}
 	return "", content.ErrFrameNotFound
+}
+
+func (s *agentService) AgentChat(ctx context.Context, anchor, harnessID string) (content.AgentChat, error) {
+	if err := s.guard.check(); err != nil {
+		return content.AgentChat{}, err
+	}
+	return s.ledger.AgentChat(ctx, anchor, harnessID)
+}
+
+func (s *agentService) SetAgentChat(ctx context.Context, anchor, harnessID string, chat content.AgentChat) error {
+	if err := s.guard.check(); err != nil {
+		return err
+	}
+	return s.ledger.SetAgentChat(ctx, anchor, harnessID, chat)
 }

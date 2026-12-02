@@ -13,8 +13,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/transport/control"
 )
 
 func aStreamRow(text string) emulator.Row {
@@ -366,7 +369,7 @@ func TestOutputStartReplayMarkJoinsCurrentBlockAheadOfQueuedAttempt(t *testing.T
 	bs.mu.Lock()
 	awaitingReplay := current.awaitingOutputReplay
 	pending := len(current.preOutputStart)
-	queuedMark := bs.outputStartKnown[session.ID(sid)]
+	_, queuedMark := bs.outputStartMarks[session.ID(sid)]
 	bs.mu.Unlock()
 	if awaitingReplay || pending != 0 || queuedMark {
 		t.Fatalf("current replay state = awaiting %v, pending %d, queued mark %v", awaitingReplay, pending, queuedMark)
@@ -671,22 +674,66 @@ func TestBlockRowsQueuedEndWaitsForPriorInterval(t *testing.T) {
 	assertBlockSealed(t, db, second)
 }
 
-// TestBlockRowsUnknownAttemptOnNestedDomainClose_DoesNotStickTheQueue pins
-// nocx-2v80t.3.24: a nested domain that closes with an attempt still open —
-// the shell died before an authenticated fence could ever name it, exactly
-// what `exit` does to its own remote shell (nocx-mlyu, case 1 of the race it
-// measured: the start frame DOES reach the kernel sometimes) — used to leave
-// that attempt's block "current" in this stream forever. attemptFact had no
-// case for AttemptUnknown, and the transition reaches this stream through no
-// OTHER path (lifecyclepub's transitionsBelow: PublishAttemptClosed is the
-// only notice, because by the time the lane's own fact next derives, the
-// domain is gone and the lane has moved past this attempt). So every later
-// command in the session queued up behind a current that could never
-// close. Against a real sshd (nocxify-journey.spec.ts) the remote `exit`'s
-// start reached the kernel in every run measured for this bead.
+// observedRowsSubmission signals a frame's admission after the production
+// lane submission accepted it, not when its goroutine happened to start.
+type observedRowsSubmission struct {
+	control.Submission
+	admitted chan string
+	observe  *atomic.Bool
+}
+
+func (s observedRowsSubmission) TrySubmit(ctx context.Context, task control.Task) *control.Rejection {
+	observe := s.observe.Load()
+	if rejected := s.Submission.TrySubmit(ctx, task); rejected != nil {
+		return rejected
+	}
+	if observe {
+		s.admitted <- task.Key
+	}
+	return nil
+}
+
+func (s observedRowsSubmission) Shutdown() {
+	if shutdownable, ok := s.Submission.(control.Shutdownable); ok {
+		shutdownable.Shutdown()
+	}
+}
+
 func TestBlockRowsUnknownAttemptOnNestedDomainClose_DoesNotStickTheQueue(t *testing.T) {
-	e, pub, lane, h, sid, db := newLifecycleLedgerEnv(t, true)
-	e.ws.AttachBlockRows(session.ID(sid))
+	testBlockRowsExitWhileSubmitIsHeld(t, false)
+}
+
+func TestBlockRowsCompleteWithEarlyEndWhileSubmitIsHeld(t *testing.T) {
+	testBlockRowsExitWhileSubmitIsHeld(t, true)
+}
+
+func testBlockRowsExitWhileSubmitIsHeld(t *testing.T, completed bool) {
+	t.Helper()
+	db := newLedgerStore(t)
+	gate := newStoreGate()
+	admitted := make(chan string, 16)
+	var observe atomic.Bool
+	openDone := make(chan struct{})
+	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithSetup(t, &gatedLedgerDB{ContentDB: db, gate: gate}, func(ws *WSServer) {
+		ws.lifecycleSub = observedRowsSubmission{Submission: ws.lifecycleSub, admitted: admitted, observe: &observe}
+		ws.openStep = func(step string) {
+			if step == "done" {
+				close(openDone)
+			}
+		}
+	})
+	t.Cleanup(gate.open)
+	// The open handler replays lifecycle facts after its answer, and that
+	// replay submits through the same observed submission. A frame it admits
+	// would be read as this test's own Submit, so wait for the open to end
+	// before observing admissions.
+	select {
+	case <-openDone:
+	case <-time.After(wantWithin):
+		t.Fatal("initial open did not finish replaying lifecycle")
+	}
+	id := session.ID(sid)
+	e.ws.AttachBlockRows(id)
 
 	if err := pub.BindTransport("T2", noopPort{}); err != nil {
 		t.Fatalf("BindTransport T2: %v", err)
@@ -701,38 +748,175 @@ func TestBlockRowsUnknownAttemptOnNestedDomainClose_DoesNotStickTheQueue(t *test
 	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, h2, 1, lifecycleHelloEvt()))
 	ackEstablishmentFrom(t, pub, lane, h2, e.conn)
 
-	// The far shell's own `exit`: its start frame reaches the kernel and
-	// opens a block, but the shell that would report its completion is the
-	// one `exit` destroys.
-	exitAttempt := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
-		lifecycleSubmitParams(string(h2.Domain), "exit"), 41))
-	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, h2, 2, lifecycleStartEvt(nil, "exit")))
+	observe.Store(true)
+	waitAdmission := func(what string) {
+		t.Helper()
+		select {
+		case key := <-admitted:
+			if key != string(lane) {
+				t.Fatalf("%s queued for %q, want %q", what, key, lane)
+			}
+		case <-time.After(wantWithin):
+			t.Fatalf("%s did not enter the session's order", what)
+		}
+	}
+	queueFrame := func(transport lifecycle.TransportID, env lifecycle.Envelope) <-chan error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- pub.Ingest(t.Context(), transport, env) }()
+		waitAdmission(string(env.Event.Kind))
+		return done
+	}
+	waitFrame := func(what string, done <-chan error) {
+		t.Helper()
+		select {
+		case frameErr := <-done:
+			if frameErr != nil {
+				t.Fatalf("%s: %v", what, frameErr)
+			}
+		case <-time.After(wantWithin):
+			t.Fatalf("%s did not finish", what)
+		}
+	}
 
-	// The shell's own exit trap sends domain_closed before its process's own
-	// exit ends the channel (nocx-2v80t.3.22's measured ordering): the
-	// child's attempt goes Unknown through the kernel's ordinary close path,
-	// not through a transport loss.
-	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, h2, 3, lifecycle.Event{
-		Kind: lifecycle.KindDomainClosed, DomainClosed: &lifecycle.DomainClosedEvent{},
-	}))
-
-	// The parent reclaims the lane exactly as nocx.bash's own
-	// __nocx_prompt_command does once the nested launch returns.
-	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 3, lifecycle.Event{
+	command := "exit"
+	if completed {
+		command = "printf child"
+	}
+	exit := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(h2.Domain), command), 41))
+	waitAdmission("submit")
+	gate.waitEntered(t, "the child's Submit")
+	childShellID := lifecycle.AttemptID("child-shell-attempt")
+	start := queueFrame("T2", lifecycleEnv(lane, h2, 2, lifecycleStartEvt(&childShellID, command)))
+	if _, confirmed := e.ws.BlockRowsArrived(id, 0, 0, []emulator.Row{aStreamRow("child output")}, ""); confirmed {
+		t.Fatal("child output was confirmed while its Submit remained blocked")
+	}
+	closeDomain := lifecycle.Event{Kind: lifecycle.KindDomainClosed, DomainClosed: &lifecycle.DomainClosedEvent{}}
+	var terminal, domainEnd <-chan error
+	if completed {
+		fence := lifecycleFence(0x94)
+		e.ws.BlockIntervalEnded(id, fence, 1, []emulator.Row{aStreamRow("child screen")}, false)
+		// The rows carrier can already be past the child's boundary while
+		// Start and Complete are still waiting to project.
+		if _, confirmed := e.ws.BlockRowsArrived(id, 1, 0, []emulator.Row{aStreamRow("early parent row")}, ""); confirmed {
+			t.Fatal("the next interval's row was confirmed before its Start")
+		}
+		terminal = queueFrame("T2", lifecycleEnv(lane, h2, 3, lifecycleCompleteEvt(childShellID, 0, fence)))
+	} else {
+		terminal = queueFrame("T2", lifecycleEnv(lane, h2, 3, closeDomain))
+	}
+	if completed {
+		// After a complete-and-end, closing the child returns control to the parent.
+		domainEnd = queueFrame("T2", lifecycleEnv(lane, h2, 4, closeDomain))
+	}
+	activate := queueFrame("T", lifecycleEnv(lane, h, 3, lifecycle.Event{
 		Kind: lifecycle.KindDomainActivated, DomainActivated: &lifecycle.DomainActivatedEvent{},
 	}))
+	parentID := lifecycle.AttemptID("parent-shell-attempt")
+	parentStart := queueFrame("T", lifecycleEnv(lane, h, 4, lifecycleStartEvt(&parentID, "printf next")))
+	gate.open()
+	waitFrame("child Start", start)
+	waitFrame("child terminal frame", terminal)
+	if domainEnd != nil {
+		waitFrame("child domain close", domainEnd)
+	}
+	waitFrame("parent activation", activate)
+	waitFrame("parent Start", parentStart)
 
-	// Without the fix, exit's block is still "current" here, and this NEXT
-	// command's own end queues up behind it forever. With the fix, exit's
-	// block sealed the moment it went Unknown, so this one becomes current
-	// immediately and closes on its own fence like any ordinary command.
-	next := startsACommand(t, e, pub, lane, h, 4, "printf next")
 	nextFence := lifecycleFence(0x93)
-	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 5, lifecycleCompleteEvt(lifecycle.AttemptID(next), 0, nextFence)))
-	e.ws.BlockIntervalEnded(session.ID(sid), nextFence, 1, nil, false)
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 5, lifecycleCompleteEvt(parentID, 0, nextFence)))
+	parentEnd := uint64(1)
+	wantParentRows := []string{"parent output"}
+	if completed {
+		parentEnd = 2
+		wantParentRows = append([]string{"early parent row"}, wantParentRows...)
+	}
+	e.ws.BlockIntervalEnded(id, nextFence, parentEnd, []emulator.Row{aStreamRow("parent output")}, false)
 
-	assertBlockSealed(t, db, exitAttempt.ID)
-	assertBlockSealed(t, db, next)
+	wantStatus := content.EntryUnknown
+	wantRows := []string{"child output"}
+	if completed {
+		wantStatus = content.EntrySuccess
+		wantRows = append(wantRows, "child screen")
+	}
+	row, err := db.Ledger().Entry(t.Context(), exit.ID)
+	if err != nil || row == nil || row.Phase != content.PhaseClosed || row.Status != wantStatus {
+		t.Fatalf("child entry = %+v, %v, want closed/%s", row, err, wantStatus)
+	}
+	for _, want := range []struct {
+		id   string
+		rows []string
+	}{{exit.ID, wantRows}, {string(parentID), wantParentRows}} {
+		if n := blockRowsArtifactCount(t, db, want.id); n != 1 {
+			t.Fatalf("entry %s has %d block artifacts, want one", want.id, n)
+		}
+		assertBlockSealed(t, db, want.id)
+		var texts []string
+		for _, r := range streamRows(t, db, want.id) {
+			texts = append(texts, r.Text)
+		}
+		if !slices.Equal(texts, want.rows) {
+			t.Fatalf("entry %s contains %q, want %q", want.id, texts, want.rows)
+		}
+	}
+}
+
+func TestBlockRowsSubmitReservationDoesNotOpenAfterAnotherStart(t *testing.T) {
+	db := newLedgerStore(t)
+	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithStore(t, db)
+	gate := newStoreGate()
+	e.ws.blockRowsStore = &gatedBlockStore{LedgerRepository: db.Ledger(), gate: gate}
+	t.Cleanup(gate.open)
+	id := session.ID(sid)
+	e.ws.AttachBlockRows(id)
+
+	shellID := lifecycle.AttemptID("permitted-start")
+	done := make(chan error, 1)
+	go func() {
+		done <- pub.Ingest(t.Context(), "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(&shellID, "echo first")))
+	}()
+	gate.waitEntered(t, "the first command's OpenBlockOutput")
+
+	// The submit holds rows while the authenticated start is still absent.
+	// Finishing an unrelated store open must not promote the reservation.
+	e.ws.blockStream.reserveAttempt(id, "submit-not-started")
+	gate.open()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ingest first start: %v", err)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("the first start did not return")
+	}
+	select {
+	case <-gate.entered:
+		t.Fatal("the submit's reservation was promoted to a store open without a start")
+	default:
+	}
+}
+
+func TestBlockRowsUnknownReleasesSubmitReservation(t *testing.T) {
+	e, _, _, _, sid, _ := newLifecycleLedgerEnv(t, true)
+	id := session.ID(sid)
+	e.ws.AttachBlockRows(id)
+	bs := e.ws.blockStream
+	bs.reserveAttempt(id, "superseded-before-start")
+	if _, confirmed := e.ws.BlockRowsArrived(id, 0, 0, []emulator.Row{aStreamRow("before supersede")}, ""); confirmed {
+		t.Fatal("rows were confirmed before the command started")
+	}
+	bs.abandonAttempt(t.Context(), e.ws, id, "superseded-before-start")
+	got := awaitBlockClosed(t, e)
+	if got.EntryID != "superseded-before-start" || got.Kept {
+		t.Fatalf("block.closed = %+v, want the unstarted entry not kept", got)
+	}
+	bs.mu.Lock()
+	pending := len(bs.pending[id])
+	bs.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d batches still held for an entry that cannot start", pending)
+	}
 }
 
 // blockRowsArtifactCount is how many block-rows artifacts an entry carries —
@@ -970,41 +1154,38 @@ func TestBlockRowsClosingAppendFailureRetainsCurrentForRetry(t *testing.T) {
 	assertBlockSealed(t, db, second)
 }
 
-// If the authenticated open fact beats ledger persistence, rows must stay
-// unacknowledged until the bind retry opens the durable block. The helper has
-// no separate copy after confirmation, so acknowledging this interval while
-// current is nil would lose it permanently.
-func TestBlockRowsArrived_BeforeLedgerBindIsHeldUntilRetry(t *testing.T) {
+// Rows racing ahead of the authenticated Start stay unacknowledged until
+// Start opens the durable block and flushes them.
+func TestBlockRowsArrived_BeforeStartIsHeldUntilOpen(t *testing.T) {
 	e, pub, lane, h, sid, db := newLifecycleLedgerEnv(t, true)
 	var confirmed []uint64
 	e.ws.AttachBlockRowsWithConfirmation(session.ID(sid), func(upTo uint64) {
 		confirmed = append(confirmed, upTo)
 	})
 
-	const command = "printf before-bind"
+	const command = "printf before-start"
 	got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
 		lifecycleSubmitParams(string(h.Domain), command), 42))
-	e.ws.blockStream.openAttemptFor(context.Background(), e.ws, session.ID(sid), got.ID)
 	e.ws.blockStream.mu.Lock()
 	current := e.ws.blockStream.current[session.ID(sid)]
-	waiting := e.ws.blockStream.waiting[session.ID(sid)]
+	reserved := e.ws.blockStream.reserved[session.ID(sid)]
 	e.ws.blockStream.mu.Unlock()
-	if current != nil || waiting != got.ID {
-		t.Fatalf("pre-bind open state = current:%v waiting:%q, want no block and waiting for %q", current != nil, waiting, got.ID)
+	if current != nil || reserved != got.ID {
+		t.Fatalf("pre-start state = current:%v reserved:%q, want no block and a reservation for %q", current != nil, reserved, got.ID)
 	}
 
 	written, confirm := e.ws.BlockRowsArrived(session.ID(sid), 0, 0, []emulator.Row{
-		aStreamRow("before-bind"),
+		aStreamRow("before-start"),
 	}, "")
 	if confirm {
-		t.Fatalf("pre-bind rows were acknowledged through %d; the helper cannot replay them", written)
+		t.Fatalf("pre-start rows were acknowledged through %d; the helper cannot replay them", written)
 	}
 
 	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 3, lifecycleStartEvt(nil, command)))
 
 	kept := streamRows(t, db, got.ID)
-	if len(kept) != 1 || kept[0].Text != "before-bind" {
-		t.Fatalf("bind retry stored rows = %+v, want the held pre-bind row", kept)
+	if len(kept) != 1 || kept[0].Text != "before-start" {
+		t.Fatalf("Start stored rows = %+v, want the held pre-start row", kept)
 	}
 	// The held row sits at index 0, so the mark the helper may advance to is
 	// the exclusive end of what the store holds: 1.
@@ -2483,6 +2664,70 @@ func TestBlockClosed_EndsWithoutACompletionAreSaid(t *testing.T) {
 			t.Fatalf("block.closed = %+v, want entry %q not kept", got, sshID)
 		}
 	})
+}
+
+func TestBlockRowsEarlyOutputAnchorPrecedesStoredGrowth(t *testing.T) {
+	schema := loadSchema(t, "block.outputStart.schema.json")
+	e, pub, lane, h, sid, db := newLifecycleLedgerEnv(t, true)
+	id := session.ID(sid)
+	e.ws.AttachBlockRows(id)
+	gate := newStoreGate()
+	e.ws.blockRowsStore = &gatedBlockStore{LedgerRepository: db.Ledger(), gate: gate}
+	t.Cleanup(gate.open)
+
+	const command = "printf output"
+	submitted := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(h.Domain), command), 41))
+	done := make(chan error, 1)
+	go func() {
+		done <- pub.Ingest(t.Context(), "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(nil, command)))
+	}()
+	gate.waitEntered(t, "the authenticated Start's block open")
+
+	// The rows carrier is independent of the lifecycle frame. It can deliver
+	// the screen anchor and departed rows while Start still owns the open.
+	e.ws.BlockOutputStartRowWithAnchor(id, 20, proto.OutputStartScreenAnchor{
+		Row: 7, ScreenRevision: 12, BufferKind: "normal", BufferInstance: "1", Cols: 80, Rows: 24,
+	})
+	if up, ok := e.ws.BlockRowsArrived(id, 20, 0, []emulator.Row{aStreamRow("GET-001")}, ""); ok || up != 0 {
+		t.Fatalf("pending row = (%d, %v), want unconfirmed until the open", up, ok)
+	}
+	gate.open()
+	select {
+	case ingestErr := <-done:
+		if ingestErr != nil {
+			t.Fatalf("ingest Start: %v", ingestErr)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("Start did not finish after the open was released")
+	}
+
+	// Growth without the screen anchor releases every stored row into the
+	// running body, even when the painted live grid still shows that row.
+	raw, readErr := awaitFrame(e.conn, time.Now().Add(wantWithin), isAnyNotification("block.outputStart", "block.grew"))
+	if readErr != nil {
+		t.Fatalf("read anchor or growth: %v", readErr)
+	}
+	frame, ok := decodeFrame(raw)
+	if !ok {
+		t.Fatalf("invalid notification: %s", raw)
+	}
+	if frame.Method != "block.outputStart" {
+		t.Fatalf("first output notification = %s, want block.outputStart before block.grew", frame.Method)
+	}
+	validateJSON(t, schema, frame.Params, "cached block.outputStart params")
+	var anchor blockOutputStartParams
+	if err := json.Unmarshal(frame.Params, &anchor); err != nil {
+		t.Fatal(err)
+	}
+	if anchor.EntryID != submitted.ID || anchor.Row != 7 || anchor.FromRow != 20 || anchor.ScreenRevision != 12 {
+		t.Fatalf("wrong anchor for the started block: %+v", anchor)
+	}
+	readNotification(t, e.conn, "block.grew", wantWithin)
+	rows := streamRows(t, db, submitted.ID)
+	if len(rows) != 1 || rows[0].From != 20 || rows[0].Text != "GET-001" {
+		t.Fatalf("stored rows = %+v, want GET-001 once at row 20", rows)
+	}
 }
 
 func TestBlockOutputStart_OverTheWireConformsToContract(t *testing.T) {

@@ -146,9 +146,9 @@ func TestTheUpdateFailedToastCauseReachesTheWindowLog(t *testing.T) {
 	w := &WailsApp{
 		logger:     logger,
 		updater:    failingApplyUpdater{err: cause},
-		updateInfo: &update.UpdateInfo{Version: "0.8.1"},
+		updateInfo: &update.UpdateInfo{OfferID: "checked", Version: "0.8.1"},
 	}
-	if err := w.ApplyUpdate(); !errors.Is(err, cause) {
+	if err := w.ApplyUpdate("checked"); !errors.Is(err, cause) {
 		t.Fatalf("ApplyUpdate returned %v, want the cause it was given", err)
 	}
 

@@ -215,6 +215,37 @@ type Pane struct {
 	// Endpoint is the canonical user@host:port an ssh pane applies at; nil
 	// for a local pane.
 	Endpoint *string
+	// ProfileID names the saved connection this pane was opened from, when it
+	// was opened from one; nil for a local pane and for a destination typed by
+	// hand (nocx-oalo1.9.2, which carries nocx-yrgxc).
+	//
+	// IT IS A COLUMN BECAUSE THE ENDPOINT CANNOT ANSWER THE QUESTION. A restore
+	// used to re-derive the saved connection by matching the endpoint string
+	// against every profile's canonical identity, and that derivation is wrong
+	// in three ways nothing could notice: `::1` and `[::1]` are one host spelled
+	// twice, so a bare IPv6 address never matched its own profile; two profiles
+	// on one host distinguished by port are one string apart, so a pane could
+	// come back through the wrong one; and a profile that was deleted and made
+	// again silently re-bound a pane to whatever now shares the address. The
+	// id says which connection this was, and a nil says it was not one.
+	//
+	// A TOMBSTONE IS A REAL STATE the reader must handle: a pane whose profile
+	// has been deleted keeps its id (nothing nulls it — editing a profile is not
+	// this table's business), and the restore falls back to the route below
+	// rather than to any other profile sharing the address.
+	ProfileID *string
+	// SSHHost, SSHPort and SSHUser are the route this pane applies at, as the
+	// person gave it: the host they typed or the profile's own host, the port,
+	// and the account. They are stored BESIDE Endpoint rather than derived from
+	// it because parsing a canonical string back into a route is where the
+	// spelling of a bare IPv6 address and the difference between an omitted port
+	// and port 22 both get lost. Nil on a local pane, and nil where the pane was
+	// opened without that fact (an omitted user means the local account, an
+	// omitted port means ssh's own default) — never a zero value standing in for
+	// "unknown", because 0 is not a port.
+	SSHHost *string
+	SSHPort *int
+	SSHUser *string
 	// SizeShare is this pane's share of its tab's extent. Size is a property
 	// of the MEMBER, direction a property of the set (§5).
 	SizeShare float64

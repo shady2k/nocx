@@ -11,6 +11,39 @@ updated: 2026-07-20
 
 nocx is a local-first terminal that pairs a Ghostty-grade rendering engine with Tabby-style SSH ergonomics, delivered as a macOS desktop app for MVP. It is built as **one Go core** (PTY, SSH, session, config) decoupled over a WebSocket transport from a TypeScript frontend that paints the session runtime's screen frames with its own cell model and painter ([ADR-0072](decisions/0072-xterm-is-removed-first-and-the-interval-record-follows-the-cell-model.md); xterm.js, [ADR-0001](decisions/0001-xterm-js-as-vt-frontend.md), remains only as the invisible input layer until `nocx-zg3k3.8`), hosted by a **Wails v3** desktop shell that embeds the backend locally. The paradigm is **modular, layered, interface-first with dependency injection**: every module lives behind an interface, depends on abstractions, obeys SRP, and is wired at a single composition root — so any module is trivially replaceable and the same core can later serve a web target and a remote…
 
+## Solution strategy
+
+- **Two WebSocket planes.** Separate terminal data from typed control.
+  In practice: The binary plane carries only terminal frames and structured input. Raw PTY bytes and JSON stay outside it. JSON-RPC carries only typed control operations and facts. Bulk file uploads use a separate `POST /upload/{ticket}` route and require no new WebSocket `msg-type`.
+  Carried by: [AD-1](#architectural-decisions), [ADR-0036](decisions/0036-an-http-upload-route-beside-the-websocket.md), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md)
+- **One Go core.** Share the same Go core across targets.
+  In practice: Build the desktop backend, web server and remote helper from one Go codebase. Hosts embed or serve the core without reimplementing product logic.
+  Carried by: [AD-2](#architectural-decisions)
+- **Thin, replaceable Wails v3 shell.** Keep the desktop shell replaceable.
+  In practice: Wails handles windows, the WebView and OS integration only. Keep product logic portable and outside the shell.
+  Carried by: [AD-3](#architectural-decisions)
+- **One owner for SSH connection facts.** The backend owns connection facts and actions.
+  In practice: Build SSH on `golang.org/x/crypto/ssh` with a reference-counted connection pool. The backend connection manager behind `Carrier` alone owns connection actions and facts, including dialing, liveness, closing, exit cause and the panes that share a connection. Use `x/crypto/ssh` only inside the transport, except to read key formats. The client displays the backend's answers.
+  Carried by: [AD-4](#architectural-decisions), [ADR-ba6xet1b](decisions/ba6xet1b-a-connection-fact-has-one-owner.md)
+- **Two tiers of shell integration.** Keep baseline shell integration available without remote installation.
+  In practice: Tier A provides baseline OSC 7/133 integration wherever no helper is installed, with no remote installation. Tier B uses a cross-compiled Go helper installed with user consent. The helper owns the PTY and replaces Tier A delivery on that host, while baseline capabilities remain available without installation.
+  Carried by: [AD-5](#architectural-decisions)
+- **One owner for terminal state.** The session runtime owns terminal state.
+  In practice: The VT emulator in `sessionruntime` owns screen state, modes, live scrollback and typed observations. The renderer owns layout, painting, selection, accessibility and IME, with no second VT parser. Only the authenticated channel and process exit have authority over lifecycle and waves. Terminal bytes and the grid never have that authority.
+  Carried by: [AD-6](#architectural-decisions), [ADR-0024](decisions/0024-authenticated-shell-integration-channel.md), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md)
+- **Authoritative server session ID.** The server owns the authoritative session identity.
+  In practice: Each pane has one active PTY or SSH channel and may hold parked sessions beneath it. The server assigns the authoritative `sessionId` or adopts the ID assigned by the helper. Control operations run FIFO per session. Every operation has a catalog declaration with a finite lifetime. Closing revokes the ID before waiting for the process to exit.
+  Carried by: [AD-7](#architectural-decisions), [ADR-8eej3e66](decisions/8eej3e66-every-operation-is-catalogued-with-its-lifetime-and-busy-is-not-an-answer.md)
+- **Interfaces at boundaries and manual dependency injection.** Wire modules through interfaces in one composition root.
+  In practice: Modules depend only on interfaces and are wired by hand in one composition root. Express variation through an interface method or a caller-supplied policy, with no mode flags or `switch` branches inside implementations.
+  Carried by: [AD-8](#architectural-decisions)
+- **Recovery from one revision.** Recover from a consistent snapshot at one revision.
+  In practice: On attach or reconnect, the client receives consistent cards and a live frame at the same revision `R`, then changes after `R`. Recovery needs no raw-byte replay or screen reset.
+  Carried by: [AD-9](#architectural-decisions), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md)
+- **Bounded, fair delivery in three classes.** Bound delivery fairly per session and distinguish three delivery classes.
+  In practice: Apply limits and fairness per session. Ingest and ledger delivery are lossless and ordered, screen frames can coalesce, and effects are delivered at most once per `EffectID`. Only the helper's output window can discard old bytes, and the product explicitly reports the gap. An overflowing row stream ends the current block as `incomplete`.
+  Carried by: [AD-10](#architectural-decisions), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md), [ADR-0075](decisions/0075-an-overflowing-row-stream-ends-the-block-in-flight-incomplete.md)
+
 ## Component Diagram
 
 ```mermaid
@@ -138,6 +171,12 @@ to build its immutable cell snapshot. That intermediate data belongs to one
 `apply` call, not a cross-revision cache. A refused frame leaves the installed
 snapshot unchanged.
 
+The Ask composer uses the pane as the transcript anchor and the active chat as
+the assistant's conversation identity. Starting a new chat replaces that identity
+and preserves the terminal transcript. The first answer text establishes the
+conversation's model pin, as specified in
+[ADR-96sxxacd](decisions/96sxxacd-the-ask-composer-can-start-a-new-chat.md).
+
 ## Architectural Decisions
 
 All decisions below are **[ADOPTED]**. Each carries stable IDs; do not re-litigate.
@@ -178,6 +217,7 @@ All decisions below are **[ADOPTED]**. Each carries stable IDs; do not re-litiga
 - Prevents: a spawn-`ssh` MVP that would need rewriting for the Phase-2 vault/profiles.
 - Rule: SSH sits behind a clean interface; validate a destination before any `ssh -G` or connection-resolution subprocess can parse it; honor `~/.ssh/config` via a config parser (e.g. `kevinburke/ssh_config`); SFTP via `pkg/sftp` later; the vault injects credentials through this library. The `ssh` module owns a **ref-counted `ssh.Client` connection pool** keyed by host+identity: channels multiplex over one connection, and the connection closes with the last tab that references it — preserving connection reuse and Phase-2 vault credential caching.
 - **A fact about a connection has one owner, and a check refuses a second** ([ADR-ba6xet1b](decisions/ba6xet1b-a-connection-fact-has-one-owner.md), `nocx-oalo1.3.4`). The dial, the liveness, the closing, the exit cause, the identity and the panes that share a connection are the backend connection manager's answers, behind the `Carrier` interface (ADR-akhhb098, [design §5.1](../.internal/specs/2026-11-06-ssh-foundation-design.md)); no package outside the transport speaks `x/crypto/ssh` except to read a key format, and the renderer draws the backend's answer rather than deciding, opening or reconnecting. `.githooks/check-connection-owners.mjs` enforces the Go half against a baseline that may only shrink, and `npm run lint` the renderer's: `frontend/lint-fixtures/connection-owners.mjs` refuses a new place in `frontend/src` that matches an error's or a refusal's text, subscribes to a connection notification, opens or reconnects a session, or mints a loss, against a baseline that may only shrink too (`nocx-oalo1.3.5`).
+- **A healthy connection may carry one offer that is not a failure** (`nocx-oalo1.8.4`, [ADR-bdq2sbjy](decisions/bdq2sbjy-a-connected-panes-second-press-opens-a-shell-with-blocks.md)). `pane.connection`'s `reconnect` is the shell retry when `shellFailure` is present (`endsShells` is `0`), and the open order's proved shell when `attempt {shown: "plain", candidate: "ready"}` is (then `endsShells` is at least `1`). [ADR-78a914cc](decisions/78a914cc-switch-to-blocks-adopts-the-ready-shell.md) makes the press adopt that candidate through the pane swap. The two are mutually exclusive because the first requires `shellFailure` and the second forbids it; the press is `pane.reconnect` with the offer's epoch, and the renderer draws the button the backend's answer supports and decides nothing (ADR-ba6xet1b, ADR-727g63tr).
 
 **AD-5 — Two-tier shell-integration substrate.**
 
@@ -229,11 +269,14 @@ All decisions below are **[ADOPTED]**. Each carries stable IDs; do not re-litiga
 
   - **The first power is conditional input under a helper-minted, one-shot target, not a closed key set** (amended 2026-09-14, `nocx-6q1uh.12`, [ADR-0067](decisions/0067-a-write-into-a-descendants-pane-is-one-step-under-a-helper-minted-target.md)). The powers are still **two**. Power (1) is restated again: nocx writes into a descendant's pane one state-changing step at a time — one key, one text atom written as a paste, or one menu option named by its own text — under a **target** the helper mints from the exact snapshot the caller classified, carrying a structural digest of that snapshot's rows, cursor and geometry, and consumed exactly once at the write. The keys a positively identified menu accepts are no longer closed by enumerating what it offers: a target that does not match the frame at the write is refused (`incomparable`) regardless of which key was sent, which is a narrower guarantee than the closed list it replaces, not a looser one. **The re-read immediately before the write moves from the caller to the session I/O owner's commit point** — the party that now holds the frame and the PTY together, since ADR-0066 put the one emulator in the helper rather than beside the coordinator's own agent-typing path — which validates the token there instead of the caller re-reading a microsecond before sending. This power now reaches every pane a caller's descendant chain resolves to through its delegations, not only a directly held participant (ADR-0067, extending ADR-0064 §2); a pane that is not a descendant, including a plain shell, is refused `not_reachable`, never answered. What is still refused stands exactly as above: no wave state, lifecycle attempt or execution attempt moves this way, nocx never chooses an option itself, and a pane's own agent may not answer its own menu.
 
-**AD-7 — Session model: one PTY/channel per tab.**
+**AD-7 — Session model: one active PTY or SSH channel per pane.**
 
 - Binds: concurrency and session bookkeeping.
 - Prevents: shared-goroutine coupling across tabs.
-- Rule: one PTY (or SSH channel) per tab; one goroutine per session; the backend `session` module is the authoritative registry keyed by session-id.
+- Rule: each pane has one active PTY or SSH channel. The backend session registry keys each session by its authoritative `sessionId` and tracks its incarnation. Each session keeps its own goroutine and runtime while active or parked.
+  - **Stage 6 open-order race.** The helper and plain SSH channels can coexist briefly while the open order settles. The candidate becomes addressable by the renderer only if it wins and the open commits.
+  - **Stage 8 typed SSH.** A committed hosted SSH open can park the local shell beneath it. Only the active incarnation receives pane input intents and resize requests or paints the live grid. The parked shell keeps its helper attachment and last geometry, and its output continues into its own runtime. An authoritative exit of the active remote shell can reveal the parked local session with a fresh snapshot and its geometry. Closing the tab prevents restoration and tears down each remaining session and its workers from top to bottom.
+  - The intercepted SSH line enters the local shell history only through an explicit write. The local shell's `$?` retains its local value when the remote shell exits.
   - **Session-id authority is server-authoritative.** The client sends `open{correlationId, ...}`; for a helper-hosted session, the execution host's helper mints the id and the server adopts and returns that same authoritative `sessionId`; otherwise the server assigns it. The client MUST NOT send PTY frames for a session before its ack.
   - **Channel/connection ownership**: `session` owns the channel and references (does not own) a pooled `ssh` connection from AD-4. The shared `Channel` interface declares `Resize() error` (may return an unsupported error) and a `Disconnected` signal, so local-PTY and SSH both feed AD-9 reconnect uniformly.
   - **Control ordering is per authoritative session, not per connection or server.** Intent, resize, close and detach share a FIFO for each session across sockets; unrelated sessions run independently. The server admits at most 32 running-plus-queued session operations in total. Idle session queues and workers are reclaimed; transport shutdown fences admission and cancels/drains the admitted work under its existing bounded policy.
@@ -297,8 +340,8 @@ timeout here.
 
 ## Operational / Environmental Envelope
 
-- **Build & CI.** GitHub Actions lints, formats, and tests every change. `release.yml` triggers on a version tag, calls `ci.yml` as its gate, then builds both platforms in parallel — `build-macos` (universal bundle) and `build-linux` (AppImage) — and publishes a GitHub Release carrying a `.dmg` (human install on macOS), a `.zip` (the macOS updater payload), an `.AppImage` (Linux install _and_ updater payload), and an ed25519-signed `manifest.json`. No app store and no publisher signature; the reasoning is in ADR-0003. The single Go codebase cross-compiles to multiple targets: desktop backend, web server, and (Phase 2) the remote helper.
-- **A release is a tag, never a branch.** The version is the tag and nothing else: `validate` derives it as `${tag#v}`, and it reaches the binary through `-ldflags` (`internal/version`) and the macOS plist through a build-time `wails.json` patch. There is no `VERSION` file and no bump script — a stable number is chosen by a person at `git tag` time, and a nightly embeds the next patch after the highest stable tag its commit can reach ([ADR-79b6cy61](decisions/79b6cy61-nightly-version-from-the-last-stable-tag.md)). The tag must be stable `vMAJOR.MINOR.PATCH` and must point at a commit reachable from `main`; `validate` refuses anything else. The `version` fields in `package.json` and `frontend/package.json` are npm metadata, are read by nothing, and are not the product version.
+- **Build & CI.** GitHub Actions lints, formats, and tests every change. Building happens once, in the nightly producer `release-build.yml`: it compiles both platforms in parallel — `build-macos` (universal bundle) and `build-linux` (AppImage) — and publishes a dated nightly carrying a `.dmg` (human install on macOS), a `.zip` (the macOS updater payload), an `.AppImage` (Linux install _and_ updater payload), and an ed25519-signed `manifest.json`. `.github/workflows/release.yml` (**Release**) promotes a tried signed nightly without rebuilding: it has no tag trigger and calls no CI job of its own ([docs/releases/promotion.md](releases/promotion.md), ADR-0097). No app store and no publisher signature; the reasoning is in ADR-0003. The single Go codebase cross-compiles to multiple targets: desktop backend, web server, and (Phase 2) the remote helper.
+- **A release is a tag, never a branch.** A stable version is not chosen by hand: promotion derives it from the authenticated nightly it publishes, and its `vMAJOR.MINOR.PATCH` tag is the whole record ([docs/releases/promotion.md](releases/promotion.md)). The version reaches the binary through `-ldflags` (`internal/version`) and the macOS plist through a build-time `wails.json` patch. There is no `VERSION` file and no bump script — a nightly embeds the open milestone's line with the next patch after the highest stable tag on it ([ADR-4wzkra75](decisions/4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md), superseding ADR-79b6cy61's version source), and the nightly's own tag comes from `release-build.yml`'s `validate`, which derives it from the build instant it stamps. A stable tag must point at a commit reachable from `main`; `validate` refuses anything else. The `version` fields in `package.json` and `frontend/package.json` are npm metadata, are read by nothing, and are not the product version.
 - **Signing is verified before it is trusted.** `sign` generates the manifest, signs it with `RELEASE_SIGNING_KEY`, and then checks that signature against the keyring compiled into the very build being released (`internal/update/keyring.go`) — because a signature only ever verified by the key that made it proves nothing. That job runs on a dry run too, so the key and the shipped keyring are proven to be a pair before a tag exists. Only `publish` is gated on the tag, and it is the only job holding `contents: write`.
 - **macOS packaging.** Wails v3 packages the desktop app (`.app` bundle) with the Go backend embedded and the frontend bundle served into WKWebView. macOS and Linux ship now — Linux as an AppImage (linuxdeploy + GTK plugin) bundling the GTK/WebKitGTK stack into one self-replaceable file (ADR-0007); Windows is Phase 3.
 - **Config / data locations.** Plain files in the OS config dir — `~/Library/Application Support/nocx` on macOS. Settings/themes/keybindings as JSON or TOML [ASSUMPTION: exact format TBD]; tab-restore as a small session file. The Phase-2 vault is a separate encrypted, single-machine store with no sync.
@@ -311,6 +354,10 @@ its own signed, content-addressed binary remains the responsible code while
 an app update replaces the coordinator. The helper carries its own embedded
 Local Network usage description; Linux spawn is unchanged
 ([ADR-qy0pf1va](decisions/qy0pf1va-the-darwin-helper-owns-its-responsible-code-from-spawn.md)).
+The window warns before an incompatible helper update. At startup, the
+coordinator asks the verified older helper to close only the saved local
+sessions of the affected profile. Only a confirmed close is attributed to
+the update ([ADR-af7e2k9m](decisions/af7e2k9m-retire-incompatible-local-helper-sessions.md)).
 
 ## Deferred / Seams (Phase 2+)
 

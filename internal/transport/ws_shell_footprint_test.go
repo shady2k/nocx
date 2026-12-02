@@ -145,7 +145,7 @@ func footprintStatusHarness(t *testing.T, facts *ssh.InstalledFactStore, profs [
 	resolver := newLauncherTestResolver()
 	resolver.add("pi@192.0.2.93", ssh.HostConfig{User: "pi", HostName: "192.0.2.93", Port: 22})
 
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithInstalledFactStore(facts),
 		WithSSHConfigResolver(resolver, "/nonexistent/config"),
@@ -300,7 +300,7 @@ func TestFootprintUninstall_DelegatesToCapability(t *testing.T) {
 		removed:   []string{"integration/v10/nocx.zsh", "manifest.json"},
 		conflicts: []string{"integration/v10/nocx.bash"},
 	}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithRemoteUninstaller(rec),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
@@ -339,7 +339,7 @@ func TestFootprintUninstall_DelegatesToCapability(t *testing.T) {
 // is offered must be valid from the state the user is in.
 func TestFootprintUninstall_Refusals(t *testing.T) {
 	ctx := context.Background()
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
 	)
@@ -368,7 +368,7 @@ func TestFootprintUninstall_Refusals(t *testing.T) {
 func TestFootprintUninstall_UnresolvableProfileRefuses(t *testing.T) {
 	ctx := context.Background()
 	rec := &recordingUninstaller{}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithRemoteUninstaller(rec),
 		WithProfileResolver(&failingProfileResolver{}),
@@ -410,7 +410,7 @@ type recordingHelperCloser struct {
 	err         error
 }
 
-func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string) error {
+func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string, _ HelperUninstallRoute) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fingerprint = fp
@@ -420,7 +420,7 @@ func (c *recordingHelperCloser) CloseHelpersFor(_ context.Context, fp string) er
 	return c.err
 }
 
-func (c *recordingHelperCloser) FinishHelpersFor(fp string) {
+func (c *recordingHelperCloser) FinishHelpersFor(fp string, _ bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.fingerprint != fp {
@@ -472,7 +472,7 @@ func footprintHelperUninstallHarness(t *testing.T, installs *consent.InstallStor
 	if len(stores) > 0 {
 		options = append(options, WithHelperConsentStore(stores[0]))
 	}
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), options...)
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), options...)
 	if err := ws.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -531,7 +531,7 @@ func TestFootprintHelperUninstall_ClosesBeforeRemoves(t *testing.T) {
 	if closer.fingerprint != "SHA256:deadbeef" {
 		t.Errorf("closer fingerprint = %q, want the row's machine", closer.fingerprint)
 	}
-	if remover.host != "pi@192.0.2.93" || remover.cfg == nil || remover.cfg.User != "test" {
+	if remover.host != "pi@192.0.2.93" || remover.cfg == nil || remover.cfg.User != "test" || remover.cfg.HostKeyFingerprint != "SHA256:deadbeef" {
 		t.Errorf("remover = host %q cfg %+v, want the resolved profile's host and config", remover.host, remover.cfg)
 	}
 	// The inventory row is gone: the surface's next status call will not
@@ -612,12 +612,15 @@ func TestFootprintHelperUninstall_ConsentFailureLeavesRetryState(t *testing.T) {
 	if _, ok := consentStore.Lookup(fingerprint); !ok {
 		t.Fatal("failed revoke forgot the grant in memory")
 	}
+	if remover.host != "" {
+		t.Fatalf("failed revoke still attempted to remove files from %q", remover.host)
+	}
 	if got := installs.All(); len(got) != 1 {
 		t.Fatalf("failed revoke removed install observations = %v, want one retryable row", got)
 	}
 }
 
-func TestFootprintHelperUninstall_ObservationFailureRestoresConsent(t *testing.T) {
+func TestFootprintHelperUninstall_ObservationFailureLeavesConsentRevoked(t *testing.T) {
 	installStore := consent.NewInstallStore(
 		log.NewSlogAdapter(nil),
 		&failOnSecondWrite{DocumentStore: storage.NewDocumentStore(t.TempDir())},
@@ -649,8 +652,8 @@ func TestFootprintHelperUninstall_ObservationFailureRestoresConsent(t *testing.T
 	if resp.Error == nil {
 		t.Fatal("observation persistence failure was reported as success")
 	}
-	if _, ok := consentStore.Lookup(fingerprint); !ok {
-		t.Fatal("observation failure did not restore machine consent")
+	if _, ok := consentStore.Lookup(fingerprint); ok {
+		t.Fatal("observation failure restored consent after the files were removed")
 	}
 	if got := installStore.All(); len(got) != 1 {
 		t.Fatalf("failed observation removal changed rows = %v, want one retryable row", got)
@@ -703,7 +706,7 @@ func TestFootprintHelperUninstall_NothingInstalledIsANoOp(t *testing.T) {
 // an uninstall that is offered must be valid from the state the user is in.
 func TestFootprintHelperUninstall_Refusals(t *testing.T) {
 	ctx := context.Background()
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
 	)
@@ -735,7 +738,7 @@ func TestFootprintHelperUninstall_Refusals(t *testing.T) {
 func TestFootprintHelperUninstall_UnresolvableProfileRefuses(t *testing.T) {
 	closer := &recordingHelperCloser{}
 	remover := &recordingHelperUninstaller{}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithHelperChannelCloser(closer),
 		WithRemoteHelperUninstaller(remover),

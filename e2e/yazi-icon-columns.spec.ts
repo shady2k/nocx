@@ -31,7 +31,7 @@
  * painted column 21 and painted column 100, on every row, in both browsers.
  */
 
-import { test, expect, promptReady, resolveBackend } from './harness'
+import { test, expect, promptReady, resolveBackend, settingsReady } from './harness'
 import { rpc } from './sshd-fixture'
 
 /** A printf format string whose output is yazi's own row layout:
@@ -48,9 +48,9 @@ import { rpc } from './sshd-fixture'
  *  own redraw does: one held frame, published once, with no later frame to
  *  re-measure anything. A fixture written row by row would hide the defect,
  *  because the next chunk's paint re-reads the metric after the face landed. */
-function fixtureCommand(): string {
+function fixtureCommand(cyrillic: boolean): string {
   const rows: string[] = []
-  const names = ['Library', 'root', 'shady', 'Shared']
+  const names = [cyrillic ? 'Библиотека' : 'Library', 'root', 'shady', 'Shared']
   const icons = ['\\uEB9C', '\\uE5FF', '\\uE5FF', '\\uE5FF']
   const middle = ['Applications', 'Documents', 'Downloads', 'Library', 'notes.txt', 'projects']
   const midIcons = ['\\uE5FF', '\\uF401', '\\uF498', '\\uEB9C', '\\U000F0219', '\\uE5FF']
@@ -59,7 +59,11 @@ function fixtureCommand(): string {
     let s = ''
     if (i < 4) {
       const name = names[i]
-      s += `\\033[${r};2H ${icons[i]} ${name}${' '.repeat(16 - name.length)}\\033[37m\\u2502`
+      const escapedName = name.replace(
+        /[А-Яа-яЁё]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+      )
+      s += `\\033[${r};2H ${icons[i]} ${escapedName}${' '.repeat(16 - name.length)}\\033[37m\\u2502`
     } else {
       s += `\\033[${r};21H\\033[37m\\u2502`
     }
@@ -124,6 +128,18 @@ async function separators(page: import('@playwright/test').Page): Promise<Separa
 }
 
 test('yazi’s columns keep their painted place on rows that carry icons', async ({ page }) => {
+  await checkIconColumns(page, 'nordwand-mono', 'Nordwand Mono')
+})
+
+test('OpenMono keeps yazi’s columns aligned with Cyrillic and Nerd icons', async ({ page }) => {
+  await checkIconColumns(page, 'openmono', 'OpenMono')
+})
+
+async function checkIconColumns(
+  page: import('@playwright/test').Page,
+  font: string,
+  family: string,
+) {
   await page.goto('/')
   await promptReady(page)
 
@@ -132,9 +148,9 @@ test('yazi’s columns keep their painted place on rows that carry icons', async
   // primary font's .notdef, so cell-fit verdicts "lands on its own" and boxes
   // nothing. The container's default theme stack resolves to a face whose
   // .notdef is NOT one cell (a 9px cell against 8.4px for Nordwand at 14px), so
-  // a box appears regardless and the defect hides. Nordwand Mono — the shipped
-  // font, chosen through the shipped setting — has a 0.6em .notdef, which is
-  // exactly the condition the owner's Mac was in.
+  // a box appears regardless and the defect hides. Nordwand Mono reproduces
+  // the condition from the owner's Mac. OpenMono covers the same layout
+  // with a second bundled family and Cyrillic text.
   //
   // THE SETTING IS APPLIED BY A RELOAD, not after it, so the precondition is
   // the startup path: the first pane must open on a face the product has
@@ -145,17 +161,36 @@ test('yazi’s columns keep their painted place on rows that carry icons', async
   )
   const info = await resolveBackend(page)
   try {
-    await rpc(page, info, 'settings.set', { key: 'terminal.fontFamily', value: 'nordwand-mono' })
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="Terminal"] button').click()
+    const choice = page.getByRole('combobox', { name: 'Font family' })
+    await choice.selectOption({ label: family })
+    await expect(page.locator('html')).toHaveAttribute('data-terminal-font', font)
+    await page.keyboard.press('Meta+w')
     await page.reload()
     await promptReady(page)
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.terminalFont ?? null), {
         timeout: 10_000,
       })
-      .toBe('nordwand-mono')
+      .toBe(font)
 
-    await page.keyboard.type(fixtureCommand())
+    await expect(page.locator('.pane.active .term-grid')).toHaveCSS(
+      'font-family',
+      new RegExp(`^${family}|^"${family}"`),
+    )
+    await expect(page.locator('.pane.active .term-grid')).toHaveCSS(
+      'font-family',
+      /Nerd Symbols Mono/,
+    )
+
+    // Insert the fixture in one edit so the scenario measures terminal layout.
+    await page.locator('.pane.active .nocx-editor-input').fill(fixtureCommand(font === 'openmono'))
     await page.keyboard.press('Enter')
+    if (font === 'openmono') {
+      await expect(page.locator('.pane.active .term-grid-row').first()).toContainText('Библиотека')
+    }
     // TEN ROWS, TWO SEPARATORS EACH: the fixture is on the screen when all
     // twenty are painted.
     await expect
@@ -190,4 +225,4 @@ test('yazi’s columns keep their painted place on rows that carry icons', async
   await page.keyboard.press('Enter')
   await page.keyboard.type("printf '\\033[?1049l'")
   await page.keyboard.press('Enter')
-})
+}

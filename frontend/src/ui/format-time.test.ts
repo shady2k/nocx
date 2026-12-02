@@ -1,7 +1,15 @@
 // The clock half of a transfer's wording. One owner, so "14 s" and
 // "2 min ago" mean the same thing in every surface that prints them.
 import { describe, expect, it, vi } from 'vitest'
-import { formatDuration, formatRelativeTime, formatTimestamp } from './format-time'
+import {
+  formatClock,
+  formatDuration,
+  formatElapsed,
+  formatExactMs,
+  formatRelativeTime,
+  formatTimestamp,
+  type ElapsedLabels,
+} from './format-time'
 
 describe('how long it took', () => {
   it('counts milliseconds under a second, because the question is whether it was instant', () => {
@@ -37,6 +45,69 @@ describe('how long it took', () => {
     expect(formatDuration(-1)).toBe('')
     expect(formatDuration(Number.NaN)).toBe('')
     expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('')
+  })
+})
+
+describe('compact elapsed time (formatElapsed)', () => {
+  const MINUTE = 60_000
+  const HOUR = 60 * MINUTE
+  const DAY = 24 * HOUR
+
+  it('keeps milliseconds below a second and tenths of a second under a minute', () => {
+    expect(formatElapsed(0)).toBe('0ms')
+    expect(formatElapsed(27)).toBe('27ms')
+    expect(formatElapsed(12_800)).toBe('12.8s')
+  })
+
+  it('steps through minutes, hours and days without overflowing a unit', () => {
+    expect(formatElapsed(MINUTE)).toBe('1m 0s')
+    expect(formatElapsed(43 * MINUTE + 8_000)).toBe('43m 8s')
+    expect(formatElapsed(HOUR)).toBe('1h 0m')
+    expect(formatElapsed(5_230_900)).toBe('1h 27m')
+    expect(formatElapsed(2 * HOUR + 47 * MINUTE)).toBe('2h 47m')
+    expect(formatElapsed(DAY)).toBe('1d 0h')
+    expect(formatElapsed(DAY + 3 * HOUR)).toBe('1d 3h')
+    expect(formatElapsed(7 * DAY)).toBe('7d 0h')
+  })
+
+  it('accepts localized unit templates without importing i18n into ui/', () => {
+    const ruLabels: ElapsedLabels = {
+      ms: (v) => `${v} мс`,
+      seconds: (v) => `${v} с`,
+      minutes: (m, s) => `${m} мин ${s} с`,
+      hours: (h, m) => `${h} ч ${m} мин`,
+      days: (d, h) => `${d} д ${h} ч`,
+    }
+    expect(formatElapsed(27, ruLabels)).toBe('27 мс')
+    expect(formatElapsed(12_800, ruLabels)).toBe('12.8 с')
+    expect(formatElapsed(43 * MINUTE + 8_000, ruLabels)).toBe('43 мин 8 с')
+    expect(formatElapsed(2 * HOUR + 47 * MINUTE, ruLabels)).toBe('2 ч 47 мин')
+    expect(formatElapsed(DAY + 3 * HOUR, ruLabels)).toBe('1 д 3 ч')
+  })
+
+  it('says nothing for negative or non-finite spans', () => {
+    expect(formatElapsed(-1)).toBe('')
+    expect(formatElapsed(Number.NaN)).toBe('')
+    expect(formatElapsed(Number.POSITIVE_INFINITY)).toBe('')
+  })
+})
+
+describe('exact milliseconds and stopwatch clock', () => {
+  it('formats rounded exact milliseconds for hover titles', () => {
+    expect(formatExactMs(0)).toBe('0ms')
+    expect(formatExactMs(1234.6)).toBe('1235ms')
+    expect(formatExactMs(-1)).toBe('')
+    expect(formatExactMs(Number.NaN)).toBe('')
+  })
+
+  it('formats stopwatch spans as m:ss under an hour and h:mm:ss from an hour on', () => {
+    expect(formatClock(-500)).toBe('0:00')
+    expect(formatClock(Number.NaN)).toBe('0:00')
+    expect(formatClock(2000)).toBe('0:02')
+    expect(formatClock(65_000)).toBe('1:05')
+    expect(formatClock(3_599_000)).toBe('59:59')
+    expect(formatClock(3_600_000)).toBe('1:00:00')
+    expect(formatClock(5_230_900)).toBe('1:27:10')
   })
 })
 

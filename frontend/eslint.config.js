@@ -798,6 +798,149 @@ const nocxPlugin = {
         }
       },
     },
+    // ─── nocx/no-custom-duration-formatter ──────────────────────────────────
+    // One owner for duration/elapsed formatting: `src/ui/format-time.ts`
+    // (ALX-2542). Independent duration formatters accumulated across the
+    // frontend (ui/format-time.ts, scrollback/elapsed.ts, recall.ts,
+    // api/api-model.ts, plus ConnectionHead's inline `(elapsed / 1000).toFixed(1) s`
+    // that printed `Connected · 5230.9 s`). This rule blocks both:
+    //   1. Declaring a local duration/elapsed/clock formatter function outside
+    //      `src/ui/format-time.ts`.
+    //   2. Hand-formatting a duration with `.toFixed(...)` paired with a time
+    //      unit in a template literal, `+` concatenation, or `t(...)` call
+    //      outside `src/ui/format-time.ts`.
+    'no-custom-duration-formatter': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow custom duration formatters and manual .toFixed(...) time-unit formatting outside src/ui/format-time.ts.',
+        },
+        messages: {
+          duplicateFormatter:
+            'Do not define a custom duration formatter "{{name}}". Reuse formatElapsed / formatDuration / formatClock from "ui/format-time".',
+          manualToFixed:
+            'Do not format durations manually with .toFixed(...) and a time unit. Use formatElapsed / formatDuration / formatExactMs from "ui/format-time".',
+        },
+        schema: [],
+      },
+      create(context) {
+        const filename = context.filename ?? context.getFilename()
+        const rel = relative(PROJECT_ROOT, filename).replace(/\\/g, '/')
+
+        if (rel === 'frontend/src/ui/format-time.ts') return {}
+        if (/\.(test|spec)\.(ts|tsx)$/.test(rel)) return {}
+        if (rel.includes('/test-support/') || rel.includes('/src/generated/')) return {}
+
+        const FORMATTER_NAME_RE =
+          /^format(?:Running)?(?:Duration|Elapsed|Clock|TimeSpan|Millis|Seconds|Ms)(?:[A-Z0-9_].*)?$/
+        const TIME_UNIT_PREFIX_RE =
+          /^[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/u
+        const I18N_TIME_UNIT_RE =
+          /\{\w+\}[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/u
+
+        function isToFixedCall(node) {
+          return (
+            node != null &&
+            node.type === 'CallExpression' &&
+            node.callee?.type === 'MemberExpression' &&
+            !node.callee.computed &&
+            node.callee.property?.type === 'Identifier' &&
+            node.callee.property.name === 'toFixed'
+          )
+        }
+
+        function containsToFixed(node) {
+          if (!node || typeof node !== 'object') return false
+          if (isToFixedCall(node)) return true
+          switch (node.type) {
+            case 'ConditionalExpression':
+              return containsToFixed(node.consequent) || containsToFixed(node.alternate)
+            case 'LogicalExpression':
+              return containsToFixed(node.left) || containsToFixed(node.right)
+            case 'TSAsExpression':
+            case 'TSSatisfiesExpression':
+            case 'TSNonNullExpression':
+            case 'ChainExpression':
+              return containsToFixed(node.expression)
+            case 'ObjectExpression':
+              return node.properties.some((p) => p.type === 'Property' && containsToFixed(p.value))
+            default:
+              return false
+          }
+        }
+
+        function staticString(node) {
+          if (!node) return null
+          if (node.type === 'Literal' && typeof node.value === 'string') return node.value
+          if (node.type === 'TemplateLiteral' && node.expressions.length === 0) {
+            return node.quasis.map((q) => q.value.cooked ?? q.value.raw ?? '').join('')
+          }
+          return null
+        }
+
+        return {
+          FunctionDeclaration(node) {
+            const name = node.id?.name
+            if (name && FORMATTER_NAME_RE.test(name)) {
+              context.report({ node, messageId: 'duplicateFormatter', data: { name } })
+            }
+          },
+          VariableDeclarator(node) {
+            if (node.id?.type !== 'Identifier') return
+            const name = node.id.name
+            if (!FORMATTER_NAME_RE.test(name)) return
+            const init = node.init
+            if (
+              init &&
+              (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')
+            ) {
+              context.report({ node, messageId: 'duplicateFormatter', data: { name } })
+            }
+          },
+          TemplateLiteral(node) {
+            for (let i = 0; i < node.expressions.length; i++) {
+              const expr = node.expressions[i]
+              const nextQuasi = node.quasis[i + 1]
+              const tail = nextQuasi?.value?.cooked ?? nextQuasi?.value?.raw ?? ''
+              if (containsToFixed(expr) && TIME_UNIT_PREFIX_RE.test(tail)) {
+                context.report({ node: expr, messageId: 'manualToFixed' })
+              }
+            }
+          },
+          BinaryExpression(node) {
+            if (node.operator !== '+') return
+            const rightStr = staticString(node.right)
+            if (
+              rightStr !== null &&
+              containsToFixed(node.left) &&
+              TIME_UNIT_PREFIX_RE.test(rightStr)
+            ) {
+              context.report({ node, messageId: 'manualToFixed' })
+            }
+          },
+          CallExpression(node) {
+            const callee = node.callee
+            const fnName =
+              callee?.type === 'Identifier'
+                ? callee.name
+                : callee?.type === 'MemberExpression' && !callee.computed
+                  ? callee.property?.name
+                  : null
+            if (fnName !== 't') return
+            const hasTimeTemplate = node.arguments.some((arg) => {
+              const s = staticString(arg)
+              return s !== null && I18N_TIME_UNIT_RE.test(s)
+            })
+            if (!hasTimeTemplate) return
+            const hasToFixedArg = node.arguments.some((arg) => containsToFixed(arg))
+            if (hasToFixedArg) {
+              context.report({ node, messageId: 'manualToFixed' })
+            }
+          },
+        }
+      },
+    },
     // The renderer's half of the connection-owner record (ADR-ba6xet1b):
     // no decision from an error's text, no connection notification outside
     // src/connection/, no open or reconnect outside it, no loss minted here.
@@ -924,6 +1067,20 @@ export const connectionOwnerBlocks = [
       'nocx/no-connection-subscription': 'error',
       'nocx/no-connection-open': 'error',
       'nocx/no-connection-loss': 'error',
+    },
+  },
+]
+
+// ─── Single owner for duration formatting (ALX-2542) ───────────────────────────────
+// Exported separately so `src/eslint-fixture-gate.test.ts` lints the exact
+// fragment production wires in — a weakened or dropped rule fails that test.
+export const durationFormatterBlocks = [
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    languageOptions: { parser: tseslint.parser },
+    plugins: { nocx: nocxPlugin },
+    rules: {
+      'nocx/no-custom-duration-formatter': 'error',
     },
   },
 ]
@@ -1060,5 +1217,7 @@ export default tseslint.config(
   ...lifecycleBoundaryBlocks,
   // ADR-ba6xet1b — the connection owner's renderer half.
   ...connectionOwnerBlocks,
+  // ALX-2542 — single owner for duration formatting (`src/ui/format-time.ts`).
+  ...durationFormatterBlocks,
   prettier,
 )

@@ -19,7 +19,6 @@ import { defaultKeymap } from '@codemirror/commands'
 import { CommandEditor, type EditorActions } from './editor'
 import {
   RecallOverlay,
-  formatDuration,
   queryLedgerHistory,
   relativeTime,
   withSessionText,
@@ -698,7 +697,7 @@ describe("recall: the detail pane shows the selected row's facts", () => {
     expect(text).toContain('cwd')
     expect(text).toContain('/srv/api')
     expect(text).toContain('duration')
-    expect(text).toContain('10s')
+    expect(text).toContain('10.0s')
     expect(text).toContain('last ran')
     expect(text).toContain('2 minutes ago')
   })
@@ -745,19 +744,47 @@ describe("recall: the detail pane shows the selected row's facts", () => {
   })
 })
 
-describe('recall: formatDuration', () => {
-  it('renders the human span: ms, tenths of a second, minutes, hours', () => {
-    expect(formatDuration(0)).toBe('0ms')
-    expect(formatDuration(800)).toBe('800ms')
-    expect(formatDuration(2_300)).toBe('2.3s')
-    expect(formatDuration(10_000)).toBe('10s')
-    expect(formatDuration(61_600)).toBe('1m 2s')
-    expect(formatDuration(3_599_000)).toBe('59m 59s')
-    expect(formatDuration(3_600_000)).toBe('1h 0m')
-  })
-
-  it('a skewed clock never renders a negative duration', () => {
-    expect(formatDuration(-500)).toBe('0ms')
+describe('recall: detail pane formats durations with the shared UI Kit formatter', () => {
+  it.each([
+    [0, '0ms'],
+    [800, '800ms'],
+    [2_300, '2.3s'],
+    [10_000, '10.0s'],
+    [61_600, '1m 1s'],
+    [3_599_000, '59m 59s'],
+    [3_600_000, '1h 0m'],
+    [5_230_900, '1h 27m'],
+    [-500, '0ms'],
+  ])('renders a %ims span as %s', async (spanMs, expected) => {
+    const now = Date.now()
+    const { container, view } = setupRecall({
+      query: (scope) =>
+        Promise.resolve({
+          entries: [
+            {
+              id: '7',
+              command: 'make deploy',
+              cwd: '/srv/api',
+              host: '',
+              status: 'success',
+              maskedCount: 0,
+              maskedKinds: [],
+              exitCode: 0,
+              startedAt: now - 10_000 - spanMs,
+              endedAt: now - 10_000,
+            },
+          ],
+          scope,
+          exhausted: true,
+          source: 'store',
+          coverage: now - 86_400_000,
+        }),
+    })
+    key(view, { key: 'ArrowUp' })
+    await settled(container)
+    const items = Array.from(container.querySelectorAll('.ui-floating-panel__detail-item'))
+    expect(items[2]?.textContent).toContain('duration')
+    expect(items[2]?.textContent).toContain(expected)
   })
 })
 describe('recall: Esc restores the draft, caret and scroll exactly', () => {

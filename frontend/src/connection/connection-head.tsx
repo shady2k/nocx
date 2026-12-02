@@ -36,6 +36,8 @@ import { Button } from '../ui/button'
 import { AlertTriangleIcon, CheckIcon, PlugIcon } from '../ui/icons'
 import { Spinner } from '../ui/spinner'
 import { t } from '../i18n/locale-model'
+import { elapsedLabels } from '../i18n/kit-labels'
+import { formatClock, formatElapsed } from '../ui/format-time'
 import { helperAxis, withSavedConnection, type HelperAxis } from './helper-axis'
 
 export interface ConnectionHeadHandle {
@@ -255,14 +257,6 @@ export function plainReason(
   }
 }
 
-/** mm:ss, the clock the design draws for a state that lasts. */
-function clock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  return `${minutes}:${String(seconds).padStart(2, '0')}`
-}
-
 /** The one line. `elapsed` is the observation's stateMs plus the time since it
  *  was observed; a state that is not a wait carries no clock. */
 function factsFor(
@@ -284,7 +278,7 @@ function factsFor(
   }
   const transport = observation.transport
   const observed = Date.parse(observation.observedAt)
-  const elapsed = transport.stateMs + (Number.isFinite(observed) ? now - observed : 0)
+  const elapsed = Math.max(0, transport.stateMs + (Number.isFinite(observed) ? now - observed : 0))
   const offer =
     observation.reconnect === undefined
       ? null
@@ -297,7 +291,7 @@ function factsFor(
     case 'opening':
       return {
         state: 'opening',
-        text: `${t('connection.connecting', 'Connecting')} \u00b7 ${clock(elapsed)} \u00b7 ${
+        text: `${t('connection.connecting', 'Connecting')} \u00b7 ${formatClock(elapsed)} \u00b7 ${
           STAGE_WORDS[transport.stage] ?? transport.stage
         }`,
         tone: 'busy',
@@ -313,7 +307,7 @@ function factsFor(
         busy: false,
         offer,
       }
-    case 'connected':
+    case 'connected': {
       // A HEALTHY TRANSPORT WITH A FAILED SHELL IS NOT "CONNECTED". The
       // refusal is the backend's own message and the offer beside it retries
       // only the shell; saying "Connected" here would hide the pane's one
@@ -346,13 +340,18 @@ function factsFor(
           offer,
         }
       }
+      const duration = formatElapsed(elapsed, elapsedLabels())
       return {
         state: 'connected',
-        text: `${t('connection.connected', 'Connected')} \u00b7 ${(elapsed / 1000).toFixed(1)} s`,
+        text:
+          duration === ''
+            ? t('connection.connected', 'Connected')
+            : `${t('connection.connected', 'Connected')} \u00b7 ${duration}`,
         tone: 'ok',
         busy: false,
         offer,
       }
+    }
     case 'stalled': {
       const answers =
         transport.lookAnsweredAt === undefined
@@ -360,7 +359,7 @@ function factsFor(
           : ` \u00b7 ${t('connection.answersNew', 'the server answers new connections')}`
       return {
         state: 'stalled',
-        text: `${t('connection.noAnswer', 'No answer for')} ${clock(elapsed)}${answers}${ends}`,
+        text: `${t('connection.noAnswer', 'No answer for')} ${formatClock(elapsed)}${answers}${ends}`,
         tone: 'warn',
         busy: false,
         offer,
@@ -373,7 +372,7 @@ function factsFor(
           'connection.attempt',
           'attempt {n}',
           { n: transport.attempt },
-        )} \u00b7 ${clock(elapsed)}${ends}`,
+        )} \u00b7 ${formatClock(elapsed)}${ends}`,
         tone: 'busy',
         busy: true,
         offer,

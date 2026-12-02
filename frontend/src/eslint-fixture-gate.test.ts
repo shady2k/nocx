@@ -32,9 +32,10 @@ interface FlatBlock {
 
 const eslintModule = (await import(resolve(FRONTEND_ROOT, 'eslint.config.js'))) as {
   lifecycleBoundaryBlocks: FlatBlock[]
+  durationFormatterBlocks: FlatBlock[]
   default: FlatBlock[]
 }
-const { lifecycleBoundaryBlocks: boundaryBlocks } = eslintModule
+const { lifecycleBoundaryBlocks: boundaryBlocks, durationFormatterBlocks } = eslintModule
 const productionConfig = eslintModule.default
 
 const linter = new Linter({ configType: 'flat' })
@@ -133,5 +134,54 @@ describe('Rule 9 — the production config carries the tested fragment', () => {
   it('excludes the fixture directory from the normal lint run', () => {
     const ignoreBlock = productionConfig.find((b) => Array.isArray(b.ignores))
     expect(ignoreBlock?.ignores).toContain('eslint-fixtures/**')
+  })
+})
+
+describe('Duration formatter single-owner rule (ALX-2542) — fixtures fire', () => {
+  function lintDurationFixture(file: string, virtualPath: string): Linter.LintMessage[] {
+    const source = readFileSync(join(FIXTURE_DIR, file), 'utf8')
+    return linter.verify(source, durationFormatterBlocks as Linter.FlatConfig[], {
+      filename: resolve(FRONTEND_ROOT, virtualPath),
+    })
+  }
+
+  it('rejects custom duration formatters and manual .toFixed() time units outside ui/format-time.ts', () => {
+    const messages = lintDurationFixture(
+      'duration-custom-formatter.ts',
+      'src/connection/__gate_fixture__.ts',
+    )
+    expect(messages).toHaveLength(9)
+    for (const m of messages) {
+      expect(m.ruleId).toBe('nocx/no-custom-duration-formatter')
+    }
+    const text = messages.map((m) => m.message).join('\n')
+    expect(text).toContain('formatDuration')
+    expect(text).toContain('formatElapsed')
+    expect(text).toContain('formatClock')
+    expect(text).toContain('.toFixed(...)')
+  })
+
+  it('allows the canonical owner (src/ui/format-time.ts) and test files', () => {
+    expect(lintDurationFixture('duration-custom-formatter.ts', 'src/ui/format-time.ts')).toEqual([])
+    expect(
+      lintDurationFixture(
+        'duration-custom-formatter.ts',
+        'src/connection/__gate_fixture__.test.ts',
+      ),
+    ).toEqual([])
+  })
+
+  it('stays silent on clean UI Kit calls and non-time .toFixed() formatting', () => {
+    expect(lintDurationFixture('duration-clean.ts', 'src/connection/__gate_fixture__.ts')).toEqual(
+      [],
+    )
+  })
+
+  it('wires the exact durationFormatterBlocks rule into the production config', () => {
+    const wired = productionConfig.filter(
+      (b) => b.rules?.['nocx/no-custom-duration-formatter'] !== undefined,
+    )
+    expect(wired).toHaveLength(1)
+    expect(wired[0]?.rules).toEqual(durationFormatterBlocks[0]?.rules)
   })
 })

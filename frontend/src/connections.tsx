@@ -2995,6 +2995,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                   )}
                   <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
                     <Select
+                      id="profile-group"
                       value={profile().group ?? ''}
                       onChange={(v) => {
                         const targetGroupId = v || ''

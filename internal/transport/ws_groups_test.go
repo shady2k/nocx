@@ -27,11 +27,11 @@ func TestProfileGroupCreateAndUpdateOverWire(t *testing.T) {
 
 	for _, id := range []string{"g1", "g2"} {
 		resp := jsonrpcCall(t, conn, "groups.create", profile.ProfileGroup{ID: id, Name: id})
-		assertNotRefused(t, resp, "groups.create")
+		assertNoRPCError(t, resp)
 	}
 	p := profile.SSHProfile{Base: profile.Base{Name: "grouped", Type: "ssh", Group: "g1"}, Options: profile.StoredSSHProfileOptions{Host: "example.com"}}
 	resp := jsonrpcCall(t, conn, "profiles.create", p)
-	assertNotRefused(t, resp, "profiles.create")
+	assertNoRPCError(t, resp)
 	var created struct {
 		Result profile.SSHProfile `json:"result"`
 	}
@@ -44,7 +44,7 @@ func TestProfileGroupCreateAndUpdateOverWire(t *testing.T) {
 	check := func(group string) {
 		t.Helper()
 		resp := jsonrpcCall(t, conn, "profiles.list", map[string]any{})
-		assertNotRefused(t, resp, "profiles.list")
+		assertNoRPCError(t, resp)
 		var list struct {
 			Result []profile.SSHProfile `json:"result"`
 		}
@@ -59,7 +59,7 @@ func TestProfileGroupCreateAndUpdateOverWire(t *testing.T) {
 	for _, group := range []string{"g2", ""} {
 		created.Result.Group = group
 		resp = jsonrpcCall(t, conn, "profiles.update", created.Result)
-		assertNotRefused(t, resp, "profiles.update")
+		assertNoRPCError(t, resp)
 		check(group)
 	}
 }

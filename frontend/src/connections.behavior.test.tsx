@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { Show } from 'solid-js'
-import { cleanup, render, fireEvent } from '@solidjs/testing-library'
+import { cleanup, render, fireEvent, within } from '@solidjs/testing-library'
 import { ConnectionsView } from './connections'
 import { ProfileClient } from './profiles'
 import { createVaultState, UnlockDialog, type VaultController } from './vault'
@@ -2392,11 +2392,8 @@ describe('profile move preview', () => {
       return Promise.resolve(profile)
     })
     const impact = vi.spyOn(client, 'moveImpact').mockResolvedValue(IMPACT_COSMETIC)
-    const groupSelect = () => {
-      const label = container.querySelector('label[for="profile-group"]')
-      expect(label).toBeTruthy()
-      return label!.closest('.ui-field')!.querySelector('.ui-select') as HTMLSelectElement
-    }
+    const groupSelect = () =>
+      within(container).getByRole<HTMLSelectElement>('combobox', { name: 'Group' })
     const start = async (name: string) => {
       clickButtonByText(container, '+ New connection')
       await vi.waitFor(() => expect(container.querySelector('#quick-connect-input')).toBeTruthy())
@@ -2413,6 +2410,7 @@ describe('profile move preview', () => {
     expect(impact).not.toHaveBeenCalled()
     clickButtonByText(container, 'Create Connection')
     await vi.waitFor(() => expect(records).toHaveLength(1))
+    expect(impact).not.toHaveBeenCalled()
     expect(create).toHaveBeenCalledTimes(1)
     expect(records[0].group).toBe('group:prod')
     expect(records[0].name).toBe('Grouped')

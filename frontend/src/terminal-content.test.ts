@@ -26138,6 +26138,51 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
     }
   })
 
+  it('reverses queued wheel steps at the same cell without crossing another cell or axis', async () => {
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['wheel target'])
+      frame.state.mouseTracking = true
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('wheel target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const wheel = (deltaY: number, clientX = 26, deltaX = 0): void => {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, deltaY, deltaX, clientX, clientY: 44 }),
+        )
+      }
+      // The first report is already on the wire. The opposite gesture may
+      // replace only the unsent suffix at its own coordinates and axis.
+      wheel(32)
+      wheel(16, 42)
+      wheel(0, 26, 16)
+      wheel(96)
+      wheel(-32)
+      await vi.waitFor(() => {
+        expect(session.intent.mock.calls.filter(([kind]) => kind === 'mouse')).toEqual([
+          ['mouse', 'press wheel-down 2 1'],
+          ['mouse', 'press wheel-down 2 1'],
+          ['mouse', 'press wheel-down 4 1'],
+          ['mouse', 'press wheel-right 2 1'],
+          ['mouse', 'press wheel-up 2 1'],
+          ['mouse', 'press wheel-up 2 1'],
+        ])
+      })
+    } finally {
+      teardown()
+    }
+  })
+
   it('keeps local selection and scrolling when the accepted backend mode is off', async () => {
     const client = makeClient()
     const { tab, teardown } = await mountTerminal(

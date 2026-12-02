@@ -255,7 +255,7 @@ func TestNoPlaintextSecretsOnWire(t *testing.T) {
 	// The target profile above jumps through it; nothing else to seed.
 
 	resolver := connection.NewResolver(ps, ps, credential.NewResolver(cs, nil))
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithCredentialStore(cs),

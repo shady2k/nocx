@@ -44,7 +44,7 @@ func (r *noteRecorder) seen() []notedOpen {
 func TestThePaneOpenedNoteRidesEverySuccessfulOpen(t *testing.T) {
 	ctx := context.Background()
 	rec := &noteRecorder{}
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), WithPaneOpenedNote(rec.note))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), WithPaneOpenedNote(rec.note))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}

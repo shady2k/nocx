@@ -31,6 +31,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -45,6 +46,8 @@ import (
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
+	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 // remoteShellSetupTimeout is a deliberate spawn-to-first-PTY-output budget,
@@ -106,6 +109,37 @@ type hostedSpawn struct {
 	cursors lifecycleCursorStore
 	// stopping is the coordinator's stopping signal. Nil never stops.
 	stopping *atomic.Bool
+	// promptReady is told when a lifecycle frame this spawn's leg APPLIES is a
+	// prompt_ready — the accepted domain's proof of itself (ADR-0024 §3). It is
+	// the open order's readiness signal (design §5.2, nocx-oalo1.8.3) and it is
+	// a callback rather than a channel because the caller that cares is a
+	// candidate the spawn does not know.
+	promptReady func()
+	// lifecycleLoss is told which path ended THIS spawn's lifecycle leg, for
+	// the same candidate: a leg lost before prompt_ready is an integration
+	// attempt that failed, and the order falls back rather than waiting out a
+	// shell that is healthy but will never integrate.
+	lifecycleLoss func(lifecyclechannel.Loss)
+	// bindSpawned records the session the spawn just minted, BEFORE anything
+	// attaches to it or starts its lifecycle leg (design §5.2,
+	// nocx-oalo1.8.3). The order's hidden candidate's frames are applied
+	// against this row from the first one, and without it the leg halts on
+	// ErrLifecycleCursorMissing. It is the caller's because only the caller
+	// knows the route (host, account, generation, claim) the row records.
+	// Nil leaves the binding to the open's own recordHostedBinding, which is
+	// every single-spawn route.
+	bindSpawned func(ctx context.Context, entry helperclient.SessionEntry) error
+	// claimKey is the idempotency key THIS attempt carries, and writeClaim
+	// records its durable claim row immediately before the spawn RPC
+	// (ALX-2174). Two attempts of one open carry two keys, and each writes its
+	// own row with the generation of the helper that will run it.
+	claimKey   string
+	writeClaim func(ctx context.Context) error
+	// unbindSpawned removes the row bindSpawned wrote when the shell it names
+	// could not be adopted. Called only after the far side CONFIRMED the end:
+	// an unconfirmed end leaves the row for reconciliation, never a live
+	// shell with nothing naming it.
+	unbindSpawned func(ctx context.Context, sid session.ID) error
 
 	log *slog.Logger
 }
@@ -119,6 +153,18 @@ type hostedSpawnResult struct {
 	Session           session.Session
 	Entry             helperclient.SessionEntry
 	LifecycleLane     lifecycle.LaneID
+	// Reused says the spawn answered an idempotency key already held: this
+	// result is an existing shell, not one this open made, and the open's
+	// rollback must not end it (nocx-oalo1.8.8).
+	Reused bool
+	// Claim is the key this shell's spawn carried. The binding completes THIS
+	// key's row and leaves the sibling attempt's claim to its own helper.
+	Claim string
+	// Hosted is the ready open answer for a candidate the far helper opened.
+	// The far route builds the whole shape itself (helper command, generation,
+	// address, lifecycle), and rebuilding it from local metadata would name a
+	// machine that is not there.
+	Hosted *transport.HostedSessionOpen
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter
@@ -150,6 +196,24 @@ type hostedSpawnResult struct {
 	// ADR-0004). The result is therefore the only place the fact can be
 	// carried to the party that tells the person.
 	PublishFailure shellintegration.PublishFailureReason
+	// IntegrationReason is a coordinator-side refusal before delivery.
+	IntegrationReason ssh.RefusalReason
+	// AcceptFirst is the open order's acceptance of the first shown shell
+	// (nocx-oalo1.8.8). The order keeps that shell hidden — a candidate is not
+	// a session until the open that raced for it is accepted — so the
+	// transport calls this after it has committed the answer and installed the
+	// shell's receiver, pump and exit monitor. Nil is an opener with no order
+	// racing, and then nothing waits for it.
+	AcceptFirst func() error
+	// IntegrationProved says this shell's accepted domain reached
+	// prompt_ready BEFORE the open returned (design §5.2, nocx-oalo1.8.3). It
+	// exists because the open order pumps the integrated candidate's
+	// lifecycle leg while the session is still hidden, so the fact that makes
+	// a session `integrated` can arrive before the transport knows the
+	// session — and a fact delivered to nobody is not a fact the axis may
+	// wait on. The opener carries it out; the composition root registers the
+	// axis resolved rather than `starting`.
+	IntegrationProved bool
 }
 
 // spawnFunc is the ONE act that differs between the panes this opener hosts:
@@ -230,7 +294,10 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		// own end — bindDownlinkToSession below, and the rollback arms —
 		// which is the lifetime's existing owner: the transport's teardown
 		// goroutine waits on the same Done.
-		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(ctx))
+		// The destination snapshot belongs to the OPEN, not to the session this
+		// context lives as long as (nocx-u0yy1): shadow it so a later step
+		// cannot reuse an answer from an attempt that has ended.
+		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(withoutOpenSSHTarget(ctx)))
 		stopDownlink, paneLife = cancelSession, sessionCtx
 		// A delivery that fails is retried, and one that is lost is logged
 		// by the downlink itself, through log.From on this same context.
@@ -238,9 +305,32 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		driveKernel := helperclient.NewCompletionObservingKernel(h.lifecycle, downlink)
 
 		coordinatorConn, peerConn := net.Pipe()
-		cursor = newLifecycleCursor(ctx, h.cursors, h.stopping)
+		cursor = newLifecycleCursor(h.cursors, h.stopping)
+		cursor.onPromptReady = h.promptReady
+		// THE ORDER'S FIFO IS THE SERVER'S, and a frame this leg applies is
+		// applied inside it: the kernel, the store and the pane's own history
+		// are one sequence, so a frame cannot pass another that was written
+		// before it (nocx-oalo1.6.17).
+		order, _ := h.lifecycle.(lifecyclechannel.FrameOrder)
+		// ONE SINK, TWO READERS: the connection's integration axis (h.loss)
+		// and, for an open-order candidate, the order itself. Neither replaces
+		// the other — the axis still states a loss to the pane, and the order
+		// still learns that this attempt will not prove itself.
+		lossSink := h.loss
+		var lossReport lifecyclechannel.LossReporter
+		if h.lifecycleLoss != nil || lossSink != nil {
+			lossReport = func(lane lifecycle.LaneID, loss lifecyclechannel.Loss) {
+				if h.lifecycleLoss != nil {
+					h.lifecycleLoss(loss)
+				}
+				if lossSink != nil {
+					lossSink(lane, loss)
+				}
+			}
+		}
 		opts := []lifecyclechannel.Option{
-			lifecyclechannel.WithLossReporter(h.loss),
+			lifecyclechannel.WithFrameOrder(ctx, order),
+			lifecyclechannel.WithLossReporter(lossReport),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 		}
 		if h.helloTimeout > 0 {
@@ -308,11 +398,57 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		lifecycleAdapter.BeginSetup()
 	}
 	endSpawn := diagnostics.Stage(ctx, diagnostics.StageSpawn)
+	// THE CLAIM PRECEDES THE IRREVERSIBLE EFFECT. It is written here, after the
+	// destination and the lifecycle leg exist and immediately before the op
+	// that spends the key, so its ClaimGeneration names the helper that will
+	// actually run the request.
+	if h.writeClaim != nil {
+		if cerr := h.writeClaim(ctx); cerr != nil {
+			endSpawn(cerr)
+			abortLifecycleNow("open-rollback:claim")
+			return hostedSpawnResult{}, fmt.Errorf("record the pane's claim on this spawn: %w", cerr)
+		}
+	}
 	entry, err := spawn(ctx, life)
 	if err != nil {
 		endSpawn(err)
 		abortLifecycleNow("open-rollback:spawn")
 		return hostedSpawnResult{}, err
+	}
+	// THE HIDDEN CANDIDATE'S BINDING IS THE SPAWN'S FIRST CONSEQUENCE, and it
+	// is written before anything acts on the shell: before the completion
+	// downlink is bound, before the attach, before the adoption, and therefore
+	// before the lifecycle leg can deliver a frame. A leg whose first frame
+	// has no row to apply against halts (content.ErrLifecycleCursorMissing),
+	// and that halt is the defect this ordering exists to make unreachable.
+	if h.bindSpawned != nil {
+		if berr := h.bindSpawned(ctx, entry); berr != nil {
+			endSpawn(berr)
+			abortLifecycleNow("open-rollback:binding")
+			// THE SHELL THIS SPAWN MADE HAS NO OTHER NAME. A refused binding
+			// is not a reason to leave a shell nobody will ever show: it is
+			// closed here, under the existing answer budget and detached from
+			// the request's cancellation. An unconfirmed close keeps the
+			// claim the spawn was asked under, which is the only record left
+			// of a session that may still exist.
+			// A REUSED SHELL IS NOT THIS OPEN'S TO END (nocx-oalo1.8.8). The
+			// key answered with a session that ran before this request — the
+			// repeat after a lost reply — and closing it here would end a
+			// shell somebody is using. Only a shell THIS spawn made is
+			// closed; a reused one keeps its row and its process.
+			if !entry.Reused {
+				rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+				cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+				cancelRollback()
+				if cerr != nil {
+					log.From(ctx).Warn("local pane: the session whose binding was refused could not be closed; the claim and the helper's sweep are the remaining bound",
+						"session", entry.HostSessionID.Session, "error", cerr)
+				} else if h.unbindSpawned != nil {
+					_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+				}
+			}
+			return hostedSpawnResult{}, fmt.Errorf("record the spawned session's binding: %w", berr)
+		}
 	}
 	if downlink != nil {
 		downlink.Bind(entry.HostSessionID)
@@ -333,7 +469,34 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	endSpawn(err)
 	if err != nil {
 		abortLifecycleNow("open-rollback:attach")
-		_ = h.client.CloseSession(ctx, entry.HostSessionID)
+		// THE SESSION THIS SPAWN MADE HAS NO OTHER NAME, AND THE HELPER IS
+		// ANSWERING. A cancelled open is the ordinary case here (shutdown, a
+		// closed pane, a lost renderer), so the close must not inherit that
+		// cancellation. Neither may a CALLER's deadline skip it: this helper is
+		// on this machine and is answering, and a delivered spawn answer
+		// assigned this coordinator both the id and the duty to close it
+		// (ADR-02kc8c1j). Reading DeadlineExceeded as "the helper did not
+		// answer" is the far route's rule and stays there, where a helper that
+		// never answered the attach will not answer the close. The close is
+		// bounded by the existing answer budget, and a refused one is reported
+		// rather than swallowed.
+		// AND A REUSED SHELL KEEPS ITS PROCESS. The failed attach is this
+		// open's own attachment; there is nothing it created to close, and the
+		// shell the key named belongs to whoever spawned it (nocx-oalo1.8.8).
+		if !entry.Reused {
+			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+			cancelRollback()
+			if cerr != nil {
+				log.From(ctx).Warn("local pane: the unaccepted session could not be closed; the helper's unclaimed-session sweep is the remaining bound",
+					"session", entry.HostSessionID.Session, "error", cerr)
+			} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+				// THE ROW THIS SPAWN WROTE GOES WITH THE SHELL it named, once the
+				// far side confirmed the end. A row left behind would be pending
+				// reconciliation for a session nobody will ever show.
+				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			}
+		}
 		return hostedSpawnResult{}, err
 	}
 	if cursor != nil {
@@ -379,7 +542,17 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 		stopBlockRows()
 		_ = attached.Close()
 		abortLifecycleNow("open-rollback:adopt")
-		_ = h.client.CloseSession(ctx, entry.HostSessionID)
+		if !entry.Reused {
+			rollbackCtx, cancelRollback := unacceptedSessionRollback(ctx)
+			cerr := h.client.CloseSession(rollbackCtx, entry.HostSessionID)
+			cancelRollback()
+			if cerr != nil {
+				log.From(ctx).Warn("local pane: the unaccepted session could not be closed after a failed adoption",
+					"session", entry.HostSessionID.Session, "error", cerr)
+			} else if h.bindSpawned != nil && h.unbindSpawned != nil {
+				_ = h.unbindSpawned(context.WithoutCancel(ctx), session.ID(entry.HostSessionID.Session))
+			}
+		}
 		return hostedSpawnResult{}, err
 	}
 	bindBlockEndToSession(sess, attached, h.blockRows, session.ID(entry.HostSessionID.Session), stopBlockRows)
@@ -390,7 +563,8 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	}
 
 	out := hostedSpawnResult{
-		Session: sess, Entry: entry,
+		Session: sess, Entry: entry, Reused: entry.Reused,
+		Claim:              h.claimKey,
 		ObserveOutputHoles: attached.OnOutputHole,
 	}
 	if lifecycleAdapter != nil {

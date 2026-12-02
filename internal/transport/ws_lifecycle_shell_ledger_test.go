@@ -16,14 +16,18 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclecommit"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/transport/control"
 )
 
 const (
@@ -153,6 +157,189 @@ func TestSubmitAttempt_StartAttachingProducesExactlyOneEntry(t *testing.T) {
 	if aliasRow != nil {
 		t.Fatalf("the shell's own id opened a second row: %+v", aliasRow)
 	}
+}
+
+// The renderer can bind as soon as it sees running, while the app submit's
+// row is still waiting to be written and before the shell even sends Start.
+// Only that Start may create the execution and pin its shell ID.
+func TestHistoryOffMidrun_EarlyBindWaitsForShellStart(t *testing.T) {
+	policy := content.NewPolicy()
+	db := newLedgerStoreWithPolicy(t, policy)
+	submitGate := newStoreGate()
+	openDone := make(chan struct{})
+	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithStore(t, &gatedLedgerDB{ContentDB: db, gate: submitGate}, func(s *WSServer) {
+		s.openStep = func(step string) {
+			if step == "done" {
+				close(openDone)
+			}
+		}
+	})
+	t.Cleanup(submitGate.open)
+	select {
+	case <-openDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("initial open did not finish replaying lifecycle")
+	}
+
+	zero := uint64(0)
+	if err := db.Ledger().CreateSession(context.Background(), content.Session{
+		ID: sid, WorkspaceID: "ws-lifecycle", LifecycleApplied: &zero,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	startCtx, cancelStart := context.WithCancel(context.Background())
+	t.Cleanup(cancelStart)
+	startQueued := make(chan struct{})
+	pub.SetLaneSubmission(func(ctx context.Context, lane lifecycle.LaneID, run func(context.Context)) error {
+		err := e.ws.submitLifecycleWork(ctx, lane, run)
+		if ctx == startCtx && err == nil {
+			close(startQueued)
+		}
+		return err
+	})
+
+	// Observe the first place bind tries to wait: the request's cancellation
+	// signal when waiting for the shell, or the content admission if it
+	// wrongly goes straight to the ordinary ledger write path.
+	waiting := make(chan struct{}, 1)
+	admitted := make(chan bool, 1)
+	committed := make(chan struct{})
+	contentOrder := control.NewComposite(e.ws.storeGuard.SharedBarrier(capability.StoreContent), e.ws.orders.content)
+	for _, spec := range e.ws.ledgerSpecs(e.ws.work, bindAdmissionProbe{Admission: contentOrder, entered: admitted, committed: committed}) {
+		if spec.method != "ledger.bind" {
+			continue
+		}
+		build := spec.build
+		spec.build = func(w *wsConn, state *connState, r Responder) handlerFunc {
+			handle := build(w, state, r)
+			return func(ctx context.Context, req jsonrpcRequest) {
+				handle(bindWaitProbe{Context: ctx, entered: waiting}, req)
+			}
+		}
+		e.ws.methods[spec.method] = spec
+	}
+	// The initial connection already materialized its registry. The new
+	// renderer attaches before Submit so its replay cannot wait for history.
+	conn := connectWS(t, e.ws)
+	t.Cleanup(func() { _ = conn.Close() })
+	var attached struct {
+		Error *jsonrpcErrorObj `json:"error"`
+	}
+	if err := json.Unmarshal(jsonrpcCallWithID(t, conn, "attach", map[string]any{"sessionId": sid, "offset": 0}, 40), &attached); err != nil || attached.Error != nil {
+		t.Fatalf("attach: decode=%v error=%+v", err, attached.Error)
+	}
+	ackEstablishmentFrom(t, pub, lane, h, conn)
+
+	const command = "make watch"
+	got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParamsFrom(string(h.Domain), command, "assistant"), 41))
+	submitGate.waitEntered(t, "app submit")
+	bind := ledgerEnv(sid, got.ID, command, 0)
+	bind["attemptId"] = got.ID
+	sendControl(t, conn, "ledger.bind", map[string]any{"envelope": bind, "facts": map[string]any{}}, 42)
+	select {
+	case <-waiting:
+	case <-admitted:
+		t.Fatal("ledger.bind entered content admission before the shell's Start")
+	case <-time.After(10 * time.Second):
+		t.Fatal("ledger.bind never reached its projection wait")
+	}
+
+	shellID := lifecycle.AttemptID("att-shell-early-bind")
+	start := make(chan error, 1)
+	go func() {
+		start <- pub.OrderLifecycleFrame(startCtx, lane, func(ctx context.Context) error {
+			return db.Ledger().ApplyLifecycleFrame(ctx, sid, 220, func(ctx context.Context) error {
+				lifecyclecommit.After(ctx, nil, func(ok bool) {
+					if ok {
+						close(committed)
+					}
+				})
+				return pub.Ingest(ctx, "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(&shellID, command)))
+			})
+		})
+	}()
+	select {
+	case <-startQueued:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Start did not enter the lane while Submit was held")
+	}
+	submitGate.open()
+	var ack struct {
+		Result ledgerAck        `json:"result"`
+		Error  *jsonrpcErrorObj `json:"error"`
+	}
+	if err := json.Unmarshal(readResponseFor(t, conn, 42, 10*time.Second), &ack); err != nil || ack.Error != nil {
+		t.Fatalf("ledger.bind: decode=%v error=%+v", err, ack.Error)
+	}
+	select {
+	case afterCommit := <-admitted:
+		if !afterCommit {
+			t.Fatal("ledger.bind entered content admission before Start committed")
+		}
+	default:
+		t.Fatal("ledger.bind answered without reading the ledger")
+	}
+	select {
+	case err := <-start:
+		if err != nil {
+			t.Fatalf("ingest Start: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Start never completed")
+	}
+	row := mustEntry(t, db, got.ID)
+	if ack.Result.ID != got.ID || ack.Result.Phase != string(content.PhaseBound) || ack.Result.Outcome != ledgerReplay || ack.Result.Seq != row.IngestSeq {
+		t.Fatalf("ledger.bind ack = %+v, want replay of bound entry %q at seq %d", ack.Result, got.ID, row.IngestSeq)
+	}
+	if row.Phase != content.PhaseBound || row.Source != content.SourceAssistant || len(row.Executions) != 1 {
+		t.Fatalf("bound entry = phase=%q source=%q executions=%+v, want bound/assistant/one execution", row.Phase, row.Source, row.Executions)
+	}
+	if alias, err := db.Ledger().EntryForShellAttempt(context.Background(), shellLedgerPane, string(shellID)); err != nil || alias != got.ID {
+		t.Fatalf("shell alias = %q, %v, want %q", alias, err, got.ID)
+	}
+
+	policy.SetEnabled(false)
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 3, lifecycleCompleteEvt(lifecycle.AttemptID(got.ID), 0, lifecycleFence(0x44))))
+	if row := mustEntry(t, db, got.ID); row.Phase != content.PhaseClosed || row.Status != content.EntrySuccess {
+		t.Fatalf("entry after completion with history off = phase=%q status=%q, want closed/success", row.Phase, row.Status)
+	}
+	if n := entryCount(t, db); n != 1 {
+		t.Fatalf("entry count = %d, want one", n)
+	}
+}
+
+type bindWaitProbe struct {
+	context.Context
+	entered chan<- struct{}
+}
+
+func (p bindWaitProbe) Done() <-chan struct{} {
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	return p.Context.Done()
+}
+
+type bindAdmissionProbe struct {
+	control.Admission
+	entered   chan<- bool
+	committed <-chan struct{}
+}
+
+func (p bindAdmissionProbe) TryAcquire(ctx context.Context) (control.Permit, *control.Rejection) {
+	afterCommit := false
+	select {
+	case <-p.committed:
+		afterCommit = true
+	default:
+	}
+	select {
+	case p.entered <- afterCommit:
+	default:
+	}
+	return p.Admission.TryAcquire(ctx)
 }
 
 // Criterion 3: a shell-originated command containing a secret is stored

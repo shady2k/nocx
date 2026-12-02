@@ -272,7 +272,7 @@ func newGitTestEnv(t *testing.T, opts ...WSServerOption) *gitTestEnv {
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	all := append([]WSServerOption{WithGitRegistry(registry.New())}, opts...)
-	ws := NewWSServer(logger, reg, all...)
+	ws := newSSHTestServer(logger, reg, all...)
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -341,7 +341,7 @@ func TestGitOpen_RemoteSessionWithoutHelperSelectionIsNotAvailable(t *testing.T)
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	factory := newStubGitFactory()
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5). This stand's subject is git.open — which the pane
 		// opening precedes — so the pane is given the route it has in
@@ -421,7 +421,7 @@ func TestGitOpen_RemoteSessionResolvesThroughTheHelperFactory(t *testing.T) {
 	reg := newRegWithStub(logger)
 	local := newStubGitFactory()
 	helper := newStubGitFactory()
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5). This stand's subject is git.open — which the pane
 		// opening precedes — so the pane is given the route it has in
@@ -488,7 +488,7 @@ func TestGitOpen_RemoteSessionRefusedByTheSelectionAnswersTheError(t *testing.T)
 	logger := log.NewSlogAdapter(nil)
 	reg := newRegWithStub(logger)
 	factory := newStubGitFactory()
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5). This stand's subject is git.open — which the pane
 		// opening precedes — so the pane is given the route it has in
@@ -570,7 +570,7 @@ func TestGitOpen_SSHSelectionRefusalsAreResultStates(t *testing.T) {
 			reg := newRegWithStub(logger)
 			factory := newStubGitFactory()
 			r := refusal
-			ws := NewWSServer(logger, reg,
+			ws := newSSHTestServer(logger, reg,
 				// Same reason as the stands above: the ssh pane is this
 				// machine's helper's, and this table's subject is git.open.
 				sshHelperOpt(reg),
@@ -644,7 +644,7 @@ func TestGitOpen_HelperVersionMismatchIsAStateFromTheFactory(t *testing.T) {
 			Message: "the helper installed on host.example answered with a different protocol version or content than nocx installed — reinstall it to recover",
 		},
 	}
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// The ssh pane this test opens is this machine's helper's
 		// (nocx-50w7p.5). This stand's subject is git.open — which the pane
 		// opening precedes — so the pane is given the route it has in

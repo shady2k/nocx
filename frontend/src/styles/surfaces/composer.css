@@ -77,8 +77,8 @@
   min-width: 0;
 }
 
-/* The controls for the target Enter reaches: recovery, the model endpoint and
-   model, and the grant — all kit ghost Buttons. `margin-left: auto` is what
+/* The controls for the target Enter reaches: recovery, model, new chat, and
+   marked blocks. `margin-left: auto` is what
    pins the group to the row's right edge for any child count; the row itself
    must not distribute (nocx-a44m). */
 .nocx-editor-controls {
@@ -90,18 +90,22 @@
   margin-left: auto;
 }
 
-/* Widths are placement. The floor keeps the grant count from twitching as it
-   changes; the ceilings bound the longest id (nocx-hp8p2.5, nocx-rikz5). The
-   ellipsis itself is Button's (data-truncate). */
-.nocx-editor-controls > [data-control='grant'] {
-  flex: 0 1 auto;
-  min-width: 13rem;
-  max-width: 18rem;
-}
-
-.nocx-editor-controls > [data-control='model-endpoint'],
+/* Keep long model IDs and marked-block counts within the chrome row. */
 .nocx-editor-controls > [data-control='model'] {
   max-width: 16rem;
+}
+
+.nocx-editor-controls > [data-control='grant'] {
+  min-width: 0;
+}
+
+.nocx-editor-controls > [data-control='clear-grant'] {
+  flex: none;
+  margin-inline-start: calc(-1 * var(--space-1));
+}
+
+.nocx-editor-controls > [data-control='new-chat'] {
+  flex: none;
 }
 
 /* The submit departure's ghost (nocx-1ebrs.40) wears this ink under its own

@@ -133,6 +133,9 @@ func NewLocalSpawner(logger *slog.Logger, shell Shell, agentHelperPath string) *
 // shell leads its own process group and the helper owns that group — which is
 // what makes signalling a job on the host possible at all (D3).
 func (s *LocalSpawner) Spawn(req SpawnRequest) (Process, error) {
+	if req.PlainSSH != nil {
+		return s.spawnPlainSSH(req)
+	}
 	shellPath, shellArgs := s.shell.Path, s.shell.Args
 	if shellPath == "" {
 		shell := loginshell.New().Resolve()

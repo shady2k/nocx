@@ -36,9 +36,8 @@ package coordinator
 // them.
 //
 // 17 (this integration): the operations surface gained what a waiting call
-// and a stopped one need — the install row (operation.row, operation.rowDone,
-// and the installer's progress behind them), a cancelled mutation's one of
-// three answers (operation.outcome and the mutation-replayed refusal), the
+// and a stopped one need — a cancelled mutation's one of three answers
+// (operation.outcome and the mutation-replayed refusal), the
 // credit window the renderer queues calls under (transport.credit,
 // ADR-8eej3e66 §7), and the filesystem's per-binding order and failure
 // domains. A window that shows a waiting call or asks what became of one
@@ -142,7 +141,125 @@ package coordinator
 // question), and agent.cancel and agent.runState carry droppedSteers, the
 // messages a cancelled turn's agent never used, so a window built against 37
 // could neither steer nor ask a dropped message next.
-const ProtocolVersion = 38
+// 39 (nocx-oalo1.11.2): the integration method is the HOST's. The open result
+// carries `integrationMode` where it carried `desiredMode`, the open request
+// and every profile and group shape lose their copy of it, and
+// connections.setIntegrationMethod no longer patches a saved connection — so a
+// window built against 38 would send a field this coordinator refuses
+// (additionalProperties: false) and read one it no longer sends. Two new
+// methods, connections.hostMode and connections.setHostMode, are how the
+// connection editor reads and writes the host record now; a 38 window does not
+// know them, which is the second half of the same incompatibility.
+// 40 (nocx-oalo1.11.1, ALX-53; nocx-oalo1.11.2, ALX-72): the connection
+// editor's five states are on the wire, and the connect-time answer with them,
+// over one version carrying both. An applied integration-method answer is
+// always a result, with required hostRecordSaved stating its durability — an
+// error never means that the answer was applied. The host-mode read gains
+// `hostKnown`, without which a 39 window cannot tell "nobody answered" from
+// "never connected" and would show a method it could not write; the write
+// loses `note`, because a record that could not be persisted is now an error
+// carrying the reason the field shows, and nothing about the host changes. The
+// connect-time ask carries `profileId`, which is where a 39 window's copy would
+// claim a typed ssh can be changed "from the connection's settings" it does not
+// have.
+// 41 (nocx-oalo1.11.11): connections.setIntegrationMethod gains required
+// helperConsentSaved in its result; a version 40 window does not read it.
+// The integration axis also names host-key-unconfirmed when delivery cannot
+// be authorised without an authenticated host key.
+// 42 (nocx-pd55v): the embedded shell integration's agent wrapper changed, and
+// the scripts this build hands to a pane are part of this surface (ADR-0104).
+// An interrupt recorded while a launch's resolution was read now cancels the
+// launch before it enrols, instead of spending the launch ticket on an agent
+// the last door refuses to run, and the branch that cancels an admitted
+// enrolment withdraws the interval that enrolment opened rather than leaving it
+// live until the session's output ends. A 41 coordinator would keep serving a
+// wrapper whose cancel leaves that interval open, so the number moves and the
+// launcher replaces it. The wire the helper speaks is untouched: what moved is
+// what the shells do with a cancel.
+//
+// 43 (nocx-oalo1.6.2; nocx-pd55v, over main's 42): the far helper's axis reaches
+// the window. pane.connection carries it as a REQUIRED
+// helper{state, reason, action}, and connection.helperRefresh is the one action
+// on it — it redials a helper already installed and never installs, and it is
+// answered only for the frame whose helper offered that action, at that frame's
+// epoch. A window built against 42 neither reads the member nor knows the
+// method, so it must not pair with this coordinator. The branch was written
+// against 41 and took 42 for itself; main took 42 first for the embedded
+// integration's wrapper (ADR-0104), so this is the MERGED surface one above it
+// and the golden below is written over the merged tree.
+//
+// 44 (nocx-oalo1.13.5): tunnel.open's refusal carries a typed cause. Its error
+// payload gains a required `reason` with one value, `address-in-use`, for the
+// failure this build can act on — a local bind somebody else already holds —
+// and the window answers it by opening the same forward again on a port the OS
+// allocates, exactly once. The schema that describes it,
+// contracts/tunnel.error.schema.json, is part of the surface (ADR-0104), so a
+// 43 window validating the payload against the previous shape refuses one that
+// now conforms: the number moves with the contract.
+// 45 (nocx-a62cl.11, leaf .11.3): the assistant can list a directory and
+// search file contents on the pane's host — `files.list` and `files.search`
+// join the declaration table, so their params schemas are part of the surface
+// and the approval contracts' `tool` enum grows by those two names. A window
+// built against 44 renders an approval for a tool its union cannot name, and
+// the enum is what makes that a compile error there rather than a branch that
+// is never taken; hence the number moves with the contracts. The stage bumps
+// this ONCE and this leaf is where the contracts change: .11.1, .11.2 and
+// .11.4 touch no schema.
+//
+// 46 (nocx-oalo1.13.3): ports methods use the pane ID to reach discovery on
+// its connection. The ports error schema carries a typed refusal, and the
+// discovery result drops the old connection-loss flag and policy-refused
+// state. The window reads forwards from tunnel.list even when discovery is
+// unavailable. An older window sends profile IDs and expects forwards in
+// the discovery result, so the handshake refuses that combination.
+//
+// 47 (nocx-oalo1.25): pane.connection shellFailure carries a required sequence
+// so the window can recognize a refusal it already answered across repeated
+// notifications and retries. Protocol 46 does not carry that identity.
+//
+// 48 (nocx-oalo1.7.2): pane.opened carries newShell and replayFrom — whether
+// the answer is a SECOND shell beside the pane's old one, and where its output
+// stream begins — and pane.connection's shellFailure carries `retryable`, which
+// tells a wait nobody could answer from a refusal a person must act on. A 47
+// window reads a re-attachment as a replacement, resumes its cursor at zero
+// over a nonzero stream, and reports a helper nobody could ask as a hard
+// failure; all three are wrong statements about one reconnect, so the number
+// moves with the contracts.
+//
+// 49 (nocx-oalo1.7.1): pane.connection's failed branch gains the cause
+// `known-hosts-invalid`, this machine's own trust store being unreadable or
+// unparseable rather than a verdict about the host. A window built against 48
+// has that enum in its validator, so it drops the one observation that would
+// tell a person which file to edit and leaves the pane saying it is still
+// connecting — a soft degrade the product may not show (AGENTS.md), and a
+// contract's text is part of this surface (ADR-0104), so the number moves.
+// The helper's own connection-state contract carries the same value and is
+// outside this fingerprint deliberately: it is the helper<->coordinator wire,
+// versioned by the helper generation the coordinator installs.
+//
+// 54 (nocx-oalo1.9.2, over main's 53): the pane shape gains `profileId`,
+// `sshHost`, `sshPort` and `sshUser` — the saved connection a pane was opened
+// from and the route it applies at — and the three param contracts that mint
+// a pane accept them (panes.create, tabs.create's firstPane and
+// workspaces.create's firstPane). A window built against 53 reads a
+// layout.read answer whose pane rows it does not know, drops the four fields,
+// and restores every saved connection by matching the endpoint string — which
+// is precisely the defect those columns end (nocx-yrgxc). A contract's text is
+// part of this surface (ADR-0104), so the number moves.
+// Version 55 adds the system SSH reason and explicit reconnect action.
+// Version 56 includes stored-route restores, plain SSH exits and ambiguous
+// profile matches from the unified resolver review.
+// Version 57 adds pane parking and restoration, even when no shell status is
+// available, and the typed SSH open plan, refusal and cancellation. Typed SSH
+// options use the frame budget.
+// Version 58 exposes the helper-upgrade close verdict in sessions.live and
+// includes the local helper protocol version in the compatibility surface.
+// Version 59 lets sessions.live retry one legacy-helper close and acknowledge
+// the cause for the exact session that ended.
+// Version 60 aligns the sessions.live params schema with its null handling.
+// Version 62 adds agent.newChat and chat activity to agent.status.
+// Version 63 describes Tabby import warnings and the preview and execute results.
+const ProtocolVersion = 63
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

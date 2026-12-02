@@ -30,15 +30,29 @@ import { render } from 'solid-js/web'
 
 import type { PaneConnection } from '../generated/pane.connection'
 import type { ConnectionStore } from './connection-store'
+import type { OpenTypedPlain } from '../generated/open.typedPlain'
 import { createCommandBlockFrame } from '../ui/command-block-frame'
 import { Button } from '../ui/button'
 import { AlertTriangleIcon, CheckIcon, PlugIcon } from '../ui/icons'
 import { Spinner } from '../ui/spinner'
 import { t } from '../i18n/locale-model'
+import { helperAxis, withSavedConnection, type HelperAxis } from './helper-axis'
 
 export interface ConnectionHeadHandle {
+  setPlainExitStatus(status: number): void
   /** The strip itself, so the pane can place it once its scrollback exists. */
   readonly element: HTMLElement
+  /** A sentence the backend's answer left behind, in its own words — today the
+   *  host's mode that could not be remembered. It rides the one line (design
+   *  §5.8: one line above the transcript), and null clears it. A statement
+   *  about the HOST outlives the attempt that produced it, so this is not a
+   *  toast: it stays for as long as the pane does. */
+  note(sentence: string | null): void
+  /** The press did not happen after all — a question the press had to ask was
+   *  answered "no" (design §5.4). A press that ends nothing has to give the
+   *  button back, and no observation follows a cancelled press, so nothing
+   *  else can release it. */
+  releasePress(): void
   dispose(): void
 }
 
@@ -56,6 +70,41 @@ interface HeadFacts {
   /** The stage word, when the state is one that has stages. It comes from the
    *  observation and nowhere else. */
   stage?: string
+  /** The far helper's axis, folded once (helper-axis.ts). Null when the
+   *  observation has not arrived, and null for serving because a serving
+   *  helper has nothing to say. */
+  axis?: HelperAxis | null
+  /** What the open order's hidden attempt means to a person, when it means
+   *  anything (design §5.2, §5.8; nocx-oalo1.8.4). `ready` is the proved shell
+   *  waiting for a press; `failed` is why the plain shell is still what it is.
+   *  Absent for `trying` and for an integrated shell — a race still running is
+   *  not news, and the shell the person has is the whole answer. */
+  candidate?: 'ready' | 'failed'
+}
+
+/** The helper axis rides the line the head already draws (design §5.8: one
+ *  line above the transcript), except when it serves: "the helper is fine" is
+ *  not news, and a green word about an invisible daemon is noise.
+ *
+ *  AND NEVER BESIDE A FAILURE (nocx-61bl1). A connection that failed or ended
+ *  has a reason, and the helper's state at that instant is a consequence of
+ *  the failure rather than a second fact: the owner read `Failed · the server
+ *  rejected the sign-in · Preparing the nocx helper` and the last clause made
+ *  the sentence say the product was still working on something it had just
+ *  given up on. The axis keeps its own surface (`helper-axis-card.tsx`) and
+ *  the pane's danger band carries the failure; the one line carries one
+ *  answer. */
+function withAxis(facts: HeadFacts, axis: HelperAxis | null): HeadFacts {
+  if (axis === null || axis.sentence === null) return { ...facts, axis }
+  if (facts.state === 'failed' || facts.state === 'ended') return { ...facts, axis }
+  return {
+    ...facts,
+    text: `${facts.text} \u00b7 ${axis.sentence}`,
+    // A warning outranks a healthy or muted transport tone; a failure keeps
+    // its own, because the failure is the larger fact.
+    tone: facts.tone === 'bad' ? facts.tone : axis.tone === 'warning' ? 'warn' : facts.tone,
+    axis,
+  }
 }
 
 const STAGE_WORDS: Record<string, string> = {
@@ -83,6 +132,40 @@ const FAILED_WORDS: Record<string, string> = {
   'no-auth-method': 'nothing to sign in with \u2014 this connection has no key, agent or password',
   'plain-only': 'this connection needs plain ssh',
   'profile-gone': 'the saved connection is gone',
+  'no-channel': 'the server refused every session channel',
+}
+
+function failedReason(
+  transport: Extract<PaneConnection['transport'], { state: 'failed' }>,
+  attemptReason?: string,
+): string {
+  // THE HOST'S OWN WORDS WIN, when the order has them (design §5.2,
+  // nocx-oalo1.8.8): `failed(no-channel)` exists so a person reads the
+  // refusal the server gave, not our paraphrase of it. The order writes that
+  // sentence on the attempt frame it published for the same failure; a
+  // sentence about the same event is not a second opinion, it IS the answer.
+  if (transport.cause === 'no-channel' && attemptReason !== undefined && attemptReason !== '') {
+    return attemptReason
+  }
+  if (transport.cause === 'known-hosts-invalid') {
+    const kh = transport.knownHosts
+    if (kh !== undefined && kh.line !== undefined) {
+      return t(
+        'connection.knownHostsParseFailed',
+        'this machine\u2019s known_hosts file does not parse ({path}, line {line})',
+        { path: kh.path, line: kh.line },
+      )
+    }
+    if (kh !== undefined) {
+      return t(
+        'connection.knownHostsReadFailed',
+        'this machine\u2019s known_hosts file cannot be read ({path})',
+        { path: kh.path },
+      )
+    }
+    return t('connection.knownHostsInvalid', 'this machine\u2019s known_hosts file cannot be read')
+  }
+  return FAILED_WORDS[transport.cause] ?? transport.cause
 }
 
 const ENDED_WORDS: Record<string, string> = {
@@ -90,6 +173,86 @@ const ENDED_WORDS: Record<string, string> = {
   silence: 'the connection was closed after going silent',
   tainted: 'the connection was closed after a stuck write',
   'lost-link': 'the connection was lost',
+}
+
+/** What the open order behind the shown shell means to a person (design §5.2,
+ *  §5.8).
+ *
+ *  `candidate: ready` is the announcement the design asks for: the integrated
+ *  shell proved itself behind the plain one, and the only way onto it is a NEW
+ *  shell, because replacing a shell somebody has typed into is never a quiet
+ *  act. `candidate: failed` is the one-line reason the plain shell is still
+ *  what it is — the shell stays live and nothing is offered, because there is
+ *  nothing left to take. `trying` says nothing at all: the person has a working
+ *  shell, and a sentence about a race they cannot see would appear and change
+ *  on its own.
+ *
+ *  ONLY `shown: plain` is drawn. An integrated shell IS the blocks, so the
+ *  connected line is already the whole truth about it. */
+function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
+  const attempt = observation.attempt
+  if (attempt.shown !== 'plain') return facts
+  if (attempt.candidate === 'ready') {
+    return {
+      ...facts,
+      text: `${facts.text} \u00b7 ${t('connection.blocksReady', 'Blocks are ready')}`,
+      // Good news is not a warning: a failure of the transport keeps its tone,
+      // and everything else reads as the healthy shell it is.
+      tone: facts.tone === 'bad' || facts.tone === 'warn' ? facts.tone : 'ok',
+      candidate: 'ready',
+    }
+  }
+  if (attempt.candidate === 'failed') {
+    const reason = attempt.reason.trim()
+    return {
+      ...facts,
+      text: `${facts.text} \u00b7 ${t('connection.blocksUnavailable', 'Blocks unavailable')}${
+        reason === '' ? '' : ` \u00b7 ${reason}`
+      }`,
+      tone: facts.tone === 'bad' ? facts.tone : 'warn',
+      candidate: 'failed',
+    }
+  }
+  return facts
+}
+
+export function plainReason(
+  reason:
+    | Extract<PaneConnection['transport'], { state: 'plain' }>['reason']
+    | OpenTypedPlain['data']['reason'],
+): string {
+  switch (reason) {
+    case 'typed-option':
+      return t('connection.plain.typedOption', 'SSH forwarding or an option requires OpenSSH')
+    case 'proxy-command':
+      return t('connection.plain.proxyCommand', 'The host uses ProxyCommand')
+    case 'proxy-jump-unresolvable':
+      return t('connection.plain.proxyJump', 'The jump route is configured in OpenSSH')
+    case 'certificate-file':
+      return t('connection.plain.certificate', 'The host uses a certificate file')
+    case 'pkcs11-provider':
+      return t('connection.plain.pkcs11', 'The host uses a PKCS#11 provider')
+    case 'identity-agent':
+      return t('connection.plain.identityAgent', 'The host specifies an identity agent')
+    case 'sk-identity-file':
+      return t('connection.plain.securityKey', 'The host uses a security key')
+    case 'local-integration-required':
+      return t(
+        'connection.plain.localIntegrationRequired',
+        'The local shell has no command integration',
+      )
+    case 'no-saved-profile':
+      return t('connection.plain.noSavedProfile', 'No saved connection matches this destination')
+    case 'ambiguous-profiles':
+      return t(
+        'connection.plain.ambiguousProfiles',
+        'Several saved connections match this destination',
+      )
+    case 'typed-config-unavailable':
+      return t('connection.plain.configUnavailable', 'OpenSSH configuration could not be resolved')
+    case 'user-requested':
+      return t('connection.plain.requested', 'Opened on request')
+  }
 }
 
 /** mm:ss, the clock the design draws for a state that lasts. */
@@ -156,6 +319,23 @@ function factsFor(
       // only the shell; saying "Connected" here would hide the pane's one
       // problem behind a green word.
       if (observation.shellFailure !== undefined) {
+        // AND A WAIT SAYS SO (design §5.4, C16): `retryable` means nobody
+        // could be asked whether the shell is still there, the automatic loop
+        // is still trying, and the pane is waiting rather than failed. Saying
+        // "Shell failed" over a shell that may be alive and accepting input is
+        // the soft degrade the product may not show; the offer stays, so a
+        // person who does not want to wait can still press.
+        if (observation.shellFailure.retryable) {
+          return {
+            state: 'connected',
+            text: `${t('connection.shellWaiting', 'Waiting for the host to answer')} \u00b7 ${
+              observation.shellFailure.message
+            }`,
+            tone: 'busy',
+            busy: true,
+            offer,
+          }
+        }
         return {
           state: 'connected',
           text: `${t('connection.shellFailed', 'Shell failed')} \u00b7 ${
@@ -201,9 +381,10 @@ function factsFor(
     case 'failed':
       return {
         state: 'failed',
-        text: `${t('connection.failed', 'Failed')} \u00b7 ${
-          FAILED_WORDS[transport.cause] ?? transport.cause
-        }${ends}`,
+        text: `${t('connection.failed', 'Failed')} \u00b7 ${failedReason(
+          transport,
+          observation.attempt.reason,
+        )}${ends}`,
         tone: 'bad',
         busy: false,
         offer,
@@ -221,7 +402,7 @@ function factsFor(
     case 'plain':
       return {
         state: 'plain',
-        text: `plain ssh \u00b7 ${clock(elapsed)}`,
+        text: `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
         tone: 'muted',
         busy: false,
         offer,
@@ -264,9 +445,24 @@ function HeadMark(props: { facts: HeadFacts }) {
 
 export interface ConnectionHeadDeps {
   readonly store: ConnectionStore
+  readonly command?: string
   /** Called on every press. The press's epoch is read from the store at the
    *  moment of the press, never captured at mount. */
   readonly onReconnect: () => void
+  readonly onOpenPlain?: (paneId: string, connectionEpoch: number) => void
+  /** The helper axis's one action: redial a helper that was serving and is
+   *  gone. The connectionEpoch is the observation's own — the one whose
+   *  button the person pressed. */
+  readonly onRefreshHelper: (paneId: string, connectionEpoch: number) => void
+  /** The other axis action: open the SAVED connection's host-integration
+   *  field. Meaningful only when `profileId` names a saved connection. */
+  readonly onHostSettings: () => void
+  /** The saved connection this pane was opened from, or null. An ad-hoc tab —
+   *  including Quick Connect's empty `profileId` — has no host record whose
+   *  mode could be edited, so the axis says to save the connection instead of
+   *  offering a door that does not exist. The fold that turns it into that
+   *  sentence is `withSavedConnection`, shared with the Git panel. */
+  readonly profileId: string | null
 }
 
 /**
@@ -296,23 +492,66 @@ export function mountConnectionHead(
   const [observation, setObservation] = createSignal<PaneConnection | null>(
     deps.store.current()?.observation ?? null,
   )
+  const [note, setNote] = createSignal<string | null>(null)
+  const [plainExitStatus, setPlainExit] = createSignal<number | null>(null)
   const [restartEnded, setRestartEnded] = createSignal(deps.store.restartEnded())
   const [pressed, setPressed] = createSignal(false)
   const startedAt = Date.now()
   const [now, setNow] = createSignal(startedAt)
   const tick = window.setInterval(() => setNow(Date.now()), 1000)
 
+  // THE NOTE IS THE SECOND HALF OF THE SAME SENTENCE, not a second surface.
+  // It comes from an answer the backend gave about the HOST (a mode it could
+  // not remember), so the line still says what the connection is doing and
+  // then, after a separator, what the person should know about it. A state
+  // that was healthy reads as a warning when there is something to warn about;
+  // a failure keeps its own tone, because the failure is the larger fact.
+  const withNote = (facts: HeadFacts): HeadFacts => {
+    const profileMatch = observation()?.attempt.profileMatchAmbiguous
+      ? t(
+          'connection.profileMatchAmbiguous',
+          'Multiple saved connections match. Using OpenSSH settings.',
+        )
+      : null
+    const sentence = [profileMatch, note()].filter(Boolean).join(' \u00b7 ')
+    if (sentence === '') return facts
+    return {
+      ...facts,
+      text: `${facts.text} \u00b7 ${sentence}`,
+      tone: facts.tone === 'ok' ? 'warn' : facts.tone,
+    }
+  }
+
   const facts = (): HeadFacts => {
-    if (restartEnded())
+    const status = plainExitStatus()
+    if (status !== null && !restartEnded()) {
       return {
+        state: 'ended',
+        text: t('connection.plain.exitStatus', 'System SSH exited with status {status}', {
+          status,
+        }),
+        tone: 'bad',
+        busy: false,
+        offer: null,
+      }
+    }
+    if (restartEnded())
+      return withNote({
         state: 'ended',
         text: t('connection.backendRestarted', 'The backend restarted and this shell is gone'),
         tone: 'bad',
         busy: false,
         offer: { endsShells: 0, shellOnly: false },
-      }
+      })
     const offer = deps.store.offer()
-    return factsFor(observation(), startedAt, now(), offer?.endsShells ?? null)
+    const observed = observation()
+    const base = withNote(
+      observed === null
+        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null)
+        : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
+    )
+    const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
+    return base.state === 'plain' ? base : withAxis(base, axis)
   }
 
   const unsubscribe = deps.store.onChange(() => {
@@ -342,24 +581,98 @@ export function mountConnectionHead(
     deps.onReconnect()
   }
 
+  // THE HEAD OWNS THE BUTTON'S PRESSED STATE, so it owns the one way a press
+  // can end without an observation: the person declined the question the press
+  // asked. Everything else waits for a new observation, which is a new answer.
+  const releasePress = (): void => {
+    setPressed(false)
+  }
+
+  /** The axis action's press. A refresh carries the epoch of the observation
+   *  that offered it — read now, from the same observation the button was
+   *  drawn from — and a settings press opens the saved connection's editor. */
+  const pressAxis = (): void => {
+    const current = observation()
+    const axis = withSavedConnection(helperAxis(current?.helper ?? null), deps.profileId)
+    if (current === null || axis === null || axis.action === null) return
+    if (axis.action === 'refresh') {
+      if (pressed()) return
+      setPressed(true)
+      deps.onRefreshHelper(current.paneId, current.connectionEpoch)
+      return
+    }
+    deps.onHostSettings()
+  }
+
   const disposeMark = render(() => <HeadMark facts={facts()} />, markHost)
-  const disposeText = render(() => <>{facts().text}</>, textHost)
+  const disposeText = render(
+    () => (
+      <>
+        {deps.command ? `${deps.command} · ` : ''}
+        {facts().text}
+      </>
+    ),
+    textHost,
+  )
+  // ONE BUTTON IN THE LINE, AND THE TRANSPORT'S OFFER WINS (task .6.3c-1):
+  // Reconnect is about the pane's own way in, the axis action is about a
+  // daemon a panel needs; showing both in one line would put the smaller fact
+  // beside the larger one. The axis action stays visible in the Git panel.
   const disposeButton = render(
     () => (
-      <Show when={facts().offer !== null}>
+      <Show
+        when={facts().offer !== null}
+        fallback={
+          <Show when={facts().axis?.action !== null && facts().axis?.action !== undefined}>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={pressed()}
+              title={axisTitle(facts().axis)}
+              ariaLabel={axisLabel(facts().axis)}
+              onClick={pressAxis}
+            >
+              {axisLabel(facts().axis)}
+            </Button>
+          </Show>
+        }
+      >
         <Button
           variant="primary"
           size="sm"
           disabled={pressed()}
-          title={offerTitle(facts().offer)}
-          ariaLabel={offerLabel(facts().offer)}
+          title={offerTitle(facts().offer, facts())}
+          ariaLabel={offerLabel(facts().offer, facts())}
           onClick={press}
         >
-          {offerLabel(facts().offer)}
+          {offerLabel(facts().offer, facts())}
         </Button>
       </Show>
     ),
     actionHost,
+  )
+
+  const plainActionHost = document.createElement('span')
+  frame.status.appendChild(plainActionHost)
+  const disposePlainAction = render(
+    () => (
+      <Show when={facts().state === 'failed' && deps.onOpenPlain !== undefined}>
+        <Button
+          variant="default"
+          size="sm"
+          disabled={pressed()}
+          onClick={() => {
+            const offer = deps.store.plainOffer()
+            if (pressed() || offer === null) return
+            setPressed(true)
+            deps.onOpenPlain?.(offer.paneId, offer.connectionEpoch)
+          }}
+        >
+          {t('connection.openPlain', 'Open with plain ssh')}
+        </Button>
+      </Show>
+    ),
+    plainActionHost,
   )
 
   // The frame declares its state and tone for the stylesheet and for a spec
@@ -378,6 +691,24 @@ export function mountConnectionHead(
     } else {
       delete frame.header.dataset.shellFailure
     }
+    const axis = current.axis ?? null
+    if (axis === null) delete frame.header.dataset.helper
+    else frame.header.dataset.helper = axis.state
+    // THE OPEN ORDER'S OWN STATE, for the stylesheet and for a spec that has to
+    // name which half of the promise moved (design §5.2). `none` is the pane no
+    // order has reached, and saying it out loud would be a claim about a race
+    // that does not exist.
+    const observed = observation()
+    // A new connection event can repeat the same refusal. The generation
+    // identifies the open attempt the head is showing.
+    if (observed === null) delete frame.header.dataset.connectionGeneration
+    else frame.header.dataset.connectionGeneration = String(observed.generation)
+    const attempt = observed?.attempt
+    if (attempt === undefined || attempt.shown === 'none') {
+      delete frame.header.dataset.attempt
+    } else {
+      frame.header.dataset.attempt = `${attempt.shown}:${attempt.candidate}`
+    }
   }
   const disposeState = createRoot((dispose) => {
     createEffect(applyState)
@@ -388,6 +719,11 @@ export function mountConnectionHead(
 
   return {
     element: frame.header,
+    setPlainExitStatus: setPlainExit,
+    note(sentence: string | null): void {
+      setNote(sentence)
+    },
+    releasePress,
     dispose(): void {
       window.clearInterval(tick)
       unsubscribe()
@@ -395,17 +731,39 @@ export function mountConnectionHead(
       disposeMark()
       disposeText()
       disposeButton()
+      disposePlainAction()
       frame.header.remove()
     },
   }
 }
 
-function offerLabel(offer: HeadFacts['offer']): string {
+function axisLabel(axis: HelperAxis | null | undefined): string {
+  if (axis?.action === 'host-settings') return t('helper.hostSettings', 'Host settings')
+  return t('helper.refresh', 'Refresh')
+}
+
+function axisTitle(axis: HelperAxis | null | undefined): string {
+  if (axis?.action === 'host-settings')
+    return t('helper.hostSettingsTitle', 'Open the saved connection\u2019s integration method')
+  return t('helper.refreshTitle', 'Redial the nocx helper on this connection')
+}
+
+function offerLabel(offer: HeadFacts['offer'], facts: HeadFacts): string {
+  // A PROVED SHELL BEHIND THE PLAIN ONE IS TAKEN WITH A NEW SHELL, not a
+  // reconnect (design §5.2): the label says what the press does, and the press
+  // itself is the backend's own offer either way.
+  if (facts.candidate === 'ready') return t('connection.switchToBlocks', 'Switch to blocks')
   if (offer?.shellOnly === true) return t('connection.retryShell', 'Retry shell')
   return t('connection.reconnect', 'Reconnect')
 }
 
-function offerTitle(offer: HeadFacts['offer']): string {
+function offerTitle(offer: HeadFacts['offer'], facts?: HeadFacts): string {
+  if (facts?.candidate === 'ready') {
+    return t(
+      'connection.switchToBlocksTitle',
+      'Open a shell with blocks; your plain shell, and what it is running, ends',
+    )
+  }
   if (offer?.shellOnly === true) {
     return t('connection.retryShellTitle', 'Open a new shell on this connection')
   }

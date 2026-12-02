@@ -102,7 +102,7 @@ func TestEarlyHelperHelloTimeoutIsNotifiedByTheShippedOpenPath(t *testing.T) {
 	opener := &earlyLossHelperOpenTestOpener{
 		reg: reg, id: helperID, lane: lifecycle.LaneID("lane-early-hello-timeout"),
 	}
-	ws := NewWSServer(log.NewSlogAdapter(nil), reg,
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 				return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -221,7 +221,7 @@ func TestShippedOpenUsesHelperMintedSessionID(t *testing.T) {
 	reg := newRegWithStub(log.NewSlogAdapter(nil))
 	helperID := session.ID("0123456789abcdef0123456789abcdef")
 	opener := &helperOpenTestOpener{reg: reg, id: helperID}
-	ws := NewWSServer(log.NewSlogAdapter(nil), reg,
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 				return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
@@ -280,7 +280,7 @@ func TestShippedHelperOpenPersistsBindingForReconciliation(t *testing.T) {
 	reg := newRegWithStub(log.NewSlogAdapter(nil))
 	helperID := session.ID("fedcba9876543210fedcba9876543210")
 	opener := &helperOpenTestOpener{reg: reg, id: helperID}
-	ws := NewWSServer(log.NewSlogAdapter(nil), reg,
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg,
 		WithContentDB(db),
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -417,7 +417,7 @@ func TestShippedHelperOpenRefusesUnpersistedBinding(t *testing.T) {
 	db := &failingLedgerDB{
 		ContentDB: real, failOn: "CreateSession", err: errors.New("binding store unavailable"),
 	}
-	ws := NewWSServer(log.NewSlogAdapter(nil), reg,
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), reg,
 		WithContentDB(db),
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {

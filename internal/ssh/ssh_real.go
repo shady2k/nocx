@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/shady2k/nocx/internal/log"
@@ -101,14 +103,39 @@ func NewReal(logger log.Logger, opts ...RealClientOption) (*RealClient, error) {
 // can coexist with the key presented by the same hostname on a direct route.
 // The error still names the real target address; KnownHostsAddr is the opaque
 // value the trust path must write back.
+//
+// # Three answers, and a store that is not a store
+//
+// A host with no record is first contact, and that is a question for a person.
+// A host whose record disagrees is the mismatch warning. A file knownhosts
+// REFUSES is neither: nobody can say what it records, so there is no first
+// contact to offer and no match to report, and the callback answers
+// *ErrKnownHostsParse instead. Answering unknownHostKeyError there — which this
+// did — turned one malformed line into a fresh first-contact prompt for every
+// host on the machine.
+//
+// A MISSING file stays first contact, and deliberately: it is an empty store,
+// the ordinary state of a machine that has never connected anywhere, and
+// TrustHostKey creates it. Only a store that exists and cannot be understood
+// is a refusal.
 func (rc *RealClient) hostKeyCallbackFor(knownHostsAddr string) (gossh.HostKeyCallback, error) {
 	cb, err := knownhosts.New(rc.knownHostsFile)
+	var storeErr *ErrKnownHostsParse
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		storeErr = knownHostsParseError(rc.knownHostsFile, err)
+	}
 	return func(addr string, remote net.Addr, key gossh.PublicKey) error {
 		lookupAddr := knownHostsAddr
 		if lookupAddr == "" {
 			lookupAddr = addr
 		}
-		if err != nil {
+		if storeErr != nil {
+			// FAIL CLOSED, AND BEFORE AUTHENTICATION: the host-key decision
+			// is inside the key exchange, so answering it with an error ends
+			// the handshake before the first sign-in attempt is made.
+			return storeErr
+		}
+		if cb == nil {
 			return unknownHostKeyError(addr, lookupAddr, key)
 		}
 		if checkErr := cb(lookupAddr, remote, key); checkErr != nil {
@@ -146,6 +173,36 @@ func unknownHostKeyError(addr, knownHostsAddr string, key gossh.PublicKey) error
 	}
 }
 
+// knownHostsParseError types a knownhosts.New failure against the store it was
+// reading, naming the offending line when the library named one.
+//
+// The line is TAKEN FROM THE LIBRARY'S OWN REPORT rather than found by a second
+// parse here. knownhosts.Read formats it as "knownhosts: <path>:<line>: <detail>"
+// for every per-line failure, and the detail is the library's (a base64 error, a
+// missing field, a key type that is not the key's); re-deriving "which line is
+// wrong" would be the second answer to one question that AD-8 forbids, and it
+// would disagree with the library exactly where the format is unusual. A
+// failure that is not per-line — the file could not be opened, a directory sits
+// in its place — keeps Line zero and is reported as a store that cannot be
+// read.
+func knownHostsParseError(path string, err error) *ErrKnownHostsParse {
+	parseErr := &ErrKnownHostsParse{Path: path, Err: err}
+	rest, ok := strings.CutPrefix(fmt.Sprint(err), "knownhosts: "+path+":")
+	if !ok {
+		return parseErr
+	}
+	number, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return parseErr
+	}
+	line, convErr := strconv.Atoi(number)
+	if convErr != nil || line < 1 {
+		return parseErr
+	}
+	parseErr.Line = line
+	return parseErr
+}
+
 // knownHostsTargetAddr returns the storage identity for a target's host key.
 // Direct routes keep the real OpenSSH-compatible address. Jump routes use a
 // hostname-safe SHA-256 digest of the target endpoint and every hop endpoint.
@@ -174,6 +231,59 @@ func knownHostsTargetAddr(targetAddr string, cfg *ConnectConfig) string {
 	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hash.Sum(nil))
 	routeHost := "nocx-v1-" + strings.ToLower(encoded)
 	return net.JoinHostPort(routeHost, "22")
+}
+
+// KnownHostsFingerprintsFor answers the SHA-256 fingerprints this machine's
+// known_hosts holds for a destination, resolved exactly as a dial resolves it:
+// the alias through ~/.ssh/config, the port from the config or the profile,
+// and — when the route has jumps — the route identity the key is stored under
+// (knownHostsTargetAddr). That last part is why this lives here rather than at
+// a caller: the storage identity has one owner, and a second derivation would
+// agree with this one everywhere anyone looked.
+//
+// An empty answer is NOT a fault. A host nobody has trusted has no key, which
+// is the state "not yet answered" the connection editor shows as auto. A
+// missing known_hosts file is the same answer for the same reason. A file that
+// does not parse IS a fault and is reported: the dial refuses such a store
+// rather than pretending it is empty (TrustHostKey says why), and a caller that
+// silently read it as empty would hide a broken store behind an innocent
+// "nobody answered".
+func (rc *RealClient) KnownHostsFingerprintsFor(ctx context.Context, host string, cfg *ConnectConfig) ([]string, error) {
+	resolved, err := rc.resolveConfig(ctx, host, cfg)
+	if err != nil {
+		return nil, err
+	}
+	addr := knownHostsTargetAddr(
+		net.JoinHostPort(resolved.hostName, strconv.Itoa(resolved.port)), cfg)
+	return rc.knownHostsFingerprints(addr)
+}
+
+// knownHostsFingerprints answers every key known_hosts offers for addr. The
+// enumeration is the same one coveringLines uses: a public key that cannot
+// match anything makes the library report every key covering the host instead
+// of stopping at the first, and the fingerprints are what that report carries.
+func (rc *RealClient) knownHostsFingerprints(addr string) ([]string, error) {
+	cb, err := knownhosts.New(rc.knownHostsFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, knownHostsParseError(rc.knownHostsFile, err)
+	}
+	checkErr := cb(addr, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22}, knownHostsProbe{})
+	if checkErr == nil {
+		// Unreachable: the probe key cannot equal a parsed key.
+		return nil, nil
+	}
+	var keyErr *knownhosts.KeyError
+	if !errors.As(checkErr, &keyErr) {
+		return nil, fmt.Errorf("known_hosts lookup for %s: %w", addr, checkErr)
+	}
+	out := make([]string, 0, len(keyErr.Want))
+	for _, want := range keyErr.Want {
+		out = append(out, gossh.FingerprintSHA256(want.Key))
+	}
+	return out, nil
 }
 
 // TrustHostKey records the offered public key for addr in known_hosts. It is

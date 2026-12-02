@@ -57,6 +57,43 @@ export class RpcError extends Error {
   }
 }
 
+/** The typed cause a JSON-RPC refusal carried in its `data` — its schema's
+ *  `reason` — or null when it carried none. Shape first: a bare code is never
+ *  the answer, because one code is shared by every refusal of a shape.
+ *
+ *  The type parameter is the schema's own reason union, so a caller names the
+ *  vocabulary it is asking about (`contracts/git.error.schema.json`,
+ *  `contracts/tunnel.error.schema.json`). This is the ONE accessor for that
+ *  field: the Git store, the Ports panel and the palette's forward all read a
+ *  refusal through it, so "this failure carries a typed cause" is decided in
+ *  one place — never by matching a message. */
+export function rpcRefusalCause<T extends string>(e: unknown): T | null {
+  if (!(e instanceof RpcError)) return null
+  const data = e.data
+  if (typeof data !== 'object' || data === null) return null
+  const reason = (data as { reason?: unknown }).reason
+  return typeof reason === 'string' ? (reason as T) : null
+}
+
+/**
+ * A call could not be made because no control socket was open, or was
+ * settled without an answer because the socket closed under it.
+ *
+ * It exists so a surface can say "the connection was lost" from the SHAPE of
+ * the failure rather than from its sentence: `dispatcher.call` used to reject
+ * these with a bare `Error('not connected')`/'ws closed', and the Git panel
+ * read the text with a regex to tell a lost connection from a refused
+ * mutation (AGENTS.md's typed-discriminator rule, nocx-oalo1.6.3). The
+ * message stays the same words, because it is still a useful diagnostic and
+ * older call sites print it; identity is now the class.
+ */
+export class TransportUnavailableError extends Error {
+  constructor(message = 'not connected') {
+    super(message)
+    this.name = 'TransportUnavailableError'
+  }
+}
+
 /** A vault prompt was dismissed by the person who initiated the operation. */
 export class VaultOperationCancelledError extends Error {
   constructor() {
@@ -96,6 +133,8 @@ export interface CallOptions {
    * and not called twice.
    */
   announced?: (call: PendingCallView) => void
+  /** Keep listening for an accepted result until the ordered cancel reply. */
+  awaitCancelAnswer?: boolean
 }
 
 /**
@@ -216,6 +255,8 @@ interface CallSlot {
    *  unlock. A sealed retry sends under a fresh id. */
   wireID: number | null
   sealedRetried: boolean
+  awaitCancelAnswer: boolean
+  cancelling: boolean
   /** The `turn` deadline while this slot waits here for credit. */
   deadline: ReturnType<typeof setTimeout> | null
   /** The identity this mutating call carries (ADR-8eej3e66 §4). Minted once
@@ -719,7 +760,7 @@ export class Dispatcher {
     return new Promise<T>((resolve, reject) => {
       const ws = this.ws
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('not connected'))
+        reject(new TransportUnavailableError())
         return
       }
       const member: CallMember = {
@@ -758,6 +799,8 @@ export class Dispatcher {
         state: 'queued',
         wireID: null,
         sealedRetried: false,
+        awaitCancelAnswer: options.awaitCancelAnswer === true,
+        cancelling: false,
         deadline: null,
         // A MUTATION MINTS ITS IDENTITY HERE, once per call — not per attempt,
         // so a sanctioned retry names the same work (ADR-8eej3e66 §4).
@@ -910,7 +953,7 @@ export class Dispatcher {
   private send(slot: CallSlot): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      this.settleSlot(slot, new Error('not connected'))
+      this.settleSlot(slot, new TransportUnavailableError())
       return
     }
     this.removeFromQueue(slot)
@@ -1007,6 +1050,23 @@ export class Dispatcher {
   private withdraw(slot: CallSlot, last: CallMember[] = []): void {
     const wireID = slot.wireID
     const onTheWire = wireID !== null && !this.isExempt(slot.method)
+    if (slot.awaitCancelAnswer && onTheWire && wireID !== null) {
+      for (const member of last) slot.members.add(member)
+      if (slot.cancelling) return
+      slot.cancelling = true
+      // The backend orders cancellation against queue admission of the open
+      // result. Both replies share the same FIFO, so the cancel response can
+      // settle an open still awaiting its result without losing a winner.
+      void this.call('rpc.cancel', { id: wireID }, undefined, { origin: 'background' }).then(
+        () => {
+          if (slot.state !== 'done') this.settleSlot(slot, abortError())
+        },
+        (error: Error) => {
+          if (slot.state !== 'done') this.settleSlot(slot, error, undefined, 'no-answer')
+        },
+      )
+      return
+    }
     if (slot.mutation !== undefined) {
       this.withdrawMutation(slot, onTheWire, wireID, last)
       return
@@ -1262,7 +1322,7 @@ export class Dispatcher {
       this.releaseCredit(slot)
       slot.wireID = null
       if (msg.error) {
-        if (this.retrySealed(slot, msg.error)) return
+        if (!slot.cancelling && this.retrySealed(slot, msg.error)) return
         this.settleSlot(slot, this.errorFor(slot, msg.error))
         return
       }
@@ -1406,22 +1466,6 @@ export class Dispatcher {
     if (slot !== undefined) this.withdraw(slot)
   }
 
-  /** THE CALL A REQUEST ID NAMES (ADR-8eej3e66 §8). The backend knows a call
-   *  only by the id it was sent with: that is the id in `rpc.cancel` and the
-   *  one in `operation.row`. It is per ATTEMPT — a sealed retry sends under a
-   *  fresh one — while the id a row and `cancel()` name must survive that, so
-   *  the renderer keeps two counters and they are not the same number: one
-   *  queued call that a person's call overtakes, or one that expires before
-   *  it is sent, and every later wire id names a different call. This is the
-   *  one place that holds both, so this is where the translation lives; a
-   *  wire id that names no call of this renderer's answers null rather than a
-   *  guess, because a guessed id is another call's. */
-  callIDForRequest(requestID: number | string): number | null {
-    if (typeof requestID !== 'number') return null
-    const slot = this.pending.get(requestID)
-    return slot === undefined ? null : slot.observeID
-  }
-
   /** One sealed refusal becomes one unlock and one re-send (ADR-0032). The
    *  replacement goes back through the queue, so an unlock answered while
    *  the window is full waits for credit like any other call rather than
@@ -1530,7 +1574,7 @@ export class Dispatcher {
     this.resetCredit()
     this.queue = []
     for (const slot of [...this.slots.values()]) {
-      this.settleSlot(slot, new Error(reason), undefined, 'no-answer')
+      this.settleSlot(slot, new TransportUnavailableError(reason), undefined, 'no-answer')
     }
     this.slots.clear()
     this.pending.clear()

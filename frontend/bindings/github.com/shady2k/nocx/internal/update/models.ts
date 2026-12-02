@@ -21,6 +21,17 @@ export class UpdateInfo {
     "SHA256": string;
     "Size": number;
 
+    /**
+     * OfferID identifies the signed manifest, including the selected artifact's
+     * digest and the protocol warning shown before apply.
+     */
+    "OfferID": string;
+
+    /**
+     * HelperProtocolImpact is matches, changes, or unknown for older manifests.
+     */
+    "HelperProtocolImpact": string;
+
     /** Creates a new UpdateInfo instance. */
     constructor($$source: Partial<UpdateInfo> = {}) {
         if (!("Version" in $$source)) {
@@ -49,6 +60,12 @@ export class UpdateInfo {
         }
         if (!("Size" in $$source)) {
             this["Size"] = 0;
+        }
+        if (!("OfferID" in $$source)) {
+            this["OfferID"] = "";
+        }
+        if (!("HelperProtocolImpact" in $$source)) {
+            this["HelperProtocolImpact"] = "";
         }
 
         Object.assign(this, $$source);

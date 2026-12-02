@@ -8,9 +8,28 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const manifest = JSON.parse(readFileSync(join(here, 'shard-duration-seconds.json'), 'utf8'))
 
-export function planShards(project, files, measured, caseCounts = {}) {
+export const DEFAULT_SHARD_COUNT = 4
+
+export function assertShardCount(shardCount) {
+  if (!Number.isInteger(shardCount) || shardCount < 1)
+    throw new Error(`shard count must be a positive integer, received ${shardCount}`)
+}
+
+export function assertShardNumber(shardNumber, shardCount) {
+  if (!Number.isInteger(shardNumber) || shardNumber < 1 || shardNumber > shardCount)
+    throw new Error(`shard must be between 1 and ${shardCount}, received ${shardNumber}`)
+}
+
+export function planShards(
+  project,
+  files,
+  measured,
+  caseCounts = {},
+  shardCount = DEFAULT_SHARD_COUNT,
+) {
   if (!['chromium', 'webkit'].includes(project))
     throw new Error(`unknown browser project: ${project}`)
+  assertShardCount(shardCount)
   if (new Set(files).size !== files.length)
     throw new Error('duplicate spec file in collected tests')
   const priorCases = measured.case_counts ?? {}
@@ -41,12 +60,11 @@ export function planShards(project, files, measured, caseCounts = {}) {
       durations[file] = oldSeconds
     }
   }
-  const shards = [
-    { files: [], seconds: 0, cases: 0 },
-    { files: [], seconds: 0, cases: 0 },
-  ]
+  const shards = Array.from({ length: shardCount }, () => ({ files: [], seconds: 0, cases: 0 }))
   for (const file of [...files].sort((a, b) => durations[b] - durations[a] || a.localeCompare(b))) {
-    const shard = shards[0].seconds <= shards[1].seconds ? shards[0] : shards[1]
+    const shard = shards.reduce((lightest, candidate) =>
+      candidate.seconds < lightest.seconds ? candidate : lightest,
+    )
     shard.files.push(file)
     shard.seconds += durations[file]
     shard.cases += caseCounts[file] ?? 0
@@ -109,7 +127,9 @@ function playwrightListing(project) {
   return collectSpecFiles(report.suites)
 }
 
-function run(project, shardNumber, planOnly = false) {
+function run(project, shardNumber, planOnly = false, shardCount = DEFAULT_SHARD_COUNT) {
+  assertShardCount(shardCount)
+  assertShardNumber(shardNumber, shardCount)
   const specs = playwrightListing(project)
   const files = [...new Set(specs.map((spec) => spec.file))].sort()
   const counts = Object.fromEntries(
@@ -117,11 +137,10 @@ function run(project, shardNumber, planOnly = false) {
   )
   const projectManifest = manifest.projects[project]
   if (!projectManifest) throw new Error(`no measured timings for ${project}`)
-  const plan = planShards(project, files, projectManifest, counts)
+  const plan = planShards(project, files, projectManifest, counts, shardCount)
   const expectedCases = specs.length
   assertCoverage(files, expectedCases, plan.shards)
   const selected = plan.shards[shardNumber - 1]
-  if (!selected) throw new Error(`shard must be 1 or 2, received ${shardNumber}`)
   const sourceRuns = manifest.source_runs.map((run) => run.run_id).join(', ')
   console.log(
     `Duration plan (${sourceRuns}): ${plan.shards.map((shard, index) => `${index + 1}=${shard.cases} tests/${(shard.seconds / 60).toFixed(1)} estimated min`).join(', ')}`,
@@ -134,6 +153,11 @@ function run(project, shardNumber, planOnly = false) {
     `Coverage verified: ${plan.shards.reduce((n, shard) => n + shard.cases, 0)} test cases across ${files.length} spec files; each assigned once.`,
   )
   if (planOnly) return
+  if (selected.files.length === 0) {
+    throw new Error(
+      `shard ${shardNumber} of ${shardCount} has no spec files; refusing to run Playwright without a selection`,
+    )
+  }
   const reportFile = join(root, 'test-results', `playwright-${project}-${shardNumber}.json`)
   const result = spawnSync(
     'npx',
@@ -159,14 +183,24 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2)
   const planOnly = args.includes('--plan')
   const actualArgs = args.filter((arg) => arg !== '--plan')
-  const projectIndex = actualArgs.indexOf('--project')
-  const shardIndex = actualArgs.indexOf('--shard')
-  if (projectIndex < 0 || shardIndex < 0 || actualArgs.length !== 4) {
-    console.error('Usage: node e2e/shard-files.mjs --project chromium|webkit --shard 1|2 [--plan]')
+  const known = new Set(['--project', '--shard', '--total'])
+  const values = {}
+  let malformed = actualArgs.length % 2 !== 0
+  for (let index = 0; !malformed && index < actualArgs.length; index += 2) {
+    const flag = actualArgs[index]
+    if (!known.has(flag) || values[flag] !== undefined) malformed = true
+    else values[flag] = actualArgs[index + 1]
+  }
+  if (malformed || values['--project'] === undefined || values['--shard'] === undefined) {
+    console.error(
+      'Usage: node e2e/shard-files.mjs --project chromium|webkit --shard <1..N> [--total <N>] [--plan]',
+    )
     process.exitCode = 2
   } else {
+    const total =
+      values['--total'] ?? (process.env.NOCX_E2E_SHARD_TOTAL || String(DEFAULT_SHARD_COUNT))
     try {
-      run(actualArgs[projectIndex + 1], Number(actualArgs[shardIndex + 1]), planOnly)
+      run(values['--project'], Number(values['--shard']), planOnly, Number(total))
     } catch (error) {
       console.error(error instanceof Error ? error.message : error)
       process.exitCode = 1

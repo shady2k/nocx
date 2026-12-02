@@ -112,6 +112,47 @@ func filesListState(t *testing.T, raw json.RawMessage) (string, map[string]any) 
 	return state, envelope.Result
 }
 
+// A provider can report a timeout before this invocation's own deadline.
+func TestFilesListProviderDeadlineAnswersTimedOut(t *testing.T) {
+	blockedRoot := t.TempDir()
+	healthyRoot := t.TempDir()
+	factory := func(_ session.Session, root string) (filesystem.Provider, error) {
+		provider := &mountProvider{
+			Provider: local.New(local.WithRoot(root)),
+			domain:   root,
+		}
+		if root == blockedRoot {
+			provider.list = func(context.Context, string, filesystem.Page) (filesystem.Listing, error) {
+				return filesystem.Listing{}, context.DeadlineExceeded
+			}
+		}
+		return provider, nil
+	}
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(factory))
+	sid := env.openSession(t, 1)
+	blocked := env.openBinding(t, sid, blockedRoot, 2)
+	healthy := env.openBinding(t, sid, healthyRoot, 3)
+
+	state, result := filesListState(t, jsonrpcCallWithID(t, env.conn, "files.list", map[string]any{
+		"bindingId": blocked, "path": blockedRoot, "offset": 0, "limit": 1,
+	}, 4))
+	if state != "timedOut" {
+		t.Fatalf("provider deadline answered %q, want timedOut", state)
+	}
+	if result["timeout"] != float64(catalog.OpFilesList.Declaration().Max.Millis) {
+		t.Fatalf("timeout = %v, want the declared file-list bound", result["timeout"])
+	}
+	if _, partial := result["entries"]; partial {
+		t.Fatal("expired listing returned partial rows")
+	}
+	state, _ = filesListState(t, jsonrpcCallWithID(t, env.conn, "files.list", map[string]any{
+		"bindingId": healthy, "path": healthyRoot, "offset": 0, "limit": 1,
+	}, 5))
+	if state != "ok" {
+		t.Fatalf("healthy binding answered %q beside the expired lease", state)
+	}
+}
+
 // TestFilesOneBlockedMountDoesNotHoldUnrelatedWork is the check the constraint
 // table names for this stage (ADR-8eej3e66, "Unrelated work completes beside a
 // blocked domain"): one mount blocked for ever, another mount healthy, and

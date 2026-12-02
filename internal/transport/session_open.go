@@ -39,6 +39,7 @@ import (
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/diagnostics"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
@@ -71,15 +72,17 @@ type OpenSpec struct {
 	ProfileID string
 	Host      string
 	User      string
-	// DesiredMode is a one-shot integration-method override for a direct-host
-	// ssh open with no saved profile (ADR-0069): the connect-time ask has
-	// nowhere to persist a hand-typed connection's answer, so the renderer's
-	// retry carries the chosen method here instead. Empty (the ordinary
-	// case) leaves the resolved destination's own mode untouched. A profile
-	// open ignores this field — its answer was already written to the
-	// profile's desiredMode by connections.setIntegrationMethod, which the
-	// resolver reads fresh on every open.
-	DesiredMode string
+	// Port is the port the CALLER chose for a direct-host destination, and
+	// zero means the caller chose none — the destination's own configuration
+	// then answers (an ~/.ssh/config Port directive, or ssh's 22). It is a
+	// number and not a pointer here because this struct is the opener's
+	// vocabulary rather than the wire's, and "absent" has exactly one
+	// meaning at this layer (nocx-u0yy1).
+	//
+	// It is the port the pane DIALS, never a hint: the person who typed
+	// `host:2222` in Quick Connect authenticated on 2222 and the pane used to
+	// open 22 (ALX-999/ALX-1005).
+	Port int
 	// Shell pins the far shell the launcher targets. Anything unrecognised
 	// is ignored with a warn, never honoured.
 	Shell string
@@ -97,6 +100,41 @@ type OpenSpec struct {
 	// pane beside an existing one reads it from that owner. This field
 	// carries the answer; it does not decide it.
 	Cwd string
+	// Reattach names the helper-held shell this pane had before its transport
+	// was lost, when this open is the reconnect that follows (§5.4, C16).
+	// Nil turns the open into an ATTEMPT TO TAKE THAT EXACT SHELL BACK before
+	// anything is spawned: the coordinator's reattacher asks the helper that
+	// owned it whether it is still there, and only a confirmed absence falls
+	// through to an ordinary open.
+	//
+	// It is a REQUEST and never a promise. The shell may be gone, the helper
+	// may not answer, and the coordinator may no longer hold a route to it;
+	// each of those is answered by the reattacher, and a nil here means
+	// "nothing to take back" rather than "the same shell".
+	Reattach *PaneShellRef
+	// OpenPlain is set only by a press on the current failed observation.
+	OpenPlain      bool
+	FailedCause    string
+	PreviousTarget *ssh.DialTarget
+	StoredRoute    *content.SessionRoute
+	Restore        bool
+	TypedOptions   []string
+}
+
+// SSHOpenPlan is the composition root's prepared answer for one SSH open.
+type SSHOpenPlan struct {
+	Host                  string
+	ProfileID             string
+	Config                *ssh.ConnectConfig
+	HostConfig            *ssh.HostConfig
+	Plain                 *proto.PlainSSHLaunch
+	PlainReason           string
+	ProfileMatchAmbiguous bool
+}
+
+// SetSSHOpenPreparer wires the composition root before the server starts.
+func (s *WSServer) SetSSHOpenPreparer(prepare func(context.Context, OpenSpec) (SSHOpenPlan, error)) {
+	s.opener.prepareSSHOpen = prepare
 }
 
 // OpenedSession is a session that exists, together with the facts a caller
@@ -116,6 +154,15 @@ type OpenedSession struct {
 	// owned by this backend; callers must not treat it as a valid pid.
 	OwnedProcessPID int
 	WorkspaceID     string
+	// Reattached says this open TOOK BACK a shell that was already running
+	// instead of making one (design §5.4, C16). The session id and pid are
+	// the ones the helper kept; nothing was spawned.
+	//
+	// It rides the open result rather than a second notification because the
+	// two answers describe the same moment: `pane.opened` says newShell false
+	// for exactly this open, and a renderer that had to learn it separately
+	// could draw the new-shell divider over a shell that never ended.
+	Reattached bool
 }
 
 // openRefusal is an answer the open path produced ITSELF, as distinct from a
@@ -163,10 +210,9 @@ func refuseWithCause(code int, cause error) error {
 // connection and no request id, which is what makes the second caller
 // possible rather than merely intended.
 type sessionOpener struct {
-	op       capability.OpenOperation
-	resolver *resolverHolder
-	sshCfg   ssh.ConfigResolver
-	launcher ssh.RemoteLauncher
+	prepareSSHOpen func(context.Context, OpenSpec) (SSHOpenPlan, error)
+	op             capability.OpenOperation
+	launcher       ssh.RemoteLauncher
 	// installer publishes the bundle over SFTP on the direct-host path,
 	// which is the only thing that installs it now that the command carries
 	// no payload.
@@ -192,6 +238,11 @@ type sessionOpener struct {
 	// (nocx-xn63t.1.4). Nil is the ordinary shape for a server nobody wired
 	// a note into; the open neither fails nor slows for its absence.
 	paneOpened paneOpenedNote
+	// reattacher is the coordinator's half of "take this pane's far shell
+	// back" (design §5.4, C16). Nil is a legitimate wiring — a build with no
+	// far helper at all — and then an open asked to reattach answers as it
+	// always did: a new shell.
+	reattacher PaneShellReattacher
 	// passwordAsk raises the connection-password dialog for a DIRECT-HOST
 	// open (nocx-1ebrs.44). A saved profile's config carries the connection
 	// resolver's own asker (AskerFor, remember included); a hand-typed host
@@ -252,7 +303,7 @@ func (o *sessionOpener) workspaceForOpen(ctx context.Context, paneID string) (st
 // returned, so reconciliation can never observe a live helper session without
 // the generation that qualifies its id space; a failed write closes the
 // session rather than exposing one no inventory may safely judge.
-func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec) (_ OpenedSession, err error) {
+func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(session.Session, bool), endFailedOpen func(session.Session)) (_ OpenedSession, err error) {
 	// THE OPEN'S RECORD (nocx-3an1s.1.8). Begin is a no-op for a caller with
 	// no dispatcher record (a backend open, a test), so this costs one nil
 	// check there. The connection label is minted per destination and is the
@@ -312,32 +363,63 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec) (_ OpenedSessio
 	// L7 — THE PANE'S CLAIM IS DURABLE BEFORE THE SPAWN. Written here, before
 	// either phase, because the point of it is to precede the first
 	// irreversible effect and a resolve can already cost a password prompt.
-	claim, claimErr := o.claimSpawn(ctx, cfg, workspaceID)
+	claim, durableClaim, claimErr := o.claimSpawn(ctx, spec, workspaceID)
 	if claimErr != nil {
 		return OpenedSession{}, claimErr
 	}
+	// THE CLAIM TRAVELS WITH THE OPEN'S CONTEXT so whichever carrier spends a
+	// key writes its row immediately before the RPC, with its own generation.
+	ctx = withDurableSpawnClaim(ctx, durableClaim)
 
 	// PHASE ONE — resolve, under [config, session]. Store and vault reads
 	// only.
 	endAuth := diagnostics.Stage(ctx, diagnostics.StageAuth)
-	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, svc capability.OpenService) error {
+	prepareErr := o.op.Prepare(ctx, func(ctx context.Context, _ capability.OpenService) error {
 		if spec.Kind != "ssh" {
 			return nil
 		}
-		return o.resolveRemote(ctx, svc, spec, &cfg)
+		return o.prepareSSH(ctx, spec, &cfg)
 	})
 	endAuth(prepareErr)
 	if prepareErr != nil {
+		// THE CLAIM GOES WITH THE OPEN THAT NEVER SPAWNED. A remote open
+		// resolves far enough to write its claim, and a refusal here is the
+		// same interval-end the failed dial names below.
+		o.releaseClaim(ctx, claim, durableClaim)
 		return OpenedSession{}, prepareErr
 	}
 
 	// PHASE TWO — dial, with no domain gate held.
 	var (
-		sess   session.Session
-		hosted *HostedSessionOpen
+		sess       session.Session
+		hosted     *HostedSessionOpen
+		reattached bool
 	)
 	endDial := diagnostics.Stage(ctx, diagnostics.StageDial)
 	dialErr := o.op.Dial(ctx, func(ctx context.Context, svc capability.OpenService) error {
+		// A RECONNECT TRIES TO TAKE ITS OWN SHELL BACK FIRST (§5.4, C16), and
+		// the order is the whole rule: the helper is asked BEFORE anything is
+		// ended or spawned, so a helper that cannot answer costs the pane a
+		// wait and never a second shell beside a live one.
+		//
+		// The three answers are deliberately not a boolean. "Taken back"
+		// finishes this open with the shell that never exited; "answered and
+		// does not hold it" falls through to the open below, which is the one
+		// case that justifies a replacement; "nobody could be asked" refuses
+		// the open entire, so nothing is ended, spawned or drawn.
+		if cfg.PlainSSH == nil && spec.Reattach != nil && o.reattacher != nil {
+			taken, took, rerr := o.reattacher.ReattachPaneShell(ctx, spec, cfg)
+			if rerr != nil {
+				return rerr
+			}
+			if took {
+				if taken.Session == nil {
+					return errors.New("re-attachment returned no session")
+				}
+				sess, hosted, reattached = taken.Session, &taken.Hosted, true
+				return nil
+			}
+		}
 		// THE HELPER IS ASKED FIRST, for both kinds of destination.
 		if o.helper != nil {
 			openedHosted, selected, oerr := o.helper.OpenHosted(ctx, cfg, claim)
@@ -388,17 +470,43 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec) (_ OpenedSessio
 		// The claim goes with it: a key left standing would name a session
 		// nothing produced, and the next open of this pane would replay it.
 		endDial(dialErr)
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durableClaim)
 		return OpenedSession{}, dialErr
 	}
 	endDial(nil)
+	if onDial != nil {
+		// THE SECOND ARGUMENT IS THE ROLLBACK'S OWN FACT (design §5.4, C16):
+		// a shell this open took back ran before the open and must not be
+		// ended by an open nobody accepted. The caller takes the claim here,
+		// while the answer is still this open's.
+		onDial(sess, reattached)
+	}
 	if hosted != nil {
 		diagnostics.NotePublish(ctx, publishNote(hosted))
 		diagnostics.NoteIntegration(ctx, hosted.IntegrationStatus)
 	}
 
-	if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim); err != nil {
-		return OpenedSession{}, err
+	// A RE-ATTACHED SHELL HAS ITS BINDING ALREADY. The row was written by the
+	// open that spawned it, and the statement that writes it inserts; a second
+	// write for the same id would fail the open it is meant to complete. What
+	// the row still names is right — the session, its generation, its route —
+	// because nothing about any of them changed: the same helper holds the same
+	// process.
+	if reattached {
+		// A TAKEN-BACK SHELL NEEDS NO BINDING AND OWES NO CLAIM. The row was
+		// written by the open that spawned it; the claim this open minted
+		// before asking names a spawn that never happened.
+		o.releaseClaim(ctx, claim, durableClaim)
+	}
+	if !reattached {
+		if err := o.recordHostedBinding(ctx, sess, cfg, hosted, workspaceID, claim, durableClaim); err != nil {
+			// The shell this open showed exists, and the open is refused. The
+			// hidden candidate that may still be racing is the order's, and
+			// nothing else would end it (see endOpenOrder).
+			o.endOpenOrder(spec.PaneID, hosted.BindingGeneration)
+			endFailedOpen(sess)
+			return OpenedSession{}, err
+		}
 	}
 	// Both renderer and backend opens leave here with handover armed,
 	// before either caller can start pumping the lifecycle leg.
@@ -430,8 +538,10 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec) (_ OpenedSessio
 	}
 	// The note rides SUCCESS and only success (nocx-xn63t.1.4): a pane nocx
 	// failed to open is not a pane nocx has open, and no receiver should hear
-	// that one does.
-	if o.paneOpened != nil {
+	// that one does. A RE-ADOPTED shell is not a new one either: the pane was
+	// open throughout, and telling its owner that a pane arrived would be news
+	// about a thing that never left.
+	if o.paneOpened != nil && !reattached {
 		o.paneOpened(spec, sess.ID())
 	}
 	return OpenedSession{
@@ -440,131 +550,60 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec) (_ OpenedSessio
 		Hosted:          hosted,
 		OwnedProcessPID: ownedPID,
 		WorkspaceID:     workspaceID,
+		Reattached:      reattached,
 	}, nil
 }
 
 // resolveRemote fills cfg's remote half. It is phase one's whole ssh body and
 // it writes nothing outside cfg, so a refusal here has dialed nothing.
-func (o *sessionOpener) resolveRemote(ctx context.Context, svc capability.OpenService, spec OpenSpec, cfg *session.Config) error {
-	var remote *ssh.ConnectConfig
-
-	switch {
-	case spec.ProfileID != "":
-		// Profile-based resolution: look up the stored profile, resolve
-		// credentials and jump hosts through the profile resolver.
-		if _, ok := o.resolver.get(); !ok {
-			return refuse(-32603, "SSH sessions not available (no profile resolver wired)")
-		}
-		host, resolved, err := svc.Resolve(spec.ProfileID)
+func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *session.Config) error {
+	if o.prepareSSHOpen == nil {
+		return refuse(-32603, "SSH sessions not available (no connection resolver wired)")
+	}
+	if layout, ok := o.panes.(interface {
+		SSHRouteForPane(context.Context, string) (*content.SessionRoute, error)
+	}); ok && spec.PaneID != "" {
+		route, err := layout.SSHRouteForPane(ctx, spec.PaneID)
 		if err != nil {
-			log.From(ctx).Error("profile resolve failed", "profileId", spec.ProfileID, "error", err)
-			// Resolving reads the stored password, so a sealed vault
-			// surfaces here — the caller needs the reason to offer an
-			// unlock.
 			return refuseWithCause(-32603, err)
 		}
-		remote = resolved
-		// The size is deliberately NOT set here (nocx-eidfb.1): the spec
-		// carries what the caller MEASURED, and the session registry is what
-		// decides the size the channel opens at. Writing it onto the
-		// ConnectConfig as well would put the caller's number back on the
-		// path the registry's conclusion travels.
-		remote.RemoteLauncher = o.launcher
-		remote.RemoteLifecycle = o.lifecycle
-
-		log.From(ctx).Info("SSH open via profile", "profileId", spec.ProfileID, "host", host, "user", remote.User)
-
-		cfg.Kind = session.KindRemote
-		cfg.Host = host
-		cfg.Remote = remote
-		// Recorded here and nowhere else: the resolver has just accepted this
-		// id, so the association is the backend's own conclusion rather than
-		// the caller's claim.
-		cfg.ProfileID = spec.ProfileID
-		// CredentialID from the resolver: scoped revocation matches sessions
-		// by credential. Empty for sessions with no linked credential.
-		cfg.CredentialID = remote.CredentialID
-
-	case spec.Host != "":
-		// Direct host resolution: resolve through ~/.ssh/config (ssh -G) and
-		// build a minimal ConnectConfig. Used for SSH aliases from the config
-		// file — no stored profile involved.
-		if o.sshCfg == nil {
-			return refuse(-32603, "SSH config resolver not available")
-		}
-		resolved, err := o.sshCfg.ResolveConfig(ctx, spec.Host)
-		if err != nil {
-			log.From(ctx).Warn("SSH config resolution degraded for direct host", "host", spec.Host, "error", err)
-		}
-
-		user := spec.User
-		if user == "" && resolved != nil && resolved.User != "" {
-			user = resolved.User
-		}
-		port := 0
-		if resolved != nil && resolved.Port > 0 {
-			port = resolved.Port
-		}
-		remoteHost := spec.Host
-		if resolved != nil && resolved.HostName != "" {
-			remoteHost = resolved.HostName
-		}
-		// NO KeyFile from the resolution, and that absence is the point: the
-		// resolver's list is what ssh -G answers, which is the config's own
-		// `identityfile` lines AND ssh's defaults when it names none. Copying
-		// its first entry into the profile's own "this connection uses THIS
-		// key" field turned a discovered default into a named credential — and
-		// a named credential is offered ALONE, so an alias whose first default
-		// file happens to be absent was refused where ssh itself would have
-		// offered the next key or the agent. The list is the resolver's answer
-		// and both dial paths consult it there (resolveCredential's discovery
-		// arm, addPublicKeyMethods' file rungs).
-		remote = &ssh.ConnectConfig{
-			User: user,
-			Port: port,
-			// No size: see the profile branch above — the registry decides
-			// it, and this struct carries what the caller supplied.
-			RemoteLauncher:  o.launcher,
-			RemoteInstaller: o.installer,
-			RemoteLifecycle: o.lifecycle,
-			// The connect-time ask's one-shot answer for a hand-typed
-			// connection (ADR-0069): there is no profile to persist it on,
-			// so a chosen method rides the very open it retries. Empty
-			// leaves the destination at auto, exactly as before this field
-			// existed.
-			DesiredMode: spec.DesiredMode,
-			// THE PROMPT RUNG REACHES AN UNSAVED HOST TOO (nocx-1ebrs.44).
-			// Without this line the helper's resolution saw a password-capable
-			// connection with nothing to offer: discovered keys followed by
-			// "no supported methods remain", and the connect UI showed the
-			// raw ssh error where typing `ssh` to the same host would have
-			// prompted. The saved-profile path has carried its asker since
-			// the resolver learned to (resolver.go's buildConfig); this is
-			// the same wiring at the same layer for the open that names no
-			// profile. A probe that borrows these options takes the rung
-			// back off with ssh.WithoutPasswordPrompt, appended last, so
-			// "ask a person" stays a dial's ability and never a probe's.
-			PasswordRequester: o.passwordAsk,
-		}
-
-		log.From(ctx).Info("SSH open via direct host", "host", spec.Host, "resolvedHost", remoteHost, "user", user)
-
-		cfg.Kind = session.KindRemote
-		cfg.Host = remoteHost
-		cfg.Remote = remote
-		// No ProfileID — this is not a saved profile. The usage tracker does
-		// not record it.
-
-	default:
-		// Unreachable from the wire: validateOpenRaw refuses an ssh open that
-		// names neither, with "profileId or host is required for an ssh
-		// session", and that is the sentence a person actually sees
-		// (ws_open_refusal_test.go). A second answer here would be a second
-		// owner of one question — so this one names the first rather than
-		// restating it, and exists only because a backend caller does not
-		// pass through the wire validator.
-		return refuse(-32602, "Invalid params: profileId or host is required for an ssh session")
+		spec.StoredRoute = route
 	}
+	plan, err := o.prepareSSHOpen(ctx, spec)
+	if err != nil {
+		var failure *openRefusal
+		if errors.As(err, &failure) {
+			return err
+		}
+		return refuseWithCause(-32603, err)
+	}
+	cfg.Kind = session.KindRemote
+	cfg.Host = plan.Host
+	cfg.ProfileID = plan.ProfileID
+	cfg.Remote = plan.Config
+	cfg.PlainSSH = plan.Plain
+	cfg.PlainSSHReason = plan.PlainReason
+	cfg.ProfileMatchAmbiguous = plan.ProfileMatchAmbiguous
+	if plan.Plain != nil {
+		if spec.TypedOptions != nil && ctx.Value(paneReconnectOpenKey{}) == nil {
+			return typedSSHPlain(plan.PlainReason)
+		}
+		cfg.PlainSSHHostConfig = plan.HostConfig
+		if !spec.OpenPlain && ctx.Value(paneReconnectOpenKey{}) != nil {
+			return refuse(-32603, "this destination needs system SSH; use Open with plain ssh or open a new tab")
+		}
+		cfg.Enhanced = false
+		return nil
+	}
+	remote := plan.Config
+	remote.HostConfigSnapshot = plan.HostConfig
+	remote.RemoteLauncher = o.launcher
+	remote.RemoteLifecycle = o.lifecycle
+	if remote.ProfileID == "" && plan.ProfileID == "" {
+		remote.RemoteInstaller = o.installer
+		remote.PasswordRequester = o.passwordAsk
+	}
+	cfg.CredentialID = remote.CredentialID
 
 	// Shell pin (nocx-pu4.1): the open may name the far shell the launcher
 	// must target. A pin beats auto-detection — a user who knows their host
@@ -595,6 +634,23 @@ func publishNote(hosted *HostedSessionOpen) string {
 	return "failed:" + string(hosted.PublishFailure)
 }
 
+// endOpenOrder ends the open order the helper was racing for a pane.
+//
+// THE OPEN'S FAILURE IS THE ORDER'S END, and only this half knows both. The
+// order outlives the open by design — a swap may arrive after the first shell
+// was answered — so an open refused after its shell existed (a binding write
+// the store would not take) must say so here, or a watcher would later adopt a
+// shell onto a pane nobody accepted. The helper seam is optional because a
+// build that wires no local helper (and every test opener) has no order to end.
+func (o *sessionOpener) endOpenOrder(paneID string, generation uint64) {
+	if o == nil || paneID == "" || generation == 0 || o.helper == nil {
+		return
+	}
+	if ender, ok := o.helper.(interface{ EndOpenOrder(string, uint64) }); ok {
+		ender.EndOpenOrder(paneID, generation)
+	}
+}
+
 // recordHostedBinding persists the helper's authoritative id and binding facts
 // before the session is handed back.
 //
@@ -603,12 +659,20 @@ func publishNote(hosted *HostedSessionOpen) string {
 // its id space, so the interval in which that is possible must be empty. A
 // failed write therefore REFUSES the open and closes the helper session,
 // rather than returning a session no inventory may safely judge.
-func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Session, cfg session.Config, hosted *HostedSessionOpen, workspaceID, claim string) error {
+func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Session, cfg session.Config, hosted *HostedSessionOpen, workspaceID, claim string, durable *DurableSpawnClaim) error {
 	if hosted == nil || o.ledger == nil {
-		o.releaseClaim(ctx, claim)
+		o.releaseClaim(ctx, claim, durable)
 		return nil
 	}
-	err := o.ledger.CreateSession(ctx, content.Session{
+	// THE WINNER'S KEY, NOT THE OPEN'S (ALX-2174). An open that raced two
+	// carriers wrote two rows, and the one this binding completes is the
+	// attempt that became the pane's shell. Using the open's key would delete
+	// the OTHER carrier's live claim and leave the winner's row standing.
+	winnerClaim := claim
+	if hosted.Claim != "" {
+		winnerClaim = hosted.Claim
+	}
+	err := o.ledger.BindSpawnedSession(ctx, content.Session{
 		ID:          string(sess.ID()),
 		WorkspaceID: workspaceID,
 		Host:        hosted.Host,
@@ -626,34 +690,91 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 		ProfileID:     cfg.ProfileID,
 		HelperCommand: hosted.HelperCommand,
 		Fingerprint:   hosted.Fingerprint,
+		// THE COMPLETE ROUTE, in the same statement (design §5.4). The
+		// profile id above says WHICH saved connection this session was
+		// opened on; a typed host has none, and that is the route a cold
+		// start could not take back at all until the route itself was
+		// recorded.
+		Route: SessionRouteOf(cfg),
 		// THE LIFECYCLE CURSOR IS BORN WITH THE BINDING (ADR-0077), at 0:
 		// the leg attaches at the stream's start and its bridge starts only
 		// after this write, so no frame is applied yet. From here the
 		// adapter's pump moves it forward, and a coordinator that takes the
 		// session back resumes the helper's lifecycle stream exactly there.
 		LifecycleApplied: new(uint64),
-	})
+	}, winnerClaim)
 	if err == nil {
-		// THE CLOSING END OF L7'S INTERVAL, and it is this line rather than
-		// the spawn: the claim stands from before the spawn until the row
-		// naming the session that spawn produced exists. Dropped after the
-		// binding and never before it, so a crash between the two leaves the
-		// binding AND the claim rather than neither.
-		o.releaseClaim(ctx, claim)
+		// THE WINNER'S CLAIM CLOSES WITH ITS ROW, in BindSpawnedSession's own
+		// transaction. The other attempt's key is left alone: its helper is
+		// still the party that settles it.
 		return nil
 	}
-	o.releaseClaim(ctx, claim)
+	// A FAILED WRITE IS NOT A CONFIRMED END. The row stays, and so does every
+	// claim this open wrote: reconciliation asks the helper that would have
+	// run the request. The shell this open made is the caller's rollback.
 	if hosted.AbortLifecycle != nil {
 		hosted.AbortLifecycle()
 	}
-	// EndSession, not Close: this open has already failed as a whole, so
-	// nobody will ever hold sess — leaving it merely detached would strand
-	// a helper-hosted session's window budget with no coordinator ever
-	// coming back for it (nocx-isjh4).
-	_ = o.op.Run(ctx, func(_ context.Context, svc capability.OpenService) error {
-		return svc.EndSession(sess.ID())
-	})
+	// The caller claims and ends this failed open; detaching it instead
+	// would strand the helper's session budget (nocx-isjh4).
 	return fmt.Errorf("recording the helper binding: %w", err)
+}
+
+// SessionRouteOf records the route an open actually dialled, as the resolver
+// answered it (design §5.4). Nil for anything that is not a remote open, and
+// nil for a remote open whose destination was never resolved — an empty route
+// is never guessed at.
+//
+// IT HOLDS NO SECRET. Port, account and the first jump hop are the connection's
+// own addressing; the material that authenticates it stays where it was — in
+// the saved profile the route names, or in the ssh configuration and agent the
+// typed host is resolved through again.
+func SessionRouteOf(cfg session.Config) *content.SessionRoute {
+	if cfg.Kind != session.KindRemote || cfg.Host == "" {
+		return nil
+	}
+	route := &content.SessionRoute{Host: cfg.Host, ProfileID: cfg.ProfileID}
+	if plain := cfg.PlainSSH; plain != nil {
+		// The live session keeps the alias. A profile's pane records the
+		// address OpenSSH used for a new open after profile deletion.
+		route.Port, route.User = plain.Port, plain.User
+		if hc := cfg.PlainSSHHostConfig; hc != nil {
+			route.EffectiveHost = hc.HostName
+			if route.Port == 0 {
+				route.Port = hc.Port
+			}
+			if route.User == "" {
+				route.User = hc.User
+			}
+		}
+		if len(plain.Jumps) > 0 {
+			first := plain.Jumps[0]
+			route.JumpHost, route.JumpPort, route.JumpUser = first.Host, first.Port, first.User
+		}
+	}
+	if remote := cfg.Remote; remote != nil {
+		if hc := remote.HostConfigSnapshot; hc != nil {
+			route.EffectiveHost = hc.HostName
+		}
+		route.Port = remote.Port
+		route.User = remote.User
+		route.JumpHost = remote.JumpHost
+		route.JumpPort = remote.JumpPort
+		route.JumpUser = remote.JumpUser
+	}
+	return route
+}
+
+// ClaimGenerationNamer is the optional half of HelperSessionOpener: the
+// install generation this machine's helper will spawn under, named BEFORE the
+// spawn so the claim row can record it (nocx-oalo1.8.7, design §5.2).
+//
+// It is optional rather than a second method on the interface because the fact
+// is only needed by the restart pass, and an opener that cannot name one still
+// opens panes: its claims simply carry no generation and wait for the age
+// bound, which is the same answer a claim written by an older build gets.
+type ClaimGenerationNamer interface {
+	ClaimGeneration() string
 }
 
 // claimSpawn writes the pane's durable claim on the spawn it is about to ask
@@ -670,36 +791,49 @@ func (o *sessionOpener) recordHostedBinding(ctx context.Context, sess session.Se
 // by — that is the whole reason it exists — and a claim whose identity were a
 // pane could not tell two spawns of one pane apart.
 //
-// LOCAL ONLY, and that is a scope statement rather than a rule. A remote
-// hosted open has exactly the same hole between its spawn and its binding; it
-// is not closed here because closing it changes the remote path's behaviour,
-// which nocx-ie23r.3 is explicitly not allowed to do. The seam is the same one
-// and the key travels the same way when that bead is taken.
-func (o *sessionOpener) claimSpawn(ctx context.Context, cfg session.Config, workspaceID string) (string, error) {
-	if o.helper == nil || o.ledger == nil || cfg.Kind != session.KindLocal {
-		return "", nil
+// AN OPEN THAT RUNS THE ORDER CLAIMS; ONE THAT DOES NOT, DOES NOT. A local
+// open always runs one — it claims. So does an ssh open with a pane, because
+// that is what runs the open order (design §5.2, nocx-oalo1.8.3): its two
+// spawns are two irreversible effects on somebody else's machine, and the key
+// is what makes a repeat of either answer with the shell it already made
+// rather than fork a second one. An ssh open with no pane runs no order, has
+// exactly the same hole between its spawn and its binding, and leaves it open
+// as it always has (nocx-ie23r.3): the seam is the same one and the key
+// travels the same way when that bead is taken.
+//
+// THE REQUEST'S KIND IS THE ANSWER, and it is read from the SPEC rather than
+// from cfg: cfg.Kind is KindLocal until the resolve in phase one names the
+// destination, so a check against it claimed every ssh open — the opposite of
+// the paragraph above. That claim then reached the far route's rollback, which
+// reads a non-empty claim as "this spawn may name a shell I did not make" and
+// so never closed an unaccepted far shell (nocx-oalo1.8.2). The pane is read
+// from the spec for the same reason: it is the request's, and cfg has not seen
+// the resolve either.
+func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspaceID string) (string, *DurableSpawnClaim, error) {
+	if o.helper == nil || o.ledger == nil {
+		return "", nil, nil
+	}
+	if spec.Kind == "ssh" && spec.PaneID == "" {
+		return "", nil, nil
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", refuse(-32603, "the pane's claim on this session could not be minted: "+err.Error())
+		return "", nil, refuse(-32603, "the pane's claim on this session could not be minted: "+fmt.Sprint(err))
 	}
 	key := "spawn-" + hex.EncodeToString(raw[:])
-	// Host, Account and Generation are deliberately EMPTY. They say which
-	// helper owns an id space, and this row names no session id at all — it
-	// names a request. Filling them in with this machine's own generation
-	// would make a claim look like a binding to every reader of the table,
-	// which is the one thing reconciliation must be able to tell apart.
-	if err := o.ledger.CreateSession(ctx, content.Session{
-		ID:          key,
-		WorkspaceID: workspaceID,
-		PaneID:      cfg.PaneID,
-	}); err != nil {
-		// The claim is not optional and a failure is not a degrade: without
-		// it the spawn below would be the live PTY nothing claims, which is
-		// exactly the state L7 exists to make unreachable.
-		return "", fmt.Errorf("recording the pane's claim on this session: %w", err)
-	}
-	return key, nil
+	// ONE KEY, ONE WRITER, AND THE WRITER RUNS LATE (ALX-2174). The row is
+	// written by the carrier immediately before the spawn that spends it, so
+	// it records the generation of the helper that actually runs the request
+	// and the route that reaches that helper. Writing both rows here, before
+	// the destination is resolved, could only name the generation this build
+	// installed — which is the wrong machine for a far helper.
+	//
+	// Host, Account and Generation are deliberately EMPTY on the row the
+	// carrier writes: they say which helper owns an id space, and a claim names
+	// a request. ClaimGeneration is the one generation a claim carries, and it
+	// is the helper whose key table settles the request.
+	claim := newDurableSpawnClaim(key, workspaceID, spec.PaneID, o.ledger.CreateSession)
+	return key, claim, nil
 }
 
 // hostedKindName spells cfg.Kind the way session.Reg.Open's own "session
@@ -723,27 +857,50 @@ func hostedKindName(k session.Kind) string {
 // construction: the claim's purpose is served the moment the binding exists,
 // and a delete that fails leaves a row reconciliation already knows how to
 // judge — one naming no session any inventory can report.
-func (o *sessionOpener) releaseClaim(ctx context.Context, claim string) {
+func (o *sessionOpener) releaseClaim(ctx context.Context, claim string, durable *DurableSpawnClaim) {
 	if claim == "" || o.ledger == nil {
 		return
 	}
-	if err := o.ledger.DeleteSession(ctx, claim); err != nil {
-		log.From(ctx).Warn("the pane's spawn claim outlived its spawn", "claim", claim, "error", err)
+	// ONLY A KEY THAT NEVER REACHED A HELPER IS DELETED HERE (ALX-2174). A
+	// written claim names a request whose helper may be running it, and the
+	// party that must confirm the request is over is that helper — through
+	// reconciliation, at the next start. Deleting it now would turn a live
+	// shell into one nothing can settle.
+	keys := []string{claim}
+	if durable != nil {
+		keys = []string{durable.Key(), durable.PlainKey()}
+	}
+	for _, key := range keys {
+		if key == "" || (durable != nil && durable.Written(key)) {
+			continue
+		}
+		if err := o.ledger.DeleteSession(ctx, key); err != nil {
+			log.From(ctx).Warn("an unsent spawn claim could not be removed", "claim", key, "error", err)
+		}
 	}
 }
 
-// close ends a session the opener produced, through the same operation the
-// open ran under. It exists so a caller that could not finish its own half —
-// a ring that could not be created because the server is shutting down — ends
-// the session rather than leaking it, without holding the capability seam
-// itself.
+// close ends a session the opener produced, through the open's own operation.
+// It exists so a caller that could not finish its own half — a ring that could
+// not be created because the server is shutting down — ends the session rather
+// than leaking it, without holding the capability seam itself.
 //
 // EndSession, not Close (nocx-isjh4): the caller here always failed to
 // finish adopting the session it just produced, so nobody will ever attach
 // to it — a helper-hosted session left merely detached here would hold its
 // window budget for no coordinator that is ever coming back.
+//
+// THE OPEN'S UNGATED PHASE, and not its gated one (nocx-oalo1.6.16). This runs
+// as the rollback of an open whose answer never reached the wire, so the
+// request that ordered it may already be withdrawn or cancelled: a gated phase
+// takes that request's context, and its admission would then refuse the very
+// close it exists to run — leaving a helper-hosted session nobody can ever
+// adopt. Holding no [config, session] gate is right for the second reason too:
+// the registry's end may wait on a helper's teardown, and a rollback must not
+// exclude unrelated session work while it does — the same reason
+// sessionEndOperation releases the session gate before its own teardown.
 func (o *sessionOpener) close(ctx context.Context, id session.ID) {
-	_ = o.op.Run(ctx, func(_ context.Context, svc capability.OpenService) error {
+	_ = o.op.Dial(ctx, func(_ context.Context, svc capability.OpenService) error {
 		return svc.EndSession(id)
 	})
 }
@@ -768,7 +925,23 @@ func (s *WSServer) OpenSession(ctx context.Context, spec OpenSpec) (OpenedSessio
 	if s.opener == nil {
 		return OpenedSession{}, errors.New("transport: the session opener is not running")
 	}
-	opened, err := s.opener.Open(ctx, spec)
+	// A BACKEND OPEN IS SHUTDOWN WORK TOO. It reaches the same opener a
+	// renderer's `open` does, and a helper session it spawns has the same
+	// nobody to close it if Stop returns first. Registering it with the
+	// in-flight set makes Stop cancel it and wait, before the registry it
+	// would have adopted into is torn down.
+	tctx, _, release, ok := s.inflight.begin(ctx)
+	if !ok {
+		return OpenedSession{}, errOpenShuttingDown
+	}
+	defer release()
+	ctx = tctx
+	opened, err := s.opener.Open(ctx, spec, nil, func(sess session.Session) {
+		if s.claimClose(sess) {
+			defer s.releaseClose(sess.ID())
+			s.opener.close(ctx, sess.ID())
+		}
+	})
 	if err != nil {
 		return OpenedSession{}, err
 	}
@@ -865,7 +1038,7 @@ func (s *WSServer) OpenSession(ctx context.Context, spec OpenSpec) (OpenedSessio
 	// (AD-9) every WebSocket that ever attaches to them. Closing event:
 	// session teardown — monitorExit below, started once per session, waits
 	// on the session's own Done and ends the read pump StartOutput starts.
-	if rx := s.getOrCreateRx(opened.Session.ID()); rx != nil {
+	if rx := s.getOrCreateRx(opened.Session); rx != nil {
 		if opened.Hosted != nil && opened.Hosted.ObserveOutputHoles != nil {
 			opened.Hosted.ObserveOutputHoles(func(lost uint64, reason string) {
 				rx.recordOutputHole(lost, sessionOutputHoleReason(reason))
@@ -875,6 +1048,19 @@ func (s *WSServer) OpenSession(ctx context.Context, spec OpenSpec) (OpenedSessio
 		rx.monitorOnce.Do(func() {
 			go s.monitorExit(rx, opened.Session)
 		})
+	}
+	// AND ONLY NOW IS THE FIRST SHOWN SHELL A SESSION ANY CLIENT MAY SEE
+	// (nocx-oalo1.8.8). A backend caller has no ack to order against, so the
+	// registrations above are its commit: the receiver exists, the pump is
+	// reading, the exit is watched. The acceptance publishes the winner and
+	// opens the order's first-bind barrier; a failure here is a session the
+	// registry no longer holds, which is the session's own end and not this
+	// open's refusal.
+	if opened.Hosted != nil && opened.Hosted.AcceptFirst != nil {
+		if err := opened.Hosted.AcceptFirst(); err != nil {
+			log.From(ctx).Warn("backend open: the first shown shell could not be published",
+				"pane_id", spec.PaneID, "session", string(opened.Session.ID()), "error", err)
+		}
 	}
 	return opened, nil
 }

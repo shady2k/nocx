@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import {
   resetSessionCounter,
   mountPaneManager,
+  trackPaneManager,
   makeClient,
   makeSession,
   childOf,
@@ -15,6 +16,7 @@ import {
   FIXTURE_CWD,
   FIXTURE_DIRECTORY_LABEL,
   anchoredPane,
+  noRoute,
   MockWebSocket,
   type ClientFake,
   type SessionFake,
@@ -43,6 +45,7 @@ import type { SessionEffect } from './generated/session.effect'
 import {
   BasePaneContent,
   SURFACE_TERMINAL,
+  type ActiveOrigin,
   type ContentDescriptor,
   type PaneHost,
   type ContentViewport,
@@ -195,6 +198,10 @@ describe('PaneManager', () => {
     vi.clearAllMocks()
   })
 
+  // A WINDOW PER CASE, RELEASED EVERY TIME (nocx-gd87c): the hook is
+  // `panes-fixtures.ts`'s, so every case of this file — and of every other
+  // file that mounts a window — gets it without restating it.
+
   // ── opening a tab creates a session and a pane ────────────────────────
 
   it('constructing a PaneManager creates no tab and mounts nothing', async () => {
@@ -222,6 +229,7 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
 
     expect(bar.querySelectorAll('.nocx-tab').length).toBe(0)
 
@@ -1714,6 +1722,7 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
     // Open the initial tab explicitly — the constructor mounts nothing.
     // Don't await: openInitialPane returns the _initialPaneReady promise;
     // we assert the rejection through that same promise below.
@@ -1730,7 +1739,7 @@ describe('PaneManager', () => {
     // The UI still shows the error notice — swallow-and-show behaviour is intact.
     const pane = panes.querySelector('.pane')
     expect(pane).not.toBeNull()
-    const errorNotice = pane!.querySelector('.pane-error')
+    const errorNotice = pane!.querySelector('[data-testid="pane-start-error"]')
     expect(errorNotice).not.toBeNull()
     expect(errorNotice!.textContent).toContain('session failed')
   })
@@ -1788,10 +1797,11 @@ describe('PaneManager', () => {
       makeLayoutStore().store,
       makeUIStateBackend().newClient(),
     )
+    trackPaneManager(manager)
     void manager.openInitialPane()
     await expect(manager.initialPaneReady).rejects.toThrow('initial pane failed to start')
 
-    const notice = panes.querySelector('.pane')?.querySelector('.pane-error')
+    const notice = panes.querySelector('.pane')?.querySelector('[data-testid="pane-start-error"]')
     expect(notice).not.toBeNull()
     const text = notice!.textContent ?? ''
 
@@ -1821,10 +1831,10 @@ describe('PaneManager', () => {
     manager.newSSHPane('ssh:test:1', 'host.example.com')
 
     await vi.waitFor(() => {
-      const notice = panes.querySelector('.pane.active .pane-error')
+      const notice = panes.querySelector('.pane.active [data-testid="pane-start-error"]')
       expect(notice).not.toBeNull()
       const text = notice?.textContent ?? ''
-      expect(text).toContain('Terminal failed to start')
+      expect(text).toContain('This terminal did not start')
       expect(text).toContain('did not answer as the build that installed it')
       expect(text).toContain('Open the pane again')
     })
@@ -1926,7 +1936,7 @@ describe('PaneManager', () => {
     await expect(tc.ready).resolves.toBe(false)
 
     // Verify the error notice is rendered.
-    const errorNotice = tab.pane.querySelector('.pane-error')
+    const errorNotice = tab.pane.querySelector('[data-testid="pane-start-error"]')
     expect(errorNotice).not.toBeNull()
     expect(errorNotice!.textContent).toContain('session failed')
 
@@ -3113,7 +3123,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId: sessionIDs[index],
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3238,7 +3248,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId,
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3290,7 +3300,7 @@ describe('a driver observation reaches the tab (nocx-szb40.3, nocx-szb40.4)', ()
           sessionId: '4123456789abcdef0011223344556677',
           ...identity,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -3379,6 +3389,108 @@ describe('anyLocalSession — a live answer, never a latch', () => {
     })
 
     expect(manager.anyLocalSession()).toBeNull()
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A frozen origin rides the LIVE connection (ALX-1793 round 1, B1)
+//
+// A viewer tab (and a Git diff tab) answers the origin it was opened from:
+// `cwdFollow: false` and no `connection`, because a snapshot must not go
+// stale. Every origin consumer gates on `helperGate`, which reads a missing
+// observation as `starting` — so taken at face value, activating the viewer of
+// a SERVING SSH file looked like a connection whose helper had never reported,
+// and the Files panel closed the binding the viewer was reading through.
+// The pane manager answers with the terminal's live axis instead.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('activeOrigin — a frozen origin carries the live connection', () => {
+  /** A viewer's answer: the machine, frozen, and no connection of its own. */
+  class FrozenOriginContent extends BasePaneContent {
+    constructor(private readonly frozen: Omit<ActiveOrigin, 'paneId'>) {
+      super()
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    async mount(_target: HTMLElement, _host: PaneHost, _signal: AbortSignal): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    dispose(): void {}
+    activeOrigin(): Omit<ActiveOrigin, 'paneId'> {
+      return this.frozen
+    }
+  }
+
+  function observation(
+    paneId: string,
+    helper: import('./generated/pane.connection').PaneConnection['helper'],
+    epoch: number,
+  ): import('./generated/pane.connection').PaneConnection {
+    return {
+      paneId,
+      connectionId: 'conn-1',
+      connectionEpoch: epoch,
+      generation: 1,
+      instanceId: 'test-instance',
+      helper,
+      transport: { state: 'connected', stateMs: 0, plainShells: 1 },
+      attempt: { shown: 'none', candidate: 'none', reason: '' },
+      observedAt: new Date().toISOString(),
+    }
+  }
+
+  it('answers the terminal’s axis for the viewer of its file, and follows a pause', async () => {
+    const { client, manager } = await mountPaneManager()
+    manager.newSSHPane('ssh:test:1', 'host.example.com')
+    await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(1))
+
+    const terminal = manager.activeTerminalContent()
+    expect(terminal).not.toBeNull()
+    const sessionId = terminal!.activeOrigin()!.sessionId
+    const backendPane = terminal!.backendPaneId
+    client._firePaneConnection(observation(backendPane, { state: 'serving', action: 'none' }, 1))
+    await vi.waitFor(() => {
+      expect(manager.activeOrigin()?.connection?.helper.state).toBe('serving')
+    })
+
+    // The viewer tab: same session, frozen origin, no connection of its own.
+    manager.openPane(
+      new FrozenOriginContent({
+        sessionId,
+        kind: 'ssh',
+        cwd: '/home/dev',
+        cwdVerified: true,
+        cwdFollow: false,
+        host: 'host.example.com',
+      }),
+      {
+        surfaceType: 'file.viewer' as unknown as SurfaceType,
+        singletonKey: null,
+        restoreDescriptor: null,
+        supportsAttention: false,
+        defaultTitle: 'File',
+      },
+    )
+
+    expect(manager.activeOrigin()?.cwdFollow).toBe(false)
+    expect(manager.activeOrigin()?.connection?.helper.state).toBe('serving')
+
+    // A break of the terminal's connection is visible FROM THE VIEWER: the
+    // axis is read live, never copied into the snapshot.
+    client._firePaneConnection(
+      observation(backendPane, { state: 'paused', reason: 'connection', action: 'none' }, 2),
+    )
+    await vi.waitFor(() => {
+      expect(manager.activeOrigin()?.connection?.helper.state).toBe('paused')
+    })
+  })
+
+  it('leaves a pane that answers for itself alone', async () => {
+    const { manager } = await mountPaneManager()
+    // A local terminal answers `connection: null` itself: the manager adds
+    // nothing and rewrites nothing.
+    const origin = manager.activeOrigin()
+    expect(origin?.kind).toBe('local')
+    expect(origin?.connection).toBeNull()
   })
 })
 
@@ -3710,6 +3822,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     cwd: '',
     kind: 'local',
     endpoint: null,
+    ...noRoute,
     sizeShare: 1,
   })
 
@@ -3727,7 +3840,14 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     const made = await chain.backend.createTab({
       id: 'worker-tab-1',
       workspaceId: layout.defaultWorkspaceId(),
-      firstPane: { id: 'worker-pane-1', cwd: '', kind: 'local', endpoint: null, sizeShare: 1 },
+      firstPane: {
+        id: 'worker-pane-1',
+        cwd: '',
+        kind: 'local',
+        endpoint: null,
+        ...noRoute,
+        sizeShare: 1,
+      },
     })
     client._fireWorkerTabCreated(workerFact(made.tab, made.firstPane))
 
@@ -3780,6 +3900,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
         cwd: '/repo/worker',
         kind: 'local',
         endpoint: null,
+        ...noRoute,
         sizeShare: 1,
       },
     })
@@ -3827,7 +3948,14 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
     const made = await chain.backend.createTab({
       id: 'worker-tab-2',
       workspaceId: layout.defaultWorkspaceId(),
-      firstPane: { id: 'worker-pane-2', cwd: '', kind: 'local', endpoint: null, sizeShare: 1 },
+      firstPane: {
+        id: 'worker-pane-2',
+        cwd: '',
+        kind: 'local',
+        endpoint: null,
+        ...noRoute,
+        sizeShare: 1,
+      },
     })
     const fact = workerFact(made.tab, made.firstPane)
     client._fireWorkerTabCreated(fact)
@@ -3874,7 +4002,7 @@ describe('a worker participant tab appears live (nocx-ui8q6.3)', () => {
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -4015,7 +4143,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -4044,6 +4172,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           cwd: '/repo/worker',
           kind: 'local',
           endpoint: null,
+          ...noRoute,
           sizeShare: 1,
         },
       })
@@ -4132,7 +4261,7 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
           instanceId: 'fedcba9876543210fedcba9876543210',
           sessionEpoch: 1,
           cwd: FIXTURE_CWD,
-          desiredMode: 'script',
+          integrationMode: 'script',
           workspaceId: 'default',
           parent: null,
         },
@@ -4158,6 +4287,173 @@ describe('a worker participant tab leaves when its worker is closed (nocx-xn63t.
     } finally {
       realClient.close()
       vi.unstubAllGlobals()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A WINDOW THAT IS GONE RELEASES EVERYTHING IT HELD (nocx-gd87c)
+//
+// `ci-frontend` reported `ReferenceError: document is not defined` coming out
+// of `src/panes.test.ts` after every test in it had passed: the file mounted a
+// manager per case and never released one, so a terminal's three-second settle
+// backstop was still pending when the jsdom environment went away, and the
+// strip's Solid computation then tried to insert into a document that no
+// longer existed.
+//
+// The teardown is `PaneManager.dispose`, and these cases are about the two
+// halves of it that a guard alone would not give: the strip's rendered root
+// goes, and each pane is released through the content that owns its timers.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('a disposed manager releases the window (nocx-gd87c)', () => {
+  /** A content whose disposal the test can see, so "the manager released the
+   *  pane" is asserted at the object that owns the timers rather than at the
+   *  DOM the manager also removes. */
+  class DisposableContent extends BasePaneContent {
+    disposed = false
+    async mount(): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    override dispose(): void {
+      this.disposed = true
+    }
+  }
+
+  it('closes its panes, empties the strip and takes its shortcut with it', async () => {
+    const { manager, bar, panes } = await mountPaneManager()
+    expect(panes.querySelectorAll('.pane')).toHaveLength(1)
+    expect(bar.querySelectorAll('.nocx-tab')).toHaveLength(1)
+
+    manager.dispose()
+
+    expect(manager.paneCount).toBe(0)
+    expect(panes.querySelectorAll('.pane')).toHaveLength(0)
+    // The row is gone from the DOM, not merely ignored by a mounted guard:
+    // the strip's Solid root was released.
+    expect(bar.querySelectorAll('.nocx-tab')).toHaveLength(0)
+    // The shortcut is a window listener, not a field. A disposed manager that
+    // kept it opens a tab in a window that is no longer there.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }))
+    expect(manager.paneCount).toBe(0)
+  })
+
+  it('releases each pane through the content that owns its timers', async () => {
+    const { manager } = await mountPaneManager()
+    const content = new DisposableContent()
+    manager.openPane(content, {
+      surfaceType: SURFACE_TERMINAL,
+      singletonKey: null,
+      restoreDescriptor: { type: 'local' },
+      supportsAttention: true,
+      defaultTitle: '',
+    })
+    expect(content.disposed).toBe(false)
+
+    manager.dispose()
+
+    expect(content.disposed).toBe(true)
+  })
+
+  it('is idempotent', async () => {
+    const { manager } = await mountPaneManager()
+    manager.dispose()
+    expect(() => manager.dispose()).not.toThrow()
+  })
+
+  it('opens nothing when the start answer arrives after the window has gone', async () => {
+    // THE ANSWER IS HELD, because that is the state the defect needs: a boot
+    // sitting on a round trip while the window goes away. The first thing
+    // boot asks is what the coordinator is still running, so a session list
+    // that has not answered yet is the window between `openInitialPane` and
+    // the first pane.
+    const { bar, panes } = setupTabBarDOM()
+    type LiveList = Awaited<ReturnType<ClientFake['listLiveSessions']>>
+    let answer: (entries: LiveList) => void = () => {}
+    const held = new Promise<LiveList>((resolve) => {
+      answer = resolve
+    })
+    const client = makeClient()
+    client.listLiveSessions.mockReturnValue(held)
+    const chain = makeLayoutStore()
+    const openTab = vi.spyOn(chain.store, 'openTab')
+    const ui = makeUIStateBackend().newClient()
+    await ui.load()
+    const { HorizontalTabStrip } = await import('./tab-strip')
+    const manager = trackPaneManager(
+      new PaneManager(
+        bar,
+        bar,
+        panes,
+        client as unknown as WSClient,
+        makeClipboard(),
+        new ClipboardGate(),
+        makeBanner(),
+        {
+          listProfiles: vi.fn().mockResolvedValue([]),
+          listGroups: vi.fn().mockResolvedValue([]),
+        } as unknown as import('./profiles').ProfileClient,
+        new HorizontalTabStrip(),
+        chain.store,
+        ui,
+      ),
+    )
+
+    const started = manager.openInitialPane()
+    // The window goes away while the start is still waiting for its answer.
+    manager.dispose()
+    answer([])
+    await started
+
+    // No initial pane, no tab, no shell: a start whose window has gone must
+    // not decide what that window looks like (nocx-gd87c).
+    expect(manager.paneCount).toBe(0)
+    expect(openTab).not.toHaveBeenCalled()
+    expect(client.openSession).not.toHaveBeenCalled()
+  })
+
+  /** A pane content that is on a session, so the pane arms its own deferred
+   *  work — the settle window that reports finished work — exactly as a real
+   *  terminal's does. */
+  class SessionedContent extends BasePaneContent {
+    async mount(): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    dispose(): void {}
+    lineage(): { sessionId: string; parentSessionId: string | null } {
+      return { sessionId: 'sess-gd87c', parentSessionId: null }
+    }
+  }
+
+  it('leaves no deferred work running when the window goes away', async () => {
+    const { manager, client } = await mountPaneManager()
+    const pane = manager.openPane(new SessionedContent(), {
+      surfaceType: SURFACE_TERMINAL,
+      singletonKey: null,
+      restoreDescriptor: { type: 'local' },
+      supportsAttention: true,
+      defaultTitle: '',
+    })
+    const reports = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'notify.paneWorkFinished')
+
+    // Fake timers only around the window itself: boot is a chain of promises
+    // and mounting under a frozen clock would wait for timers that never run.
+    vi.useFakeTimers()
+    try {
+      // The premise: a real deferred window is armed and pending.
+      pane.updateProgramTitle('⣾ building')
+      pane.updateProgramTitle('✳ done')
+      expect(reports()).toHaveLength(0)
+
+      manager.dispose()
+      vi.advanceTimersByTime(PANE_WORK_FINISHED_SETTLE_MS * 10)
+
+      // Five seconds past a teardown, nothing announces work finished in a
+      // window that is no longer there.
+      expect(reports()).toHaveLength(0)
+      expect(manager.paneCount).toBe(0)
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

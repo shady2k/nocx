@@ -47,6 +47,10 @@
       "additionalProperties": false,
       "required": ["shell", "cwd", "pid", "pgid", "cols", "rows", "windowBytes", "rowBufferBytes"],
       "properties": {
+        "plainSSH": {
+          "description": "Whether this local PTY hosts a system OpenSSH process. Absent in older launch records.",
+          "type": "boolean"
+        },
         "shell": {
           "description": "The binary the helper actually started, as exec resolved it. Chosen by the helper's composition root and never nameable over the wire: no operation may accept argv.",
           "type": "string"

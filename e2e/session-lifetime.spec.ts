@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -17,9 +17,16 @@ import { readStand } from './stand'
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
+    if (process.platform === 'linux') {
+      // Without a reaping init, an exited orphan still answers kill(pid, 0).
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      return stat[stat.lastIndexOf(')') + 2] !== 'Z'
+    }
     return true
-  } catch {
-    return false
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ESRCH' || code === 'ENOENT') return false
+    throw err
   }
 }
 
@@ -52,7 +59,6 @@ for (const kind of ['local', 'ssh'] as const) {
               port: fixture.port,
               user: fixture.user,
               keyPath: fixture.userKey,
-              desiredMode: 'helper',
             },
           })
         } finally {

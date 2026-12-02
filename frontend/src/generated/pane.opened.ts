@@ -15,6 +15,14 @@
 export interface PaneOpened {
   paneId: string
   generation: number
+  /**
+   * Whether this replacement is a SECOND shell beside the one the pane had (design §5.4). true means the previous shell was confirmed gone — the helper answered an inventory that did not hold it, or the pane never had a helper-held shell — and a new one was opened, so the renderer draws the divider that says what the old shell started may still be running. false means the coordinator took the running shell BACK: same host session id, same process, nothing ended, and no divider. It is deliberately not derivable from the session id: both answers can carry a fresh id, and only this one says whether the old shell might still be alive. A helper that could not be asked produces neither — the open is refused and the pane keeps waiting (C16).
+   */
+  newShell: boolean
+  /**
+   * Where this pane's output stream begins (AD-9). A freshly opened shell answers 0: nothing was ever produced for it. A shell taken back after a transport loss answers the offset this machine's recording of that same session resumes at, and the ring on the backend starts there too, so the renderer adopts this as its cursor and both sides count from the same byte. It is not derivable from the session id: a re-attachment keeps the id and still resumes at a nonzero offset, and a replacement starts its own fresh stream. Omitting it, or sending 0 for a re-attachment, would make the renderer acknowledge bytes the backend never sends.
+   */
+  replayFrom: number
   open: Open
 }
 /**
@@ -42,9 +50,9 @@ export interface Open {
    */
   cwd: string
   /**
-   * The resolved destination mode for this session (nocx-mlm7): the connection-scope default the tab's capability control starts from. auto (the default — ADR-0033) means the user has not answered: it wraps and installs the scripts exactly as script does (N3), and additionally permits the helper to be OFFERED where a surface reaches for it (D8). script is that same answer given explicitly, and is never upgraded. raw alone adds nothing. helper is the explicit choice of the deployed binary, and integrates as well — the tiers are additive, so allowing the binary never withholds the scripts (§5.2). The mode is never proof that integration succeeded — that is what session.integrationChanged reports, and it is the only thing that reports it.
+   * The integration method the HOST keeps (ADR-727g63tr decision 1), read by the open path from the record by the fingerprint its dial observed: the value the tab's capability control starts from. auto (ADR-0033) means nobody has answered for this host — it wraps and installs the scripts exactly as script does (N3), and additionally permits the helper to be OFFERED where a surface reaches for it (D8); it is also every local session's answer, and a remote one whose open never reached a dial. script is that same answer given explicitly, and is never upgraded. raw alone adds nothing. helper is the explicit choice of the deployed binary, and integrates as well — the tiers are additive, so allowing the binary never withholds the scripts (§5.2). A saved connection has no copy of this value. The mode is never proof that integration succeeded — that is what session.integrationChanged reports, and it is the only thing that reports it.
    */
-  desiredMode: 'auto' | 'raw' | 'script' | 'helper'
+  integrationMode: 'auto' | 'raw' | 'script' | 'helper'
   /**
    * The geometry the BACKEND decided this session runs at (nocx-eidfb.1). The open params carry {cols, rows, xpixel, ypixel} as the client's MEASUREMENT — only a webview knows its own font metrics and pane geometry — and this carries what was done with it, so a renderer learns the size its session took rather than assuming its own report was adopted. NEVER absent and never zero: a session with no client attached holds a named default (80x24), which is the state this field exists to make expressible — before it, a session whose window had gone away had no size at all. The channel is created at this size and never spawned-then-resized (AD-1's resize contract is unchanged; what moved is who chose the number). Which client's measurement it took is decided in one place: the client that attached LAST is the active one and the shared channel follows it (nocx-eidfb.2), so a session handed from one window to another runs at the geometry of the window someone is actually looking at, and returns to the default when the last of them detaches. It is the SESSION's size, not the window's: rendering at it rather than at the window's own geometry is deliberately not implied here (nocx-eidfb.3).
    */

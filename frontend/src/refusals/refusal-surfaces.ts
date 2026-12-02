@@ -179,6 +179,8 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'connections.test',
       'connections.trustHostKey',
       'connections.setIntegrationMethod',
+      'connections.hostMode',
+      'connections.setHostMode',
       'connections.passwordResolved',
       'sessions.status',
       'sshConfig.aliases',
@@ -268,6 +270,15 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
   },
   // ── assistant and agent
   {
+    methods: ['agent.newChat'],
+    origin: 'person',
+    report: {
+      kind: 'action-toast',
+      where: 'the Ask composer: a warning toast for the failed chat change',
+      retry: 'New chat or the same model choice',
+    },
+  },
+  {
     methods: [
       'agent.ask',
       'agent.approve',
@@ -313,6 +324,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'session.recoveryStatus',
       'open',
       'pane.reconnect',
+      'connection.helperRefresh',
       'attach',
       'detach',
       'close',
@@ -337,7 +349,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
         'terminal-content: the pane’s own connection/overlay state, or the action’s own outcome',
       retry: 'the overlay’s Retry, or the same control',
     },
-    note: "The pane's bookkeeping (attach, detach, close, resize, sessions.live, sessions.inventory, fs.*, shell.commandNames) is BACKGROUND: it is the pane's own machinery, and the person's recovery is the connection overlay. session.open and session.intent, shell.integrate and the footprint calls are PERSON.",
+    note: "The pane's bookkeeping (attach, detach, close, resize, sessions.live, sessions.inventory, fs.*, shell.commandNames) is BACKGROUND: it is the pane's own machinery, and the person's recovery is the connection overlay. session.open and session.intent, shell.integrate, the footprint calls, pane.reconnect and connection.helperRefresh are PERSON.",
   },
   // ── layout, tabs, panes, workspaces, uistate
   {
@@ -431,7 +443,16 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       where: 'ports panel: its own listing failure, named',
       retry: 'Refresh',
     },
-    note: "ports.sample is the panel's poll and is BACKGROUND while it is on screen; ports.visible is its own bookkeeping.",
+    note: 'ports.status is the panel poll. ports.sample is the Refresh action. ports.visible is bookkeeping.',
+  },
+  {
+    methods: ['tunnel.list'],
+    origin: 'background',
+    report: {
+      kind: 'background',
+      where:
+        'the ports panel keeps the last forward records and reads again on the next visible tick',
+    },
   },
   // ── dialog
   {
@@ -450,6 +471,14 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
     report: {
       kind: 'background',
       where: 'nothing shown: the pane’s own interactivity report, fire-and-forget',
+    },
+  },
+  {
+    methods: ['rpc.cancel'],
+    origin: 'background',
+    report: {
+      kind: 'background',
+      where: 'nothing shown: the dispatcher has already rejected the cancelled call locally',
     },
   },
 ]

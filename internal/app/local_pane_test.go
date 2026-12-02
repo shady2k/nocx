@@ -108,7 +108,11 @@ func newLocalPaneApp(t *testing.T, opts ...Option) *App {
 	// from HOME, so a build under the disposable one would fill it with a
 	// module cache the test then cannot remove — and would pay for the
 	// download on every run.
-	src := realHelperArtifacts(t)
+	return newLocalPaneAppWithArtifacts(t, realHelperArtifacts(t), opts...)
+}
+
+func newLocalPaneAppWithArtifacts(t *testing.T, src fakeArtifacts, opts ...Option) *App {
+	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	binary := filepath.Join(helperRoot(home, src.hash()), "nocx-helper")
 	// WHAT THE DAEMON FORKED, collected before anything closes it and waited

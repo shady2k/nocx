@@ -172,7 +172,20 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"connections.setIntegrationMethod": {
 			[]byte(`{"fingerprint":"SHA256:abc","method":"raw"}`),
-			[]byte(`{"fingerprint":"SHA256:abc","host":"host.example.com:22","profileId":"ssh-1","method":"helper"}`),
+			[]byte(`{"fingerprint":"SHA256:abc","host":"host.example.com:22","method":"helper"}`),
+		},
+		// The connection editor's read and write of the host's integration
+		// method (ADR-727g63tr decision 1). Auto is a valid WRITE because it
+		// means "ask me again" — the absence of a record, not a fourth value —
+		// and it is the whole answer a read can give for a host whose key
+		// nobody has trusted.
+		"connections.hostMode": {
+			[]byte(`{"profileId":"ssh-1"}`),
+		},
+		"connections.setHostMode": {
+			[]byte(`{"profileId":"ssh-1","mode":"auto"}`),
+			[]byte(`{"profileId":"ssh-1","mode":"raw"}`),
+			[]byte(`{"profileId":"ssh-1","mode":"helper"}`),
 		},
 		"dialog.openDirectory": {
 			[]byte(`{}`),
@@ -288,16 +301,16 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"command":"sort -o /tmp/out /tmp/in"}`),
 		},
 		"ports.pause": {
-			[]byte(`{"profileId":"profile-1","paused":false,"visible":true}`),
+			[]byte(`{"paneId":"pane-1","paused":false}`),
 		},
 		"ports.sample": {
-			[]byte(`{"profileId":"profile-1"}`),
+			[]byte(`{"paneId":"pane-1"}`),
 		},
 		"ports.status": {
-			[]byte(`{"profileId":"profile-1"}`),
+			[]byte(`{"paneId":"pane-1"}`),
 		},
 		"ports.visible": {
-			[]byte(`{"profileId":"profile-1","paused":false,"visible":true}`),
+			[]byte(`{"paneId":"pane-1","visible":true}`),
 		},
 		"profiles.create": {
 			[]byte(`{"name":"profile","type":"ssh","options":{"host":"host.example.com"}}`),
@@ -393,6 +406,7 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"transport.ping": {
 			[]byte(`{}`),
 		},
+		"tunnel.list": {[]byte(`{}`)},
 		"tunnel.open": {
 			[]byte(`{"profileId":"profile-1","destination":"example.com:22"}`),
 		},
@@ -428,6 +442,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"agent.laneInteractivity": {
 			[]byte(`{"sessionId":"session-1","bufferKind":"normal"}`),
+		},
+		"agent.newChat": {
+			[]byte(`{"sessionId":"session-1"}`),
+			[]byte(`{"sessionId":"session-1","model":null}`),
+			[]byte(`{"sessionId":"session-1","model":""}`),
+			[]byte(`{"sessionId":"session-1","model":"provider/model"}`),
 		},
 		"agent.runResolved": {
 			[]byte(`{"requestId":"request-1","outcome":"failed","error":"run failed"}`),
@@ -649,6 +669,20 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"open": {
 			[]byte(`{"cols":80,"rows":24}`),
+			// No port: local, a saved connection, and a direct host. Absence is
+			// the ordinary claim and must stay accepted on every branch.
+			[]byte(`{"cols":80,"rows":24,"kind":"local"}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"srv-01"}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01"}`),
+			// The port a Quick Connect line chose rides the open (nocx-u0yy1),
+			// and the contract's `integer` is the mathematical value: `22.0`
+			// and `2.2e1` are 22 on both sides.
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":1}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":65535}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":2222}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22.0}`),
+			[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":2.2e1}`),
 		},
 		"resize": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","cols":80,"rows":24}`),
@@ -727,15 +761,21 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"paneId":"pane-1","connectionEpoch":1}`),
 			[]byte(`{"paneId":"pane-1","connectionEpoch":9007199254740993}`),
 		},
+		// The far helper's refresh press names the same two facts: the pane
+		// whose observation offered it and that observation's epoch
+		// (ADR-727g63tr decision 2).
+		"connection.helperRefresh": {
+			[]byte(`{"paneId":"pane-1","connectionEpoch":1}`),
+			[]byte(`{"paneId":"pane-1","connectionEpoch":9007199254740993}`),
+		},
 		"panes.close": {
 			[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c006"}`),
 		},
-		// A fresh client asks what is live and narrows it by nothing, so the
-		// empty object and the absent params are the whole valid set
-		// (nocx-oevq4).
 		"sessions.live": {
 			[]byte(`{}`),
 			[]byte(`null`),
+			[]byte(`{"retryHelperUpdatePaneId":"my-pane"}`),
+			[]byte(`{"acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
 		},
 		"sessions.inventory": {
 			[]byte(`{}`),
@@ -875,6 +915,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		probes = append(probes, map[string][][]byte{
 			// uistate.set carries the panel's WIDTH and nothing else
 			// (ADR-x7cvh8e1): the old window-wide pair is refused.
+			"agent.newChat": {
+				[]byte(`{"model":"provider/model"}`),
+				[]byte(`{"sessionId":" ","model":null}`),
+				[]byte(`{"sessionId":"session-1","model":42}`),
+				[]byte(`{"sessionId":"session-1","agentId":"pi"}`),
+			},
 			"uistate.set": {
 				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":""}`),
 				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":""}`),
@@ -886,8 +932,31 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
 			},
+			"sessions.live": {
+				[]byte(`{"retryHelperUpdatePaneId":"my-pane","acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),
+			},
+			// THE PORT MATRIX, both halves (nocx-u0yy1). A value the schema
+			// and the decoder must judge the same way: null, out of range, a
+			// fraction, a string, and the port on a branch that has no
+			// destination of its own — including the raw KEY, so an empty
+			// profileId is refused with the port and not read as "no profile".
+			"open": {
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":null}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":0}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":65536}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":22.5}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"srv-01","port":"22"}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"local","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"host":"srv-01","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","host":"","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"srv-01","port":22}`),
+				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"","host":"srv-01","port":22}`),
+			},
 		}[method]...)
 		switch method {
+		case "ports.status", "ports.sample", "ports.pause", "ports.visible":
+			probes = append(probes, []byte(`{"profileId":"profile-1"}`))
 		case "secrets.detect", "vault.resolveLine":
 			// These methods intentionally accept an empty object and use a
 			// tolerant decoder for optional input; malformed JSON values
@@ -991,6 +1060,9 @@ func TestProfileDomainParamsSchemasMatchRuntimeBounds(t *testing.T) {
 	}
 	overID := idAtLimit + "x"
 	overName := nameAtLimit + "n"
+	const paneIDLimit = 128
+	paneIDAtLimit := strings.Repeat("p", paneIDLimit)
+	overPaneID := paneIDAtLimit + "p"
 
 	profileParams := func(id, name, group string) map[string]any {
 		return map[string]any{
@@ -1027,15 +1099,15 @@ func TestProfileDomainParamsSchemasMatchRuntimeBounds(t *testing.T) {
 		{"groups.impact/delete", map[string]any{"deleteGroupId": idAtLimit}, map[string]any{"deleteGroupId": overID}},
 		{"profiles.moveImpact/profileId", map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": idAtLimit}, map[string]any{"profileIds": []string{overID}, "targetGroupId": idAtLimit}},
 		{"profiles.moveImpact/targetGroupId", map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": idAtLimit}, map[string]any{"profileIds": []string{idAtLimit}, "targetGroupId": overID}},
+		{"ports.status/paneId", map[string]any{"paneId": paneIDAtLimit}, map[string]any{"paneId": overPaneID}},
+		{"ports.sample/paneId", map[string]any{"paneId": paneIDAtLimit}, map[string]any{"paneId": overPaneID}},
+		{"ports.pause/paneId", map[string]any{"paneId": paneIDAtLimit, "paused": true}, map[string]any{"paneId": overPaneID, "paused": true}},
+		{"ports.visible/paneId", map[string]any{"paneId": paneIDAtLimit, "visible": true}, map[string]any{"paneId": overPaneID, "visible": true}},
 		// The seam methods that take a profile id. They validate through
 		// validateProfileID, so they are bounded by the same domain ceiling
 		// the mint guarantees — and their contracts said 256 and 512 until
 		// nocx-ms4xq, which is a length a renderer built to the contract
 		// would have been answered -32602 for.
-		{"ports.status/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
-		{"ports.sample/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
-		{"ports.pause/profileId", map[string]any{"profileId": idAtLimit, "paused": true}, map[string]any{"profileId": overID, "paused": true}},
-		{"ports.visible/profileId", map[string]any{"profileId": idAtLimit, "visible": true}, map[string]any{"profileId": overID, "visible": true}},
 		{"connections.test/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},
 		{"tunnel.open/profileId", map[string]any{"profileId": idAtLimit, "destination": "example.com:22"}, map[string]any{"profileId": overID, "destination": "example.com:22"}},
 		{"shell.footprint.uninstall/profileId", map[string]any{"profileId": idAtLimit}, map[string]any{"profileId": overID}},

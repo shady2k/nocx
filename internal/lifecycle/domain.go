@@ -107,6 +107,23 @@ func (r *DomainRegistry) Register(d *Domain) {
 	r.byTransport[d.Transport][d.ID] = struct{}{}
 }
 
+// RebindTransport moves an already-registered domain from its previous
+// transport index to t when the same coordinator re-adopts a lost domain over
+// a freshly dialled transport (nocx-oalo1.7.2).
+func (r *DomainRegistry) RebindTransport(d *Domain, t TransportID) {
+	if prev := r.byTransport[d.Transport]; prev != nil {
+		delete(prev, d.ID)
+		if len(prev) == 0 {
+			delete(r.byTransport, d.Transport)
+		}
+	}
+	d.Transport = t
+	if r.byTransport[t] == nil {
+		r.byTransport[t] = make(map[DomainID]struct{})
+	}
+	r.byTransport[t][d.ID] = struct{}{}
+}
+
 // Lookup returns the domain record, if any.
 func (r *DomainRegistry) Lookup(id DomainID) (*Domain, bool) {
 	d, ok := r.domains[id]

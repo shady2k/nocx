@@ -34,7 +34,8 @@ const keepaliveRequest = "keepalive@openssh.com"
 // not each own a reference of their own (design §5.1.1's second trap: the count
 // that decides when a connection closes belongs to the connection).
 type link struct {
-	pool *ssh.PooledConn
+	pool  *ssh.PooledConn
+	clock hostconn.Clock
 	// lookAddr is where a look-only dial goes: the same destination this
 	// connection was dialled to. empty means the look is not available for
 	// this connection (a routed one, whose version exchange would have to
@@ -66,8 +67,8 @@ type link struct {
 // that learns a transport died: x/crypto stores the read error and returns it
 // from every later write, so a connection whose peer is gone looks alive to
 // everyone who is not writing to it.
-func newLink(pool *ssh.PooledConn, look func(ctx context.Context, done func()) error) *link {
-	l := &link{pool: pool, look: look, done: make(chan struct{})}
+func newLink(pool *ssh.PooledConn, look func(ctx context.Context, done func()) error, clock hostconn.Clock) *link {
+	l := &link{pool: pool, look: look, clock: clock, done: make(chan struct{})}
 	go func() {
 		err := pool.Client().Wait()
 		l.mu.Lock()
@@ -80,6 +81,22 @@ func newLink(pool *ssh.PooledConn, look func(ctx context.Context, done func()) e
 
 // Done is closed when the transport has ended.
 func (l *link) Done() <-chan struct{} { return l.done }
+
+// HostKeyFingerprint is the key the far side presented when this link was
+// verified. It is the machine's identity rather than the link's secret — the
+// server publishes it in its own handshake — and it is what a coordinator keys a
+// host's mode and a person's consent by (ADR-0034, ADR-727g63tr).
+//
+// It is here rather than on the plan because the plan is what the coordinator
+// ASKED for and this is what the host ANSWERED: only the party holding the
+// transport knows which key the handshake settled on, and a supervisor's facts
+// say so through this method (hostconn.Supervisor's optional capability).
+func (l *link) HostKeyFingerprint() string {
+	if l == nil || l.pool == nil {
+		return ""
+	}
+	return l.pool.Fingerprint()
+}
 
 // Dead reports whether the transport has ended, answered by the pool's own
 // marker: the library sets it when it closes the socket, inside its teardown
@@ -135,12 +152,12 @@ func (l *link) Close() error {
 // a goroutine holding the lock and leave the next probe queued behind a call
 // nobody can see.
 func (l *link) Probe(context.Context) (time.Duration, error) {
-	started := time.Now()
+	started := l.clock.Now()
 	_, _, err := l.pool.Client().SendRequest(keepaliveRequest, true, nil)
 	if err != nil {
 		return 0, err
 	}
-	return time.Since(started), nil
+	return time.Duration(l.clock.Now() - started), nil
 }
 
 // Nudge sends the keepalive with NO reply wanted: it does not take the mux's

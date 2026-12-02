@@ -2,9 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/sessions.live.params.schema.json",
   "title": "SessionsLiveParams",
-  "description": "Params for listing the sessions the backend is still holding. There are none: a fresh client asks what is live, and the answer is not narrowed by anything the client already believes.",
+  "description": "Params for listing the sessions the backend is still holding. The complete inventory is always returned. A retry asks the coordinator to refresh one pane’s helper upgrade recovery. An acknowledgment retires the reason for one exact former host session once shown.",
   "type": ["object", "null"],
   "additionalProperties": false,
   "required": [],
-  "properties": {}
+  "not": {
+    "type": "object",
+    "required": ["retryHelperUpdatePaneId", "acknowledgeHelperUpdateSessionId"]
+  },
+  "properties": {
+    "retryHelperUpdatePaneId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "acknowledgeHelperUpdateSessionId": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+  }
 }

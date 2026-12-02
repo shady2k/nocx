@@ -62,6 +62,19 @@ reason they are separate Go types: before the correction of 2026-08-31 "the sess
 meant the coordinator-owned PTY channel, so the channel's death was the session's death,
 and conflating the two is exactly what makes a replacing coordinator delete live work.
 
+## Host-key pins and protocol 29
+
+`ssh.lease.params`, `ssh.open.params` and `ssh.lane.params` carry an optional
+`hostKeyFingerprint`: the previously accepted host key that acquisition must
+match. Empty or omitted retains ordinary known_hosts verification. The
+`host-key-pin-mismatch` refusal reports an acquired connection with a different
+key, not an invitation to trust it.
+
+The number moves from 28 to 29 because these frozen params reject unknown
+fields. Both peers must agree at hello before sending the new shape. This is
+the helper/coordinator protocol only; helper schemas are excluded from the
+window/coordinator surface fingerprint, whose version is unchanged.
+
 ## What is deliberately not here
 
 - **The data plane.** AD-1 governs this wire as it governs the WebSocket: raw PTY bytes
@@ -356,7 +369,7 @@ helper answers `unknown_op`), and a new FIELD on one of these shapes does not.
 ## What landed with `nocx-50w7p.9`, and why `Version` moved to 7
 
 **Every probe is a named op, and a lease is what they run on.** Seven ops join
-the `ssh` service — `lease`, `unlease`, `uname`, `home`, `sample-ports`,
+the `ssh` service — `lease`, `unlease`, `uname`, `home`,
 `completion`, `command-names` — and with them the last shell commands the
 coordinator used to compose for a host: `uname -s -m` for the platform probe,
 the port-discovery ladder, the completion probe, the PATH enumeration. What a
@@ -569,9 +582,12 @@ carries a sequence number per connection, which is how a receiver refuses an
 observation that arrives after a newer one; it names exactly the fields its
 state makes true (a stage only while opening, a person only while waiting, a
 cause only when failed or ended, an attempt only while reconnecting); and it
-carries the two measurements a surface shows — `plainShells`, how many shells a
-close would end, and `roundTripMs`/`slow`, the newest probe and its grade. It
-travels on the connection the request arrived on and is never broadcast: a
+carries `plainShells`, how many shells a close would end, and `roundTripMs`/`slow`,
+the newest probe and its grade. `shellReady` is separate: it says this link has
+an accepted, still-open terminal shell or exec channel. A provisional shell
+lease and a shell reached through this link as a jump host do not count. The
+far-helper registry waits for that fact and a non-slow grade before writing a
+missing helper. The notification travels on the connection the request arrived on and is never broadcast: a
 helper serves several coordinators (D12), and another coordinator's pane is not
 this one's to draw.
 
@@ -593,6 +609,88 @@ helper is older than this app" — the honest refusal, since a pane with no
 connection state would be a blank head rather than a wrong one. Nothing has
 shipped at 26, so the two peers this fences are both ours; the number moves now
 so the next generation inherits a truthful statement.
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.6.2`, and why `Version` moved to 30
+
+The **connection table**, and the **link generation** each observation carries.
+
+`connections` is one forward op with no params. It subscribes the coordinator
+that asks to the helper's whole supervisor table — the entries that exist now,
+in its answer, and the ones the helper creates later, as they appear — and it
+answers each of them as the same observation `connection-state` carries, plus
+the two facts a coordinator that restarted cannot do without: the resolved
+`destination` the connection was acquired for, and the `hostKeyFingerprint` its
+current link was verified against.
+
+THE TABLE IS THE HELPER'S. One helper serves every coordinator of the same user
+(D12) and its supervisors are one set, so the answer includes connections
+another coordinator acquired — a restarted coordinator has nothing of its own,
+which is the point — and a reader must not take it for a list of its own
+connections. It is also NEVER PRUNED: a supervisor outlives its transport, and
+one exists as soon as a key is named (`connection`, `disconnect`, `reconnect`,
+a watch). The answer therefore contains entries in `ended`, entries whose last
+link failed, and entries that never dialled; read `state` before acting on one.
+`destination` is absent only for a connection no destination-naming op acquired
+— a ProxyJump hop is dialled by the carrier under its own pool key — because
+`connection`, `reconnect`, `disconnect` and every pooled acquisition all record
+one.
+
+Both halves have one reason, and it is design §5.10's seventh scenario. A
+coordinator's entries — the far helper's per-connection decision, the host's
+mode, the person's consent — are rebuilt after a restart from what the local
+helper holds, "a zero-pane one included", and nothing is read from disk. Before
+this op the helper told a coordinator only about connections some pane had named
+through `connection`, so a connection no pane rides (a tunnel, a probe lease, the
+far helper's own lane) could not be reported at all; and a connection id is a
+digest over the account, the credential principal and the route, so it names a
+connection without ever describing one. The id is not a destination, and the
+fingerprint is not derivable from it.
+
+`generation` is a required field on every `connection-state` observation, and it
+names which LINK of the supervisor the observation is about: a monotonic
+identifier of the transport, NOT a count of links. It moves when a link is
+admitted and again when that link is retired or detached, so consecutive links
+do not have consecutive numbers — the first link is 1, its retirement 2, the
+second link 3 — and an observation taken while there is no link carries the
+number the retirement produced. Zero means no link has ever existed. Readers
+compare numbers (`!=`, `<`) and never read a value as an index. It is on the
+wire because the receiving side cannot derive it: a reader is given the newest
+observation and refuses any that is not newer, so a `reconnecting` overtaken by
+`connected` arrives as ONE `connected` — the same bytes whether the transport
+survived the stall or was replaced under it. A coordinator that must drop what
+belongs to a link it has lost (a far helper's answer, an attempt's result) needs
+the number the answer was taken against, and the supervisor is the only party
+holding the link.
+
+Two decisions worth naming rather than leaving to a reader:
+
+- **The list entry's observation is the event type by `$ref`, not a copy.** One
+  declaration, so a receiver folds a list entry and a live event with one
+  function; a second shape for one state is the defect AD-8 names.
+- **The subscription is one per coordinator connection, not one per connection.**
+  It covers connections the helper has not created yet, which is the window a
+  tunnel that appears a second after the answer would otherwise fall into. A
+  failed write on it releases every hold that coordinator had — because the
+  subscription covered every connection — while a failed write on a single
+  connection's subscription releases only the holds riding that connection. The
+  difference is not tidiness: releasing another connection's hold ends a
+  connection a person's pane is still riding, and the pane is then told it lost
+  something it did not.
+
+The number moved because of the FIELD rather than the op, and the distinction is
+the freeze's own. The op WOULD be the half that degrades — an older helper
+answers `unknown_op`, which a coordinator reads as "this machine's helper is
+older than this app" — but hello refuses the pair first: a 29-helper does not
+admit a 30-coordinator, so that refusal is the fallback for a generation that
+grows an op without moving the number, not a path two shipped peers take. The
+field does not degrade: a 29-coordinator's `connection-state` schema is
+`additionalProperties: false`, so an observation carrying `generation` is
+REJECTED — it would lose every connection state it has, not the one fact it did
+not ask for. Two peers that disagree refuse each other at hello in both
+directions, which is what makes the number the whole of the compatibility story.
 
 The schemas are frozen from here like every sibling's: a new op degrades, and a
 new FIELD on one of these shapes does not.
@@ -631,6 +729,210 @@ Two decisions worth naming rather than leaving to a reader:
   lease would leave any other holder's connection alive — the pane would be
   reconnecting into a pool that still has its dead flow. The helper owns the
   connection's life, so it owns its death.
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.12.2`, and why `Version` moved to 31
+
+The **`fs` service**, read half: `root`, `stat`, `list`, `canonical` and
+`read`. It is how a coordinator reads a host's filesystem once Files stops
+opening SFTP itself — the owner's invariant of 2026-09-13 puts every ssh
+connection in the helper, and SFTP is a subsystem on one of them
+(ADR-727g63tr, design §5.10). What crosses is a path, an offset and a length,
+never a descriptor and never a command.
+
+Four decisions in these shapes are worth naming rather than leaving to a
+reader:
+
+- **`read` has two contracts, and `whole` chooses one.** A whole-file read
+  answers a `version{size, mtimeNs, sha256}` over exactly the bytes it returns:
+  it samples the open descriptor before and after, retries while size or mtime
+  moves, and answers `changed-during-read` after three attempts rather than a
+  version of a mixture. A range read answers `identity` — `dev:ino` on a unix
+  build — and NO version: a window's version is not the file's, and an append
+  preserving the inode is the only fact that tells it from a replacement.
+- **A file that does not fit is refused, not truncated.** `whole` with a file
+  larger than the caller's `length` answers `too-large{observed, limit}`. A
+  prefix carrying a version would describe bytes the caller never saw, which is
+  the defect the version exists to prevent.
+- **The descriptor is the object.** `read` opens with `O_NONBLOCK` and
+  `fstat`s the SAME descriptor before the type check, so a FIFO or a device
+  swapped in for a regular file is answered `not-regular{kind}` instead of
+  blocking the daemon. `kind` spells `fifo`, `device`, `socket` or `dir` — the
+  finer vocabulary a refusal needs, beside the file row's own coarse `kind`.
+- **The refusal codes are the plan's closed list**, not the wire's generic
+  ones: `not-found`, `permission-denied`, `not-dir`, `not-regular`,
+  `invalid-path`, `invalid-page`, `too-large`, `too-large-size`, `timed-out`,
+  `changed-during-read`, and the write session's own — `no-space`,
+  `changed-since-read`, `exists`, `bad-offset`, `size-mismatch` and
+  `bad-session` (nocx-oalo1.12.3). `too-large` is the entry cap (or a whole-file
+  read past the caller's bound) and `too-large-size` is the listing's byte cap:
+  two limits on two different things, and a caller that recovers the error type
+  behind the refusal needs the word to tell them apart. `bad-offset` and
+  `size-mismatch` are the same rule for a session: both carry both ends in
+  `details`, because the caller's next chunk depends on where the session
+  actually is. A refused op is one request's answer; the host keeps serving,
+  which is what lets one unreadable directory — or one changed file — leave the
+  rest of the panel working.
+
+The number moved because the wire grew a SERVICE whose every op a 30-helper
+answers `unknown_op` to. That refusal is the half that must be read correctly:
+it says "this machine's helper is older than this app" — the same sentence
+every generation boundary states — and NOT "this host refuses files", which a
+person would be told by a panel that read an empty answer as a permission
+problem. Two peers that disagree refuse each other at hello in both directions,
+and each generation installs beside the other (D7). The window protocol's
+number does not move: the renderer never speaks this wire.
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.12.3`, and why `Version` moved to 32
+
+The **write session**: `write-open`, `write`, `write-commit` and `write-abort`.
+A write is not one request — the bytes cross in chunks that each fit a frame,
+the target's version has to be checked at the instant of the install, and an
+answer that never arrives must not become a second write — so the caller opens a
+session with an id it chose, streams chunks into a temporary file beside the
+target, and ends it by committing or aborting.
+
+Five decisions in these shapes are worth naming rather than leaving to a reader:
+
+- **The id is the caller's, and that is what makes a retry safe.** 128 bits,
+  lower-case hex only (`^[0-9a-f]{32}$`), because the same value is the
+  temporary's filename: an id that could spell `..` or a separator would be a
+  path traversal waiting for the first caller that is not ours. A repeat of a
+  commit answers the FIRST outcome and touches no file, so the target's inode
+  does not move; an id this daemon never held answers `unknown-outcome` with the
+  target's `current`, and the caller decides by comparing digests. There is no
+  eviction: an outcome lives as long as the process, because a caller that lost
+  its reply may ask minutes later.
+- **`expect.version` and `expect.absent` are alternatives, and the schema says
+  so.** Both at once is `bad_params`, decided before anything is mutated.
+  `absent` is `const: true`: "must not be absent" states no condition at all.
+  `version` is not declared again here — it `$ref`s the whole-file read's
+  `version` in `fs.read.schema.json`, because an expectation that spoke a
+  different version shape from the read it came from would be two truths about
+  one file.
+- **A refusal leaves the session usable, and that is the design rather than a
+  courtesy.** `size-mismatch`, `changed-since-read`, `exists` and even a failed
+  fsync or rename all return the session to `open` with the temporary and its
+  bytes intact, so a caller answers a KeepBoth collision by committing under
+  another name in the same directory without sending a byte again. Only the
+  rename is a point of no return, and the outcome it produced is then answered
+  forever.
+- **A commit may change the name, never the directory.** `path` is resolved
+  again, so a symlink named at commit time still installs at its target — the
+  link survives a write through it — and a path that resolves outside the
+  directory `write-open` answered is `invalid-path`, decided before anything is
+  touched.
+- **A version is three fields and not two.** `size` and `mtimeNs` are the cheap
+  check; `sha256` is what catches a rewrite of the same length inside one
+  filesystem timestamp granule. The reverse is why `current` offers a digest
+  ONLY when the target's size is the one the caller stated: hashing a file of
+  another size answers a question nobody asked.
+
+The number moved because the wire grew four ops a 31-helper answers
+`unknown_op` to — and because of what the refusal would mean if it were not
+read: "this machine's helper is older than this app" arriving as a conditional
+write that silently did not happen. Two peers that disagree refuse each other at
+hello in both directions, and each generation installs beside the other (D7).
+The window protocol's number does not move: the renderer never speaks this wire.
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.12.6`, and why `Version` moved to 34
+
+`fs.stat` returns `identity` alongside the size sampled from the same object.
+The Files panel pins both when it opens a download. Each range must report
+that identity, including the first, so an append does not extend the promised
+length and a replacement does not supply bytes for the wrong file. The field
+is required on the frozen stat response: helpers that disagree about the shape
+refuse at hello.
+
+## What landed with `nocx-oalo1.12.10`, and why `Version` moved from 36 to 37
+
+The **watch**: `fs.watch` and `fs.unwatch` on the `fs` service, and the
+`changed` notification they exist for. A panel that follows a directory used to
+ask its coordinator to re-list that directory over the wire on a ladder — one
+round trip per rung, forever, for every folder it had open. The host is already
+there and already knows how to compare a directory's digest, so the coordinator
+subscribes and the helper announces. Its own poll runs at the ladder the
+transport owns (`filesystem.WatchPollWait`: 1, 2, 5, 10 seconds quiet; 10, 20,
+40, 60 on failure), declared once so the two cadences cannot drift apart.
+
+Four decisions in these shapes are worth naming rather than leaving to a
+reader:
+
+- **The id is the caller's, and it is the only handle.** The caller mints it
+  because the caller is the party that must recognise its own notification on a
+  replaced connection; `unwatch` takes nothing else, because unwatching by path
+  would let one panel's release end another's subscription to the same
+  directory.
+- **`fs.watch` answers a digest, not a boolean.** It is the digest the host
+  observed at install time, computed by the same `filesystem.ComputeRev` a
+  list answers. A caller that re-subscribes after a cut compares it with the
+  digest it last listed, which is how a change made DURING the cut is still
+  announced — the helper's own baseline is now and will never announce it.
+- **`fs.unwatch` answers an empty object, and an unknown id is success.** The
+  answer IS the watch's absence; there is no `found` flag because a caller has
+  nothing to do differently. An id the helper no longer holds is the state the
+  caller asked for.
+- **A quiet directory sends nothing at all, and that is the point.** The
+  notification exists only for a digest that moved. What a caller must NOT read
+  into silence is a healthy subscription: a subscription ends with the
+  connection that owns it, so silence after a reconnect means "re-subscribe",
+  never "nothing happened".
+
+The number moved because the wire grew two ops a 36-helper answers `unknown_op`
+to AND a notification it will never send. The ops degrade — a coordinator
+falls back to its own transport-side polling, which still works — but the
+silence does not: a caller that ignored `unknown_op` would wait for changes
+that generation cannot announce, and a panel sitting on a directory that never
+refreshes is indistinguishable from a quiet folder. That is why the generations
+are fenced at hello, and why each installs beside the other (D7).
+
+The schemas are frozen from here like every sibling's: a new op degrades, and a
+new FIELD on one of these shapes does not.
+
+## What landed with `nocx-oalo1.8.7`, and why `Version` moved to 40
+
+The **`close-claimed-session`** op: the helper's half of restarting a
+coordinator that died with a durable spawn claim on disk (design §5.2).
+
+A pane's claim is written durably before the spawn, so a coordinator that dies
+between the two leaves a row naming a REQUEST rather than a session. The next
+start cannot ask an inventory about it — there is no session id in the row —
+and if the spawn did reach the helper, a shell is running that nothing will ever
+claim. The helper is the only party that knows what became of the request, so
+the next start asks it, by the key the claim was written under, at the
+generation that claim named.
+
+Three decisions in this shape are worth naming rather than leaving to a reader:
+
+- **The generation must be this one, and a mismatch is `unknown`.** The key
+  table is one process's memory, so "I have no such key" from the wrong
+  generation is not evidence that the request is over — an older daemon may
+  still be holding it. Only the generation the claim was written to may answer
+  `absent`, and `absent` therefore also waits out an in-flight spawn rather than
+  racing its delivery.
+- **`unknown` never licenses dropping a claim.** A refused connection, a
+  version the old helper refuses at hello, and a `unknown_op` from a generation
+  that predates this op are all the same instruction: leave the row for a later
+  start, and let the age bound be the last resort. That is why the answer is an
+  enum rather than a boolean — "closed" and "not closed" would make the second
+  silently mean "gone".
+- **The op is separate rather than a field on `close-session`.** Both shapes
+  here are `additionalProperties: false`, so a `key` on the existing op is a
+  payload an older generation REJECTS; a new op is one it answers `unknown_op`
+  to, which a coordinator already reads as "this machine's helper is older than
+  this app".
+
+The number moved because the session service's closed set of ops moved. Two
+peers that disagree refuse each other at hello in both directions, and each
+generation installs beside the other (D7).
 
 The schemas are frozen from here like every sibling's: a new op degrades, and a
 new FIELD on one of these shapes does not.

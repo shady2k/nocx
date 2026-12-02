@@ -35,11 +35,6 @@
     },
     {
       "kind": "exports",
-      "file": "src/ports-client.ts",
-      "symbol": "PortsClient"
-    },
-    {
-      "kind": "exports",
       "file": "src/recall.ts",
       "symbol": "isRecallShortcut"
     },
@@ -191,11 +186,6 @@
     {
       "kind": "files",
       "file": "src/generated/open.helperConsent.ts",
-      "symbol": ""
-    },
-    {
-      "kind": "files",
-      "file": "src/generated/pane.connection.ts",
       "symbol": ""
     },
     {

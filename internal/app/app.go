@@ -40,9 +40,10 @@ import (
 	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/discovery"
+	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/filesystem"
+	"github.com/shady2k/nocx/internal/filesystem/helperfs"
 	"github.com/shady2k/nocx/internal/filesystem/local"
-	"github.com/shady2k/nocx/internal/filesystem/sftp"
 	gitlocal "github.com/shady2k/nocx/internal/git/local"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/harness"
@@ -51,6 +52,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	helperartifacts "github.com/shady2k/nocx/internal/helper/deploy/artifacts"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclechannel"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
@@ -73,7 +75,6 @@ import (
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/toolendpoint"
-	"github.com/shady2k/nocx/internal/transfer"
 	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/uistate"
 	"github.com/shady2k/nocx/internal/update"
@@ -170,6 +171,11 @@ type App struct {
 	// sessions inventory. Kept here so the composition root's ownership is
 	// explicit; the registry itself remains private to app.
 	helperRegistry *helperRegistry
+	// farHelpers is the per-connection far-helper axis (ADR-727g63tr
+	// decision 2): the background decision, the client Git and Files will
+	// share, and the redial policy. Held here because Shutdown must close it
+	// before the local helper's connection it rides.
+	farHelpers *farhelper.Registry
 	// helperArtifacts is where the helper binaries come from. It is held
 	// rather than reached for because THIS MACHINE is one of the hosts they
 	// are installed on (L1): the remote path takes it through the registry,
@@ -199,8 +205,9 @@ type App struct {
 	// begins listening, keeps the "the pass finishes before a client can ask"
 	// invariant reconcileSessions's own doc names, while giving it a carrier
 	// that can actually answer.
-	sessionReconciler content.SessionReconciler
-	sessionRoutes     hostRouteResolver
+	sessionReconciler   content.SessionReconciler
+	helperUpdateJournal storage.DocumentStore
+	sessionRoutes       hostRouteResolver
 	// paneViews is the store every observation, typing decision and worker
 	// read goes through (nocx-ygxjv.3): the composition root's object, held
 	// here for the same reason the enroller and the registry are.
@@ -986,6 +993,13 @@ func New(opts ...Option) (*App, error) {
 	// reachable from its own tests and nowhere else (AGENTS.md check 5).
 	helperConsent := consent.NewStore(logger, docStore, "helper-consent.json")
 	helperInstalls := consent.NewInstallStore(logger, docStore, "helper-installs.json")
+	// The HOST record (ADR-727g63tr decision 1): the integration method each
+	// machine keeps, by host-key fingerprint — beside consent and a separate
+	// fact from it. The connect-time ask writes it, the open path and git.open
+	// read it, and without this line the mode is the profile's again on every
+	// run while the tests still prove the store works.
+	hostModes := hostmode.NewStore(logger, docStore, "host-modes.json")
+	localOpener.modes = hostModes
 	// The helper-backed git factory and the registry that owns its live
 	// helper channels (remote-helper design D8, D25): one registry serves
 	// both the factory's per-session helpers and the uninstall surface's
@@ -1015,16 +1029,48 @@ func New(opts ...Option) (*App, error) {
 	// it and so does the file panel's factory below. Two literals would be two
 	// answers to one question, and the second would be the one that drifts.
 	sshLeases := installLeaseRoutes{viaLocal: overHelper, probes: probes}
-	helperFactory, helperReg := helperGitFactory(
-		sshLeases, helperartifacts.DefaultSource, helperConsent, helperInstalls, slogger)
-	// AND THE SAME OBJECT ANSWERS THE FAR PANE'S TOOL SURFACE (nocx-e2bws): it
-	// holds this machine's helper's connection, so the install lease and the far
-	// socket are one owner asked two questions. The registry takes the value
-	// directly rather than through installLeaseRoutes, because a forwarding
-	// method per op would put a capability on a dispatch that has no use for it
-	// — the narrowness rule this file's own comments keep.
+	// THE FAR HELPER'S AXIS (ADR-727g63tr decision 2). One registry for the
+	// process, deciding per connection in the background; it publishes nothing
+	// yet (stage C carries the axis on pane.connection), and it owns the far
+	// helper client Git and Files will share. Its connection source is the
+	// local helper's `connections` table, read once per helper client by the
+	// opener below, plus the two places a connection is learned about first: a
+	// pane's bind (which names the destination before anything dials) and the
+	// helper's connection-state events.
+	farConns := newFarHelperConnections()
+	localOpener.farConnections = farConns
+	// THE BACKGROUND ROW (ADR-tyekqwf3): one table, handed to both parties.
+	// farhelper publishes the attempt it alone owns; the transport keeps the
+	// live rows and replays them to a socket that registers, so a reconnect
+	// during an install shows the row again without waiting for progress.
+	operationRows := transport.NewOperationRows()
+	farHelpers := farhelper.New(farhelper.Config{
+		Connections: farConns,
+		Modes:       hostModes,
+		Consents:    helperConsent,
+		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
+		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
+		Dial:        &farHelperDial{over: overHelper, log: slogger},
+		InstallRows: farHelperInstallRows{rows: operationRows},
+		Log:         log.NewSlogAdapter(slogger),
+	})
+	helperFactory := helperGitFactory(farHelpers, func() *panedriver.Driver { return localOpener.paneConnections() })
+	helperReg := newHostedShellRegistry(sshLeases, helperartifacts.DefaultSource, helperConsent, slogger)
+	helperReg.far = farHelpers
 	helperReg.tools = overHelper
+	helperReg.modes = hostModes
 	helperReg.registry = sess
+	// The axis is a backend fact a surface will draw in stage C; until then it
+	// is at least visible in the log, which is the same rule every soft degrade
+	// here follows: a state nobody can read is a state nobody can debug.
+	farAxisLog := log.WithLogger(context.Background(), log.NewSlogAdapter(slogger))
+	farHelpers.Watch(func(connectionID string, status farhelper.Status) {
+		log.From(farAxisLog).Debug("far helper axis changed",
+			"connection", connectionID,
+			"state", status.State,
+			"reason", status.Reason,
+			"action", status.Action)
+	})
 	localOpener.registry = sess
 	// The one seam the transport asks for every destination. hostedOpeners is
 	// a dispatch and nothing else: this machine's opener answers for a local
@@ -1130,6 +1176,12 @@ func New(opts ...Option) (*App, error) {
 		return value
 	}
 	localOpener.paneConns = paneConns
+	// THE AXIS ON EVERY PANE OF THE CONNECTION (ADR-727g63tr decision 2). The
+	// far helper registry decides per connection; the driver carries that
+	// reading to each pane riding it, in the same observation the transport
+	// state travels in. A change reaches every pane, which is what makes two
+	// tabs on one host unable to disagree.
+	paneConns.SetHelperSource(paneHelperAxis{reg: farHelpers})
 
 	// The content key opens BOTH encrypted stores — the history database
 	// and the notes one. One key, one lifecycle, two files: they differ in
@@ -1307,25 +1359,10 @@ func New(opts ...Option) (*App, error) {
 	// Profile usage tracker for the sessions.status RPC (nocx-uxs5.4).
 	usageStore := session.NewDocumentUsageStore(docStore)
 	sess = sess.WithProfileUsageTracker(usageStore)
-	// Port discovery (nocx-wzc4.2): cadence owner for discovery, keyed by
-	// profile. *ssh.RealClient satisfies discovery.Connector without an
-	// adapter — the same shape that satisfies tunnel.Connector. The local
-	// machine (nocx-wzc4.8) samples through the native kernel reader,
-	// wired here at the composition root (AD-8) behind the same Provider
-	// seam the remote ladder implements. The cadence timers are named
-	// here, at the composition root (spec §4): one settle sample 1 s after
-	// the connection comes up, prompt hints debounced 1 s, periodic
-	// sampling every 10 s while the panel is visible and nothing is
-	// paused.
-	discoverySched := discovery.NewScheduler(
-		probes, logger,
-		discovery.WithLocalProvider(func(l log.Logger) discovery.Provider {
-			return nativeports.NewProvider(l)
-		}),
-		discovery.WithSettleDelay(1*time.Second),
-		discovery.WithPromptDebounce(time.Second),
-		discovery.WithSampleInterval(10*time.Second),
-	)
+	// Remote port samples use the same helper registry as Git and Files.
+	discoverySched := discovery.NewScheduler(farHelpers, logger, func(l log.Logger) discovery.LocalProvider {
+		return nativeports.NewProvider(l)
+	})
 	// The remote shell launcher, built here so its bootstrap-outcome sink
 	// can be wired once the server exists (below, beside the other
 	// integration-axis seams). Without that sink the whole closed outcome
@@ -1470,6 +1507,15 @@ func New(opts ...Option) (*App, error) {
 		// git-lane selection both read, so a grant this writes is the answer
 		// either reads back.
 		transport.WithHelperConsentWriter(helperConsent),
+		// The other half of the connect-time ask (ADR-727g63tr decision 1): the
+		// answer it writes is the HOST's mode, and this is the record every open
+		// of that host reads it back from.
+		transport.WithHostModeStore(hostModes),
+		// The editor's read of that record (nocx-oalo1.11.2): a record is keyed
+		// by a fingerprint, so showing a saved connection's method means asking
+		// known_hosts which key its destination is stored under — resolved as a
+		// dial resolves it, through the same client that decides a host key.
+		transport.WithHostKeyIndex(&proberAdapter{client: sshClient}),
 		// The remote shell launcher (nocx-xs1d), adapted across the two
 		// identically-named declarations and wired into every ConnectConfig
 		// the transport builds. Before this line the launcher was reachable
@@ -1511,13 +1557,6 @@ func New(opts ...Option) (*App, error) {
 		// forward model was reachable from its own tests and nowhere else
 		// (AGENTS.md check 5).
 		transport.WithTunnelConnector(tunnelChans),
-		// Port discovery (nocx-wzc4.2): the scheduler owns the cadence
-		// (settle sample, prompt debounce, hidden-tab pause, one-in-flight
-		// — spec §4) and acquires its OWN pooled discovery lease per
-		// profile. *ssh.RealClient satisfies discovery.Connector without
-		// an adapter, the same way it satisfies tunnel.Connector. Before
-		// this line the whole discovery package was reachable from its own
-		// tests and nowhere else (AGENTS.md check 5).
 		transport.WithDiscoveryScheduler(discoverySched),
 		// The in-band bootstrap builder (nocx-ynsx): *shellintegration.Impl
 		// satisfies transport.InBandBootstrapper without an adapter — the
@@ -1548,23 +1587,11 @@ func New(opts ...Option) (*App, error) {
 		transport.WithProbeResultStore(probeResultStore),
 		transport.WithSSHConfigResolver(sshCfgResolver, sshConfigPath),
 
-		// The file-tree control plane (fm-w8): the binding registry is
-		// constructed here — without this line the whole filesystem
-		// package is reachable from its own tests and nowhere else
-		// (AGENTS.md check 5) — and the provider factory decides which
-		// sessions get which providers. Local sessions get a real local
-		// provider rooted at the caller's verified cwd when one is sent;
-		// remote sessions get the sftp provider over an ssh.FSConn lease
-		// acquired with the session's OWN connect options, so it resolves
-		// to the same destination the shell did (spec D3). The sftp
-		// provider and its lease were the last dead branch of fm-w8: this
-		// factory is the caller that makes the package reachable from
-		// main() (AGENTS.md check 5).
+		// Remote Files follows the far-helper axis of the pane's connection.
 		transport.WithFilesystemRegistry(filesystem.New()),
-		// The lease is this machine's helper's since nocx-50w7p.12: the sftp
-		// channel rides the same pooled connection the pane does, so a terminal
-		// and its Files panel authenticate once (AD-4, plan §3).
-		transport.WithFilesystemProviderFactory(filesystemProviderFactory(sshLeases)),
+		transport.WithFilesystemProviderFactory(filesystemProviderFactory(farHelpers, func(paneID, sessionID string) (string, bool) {
+			return localOpener.paneConnections().SessionConnectionID(paneID, sessionID)
+		})),
 		// fs.complete reads the backend's own filesystem and has no binding
 		// to ask, so its failure domain comes from the same local provider's
 		// mount-table answer a local binding's handle gives. Without this the
@@ -1600,7 +1627,7 @@ func New(opts ...Option) (*App, error) {
 		// closes every live helper channel on a machine before
 		// shell.footprint.helperUninstall removes its install directory —
 		// no helper may be running out of a directory being deleted.
-		transport.WithHelperChannelCloser(helperReg),
+		transport.WithHelperChannelCloser(farHelperCloser{far: farHelpers, reg: helperReg, installs: helperInstalls, probe: overHelper.probeUninstallGeneration}),
 		// The helper-removal capability (remote-helper design D25):
 		// *ssh.RealClient satisfies transport.RemoteHelperUninstaller
 		// without an adapter — the signatures are identical. The
@@ -1618,6 +1645,10 @@ func New(opts ...Option) (*App, error) {
 		// Before this line the revealer was nil in the shipped app and
 		// "Show in Finder" raised a danger toast on every use.
 		transport.WithFilesRevealer(filesRevealer),
+		// The same background-row table farhelper publishes into (above), so
+		// the party that starts the work and the party that reconciles a new
+		// socket share one answer rather than two.
+		transport.WithOperationRows(operationRows),
 	}
 	// The lifecycle publication boundary (ADR-0024 decision 7, bead
 	// nocx-u7uh.5): one kernel, one publisher, and the transport as its
@@ -1771,7 +1802,23 @@ func New(opts ...Option) (*App, error) {
 	// so it is not handed out as a place to keep one.
 	if _, stubbed := contentDB.(*content.Stub); !stubbed {
 		helperReg.lifecycleCursors = contentDB.Ledger()
+		helperReg.bindings = contentDB.Ledger()
+		// The far route's binding writer is the same ledger as its cursor
+		// store, and it must be the same ledger for the same reason the local
+		// route's binder is: a spawned far helper's session row is what the
+		// cursor's prompt_ready frame applies to, so the row has to exist
+		// before the lifecycle leg starts (design §5.2, nocx-oalo1.8.8). With
+		// this nil the far spawn's BindSpawnedSession was never called in a
+		// shipped build at all — the field existed, the wiring did not, and
+		// every serving far helper's open fell back to plain SSH three seconds
+		// after it had already proven its domain.
 		localOpener.lifecycleCursors = contentDB.Ledger()
+		// THE OPEN ORDER'S BINDING WRITES, on the same store and only here
+		// (design §5.2, nocx-oalo1.8.3): the hidden candidate's row must exist
+		// before its lifecycle leg starts, and a quiet swap moves the pane
+		// between rows in one transaction. The stub records nothing, so it is
+		// not handed out as a place to bind either.
+		localOpener.binder = contentDB.Ledger()
 	}
 	// Raised the moment the coordinator begins stopping (Shutdown): a
 	// lifecycle frame arriving after it is left for the next coordinator,
@@ -2140,10 +2187,37 @@ func New(opts ...Option) (*App, error) {
 		opener: localOpener, logPath: logFilePath,
 	}))
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
+	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
+	// helper still holds it (design §5.4, C16). The transport asks before it
+	// ends or spawns anything; this is the answer, and it is bound late
+	// because it adopts THROUGH the transport it is bound to.
+	//
+	// The cursor reader is the same ledger both hosted routes already keep
+	// their cursors in, so a re-attached leg resumes where the dead one
+	// stopped instead of replaying a window this coordinator already applied.
+	paneReattach := &paneShellReattacher{
+		registry: helperReg,
+		opener:   localOpener,
+		// The pass is the restart path's own step, wired with the local route
+		// so a shell THIS machine's helper holds can be asked about and taken
+		// back too. Its route resolver is bound below, once it exists.
+		pass: &readoptPass{
+			registry: helperReg, adopter: tp, local: localOpener,
+			publishScreen: tp.PublishScreenFrame, publishEffect: tp.PublishSessionEffect, blockRows: tp,
+		},
+		bindings: contentDB.Ledger(),
+		timeout:  readoptAttemptTimeout,
+	}
+	tp.SetPaneShellReattacher(paneReattach)
 	// The screen plane's transport half, bound here because the opener was
 	// built before the transport existed — the same late-binding every other
 	// opener seam below gets (nocx-zg3k3.2.2's publish).
 	localOpener.publishScreen = tp.PublishScreenFrame
+	// THE QUIET SWAP'S TRANSPORT HALF (design §5.2, nocx-oalo1.8.8): bound here
+	// for the same reason every other opener seam is — the opener is built
+	// before the transport exists, and the swap runs after the open has
+	// answered.
+	localOpener.adoptSwappedShell = tp.AdoptSwappedShell
 	helperReg.publishScreen = tp.PublishScreenFrame
 	localOpener.publishEffect = tp.PublishSessionEffect
 	localOpener.blockRows = tp
@@ -2214,7 +2288,7 @@ func New(opts ...Option) (*App, error) {
 	// environment-entry observation (nocx-2v80t.3.21): every other Emitter
 	// method still reaches tp unchanged, so this changes nothing else that
 	// already depends on tp being the registered emitter.
-	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, lifecyclePub, envEntryRegistry))
+	lifecyclePub.SetEmitter(newEnvironmentEntryEmitter(tp, envEntryRegistry))
 
 	// Where a pane's classification goes, bound post-construction for the
 	// same reason as the emitter above. Without this line the backend would
@@ -2358,6 +2432,7 @@ func New(opts ...Option) (*App, error) {
 		connection.WithRemoteInstaller(remoteInstaller),
 	)
 	tp.SetProfileResolver(resolver)
+	tp.SetSSHOpenPreparer(prepareSSHOpen(resolver))
 	// The helper's own password ask (nocx-y6fh7 item 4, round 3) correlates
 	// to a profile through the SAME resolver: set here, once the resolver
 	// exists, for the reason helperPrompt.set already gives — the resolver
@@ -2766,6 +2841,7 @@ func New(opts ...Option) (*App, error) {
 	// this pass has always needed.
 	sessionReconciler := contentDB.Reconcile()
 	sessionRoutes := hostRouteResolver(resolver)
+	paneReattach.pass.routes = sessionRoutes
 
 	app := &App{
 		lifecycleStopping:       lifecycleStopping,
@@ -2793,9 +2869,11 @@ func New(opts ...Option) (*App, error) {
 		workerClose:             workerClose,
 		checkoutSweeper:         checkoutSweeper,
 		helperRegistry:          helperReg,
+		farHelpers:              farHelpers,
 		helperArtifacts:         localHelperArtifacts(o),
 		localHelper:             localOpener,
 		sessionReconciler:       sessionReconciler,
+		helperUpdateJournal:     storage.NewDocumentStore(paths.DataDir()),
 		sessionRoutes:           sessionRoutes,
 		paneViews:               paneViews,
 		logFilePath:             logFilePath,
@@ -2840,45 +2918,39 @@ func New(opts ...Option) (*App, error) {
 
 // ── the file-tree provider factory (fm-w8) ────────────────────────────────
 
-// fsLeaseProvider acquires the SFTP lease a remote provider is built on.
-// *ssh.RealClient satisfies it; the interface exists so the factory is
-// testable against a double without a live connection — the same reason
-// internal/filesystem/sftp declares its own narrow fsConn seam.
-type fsLeaseProvider interface {
-	FSConn(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.FSConn, error)
-}
-
-// filesystemProviderFactory is the composition root's answer to
-// transport.FilesystemProviderFactory: local sessions get a real local
-// provider rooted at the caller's verified cwd when one is sent; remote
-// sessions get the sftp provider over an ssh.FSConn lease acquired with the
-// session's OWN connect options, so the lease resolves to the same
-// destination the shell did (spec D3, AD-4). The context is deliberately
-// background: the factory has no caller context, and the lease's own
-// hard-timeout lane is the bound that keeps a silent server from hanging
-// files.open.
-// The three D14 bounds, named once, here, rather than as defaults buried in
-// two provider packages that would then be free to disagree. Spec §9 calls
-// them starting numbers to be tuned once the panel is in daily use, and a
-// number nobody can find is a number nobody tunes — so the composition root
-// is where they live and where a reviewer looks for them.
-//
-// The remote values are deliberately not the local ones. An enumeration is a
-// chain of round trips over SFTP, so its time bound is larger; and the entry
-// bound is smaller because the whole directory must be enumerated before any
-// page can be returned, which makes the cost of a huge remote directory a
-// network cost rather than a syscall one.
+// Local Files bounds from the file manager design (§9).
 const (
 	fsLocalEntryCap    = 10_000
 	fsLocalSizeCap     = 8 << 20 // 8 MiB
 	fsLocalListTimeout = 10 * time.Second
-
-	fsRemoteEntryCap    = 5_000
-	fsRemoteSizeCap     = 8 << 20 // 8 MiB
-	fsRemoteListTimeout = 30 * time.Second
 )
 
-func filesystemProviderFactory(client fsLeaseProvider) transport.FilesystemProviderFactory {
+// filesPaneRegistry checks that a binding's pane still rides the captured
+// connection. The pane's current ID is never used to route an RPC.
+type filesPaneRegistry struct {
+	helperfs.Registry
+	stillBound func(string) bool
+}
+
+func (r filesPaneRegistry) Axis(id string) (farhelper.Status, bool) {
+	if !r.stillBound(id) {
+		return farhelper.Status{State: farhelper.StateUnavailable, Reason: farhelper.ReasonConnection, Action: farhelper.ActionNone}, true
+	}
+	return r.Registry.Axis(id)
+}
+
+func (r filesPaneRegistry) Acquire(ctx context.Context, id string) (*farhelper.Lease, error) {
+	if !r.stillBound(id) {
+		return nil, &farhelper.Unavailable{Reason: farhelper.ReasonConnection, Action: farhelper.ActionNone}
+	}
+	lease, err := r.Registry.Acquire(ctx, id)
+	if !r.stillBound(id) {
+		return nil, &farhelper.Unavailable{Reason: farhelper.ReasonConnection, Action: farhelper.ActionNone}
+	}
+	return lease, err
+}
+
+func filesystemProviderFactory(helpers helperfs.Registry, sessionConnection func(paneID, sessionID string) (string, bool)) transport.FilesystemProviderFactory {
 	return func(sess session.Session, rootPath string) (filesystem.Provider, error) {
 		if sess.Kind() != session.KindRemote {
 			localOpts := []local.Option{
@@ -2896,109 +2968,25 @@ func filesystemProviderFactory(client fsLeaseProvider) transport.FilesystemProvi
 			var p writableProvider = local.New(localOpts...)
 			return p, nil
 		}
-		fs, err := client.FSConn(context.Background(), sess.Host(), sess.SSHOptions()...)
-		if err != nil {
-			return nil, fmt.Errorf("sftp provider for %s: %w", sess.Host(), err)
+		paneID, sessionID := sess.PaneID(), string(sess.ID())
+		if helpers != nil {
+			if id, bound := sessionConnection(paneID, sessionID); bound {
+				registry := filesPaneRegistry{Registry: helpers, stillBound: func(id string) bool {
+					current, bound := sessionConnection(paneID, sessionID)
+					return bound && current == id
+				}}
+				// The binding can expose the axis before any helper is serving.
+				hf := helperfs.New(registry, id, rootPath)
+				return &endpointAttestedProvider{
+					writableProvider: hf,
+					endpointID:       endpointIDFor(sess),
+					axis:             hf.HelperAxis,
+					versioned:        hf.Versioned(),
+				}, nil
+			}
 		}
-		opts := []sftp.Option{
-			sftp.WithEntryCap(fsRemoteEntryCap),
-			sftp.WithSizeCap(fsRemoteSizeCap),
-			sftp.WithListTimeout(fsRemoteListTimeout),
-		}
-		if rootPath != "" {
-			opts = append(opts, sftp.WithRoot(rootPath))
-		}
-		return &endpointAttestedProvider{
-			writableProvider: sftp.New(fsTransferLease{FSConn: fs}, opts...),
-			endpointID:       endpointIDFor(sess),
-		}, nil
+		return nil, &filesystem.ErrUnavailable{Reason: string(farhelper.ReasonConnection), Action: string(farhelper.ActionNone)}
 	}
-}
-
-// fsTransferLease presents an SFTP lease as the two surfaces
-// internal/transfer declares — RemoteFS for the write direction and
-// RemoteReadFS for the read one. It is the one place the two vocabularies meet,
-// and it exists because neither package may know the other: internal/ssh
-// must not import internal/transfer, and internal/transfer deliberately
-// declares its own RemoteFS rather than importing internal/ssh
-// (transfer.go's package doc). The composition root is where a translation
-// between two module boundaries belongs.
-//
-// It translates two things and forwards everything else untouched.
-//
-// The SHAPE: Create returns ssh.FSFile where RemoteFS asks for
-// transfer.RemoteFile — one shape under two names, and Go matches result
-// types by identity, so the conversion has to be a method rather than an
-// assertion.
-//
-// The VOCABULARY: "this server has no posix-rename@openssh.com" arrives as
-// ssh.ErrPosixRenameUnsupported and the sink's fallback keys on
-// transfer.ErrPosixRenameUnsupported. Untranslated, a server without the
-// extension would read as an ordinary promote failure, the temp would be
-// removed and the upload would fail — on every such server, with both
-// packages' tests green, because each fakes its own sentinel. The
-// translation ADDS the transfer vocabulary and keeps the lease's, so a log
-// still says which lease said it.
-//
-// The contract that needs no translation is worth naming too, because it is
-// the other one RemoteFS documents and the compiler cannot check: a missing
-// path must satisfy errors.Is(err, fs.ErrNotExist), which the sink's
-// "nothing to back up" branch keys on. pkg/sftp normalises
-// SSH_FX_NO_SUCH_FILE to os.ErrNotExist (client.go:2237) and fsConn.classify
-// passes an unclassified error through unchanged, so it already holds; this
-// adapter's job there is not to break it. Both directions are asserted in
-// fs_upload_lease_test.go.
-type fsTransferLease struct {
-	ssh.FSConn
-}
-
-func (l fsTransferLease) Create(path string) (transfer.RemoteFile, error) {
-	f, err := l.FSConn.Create(path)
-	if err != nil {
-		return nil, err
-	}
-	return f, nil
-}
-
-func (l fsTransferLease) PosixRename(old, new string) error {
-	err := l.FSConn.PosixRename(old, new)
-	if err != nil && errors.Is(err, ssh.ErrPosixRenameUnsupported) {
-		return fmt.Errorf("%w: %w", transfer.ErrPosixRenameUnsupported, err)
-	}
-	return err
-}
-
-// Open translates the READ direction, and it has the same two jobs the
-// write direction has, for the same two reasons.
-//
-// The SHAPE: Open returns ssh.FSReadFile where RemoteReadFS asks for
-// transfer.RemoteReader — one shape under two names, and Go matches result
-// types by identity.
-//
-// The VOCABULARY: "that is a folder, not a file" arrives as
-// ssh.ErrNotRegularFile and the transport's refusal keys on
-// transfer.ErrNotRegular. Untranslated, a person who asked to download a
-// directory would be told the server had gone wrong (-32603) instead of
-// being told what they actually did, with both packages' tests green
-// because each fakes its own sentinel. The translation ADDS the transfer
-// vocabulary and keeps the lease's, so a log still says which lease said
-// it.
-//
-// The contracts that need no translation are worth naming for the same
-// reason the write half names its one: fs.ErrNotExist and fs.ErrPermission
-// already hold, because pkg/sftp normalises SSH_FX_NO_SUCH_FILE and
-// SSH_FX_PERMISSION_DENIED (client.go:2237) and fsConn.classify passes an
-// unclassified error through unchanged. This adapter's job there is not to
-// break it, and fs_upload_lease_test.go asserts both directions.
-func (l fsTransferLease) Open(path string) (transfer.RemoteReader, int64, error) {
-	f, size, err := l.FSConn.Open(path)
-	if err != nil {
-		if errors.Is(err, ssh.ErrNotRegularFile) {
-			return nil, 0, fmt.Errorf("%w: %w", transfer.ErrNotRegular, err)
-		}
-		return nil, 0, err
-	}
-	return f, size, nil
 }
 
 // writableProvider is what the factory builds for EITHER kind of session: a
@@ -3038,9 +3026,32 @@ type writableProvider interface {
 type endpointAttestedProvider struct {
 	writableProvider
 	endpointID string
+	// axis and versioned are the two optional seams the wrapped provider
+	// contributed, carried beside the attestation for the reason the write
+	// and read-stream seams are named on the embedded interface: a wrapper
+	// only ever exposes what it declares, and files.open asserts these on the
+	// value the factory returned. The fields let the wrapper report the
+	// absence of either capability with a false or nil result.
+	axis      func() (filesystem.HelperAxis, bool)
+	versioned filesystem.VersionedFiles
 }
 
 func (p *endpointAttestedProvider) EndpointID() string { return p.endpointID }
+
+// HelperAxis forwards the wrapped provider's live axis and reports whether
+// the provider supplies one.
+func (p *endpointAttestedProvider) HelperAxis() (filesystem.HelperAxis, bool) {
+	if p.axis == nil {
+		return filesystem.HelperAxis{}, false
+	}
+	return p.axis()
+}
+
+// Versioned forwards the wrapped provider's conditional write, or nil when it
+// contributed none. A nil here is the same refusal a missing interface is: the
+// binding then answers *ErrVersionedUnsupported rather than pretending a write
+// was checked against a version.
+func (p *endpointAttestedProvider) Versioned() filesystem.VersionedFiles { return p.versioned }
 
 // ── endpointId v1 (spec §5.1) ─────────────────────────────────────────────
 
@@ -3141,6 +3152,9 @@ func (a *App) Start(ctx context.Context) error {
 			a.Logger.Warn("shellintegration: install failed", "error", ierr)
 		}
 		a.installLocalHelper(ctx, home)
+		cleanup := &helperUpdateCleanup{home: home, rec: a.sessionReconciler, store: a.helperUpdateJournal}
+		cleanup.update(ctx, "", "")
+		a.Transport.SetHelperUpdateRecovery(cleanup.update)
 	}
 
 	// nocx-73aln: reconciliation runs from here now, once installLocalHelper
@@ -3456,6 +3470,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.toolSurfaceCloser != nil {
 		a.toolSurfaceCloser.Close()
 	}
+	// The far helper's clients ride the local helper's connection, so they
+	// close before it does.
+	if a.farHelpers != nil {
+		a.farHelpers.Close()
+	}
 	if a.localHelper != nil {
 		a.localHelper.close()
 	}
@@ -3544,6 +3563,14 @@ func (a *proberAdapter) ProbeWithResult(ctx context.Context, host string, cfg *s
 
 func (a *proberAdapter) TrustHostKey(ctx context.Context, addr string, key []byte) (string, error) {
 	return a.client.TrustHostKey(addr, key)
+}
+
+// FingerprintsFor is connections.hostMode's known_hosts read (ADR-727g63tr
+// decision 1): the connection editor names a saved connection, the transport
+// resolves it as an open does, and this answers which keys this machine's
+// known_hosts holds for the resolved destination. It dials nothing.
+func (a *proberAdapter) FingerprintsFor(ctx context.Context, host string, cfg *ssh.ConnectConfig) ([]string, error) {
+	return a.client.KnownHostsFingerprintsFor(ctx, host, cfg)
 }
 
 // remoteLauncherAdapter adapts shellintegration.RemoteLauncher to

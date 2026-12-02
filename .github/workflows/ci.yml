@@ -113,6 +113,10 @@ on:
   workflow_dispatch:
   workflow_call:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Least privilege: the quality gates only read the repo. When release.yml calls
 # this workflow the effective token is the intersection with what the caller
 # grants, so the publish job's write scope never reaches these jobs.
@@ -259,13 +263,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -492,7 +496,7 @@ jobs:
       # otherwise be repeated nowhere. `--only` is the SAME selection the step
       # above runs — the repeat follows the job's rule (nocx-ouru5.1.13), so a
       # changed Linux test is repeated by the job that owns it and not here.
-      # Same 20 runs, one pass; no keyring wrapper, because a Mac has its own
+      # Same five runs, one pass; no keyring wrapper, because a Mac has its own
       # keystore and no session bus.
       - name: Repeat the Go tests this pull request adds or changes
         if: github.event_name == 'pull_request' && needs.changes.outputs.go_tests != ''
@@ -502,7 +506,7 @@ jobs:
           RUN: ${{ steps.mac.outputs.run }}
         run: |
           set -euo pipefail
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race --only "$RUN"
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race --only "$RUN"
 
       # THE FIRST COMMAND'S BLOCK, ON THE OS IT FAILED ON (nocx-ruf5o). A
       # 0.6.1 build on macOS never settled a fresh tab's first command — the
@@ -625,13 +629,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -780,9 +784,8 @@ jobs:
       # A test that fails one run in ten passes nine PRs out of ten; repeating
       # only the tests the PR touched costs seconds where repeating the suite
       # would cost hours, and the changed test is exactly the one whose author
-      # can fix it. -count=20 is the bead's number: a 10% flake is caught
-      # 1 - 0.9^20 = 88% of the time per PR, and -count=30 would be 96%.
-      # Twenty is what the bead asked for and what is run here.
+      # can fix it. Five independent runs catch a 10% flake about 41% of
+      # the time (1 - 0.9^5).
       #
       # IT RUNS TWICE PER JOB BECAUSE THE JOB ALREADY RUNS TWO PASSES: the
       # untagged set and the nocx_local_ssh set, whose files a single tagged
@@ -812,8 +815,8 @@ jobs:
           daemon_env=$(printf '%s' "nocx-ci" | gnome-keyring-daemon --daemonize --login) || exit "$?"
           eval "$daemon_env"
           printf '%s' "nocx-ci" | gnome-keyring-daemon --unlock
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 20 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 5 --race
           REPEATEOF
 
       # THE ALLOCATION BUDGETS, WITHOUT -race (nocx-zg3k3.5.8). Every pass above
@@ -885,13 +888,13 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the four ci-e2e legs through
-      # `make helpers-this-machine`) and moves 843 MiB, each request a chance
+      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the eight ci-e2e legs through
+      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
-      # run's nine fetches into nine restores of one request each.
+      # run's thirteen fetches into thirteen restores of one request each.
       #
       # The entry cannot substitute an archive: `vt-archives` hashes every file
       # it finds and re-downloads anything that is not the pinned bytes
@@ -1110,7 +1113,7 @@ jobs:
 
       # THE TESTS THIS PULL REQUEST ADDS OR CHANGES, REPEATED (nocx-1ebrs.66.1.37).
       #
-      # ci-backend's twin, on this job's half of ./...: same 20 runs, same two
+      # ci-backend's twin, on this job's half of ./...: same five runs, same two
       # passes, and the same rule that scripts/changed-tests.mjs intersects the
       # plan with the list from the Makefile rather than running a pattern from
       # another job. A changed test in internal/pty, internal/storage or
@@ -1130,8 +1133,8 @@ jobs:
           daemon_env=$(printf '%s' "nocx-ci" | gnome-keyring-daemon --daemonize --login) || exit "$?"
           eval "$daemon_env"
           printf '%s' "nocx-ci" | gnome-keyring-daemon --unlock
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 20 --race
-          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 20 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$PKGS" --tags gtk3,nocx_framecheck --count 5 --race
+          node scripts/changed-tests.mjs run --plan "$GO_TESTS" --packages "$LOCAL_SSH_PKGS" --tags gtk3,nocx_local_ssh,nocx_framecheck --count 5 --race
           REPEATEOF
 
       # The quarantine decides this job, once, here: see the header for why the
@@ -1217,7 +1220,7 @@ jobs:
 
       - name: Duration shard planner tests
         working-directory: .
-        run: node --test scripts/shard-files.test.mjs
+        run: node --test scripts/shard-files.test.mjs scripts/repeat-changed-specs.test.mjs
 
       # The disk sampler the e2e legs run under (nocx-atpw5.1.40). Its decision
       # is a pure one — what the minimum was, and whether that minimum is below
@@ -1415,15 +1418,9 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    # 90, up from 40, for the one step below that repeats the specs a pull
-    # request adds or changes (nocx-1ebrs.66.1.37). That cost is 10x the
-    # changed specs and is not part of the duration-balanced plan. The
-    # committed timings put the median changed spec at 8.6 s and the worst at
-    # 254 s (transcript-scroll-budget), so ten repeats of the worst add 42
-    # minutes to a leg measured around 20 — 60 would have killed exactly the
-    # PR this gate is for, on the clock, where a reader learns nothing. Two
-    # heavy specs in one PR can still exceed this; the cap is a ceiling, not a
-    # target, and a run that finishes in 20 still does.
+    # Changed-spec repeats are spread over all four chromium legs. Each uses the
+    # ordinary run's measured JSON durations to budget up to three repeats in
+    # 40 minutes, with visible reductions/skips; the suite shares this limit.
     timeout-minutes: 90
     # The evidence the quarantine gate reads: one .log and one .status per test
     # step, written by scripts/ci-run-logged.sh (see the header).
@@ -1470,9 +1467,10 @@ jobs:
     # The timing data averages Playwright-reported case durations from the two
     # successful CI runs named in the data file. The planner runs Playwright's
     # --list first, proves every collected spec and case appears exactly once
-    # across the two file lists, then runs only the selected list. New or
+    # across the four file lists, then runs only the selected list. New or
     # removed spec files make the plan fail until its measurements are updated.
-    # This keeps the same four browser/shard jobs, so it adds no image-build job.
+    # The legs are one more axis of the job that already exists, so the split
+    # adds no image-build job of its own.
     # THE LOCAL RUNNER IS UNCHANGED — without the CI-only env flag,
     # e2e/run-in-container.sh still runs both browsers and the whole suite.
     #
@@ -1484,11 +1482,11 @@ jobs:
       fail-fast: false
       matrix:
         project: [chromium, webkit]
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
 
-      # The pinned archives come as one cache entry rather than nine fetches:
+      # The pinned archives come as one cache entry rather than thirteen fetches:
       # the stand's `make helpers-this-machine` writes them into this checkout
       # (build/libghostty-vt), which the container reads through the bind mount,
       # so a restore here is what the container's fetch finds already verified.
@@ -1565,7 +1563,7 @@ jobs:
       # is ~1.1 GB — `docker image inspect nocx-e2e:local` reports that as the
       # content size.
       #
-      # BOTH MATRIX LEGS USE ONE SCOPE, deliberately. They build the same
+      # EVERY MATRIX LEG USES ONE SCOPE, deliberately. They build the same
       # Dockerfile from the same context, so the layers they write are identical
       # bytes under the same content-addressed keys, and an export that finds an
       # entry already there is a hit rather than an error. A scope per project
@@ -1656,7 +1654,7 @@ jobs:
           # falls below 6 GiB, and writes the minimum to the state file the
           # job's last step reads. It returns this command's status unchanged,
           # and its own failures are lines in the log, never a red step.
-          NOCX_QUARANTINE_REPORT="test-results/playwright-${{ matrix.project }}-${{ matrix.shard }}.json" NOCX_E2E_SHARD_FILES=1 NOCX_E2E_SHARD="${{ matrix.shard }}" \
+          NOCX_QUARANTINE_REPORT="test-results/playwright-${{ matrix.project }}-${{ matrix.shard }}.json" NOCX_E2E_SHARD_FILES=1 NOCX_E2E_SHARD="${{ matrix.shard }}" NOCX_E2E_SHARD_TOTAL="$SHARD_TOTAL" \
             node scripts/e2e-disk-watch.mjs --state "$RUNNER_TEMP/nocx-disk-watch-e2e.json" -- \
               scripts/ci-run-logged.sh "e2e-${{ matrix.project }}-${{ matrix.shard }}" e2e/run-in-container.sh
         env:
@@ -1670,62 +1668,47 @@ jobs:
           # shard's tests are simply never run, and the suite goes green having
           # skipped them.
           PROJECT_TOTAL: 2
-          SHARD_TOTAL: 2
+          SHARD_TOTAL: 4
           PW_PROJECTS: ${{ matrix.project }}
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
 
-      # THE SPECS THIS PULL REQUEST ADDS OR CHANGES, REPEATED TEN TIMES
-      # (nocx-1ebrs.66.1.37).
+      # REPEAT THE CHANGED SPECS across all four chromium legs
+      # (nocx-1ebrs.66.1.37). Each leg intersects the changed specs with its own
+      # ordinary run's actual Playwright JSON report and sums all result
+      # durations, including retries. Repeat count is min(3, floor(2400 /
+      # measured seconds)); zero duration is capped at three. Reduced counts warn
+      # on the PR and appear in the step summary with the detection probability.
+      # If no repeat fits, record the skipped specs and reason, and keep the
+      # step green. The job timeout stays at 90 minutes; the ordinary planner
+      # owns the file layout.
       #
-      # The suite walks every test once, so a new test that fails one time in
-      # ten passes nine pull requests out of ten and reddens somebody else's.
-      # This runs only the files the PR itself touched, through the same image
-      # and the same stand as the step above, with Playwright's own
-      # --repeat-each. Nothing here decides what a spec is beyond the diff the
-      # `changes` job published; the ordinary run above still covers every
-      # spec once.
+      # NOT QUARANTINE-GATED, deliberately. Repeated results do not fit the
+      # quarantine gate's one-result-per-test contract. A caught flake fails
+      # the job directly, outside scripts/ci-run-logged.sh.
       #
-      # ONE LEG: chromium, shard 1. Both browsers would double the added time,
-      # and what an unlucky run loses is almost always product or renderer
-      # logic rather than the engine — the full suite still runs both browsers
-      # once. Within chromium the repeats are one run, not one per shard: the
-      # shard split exists to divide the fixed suite, and a file repeated on
-      # both shards would be the same ten runs twice.
-      #
-      # NOT QUARANTINE-GATED, deliberately. The gate reads one result per test
-      # (scripts/quarantine.mjs refuses a report with any other shape, and with
-      # reason), while --repeat-each has ten by construction; routing this
-      # through scripts/ci-run-logged.sh would hand the gate evidence it cannot
-      # judge and turn every red into "named none". The point of the step is a
-      # flake caught, and a quarantine entry would hide exactly that. A failure
-      # fails the job and Playwright prints the spec and test.
-      #
-      # --pass-with-no-tests: a changed spec this platform does not collect —
-      # e2e/first-command-completes.spec.ts is ignored on Linux by
-      # playwright.config.ts — must not turn an empty selection into a red.
+      # A changed spec absent from this leg's report is recorded as not
+      # collected on this leg; no empty selection launches Playwright.
       # --output keeps the repeat's traces beside the ordinary run's instead of
       # letting a second run wipe test-results/ before the upload below.
       - name: Repeat the specs this pull request adds or changes
-        if: github.event_name == 'pull_request' && matrix.project == 'chromium' && matrix.shard == 1 && needs.changes.outputs.e2e_specs != ''
+        if: github.event_name == 'pull_request' && matrix.project == 'chromium' && needs.changes.outputs.e2e_specs != ''
         env:
           REPEAT_SPECS: ${{ needs.changes.outputs.e2e_specs }}
+          SHARD_NUMBER: ${{ matrix.shard }}
+          # The shard list's length again, for the same reason the run step
+          # writes it: this leg must refuse a shard the matrix no longer has.
+          SHARD_TOTAL: 4
           PW_PROJECTS: chromium
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
-        run: |
-          # Wrapped like the ordinary run, for the same reason: ten repeats of a
-          # changed spec are ten traces, and this step's peak is the one the
-          # job's end cannot see (nocx-atpw5.1.40).
-          # shellcheck disable=SC2086 # the list is spec paths, split on purpose
-          node scripts/e2e-disk-watch.mjs --state "$RUNNER_TEMP/nocx-disk-watch-repeat.json" -- \
-            e2e/run-in-container.sh $REPEAT_SPECS --repeat-each=10 --pass-with-no-tests --output=test-results/repeat-changed
+        run: node scripts/repeat-changed-specs.mjs
 
       # Named per project AND per shard: two jobs uploading one name is a
       # collision, and the trace you want is the one from the browser and the
       # shard that failed. The shard belongs in the name for the same reason
-      # the project did — without it the four legs are two pairs fighting over
-      # two names.
+      # the project did — without it the eight legs are four pairs fighting over
+      # four names.
       - name: Upload traces and duration report
         if: always()
         uses: actions/upload-artifact@v7

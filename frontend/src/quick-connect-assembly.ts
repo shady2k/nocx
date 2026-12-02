@@ -31,11 +31,22 @@ export interface HostProfileRow {
   readonly user?: string
   /** The profile's port, when it names one. Carried because the pane a row
    *  opens STORES where it applies, and a row that dropped the port stored
-   *  `:22` for every profile — after which the restore could never match the
-   *  pane back to the profile it came from and reopened it as an
-   *  unauthenticated direct-host dial (nocx-xhm9e). A profile with no port
-   *  contributes none: the default belongs to whoever writes the endpoint,
-   *  not to this row. */
+   *  `:22` for every profile (nocx-xhm9e). The backend supplies the port
+   *  when the person leaves it unset. */
+  readonly port?: number
+}
+
+/** What an SSH-config alias row knows about its destination from the list it
+ *  was read from: a SNAPSHOT, never an override for the open.
+ *
+ *  The alias is what is opened, and the backend resolves it itself — a second
+ *  value sent as an override would put the config as it stood at list time
+ *  ahead of the config as it stands now, which is the stale-override defect
+ *  nocx-u0yy1 exists to end. These two values survive only for the existing
+ *  "Save as connection" action, which must write a saved profile that keeps
+ *  dialling where the alias did. */
+export interface AliasSnapshot {
+  readonly user?: string
   readonly port?: number
 }
 
@@ -76,9 +87,7 @@ export function profileRows(profiles: SSHProfile[]): HostProfileRow[] {
     .map((p) => {
       const user = p.options.user
       const host = p.options.host
-      // A port of 0 is "not set" the same way `undefined` is — the same
-      // reading profileIdentity makes, and the two must agree or the restore
-      // match below cannot hold.
+      // Both 0 and undefined defer to the backend for the port.
       const port = p.options.port !== undefined && p.options.port > 0 ? p.options.port : undefined
       return {
         id: p.id,
@@ -126,100 +135,4 @@ export function aliasRows(input: {
       })),
     degraded: null,
   }
-}
-
-/**
- * The settings a saved profile contributes to a hand-typed ssh line once the
- * line has been matched to the profile (nocx-typed-ssh-profile). Resolved
- * from the profile list — never constructed by the parser — and the -J value
- * is already resolved through the jump profile the source names. Values are
- * raw settings, in the form the profile stores them.
- */
-export interface SshProfileOverlay {
-  /** The matching profile's id. */
-  readonly profileId: string
-  /** The profile's canonical destination identity — user@host:port, port 22
-   *  when unset — the same construction the installed fact is keyed on
-   *  (internal/ssh IdentityKey). The flags this overlay contributes make the
-   *  typed line reach exactly this destination. */
-  readonly identity: string
-  /** -l value; contributed only when the typed line spells no user. */
-  readonly user?: string
-  /** -p value; contributed only when the typed line spells no -p. */
-  readonly port?: number
-  /** -i value (a key file path, possibly ~-prefixed); contributed only when
-   *  the typed line spells no -i. Never a bound secret: only a path can ride
-   *  a command line (ADR-0011 §2). */
-  readonly keyPath?: string
-  /** -J value, resolved through the jump profile the source names: user@host
-   *  or user@host:port. Absent when the profile names no jump host, or the
-   *  named profile is missing or hostless — never a guessed address. */
-  readonly jumpHost?: string
-}
-
-/**
- * Match a submitted ssh destination to the saved profile it resolves to —
- * the same host-row resolution the host list itself uses (aliasRows dedups
- * aliases against profile hosts by the same exact string), narrowed by the
- * typed user when one is spelled. A profile port never blocks the match: the
- * port is exactly what the overlay adds when the line spells none. Zero or
- * several candidates answer null — fail-open, never a guess.
- */
-export function resolveSshProfileOverlay(
-  profiles: SSHProfile[],
-  typed: { host: string; user?: string },
-): SshProfileOverlay | null {
-  const candidates = profiles.filter(
-    (p) =>
-      p.options.host != null &&
-      p.options.host.trim() !== '' &&
-      p.options.host === typed.host &&
-      (typed.user === undefined || p.options.user === undefined || p.options.user === typed.user),
-  )
-  if (candidates.length !== 1) return null
-  const p = candidates[0]
-  const jumpHost = resolveJump(p, profiles)
-  return {
-    profileId: p.id,
-    identity: profileIdentity(p),
-    ...(p.options.user !== undefined && p.options.user !== '' ? { user: p.options.user } : {}),
-    ...(p.options.port !== undefined && p.options.port > 0 ? { port: p.options.port } : {}),
-    ...(p.options.keyPath !== undefined && p.options.keyPath !== ''
-      ? { keyPath: p.options.keyPath }
-      : {}),
-    ...(jumpHost !== undefined ? { jumpHost } : {}),
-  }
-}
-
-/** net.JoinHostPort, frontend-side: bracket a bare IPv6 host. */
-function joinHostPort(host: string, port: number): string {
-  const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
-  return `${h}:${port}`
-}
-
-/** The canonical destination identity in the installed fact's construction:
- *  user@host:port, port 22 when unset (internal/ssh IdentityKey). */
-function profileIdentity(p: SSHProfile): string {
-  const port = p.options.port !== undefined && p.options.port > 0 ? p.options.port : 22
-  const hostport = joinHostPort(p.options.host, port)
-  return p.options.user !== undefined && p.options.user !== ''
-    ? `${p.options.user}@${hostport}`
-    : hostport
-}
-
-/** The -J value for a profile that names a jump host: the named profile (by
- *  id, then name) resolved to user@host[:port]. A missing or hostless jump
- *  profile contributes nothing — never a guessed address. */
-function resolveJump(p: SSHProfile, profiles: SSHProfile[]): string | undefined {
-  const target = p.options.jumpHost
-  if (target === undefined || target === '') return undefined
-  const jump = profiles.find((q) => q.id === target) ?? profiles.find((q) => q.name === target)
-  if (jump === undefined || jump.options.host === undefined || jump.options.host.trim() === '')
-    return undefined
-  const port =
-    jump.options.port !== undefined && jump.options.port > 0 ? jump.options.port : undefined
-  const hostport = port !== undefined ? joinHostPort(jump.options.host, port) : jump.options.host
-  return jump.options.user !== undefined && jump.options.user !== ''
-    ? `${jump.options.user}@${hostport}`
-    : hostport
 }

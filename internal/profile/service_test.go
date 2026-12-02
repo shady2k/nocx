@@ -108,12 +108,12 @@ func TestServiceSaveGroup_CreatesNew(t *testing.T) {
 
 func TestServiceSaveGroup_RejectsUnknownDefaultKeys(t *testing.T) {
 	s := svc(t)
-	d, err := DecodeDefaults(map[string]any{"typoField": "value"})
-	if err != nil {
-		t.Fatalf("DecodeDefaults: %v", err)
+	var d ProfileDefaults
+	if err := d.UnmarshalJSON([]byte(`{"typoField":"value"}`)); err != nil {
+		t.Fatal(err)
 	}
 	g := ProfileGroup{ID: "g1", Name: "Bad", Defaults: &d}
-	err = s.SaveGroup(g)
+	err := s.SaveGroup(g)
 	if err == nil || !contains(err.Error(), "unknown") {
 		t.Fatalf("expected unknown keys error, got %v", err)
 	}

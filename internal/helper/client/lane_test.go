@@ -58,7 +58,8 @@ type laneScript struct {
 	// produces that ordering; it exists so the WINDOW between the answer and
 	// the caller's registration can be exercised deterministically, which the
 	// real race inside it cannot be.
-	notifyFirst bool
+	notifyFirst  bool
+	closeRequest func(proto.Request) *proto.Error
 }
 
 // lanePeer answers the hello and one ssh.lane, then runs the script.
@@ -99,7 +100,14 @@ func lanePeer(t *testing.T, script laneScript) (peer func(io.Reader, io.Writer) 
 				if req.Op != proto.OpLane {
 					// The close: answered so a caller's release does not wait
 					// out its own bound, and then the peer is done.
-					resp, _ := json.Marshal(proto.Response{ID: req.ID, Result: json.RawMessage("{}")})
+					answer := proto.Response{ID: req.ID, Result: json.RawMessage("{}")}
+					if script.closeRequest != nil {
+						answer.Error = script.closeRequest(req)
+						if answer.Error != nil {
+							answer.Result = nil
+						}
+					}
+					resp, _ := json.Marshal(answer)
 					_, _ = out.Write(proto.EncodeFrame(proto.TypeResponse, 0, 0, resp))
 					return
 				}
@@ -207,6 +215,56 @@ func openLaneOver(t *testing.T, peer func(io.Reader, io.Writer) int) *client.Lan
 	}
 	t.Cleanup(func() { _ = lane.Close() })
 	return lane
+}
+
+func TestCloseLaneConfirmedWaitsForAckAndCanRetryARefusal(t *testing.T) {
+	requests := make(chan proto.Request, 1)
+	reply := make(chan *proto.Error, 1)
+	peer, _, _ := lanePeer(t, laneScript{exit: int32Ptr(0), closeRequest: func(req proto.Request) *proto.Error {
+		requests <- req
+		return <-reply
+	}})
+	helper := newFakeConn(peer)
+	c, err := client.Dial(t.Context(), client.Config{Exec: helper, ExpectHash: laneTestHash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	lane, err := c.OpenLane(t.Context(), laneParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refuse := range []bool{true, false} {
+		done := make(chan error, 1)
+		go func() { done <- client.CloseLaneConfirmed(t.Context(), lane) }()
+		select {
+		case req := <-requests:
+			var params proto.CloseChannelParams
+			if err := json.Unmarshal(req.Params, &params); err != nil || req.Op != proto.OpClose || params.Channel != lane.ID() {
+				t.Errorf("expected ssh.close for %s, got %+v (%v)", lane.ID(), req, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("ssh.close did not arrive")
+		}
+		select {
+		case err := <-done:
+			t.Errorf("returned before ssh.close ack: %v", err)
+		default:
+		}
+		if refuse {
+			reply <- &proto.Error{Code: "internal", Message: "close not confirmed"}
+		} else {
+			reply <- nil
+		}
+		select {
+		case err := <-done:
+			if (err != nil) != refuse {
+				t.Fatalf("confirmed close = %v, refused %v", err, refuse)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("close did not settle after acknowledgement")
+		}
+	}
 }
 
 // TestALaneRefusesTheCoordinatorsCommand is D3 at the one place a caller could

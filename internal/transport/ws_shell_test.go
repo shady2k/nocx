@@ -146,7 +146,7 @@ func TestShellComplete_JumpRouteDoesNotHoldSessionGate(t *testing.T) {
 		entered: make(chan []ssh.ConnectOption, 1),
 		release: make(chan struct{}),
 	}
-	ws := NewWSServer(
+	ws := newSSHTestServer(
 		logger,
 		reg,
 		// The ssh pane this case opens is this machine's helper's

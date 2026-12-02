@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 /**
- * The agent section's own tests (nocx-a62cl.12.2, ADR-anntnxdj decision 6).
+ * The agent section's own tests (nocx-a62cl.12.2, ADR-anntnxdj decision 6;
+ * regrouped for v0.9.1).
  *
  * What a person can do that they could not before: open Settings and SEE which
  * of the agents the assistant can run are on this computer, with the version
  * each reports and whether it says it can answer — and ask again after
- * installing one.
+ * installing one. On a connector that can answer, the model choice is the
+ * kit's combobox inside that connector's own card.
  *
  * Asserted through the seam a person reaches: the page renders the rows the
  * backend answered, each readiness state in the product's own words, the read
@@ -92,9 +94,10 @@ describe('AgentInstalledSection', () => {
     const view = render(() => (
       <AgentInstalledSection client={api} rolesClient={new RolesClient(dispatcher)} />
     ))
-    const select = await screen.findByRole('combobox', { name: 'Answering' })
-    expect(row(view.container, 'pi').contains(select)).toBe(true)
-    fireEvent.change(select, { target: { value: 'pi/alpha' } })
+    const field = await screen.findByRole('combobox', { name: 'Answering' })
+    expect(row(view.container, 'pi').contains(field)).toBe(true)
+    fireEvent.focus(field)
+    fireEvent.click(await screen.findByRole('option', { name: 'Alpha (pi/alpha)' }))
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith('roles.assign', {
         agentId: 'pi',
@@ -103,8 +106,50 @@ describe('AgentInstalledSection', () => {
       }),
     )
     await waitFor(() =>
-      expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('pi/alpha'),
+      expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('Alpha (pi/alpha)'),
     )
+  })
+
+  it('draws no model field for a connector that cannot answer, and never one agent’s choice in another’s card', async () => {
+    // The regression: pi is ready with a saved model, Codex is not configured.
+    // The Answering field belongs to the READY connector's card — a
+    // not-configured one has no catalogue to choose from, and its card must
+    // not inherit pi's saved model.
+    const { api, catalogue } = client({
+      agents: [{ ...PI, id: 'codex', displayName: 'Codex', readiness: 'installed' }, PI],
+    })
+    catalogue.mockResolvedValue({
+      agents: [
+        {
+          id: 'pi',
+          readiness: { state: 'ready', message: '' },
+          models: [{ id: 'pi/alpha', name: 'Alpha' }],
+        },
+        {
+          id: 'codex',
+          readiness: { state: 'not_configured', message: 'Configure a provider' },
+          models: [],
+        },
+      ],
+    })
+    const dispatcher = new Dispatcher(fixedEndpoint(9876))
+    vi.spyOn(dispatcher, 'call').mockImplementation((method, params) => {
+      const agentId = (params as { agentId: string }).agentId
+      const roles = [{ role: 'answering', model: agentId === 'pi' ? 'pi/alpha' : null }]
+      return Promise.resolve({ agentId, roles })
+    })
+    const view = render(() => (
+      <AgentInstalledSection client={api} rolesClient={new RolesClient(dispatcher)} />
+    ))
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('Ready'))
+
+    // Exactly one model field, in pi's card.
+    const fields = screen.getAllByRole('combobox')
+    expect(fields).toHaveLength(1)
+    expect(row(view.container, 'pi').contains(fields[0])).toBe(true)
+    expect(row(view.container, 'codex').querySelector('input')).toBeNull()
+    expect(row(view.container, 'codex').textContent).not.toContain('pi/alpha')
+    expect(row(view.container, 'codex').textContent).toContain('Not configured')
   })
 
   it('lists every agent the backend answered, with its version and what it says about being ready', async () => {
@@ -130,6 +175,38 @@ describe('AgentInstalledSection', () => {
     expect(claude.textContent).not.toContain('pi 1.5.2')
   })
 
+  it('draws an installed program with the kit’s green dot, in a row that does not pretend to open', async () => {
+    // `installed` is the state between "not here" and "answered its probe":
+    // the program is on disk and was found. A neutral dot made it read as a
+    // fourth kind of absent, so the dot is the kit's `ok` tone.
+    const { api } = client({ agents: [{ ...PI, readiness: 'installed' }, CLAUDE] })
+    const view = render(() => <AgentInstalledSection client={api} />)
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('Installed'))
+    const status = row(view.container, 'pi').querySelector('.ui-record-row__status')
+    expect(status?.getAttribute('data-tone')).toBe('ok')
+
+    // A record, not a link: nothing about the row is clickable, so no row may
+    // light up under the pointer. `data-static` is how CollectionRow says so.
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>('[data-agent]'))
+    expect(rows).toHaveLength(2)
+    for (const wrapper of rows) {
+      expect(wrapper.querySelector('[data-static="true"]')).not.toBeNull()
+    }
+  })
+
+  it('marks what each row is: an assistant connector or a terminal agent', async () => {
+    const { api, catalogue } = client()
+    catalogue.mockResolvedValue({
+      agents: [{ id: 'pi', readiness: { state: 'ready', message: '' }, models: [] }],
+    })
+    const view = render(() => <AgentInstalledSection client={api} />)
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('Ready'))
+    // The connector nocx speaks to, beside the programs it only launches.
+    expect(row(view.container, 'pi').textContent).toContain('Assistant connector')
+    expect(row(view.container, 'claude').textContent).toContain('Terminal agent')
+    expect(row(view.container, 'claude').textContent).not.toContain('Assistant connector')
+  })
+
   it("renders every readiness state in the product's own words", async () => {
     const words: [Agent['readiness'], string][] = [
       ['not_installed', 'Not installed'],
@@ -145,6 +222,15 @@ describe('AgentInstalledSection', () => {
       await waitFor(() => expect(view.container.textContent).toContain(text))
       cleanup()
     }
+  })
+
+  it('draws no completion banner: the read state exists only while a read is in flight', async () => {
+    const { api } = client()
+    const view = render(() => <AgentInstalledSection client={api} />)
+    await waitFor(() => expect(view.container.textContent).toContain('Ready'))
+    // "Agent check complete." was a banner that said nothing the rows did not.
+    expect(view.container.textContent).not.toContain('Agent check complete.')
+    expect(view.container.querySelector('.ui-status-card')).toBeNull()
   })
 
   it('asks again with refresh when the refresh control is pressed, and shows the new answer', async () => {
@@ -174,21 +260,11 @@ describe('AgentInstalledSection', () => {
   })
 
   it.each([
-    [
-      'en',
-      'Refresh',
-      'Refreshing… Shown agents are from the previous result.',
-      'Agent check complete.',
-    ],
-    [
-      'ru',
-      'Обновить',
-      'Обновляем… Показаны агенты из предыдущего результата.',
-      'Проверка агентов завершена.',
-    ],
+    ['en', 'Refresh', 'Refreshing… Shown agents are from the previous result.'],
+    ['ru', 'Обновить', 'Обновляем… Показаны агенты из предыдущего результата.'],
   ] as const)(
-    'qualifies retained rows during refresh and announces success in %s',
-    async (locale, refresh, refreshing, complete) => {
+    'qualifies retained rows during refresh and clears the card when the read lands in %s',
+    async (locale, refresh, refreshing) => {
       setActiveLocale(locale)
       let finish!: (answer: { agents: Agent[] }) => void
       const pending = new Promise<{ agents: Agent[] }>((resolve) => {
@@ -221,12 +297,10 @@ describe('AgentInstalledSection', () => {
       expect(screen.getByRole<HTMLButtonElement>('button', { name: refresh }).disabled).toBe(true)
 
       finish({ agents: [CLAUDE] })
-      await waitFor(() =>
-        expect(
-          screen.getAllByRole('status').some((status) => status.textContent === complete),
-        ).toBe(true),
-      )
-      expect(screen.getByRole('list').getAttribute('aria-busy')).toBe('false')
+      await waitFor(() => expect(screen.getByRole('list').getAttribute('aria-busy')).toBe('false'))
+      // The card goes when the read lands; there is no completion sentence to
+      // replace it.
+      expect(view.container.querySelector('.ui-status-card')).toBeNull()
       expect(view.container.textContent).not.toContain(PI.version)
       expect(row(view.container, 'claude').textContent).toContain(CLAUDE.displayName)
     },
@@ -246,10 +320,11 @@ describe('AgentInstalledSection', () => {
     await waitFor(() => expect(view.container.textContent).toContain('Ready'))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
-    // The reason, on the page: a read that could not happen is not "nothing is
-    // installed", and drawing that over the answer already on screen would be
-    // the silent degrade AGENTS.md names.
+    // The reason, in the kit's danger card: a read that could not happen is
+    // not "nothing is installed", and drawing that over the answer already on
+    // screen would be the silent degrade AGENTS.md names.
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('exit status 1'))
+    expect(view.container.querySelector('.ui-status-card[data-tone="danger"]')).not.toBeNull()
     expect(view.container.textContent).toContain('Ready')
   })
 })
@@ -261,11 +336,11 @@ describe('connector catalogue in Settings', () => {
   })
 
   it.each([
-    ['en', 'Ready', 'Not configured', 'Models available to this agent:'],
-    ['ru', 'Готов', 'Не настроен', 'Модели, доступные этому агенту:'],
+    ['en', 'Ready', 'Not configured', '2 models available', 'Configure a provider'],
+    ['ru', 'Готов', 'Не настроен', 'Доступны 2 модели', 'Configure a provider'],
   ] as const)(
-    'uses connector readiness and shows its models as information in %s',
-    async (locale, ready, notConfigured, heading) => {
+    'uses connector readiness and counts its models in %s, never dumping the catalogue',
+    async (locale, ready, notConfigured, count, message) => {
       setActiveLocale(locale)
       const { api, catalogue } = client({ agents: [{ ...PI, readiness: 'installed' }, CLAUDE] })
       catalogue
@@ -274,7 +349,10 @@ describe('connector catalogue in Settings', () => {
             {
               id: 'pi',
               readiness: { state: 'ready', message: '' },
-              models: [{ id: 'fake/e2e-model', name: 'E2E model' }],
+              models: [
+                { id: 'fake/e2e-model', name: 'E2E model' },
+                { id: 'fake/other-model', name: 'Other model' },
+              ],
             },
           ],
         })
@@ -282,24 +360,28 @@ describe('connector catalogue in Settings', () => {
           agents: [
             {
               id: 'pi',
-              readiness: { state: 'not_configured', message: 'Configure a provider' },
+              readiness: { state: 'not_configured', message },
               models: [{ id: 'hidden-model', name: 'Hidden model' }],
             },
           ],
         })
       const view = render(() => <AgentInstalledSection client={api} />)
-      await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('E2E model'))
+      await waitFor(() => expect(row(view.container, 'pi').textContent).toContain(count))
       expect(row(view.container, 'pi').textContent).toContain(ready)
-      expect(row(view.container, 'pi').textContent).toContain(heading)
-      expect(row(view.container, 'pi').textContent).toContain('fake/e2e-model')
-      expect(row(view.container, 'pi').querySelector('select,input,button')).toBeNull()
+      // No dump: the catalogue's ids and names are the combobox's options,
+      // not a printed list in the row.
+      expect(row(view.container, 'pi').textContent).not.toContain('fake/e2e-model')
+      expect(row(view.container, 'pi').textContent).not.toContain('E2E model')
+      expect(row(view.container, 'pi').textContent).not.toContain(
+        locale === 'en' ? 'Models available to this agent:' : 'Модели, доступные этому агенту:',
+      )
       expect(catalogue).toHaveBeenLastCalledWith(false)
       fireEvent.click(
         screen.getByRole('button', { name: locale === 'en' ? 'Refresh' : 'Обновить' }),
       )
       await waitFor(() => expect(row(view.container, 'pi').textContent).toContain(notConfigured))
-      expect(row(view.container, 'pi').textContent).toContain('Configure a provider')
-      expect(row(view.container, 'pi').textContent).not.toContain('E2E model')
+      expect(row(view.container, 'pi').textContent).toContain(message)
+      expect(row(view.container, 'pi').textContent).not.toContain('hidden-model')
       expect(row(view.container, 'pi').textContent).not.toContain('Hidden model')
       expect(catalogue).toHaveBeenLastCalledWith(true)
     },
@@ -319,11 +401,11 @@ describe('connector catalogue in Settings', () => {
       })
       .mockRejectedValueOnce(new Error('catalogue unavailable'))
     const view = render(() => <AgentInstalledSection client={api} />)
-    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('E2E model'))
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('Ready'))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain('catalogue unavailable'),
     )
-    expect(row(view.container, 'pi').textContent).toContain('E2E model')
+    expect(row(view.container, 'pi').textContent).toContain('Ready')
   })
 })

@@ -692,6 +692,9 @@ func TestAProtocolVersionMismatchIsRefusedReplacedAndSurfaced(t *testing.T) {
 	if !strings.Contains(notices[0].Message, "protocol") {
 		t.Errorf("the notice does not name the protocol: %q", notices[0].Message)
 	}
+	if !strings.Contains(notices[0].Message, "may end") {
+		t.Errorf("replacement notice claimed an outcome before recovery: %q", notices[0].Message)
+	}
 	if notices[0].RunningProtocol != coordinator.ProtocolVersion+1 {
 		t.Errorf("notice running protocol = %d", notices[0].RunningProtocol)
 	}

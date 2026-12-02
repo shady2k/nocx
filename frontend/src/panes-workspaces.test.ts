@@ -69,6 +69,9 @@ describe('the window shows one workspace at a time (nocx-isoph.5)', () => {
     showConfirmMock.mockResolvedValue(true)
   })
 
+  // Every case mounts a window; `panes-fixtures.ts` releases it after the
+  // case, so no `describe` here has to restate the teardown (nocx-gd87c).
+
   /** One tab in the default workspace, and one workspace of its own beside
    *  it — the state every assertion below is about. */
   async function twoWorkspaces() {

@@ -45,6 +45,32 @@ const OpConnection = "connection"
 // sends to a coordinator that is not already holding a stream.
 const EventConnectionState = "connection-state"
 
+// OpConnections subscribes the coordinator to the helper's whole connection
+// table and answers it as it stands now.
+//
+// IT IS NOT A WIDER `connection`, and the difference is what a coordinator that
+// restarted needs. `connection` names one destination, so a coordinator
+// receives events only about the connections its own panes asked for — and a
+// connection nobody's pane rides (a tunnel, a probe lease, the far helper's own
+// lane) is invisible to it even though the helper is still holding it. Design
+// §5.10's seventh scenario is that restart: what the coordinator rebuilds its
+// entries from has to be the helper's whole connection table, and it has to
+// arrive without a destination to ask about.
+//
+// THE TABLE IS THE HELPER'S, NOT THE ASKING COORDINATOR'S. One helper serves
+// every coordinator of the same user (D12), its supervisors are one set, and
+// this op answers all of them to each caller — including connections another
+// coordinator acquired. That is exactly what a restart needs: the restarted
+// coordinator has no entries of its own to rebuild from. A reader must not
+// mistake the answer for a list of its own connections; an entry another
+// coordinator uses is in it too.
+//
+// The DELIVERY is per coordinator CONNECTION, like `connection-state`'s own
+// deliveries: a helper serving several coordinators (D12) writes the stream to
+// each of their connections. The answer carries the same observation the event
+// stream does, so a receiver folds the list and the stream with one function.
+const OpConnections = "connections"
+
 // OpDisconnect closes the connection a destination rides, if this helper has
 // one, and answers whether it did.
 //
@@ -124,6 +150,29 @@ type ConnectionStateEvent struct {
 	// supervisor; a receiver drops anything not greater than the last sequence
 	// it applied, which is how a late event for an old epoch is refused.
 	Seq uint64 `json:"seq"`
+	// Generation is which LINK of the supervisor this observation is about: a
+	// monotonic identifier of the transport, not a count of links. It moves
+	// when a link is admitted and again when that link is retired or detached,
+	// so consecutive links do not have consecutive numbers (1, 2, 3 are the
+	// first link, its retirement and the second link). Zero means no link has
+	// ever existed. Readers compare numbers; a value is never an index.
+	//
+	// IT IS ON THE WIRE BECAUSE IT CANNOT BE DERIVED, and this is the field's
+	// whole justification. A coordinator is handed the observations it reads,
+	// and the driver refuses any that is not newer — so a `reconnecting` that
+	// was followed by `connected` before the coordinator read arrives as ONE
+	// `connected`. "The state came back" is then the same fact whether the
+	// transport survived the stall or was replaced under it, and a coordinator
+	// that must drop what belongs to a link it has lost (a far helper's answer,
+	// an attempt's result) would drop it by guessing. The supervisor is the
+	// only party holding the link, so the number travels from there.
+	//
+	// It moves when a link is retired and when a new one is admitted, and it
+	// stands still for every other transition: a stall and its recovery are one
+	// transport. Zero has one meaning — an observation taken before this
+	// connection ever had a link — and a receiver that needs a link's identity
+	// treats it as "none yet" rather than as a number.
+	Generation uint64 `json:"generation"`
 	// State is one of Connection*'s closed set.
 	State string `json:"state"`
 	// Stage is where an opening is: resolve, tcp, ssh-version, key-exchange,
@@ -134,8 +183,13 @@ type ConnectionStateEvent struct {
 	// key-signature.
 	Person string `json:"person,omitempty"`
 	// Cause is why a failed or ended connection stopped: host-key-changed,
-	// auth-rejected, no-auth-method, lost-link, released, silence, tainted.
+	// auth-rejected, no-auth-method, known-hosts-invalid, lost-link, released,
+	// silence, tainted.
 	Cause string `json:"cause,omitempty"`
+	// KnownHosts names this machine's trust-store file and (when a specific
+	// line failed to parse) 1-based line number when State is failed and Cause
+	// is known-hosts-invalid. Absent for every other state and cause.
+	KnownHosts *KnownHostsFailure `json:"knownHosts,omitempty"`
 	// Attempt is how many attempts a reconnecting connection has made since it
 	// last worked.
 	Attempt int `json:"attempt,omitempty"`
@@ -152,12 +206,57 @@ type ConnectionStateEvent struct {
 	// "Reconnect ends 2 shells" sayable, and it is why silence never closes a
 	// connection carrying one.
 	PlainShells int `json:"plainShells,omitempty"`
+	// ShellReady reports whether a shell or exec request on a pane's channel
+	// was accepted on this link generation and its channel is still open.
+	ShellReady bool `json:"shellReady,omitempty"`
 	// RoundTripMs is the newest probe's measurement, absent until a probe has
 	// answered. Absent and zero are the same statement: nothing measured.
 	RoundTripMs int64 `json:"roundTripMs,omitempty"`
 	// Slow is the backend's GRADE of that measurement, with hysteresis; see
 	// hostconn.GradeRoundTrip. Slow without a measurement never happens.
 	Slow bool `json:"slow,omitempty"`
+}
+
+// ConnectionsParams asks for the connection table, and asks to be kept current
+// about it. It carries nothing: the answer is "what this helper holds for THIS
+// coordinator", and the coordinator is a property of the connection the request
+// arrived on (D12), not of a field.
+type ConnectionsParams struct{}
+
+// ConnectionsResult is the connection table this coordinator now watches.
+//
+// Connections is never null on the wire: an empty table is `[]`, because a
+// decoder distinguishing "this helper holds nothing" from "no answer" needs the
+// empty array to arrive as one — and a coordinator that read a missing list as
+// "nothing" would rebuild nothing after a restart and never notice.
+type ConnectionsResult struct {
+	Connections []ConnectionSummary `json:"connections"`
+}
+
+// ConnectionSummary is one connection in that table: the same observation the
+// event stream carries, plus the two facts a stream does not need to repeat.
+//
+// The observation is the EVENT TYPE and not a second shape for the same state,
+// so a receiver folds a list entry and a live event with one function (AD-8).
+// What it adds is what a coordinator rebuilding its entries needs and what an
+// event cannot carry: the destination the connection was acquired for, and the
+// host key its current link was verified against. Both are absent when this
+// helper does not know them — a connection named by a reconnect before anything
+// dialled has a destination and no key, and one whose destination predates this
+// bookkeeping has neither.
+type ConnectionSummary struct {
+	Connection ConnectionStateEvent `json:"connection"`
+	// Destination is the RESOLVED destination this connection was acquired for,
+	// exactly as the op that acquired it carried it. It is what a coordinator
+	// that restarted redials or re-uses, and it cannot be re-derived from the
+	// connection id: the id is a digest over the account, the credential
+	// principal and the route, and a digest is not a destination.
+	Destination *SSHDestination `json:"destination,omitempty"`
+	// HostKeyFingerprint is the SHA256 fingerprint of the host key the current
+	// link was verified against. The host's mode and the person's consent are
+	// both keyed by it (ADR-0034, ADR-727g63tr), so a coordinator that
+	// restarted cannot rebuild an entry without it.
+	HostKeyFingerprint string `json:"hostKeyFingerprint,omitempty"`
 }
 
 // OpReconnect registers one supervisor-owned reconnect; progress is an event.

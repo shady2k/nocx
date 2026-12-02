@@ -67,6 +67,7 @@ type ProcessGroupSignaller interface {
 // command — host.Register refuses argv-shaped params, and this is the same
 // rule one layer in.
 type SpawnRequest struct {
+	PlainSSH *proto.PlainSSHLaunch
 	// Agents is the enabled agent set the launched shell's wrappers are
 	// generated from (nocx-t5e7d), carried from the request that asked for the
 	// pane and never resolved here: this process must not read the app
@@ -144,12 +145,11 @@ type SSHSpawnRequest struct {
 	Reconnect bool
 	// Shell is the far shell the launcher is built for.
 	Shell proto.SSHShellKind
-	// Mode is the caller's integration intent, carried through UNINTERPRETED.
-	// The gate that decides whether a mode integrates is
-	// profile.DesiredMode.DeliversScripts() and it has one owner: the spawner
-	// asks it, in the build-tagged file, because internal/profile is reachable
-	// only from a tagged helper and a second copy of the predicate here would
-	// be a second answer to one question (AD-8).
+	// Mode is the integration method the HOST keeps, carried through
+	// UNINTERPRETED. The gate that decides whether a mode integrates is
+	// hostmode.Mode.DeliversScripts() and it has one owner: the spawner asks
+	// it, in the build-tagged file, and a second copy of the predicate here
+	// would be a second answer to one question (AD-8).
 	Mode proto.SSHMode
 	// AgentToolEndpoint is THIS request's own tool endpoint on the helper's
 	// machine: what every connection arriving on the far-side tool socket is

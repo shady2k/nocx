@@ -754,6 +754,13 @@ type agentHandlers struct {
 	// screenCapture and sessions are the assistant's backend-owned read seams.
 	screenCapture assistant.ScreenCaptureSource
 	sessions      assistant.SessionSource
+	// filesOpen and filesBind are the assistant's route to the pane's own
+	// files (stage 10, ADR-anntnxdj §5): the SAME operations the Files panel
+	// runs on, asked per tool call for a short-lived binding of the run's own.
+	// Nil in either builds no file capability at all, which is the honest
+	// refusal rather than a fallback to this machine's disk.
+	filesOpen capability.FilesystemOpenOperation
+	filesBind capability.FilesystemBindingOperation
 	// expansions is the authenticated-channel seam that answers "what does
 	// $HOME read as, in the shell that would run this" for an approval
 	// question (nocx-4h0m7.5, assistant.ExpansionSource). The server
@@ -1025,11 +1032,13 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "the answering agent is not available"})
 		return
 	}
-	conversation := string(sid)
-	if in.PaneID != nil {
-		conversation = *in.PaneID
+	chat, err := h.agentChat(ctx, chatAnchor(sid, sess.PaneID()))
+	if err != nil {
+		h.answerError(req, err)
+		return
 	}
-	model, err := h.answeringModel(ctx, conversation)
+	conversation := chat.Conversation
+	model, _, err := h.answeringModel(ctx, chat)
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprint(err)})
 		return
@@ -1081,13 +1090,13 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	leaseDegradation := assistant.NewRunLeaseDegradation()
 	runControl := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
 	rc := askRunContext{
-		runID:    askRes.RunID,
-		control:  runControl,
-		entryID:  askRes.EntryID,
-		paneID:   in.PaneID,
-		question: in.Question,
-		model:    facts.Model,
-		grant:    runGrant,
+		runID:        askRes.RunID,
+		control:      runControl,
+		entryID:      askRes.EntryID,
+		conversation: conversation,
+		question:     in.Question,
+		model:        facts.Model,
+		grant:        runGrant,
 		// attempt is the run's attempt — the ledger inserted the run row at
 		// attempt 1 (SubmitAgentAsk), and it is the value the approval
 		// binding names. The approved call's own execution is the proposal
@@ -1139,13 +1148,12 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 // askRunContext is the durable run identity and non-secret input handed to the
 // stream task. Secret material is resolved by that task and never persisted.
 type askRunContext struct {
-	runID   int64
-	control *agentRunControl
-	entryID string
-	// paneID is the stable conversation anchor, independent of the live session.
-	paneID   *string
-	question string
-	model    string
+	runID        int64
+	control      *agentRunControl
+	entryID      string
+	conversation string
+	question     string
+	model        string
 	// grant is the run's authority (ADR-0020 decision 5), minted by the
 	// workspace policy the composition root named (runGrantFor). Nil: the
 	// run executes no tools — the model is offered none.
@@ -1227,11 +1235,11 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	var toolCallsRequested, toolCallsExecuted atomic.Int64
 	var toolStatsMu sync.Mutex
 	requestedCalls := make(map[string]struct{})
-	recordRequested := func(callID string) {
+	recordRequested := func(callKey string) {
 		toolStatsMu.Lock()
 		defer toolStatsMu.Unlock()
-		if _, seen := requestedCalls[callID]; !seen {
-			requestedCalls[callID] = struct{}{}
+		if _, seen := requestedCalls[callKey]; !seen {
+			requestedCalls[callKey] = struct{}{}
 			toolCallsRequested.Add(1)
 		}
 	}
@@ -1291,13 +1299,10 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		SessionSource: h.sessions,
 		Expansions:    h.expansions,
 		Workers:       h.workerStore,
-		// Where this pane is: the environmentForSession value the run's
-		// prompt facts already carry, which is also what the ledger records
-		// for the run — one derivation, read here rather than made again. It
-		// travels so a tool that can only act on this machine refuses a pane
-		// on another one instead of reading the local disk (ADR-anntnxdj §5,
-		// decision 3).
-		Environment: rc.promptFacts.Env,
+		// The pane's own files, bound per CALL rather than per run: every
+		// files.* invocation acquires one short-lived handle, so the registry
+		// holds nothing between calls and nothing after a cancelled one.
+		Files: h.filesFor(rc.sessionID),
 		// The one environment a spawn can reach in this slice: the machine
 		// nocx itself runs on. Derived through content's own id rule so the
 		// run fence and the tool's resolver name the same string without
@@ -1363,7 +1368,7 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		switch ev.Kind {
 		case agentAskToolStarted:
 			if ev.Call != nil {
-				recordRequested(ev.Call.CallID)
+				recordRequested(ev.Call.AgentCallKey)
 			}
 			// THE BOUNDARY, and it is the backend's (ADR-0040). The prose
 			// that was streaming ends HERE, where the call arrived, because
@@ -1403,7 +1408,7 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 			if ev.Call == nil {
 				return nil
 			}
-			recordRequested(ev.Call.CallID)
+			recordRequested(ev.Call.AgentCallKey)
 			// The wire declares `args` as an OBJECT and requires it, so a
 			// call that carried none is announced as `{}` rather than as
 			// null: absent and empty are the same sentence about a call, and
@@ -1656,9 +1661,9 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 			rc.control.attachTurnCutoff(tools.TurnArrivalCutoff)
 		}
 	}
-	conversation := string(rc.sessionID)
-	if rc.paneID != nil {
-		conversation = *rc.paneID
+	conversation := rc.conversation
+	if conversation == "" {
+		conversation = string(rc.sessionID)
 	}
 	turn, err := h.harness.Run(ctx, agentharness.TurnSpec{
 		ConversationID: conversation,
@@ -1716,7 +1721,11 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 	}
 	var fatalErr error
 	var emissionErr error
+	// A published start is available until its details are delivered. A
+	// harness finish can arrive while an accepted endpoint call is unwinding.
 	started := make(map[string]struct{})
+	// The Pi bridge counts the same ordered starts before making MCP requests.
+	startSequence := 0
 stream:
 	for {
 		var event agentharness.Event
@@ -1725,9 +1734,10 @@ stream:
 			write.ack <- emit(agentAskEvent{Kind: agentAskSteer, Text: write.text})
 		case detail := <-details:
 			var detailErr error
-			if _, ok := started[detail.call.CallID]; !ok {
+			if _, ok := started[detail.call.AgentCallKey]; !ok {
 				detailErr = errors.New("tool details have no ordered start")
 			} else {
+				delete(started, detail.call.AgentCallKey)
 				detailErr = emit(agentAskEvent{Kind: agentAskToolCall, Call: &detail.call})
 			}
 			detail.done <- detailErr
@@ -1752,13 +1762,9 @@ stream:
 			if event.Tool == nil || runTools == nil {
 				continue
 			}
-			started[event.Tool.ID] = struct{}{}
-			ev = agentAskEvent{Kind: agentAskToolStarted, Call: &assistant.ToolCall{CallID: event.Tool.ID}}
-		case agentharness.EventToolFinished:
-			if event.Tool != nil {
-				delete(started, event.Tool.ID)
-			}
-			continue
+			startSequence++
+			key := strconv.Itoa(startSequence) + ":" + event.Tool.ID
+			ev = agentAskEvent{Kind: agentAskToolStarted, Call: &assistant.ToolCall{CallID: event.Tool.ID, AgentCallKey: key}}
 		case agentharness.EventAnswerDelta:
 			ev = agentAskEvent{Kind: agentAskAnswer, Text: event.Text}
 		case agentharness.EventReasoningDelta:
@@ -1772,7 +1778,8 @@ stream:
 			break stream
 		}
 		if event.Kind == agentharness.EventToolStarted {
-			runTools.StartToolCall(event.Tool.ID)
+			started[ev.Call.AgentCallKey] = struct{}{}
+			runTools.StartToolCall(ev.Call.AgentCallKey, ev.Call.CallID)
 		}
 	}
 	stopDelivery()
@@ -2874,7 +2881,7 @@ func validateAgentAsk(p agentAskParams) (content.AgentAsk, []assistant.AttachedC
 // agentSpecs declares the agent.* control methods on the CONTENT operation
 // queue (the ask transaction is the ledger — ADR-0019's one writer — so it
 // shares the content domain's gate and queue).
-func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control.Admission, configOp capability.ConfigOperation, noteOp capability.NoteOperation, snippetOp capability.SnippetOperation, agentTools agenttools.Registry, client assistant.Client, askSub control.Submission) []methodSpec {
+func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control.Admission, configOp capability.ConfigOperation, noteOp capability.NoteOperation, snippetOp capability.SnippetOperation, agentTools agenttools.Registry, client assistant.Client, askSub control.Submission, files filesRoute) []methodSpec {
 	var agentOp capability.AgentOperation
 	if s.contentDB != nil {
 		agentOp = capability.NewAgentOperation(contentGate, s.contentDB)
@@ -2883,6 +2890,10 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 	if s.contentDB != nil {
 		attemptLedger = s.contentDB.Ledger()
 	}
+	// The assistant's route to the pane's files is the same two operations —
+	// or neither, when no provider factory is wired. See
+	// filesOperationsForAgent: the honest refusal, not a nil dereference.
+	filesOpen, filesBind := filesOperationsForAgent(files)
 	// buildFor is every dependency an agent handler has EXCEPT the two that
 	// only a connection can supply. It is split out because the run-stopping
 	// path has a caller that is not on the agent lane: policy.setRule and
@@ -2899,6 +2910,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			harness: s.agentHarness, harnessID: s.agentHarnessID,
 			fetcher: s.agentFetcher, attemptLedger: attemptLedger, grantFor: s.runGrantFor,
 			requester: s, screenCapture: s, sessions: s, expansions: s, scripts: s, knownMaterial: s.agentKnownMaterial,
+			filesOpen: filesOpen, filesBind: filesBind,
 			workerStore: s.workerStore, paneAccessBinder: s.paneAccessBinder,
 			approvals: s.agentApprovals, pendingRuns: s.pendingRuns,
 			pendingRunsMu:        &s.pendingRunsMu,
@@ -2927,6 +2939,10 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 		reg(contentSub, catalog.OpAgentStatus, params(validateHarnessStatusRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)
 			return h.handleHarnessStatus
+		}),
+		reg(contentSub, catalog.OpAgentNewChat, params(validateAgentNewChatRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			h := build(w, state, r)
+			return h.handleNewChat
 		}),
 		reg(contentSub, catalog.OpAgentAsk, params(validateAgentAskRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := build(w, state, r)

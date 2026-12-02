@@ -98,6 +98,11 @@ func (s *reconcileStub) SweepStale(_ context.Context, _ time.Duration) (int, err
 	return 0, nil
 }
 
+func (s *reconcileStub) DropSpawnClaim(_ context.Context, id string) error {
+	s.log.Info("content stub: SessionReconciler.DropSpawnClaim", "claim", id)
+	return nil
+}
+
 type sessionOutputStub struct {
 	log log.Logger
 }
@@ -251,11 +256,31 @@ func (s *ledgerStub) CreateSession(_ context.Context, sess Session) error {
 	return ErrNotImplemented
 }
 
+func (s *ledgerStub) BindSpawnedSession(_ context.Context, sess Session, claim string) error {
+	s.log.Info("content stub: LedgerRepository.BindSpawnedSession", "id", sess.ID, "claim", claim)
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) SwapSessionPane(_ context.Context, paneID, fromID, toID string) error {
+	s.log.Info("content stub: LedgerRepository.SwapSessionPane", "pane", paneID, "from", fromID, "to", toID)
+	return ErrNotImplemented
+}
+
 func (s *ledgerStub) ApplyLifecycleFrame(ctx context.Context, sessionID string, offset uint64, apply func(ctx context.Context) error) error {
 	s.log.Info("content stub: LedgerRepository.ApplyLifecycleFrame", "id", sessionID, "offset", offset)
 	// The frame is the kernel's as well as the store's: it is applied, and
 	// with no store there is nothing to record and nothing that can fail.
 	return apply(ctx)
+}
+
+func (s *ledgerStub) SessionRoute(_ context.Context, sessionID string) (*SessionRoute, bool, error) {
+	s.log.Info("content stub: LedgerRepository.SessionRoute", "id", sessionID)
+	return nil, false, nil
+}
+
+func (s *ledgerStub) LifecycleCursor(ctx context.Context, sessionID string) (uint64, bool, error) {
+	s.log.Info("content stub: LedgerRepository.LifecycleCursor", "id", sessionID)
+	return 0, false, nil
 }
 
 func (s *ledgerStub) LifecycleReconciled(ctx context.Context, sessionID string) error {
@@ -340,6 +365,10 @@ func (s *ledgerStub) StartExecution(_ context.Context, in StartExecution) (int64
 
 func (s *ledgerStub) FinishExecution(_ context.Context, executionID int64, end FinishExecution) error {
 	s.log.Info("content stub: LedgerRepository.FinishExecution", "execution", executionID)
+	return ErrNotImplemented
+}
+
+func (s *ledgerStub) AbandonUnstarted(_ context.Context, _ string, _ int64) error {
 	return ErrNotImplemented
 }
 
@@ -610,5 +639,13 @@ func (s *layoutStub) WorkspaceForPane(_ context.Context, paneID string) (string,
 
 func (s *layoutStub) ClearWindow(_ context.Context) error {
 	s.log.Info("content stub: LayoutRepository.ClearWindow")
+	return ErrNotImplemented
+}
+
+func (*ledgerStub) AgentChat(_ context.Context, anchor, _ string) (AgentChat, error) {
+	return AgentChat{Conversation: anchor}, nil
+}
+
+func (*ledgerStub) SetAgentChat(context.Context, string, string, AgentChat) error {
 	return ErrNotImplemented
 }

@@ -121,16 +121,17 @@ declare const openerProbe: {
 void new SSHQuickConnectProvider({} as never, (id, host, user) =>
   openerProbe.newSSHPane(id, host, user),
 )
-// @ts-expect-error an opener that cannot take the port is not a host opener
-void new SSHAliasQuickConnectProvider({} as never, (host, user) =>
-  openerProbe.newSSHPane('', host, user),
-)
+// @ts-expect-error an alias opener that cannot take the snapshot is not one
+void new SSHAliasQuickConnectProvider({} as never, (host) => openerProbe.newSSHPane('', host))
 // @ts-expect-error an opener that cannot take the port is not a host opener
 void new AdHocQuickConnectProvider((host, user) => openerProbe.newSSHPane('', host, user))
 // …while the whole destination is accepted, which is what makes the three
 // above evidence of the guard rather than of a broken signature.
 void new AdHocQuickConnectProvider((host, user, port) =>
   openerProbe.newSSHPane('', host, user, port),
+)
+void new SSHAliasQuickConnectProvider({} as never, (alias, snapshot) =>
+  openerProbe.newSSHPane('', alias, snapshot?.user, snapshot?.port),
 )
 
 describe('SSHQuickConnectProvider', () => {
@@ -659,21 +660,25 @@ describe('SSHAliasQuickConnectProvider', () => {
     expect(items).toHaveLength(0)
   })
 
-  it('calls newPaneByHost with correct args on run()', async () => {
+  it('opens the alias alone, with the listed user and port only as a snapshot', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
-        aliases: [{ alias: 'myserver', hostName: '10.0.0.1', user: 'admin' }],
+        aliases: [{ alias: 'myserver', hostName: '10.0.0.1', user: 'admin', port: 2222 }],
         unavailable: null,
       }),
     }
-    const newPaneByHost = vi.fn()
-    const provider = new SSHAliasQuickConnectProvider(profileClient as never, newPaneByHost)
+    const newPaneByAlias = vi.fn()
+    const provider = new SSHAliasQuickConnectProvider(profileClient as never, newPaneByAlias)
 
     const items = await provider.getItems()
     items[0].run()
 
-    expect(newPaneByHost).toHaveBeenCalledWith('myserver', 'admin', undefined)
+    // A SNAPSHOT, NOT AN OVERRIDE (nocx-u0yy1): the backend resolves the alias
+    // when it dials, and a user or port sent as an override would be the
+    // config as it stood when the list was read, outranking the config as it
+    // stands at the dial.
+    expect(newPaneByAlias).toHaveBeenCalledWith('myserver', { user: 'admin', port: 2222 })
   })
 
   it('handles degraded resolver with unavailable', async () => {
@@ -729,21 +734,21 @@ describe('SSHAliasQuickConnectProvider', () => {
     expect(items[0].id).toBe('__ssh_alias:myserver')
   })
 
-  it('calls newPaneByHost with port when alias has one', async () => {
+  it('carries no snapshot values into the open when the alias lists none', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
-        aliases: [{ alias: 'db-prod', hostName: '10.0.0.5', user: 'deploy', port: 2222 }],
+        aliases: [{ alias: 'db-prod', hostName: '10.0.0.5' }],
         unavailable: null,
       }),
     }
-    const newPaneByHost = vi.fn()
-    const provider = new SSHAliasQuickConnectProvider(profileClient as never, newPaneByHost)
+    const newPaneByAlias = vi.fn()
+    const provider = new SSHAliasQuickConnectProvider(profileClient as never, newPaneByAlias)
 
     const items = await provider.getItems()
     items[0].run()
 
-    expect(newPaneByHost).toHaveBeenCalledWith('db-prod', 'deploy', 2222)
+    expect(newPaneByAlias).toHaveBeenCalledWith('db-prod', { user: undefined, port: undefined })
   })
 
   it('surfaces alias without user or port when config sets none', async () => {
@@ -761,7 +766,7 @@ describe('SSHAliasQuickConnectProvider', () => {
     expect(items[0].label).toBe('bare-host')
     expect(items[0].detail).toBe('10.0.0.1')
     items[0].run()
-    expect(newPaneByHost).toHaveBeenCalledWith('bare-host', undefined, undefined)
+    expect(newPaneByHost).toHaveBeenCalledWith('bare-host', { user: undefined, port: undefined })
   })
 
   it('suppresses alias when a saved profile matches by alias (not hostName)', async () => {
@@ -845,7 +850,9 @@ describe('AdHocQuickConnectProvider', () => {
     expect(items[0].badge).toBe('ad-hoc')
 
     items[0].run()
-    expect(newPaneByHost).toHaveBeenCalledWith('example.com', undefined, 22)
+    // No port was named, so none travels: the destination's own config answers
+    // (nocx-u0yy1).
+    expect(newPaneByHost).toHaveBeenCalledWith('example.com', undefined, undefined)
   })
 
   it('parses user@host:port into host, user and port', () => {
@@ -898,9 +905,20 @@ describe('AdHocQuickConnectProvider', () => {
     expect(provider.getQueryItems('ssh://')).toHaveLength(0)
   })
 
-  it('hides the default port from the detail line', () => {
+  it('shows an explicit :22, which is a port the person named', () => {
+    const newPaneByHost = vi.fn()
+    const provider = new AdHocQuickConnectProvider(newPaneByHost)
+    const items = provider.getQueryItems('example.com:22')
+    expect(items[0].detail).toBe('port 22')
+    items[0].run()
+    expect(newPaneByHost).toHaveBeenCalledWith('example.com', undefined, 22)
+  })
+
+  it('offers nothing for a malformed port', () => {
     const provider = new AdHocQuickConnectProvider(vi.fn())
-    expect(provider.getQueryItems('example.com:22')[0].detail).toBeUndefined()
+    expect(provider.getQueryItems('example.com:abc')).toHaveLength(0)
+    expect(provider.getQueryItems('example.com:0')).toHaveLength(0)
+    expect(provider.getQueryItems('example.com:65536')).toHaveLength(0)
   })
 
   it('contributes no static items', () => {
@@ -965,7 +983,7 @@ describe('free-form connect entry', () => {
     // Reachable by keyboard alone: the row is selected and Enter activates it.
     input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
 
-    expect(newPaneByHost).toHaveBeenCalledWith('unknown-host', undefined, 22)
+    expect(newPaneByHost).toHaveBeenCalledWith('unknown-host', undefined, undefined)
     const dialog = container.querySelector<HTMLDialogElement>('dialog.nocx-dialog')
     expect(dialog?.open).toBe(false)
 
@@ -1285,7 +1303,7 @@ describe('palette and drill-in', () => {
     expect(items).toHaveLength(1)
     expect(items[0].textContent).toContain('Connect to unknown-host')
     input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    expect(newPaneByHost).toHaveBeenCalledWith('unknown-host', undefined, 22)
+    expect(newPaneByHost).toHaveBeenCalledWith('unknown-host', undefined, undefined)
   })
 
   it('a command that needs a target drills in: server, then port, then runs', async () => {

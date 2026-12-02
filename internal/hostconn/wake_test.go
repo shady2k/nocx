@@ -1,9 +1,9 @@
 package hostconn_test
 
 // The wake policy (design §5.3, "On a wake signal"; Q4). A wake is the same
-// closing policy with a shorter clock: prove yourself at once, five seconds of
-// silence reads stalled, thirty seconds of it ends a helper-owned connection,
-// and a plain shell follows the silence rule.
+// closing policy with a shorter clock: probe at once, publish stalled in time
+// for the five-second UI budget, and end a helper-owned connection after thirty
+// seconds. A plain shell follows the silence rule.
 
 import (
 	"context"
@@ -78,9 +78,9 @@ func TestNoWakeMeansNoExtraProbe(t *testing.T) {
 	})
 }
 
-// TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds is Q4: the signal
-// is followed by five seconds, not fifteen.
-func TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds(t *testing.T) {
+// Q4 reserves the last second of the end-to-end budget for delivering and
+// rendering the stalled observation.
+func TestAWakeOverASilentConnectionLeavesTimeToDeliverStalled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := hostconntest.New()
 		link, wake, mgr, sup := wakeStand(t, clock)
@@ -93,10 +93,10 @@ func TestAWakeOverASilentConnectionReadsStalledWithinFiveSeconds(t *testing.T) {
 		waittest.WaitFor(t, "the supervisor to be marked awake", func() bool { return !sup.Suspended() })
 		waittest.WaitFor(t, "the wake's probe", func() bool { return link.probeCalls.Load() == 1 })
 		synctest.Wait()
-		clock.Advance(hostconn.WakeProbeDeadline)
+		clock.Advance(4 * time.Second)
 		synctest.Wait()
 
-		waittest.WaitFor(t, "the connection to read stalled within the wake's five seconds", func() bool {
+		waittest.WaitFor(t, "the connection to read stalled within four seconds", func() bool {
 			return sup.Current().Kind == hostconn.Stalled
 		})
 		if got := sup.Current().Silent; got != hostconn.WakeProbeDeadline {
@@ -136,6 +136,76 @@ func TestAParkedProbeIsNotDoubledByAWake(t *testing.T) {
 		waittest.WaitFor(t, "the parked probe's answer", func() bool {
 			return sup.Current().Kind == hostconn.Connected
 		})
+	})
+}
+
+// TestAWakeTheConnectionHasAnsweredSendsNoProbe — the order the guard's loop
+// happened to SEE the two facts in is not the order they happened in: a wake
+// stamped at or before the moment the far side's last answer arrived is
+// answered already, and the answer is its evidence.
+//
+// The window is real, not a test's: a resume schedules the whole machine, and
+// the guard may reach a wake edge only after the parked probe it was waiting on
+// has come back. Without this, that ordering sends a second probe for a proof
+// the connection has just given — the doubling the design rules out.
+func TestAWakeTheConnectionHasAnsweredSendsNoProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		link, wake, mgr, sup := wakeStand(t, clock)
+		defer wake.Close()
+		lease := acquire(t, mgr, hostconn.HoldsPlainShell)
+		defer lease.Release()
+
+		// Let the wake probe cross its deadline before answering it. The
+		// stalled state proves the guard has already waited past the deadline.
+		wake.Wake()
+		waittest.WaitFor(t, "the wake's probe", func() bool { return link.probeCalls.Load() == 1 })
+		clock.Advance(hostconn.WakeProbeDeadline)
+		waittest.WaitFor(t, "the stall", func() bool { return sup.Current().Kind == hostconn.Stalled })
+		link.release()
+		waittest.WaitFor(t, "the parked probe's answer", func() bool {
+			return sup.Current().Kind == hostconn.Connected
+		})
+
+		// The second signal carries the reading the answer arrived at: the
+		// machine's clock did not move between them, which is exactly the
+		// window in which the guard cannot tell the two orders apart by
+		// itself. The guard is waited on for its own statement that it
+		// processed the edge, then given the idle moment, so the count below is
+		// read after the wake and every probe it caused have been handled.
+		syncGuard(t, sup, func() { sup.Wake(clock.Now()) })
+		synctest.Wait()
+		if calls := link.probeCalls.Load(); calls != 1 {
+			t.Fatalf("%d probes after a wake the connection had already answered, want 1: the answer is the signal's evidence", calls)
+		}
+	})
+}
+
+// TestAWakeAfterTheLastAnswerProbesAgain is the pair to the rule above: an
+// answer that predates the signal is not the signal's evidence, and the wake
+// asks for a new one at once.
+func TestAWakeAfterTheLastAnswerProbesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		link, wake, mgr, sup := wakeStand(t, clock)
+		defer wake.Close()
+		lease := acquire(t, mgr, hostconn.HoldsPlainShell)
+		defer lease.Release()
+
+		wake.Wake()
+		waittest.WaitFor(t, "the wake's probe", func() bool { return link.probeCalls.Load() == 1 })
+		clock.Advance(hostconn.WakeProbeDeadline)
+		waittest.WaitFor(t, "the stall", func() bool { return sup.Current().Kind == hostconn.Stalled })
+		link.release()
+		waittest.WaitFor(t, "the parked probe's answer", func() bool {
+			return sup.Current().Kind == hostconn.Connected
+		})
+
+		// The machine wakes again, a second after that answer: the connection
+		// has to prove itself in the new five seconds.
+		clock.Advance(time.Second)
+		syncGuard(t, sup, func() { sup.Wake(clock.Now()) })
+		waittest.WaitFor(t, "the second wake's probe", func() bool { return link.probeCalls.Load() == 2 })
 	})
 }
 

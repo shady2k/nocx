@@ -87,6 +87,95 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
     expect(manager.paneCount).toBe(2)
   })
 
+  // A DIRECT-HOST COPY IS THE SAME DESTINATION (nocx-u0yy1). The copy's
+  // endpoint is rebuilt from the pane's own record, so an explicit 22 stays an
+  // explicit 22 — the destination the pane applies at, not the default a
+  // restore would otherwise invent for it.
+  it('copies a direct-host connection as the destination it is, port and all', async () => {
+    const layout = makeLayoutStore()
+    const ask = vi.spyOn(layout.backend, 'createTab')
+    const { manager, bar, client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      layout,
+    )
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(1))
+
+    manager.newSSHPane('', 'workbox', 'deploy', 22)
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(2))
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(1))
+
+    const sshRow = [...bar.querySelectorAll(TAB)][1]
+    expect(menuLabels(sshRow)).toContain('Duplicate')
+    pick('Duplicate')
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3))
+    const asked = ask.mock.calls[2][0]
+    expect(asked.firstPane).toMatchObject({
+      kind: 'ssh',
+      endpoint: 'ssh://deploy@workbox:22',
+      cwd: '',
+    })
+
+    await vi.waitFor(() => expect(client.openSSHSessionByHost).toHaveBeenCalledTimes(2))
+    const [params, host, user] = client.openSSHSessionByHost.mock.calls[1] as unknown[]
+    expect(host).toBe('workbox')
+    expect(user).toBe('deploy')
+    expect(params).toMatchObject({ kind: 'ssh', port: 22 })
+  })
+
+  it('copies the saved connection and the route the source pane was opened at (nocx-oalo1.9.2)', async () => {
+    // A DUPLICATE IS THE SAME CONNECTION, and the copy is a pane row like any
+    // other: it must carry the saved connection's id and the route, or the
+    // copy comes back after a restart by string-matching an endpoint — which
+    // is the defect the columns exist to end (nocx-yrgxc).
+    const layout = makeLayoutStore()
+    const ask = vi.spyOn(layout.backend, 'createTab')
+    const { manager, bar, backend } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      layout,
+    )
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(1))
+
+    // A saved connection on a port that is NOT ssh's default, so a copy that
+    // re-derived the route from the endpoint would be visibly wrong.
+    manager.newSSHPane('profile-srv-01', 'srv-01', 'deploy', 2222, 'srv-01')
+    await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(2))
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
+    expect(ask.mock.calls[1][0].firstPane).toMatchObject({
+      kind: 'ssh',
+      endpoint: 'deploy@srv-01:2222',
+      profileId: 'profile-srv-01',
+      sshHost: 'srv-01',
+      sshPort: 2222,
+      sshUser: 'deploy',
+    })
+
+    const row = bar.querySelectorAll(TAB)[1]
+    expect(menuLabels(row)).toContain('Duplicate')
+    pick('Duplicate')
+
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3))
+    const copied = ask.mock.calls[2][0]
+    expect(copied.afterTabId).toBe(backend.rows().tabs[1].id)
+    expect(copied.firstPane).toMatchObject({
+      kind: 'ssh',
+      endpoint: 'deploy@srv-01:2222',
+      profileId: 'profile-srv-01',
+      sshHost: 'srv-01',
+      sshPort: 2222,
+      sshUser: 'deploy',
+    })
+    // NO cwd: a far login shell starts where that host says. A copy that
+    // carried the source's directory would be asking a remote shell to start
+    // somewhere this machine decided.
+    expect(copied.firstPane.cwd).toBe('')
+  })
+
   it('offers no Duplicate on a surface the chain does not hold', async () => {
     const { manager, bar } = await mountPaneManager()
     await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(1))

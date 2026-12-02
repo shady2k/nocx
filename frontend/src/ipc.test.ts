@@ -124,6 +124,27 @@ afterEach(() => {
 })
 
 describe('ending sessions reports failure', () => {
+  it('accepts a close result after the session has already exited', async () => {
+    const { client, session, ws } = await connectedSession()
+    const exited = vi.fn()
+    const failed = vi.fn()
+    session.onExit(exited)
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'exited', status: 0 },
+    })
+    await vi.waitFor(() => expect(exited).toHaveBeenCalled())
+
+    session.close(failed)
+    const request = ws.requests().find((r) => r.method === 'close')!
+    expect(request.params).toEqual({ sessionId: SID })
+    ws.deliverText({ jsonrpc: '2.0', id: request.id, result: {} })
+    await flushMicrotasks()
+    expect(failed).not.toHaveBeenCalled()
+    client.close()
+  })
+
   it('reports a rejected close instead of silently claiming termination', async () => {
     const { client, session, ws } = await connectedSession()
     const failed = vi.fn()
@@ -132,10 +153,12 @@ describe('ending sessions reports failure', () => {
     ws.deliverText({
       jsonrpc: '2.0',
       id: request.id,
-      error: { code: -32000, message: 'hangup failed' },
+      error: { code: -32603, message: 'Session termination failed' },
     })
     await vi.waitFor(() =>
-      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'hangup failed' })),
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Session termination failed' }),
+      ),
     )
     client.close()
   })
@@ -843,6 +866,7 @@ describe('openSession', () => {
         { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
         '192.0.2.93',
         'pi',
+        undefined,
         { paneId: PANE },
       )
       expect(socket().requests()[0].params).toEqual({
@@ -873,6 +897,68 @@ describe('openSession', () => {
       for (const req of requests) {
         expect(req.params).not.toHaveProperty('paneId')
       }
+    })
+  })
+
+  // ── the open carries the port the person chose (nocx-u0yy1) ─────────────
+  //
+  // Quick Connect's `host:port` names a destination, and the destination's
+  // port is where the pane DIALS. It used to stop at the pane: the open
+  // carried host and user and no port, so the pane's shell went to 22 while
+  // the authentication the person watched succeed went to the port they typed
+  // (ALX-999/ALX-1005).
+  describe('the open carries the port the person chose (nocx-u0yy1)', () => {
+    async function connected(): Promise<WSClient> {
+      const client = new WSClient(mockDispatcher())
+      client.start()
+      await Promise.resolve()
+      socket().serverAccepts()
+
+      return client
+    }
+
+    it('sends the port on a direct-host ssh open', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openByHost(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'srv-01',
+        'pi',
+        2222,
+      )
+      expect(socket().requests()[0].params).toEqual({
+        cols: 80,
+        rows: 24,
+        xpixel: 0,
+        ypixel: 0,
+        kind: 'ssh',
+        host: 'srv-01',
+        user: 'pi',
+        port: 2222,
+      })
+    })
+
+    // "Nobody named one" and "port 0" are DIFFERENT claims, and only the first
+    // is legitimate: a zero would outrank an ~/.ssh/config Port directive and
+    // silently mean something the person never said.
+    it('leaves the key off entirely when nobody named a port', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openByHost(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'srv-01',
+        'pi',
+      )
+      expect(socket().requests()[0].params).not.toHaveProperty('port')
+    })
+
+    // A SAVED CONNECTION's port belongs to the connection, not to one open of
+    // it, so a profile open carries no port at all.
+    it('never sends a port on a profile open', async () => {
+      const client = await connected()
+      void new ConnectionClient(client).openProfile(
+        { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+        'ssh:test:1',
+      )
+      expect(socket().requests()[0].params).not.toHaveProperty('port')
     })
   })
 
@@ -1351,6 +1437,101 @@ describe('screen frames (msg-type 0x02)', () => {
       ws.deliverBinary(encodeFrame(SID, new TextEncoder().encode('not json'), MSG_TYPE_METADATA)),
     ).not.toThrow()
     expect(frames).toEqual([])
+  })
+})
+
+describe('a shell taken back after its channel was lost (design §5.4, C16)', () => {
+  // THE FIELD REPORT THIS ROW EXISTS FOR: an interrupted session keeps its
+  // record and blocks every frame and keystroke on purpose, and a
+  // re-attachment is the answer that lifts both. Without this the pane is a
+  // read-only grey rectangle over a shell that is alive and accepting input.
+  const TAKEN_BACK = { instanceId: OPEN_IDENTITY.instanceId, sessionEpoch: 2 }
+  const takenBackOpen = {
+    sessionId: SID,
+    ...TAKEN_BACK,
+    workspaceId: 'ws-1',
+    cwd: '/home/dev',
+    integrationMode: 'auto',
+    effectiveSize: { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+    parent: null,
+    awaitsIntegration: false,
+    accessEpoch: 3,
+  }
+
+  function blocked(client: WSClient): { protocolBlocked: boolean; offset: number } {
+    const state = (
+      client as unknown as { sessions: Map<string, { protocolBlocked: boolean; offset: number }> }
+    ).sessions.get(SID)!
+    return { protocolBlocked: state.protocolBlocked, offset: state.offset }
+  }
+
+  it('lifts the interrupt and resumes the stream at the offset the backend names', async () => {
+    const { client, session, ws } = await connectedSession()
+    const frames: unknown[] = []
+    session.onScreenFrame((f) => frames.push(f))
+    const attachments: string[] = []
+    session.onAttachment((a) => attachments.push(a.kind))
+
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'interrupted' },
+    })
+    expect(blocked(client).protocolBlocked).toBe(true)
+    expect(attachments[attachments.length - 1]).toBe('unavailable')
+    // Blocked is not "quiet": neither the screen nor the keyboard reaches the
+    // session while the shell's survival is unknown.
+    ws.deliverBinary(
+      encodeFrame(SID, new TextEncoder().encode('{"revision":2}'), MSG_TYPE_METADATA),
+    )
+    const sentBefore = ws.binaryFrames().length
+    client.sendToSession(SID, 'x')
+    expect(ws.binaryFrames().length).toBe(sentBefore)
+    expect(frames).toEqual([])
+
+    // THE SHELL COMES BACK: same session id, new epoch, a nonzero resume
+    // point (this machine's recording of that session ends there).
+    client.adoptOpen(
+      takenBackOpen as never,
+      { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+      {
+        takenBack: true,
+        replayFrom: 4096,
+      },
+    )
+    expect(blocked(client)).toEqual({ protocolBlocked: false, offset: 4096 })
+    expect(attachments[attachments.length - 1]).toBe('attached')
+
+    ws.deliverBinary(
+      encodeFrame(SID, new TextEncoder().encode('{"revision":3}'), MSG_TYPE_METADATA),
+    )
+    expect(frames).toHaveLength(1)
+    client.sendToSession(SID, 'x')
+    expect(ws.binaryFrames().length).toBe(sentBefore + 1)
+    // The bytes are counted from the backend's own resume point, so the ack
+    // names a byte the backend sent rather than one it never had.
+    ws.deliverBinary(encodeFrame(SID, new Uint8Array([0x82, 0xac])))
+    expect(blocked(client).offset).toBe(4096 + 2)
+  })
+
+  it('ignores an exit the previous incarnation sends after the shell came back', async () => {
+    const { client, ws } = await connectedSession()
+    client.adoptOpen(
+      takenBackOpen as never,
+      { cols: 80, rows: 24, xpixel: 0, ypixel: 0 },
+      {
+        takenBack: true,
+        replayFrom: 7,
+      },
+    )
+    // The OLD shell's end, delivered late (its epoch is the one the interrupt
+    // named). It is not this session's end and must not block it again.
+    ws.deliverText({
+      jsonrpc: '2.0',
+      method: 'exit',
+      params: { sessionId: SID, ...OPEN_IDENTITY, cause: 'interrupted' },
+    })
+    expect(blocked(client)).toEqual({ protocolBlocked: false, offset: 7 })
   })
 })
 

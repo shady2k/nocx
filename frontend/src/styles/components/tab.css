@@ -213,6 +213,33 @@
   font-size: var(--font-size-md);
 }
 
+/* ── Where the tab goes (nocx-1el2h) ────────────────────────────────────
+   One server mark on any row whose session is on another machine, including
+   the child inline `ssh`. Sized at 12px because it is an ORIENTATION mark
+   rather than a status: it is the same for the whole life of a remote tab,
+   and a mark a person scans for should not compete with the activity
+   indicator beside it. Muted, then normal text on the selected row — the same
+   two steps the pin takes, for the same reason. */
+
+.nocx-tab-remote {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  width: 12px;
+  height: 12px;
+  margin: 0 5px 0 0;
+  color: var(--color-text-muted);
+}
+
+.nocx-tab-remote svg {
+  width: 100%;
+  height: 100%;
+}
+
+.nocx-tab[aria-selected='true'] .nocx-tab-remote {
+  color: var(--color-text);
+}
+
 /* ── Indicators (active top bar / activity bottom bar) ───────────────── */
 
 .nocx-tab-indicator {
@@ -277,6 +304,33 @@
   transform: translateY(-50%);
   opacity: 0;
   transition: opacity 0.15s;
+}
+
+/* TWO CONTROLS, TWO SLOTS (nocx-ygfkq). An adoptable tab renders a save
+   button AND a close button, and both were absolutely positioned at
+   `right: 4px` — one control drawn on top of the other, which a person could
+   only see by hovering and then could not tell apart. The row's LAST button
+   is the close (it is the last button the JSX emits), so any button before it
+   is the save and takes the slot to its left. */
+.nocx-tab > .ui-icon-button:not(:last-of-type) {
+  right: 28px;
+}
+
+/* THE SPACE THE MARK NEEDS IS RESERVED WHILE THE MARK IS THERE (nocx-ygfkq).
+   The label's right margin does not keep a slot for the close button, which
+   is right for an inactive row — the control is invisible until hover and
+   reserving for it took 24px from every tab in the strip. It stops being
+   right on the ACTIVE tab, where the close mark is deliberately always
+   visible: the title ellipsised under it and the cross sat on the last
+   letter. So the slot is reserved exactly where the control is shown. */
+.tabbar .nocx-tab[aria-selected='true'] .nocx-tab-label {
+  margin-right: 26px;
+}
+
+/* …and twice over on an adoptable tab, which carries a save beside the
+   close. */
+.tabbar .nocx-tab[aria-selected='true'][data-adoptable] .nocx-tab-label {
+  margin-right: 50px;
 }
 
 /* Visible on hover, on the ACTIVE tab, and on approach by keyboard

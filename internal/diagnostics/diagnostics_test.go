@@ -1,7 +1,10 @@
 package diagnostics
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -152,6 +155,58 @@ func TestTheTextNeverCarriesAHostUserAddressOrPath(t *testing.T) {
 	}
 	if !strings.Contains(text, "connection 1") {
 		t.Fatalf("the text does not carry the stable per-run label:\n%s", text)
+	}
+}
+
+func TestConnectionJournalAndCopyDiagnosticsKeepSSHMaterialPrivate(t *testing.T) {
+	ctx, _ := testCtx(t)
+	rec := NewRecorder()
+	ctx = WithRecorder(ctx, rec)
+	const (
+		password    = "C12-fixture-password"
+		passphrase  = "C12-fixture-passphrase"
+		keyBytes    = "C12-fixture-private-key-bytes"
+		typedInput  = "C12-fixture-typed-terminal-input"
+		destination = "C12-fixture-user@secret-host.example:2222"
+	)
+
+	// Exercise the recorder used by SSH opens. An upstream error may carry
+	// sensitive input even when only its outcome belongs in the journal.
+	failedCtx, open := BeginOpen(ctx, OpenInfo{Kind: "ssh", Key: destination})
+	Stage(failedCtx, StageDial)(nil)
+	authErr := fmt.Errorf("authentication failed for %s / %s / %s", password, passphrase, keyBytes)
+	Stage(failedCtx, StageAuth)(authErr)
+	NotePublish(failedCtx, "failed:connection-failed")
+	open.Finish(fmt.Errorf("opening the terminal after receiving %s: %w", typedInput, authErr))
+
+	normalCtx, normal := BeginOpen(ctx, OpenInfo{Kind: "ssh", Key: destination})
+	Stage(normalCtx, StageDial)(nil)
+	normal.Finish(nil)
+
+	snapshot := rec.Snapshot()
+	if len(snapshot.Recent) != 2 || snapshot.Recent[0].Outcome != "failed" ||
+		snapshot.Recent[1].Outcome != "opened" {
+		t.Fatal("journal should record both the failed and the successful open")
+	}
+	journal, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := Render(snapshot, Facts{})
+	for _, sentinel := range []string{password, passphrase, keyBytes, typedInput, destination} {
+		if bytes.Contains(journal, []byte(sentinel)) {
+			t.Error("a private fixture value is present in the journal")
+		}
+		if strings.Contains(copied, sentinel) {
+			t.Error("a private fixture value is present in Copy diagnostics")
+		}
+	}
+	for _, fact := range []string{
+		"connection 1", "outcome=failed", "outcome=opened", "publish=failed:connection-failed", "authentication",
+	} {
+		if !strings.Contains(copied, fact) {
+			t.Errorf("Copy diagnostics omitted safe fact %q", fact)
+		}
 	}
 }
 

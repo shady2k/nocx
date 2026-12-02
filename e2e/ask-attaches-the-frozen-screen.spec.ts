@@ -10,7 +10,7 @@
  * written from nothing at all, under a chip reading "marked for the question · 0".
  *
  * So this spec asserts the two halves of being told, and scripts NO tool call:
- *  - the chip a person reads says the frozen screen is attached, and
+ *  - the freeze status a person reads says the frozen screen is attached, and
  *  - the turn facts the backend built name an automatic attachment with
  *    the id session.read accepts.
  */
@@ -220,38 +220,8 @@ async function expectFrozenAttachment(
   await page.keyboard.press('ControlOrMeta+Enter')
   await expect(page.locator(FREEZE)).toBeVisible({ timeout: 15_000 })
 
-  // HALF ONE: what the person reads. The chip is the product's own account
-  // of what travels with the next question.
-  await expect(page.locator(GRANT_CHIP)).toHaveAttribute(
-    'aria-label',
-    /frozen screen attached automatically/,
-    { timeout: 10_000 },
-  )
-  await expect(page.locator(GRANT_CHIP)).toContainText('+ screen', { timeout: 10_000 })
-
-  // AND THE CHIP STAYS IN ITS BOX. The chip had a fixed 13rem width and
-  // no overflow rule, so the longer sentence was PAINTED straight over
-  // the model chip and the freeze badge beside it (nocx-hp8p2.4).
-  //
-  // Measured as the content against its own box, not box against box: an
-  // overflowing element keeps its declared border box, so neighbouring
-  // rects stay disjoint while the row is unreadable. scrollWidth is the
-  // content's width, so this is red both for the old paint-over-the-row
-  // and for a label that only fits by being ellipsised away.
-  const chipBox = await page.evaluate(() => {
-    const chip = document.querySelector('.pane.active [data-control="grant"]')
-    if (!chip) return null
-    return {
-      content: chip.scrollWidth,
-      box: chip.clientWidth,
-      label: chip.textContent ?? '',
-    }
-  })
-  expect(chipBox, 'the grant chip was not found').not.toBeNull()
-  expect(
-    chipBox!.content,
-    `the grant chip does not fit its own box: ${chipBox!.label}`,
-  ).toBeLessThanOrEqual(chipBox!.box + 1)
+  // The freeze status names the attachment. The manual marks count is absent.
+  await expect(page.locator(GRANT_CHIP)).toBeHidden()
 
   // AND THE SEAM ACTUALLY DRAGS. A separator that is in the DOM, has the
   // right role and answers the keyboard can still be impossible to grab:

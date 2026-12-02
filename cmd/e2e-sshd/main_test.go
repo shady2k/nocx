@@ -379,7 +379,7 @@ func dialFixture(t *testing.T) *gossh.Client {
 			if acceptErr != nil {
 				return
 			}
-			go serveConn(conn, config)
+			go serveConn(conn, config, serverFaults{})
 		}
 	}()
 
@@ -520,6 +520,74 @@ func TestExec_ReportsTheCommandsOwnNonZeroStatus(t *testing.T) {
 	}
 }
 
+// A BARE `shell` REQUEST RUNS THE ACCOUNT'S LOGIN SHELL (nocx-oalo1.8.8).
+//
+// RFC 4254 §6.5 says that request runs the account's login shell, and a real
+// sshd takes it from passwd. This fixture answered every shell request with
+// `exec bash -i` whatever `-shell` named, and bash's readline announces
+// bracketed paste (DECSET 2004) as it starts — so an e2e stand that configured
+// an account shell of /bin/sh was in fact driving a program that had asked for
+// mode 2004. nocx frames a submit by the program's own mode on a pane with no
+// shell integration (ADR-0004), which is right for the program it was talking
+// to and wrong for the one the spec described: two specs read the far pty's
+// bytes expecting bare text with CR line endings and were handed a bracketed
+// paste with LF ones.
+func TestShell_RunsTheAccountsLoginShellRatherThanBash(t *testing.T) {
+	dir := t.TempDir()
+	accountShell := filepath.Join(dir, "account shell")
+	const says = "the account shell ran"
+	// #nosec G306 -- an executable test account shell inside t.TempDir.
+	if writeErr := os.WriteFile(accountShell, []byte("#!/bin/sh\nprintf '%s\\n' "+shellQuote(says)+"\n"), 0o700); writeErr != nil {
+		t.Fatalf("write the account shell: %v", writeErr)
+	}
+	fixtureLoginShell = accountShell
+	t.Cleanup(func() { fixtureLoginShell = "" })
+
+	client := dialFixture(t)
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Read the channel itself rather than handing `sess` a buffer: Wait
+	// returns on the exit status, and a buffer filled by the library's own
+	// copier can still be mid-copy when it does.
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout: %v", err)
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+	if shellErr := sess.Shell(); shellErr != nil {
+		t.Fatalf("Shell: %v", shellErr)
+	}
+	out, readErr := io.ReadAll(stdout)
+	if readErr != nil {
+		t.Fatalf("read the shell channel: %v", readErr)
+	}
+	if waitErr := sess.Wait(); waitErr != nil {
+		t.Fatalf("Wait: %v; the shell request's stderr %q", waitErr, stderr.String())
+	}
+	if !strings.Contains(string(out), says) {
+		t.Fatalf("a bare shell request ran something else: output %q, want the account shell's %q", out, says)
+	}
+}
+
+// And the fallback a stand that names no account shell keeps: a plain
+// interactive bash, unchanged from every spec that never set the flag.
+func TestShellRequestCommand_ServesTheAccountShellOrAPlainBash(t *testing.T) {
+	t.Cleanup(func() { fixtureLoginShell = "" })
+	fixtureLoginShell = ""
+	if got, want := shellRequestCommand(), "exec bash -i"; got != want {
+		t.Errorf("with no account shell the shell request runs %q, want %q", got, want)
+	}
+	fixtureLoginShell = "/bin/sh"
+	if got, want := shellRequestCommand(), "exec '/bin/sh'"; got != want {
+		t.Errorf("with /bin/sh as the account shell the shell request runs %q, want %q", got, want)
+	}
+}
+
 // startFixture starts the in-process server the way run() does and returns
 // everything a client needs to reach it: the address, the host key, and the
 // user key's signer (the server accepts exactly that key). The listener is
@@ -548,15 +616,14 @@ func serveFixture(t *testing.T, hostSigner, userSigner gossh.Signer, f serverFau
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go acceptor(ln, f, func(net.Conn) *gossh.ServerConfig {
-		return buildConfig(connConfig{
+	go acceptor(ln, f, perConnection(newHostKeyRing(hostSigner), func(net.Conn) connConfig {
+		return connConfig{
 			userSigner:    userSigner,
-			hostSigner:    hostSigner,
 			algorithms:    modernPubkeyAlgorithms,
 			faults:        f,
 			onAuthAttempt: func() {},
-		})
-	})
+		}
+	}))
 	return ln.Addr().String()
 }
 

@@ -26,8 +26,8 @@
 // the repo root. A tab's cwd is where a dropped file goes, so leaving that to
 // inheritance means uploading into the checkout. The caller states it.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
@@ -55,6 +55,48 @@ export interface SshdFixture {
   /** A known_hosts line for the host key this spawn minted. */
   knownHosts: string
   /**
+   * The gate this fixture watches for a kill cue: writing a new string there
+   * SIGKILLs the helper daemon installed under its account, with the SSH
+   * transport untouched, and the fixture answers each cue with
+   * `HELPERKILLED=<pid> cue=<cue>` per process signalled and a final
+   * `HELPERKILLDONE=<n> cue=<cue>`.
+   *
+   * Empty unless the caller started the fixture with `-helper-kill-dir <dir>`
+   * (an entry in `args`): a run that kills nothing watches nothing. The
+   * directory belongs to the caller — the cue file is `<dir>/cue`, and the
+   * caller removes the directory.
+   *
+   * It is `killFarHelper`'s business in `far-helper-faults.ts`, which is where
+   * the protocol is stated and where a spec should look; this field is only the
+   * path the far side announced.
+   */
+  helperKillFile: string
+  /**
+   * The gate this fixture watches for a host-key rotation, when it was started
+   * with `-host-key-cue <dir>`: writing a new nonce to this path makes the NEXT
+   * connection present a different host key, while `knownHosts` keeps naming the
+   * original one. Empty when the switch is off.
+   *
+   * It exists for Q8/C3: the criterion is a count at the SERVER (zero
+   * signatures after the change), so the server is the one who must change.
+   * `rotateHostKey` is the protocol; this field is only the path the far side
+   * announced.
+   */
+  hostKeyCue: string
+  /**
+   * The directory of port-probe fixtures this run put in FRONT of the
+   * session's PATH, or '' when it did not.
+   *
+   * `cmd/e2e-sshd -ports-tools` (portstools.go) makes the host's port tool a
+   * fact a spec chooses: `fake` prints one fixed listener, `absent` makes
+   * ss/netstat/lsof/sockstat exit 127 with "not found" — a host with no tool
+   * at all (design §5.10 scenario 8, nocx-oalo1.13.4). Every script appends to
+   * `calls` in this directory, so `portsExecs()` is the fixture's own account
+   * of whether the ladder ran: a raw host must leave it empty, which is not
+   * something this side of the wire can otherwise observe.
+   */
+  portsTools: string
+  /**
    * Every machine-readable line the server has printed so far, in arrival
    * order — the handshake lines above and everything after READY.
    *
@@ -77,8 +119,64 @@ export interface StartSshdOptions {
   /** Working directory for the server, and therefore for the shells it
    *  spawns — the cwd a connected tab reports over OSC 7. */
   cwd: string
+  /**
+   * The host's port tool, as this run decides it: `fake` is an `ss` that
+   * prints one fixed listener, `absent` is every rung exiting 127 with
+   * "not found". Absent means the fixture puts nothing in front of PATH, and
+   * the host's own tools are whatever the machine has.
+   */
+  portsTools?: 'fake' | 'absent'
   /** Extra flags, e.g. `['-password', 'secret']`. */
   args?: string[]
+}
+
+/**
+ * Every invocation of the port-probe fixtures, one per line, or [] when none
+ * ran — which is the statement a raw-host case asserts ("no ports exec").
+ *
+ * An empty answer is only evidence when the directory is not: a case that
+ * asserts "the ladder never ran" must first require a NON-empty
+ * `fixture.portsTools`, or a run where the switch never reached the server
+ * would satisfy it with nothing raised to run the ladder.
+ */
+export function portsExecs(fixture: SshdFixture): string[] {
+  if (fixture.portsTools === '') return []
+  const file = path.join(fixture.portsTools, 'calls')
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+}
+
+/**
+ * End a fixture, and remove what it made.
+ *
+ * THE PORT-TOOL DIRECTORY IS REMOVED HERE, not only by the server's own
+ * `defer`. Specifications end this fixture with a signal — SIGKILL in most of
+ * them — and a process killed by a signal runs no deferred function, so the
+ * directory `-ports-tools` created lived on under TMPDIR forever, one per run
+ * since the switch was added (nocx-oalo1.13.4 review, ALX-1865 item 7). The
+ * server's defer still covers an orderly exit; this covers the teardown a spec
+ * actually performs, and both are idempotent.
+ *
+ * The kill is awaited on the process's own `exit` event, so a caller that
+ * removes the fixture's home afterwards is not racing a live helper.
+ */
+export async function stopSshd(fixture: SshdFixture): Promise<void> {
+  const { proc } = fixture
+  if (proc.exitCode === null && proc.signalCode === null) {
+    const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()))
+    proc.kill('SIGKILL')
+    await exited
+  }
+  if (fixture.portsTools !== '') {
+    rmSync(fixture.portsTools, { recursive: true, force: true })
+  }
+  if (fixture.hostKeyCue !== '') {
+    // Only delete the fixture's own cue file; the caller owns the parent directory.
+    rmSync(fixture.hostKeyCue, { force: true })
+  }
 }
 
 /**
@@ -117,24 +215,35 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       cwd: path.resolve(__dirname, '..'),
     })
   }
-  const proc = spawn(bin, [...(opts.args ?? []), ...sftpArgs(opts.slowSftp)], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-    cwd: opts.cwd,
-    env: {
-      ...process.env,
-      HOME: opts.home,
-      ZDOTDIR: opts.home,
-      XDG_CONFIG_HOME: path.join(opts.home, '.config'),
-      XDG_DATA_HOME: path.join(opts.home, '.local', 'share'),
-      XDG_CACHE_HOME: path.join(opts.home, '.cache'),
+  const proc = spawn(
+    bin,
+    [
+      ...(opts.args ?? []),
+      ...(opts.portsTools === undefined ? [] : ['-ports-tools', opts.portsTools]),
+      ...sftpArgs(opts.slowSftp),
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'inherit'],
+      cwd: opts.cwd,
+      env: {
+        ...process.env,
+        HOME: opts.home,
+        ZDOTDIR: opts.home,
+        XDG_CONFIG_HOME: path.join(opts.home, '.config'),
+        XDG_DATA_HOME: path.join(opts.home, '.local', 'share'),
+        XDG_CACHE_HOME: path.join(opts.home, '.cache'),
+      },
     },
-  })
+  )
 
   const { promise, resolve, reject } = Promise.withResolvers<SshdFixture>()
   let addr = ''
   let userKey = ''
   let rsaKey = ''
   let knownHosts = ''
+  let helperKillFile = ''
+  let portsTools = ''
+  let hostKeyCue = ''
   const lines: string[] = []
   // A line can split across pipe chunks; hold the partial tail so READY is
   // never missed (the same hazard nocxify-journey.spec.ts records).
@@ -155,6 +264,9 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       if (trimmed.startsWith('USERKEY=')) userKey = trimmed.slice(8)
       if (trimmed.startsWith('RSAKEY=')) rsaKey = trimmed.slice(7)
       if (trimmed.startsWith('KNOWNHOSTS=')) knownHosts = trimmed.slice(11)
+      if (trimmed.startsWith('HELPERKILL=')) helperKillFile = trimmed.slice(11)
+      if (trimmed.startsWith('PORTSTOOLS=')) portsTools = trimmed.slice(11)
+      if (trimmed.startsWith('HOSTKEYCUE=')) hostKeyCue = trimmed.slice(11)
       if (trimmed === 'READY' && addr && userKey && knownHosts) {
         clearTimeout(timer)
         const [host, port] = addr.split(':')
@@ -168,6 +280,9 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
           // no RSA key", which is every caller that predates `-rsa-key`.
           rsaKey: rsaKey === '' ? undefined : rsaKey,
           knownHosts,
+          helperKillFile,
+          portsTools,
+          hostKeyCue,
           lines: () => lines,
         })
       }
@@ -178,6 +293,118 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
     reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`))
   })
   return promise
+}
+
+/**
+ * The number of connections that have COMPLETED authentication, counted one
+ * event per `AUTH=` line emitted by the fixture under stdoutMu.
+ */
+export function authenticatedConnections(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('AUTH=')).length
+}
+
+/**
+ * The number of connections that COMPLETED authentication as `user`, from the
+ * fixture's per-login `AUTH_USER=<user>` event stream (Q6/C4).
+ */
+export function authenticatedConnectionsForUser(fixture: SshdFixture, user: string): number {
+  const target = `AUTH_USER=${user}`
+  return fixture.lines().filter((line) => line === target).length
+}
+
+/**
+ * The number of TCP connections accepted by the fixture's SSH accept loop
+ * (`ACCEPT=`), including handshakes that fail during key exchange before
+ * userauth (Q8/C3 zero-retry proof).
+ */
+export function acceptedConnections(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('ACCEPT=')).length
+}
+
+/**
+ * The number of accepted connections whose SSH handshake failed before
+ * completing authentication (`HANDSHAKE_FAILED=`).
+ */
+export function failedHandshakes(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('HANDSHAKE_FAILED=')).length
+}
+
+/**
+ * The number of connections that reached USER AUTHENTICATION at all — one
+ * `CONN=` line each, printed when the client's first attempt of a real method
+ * arrives after key exchange.
+ */
+export function authAttempts(fixture: SshdFixture): number {
+  return fixture.lines().filter((line) => line.startsWith('CONN=')).length
+}
+
+/**
+ * Replace the host key the fixture presents to the NEXT connection, and answer
+ * once the far side has answered THIS exact cue.
+ *
+ * Publishes the cue atomically (write temp + rename, matching far-helper-faults.ts)
+ * and matches only the trailing ` cue=<nonce>` field so an earlier rotation or
+ * failure can never be mistaken for this request's answer.
+ */
+export async function rotateHostKey(fixture: SshdFixture, nonce: string): Promise<void> {
+  if (fixture.hostKeyCue === '') {
+    throw new Error('this fixture was started without -host-key-cue')
+  }
+  const field = ` cue=${nonce}`
+  const beside = `${fixture.hostKeyCue}.${nonce}.tmp`
+  writeFileSync(beside, nonce + '\n', { mode: 0o600 })
+  renameSync(beside, fixture.hostKeyCue)
+  const deadline = Date.now() + 10_000
+  for (;;) {
+    for (const line of fixture.lines()) {
+      if (line.startsWith('HOSTKEYROTATED=') && line.endsWith(field)) return
+      if (line.startsWith('HOSTKEYROTATEFAILED=') && line.endsWith(field)) {
+        throw new Error(`the fixture could not rotate its host key: ${line}`)
+      }
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`the fixture did not answer the rotation cue ${nonce}`)
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 25)
+    await promise
+  }
+}
+
+/**
+ * The SHA256 fingerprint of a host key, from its known_hosts line, in the form
+ * every nocx surface uses (`SHA256:` + base64, no padding) — the identity a
+ * host record is keyed by (ADR-727g63tr decision 1).
+ *
+ * The line's format is `hosts keytype blob` — the shape `knownhosts.Line`
+ * writes (`[127.0.0.1]:2222 ssh-ed25519 AAAAC3Nza…`), where `hosts` may be
+ * several comma-separated names and `keytype` is the algorithm's name
+ * (`ssh-ed25519`), not key material. The fingerprint is the hash of the blob
+ * alone, so it is the THIRD field; hashing the second hashes the eleven ASCII
+ * characters of the algorithm's name, which no host's key ever hashes to.
+ */
+export function hostKeyFingerprint(knownHostsLine: string): string {
+  const fields = knownHostsLine.trim().split(/\s+/)
+  const blob = Buffer.from(fields[2] ?? '', 'base64')
+  return 'SHA256:' + createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')
+}
+
+/**
+ * Record an integration method for a host, through the same
+ * connections.setIntegrationMethod a person's answer to the connect-time ask
+ * calls. A saved connection has no method of its own any more (ADR-727g63tr
+ * decision 1), so a spec that needs its host at script or raw — or one that
+ * must not be asked at connect — answers HERE instead of carrying a profile
+ * option that no longer exists. Choosing helper also records the machine's
+ * consent, which is what a person answering the dialog does.
+ */
+export async function recordHostMethod(
+  page: Page,
+  endpoint: { port: number; token: string },
+  fingerprint: string,
+  method: 'raw' | 'script' | 'helper',
+): Promise<void> {
+  await rpc(page, endpoint, 'connections.setIntegrationMethod', { fingerprint, method })
 }
 
 /** Prove the fixture still serves SSH immediately before a caller opens it.
@@ -225,7 +452,16 @@ export async function assertSshdReady(fixture: SshdFixture): Promise<void> {
  *
  * The page is the only place in this suite with a WebSocket client, and the
  * socket is token-gated, so a spec that wants to seed state the way Settings
- * would goes through it. Same shape as shell-mode.spec.ts:113.
+ * would goes through it.
+ *
+ * **Only the frame carrying THIS request's id is the answer.** The same socket
+ * also carries server-initiated notifications, which have no id at all
+ * (`session.exit`, `session.ack`, `connections.passwordRequest` …), and the
+ * data plane sends binary frames on it. A reader that takes the first frame to
+ * arrive answers a call with `undefined` whenever a notification was ahead of
+ * its reply, and one that parses a binary frame throws inside the handler
+ * (nocx-oalo1.11.4). Every spec's private copy used to do the first; this is
+ * the one they now share.
  */
 export async function rpc<T>(
   page: Page,
@@ -236,11 +472,22 @@ export async function rpc<T>(
   return page.evaluate(
     ({ port, token, method, params }) =>
       new Promise<T>((resolve, reject) => {
+        const id = 1
         const ws = new WebSocket(`ws://127.0.0.1:${port}/session`, [`nocx.token.${token}`])
-        const timer = setTimeout(() => reject(new Error(`rpc ${method} timed out`)), 10_000)
-        ws.onopen = () => ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }))
+        // This socket is not the app's, and `captureAppSocket` must not adopt
+        // it: it closes as soon as its reply arrives, so a call addressed to it
+        // afterwards would never be answered.
+        ;(ws as WebSocket & { __nocxAux?: true }).__nocxAux = true
+        const timer = setTimeout(() => reject(new Error(`rpc ${method} timed out`)), 15_000)
+        ws.onopen = () => ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
         ws.onmessage = (ev: MessageEvent) => {
-          const msg = JSON.parse(String(ev.data)) as { result?: T; error?: { message?: string } }
+          if (typeof ev.data !== 'string') return
+          const msg = JSON.parse(ev.data) as {
+            id?: number
+            result?: T
+            error?: { message?: string }
+          }
+          if (msg.id !== id) return
           clearTimeout(timer)
           ws.close()
           if (msg.error) reject(new Error(`${method}: ${msg.error.message ?? 'rpc error'}`))
@@ -252,5 +499,80 @@ export async function rpc<T>(
         }
       }),
     { port: endpoint.port, token: endpoint.token, method, params },
+  )
+}
+
+/**
+ * Remember the app's OWN socket, so a call can be made on it.
+ *
+ * WHY THE APP'S SOCKET AND NOT `rpc`. A session belongs to the connection that
+ * opened it: `agent.ask` answers "unknown sessionId" for a session the calling
+ * connection does not own (internal/transport/ws_agent.go). `rpc` deliberately
+ * opens a socket of its own, which is what makes it safe for seeding state and
+ * useless for a question about a pane already on screen. Wrapping `send`
+ * records the instance rather than reading a transcript, exactly as
+ * notification-osc.spec.ts records notify.raise, and it changes nothing about
+ * the socket: the frame this spec adds is one more frame on the real wire.
+ *
+ * Installed as an init script, so the app's first send is not missed.
+ */
+export async function captureAppSocket(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const recorder = window as unknown as { __nocxAppSocket?: WebSocket }
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function (this: WebSocket, data: Parameters<typeof send>[0]) {
+      // Only a live socket is worth remembering, and never one `rpc` opened for
+      // itself — it is closed again the moment its reply lands, and the last
+      // recorded instance would then be a socket nothing can answer on.
+      const aux = (this as WebSocket & { __nocxAux?: true }).__nocxAux === true
+      if (!aux && this.readyState === WebSocket.OPEN) recorder.__nocxAppSocket = this
+      return send.call(this, data)
+    }
+  })
+}
+
+/**
+ * Call one JSON-RPC method on the socket the app opened (captureAppSocket).
+ *
+ * The frame carries an id far above anything the app's own counter reaches, so
+ * a reply is never mistaken for one of the app's; the app sees a reply to an id
+ * it does not know and drops it, as it drops any notification it did not ask
+ * for. The wait is on THIS request's id and nothing else, the same rule `rpc`
+ * states at length.
+ */
+export async function rpcOnAppSocket<T>(
+  page: Page,
+  method: string,
+  params: unknown,
+  timeoutMs = 30_000,
+): Promise<T> {
+  return page.evaluate(
+    ({ method, params, timeoutMs }) =>
+      new Promise<T>((resolve, reject) => {
+        const ws = (window as unknown as { __nocxAppSocket?: WebSocket }).__nocxAppSocket
+        if (ws === undefined || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`${method}: the app has no open socket to answer on`))
+          return
+        }
+        const id = 987_654_321
+        const timer = setTimeout(() => reject(new Error(`rpc ${method} timed out`)), timeoutMs)
+        const onMessage = (ev: MessageEvent) => {
+          if (typeof ev.data !== 'string') return
+          let msg: { id?: number; result?: T; error?: { message?: string } }
+          try {
+            msg = JSON.parse(ev.data) as typeof msg
+          } catch {
+            return
+          }
+          if (msg.id !== id) return
+          clearTimeout(timer)
+          ws.removeEventListener('message', onMessage)
+          if (msg.error) reject(new Error(`${method}: ${msg.error.message ?? 'rpc error'}`))
+          else resolve(msg.result as T)
+        }
+        ws.addEventListener('message', onMessage)
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
+      }),
+    { method, params, timeoutMs },
   )
 }

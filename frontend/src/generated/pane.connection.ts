@@ -10,11 +10,51 @@
  */
 
 /**
- * The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; no producer in this stage emits it, and the enum is the contract the later carrier fills.
+ * The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; the reason identifies why it was selected.
  */
 export type PaneConnection = {
   [k: string]: unknown
 } & {
+  /**
+   * Whether the far helper serves this connection, and if not, why and what a person can do about it (ADR-727g63tr decision 2). It is a fact of the CONNECTION and is published on every pane riding it, so two panes on one host can never disagree. The object is required on every observation: a decision that has not finished yet is `starting`, never an absent member. `reason` is a closed set and is absent while starting or serving. `action` is the one thing a surface may offer and it never installs or accepts anything (ADR-0068): host-settings opens the host record's mode; refresh redials a helper that was serving and is gone and is offered for helper-lost alone.
+   */
+  helper:
+    | {
+        state: 'starting'
+        action: 'none'
+      }
+    | {
+        state: 'serving'
+        action: 'none'
+      }
+    | {
+        state: 'paused'
+        reason: 'connection'
+        action: 'none'
+      }
+    | {
+        state: 'unavailable'
+        reason: 'mode-raw' | 'mode-script'
+        action: 'host-settings'
+      }
+    | {
+        state: 'unavailable'
+        reason: 'helper-lost'
+        action: 'refresh' | 'none'
+      }
+    | {
+        state: 'unavailable'
+        reason:
+          | 'consent-pending'
+          | 'consent-denied'
+          | 'unsupported-platform'
+          | 'install-failed'
+          | 'exec-forbidden'
+          | 'version-mismatch'
+          | 'plain-ssh'
+          | 'connection'
+        action: 'none'
+      }
   /**
    * The driver's binding generation, shared with pane.opened; older opening results and failures do not apply to a newer binding.
    */
@@ -97,10 +137,30 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, profile-gone. Each needs a person, and nothing retries from here.
+         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.
          */
         cause:
-          'host-key-changed' | 'auth-rejected' | 'no-auth-method' | 'plain-only' | 'profile-gone'
+          | 'host-key-changed'
+          | 'auth-rejected'
+          | 'no-auth-method'
+          | 'plain-only'
+          | 'profile-gone'
+          | 'no-channel'
+        stateMs: number
+      }
+    | {
+        state: 'failed'
+        /**
+         * This machine's trust store could not be read or parsed.
+         */
+        cause: 'known-hosts-invalid'
+        /**
+         * Path to this machine's known_hosts file and (when a specific line failed to parse) the 1-based line number; omitted when the whole file could not be read.
+         */
+        knownHosts?: {
+          path: string
+          line?: number
+        }
         stateMs: number
       }
     | {
@@ -113,15 +173,32 @@ export type PaneConnection = {
       }
     | {
         state: 'plain'
+        reason:
+          | 'typed-option'
+          | 'proxy-command'
+          | 'proxy-jump-unresolvable'
+          | 'certificate-file'
+          | 'pkcs11-provider'
+          | 'identity-agent'
+          | 'sk-identity-file'
+          | 'user-requested'
         stateMs: number
       }
   /**
-   * The pane shell failed while transport may remain healthy. Carries the same actionable refusal as open; retained until a replacement session is adopted.
+   * The pane shell failed while transport may remain healthy. Carries the same actionable refusal as open; retained until a replacement session is adopted, so the same refusal is republished under many epochs and a rebind during a retry keeps it on purpose. sequence is the refusal's own identity, monotonic per pane: it is what tells a republication of the refusal a person has already answered apart from a genuinely new one (nocx-oalo1.25). retryable says which kind of refusal it is (design §5.4, C16): true means NOBODY COULD BE ASKED whether the shell is still there — the helper's inventory timed out or would not answer — so the pane is waiting and the automatic attempt loop keeps trying; false means the backend has an ANSWER (a route that no longer leads there, a helper that answered and does not hold it, one that would not give it back) and a person's Reconnect is the way forward.
    */
   shellFailure?: {
     code: number
     message: string
     data?: unknown
+    /**
+     * Which refusal this is, counting from 1 for the pane's binding. Two frames carrying the same sequence are the same refusal however many epochs apart they were published.
+     */
+    sequence: number
+    /**
+     * Whether this refusal is a WAIT rather than an answer. True while the automatic attempt loop is still running because nobody could be asked; false once the backend has a verdict a retry cannot change.
+     */
+    retryable: boolean
   }
   /**
    * The newest round-trip measurement and its grade, exactly as session.liveness carries them. ABSENT when nothing measured one: an unanswered probe has no duration, and absent and zero are the same statement — no measurement, never instant. slow is the backend's grade with hysteresis; a reader holding only the milliseconds cannot reproduce it.
@@ -137,6 +214,10 @@ export type PaneConnection = {
     shown: 'none' | 'integrated' | 'plain'
     candidate: 'trying' | 'ready' | 'failed' | 'none'
     /**
+     * Several saved connections matched this pane's address. The destination used its own OpenSSH configuration.
+     */
+    profileMatchAmbiguous?: true
+    /**
      * Why the candidate is where it is, in the backend's own words. Empty when there is nothing to say.
      */
     reason: string
@@ -146,7 +227,7 @@ export type PaneConnection = {
    */
   observedAt: string
   /**
-   * The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport.
+   * The one action a person may take on this pane (design §5.4, §5.6; nocx-oalo1.5.4). Its PRESENCE is the offer: an object means Reconnect is shown, and its absence means nothing is offered. It does not depend on ssh.reconnect — that setting decides what the BACKEND does by itself, and every value leaves the person a way out. endsShells is how many shells would end if it is pressed, from the connection's plain-shell count, hops included; 0 is a real answer (a connection carrying only helper-owned work), and it is what makes 'Reconnect ends 2 shells' sayable For connected transport with shellFailure, this action retries only the pane shell and endsShells is 0; it does not disconnect the shared transport. A proved open-order candidate behind a shown plain shell (`attempt` with shown plain and candidate ready) is offered in the same place, because replacing a shell somebody has typed into is never quiet: the press opens a NEW shell over the integration that proved itself (design §5.2, “a new shell only on request”), and endsShells is the pane’s own shell that ends with it.
    */
   reconnect?: {
     /**

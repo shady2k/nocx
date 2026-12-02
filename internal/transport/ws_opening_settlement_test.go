@@ -31,8 +31,8 @@ func (o openingOwner) PaneOpening(paneID string) uint64 {
 	return o.driver.Bind(paneID, "pending:"+paneID)
 }
 
-func (o openingOwner) PaneOpeningFailed(paneID string, generation uint64) {
-	o.driver.FailOpening(paneID, generation)
+func (o openingOwner) PaneOpeningFailed(paneID string, generation uint64, cause error) {
+	o.driver.FailOpening(paneID, generation, cause)
 }
 func (o openingOwner) PaneClosed(paneID string) { o.driver.PaneClosed(paneID) }
 
@@ -69,7 +69,7 @@ func TestAFailedOpenSettlesTheOpeningItPublished(t *testing.T) {
 			driver := panedriver.New("instance-1", logger)
 			sink := &snapshotSink{}
 			driver.SetPublisher(sink.add)
-			ws := NewWSServer(logger, session.New(logger, nil),
+			ws := newSSHTestServer(logger, session.New(logger, nil),
 				WithHelperSessionOpener(helper),
 				WithPaneConnectionPolicy(openingOwner{driver: driver}),
 				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -81,7 +81,7 @@ func TestAFailedOpenSettlesTheOpeningItPublished(t *testing.T) {
 			defer func() { _ = ws.Stop(ctx) }()
 			h := openHandlers{opener: ws.opener, sess: ws, log: logger}
 			params := openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24}
-			if _, err := h.openInto(ctx, &wsConn{}, newConnState(), params, func(openResult) {}); err == nil {
+			if _, err := h.openInto(ctx, &wsConn{}, newConnState(), params, func(openResult) error { return nil }); err == nil {
 				t.Fatal("expected the open to fail")
 			}
 			snaps := sink.all()
@@ -128,7 +128,7 @@ func TestOldOpenFailureCannotSettleConcurrentNewOpen(t *testing.T) {
 	sink := &snapshotSink{}
 	driver.SetPublisher(sink.add)
 	helper := &overlappingFailureOpener{entered: make(chan struct{}), release: make(chan struct{})}
-	ws := NewWSServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithPaneConnectionPolicy(openingOwner{driver: driver}), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, session.New(logger, nil), WithHelperSessionOpener(helper), WithPaneConnectionPolicy(openingOwner{driver: driver}), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}))
 	if err := ws.Start(ctx); err != nil {
@@ -140,9 +140,12 @@ func TestOldOpenFailureCannotSettleConcurrentNewOpen(t *testing.T) {
 	wc := &wsConn{}
 	state := newConnState()
 	done := make(chan error, 1)
-	go func() { _, err := h.openInto(ctx, wc, state, params, func(openResult) {}); done <- err }()
+	go func() {
+		_, err := h.openInto(ctx, wc, state, params, func(openResult) error { return nil })
+		done <- err
+	}()
 	<-helper.entered
-	_, _ = h.openInto(ctx, wc, state, params, func(openResult) {})
+	_, _ = h.openInto(ctx, wc, state, params, func(openResult) error { return nil })
 	before := len(sink.all())
 	close(helper.release)
 	<-done

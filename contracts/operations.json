@@ -597,6 +597,83 @@
       "preempts": []
     },
     {
+      "id": "agent.newChat",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "session",
+              "name": "",
+              "mode": "key"
+            },
+            {
+              "kind": "store",
+              "name": "content",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "session",
+            "content",
+            "model"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "writes the pane's chat after checking the chosen model"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Starting a new chat",
+      "row": "past-wait",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "session",
+          "name": "",
+          "mode": "key"
+        },
+        {
+          "kind": "store",
+          "name": "content",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "session",
+        "content",
+        "model"
+      ],
+      "preempts": []
+    },
+    {
       "id": "agent.rules",
       "kind": "method",
       "owner": "request",
@@ -3391,6 +3468,138 @@
       ]
     },
     {
+      "id": "connection.helperRefresh",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "session",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "session",
+            "helper",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 5000,
+        "basis": "read",
+        "note": "read: validates the pane's own refresh offer and wakes the far helper's redial; the dial and its hello continue on pane.connection after the RPC answers"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Refreshing the helper connection",
+      "row": "never",
+      "expired": "not-started",
+      "resources": [
+        {
+          "kind": "session",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "session",
+        "helper",
+        "ssh"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "connections.hostMode",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "store",
+              "name": "config",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "config",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: the profile is resolved through ~/.ssh/config twice (the connection's own authorized endpoint and the known_hosts storage identity), each bounded by the config resolver's subprocess timeout, plus one known_hosts read"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Reading the host's integration method",
+      "row": "never",
+      "expired": "not-started",
+      "resources": [
+        {
+          "kind": "store",
+          "name": "config",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "config",
+        "ssh"
+      ],
+      "preempts": []
+    },
+    {
       "id": "connections.passwordResolved",
       "kind": "method",
       "owner": "request",
@@ -3454,6 +3663,71 @@
         "config",
         "ssh",
         "loopback"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "connections.setHostMode",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "store",
+              "name": "config",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "config",
+            "ssh"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "read: one profile resolution and one known_hosts read, then one atomic document write per known key"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Saving the host's integration method",
+      "row": "never",
+      "expired": "outcome-unknown",
+      "resources": [
+        {
+          "kind": "store",
+          "name": "config",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "config",
+        "ssh"
       ],
       "preempts": []
     },
@@ -4154,7 +4428,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: the declared 30 s work bound is applied by filesWorkContext in internal/transport/ws_files.go; the local provider also caps listing at 10 s"
       },
       "silence": {
         "kind": "none",
@@ -4221,7 +4495,7 @@
       "max": {
         "millis": 300000,
         "basis": "read",
-        "note": "read: an open builds a provider, and on a helper-hosted session that may install the helper (600 s budget, internal.helper.install); 300 s is the declared envelope"
+        "note": "read: an open registers a provider and resolves its root within the declared 300 s work bound; a starting far-helper decision is awaited within that context"
       },
       "silence": {
         "kind": "none",
@@ -4288,7 +4562,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
       },
       "silence": {
         "kind": "none",
@@ -4422,7 +4696,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound; the far helper RPC uses that context"
       },
       "silence": {
         "kind": "none",
@@ -4704,7 +4978,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "re-read at stage 4: the SFTP lease's fsHardTimeout is 30 s (internal/ssh/ssh_fsconn.go) and the local listing cap is 10 s (internal/filesystem/local), so 30 s is the adapter's own ceiling"
+        "note": "read: filesWorkContext in internal/transport/ws_files.go applies the declared 30 s work bound to establishing the watch"
       },
       "silence": {
         "kind": "none",
@@ -6860,6 +7134,73 @@
       "dependencies": [
         "filesystem",
         "ssh"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "internal.files.watchSync",
+      "kind": "internal",
+      "owner": "binding",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [
+            {
+              "kind": "binding",
+              "name": "",
+              "mode": "key"
+            }
+          ],
+          "dependencies": [
+            "filesystem",
+            "ssh",
+            "helper"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 1000,
+        "basis": "read",
+        "note": "a visibility edge waits for the watched folder's failure domain"
+      },
+      "max": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "a visibility edge installs or releases one watch set within the files.watch work bound"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Updating folder subscriptions",
+      "row": "never",
+      "expired": "retry-read",
+      "resources": [
+        {
+          "kind": "binding",
+          "name": "",
+          "mode": "key"
+        }
+      ],
+      "dependencies": [
+        "filesystem",
+        "ssh",
+        "helper"
       ],
       "preempts": []
     },
@@ -12310,7 +12651,7 @@
       "max": {
         "millis": 30000,
         "basis": "read",
-        "note": "read: session registry walk; no explicit bound today"
+        "note": "inventory walk and an optional 5s helper upgrade cleanup attempt"
       },
       "silence": {
         "kind": "none",
@@ -12330,10 +12671,10 @@
         "basis": "",
         "note": ""
       },
-      "merge": "same-key",
+      "merge": "none",
       "waiting": "Reading the live sessions",
       "row": "past-wait",
-      "expired": "retry-read",
+      "expired": "outcome-unknown",
       "resources": [
         {
           "kind": "session",
@@ -14221,6 +14562,57 @@
       "waiting": "Checking the backend is alive",
       "row": "never",
       "expired": "not-started",
+      "resources": [],
+      "dependencies": [
+        "server"
+      ],
+      "preempts": []
+    },
+    {
+      "id": "tunnel.list",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "server"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 10000,
+        "basis": "read",
+        "note": "read: snapshot the coordinator's forwarding ledger"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "same-key",
+      "waiting": "Reading the forwards",
+      "row": "past-wait",
+      "expired": "retry-read",
       "resources": [],
       "dependencies": [
         "server"

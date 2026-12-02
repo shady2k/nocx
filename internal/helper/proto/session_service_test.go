@@ -328,3 +328,53 @@ func TestADiagnosticThisPlatformCannotAnswerIsNamedRatherThanOmitted(t *testing.
 		t.Fatal("an answered cwd and an unanswerable one marshal identically")
 	}
 }
+
+// TestCloseClaimedSessionNamesItsThreeOutcomes is the shape that keeps
+// "not closed" from meaning "gone" (nocx-oalo1.8.7). The op exists so a claim
+// whose coordinator died can be settled by the key alone; a boolean answer
+// would make every unprovable case read as absent, and absent is what lets the
+// caller delete the row that is the only record of a shell that may still be
+// running.
+func TestCloseClaimedSessionNamesItsThreeOutcomes(t *testing.T) {
+	for _, want := range []ClaimOutcome{ClaimOutcomeClosed, ClaimOutcomeAbsent, ClaimOutcomeUnknown} {
+		raw, err := json.Marshal(CloseClaimedSessionResult{Outcome: want})
+		if err != nil {
+			t.Fatalf("marshal %s: %v", want, err)
+		}
+		if got := string(raw); got != `{"outcome":"`+string(want)+`"}` {
+			t.Fatalf("the outcome travelled as %s, want its own name: a decoder that read it from position would start lying", got)
+		}
+	}
+	// The three are DISTINCT, and none is the zero value: an op that answered
+	// its zero ClaimOutcome would be a fourth answer nothing declares.
+	seen := map[ClaimOutcome]bool{
+		ClaimOutcomeClosed: true, ClaimOutcomeAbsent: true, ClaimOutcomeUnknown: true,
+	}
+	if len(seen) != 3 {
+		t.Fatal("the three outcomes are not three values")
+	}
+	if ClaimOutcome("") == ClaimOutcomeClosed || ClaimOutcome("") == ClaimOutcomeAbsent || ClaimOutcome("") == ClaimOutcomeUnknown {
+		t.Fatal("the zero outcome equals a declared one")
+	}
+}
+
+// TestCloseClaimedSessionAsksByKeyAndGeneration pins the params: no session id
+// (the caller never had one) and no optional fields an older generation would
+// have to tolerate.
+func TestCloseClaimedSessionAsksByKeyAndGeneration(t *testing.T) {
+	typ := reflect.TypeOf(CloseClaimedSessionParams{})
+	if typ.NumField() != 2 {
+		t.Fatalf("CloseClaimedSessionParams has %d fields, want generation and key", typ.NumField())
+	}
+	gen, ok := typ.FieldByName("Generation")
+	if !ok || gen.Type != reflect.TypeOf(GenerationID("")) {
+		t.Fatalf("Generation is missing or not a GenerationID: the key table is one install's")
+	}
+	key, ok := typ.FieldByName("Key")
+	if !ok || key.Type != reflect.TypeOf("") {
+		t.Fatalf("Key is missing or not a string")
+	}
+	if _, ok := typ.FieldByName("Session"); ok {
+		t.Fatalf("the params name a session: the caller that needs this op never learned one")
+	}
+}

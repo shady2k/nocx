@@ -30,6 +30,7 @@ func paneConnectionStates() map[string]PaneConnection {
 			ConnectionID:    "conn-1",
 			ConnectionEpoch: epoch,
 			InstanceID:      "instance-1",
+			Helper:          PaneConnectionHelper{State: "starting", Action: "none"},
 			Transport:       PaneConnectionTransport{State: state, StateMs: 10},
 			Attempt:         PaneConnectionAttempt{Shown: "none", Candidate: "none"},
 			ObservedAt:      "2026-11-14T07:00:00Z",
@@ -67,6 +68,8 @@ func paneConnectionStates() map[string]PaneConnection {
 	ended.Transport.Cause = "released"
 
 	plain := base(8, "plain")
+	plain.Transport.Reason = "identity-agent"
+	plain.Helper = PaneConnectionHelper{State: "unavailable", Reason: "plain-ssh", Action: "none"}
 
 	return map[string]PaneConnection{
 		"opening": opening, "waiting_person": waiting, "connected": connected,
@@ -89,6 +92,39 @@ func TestPaneConnectionDTOConformsToContract(t *testing.T) {
 		})
 	}
 
+	t.Run("a failed connection names an unusable trust store with path and line", func(t *testing.T) {
+		p := paneConnectionStates()["failed"]
+		p.Transport.Cause = "known-hosts-invalid"
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts", Line: 2}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid parse")
+
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts"}
+		raw, err = json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid unreadable")
+
+		p.Transport.KnownHosts = nil
+		raw, err = json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		validateJSON(t, schema, raw, "pane.connection DTO known-hosts-invalid fallback")
+	})
+	t.Run("knownHosts is rejected on non-known-hosts-invalid failed causes", func(t *testing.T) {
+		p := paneConnectionStates()["failed"]
+		p.Transport.Cause = "auth-rejected"
+		p.Transport.KnownHosts = &PaneConnectionKnownHosts{Path: "/home/dev/.ssh/known_hosts", Line: 2}
+		raw, _ := json.Marshal(p)
+		if err := validateJSONErr(schema, raw); err == nil {
+			t.Fatal("the schema admitted knownHosts on auth-rejected")
+		}
+	})
 	t.Run("an opening may not carry a cause", func(t *testing.T) {
 		p := paneConnectionStates()["opening"]
 		p.Transport.Cause = "auth-rejected"
@@ -103,6 +139,110 @@ func TestPaneConnectionDTOConformsToContract(t *testing.T) {
 		raw, _ := json.Marshal(p)
 		if err := validateJSONErr(schema, raw); err == nil {
 			t.Fatal("the schema admitted connected without plainShells")
+		}
+	})
+}
+
+// TestPaneConnectionHelperConformsToContract pins the axis this stage adds to
+// every pane (ADR-727g63tr decision 2): the four states, the closed reason set
+// and the one action each admits. The helper object is REQUIRED on every
+// observation, and a shape the schema could not have sent is refused rather
+// than published.
+func TestPaneConnectionHelperConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "pane.connection.schema.json")
+	states := map[string]PaneConnectionHelper{
+		"starting": {State: "starting", Action: "none"},
+		"serving":  {State: "serving", Action: "none"},
+		"paused":   {State: "paused", Reason: "connection", Action: "none"},
+		"mode-raw": {State: "unavailable", Reason: "mode-raw", Action: "host-settings"},
+		"mode-script": {
+			State: "unavailable", Reason: "mode-script", Action: "host-settings",
+		},
+		"helper-lost": {
+			State: "unavailable", Reason: "helper-lost", Action: "refresh",
+		},
+		"helper-lost-frozen": {
+			State: "unavailable", Reason: "helper-lost", Action: "none",
+		},
+		"consent-pending": {
+			State: "unavailable", Reason: "consent-pending", Action: "none",
+		},
+		"consent-denied": {
+			State: "unavailable", Reason: "consent-denied", Action: "none",
+		},
+		"unsupported-platform": {
+			State: "unavailable", Reason: "unsupported-platform", Action: "none",
+		},
+		"install-failed": {
+			State: "unavailable", Reason: "install-failed", Action: "none",
+		},
+		"exec-forbidden": {
+			State: "unavailable", Reason: "exec-forbidden", Action: "none",
+		},
+		"version-mismatch": {
+			State: "unavailable", Reason: "version-mismatch", Action: "none",
+		},
+		"connection": {
+			State: "unavailable", Reason: "connection", Action: "none",
+		},
+	}
+	for name, helper := range states {
+		t.Run(name, func(t *testing.T) {
+			p := paneConnectionStates()["opening"]
+			p.Helper = helper
+			raw, err := json.Marshal(p)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			validateJSON(t, schema, raw, "helper "+name)
+		})
+	}
+
+	t.Run("refresh is offered only for helper-lost", func(t *testing.T) {
+		for _, helper := range []PaneConnectionHelper{
+			{State: "unavailable", Reason: "install-failed", Action: "refresh"},
+			{State: "unavailable", Reason: "mode-raw", Action: "refresh"},
+			{State: "serving", Action: "refresh"},
+			{State: "paused", Reason: "connection", Action: "refresh"},
+		} {
+			p := paneConnectionStates()["opening"]
+			p.Helper = helper
+			raw, _ := json.Marshal(p)
+			if err := validateJSONErr(schema, raw); err == nil {
+				t.Fatalf("the schema admitted refresh on %+v", helper)
+			}
+		}
+	})
+	t.Run("each state carries exactly its own fields", func(t *testing.T) {
+		bad := []PaneConnectionHelper{
+			{State: "starting", Reason: "helper-lost", Action: "none"},
+			{State: "serving", Reason: "connection", Action: "none"},
+			{State: "unavailable", Action: "none"},
+			{State: "paused", Reason: "helper-lost", Action: "none"},
+			{State: "unavailable", Reason: "no-such-reason", Action: "none"},
+			{State: "unavailable", Reason: "mode-raw", Action: "none"},
+			{State: "serving", Action: ""},
+			{State: "", Action: "none"},
+		}
+		for _, helper := range bad {
+			p := paneConnectionStates()["opening"]
+			p.Helper = helper
+			raw, _ := json.Marshal(p)
+			if err := validateJSONErr(schema, raw); err == nil {
+				t.Fatalf("the schema admitted %+v", helper)
+			}
+		}
+	})
+	t.Run("the object is required", func(t *testing.T) {
+		raw, _ := json.Marshal(paneConnectionStates()["opening"])
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		delete(fields, "helper")
+		without, _ := json.Marshal(fields)
+		if err := validateJSONErr(schema, without); err == nil {
+			t.Fatal("the schema admitted a pane.connection with no helper")
 		}
 	})
 }
@@ -260,7 +400,7 @@ func TestPaneCloseRemovesTheBinding(t *testing.T) {
 // the notification tests beside it use.
 func newPaneConnectionServer(t *testing.T) (*WSServer, func()) {
 	t.Helper()
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -297,7 +437,7 @@ func TestShellRetryContractKeepsFailureSeparateFromConnection(t *testing.T) {
 	if validateJSONErr(schema, raw) == nil {
 		t.Fatal("healthy connection offered reconnect without shell failure")
 	}
-	p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault", Data: map[string]any{"reason": "vault-sealed"}}
+	p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault", Data: map[string]any{"reason": "vault-sealed"}, Sequence: 1}
 	raw, _ = json.Marshal(p)
 	validateJSON(t, schema, raw, "connected shell refusal")
 	p.Reconnect.EndsShells = 1
@@ -307,9 +447,43 @@ func TestShellRetryContractKeepsFailureSeparateFromConnection(t *testing.T) {
 	}
 	// A pane-local refusal may persist across a subsequent transport loss.
 	p = paneConnectionStates()["failed"]
-	p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault"}
+	p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault", Sequence: 1}
 	raw, _ = json.Marshal(p)
 	validateJSON(t, schema, raw, "retained shell refusal after transport failure")
+}
+
+// TestTheOpenOrdersNewShellOfferIsAConnectedOffer (design §5.2, nocx-oalo1.8.4).
+//
+// The open order adds exactly one press to a HEALTHY connection: a plain shell
+// whose integrated attempt proved itself behind it offers a new shell over that
+// integration, and the pane's own shell ends with it. Two members make that
+// shape, and the schema admits neither alone — a connected observation with a
+// non-zero offer and no proved candidate is still refused, which is what keeps
+// "a healthy connection's button" meaning one thing.
+func TestTheOpenOrdersNewShellOfferIsAConnectedOffer(t *testing.T) {
+	schema := loadSchema(t, "pane.connection.schema.json")
+	p := paneConnectionStates()["connected"]
+	p.SessionID = ""
+	p.Attempt = PaneConnectionAttempt{Shown: "plain", Candidate: "ready"}
+	p.Reconnect = &PaneConnectionReconnect{EndsShells: 1}
+	raw, _ := json.Marshal(p)
+	validateJSON(t, schema, raw, "the open order's new-shell offer")
+
+	// The candidate has not proved itself yet: nothing to take, nothing to
+	// offer.
+	p.Attempt.Candidate = "trying"
+	raw, _ = json.Marshal(p)
+	if validateJSONErr(schema, raw) == nil {
+		t.Fatal("a connected transport offered a new shell over a candidate still being tried")
+	}
+	// A proved candidate whose press claimed to end no shell is not this offer
+	// either: it opens a shell and the one on screen goes.
+	p.Attempt.Candidate = "ready"
+	p.Reconnect.EndsShells = 0
+	raw, _ = json.Marshal(p)
+	if validateJSONErr(schema, raw) == nil {
+		t.Fatal("the new-shell offer claimed to end no shell")
+	}
 }
 
 func TestShellFailureContractRejectsStrandedOrAdoptedPane(t *testing.T) {
@@ -318,7 +492,7 @@ func TestShellFailureContractRejectsStrandedOrAdoptedPane(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			p := paneConnectionStates()[state]
 			p.SessionID = ""
-			p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault"}
+			p.ShellFailure = &PaneShellFailure{Code: -32001, Message: "Unlock the vault", Sequence: 1}
 			if state == "connected" {
 				raw, _ := json.Marshal(p)
 				if validateJSONErr(schema, raw) == nil {

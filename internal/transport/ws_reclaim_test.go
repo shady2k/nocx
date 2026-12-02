@@ -78,7 +78,12 @@ func openInPaneTapped(t *testing.T, ws *WSServer, conn *websocket.Conn, tap *soc
 // contract.
 func liveSessions(t *testing.T, conn *websocket.Conn, tap *socketTap, id int) (sessionsLiveResult, json.RawMessage) {
 	t.Helper()
-	raw := tapCall(t, conn, tap, id, "sessions.live", map[string]any{})
+	return liveSessionsWithParams(t, conn, tap, id, map[string]any{})
+}
+
+func liveSessionsWithParams(t *testing.T, conn *websocket.Conn, tap *socketTap, id int, params map[string]any) (sessionsLiveResult, json.RawMessage) {
+	t.Helper()
+	raw := tapCall(t, conn, tap, id, "sessions.live", params)
 	var env struct {
 		Result json.RawMessage  `json:"result"`
 		Error  *jsonrpcErrorObj `json:"error"`
@@ -604,6 +609,12 @@ func TestSessionsLive_DTOConformsToContract(t *testing.T) {
 
 	cases := map[string]sessionsLiveResult{
 		"a backend holding nothing": {Sessions: []liveSessionResult{}},
+		"helper upgrade recovery": {
+			Sessions: []liveSessionResult{}, HelperUpdateRecovery: map[string]HelperUpdateRecovery{
+				"confirmed":  {SessionID: "0123456789abcdef0123456789abcdef", Status: "ended"},
+				"unanswered": {SessionID: "0123456789abcdef0123456789abcdee", Status: "pending"},
+			},
+		},
 		"a session bound to a pane": {Sessions: []liveSessionResult{{
 			SessionID:    "0123456789abcdef0123456789abcdef",
 			InstanceID:   "fedcba9876543210fedcba9876543210",
@@ -645,6 +656,29 @@ func TestSessionsLive_OverTheWireConformsToContract(t *testing.T) {
 	// one. The empty answer is where a nil slice would show up.
 	_, empty := liveSessions(t, conn, tap, 1)
 	validateJSON(t, schema, empty, "sessions.live result (nothing held)")
+
+	const sid = "0123456789abcdef0123456789abcdef"
+	status := "pending"
+	ws.SetHelperUpdateRecovery(func(_ context.Context, retry, ack string) map[string]HelperUpdateRecovery {
+		if ack == sid && status == "ended" {
+			return nil
+		}
+		if retry == reclaimPane {
+			status = "ended"
+		}
+		return map[string]HelperUpdateRecovery{reclaimPane: {SessionID: sid, Status: status}}
+	})
+	before, _ := liveSessions(t, conn, tap, 4)
+	fresh, recovered := liveSessionsWithParams(t, conn, tap, 5, map[string]any{"retryHelperUpdatePaneId": reclaimPane})
+	validateJSON(t, schema, recovered, "sessions.live result (helper upgrade recovery retry)")
+	if before.HelperUpdateRecovery[reclaimPane].Status != "pending" ||
+		fresh.HelperUpdateRecovery[reclaimPane] != (HelperUpdateRecovery{SessionID: sid, Status: "ended"}) {
+		t.Fatalf("helper update retry: before = %+v, after = %s", before, recovered)
+	}
+	delivered, _ := liveSessionsWithParams(t, conn, tap, 6, map[string]any{"acknowledgeHelperUpdateSessionId": sid})
+	if len(delivered.HelperUpdateRecovery) != 0 {
+		t.Fatalf("delivered result: %+v", delivered)
+	}
 
 	openInPaneTapped(t, ws, conn, tap, reclaimPane, 2)
 	_, populated := liveSessions(t, conn, tap, 3)

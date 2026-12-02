@@ -120,7 +120,6 @@ func (s *Service) probeOps() []string {
 		proto.OpUnlease,
 		proto.OpUname,
 		proto.OpHome,
-		proto.OpSamplePorts,
 		proto.OpCompletion,
 		proto.OpCommandNames,
 		proto.OpInflate,
@@ -142,7 +141,7 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	if err := validateDestinationAddress(p.Destination); err != nil {
 		return proto.LeaseResult{}, err
 	}
-	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, "", false, 0)
+	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, p.HostKeyFingerprint, false, 0)
 	if err != nil {
 		// THE DIAL'S OWN ANSWER, typed (nocx-1ebrs.18). A lease that failed
 		// because the server refused the credential used to leave here as a
@@ -272,15 +271,6 @@ func (s *Service) home(ctx context.Context, p proto.HomeParams) (proto.HomeResul
 		}
 	}
 	return proto.HomeResult{}, nil
-}
-
-// samplePorts runs one rung of port discovery's ladder, named by the caller.
-func (s *Service) samplePorts(ctx context.Context, p proto.SamplePortsParams) (proto.ProbeExecResult, error) {
-	command, ok := remoteprobe.PortCommand(remoteprobe.PortProbe(p.Probe))
-	if !ok {
-		return proto.ProbeExecResult{}, fmt.Errorf("%w: unknown port probe %q", errBadLeaseParams, p.Probe)
-	}
-	return s.runProbe(ctx, p.Lease, command)
 }
 
 // completion runs the completion probe for one line at one caret.

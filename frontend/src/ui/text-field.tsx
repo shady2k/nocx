@@ -562,3 +562,11 @@ export function TextField(props: TextFieldProps) {
     </div>
   )
 }
+
+/** The kit's input for imperative surfaces with their own label and layout. */
+export function createTextFieldInput(): HTMLInputElement {
+  const input = document.createElement('input')
+  input.className = 'ui-text-field__input'
+  input.type = 'text'
+  return input
+}

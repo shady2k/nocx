@@ -9,6 +9,10 @@
   "properties": {
     "entry": {
       "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/sessionEntry"
+    },
+    "reused": {
+      "type": "boolean",
+      "description": "The session this reply names is the one an idempotency key ALREADY held: the shell ran before this request. Absent means fresh, which is what a helper older than version 41 says by omitting it (nocx-oalo1.8.8)."
     }
   }
 }

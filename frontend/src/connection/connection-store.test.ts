@@ -8,7 +8,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { PaneConnection } from '../generated/pane.connection'
-import { ConnectionStore, parsePaneConnection, type ConnectionSource } from './connection-store'
+import {
+  ConnectionStore,
+  parsePaneConnection,
+  reconnectAsksFirst,
+  type ConnectionSource,
+} from './connection-store'
 
 type Handler = (params: unknown) => void
 
@@ -41,6 +46,7 @@ function observation(over: Partial<PaneConnection> = {}): PaneConnection {
     connectionEpoch: 1,
     generation: 1,
     instanceId: 'instance-1',
+    helper: { state: 'starting', action: 'none' },
     transport: { state: 'opening', stage: 'tcp', stateMs: 1200 },
     attempt: { shown: 'none', candidate: 'none', reason: '' },
     observedAt: '2026-11-14T00:00:00Z',
@@ -115,19 +121,90 @@ describe('parsePaneConnection', () => {
       { state: 'stalled', stateMs: 1, plainShells: 1, lookAnsweredAt: '2026-11-14T00:00:00Z' },
       { state: 'reconnecting', attempt: 3, stateMs: 1 },
       { state: 'failed', cause: 'no-auth-method', stateMs: 1 },
+      // This machine's own trust store, not the host's answer: the renderer
+      // must keep an observation that says so instead of dropping the whole
+      // frame and leaving the head on "Connecting".
+      { state: 'failed', cause: 'known-hosts-invalid', stateMs: 1 },
+      {
+        state: 'failed',
+        cause: 'known-hosts-invalid',
+        knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 7 },
+        stateMs: 1,
+      },
+      {
+        state: 'failed',
+        cause: 'known-hosts-invalid',
+        knownHosts: { path: '/home/dev/.ssh/known_hosts' },
+        stateMs: 1,
+      },
       { state: 'ended', cause: 'silence', stateMs: 1 },
-      { state: 'plain', stateMs: 1 },
+      { state: 'plain', stateMs: 1, reason: 'identity-agent' },
     ]
     for (const transport of branches) {
-      expect(parsePaneConnection(observation({ transport })), transport.state).not.toBeNull()
+      const helper =
+        transport.state === 'plain'
+          ? ({ state: 'unavailable', reason: 'plain-ssh', action: 'none' } as const)
+          : ({ state: 'serving', action: 'none' } as const)
+      expect(
+        parsePaneConnection(observation({ transport, helper })),
+        transport.state,
+      ).not.toBeNull()
+    }
+  })
+
+  it('accepts every helper branch the contract declares', () => {
+    const branches: PaneConnection['helper'][] = [
+      { state: 'starting', action: 'none' },
+      { state: 'serving', action: 'none' },
+      { state: 'paused', reason: 'connection', action: 'none' },
+      { state: 'unavailable', reason: 'mode-raw', action: 'host-settings' },
+      { state: 'unavailable', reason: 'mode-script', action: 'host-settings' },
+      { state: 'unavailable', reason: 'helper-lost', action: 'refresh' },
+      { state: 'unavailable', reason: 'helper-lost', action: 'none' },
+      { state: 'unavailable', reason: 'consent-pending', action: 'none' },
+      { state: 'unavailable', reason: 'install-failed', action: 'none' },
+      { state: 'unavailable', reason: 'version-mismatch', action: 'none' },
+      { state: 'unavailable', reason: 'connection', action: 'none' },
+    ]
+    for (const helper of branches) {
+      expect(parsePaneConnection(observation({ helper })), JSON.stringify(helper)).not.toBeNull()
+    }
+  })
+
+  it('refuses a helper shape the contract could not have sent', () => {
+    const bad: unknown[] = [
+      { state: 'starting', action: 'none', reason: 'connection' },
+      { state: 'serving', action: 'refresh' },
+      { state: 'paused', reason: 'helper-lost', action: 'none' },
+      { state: 'unavailable', action: 'none' },
+      { state: 'unavailable', reason: 'mode-raw', action: 'none' },
+      { state: 'unavailable', reason: 'install-failed', action: 'refresh' },
+      { state: 'unavailable', reason: 'no-such-reason', action: 'none' },
+      { action: 'none' },
+      undefined,
+    ]
+    for (const helper of bad) {
+      expect(parsePaneConnection({ ...observation(), helper }), JSON.stringify(helper)).toBeNull()
     }
   })
 
   it('admits a connected transport whose shell failed with its retry offer', () => {
     const value = observation({
       transport: { state: 'connected', stateMs: 10, plainShells: 0 },
-      shellFailure: { code: -32603, message: 'no builtin' },
+      shellFailure: { code: -32603, sequence: 1, message: 'no builtin', retryable: false },
       reconnect: { endsShells: 0 },
+    })
+    expect(parsePaneConnection(value)).not.toBeNull()
+  })
+
+  // The open order's press (design §5.2, nocx-oalo1.8.4): the connection is
+  // healthy AND the pane's own shell is the one the press ends. Two conditions
+  // make that shape itself, and each one alone is refused below.
+  it('admits the new-shell offer a proved candidate behind a plain shell carries', () => {
+    const value = observation({
+      transport: { state: 'connected', stateMs: 10, plainShells: 1 },
+      attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+      reconnect: { endsShells: 1 },
     })
     expect(parsePaneConnection(value)).not.toBeNull()
   })
@@ -141,6 +218,31 @@ describe('parsePaneConnection', () => {
       observation({
         transport: { state: 'opening', stage: 'tcp', stateMs: 1, cause: 'released' } as never,
       }),
+      // knownHosts is only admitted on known-hosts-invalid with a non-empty path and 1-based line.
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'auth-rejected',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 2 },
+          stateMs: 1,
+        } as never,
+      }),
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '/home/dev/.ssh/known_hosts', line: 0 },
+          stateMs: 1,
+        } as never,
+      }),
+      observation({
+        transport: {
+          state: 'failed',
+          cause: 'known-hosts-invalid',
+          knownHosts: { path: '' },
+          stateMs: 1,
+        } as never,
+      }),
       // A state nobody wrote a branch for.
       observation({ transport: { state: 'half-open', stateMs: 1 } as never }),
       // Fields with no branch of their own.
@@ -152,21 +254,38 @@ describe('parsePaneConnection', () => {
       // failure without an offer, and a failed shell carrying a session id.
       observation({
         transport: { state: 'connected', stateMs: 1, plainShells: 1 },
-        shellFailure: { code: 1, message: 'x' },
+        shellFailure: { code: 1, sequence: 1, message: 'x', retryable: false },
         reconnect: { endsShells: 2 },
       }),
       observation({
         transport: { state: 'connected', stateMs: 1, plainShells: 1 },
-        shellFailure: { code: 1, message: 'x' },
+        shellFailure: { code: 1, sequence: 1, message: 'x', retryable: false },
       }),
       observation({
         transport: { state: 'connected', stateMs: 1, plainShells: 0 },
         sessionId: 's',
-        shellFailure: { code: 1, message: 'x' },
+        shellFailure: { code: 1, sequence: 1, message: 'x', retryable: false },
         reconnect: { endsShells: 0 },
       }),
       // An unknown extra key: additionalProperties is false in the schema.
       { ...observation(), extra: true },
+      // The new-shell offer needs BOTH halves of its shape: a connected
+      // observation with a non-zero offer and no proved candidate behind a
+      // plain shell is not a shape the backend can produce.
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        reconnect: { endsShells: 1 },
+      }),
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+        reconnect: { endsShells: 1 },
+      }),
+      observation({
+        transport: { state: 'connected', stateMs: 1, plainShells: 1 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 0 },
+      }),
     ]
     for (const value of bad) expect(parsePaneConnection(value)).toBeNull()
   })
@@ -278,7 +397,12 @@ describe('ConnectionStore', () => {
       observation({
         connectionEpoch: 2,
         transport: { state: 'connected', stateMs: 500, plainShells: 0 },
-        shellFailure: { code: -32603, message: 'the shell could not start' },
+        shellFailure: {
+          code: -32603,
+          sequence: 1,
+          message: 'the shell could not start',
+          retryable: false,
+        },
         reconnect: { endsShells: 0 },
       }),
     )
@@ -294,5 +418,74 @@ describe('ConnectionStore', () => {
     store.dispose()
     wire.deliver('pane.connection', observation())
     expect(store.current()).toBeNull()
+  })
+})
+
+// Whether a press has to ask (nocx-oalo1.7.3, design §5.4). The rule is about
+// the CONNECTION's own state and its plain-shell count, never about which pane
+// pressed, so it is decided once here from every branch the contract admits.
+describe('reconnectAsksFirst', () => {
+  /** Each transport branch, spelled the way the contract spells it: the wire
+   *  refuses a state carrying another state's fields, and this table is the
+   *  whole set of branches. */
+  const BRANCHES: Array<[string, PaneConnection['transport']]> = [
+    ['opening', { state: 'opening', stage: 'tcp', stateMs: 10 }],
+    ['waiting_person', { state: 'waiting_person', person: 'password', stateMs: 10 }],
+    ['connected', { state: 'connected', stateMs: 10, plainShells: 1 }],
+    ['stalled', { state: 'stalled', stateMs: 45_000, plainShells: 2 }],
+    ['reconnecting', { state: 'reconnecting', attempt: 1, stateMs: 10 }],
+    ['failed', { state: 'failed', cause: 'auth-rejected', stateMs: 10 }],
+    ['ended', { state: 'ended', cause: 'lost-link', stateMs: 10 }],
+    ['plain', { state: 'plain', stateMs: 10, reason: 'user-requested' }],
+  ]
+
+  /** The states whose head line already names what a press ends: the press is
+   *  the answer there, and a dialog would ask a question already on screen. */
+  const ALREADY_SAID = ['stalled', 'reconnecting', 'failed', 'ended']
+
+  it('asks on every state whose line names no count, and never when nothing ends', () => {
+    for (const [state, transport] of BRANCHES) {
+      const asks = (endsShells: number): boolean =>
+        reconnectAsksFirst({ ...observation(), transport, reconnect: { endsShells } })
+      if (ALREADY_SAID.includes(state)) {
+        expect(asks(2), `${state} with 2`).toBe(false)
+      } else {
+        expect(asks(2), `${state} with 2`).toBe(true)
+      }
+      // ZERO IS NOT A QUESTION: a connection carrying only helper-owned work
+      // loses nothing, which is exactly what endsShells 0 says.
+      expect(asks(0), `${state} with 0`).toBe(false)
+    }
+  })
+
+  it('asks about nothing when the backend offers nothing', () => {
+    expect(reconnectAsksFirst(null)).toBe(false)
+    expect(reconnectAsksFirst(observation())).toBe(false)
+  })
+
+  it('reads the same observation the offer comes from', () => {
+    const wire = source()
+    const store = new ConnectionStore(wire, 'pane-1')
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 10, plainShells: 2 },
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 2 },
+      }),
+    )
+    expect(store.offer()).toEqual({ connectionEpoch: 1, endsShells: 2 })
+    expect(store.offerAsksFirst()).toBe(true)
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        transport: { state: 'stalled', stateMs: 45_000, plainShells: 2 },
+        reconnect: { endsShells: 2 },
+      }),
+    )
+    expect(store.offerAsksFirst()).toBe(false)
+    store.dispose()
   })
 })

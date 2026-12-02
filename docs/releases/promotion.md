@@ -28,9 +28,11 @@ nocx-sky-test "$PWD" 'node --test --test-reporter=tap scripts/release/promotion*
    next stable's README and release notes **before** its nightly: the unique
    `**Status:**` line must name `` `vX.Y.Z` `` and link
    `docs/release-notes/vX.Y.Z.md` on that same line. There is no `VERSION` file
-   to edit: the nightly's version is the next patch after the highest stable tag
-   its commit reaches, so prepare the next release's README and notes, merge
-   them, and that nightly already carries `X.Y.Z`.
+   to edit: a nightly's `X.Y` is the open milestone in
+   `.githooks/backlog-gate/config.json` (`v0-9` is `0.9`) and its patch is the
+   next one after the highest stable tag on that line, so open the release's
+   milestone, prepare its README and notes, merge them, and that nightly
+   already carries `X.Y.Z`.
    Dispatch **Nightly** on `main` rather than waiting for its schedule. Wait for
    its verified publication to finish successfully.
 2. Install and try that dated nightly. As the repository owner, dispatch

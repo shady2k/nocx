@@ -39,6 +39,10 @@ type Config struct {
 	// one supervisor's lifetime. A consumer that keeps sequences must fence on
 	// the source or a replacement's first observations look stale.
 	//
+	// Called synchronously on the client reader goroutine, which must not
+	// wait. The callback may only enqueue O(1) work and cancel contexts;
+	// it must not perform RPC, close clients, or wait for remote work.
+	//
 	// Nil is ordinary for a caller that opens no ssh pane and prefers no
 	// parsing cost; the frame is decoded only when the callback exists.
 	OnConnectionEvent func(sourceInstance string, ev proto.ConnectionStateEvent)
@@ -57,6 +61,10 @@ const DefaultSentinelTTL = 5 * time.Second
 // to close (the app's provider closes it); Dial never leaves a goroutine
 // that outlives the lane.
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
+	return dial(ctx, cfg, proto.Version)
+}
+
+func dial(ctx context.Context, cfg Config, protocol string) (*Client, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
@@ -79,6 +87,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		cfg:         cfg,
 		log:         cfg.Log,
 		nonce:       nonce,
+		protocol:    protocol,
 		pending:     make(map[uint64]chan proto.Response),
 		streams:     make(map[uint64]*chunkStream),
 		attachments: make(map[[16]byte]*AttachedSession),
@@ -90,6 +99,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		parkedChannels:  make(map[proto.ChannelID][][]byte),
 		parkedEnds:      make(map[proto.ChannelID]parkedEnd),
 		forwards:        make(map[proto.ForwardID]*Forward),
+		fsWatches:       make(map[string]fsHandler),
 		parkedForwards:  make(map[proto.ForwardID][]proto.ForwardedTCPIPEvent),
 		done:            make(chan struct{}),
 		closed:          make(chan struct{}),
@@ -100,7 +110,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	// deliberately not the parent — the client outlives it by design.
 	c.reverseCtx, c.cancelReverse = context.WithCancel(context.Background())
 
-	hello := proto.Hello{Version: proto.Version, Nonce: nonce, Corr: randomCorr()}
+	hello := proto.Hello{Version: protocol, Nonce: nonce, Corr: randomCorr()}
 	raw, err := json.Marshal(hello)
 	if err != nil {
 		_ = cfg.Exec.Close()
@@ -202,8 +212,8 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 // hello (D5): "nocx-helper <version> ready". Its appearance is the claim
 // "our helper started", and nothing else claims it. It is a line, not a
 // frame, so the handshake scans bytes for it before any framing begins.
-func sentinel() string {
-	return "nocx-helper " + proto.Version + " ready\n"
+func (c *Client) sentinel() string {
+	return "nocx-helper " + c.protocol + " ready\n"
 }
 
 // waitResult is the lane's exit status: the process's own code, or the
@@ -228,10 +238,10 @@ func (c *Client) pump() {
 		if n > 0 {
 			if !handshaken {
 				scan.Write(buf[:n])
-				idx := bytes.Index(scan.Bytes(), []byte(sentinel()))
+				idx := bytes.Index(scan.Bytes(), []byte(c.sentinel()))
 				if idx >= 0 {
 					handshaken = true
-					leftover := append([]byte(nil), scan.Bytes()[idx+len(sentinel()):]...)
+					leftover := append([]byte(nil), scan.Bytes()[idx+len(c.sentinel()):]...)
 					scan.Reset()
 					if ferr := c.decoder.Feed(leftover); ferr != nil {
 						c.handshakeDone(fmt.Errorf("helper: handshake feed: %w", ferr))
@@ -312,7 +322,7 @@ func (c *Client) verifyHelloOK(payload []byte) {
 		c.handshakeDone(fmt.Errorf("%w: nonce mismatch", ErrNotOurHelper))
 		return
 	}
-	if ok.Version != proto.Version {
+	if ok.Version != c.protocol {
 		c.handshakeDone(ErrVersionMismatch)
 		return
 	}

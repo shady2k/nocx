@@ -93,6 +93,69 @@ describe('ToastHost', () => {
   })
 })
 
+// ── One toast per event (nocx-aua3h) ────────────────────────────────────
+//
+// Two reports about the SAME session's lifecycle are not two notifications —
+// the second supersedes the first, and a stack of them makes a person read
+// the history of a state instead of its current value.
+describe('showToast with a key', () => {
+  it('replaces the toast already standing under the same key', () => {
+    showToast({ level: 'warning', message: 'Session is reconnecting', key: 'session-lifecycle:s1' })
+    showToast({ level: 'success', message: 'Session ended', key: 'session-lifecycle:s1' })
+    expect(toasts()).toHaveLength(1)
+    expect(toasts()[0].message).toBe('Session ended')
+  })
+
+  it('leaves other keys, and keyless toasts, alone', () => {
+    showToast({ message: 'ordinary' })
+    showToast({ message: 'first session', key: 'session-lifecycle:s1' })
+    showToast({ message: 'second session', key: 'session-lifecycle:s2' })
+    expect(toasts().map((t) => t.message)).toEqual(['ordinary', 'first session', 'second session'])
+  })
+
+  it('treats an empty key as independent notifications', () => {
+    showToast({ message: 'first', key: '' })
+    showToast({ message: 'second', key: '' })
+    expect(toasts().map((toast) => toast.message)).toEqual(['first', 'second'])
+  })
+
+  it('takes the superseded toast’s timer with it', () => {
+    showToast({ level: 'success', message: 'first', key: 'session-lifecycle:s1' })
+    showToast({ level: 'success', message: 'second', key: 'session-lifecycle:s1' })
+    // The first toast's timer would have dismissed id 1 at 4 s; the store holds
+    // only the second, and it is still there just before its own deadline.
+    vi.advanceTimersByTime(3999)
+    expect(toasts()).toHaveLength(1)
+    expect(toasts()[0].message).toBe('second')
+    vi.advanceTimersByTime(1)
+    expect(toasts()).toHaveLength(0)
+  })
+})
+
+// ── The column sits under the strip (nocx-aua3h) ─────────────────────────
+//
+// Read off the stylesheet SOURCE for the same reason the rail assertions
+// below do: jsdom loads no CSS, so only the rule itself can be checked.
+describe('the notification area sits under the tab strip', () => {
+  const CSS = readFileSync('src/styles/components/toast.css', 'utf8')
+
+  const host = (): string => {
+    const open = CSS.indexOf('.ui-toast-host')
+    return CSS.slice(CSS.indexOf('{', open) + 1, CSS.indexOf('}', open))
+  }
+
+  it('anchors to the top, clear of the strip, and not to the bottom', () => {
+    expect(host()).toMatch(/top:\s*calc\(var\(--tab-height\)\s*\+\s*var\(--space-3\)\)/)
+    expect(host()).toMatch(/bottom:\s*auto/)
+  })
+
+  it('has one fixed column width instead of hugging each message', () => {
+    expect(host()).toMatch(
+      /width:\s*min\(380px,\s*calc\(100vw - var\(--activity-bar-width\) - var\(--space-8\)\)\)/,
+    )
+  })
+})
+
 // ── The notification area clears the activity bar (nocx-u5zoc) ────────────
 //
 // The host is fixed to the viewport's bottom-right corner. Once the activity

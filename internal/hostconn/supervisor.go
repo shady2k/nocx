@@ -13,6 +13,7 @@ package hostconn
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,10 @@ type Plan struct {
 	Carrier  string
 	Key      Key
 	Material any
+	// Admit checks this caller's admission before a lease is issued. It runs
+	// under the supervisor mutex and must be pure and nonblocking. A refusal
+	// leaves the connection and the admitted holders' plan unchanged.
+	Admit func(Link) error
 	// Holds is what the holder that is acquiring declares about itself — a
 	// plain shell or nothing. The supervisor counts it, because nobody else
 	// can: the closing policy may not end a shell that would die with the
@@ -101,6 +106,29 @@ type Facts struct {
 	// reader can refuse an observation older than the last one it applied.
 	Key Key
 	Seq uint64
+	// Generation is which LINK this observation is about: a monotonic
+	// identifier of the transport, not a count of links.
+	//
+	// It moves when a link is admitted and again when that link is retired or
+	// detached, so consecutive links do not have consecutive numbers — the
+	// first link is 1, its retirement 2, the second link 3 — and an observation
+	// taken while there is no link carries the number the retirement produced.
+	// Zero means no link has ever existed for this connection. Fences compare
+	// numbers (`!=`, `<`); a value is never an index.
+	//
+	// IT IS ON THE OBSERVATION AND NOT DERIVED FROM THE TRANSITIONS, and that is
+	// the whole of why it exists: a reader is handed the newest observation and
+	// nothing else, so a `reconnecting` that was followed by `connected` before
+	// it read arrives as one `connected` — the same fact whether the transport
+	// survived the stall or was replaced under it. A coordinator that must drop
+	// what belongs to a link it has lost (a far helper's answer, an attempt's
+	// result) needs the number the answer was taken against, and only the party
+	// holding the link can say it.
+	//
+	// It moves when a link is retired and when a new one is admitted, and it
+	// stands still for every other transition: a stall and its recovery are one
+	// transport.
+	Generation uint64
 	// State is the machine's point, with an empty Opening stage resolved to
 	// the first stage an attempt reaches.
 	State State
@@ -115,6 +143,19 @@ type Facts struct {
 	// PlainShells is how many shells would end if this connection closed: its
 	// own and those on every connection dialled through it.
 	PlainShells int
+	// ShellReady reports whether this link has an accepted interactive shell
+	// channel. Unlike PlainShells, it excludes pending opens and jump riders.
+	ShellReady bool
+	// HostKeyFingerprint is the SHA256 fingerprint of the host key the CURRENT
+	// link was verified against, empty while there is no link.
+	//
+	// It rides the facts because a coordinator that restarts must rebuild what
+	// it keeps per connection — the host's mode and the person's consent are
+	// both keyed by this value (ADR-0034, ADR-727g63tr) — and because the
+	// supervisor's link is the only place a verified key exists at all. It
+	// names the machine, never a secret: a fingerprint is what the server
+	// publishes in its own handshake.
+	HostKeyFingerprint string
 	// Measured reports whether a probe has answered on this connection, and
 	// RoundTrip and Slow are that measurement and its grade.
 	Measured  bool
@@ -227,7 +268,11 @@ func (s *Supervisor) factsLocked() Facts {
 		// is a shape the wire does not admit.
 		state.Stage = StageResolve
 	}
-	f := Facts{Key: s.key, Seq: s.seq, State: state, PlainShells: s.plainShellsLocked()}
+	f := Facts{
+		Key: s.key, Seq: s.seq, Generation: s.generation, State: state,
+		PlainShells: s.plainShellsLocked(), HostKeyFingerprint: s.hostKeyFingerprintLocked(),
+		ShellReady: s.live != nil && s.live.readyShells > 0,
+	}
 	if s.stateSince != 0 {
 		f.StateFor = time.Duration(now - s.stateSince)
 	}
@@ -237,6 +282,37 @@ func (s *Supervisor) factsLocked() Facts {
 	}
 	f.Measured, f.RoundTrip, f.Slow = s.haveObs, s.lastObs.RoundTrip, s.slow
 	return f
+}
+
+// hostKeyFingerprintLocked is the key the current link was verified against.
+//
+// THE FINGERPRINT IS THE LINK'S AND NOT THE SUPERVISOR'S, so it is read off the
+// link rather than stored: a carrier that has no host key (an in-memory one in a
+// test) says nothing, and a link that is being replaced must not keep vouching
+// for the key of the transport it replaced. The capability is asserted rather
+// than declared on Link because not every carrier has a host key at all — a
+// plain `ssh` process, or the harness's memory link — and a Link method every
+// implementation must answer with "" would be a vocabulary for an absence.
+//
+// Called with the mutex held.
+func (s *Supervisor) hostKeyFingerprintLocked() string {
+	if s.live == nil {
+		return ""
+	}
+	if fingerprinted, ok := s.live.link.(interface{ HostKeyFingerprint() string }); ok {
+		return fingerprinted.HostKeyFingerprint()
+	}
+	return ""
+}
+
+// Facts answers the connection's current observation. It is the same value a
+// subscription is handed, without holding one — the reader here is a
+// coordinator rebuilding its entries from the connection table rather than
+// waiting for something to change (nocx-oalo1.6.2).
+func (s *Supervisor) Facts() Facts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.factsLocked()
 }
 
 // lookAnswered records that a look-only dial answered, for the stall in
@@ -266,6 +342,12 @@ type Manager struct {
 	attempt AttemptRunner
 	mu      sync.Mutex
 	sups    map[Key]*Supervisor
+	// allWatchers are the readers of the WHOLE table — the coordinator that
+	// asked for every connection (nocx-oalo1.6.2). They are here rather than in
+	// a second registry because the supervisor table is the connection table:
+	// one map, one place a new connection must be announced, and no way for the
+	// two to disagree about which connections exist.
+	allWatchers map[*connectionsWatcher]struct{}
 }
 
 // Option configures a Manager.
@@ -371,16 +453,148 @@ func (m *Manager) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 // why it outlives every transport the key ever carried.
 func (m *Manager) Supervisor(key Key) *Supervisor {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	sup := m.sups[key]
-	if sup == nil {
-		sup = &Supervisor{
-			key: key, carrier: m.carrier, log: m.log, clock: m.clock, mgr: m,
-			changed: make(chan struct{}), attemptRunner: m.attempt,
-		}
-		m.sups[key] = sup
+	if sup != nil {
+		m.mu.Unlock()
+		return sup
+	}
+	sup = &Supervisor{
+		key: key, carrier: m.carrier, log: m.log, clock: m.clock, mgr: m,
+		changed: make(chan struct{}), attemptRunner: m.attempt,
+	}
+	m.sups[key] = sup
+	watchers := make([]*connectionsWatcher, 0, len(m.allWatchers))
+	for w := range m.allWatchers {
+		watchers = append(watchers, w)
+	}
+	m.mu.Unlock()
+	// OUTSIDE THE MANAGER'S MUTEX, because the subscription delivers the new
+	// connection's current observation on the spot and the reader it delivers to
+	// is free to come back here — a dial that answers its first stage by asking
+	// another connection's supervisor would otherwise deadlock the registry.
+	for _, w := range watchers {
+		w.attach(sup)
 	}
 	return sup
+}
+
+// Supervisors answers every connection this manager holds, one entry per
+// supervisor, in a stable order (by the connection's public id).
+//
+// IT IS THE CONNECTION TABLE, which is the supervisor's and not the pool's: a
+// pool entry exists only while it carries a transport, and what a coordinator
+// that restarts must learn about is exactly the connections that exist without
+// one of its panes (design §5.10, scenario 7). The order is the id's so two
+// answers to the same question are the same document.
+//
+// THE TABLE IS NEVER PRUNED, so this answers every connection this manager has
+// ever created and not only the ones it holds now. A supervisor outlives its
+// transport by design, and one is created the first time a key is named — by
+// the `connection` op, by `disconnect`, by `reconnect`, by a watch. Entries
+// therefore include connections in `ended`, ones whose last link failed, and
+// ones that never dialled at all; a reader that may act on a connection reads
+// its State (and, on the wire, its `generation`) before it decides anything.
+func (m *Manager) Supervisors() []*Supervisor {
+	m.mu.Lock()
+	out := make([]*Supervisor, 0, len(m.sups))
+	for _, sup := range m.sups {
+		out = append(out, sup)
+	}
+	m.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].key.ID() < out[j].key.ID() })
+	return out
+}
+
+// WatchConnections registers fn for every connection this manager holds and for
+// every one it creates afterwards, delivering each existing connection's
+// current observation before it returns.
+//
+// IT IS ONE SUBSCRIPTION FOR THE WHOLE TABLE, and the delivery is per connection
+// on that connection's own goroutine — the same path Watch gives a pane — so a
+// slow reader of one connection does not delay the others and the supervisor is
+// never called under the manager's mutex. The barrier is Watch's own: after
+// WatchConnections returns, the reader has the state every connection is in,
+// which is what lets the op that asks for this answer the list it just
+// subscribed to from the same facts.
+func (m *Manager) WatchConnections(fn func(Facts)) (stop func()) {
+	if fn == nil {
+		return func() {}
+	}
+	w := &connectionsWatcher{fn: fn, subs: make(map[*Supervisor]func())}
+	m.mu.Lock()
+	if m.allWatchers == nil {
+		m.allWatchers = make(map[*connectionsWatcher]struct{})
+	}
+	m.allWatchers[w] = struct{}{}
+	current := make([]*Supervisor, 0, len(m.sups))
+	for _, sup := range m.sups {
+		current = append(current, sup)
+	}
+	m.mu.Unlock()
+	for _, sup := range current {
+		w.attach(sup)
+	}
+	return func() {
+		m.mu.Lock()
+		delete(m.allWatchers, w)
+		m.mu.Unlock()
+		w.stop()
+	}
+}
+
+// connectionsWatcher is one reader of the whole table. attach is idempotent per
+// supervisor, and a stop that races an attachment ends the subscription it just
+// installed rather than leaving it behind.
+type connectionsWatcher struct {
+	mu   sync.Mutex
+	fn   func(Facts)
+	subs map[*Supervisor]func()
+	done bool
+}
+
+func (w *connectionsWatcher) attach(sup *Supervisor) {
+	w.mu.Lock()
+	if w.done {
+		w.mu.Unlock()
+		return
+	}
+	if _, ok := w.subs[sup]; ok {
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+	// Watch delivers the current observation synchronously, so this must be
+	// called with no lock held: the reader runs here.
+	leave := sup.Watch(func(f Facts) {
+		w.mu.Lock()
+		done := w.done
+		w.mu.Unlock()
+		if !done {
+			w.fn(f)
+		}
+	})
+	w.mu.Lock()
+	if w.done {
+		w.mu.Unlock()
+		leave()
+		return
+	}
+	w.subs[sup] = leave
+	w.mu.Unlock()
+}
+
+func (w *connectionsWatcher) stop() {
+	w.mu.Lock()
+	w.done = true
+	leaves := make([]func(), 0, len(w.subs))
+	for _, leave := range w.subs {
+		leaves = append(leaves, leave)
+	}
+	w.subs = map[*Supervisor]func(){}
+	w.mu.Unlock()
+	for _, leave := range leaves {
+		leave()
+	}
 }
 
 // Supervisor is one connection's life and state.
@@ -471,6 +685,7 @@ type live struct {
 	link        Link
 	holders     int
 	plainShells int
+	readyShells int
 	route       []Key
 	// rideHops are the hops this GENERATION holds a rider on, and ridden is
 	// how many plain shells this generation contributes to them. Rider
@@ -509,6 +724,13 @@ type live struct {
 	// about the call, not about which goroutine the scheduler ran.
 	answerMu sync.Mutex
 	answer   probeAnswer
+	// answeredAt is the clock reading at which the last answer was recorded:
+	// the moment the far side's call returned, as the connection's clock reads
+	// it. A wake's evidence is decided on it (nocx-oalo1.6.15): the guard's
+	// loop can reach a wake edge after the answer to the probe that edge was
+	// waiting on has already come back, and the answer's own moment is what
+	// says whether it is newer than the signal.
+	answeredAt monoclock.Nanos
 	// answerNo is the number of the last probe begun; guarded by answerMu.
 	answerNo uint64
 	// ready is poked whenever an answer is recorded, so the guard's select
@@ -578,8 +800,9 @@ func (l *live) beginProbe() uint64 {
 
 // recordAnswer is the far side's call returning. It runs BEFORE anything else
 // the probe's goroutine does, under the lock the guard judges the deadline
-// under.
-func (l *live) recordAnswer(seq uint64, roundTrip time.Duration, err error) {
+// under; `at` is the clock's reading at the return, which is what a wake
+// compares its own moment with.
+func (l *live) recordAnswer(seq uint64, at monoclock.Nanos, roundTrip time.Duration, err error) {
 	l.answerMu.Lock()
 	// A FENCED CONNECTION HAS DECIDED (nocx-oalo1.4.3): the connection is being
 	// closed for its silence, and the answer to a probe sent before that fence
@@ -594,12 +817,23 @@ func (l *live) recordAnswer(seq uint64, roundTrip time.Duration, err error) {
 		l.answer.returned = true
 		l.answer.roundTrip = roundTrip
 		l.answer.err = err
+		l.answeredAt = at
 	}
 	l.answerMu.Unlock()
 	select {
 	case l.ready <- struct{}{}:
 	default:
 	}
+}
+
+// answeredAtOrAfter reports whether the far side's last answer was recorded at
+// or after `at` — the moment a wake signal was given, as the connection's clock
+// reads it. It is the wake's own question: "has this connection proved itself
+// since the signal?", which the order of two channel reads cannot answer.
+func (l *live) answeredAtOrAfter(at monoclock.Nanos) bool {
+	l.answerMu.Lock()
+	defer l.answerMu.Unlock()
+	return l.answeredAt != 0 && l.answeredAt >= at
 }
 
 // takeAnswer answers one probe's recorded answer, once. The second result is
@@ -677,9 +911,6 @@ const maxSteps = 32
 // exist: before the first call there is a supervisor and no connection, which
 // is the state a person is in while the first dial runs.
 func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
-	s.mu.Lock()
-	s.plan, s.planContext = plan, context.WithoutCancel(ctx)
-	s.mu.Unlock()
 	for {
 		var (
 			fenced   chan struct{}
@@ -736,11 +967,15 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 					// or the caller's deadline.
 					changed = s.changed
 				} else {
-					// A HOLDER THAT STATES A CADENCE REACHES THE ONE PROBER
-					// (design §5.3). The shipped open order dials through the
-					// shell-integration publish before the shell exists, so the
-					// profile's number arrives second — and it is the shell's,
-					// the one a person set.
+					if plan.Admit != nil {
+						if err := plan.Admit(l.link); err != nil {
+							s.mu.Unlock()
+							return nil, err
+						}
+					}
+					// The reconnect plan belongs to an admitted holder from this
+					// lease's issue until the next lease is issued.
+					s.plan, s.planContext = plan, context.WithoutCancel(ctx)
 					l.adoptInterval(plan.ProbeInterval)
 					l.holders++
 					if plan.Holds&HoldsPlainShell != 0 {
@@ -787,6 +1022,8 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 		}
 		flight := make(chan struct{})
 		s.dialing = flight
+		beforeState, beforeSince, beforeLook := s.state, s.stateSince, s.lookAnsweredAt
+		beforeSteps := append([]Step(nil), s.steps...)
 		s.beginAttempt()
 		dialStarted := s.clock.Now()
 		s.mu.Unlock()
@@ -805,9 +1042,15 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 		}
 
 		s.mu.Lock()
-		s.dialing = nil
-		close(flight)
 		if err != nil {
+			// Before the first lease, the first failed dial owns recovery.
+			// Once a lease is issued, only another admitted holder may
+			// replace its reconnect plan.
+			if s.planContext == nil {
+				s.plan, s.planContext = plan, context.WithoutCancel(ctx)
+			}
+			s.dialing = nil
+			close(flight)
 			// The carrier has already said what kind of failure this was
 			// through the sink (refused, waiting for a person, or lost); a
 			// carrier that said nothing leaves the attempt where its last stage
@@ -816,6 +1059,27 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 			s.mu.Unlock()
 			return nil, err
 		}
+		if plan.Admit != nil {
+			if err := plan.Admit(link); err != nil {
+				s.state, s.stateSince, s.lookAnsweredAt = beforeState, beforeSince, beforeLook
+				s.steps = beforeSteps
+				close(s.changed)
+				s.changed = make(chan struct{})
+				s.notifyLocked()
+				s.mu.Unlock()
+				// Keep the dial fenced until the unowned pool reference is
+				// closed, so another acquire cannot join it during teardown.
+				_ = link.Close()
+				s.mu.Lock()
+				s.dialing = nil
+				close(flight)
+				s.mu.Unlock()
+				return nil, err
+			}
+		}
+		s.dialing = nil
+		close(flight)
+		s.plan, s.planContext = plan, context.WithoutCancel(ctx)
 		live := &live{
 			link: link, holders: 1, route: plan.Route, rideHops: plan.Route,
 			stop:        make(chan struct{}),
@@ -838,7 +1102,7 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 		}
 		// AN EDGE THAT ARRIVED WHILE THIS CONNECTION WAS BEING DIALED IS NOT
 		// LOST (design §5.3): a wake makes it prove itself at once, with the
-		// wake's own five seconds; a sleep with no later wake publishes the
+		// wake probe's own deadline; a sleep with no later wake publishes the
 		// connection suspended, so it asks a sleeping machine nothing.
 		if s.wakeAt != 0 && s.wakeAt >= dialStarted && s.wakeAt >= s.sleepAt {
 			live.initialWoke = s.wakeAt
@@ -1039,6 +1303,8 @@ func (s *Supervisor) release(lease *Lease) {
 		held.plainShells--
 		s.rideLocked(held, -1)
 	}
+	lease.released = true
+	s.setShellReadyLocked(lease, false)
 	delete(held.observers, lease)
 	last = held.holders == 0
 	if last && s.live == held && !held.closing.Load() && s.retained > 0 {
@@ -1343,6 +1609,37 @@ type Lease struct {
 	link  Link
 	holds Holds
 	once  sync.Once
+	// Guarded by sup.mu; these facts belong only to the lease's own link.
+	shellReady bool
+	released   bool
+}
+
+// SetShellReady records whether the server has accepted this lease's shell
+// or exec request and the channel remains open. The protection against
+// losing a plain shell begins at acquire and is not changed by readiness.
+func (l *Lease) SetShellReady(ready bool) {
+	s := l.sup
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !l.released && l.holds&HoldsPlainShell != 0 && (!ready || !l.held.closing.Load()) {
+		s.setShellReadyLocked(l, ready)
+	}
+}
+
+func (s *Supervisor) setShellReadyLocked(l *Lease, ready bool) {
+	if l.shellReady == ready {
+		return
+	}
+	l.shellReady = ready
+	hadShell := l.held.readyShells > 0
+	if ready {
+		l.held.readyShells++
+	} else {
+		l.held.readyShells--
+	}
+	if s.live == l.held && hadShell != (l.held.readyShells > 0) {
+		s.notifyLocked()
+	}
 }
 
 // Link is the connection this lease rides.

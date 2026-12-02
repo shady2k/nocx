@@ -7,11 +7,16 @@ package panedriver_test
 // the two refusals that keep a pane's state from moving backwards.
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
+	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -94,6 +99,38 @@ func TestABindTellsThePaneTheStateItsConnectionIsAlreadyIn(t *testing.T) {
 	}
 	if snap.ObservedAt.IsZero() {
 		t.Fatal("observedAt is zero")
+	}
+}
+
+func TestConnectionIDReadsTheLivePaneBinding(t *testing.T) {
+	d, _ := newDriver(t)
+	if id, ok := d.ConnectionID("pane"); ok || id != "" {
+		t.Fatalf("unbound = %q, %v", id, ok)
+	}
+	d.Bind("pane", "conn-a")
+	if id, ok := d.ConnectionID("pane"); !ok || id != "conn-a" {
+		t.Fatalf("bound = %q, %v", id, ok)
+	}
+	d.Unbind("pane")
+	if id, ok := d.ConnectionID("pane"); ok || id != "" {
+		t.Fatalf("unbound after close = %q, %v", id, ok)
+	}
+}
+
+func TestSessionConnectionIDRejectsAnOldShellOnAReboundPane(t *testing.T) {
+	d, _ := newDriver(t)
+	first := d.Bind("pane", "conn-a")
+	d.AdoptSession("pane", "conn-a", "first", "instance-1", first)
+	if id, ok := d.SessionConnectionID("pane", "first"); !ok || id != "conn-a" {
+		t.Fatalf("adopted shell = %q, %v", id, ok)
+	}
+	second := d.Bind("pane", "conn-b")
+	d.AdoptSession("pane", "conn-b", "second", "instance-1", second)
+	if id, ok := d.SessionConnectionID("pane", "first"); ok || id != "" {
+		t.Fatalf("old shell reached %q, %v after rebind", id, ok)
+	}
+	if id, ok := d.SessionConnectionID("pane", "second"); !ok || id != "conn-b" {
+		t.Fatalf("replacement shell = %q, %v", id, ok)
 	}
 }
 
@@ -326,7 +363,7 @@ func TestFailOpeningSettlesOnlyTheProvisionalBinding(t *testing.T) {
 	if snap := out.last(); snap.Transport.State != proto.ConnectionOpening {
 		t.Fatalf("provisional bind published %+v", snap.Transport)
 	}
-	d.FailOpening("pane-1", generation)
+	d.FailOpening("pane-1", generation, nil)
 	snap := out.last()
 	if snap.Transport.State != proto.ConnectionEnded || snap.Transport.Cause != "lost-link" {
 		t.Fatalf("settle published %+v, want ended/lost-link", snap.Transport)
@@ -339,9 +376,53 @@ func TestFailOpeningSettlesOnlyTheProvisionalBinding(t *testing.T) {
 	// supervisor's to report and this must not overwrite it.
 	before := len(out.all())
 	d.Bind("pane-1", "conn-a")
-	d.FailOpening("pane-1", generation)
+	d.FailOpening("pane-1", generation, nil)
 	if got := len(out.all()); got != before+1 {
 		t.Fatalf("settling a real binding published %d extra notification(s)", got-before-1)
+	}
+}
+
+// TestAHostThatRefusedEveryChannelSaysSoAndOffersTheOpenAgain — the state
+// design §5.2 names `failed(no-channel)`: the far side granted no session
+// channel at all, so there is no shell and nothing to claim on the connection;
+// the server's refusal is the reason, and the pane's way out is its own open
+// run again (nocx-oalo1.8.8).
+func TestAHostThatRefusedEveryChannelSaysSoAndOffersTheOpenAgain(t *testing.T) {
+	d, out := newDriver(t)
+	generation := d.Bind("pane-1", "pending:pane-1")
+	refusal := errors.New("open failed: administratively prohibited")
+	d.FailOpening("pane-1", generation, &panedriver.NoChannelError{Refusal: refusal})
+
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("settled as %+v, want failed/%s — a bare ended/lost-link is not what a person "+
+			"whose host refused every channel is owed", snap.Transport, panedriver.CauseNoChannel)
+	}
+	if snap.Reconnect == nil {
+		t.Fatal("failed(no-channel) offered no Reconnect: the state exists for that one action")
+	}
+	if !snap.Reconnect.Reopens {
+		t.Fatalf("the offer is %+v; pressing it would ask a supervisor for a connection that "+
+			"never carried a shell — it has to be the pane's own open again", snap.Reconnect)
+	}
+	if snap.Attempt.Reason != "" {
+		// The order writes the reason on its own attempt frame; the driver does
+		// not invent a second sentence for the same fact.
+		t.Fatalf("the driver invented an attempt reason %q; the order's frame owns that sentence",
+			snap.Attempt.Reason)
+	}
+}
+
+// TestAFailedOpeningForAnyOtherReasonKeepsItsOwnEnding — the pair above: the
+// no-channel state is not a general relabelling of a failed open. A spawn that
+// never reached the far side is still ended/lost-link, and its press is not the
+// pane's open.
+func TestAFailedOpeningForAnyOtherReasonKeepsItsOwnEnding(t *testing.T) {
+	d, out := newDriver(t)
+	generation := d.Bind("pane-1", "pending:pane-1")
+	d.FailOpening("pane-1", generation, errors.New("the helper did not answer"))
+	if snap := out.last(); snap.Transport.State != proto.ConnectionEnded || snap.Transport.Cause != "lost-link" {
+		t.Fatalf("a helper that never answered settled as %+v, want ended/lost-link", snap.Transport)
 	}
 }
 
@@ -387,6 +468,24 @@ func TestTheStateCarriesTheMeasurements(t *testing.T) {
 	}
 	if snap.Quality == nil || snap.Quality.RoundTripMs != 600 || !snap.Quality.Slow {
 		t.Fatalf("quality = %+v, want 600ms slow", snap.Quality)
+	}
+}
+
+// TestAnUnusableKnownHostsStoreIsDrawnAsAFailure: the cause a person must see
+// is the one this side of the connection owns, and a driver that refused it
+// would drop every frame and leave the head claiming it was still opening.
+func TestAnUnusableKnownHostsStoreIsDrawnAsAFailure(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+	apply(d, proto.ConnectionStateEvent{
+		ConnectionID: "conn-a", Seq: 1, State: proto.ConnectionFailed,
+		Cause: "known-hosts-invalid", StateMs: 5,
+	})
+	waittest.WaitFor(t, "the failure observation", func() bool {
+		return out.last().Transport.State == proto.ConnectionFailed
+	})
+	if got := out.last().Transport.Cause; got != "known-hosts-invalid" {
+		t.Fatalf("cause = %q, want known-hosts-invalid", got)
 	}
 }
 
@@ -491,12 +590,631 @@ func TestOlderOpeningFailureCannotSettleNewerOpening(t *testing.T) {
 	older := d.Bind("pane-1", "pending:pane-1")
 	newer := d.Bind("pane-1", "pending:pane-1")
 	before := len(out.all())
-	d.FailOpening("pane-1", older)
+	d.FailOpening("pane-1", older, nil)
 	if len(out.all()) != before {
 		t.Fatal("stale failure settled newer opening")
 	}
-	d.FailOpening("pane-1", newer)
+	d.FailOpening("pane-1", newer, nil)
 	if out.last().Transport.State != proto.ConnectionEnded {
 		t.Fatal("current failure did not settle opening")
+	}
+}
+
+// ── the far helper's axis on the connection ────────────────────────────────
+
+// helperAxisAhead is what a source answers before anything has been decided.
+func helperAxisAhead(connectionID string) panedriver.Helper {
+	return panedriver.Helper{State: panedriver.HelperStarting, Action: panedriver.HelperActionNone}
+}
+
+// fakeHelper is the axis source a test drives: it holds one status per
+// connection and reports every later write to its watchers, which is exactly
+// the contract internal/farhelper.Registry offers.
+type fakeHelper struct {
+	mu       sync.Mutex
+	axes     map[string]panedriver.Helper
+	watchers map[uint64]func(string, panedriver.Helper)
+	next     uint64
+	asks     []string
+	refresh  error
+}
+
+func newFakeHelper() *fakeHelper {
+	return &fakeHelper{
+		axes:     make(map[string]panedriver.Helper),
+		watchers: make(map[uint64]func(string, panedriver.Helper)),
+	}
+}
+
+func (f *fakeHelper) Axis(connectionID string) (panedriver.Helper, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	helper, ok := f.axes[connectionID]
+	return helper, ok
+}
+
+func (f *fakeHelper) Watch(fn func(string, panedriver.Helper)) func() {
+	f.mu.Lock()
+	f.next++
+	id := f.next
+	f.watchers[id] = fn
+	f.mu.Unlock()
+	return func() {
+		f.mu.Lock()
+		delete(f.watchers, id)
+		f.mu.Unlock()
+	}
+}
+
+func (f *fakeHelper) Refresh(_ context.Context, connectionID string) error {
+	f.mu.Lock()
+	f.asks = append(f.asks, connectionID)
+	err := f.refresh
+	f.mu.Unlock()
+	return err
+}
+
+// put stores a status and reports it, exactly as a registry publish does.
+func (f *fakeHelper) put(connectionID string, helper panedriver.Helper) {
+	f.mu.Lock()
+	f.axes[connectionID] = helper
+	watchers := make([]func(string, panedriver.Helper), 0, len(f.watchers))
+	for _, watcher := range f.watchers {
+		watchers = append(watchers, watcher)
+	}
+	f.mu.Unlock()
+	for _, watcher := range watchers {
+		watcher(connectionID, helper)
+	}
+}
+
+func (f *fakeHelper) refreshAsks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asks...)
+}
+
+// TestAPaneIsToldTheHelperAxisTheConnectionHas: the helper member is required on
+// every pane.connection, so a pane bound before anybody decided must carry the
+// axis's own starting state rather than an absent object.
+func TestAPaneIsToldTheHelperAxisTheConnectionHas(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	source.put("conn-a", panedriver.Helper{
+		State: panedriver.HelperUnavailable, Reason: "mode-raw", Action: panedriver.HelperActionHostSettings,
+	})
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+
+	snap := out.last()
+	if snap.Helper.State != panedriver.HelperUnavailable ||
+		snap.Helper.Reason != "mode-raw" ||
+		snap.Helper.Action != panedriver.HelperActionHostSettings {
+		t.Fatalf("helper = %+v, want unavailable(mode-raw, host-settings)", snap.Helper)
+	}
+}
+
+func TestAPaneWithNoHelperSourceStillCarriesAStartingAxis(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+	snap := out.last()
+	if snap.Helper != helperAxisAhead("conn-a") {
+		t.Fatalf("helper = %+v, want starting/none", snap.Helper)
+	}
+}
+
+// TestAnAxisChangeReachesEveryPaneOnTheConnection: the axis is the
+// connection's, so one helper-lost is one observation per pane riding it and
+// none for a pane on another connection. Every one of them gets its own epoch.
+func TestAnAxisChangeReachesEveryPaneOnTheConnection(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+	d.Bind("pane-2", "conn-a")
+	d.Bind("pane-3", "conn-b")
+	first := map[string]uint64{}
+	for _, snap := range out.all() {
+		first[snap.PaneID] = snap.ConnectionEpoch
+	}
+	before := len(out.all())
+
+	lost := panedriver.Helper{
+		State: panedriver.HelperUnavailable, Reason: "helper-lost", Action: panedriver.HelperActionRefresh,
+	}
+	source.put("conn-a", lost)
+
+	fresh := out.all()[before:]
+	if len(fresh) != 2 {
+		t.Fatalf("%d snapshot(s) after one axis change, want two panes", len(fresh))
+	}
+	seen := map[string]bool{}
+	for _, snap := range fresh {
+		seen[snap.PaneID] = true
+		if snap.Helper != lost {
+			t.Fatalf("pane %s helper = %+v, want %+v", snap.PaneID, snap.Helper, lost)
+		}
+		if snap.ConnectionEpoch <= first[snap.PaneID] {
+			t.Fatalf("pane %s epoch = %d, want newer than %d", snap.PaneID, snap.ConnectionEpoch, first[snap.PaneID])
+		}
+	}
+	if !seen["pane-1"] || !seen["pane-2"] || seen["pane-3"] {
+		t.Fatalf("axis change reached %v, want pane-1 and pane-2 only", seen)
+	}
+}
+
+// TestAPaneBoundBeforeTheSourceIsToldOnceItArrives: the source is installed
+// after a pane can already exist — in the composition root it is not, but the
+// interface does not require the order, and a pane left at `starting` for ever
+// would be a fact nobody published.
+func TestAPaneBoundBeforeTheSourceIsToldOnceItArrives(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+	if out.last().Helper.State != panedriver.HelperStarting {
+		t.Fatalf("bind without a source = %+v, want starting", out.last().Helper)
+	}
+	source := newFakeHelper()
+	serving := panedriver.Helper{State: panedriver.HelperServing, Action: panedriver.HelperActionNone}
+	source.axes["conn-a"] = serving
+	d.SetHelperSource(source)
+	if got := out.last().Helper; got != serving {
+		t.Fatalf("after the source arrived = %+v, want %+v", got, serving)
+	}
+}
+
+// TestAnUnchangedAxisCostsNoFrame: a status that is already what the pane was
+// told is not an observation.
+func TestAnUnchangedAxisCostsNoFrame(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	serving := panedriver.Helper{State: panedriver.HelperServing, Action: panedriver.HelperActionNone}
+	source.put("conn-a", serving)
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+	before := len(out.all())
+
+	source.put("conn-a", serving)
+	if got := len(out.all()); got != before {
+		t.Fatalf("%d snapshot(s) for an unchanged axis, want %d", got, before)
+	}
+}
+
+// TestRefreshIsOfferedOnlyForHelperLost is the action's own rule
+// (ADR-727g63tr decision 2): refresh redials a helper that was serving and is
+// gone, and it is never offered for an absent decision.
+func TestRefreshIsOfferedOnlyForHelperLost(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+
+	for _, helper := range []panedriver.Helper{
+		{State: panedriver.HelperServing, Action: panedriver.HelperActionNone},
+		{State: panedriver.HelperUnavailable, Reason: "install-failed", Action: panedriver.HelperActionNone},
+		{State: panedriver.HelperUnavailable, Reason: "mode-raw", Action: panedriver.HelperActionHostSettings},
+		{State: panedriver.HelperPaused, Reason: "connection", Action: panedriver.HelperActionNone},
+	} {
+		source.put("conn-a", helper)
+		err := d.RefreshHelper(context.Background(), "pane-1", out.last().ConnectionEpoch)
+		if !errors.Is(err, panedriver.ErrNoHelperRefresh) {
+			t.Fatalf("refresh on %+v = %v, want ErrNoHelperRefresh", helper, err)
+		}
+	}
+	if got := source.refreshAsks(); len(got) != 0 {
+		t.Fatalf("refusals asked the source to refresh %v", got)
+	}
+}
+
+func TestRefreshRedialsTheConnectionsHelper(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+	lost := panedriver.Helper{
+		State: panedriver.HelperUnavailable, Reason: "helper-lost", Action: panedriver.HelperActionRefresh,
+	}
+	source.put("conn-a", lost)
+
+	err := d.RefreshHelper(context.Background(), "pane-1", out.last().ConnectionEpoch)
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if got := source.refreshAsks(); len(got) != 1 || got[0] != "conn-a" {
+		t.Fatalf("refreshes = %v, want one for conn-a", got)
+	}
+}
+
+func TestRefreshRefusesAStaleEpoch(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	d.SetHelperSource(source)
+	d.Bind("pane-1", "conn-a")
+	source.put("conn-a", panedriver.Helper{
+		State: panedriver.HelperUnavailable, Reason: "helper-lost", Action: panedriver.HelperActionRefresh,
+	})
+	stale := out.last().ConnectionEpoch
+	// A second observation of the same connection moves the pane's epoch, so
+	// the press names a frame the person is no longer looking at.
+	source.put("conn-a", panedriver.Helper{
+		State: panedriver.HelperServing, Action: panedriver.HelperActionNone,
+	})
+	if out.last().ConnectionEpoch == stale {
+		t.Fatal("the second observation did not move the epoch")
+	}
+	err := d.RefreshHelper(context.Background(), "pane-1", stale)
+	if !errors.Is(err, panedriver.ErrStaleEpoch) {
+		t.Fatalf("stale refresh = %v, want ErrStaleEpoch", err)
+	}
+	if got := source.refreshAsks(); len(got) != 0 {
+		t.Fatalf("a stale press asked the source to refresh %v", got)
+	}
+}
+
+func endedReleased(seq uint64) proto.ConnectionStateEvent {
+	return proto.ConnectionStateEvent{
+		ConnectionID: "conn-a", Seq: seq, State: proto.ConnectionEnded,
+		Cause: "released", StateMs: 40,
+	}
+}
+
+// TestAReleasedConnectionOffersThePanesOwnOpenAgain is the first SSH
+// connection a person makes to a host whose helper use is undecided
+// (nocx-oalo1.25).
+//
+// The open refuses to answer the helper question itself, releases its
+// probe-only connection and asks the person. The pane is bound to that
+// connection, so the last holder letting go is a state it draws — and only a
+// press on it can finish the job. A press that CLAIMED the connection could
+// never work: nothing holds it, so the supervisor refuses every claim. So the
+// offer says what it does (Reopens), and the press runs the pane's own open run
+// again — the one an answered question takes.
+func TestAReleasedConnectionOffersThePanesOwnOpenAgain(t *testing.T) {
+	d, out := newDriver(t)
+	actions := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		actions <- pane
+		return nil
+	})
+	apply(d, endedReleased(1))
+	generation := d.Bind("pane-1", "conn-a")
+
+	snap := out.last()
+	if snap.Reconnect == nil {
+		t.Fatal("the pane is offered nothing after its connection was released")
+	}
+	if !snap.Reconnect.Reopens {
+		t.Fatalf("the offer claims a connection nobody holds: %+v", snap.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", snap.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing the offer: %v", err)
+	}
+	waittest.WaitFor(t, "the pane's open run", func() bool { return len(actions) == 1 })
+	if got := <-actions; got != "pane-1" {
+		t.Fatalf("reopened pane %q", got)
+	}
+	if generation == 0 {
+		t.Fatal("the binding has no generation")
+	}
+}
+
+// TestAReleasedConnectionIsNotReopenedWithAnOlderEpoch is the refusal that
+// keeps a press from acting on a state the person is no longer looking at.
+func TestAReleasedConnectionIsNotReopenedWithAnOlderEpoch(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, endedReleased(1))
+	d.Bind("pane-1", "conn-a")
+	epoch := out.last().ConnectionEpoch
+	apply(d, endedReleased(2))
+	if err := d.RequestReopen(context.Background(), "pane-1", epoch); !errors.Is(err, panedriver.ErrStaleEpoch) {
+		t.Fatalf("press with a superseded epoch = %v, want ErrStaleEpoch", err)
+	}
+}
+
+// TestAWorkingConnectionThatEndedIsNotReopened is the other end: only an ended
+// connection with nobody left to claim it reopens the pane. A connected one has
+// a transport of its own, and its press is a claim the supervisor answers.
+func TestAWorkingConnectionThatEndedIsNotReopened(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 0))
+	d.Bind("pane-1", "conn-a")
+	if err := d.RequestReopen(context.Background(), "pane-1", out.last().ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
+		t.Fatalf("press on a connected pane = %v, want ErrNoOffer", err)
+	}
+}
+
+func TestSwitchToBlocksPromotesTheReadyCandidate(t *testing.T) {
+	d, out := newDriver(t)
+	actions := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		actions <- pane
+		return nil
+	})
+	apply(d, connected(1, 1))
+	d.Bind("pane-1", "conn-a")
+
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+	run := make(chan error, 1)
+	go func() {
+		_, err := d.StartOrder(context.Background(), "pane-1", carrier, clock, panedriver.DefaultOpenPause)
+		run <- err
+	}()
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if err := <-run; err != nil {
+		t.Fatalf("the order failed: %v", err)
+	}
+
+	trying := out.last()
+	if trying.Attempt.Shown != panedriver.ShownPlain || trying.Attempt.Candidate != panedriver.CandidateTrying {
+		t.Fatalf("attempt = %+v, want plain with the candidate still tried", trying.Attempt)
+	}
+	if trying.Reconnect != nil {
+		t.Fatalf("a candidate still being tried already offers a press: %+v", trying.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", trying.ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
+		t.Fatalf("press while the candidate is still tried = %v, want ErrNoOffer", err)
+	}
+
+	// The person typed before channel 1 proved itself: the plain shell stays.
+	plain.typeByte()
+	integrated.prove()
+	waittest.WaitFor(t, "the ready candidate", func() bool {
+		return out.last().Attempt.Candidate == panedriver.CandidateReady
+	})
+	ready := out.last()
+	if ready.Reconnect == nil {
+		t.Fatal("a proved shell behind the plain one offers no way to take it")
+	}
+	if !ready.Reconnect.Reopens || ready.Reconnect.EndsShells != 1 {
+		t.Fatalf("offer = %+v, want a reopen ending this pane's own shell", ready.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", ready.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing the offer: %v", err)
+	}
+	waitClosed(t, carrier, plain)
+	waittest.WaitFor(t, "the pane shows blocks", func() bool {
+		return out.last().Attempt == (panedriver.Attempt{Shown: panedriver.ShownIntegrated, Candidate: panedriver.CandidateNone})
+	})
+	if got := carrier.actionsSeen(); !slices.Equal(got, []string{"integrated", "plain", "show:integrated", "close:plain"}) {
+		t.Fatalf("shell actions = %v", got)
+	}
+	select {
+	case pane := <-actions:
+		t.Fatalf("switch redialed pane %q", pane)
+	default:
+	}
+}
+
+// TestANoChannelRefusalOnTheRealBindingIsSettledAndPressable is review item 6 of
+// PR #900: a host that refused BOTH session channels answers after the opener
+// has already bound the real connection, so the settlement has to accept that
+// binding and not only the provisional `pending:<pane>` one. And once it is
+// published as failed(no-channel), the offer's press must be accepted — the
+// state exists for that one action.
+func TestANoChannelRefusalOnTheRealBindingIsSettledAndPressable(t *testing.T) {
+	d, out := newDriver(t)
+	actions := make(chan string, 4)
+	d.SetAction(func(_ context.Context, pane string, _ uint64) error {
+		actions <- pane
+		return nil
+	})
+	apply(d, connected(1, 0))
+	generation := d.Bind("pane-1", "conn-a") // the real binding the SSH opener made
+	refusal := &panedriver.NoChannelError{Refusal: errors.New("open failed: administratively prohibited")}
+	d.FailOpening("pane-1", generation, refusal)
+
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("settled as %+v, want failed/%s — the refusal arrived after the real bind", snap.Transport, panedriver.CauseNoChannel)
+	}
+	if snap.Reconnect == nil || !snap.Reconnect.Reopens {
+		t.Fatalf("failed(no-channel) offered %+v, want the pane's own open again", snap.Reconnect)
+	}
+	if err := d.RequestReopen(context.Background(), "pane-1", snap.ConnectionEpoch); err != nil {
+		t.Fatalf("pressing the no-channel offer: %v", err)
+	}
+	waittest.WaitFor(t, "the pane's own open run", func() bool { return len(actions) == 1 })
+	if got := <-actions; got != "pane-1" {
+		t.Fatalf("reopened pane %q", got)
+	}
+}
+
+func TestFailOpeningAllowsAnotherReopenAfterNoChannel(t *testing.T) {
+	d, out := newDriver(t)
+	const pane = "pane-1"
+	actions := make(chan uint64, 2)
+	d.SetAction(func(_ context.Context, _ string, generation uint64) error {
+		actions <- generation
+		return nil
+	})
+	refusal := &panedriver.NoChannelError{Refusal: errors.New("channel refused")}
+
+	for range 2 {
+		generation := d.Bind(pane, "conn-a")
+		d.FailOpening(pane, generation, refusal)
+		failed := out.last()
+		if failed.Transport.State != proto.ConnectionFailed || failed.Transport.Cause != panedriver.CauseNoChannel ||
+			failed.Reconnect == nil || !failed.Reconnect.Reopens {
+			t.Fatalf("generation %d did not offer a reopen after channel refusal: %+v", generation, failed)
+		}
+		if err := d.RequestReopen(t.Context(), pane, failed.ConnectionEpoch); err != nil {
+			t.Fatalf("reopen after channel refusal in generation %d: %v", generation, err)
+		}
+		waittest.WaitFor(t, "reopen action to start", func() bool { return len(actions) > 0 })
+		if got := <-actions; got != generation {
+			t.Fatalf("reopen targeted generation %d, want %d", got, generation)
+		}
+	}
+}
+
+func TestNoChannelRefusalIsLocalToThePaneAndSurvivesConnectionEvents(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 1))
+	d.Bind("holder", "conn-a")
+	d.AdoptSession("holder", "conn-a", "holder-session", "instance-1", 1)
+	generation := d.Bind("refused", "conn-a")
+	d.FailOpening("refused", generation, &panedriver.NoChannelError{Refusal: errors.New("channel refused")})
+	apply(d, connected(2, 1))
+	latest := map[string]panedriver.Snapshot{}
+	for _, snap := range out.all() {
+		latest[snap.PaneID] = snap
+	}
+	if s := latest["holder"]; s.Transport.State != proto.ConnectionConnected || s.SessionID != "holder-session" {
+		t.Fatalf("holder affected by another pane's refusal: %+v", s)
+	}
+	if s := latest["refused"]; s.Transport.State != proto.ConnectionFailed || s.Transport.Cause != panedriver.CauseNoChannel {
+		t.Fatalf("refusal lost after connection observation: %+v", s)
+	}
+}
+
+// TestAFailedRealBindingKeepsItsOwnEnding is the pair above: a real connection
+// already owns every failure that is not the no-channel verdict, so the
+// settlement must not relabel a spawn failure as ended/lost-link under it.
+func TestAFailedRealBindingKeepsItsOwnEnding(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 0))
+	generation := d.Bind("pane-1", "conn-a")
+	before := len(out.all())
+
+	d.FailOpening("pane-1", generation, errors.New("the helper did not answer"))
+
+	if got := len(out.all()); got != before {
+		t.Fatalf("a real binding was settled by a failure it does not own: %d snapshot(s)", got-before)
+	}
+	if snap := out.last(); snap.Transport.State != proto.ConnectionConnected {
+		t.Fatalf("state = %+v, want the connection's own connected", snap.Transport)
+	}
+}
+
+// TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne
+// (nocx-oalo1.25, ALX-2085 findings 1 and 2).
+//
+// A pane keeps its last refusal on every observation until a replacement shell
+// is adopted, which is deliberate: the way out must stay on screen while the
+// retry is in flight. So a rebind republishes the SAME refusal under a new
+// epoch, and a surface that asked the person a question about it must be able
+// to see that this is the same question. The sequence is that answer: it does
+// not move for a republication, and it moves for a refusal the driver was told
+// about after the first one.
+func TestARefusedShellKeepsItsIdentityAcrossRebindsAndMovesForANewOne(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 0))
+	first := d.Bind("pane-1", "conn-a")
+	d.ShellFailed(context.Background(), "pane-1", first, -32001, "the method is not decided", map[string]any{"helperAsk": true}, false)
+	refused := out.last()
+	if refused.ShellFailure == nil || refused.ShellFailure.Sequence != 1 {
+		t.Fatalf("first refusal = %+v, want sequence 1", refused.ShellFailure)
+	}
+
+	// The press binds the pane again: same refusal, new epoch — the frame the
+	// renderer met as a second question.
+	second := d.Bind("pane-1", "conn-a")
+	again := out.last()
+	if again.ShellFailure == nil || again.ShellFailure.Sequence != 1 {
+		t.Fatalf("a rebind reported %+v, want the same refusal (sequence 1)", again.ShellFailure)
+	}
+	if again.ConnectionEpoch == refused.ConnectionEpoch {
+		t.Fatalf("the epoch did not move (%d), so this test would not prove anything about it", again.ConnectionEpoch)
+	}
+
+	// The retried open fails with the same words. That is a NEW refusal: the
+	// person must be asked again, and only an identity that counts can say so.
+	d.ShellFailed(context.Background(), "pane-1", second, -32001, "the method is not decided", map[string]any{"helperAsk": true}, false)
+	if got := out.last().ShellFailure; got == nil || got.Sequence != 2 {
+		t.Fatalf("second refusal = %+v, want sequence 2", got)
+	}
+}
+
+func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *testing.T) {
+	d, out := newDriver(t)
+	d.Bind("pane-1", "conn-a")
+
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          1,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 7},
+		StateMs:      10,
+	})
+	snap := out.last()
+	if snap.Transport.State != proto.ConnectionFailed || snap.Transport.Cause != "known-hosts-invalid" {
+		t.Fatalf("transport = %+v, want failed(known-hosts-invalid)", snap.Transport)
+	}
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 7 {
+		t.Fatalf("knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:7", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Unreadable file (line 0) also passes through with path and zero line.
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          2,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts"},
+		StateMs:      12,
+	})
+	snap = out.last()
+	if snap.Transport.KnownHostsPath != "/home/dev/.ssh/known_hosts" || snap.Transport.KnownHostsLine != 0 {
+		t.Fatalf("unreadable knownHosts = %q:%d, want /home/dev/.ssh/known_hosts:0", snap.Transport.KnownHostsPath, snap.Transport.KnownHostsLine)
+	}
+
+	// Impossible shapes (knownHosts on another cause, or empty path) must be refused.
+	before := len(out.all())
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          3,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "auth-rejected",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 2},
+		StateMs:      15,
+	})
+	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a",
+		Seq:          4,
+		Generation:   1,
+		State:        proto.ConnectionFailed,
+		Cause:        "known-hosts-invalid",
+		KnownHosts:   &proto.KnownHostsFailure{Path: "", Line: 2},
+		StateMs:      16,
+	})
+	if len(out.all()) != before {
+		t.Fatalf("refused malformed knownHosts events still emitted snapshots: before=%d after=%d", before, len(out.all()))
+	}
+}
+
+func TestSelectPlainPublishesBeforeAndAfterAdoptionAndFencesTheOldBinding(t *testing.T) {
+	d, out := newDriver(t)
+	before := d.Bind("pane-1", "conn-a")
+	if !d.SelectPlain("pane-1", before, hostconn.PlainReasonIdentityAgent) {
+		t.Fatal("current binding refused system SSH")
+	}
+	first := out.last()
+	if first.Transport.State != "plain" || first.Transport.Reason != hostconn.PlainReasonIdentityAgent ||
+		first.SessionID != "" || first.Quality != nil || first.Reconnect != nil ||
+		first.Helper.State != panedriver.HelperUnavailable || first.Helper.Reason != "plain-ssh" ||
+		first.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("before spawn: %+v", first)
+	}
+	id, gen, ok := d.PlainBinding("pane-1", before)
+	if !ok || gen == before {
+		t.Fatalf("process binding: %q/%d, %v", id, gen, ok)
+	}
+	d.ShellFailed(t.Context(), "pane-1", before, -1, "late refusal", nil, false)
+	apply(d, opening(19, "tcp"))
+	if got := out.last(); got.ConnectionEpoch != first.ConnectionEpoch {
+		t.Fatalf("old binding changed the process state: %+v", got)
+	}
+	d.AdoptSession("pane-1", id, "process-session", "instance-1", gen)
+	if got := out.last(); got.SessionID != "process-session" || got.Transport.State != "plain" {
+		t.Fatalf("adopted process: %+v", got)
 	}
 }

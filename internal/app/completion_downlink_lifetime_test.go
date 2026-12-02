@@ -307,7 +307,7 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheSSHRoute(t *testi
 	spawner := &lifecycleSpawner{}
 	svc := helperWithIntegratedShells(t, spawner)
 	rec := &recordingCompletions{Service: svc, arrived: make(chan struct{}, 16)}
-	provider := &fakeLaneProvider{peer: sharedRecordingPeer(t, svc, rec)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedRecordingPeer(t, svc, rec)}
 
 	first := newIntegratedCoordinator(t, provider)
 	binding := openHostedFixture(t, first.coordinator, "pane-1")
@@ -369,7 +369,12 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheLocalRoute(t *tes
 
 	ctx := context.Background()
 	first := bootLocalAppOn(t, src)
-	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{Cols: 80, Rows: 24})
+	// THE PANE A REAL OPEN NAMES (nocx-oalo1.8.3.1): a carried-over row with
+	// no pane is never resumed — it may be a hidden candidate — so an
+	// acceptance about taking a LIVE session back must open the shape the
+	// renderer opens.
+	paneID := createPaneOverTheWire(t, first)
+	opened, err := first.Transport.OpenSession(ctx, transport.OpenSpec{PaneID: paneID, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatalf("open a local pane through the shipped opener: %v", err)
 	}
@@ -412,8 +417,8 @@ func TestACompletionAfterAReadoptedRestartReachesTheHelperOnTheLocalRoute(t *tes
 
 // TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime is the same
 // criterion on the REMOTE open: a pane opened on another machine's helper,
-// through the shipped composition (helperRegistry.OpenHosted →
-// openHoldingLease's DesiredHelper arm → openFarHelper), with the renderer
+// through the shipped carrier (helperRegistry.OpenHosted → openFarHelper)
+// when the connection's helper is already serving, with the renderer
 // dropping exactly as it does locally.
 //
 // It is a separate test because it is a separate WIRING, and that is what
@@ -427,11 +432,11 @@ func TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime(t *testing.T) {
 	spawner := &lifecycleSpawner{}
 	svc := helperWithIntegratedShells(t, spawner)
 	rec := &recordingCompletions{Service: svc, arrived: make(chan struct{}, 16)}
-	provider := &fakeLaneProvider{peer: sharedRecordingPeer(t, svc, rec)}
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedRecordingPeer(t, svc, rec)}
 
 	source := stubArtifacts(t)
-	store, installs := testConsentStores(t)
-	_, reg := helperGitFactory(provider, source, store, installs, discardLogger(t))
+	store, _ := testConsentStores(t)
+	reg := newHostedShellRegistry(provider, source, store, discardLogger(t))
 	endStandOnCleanup(t, provider, reg)
 	reg.registry = session.New(log.NewSlogAdapter(discardLogger(t)), nil)
 	pub := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
@@ -439,12 +444,14 @@ func TestACompletionOnAFreshFarHelperPaneReachesTheHelperRuntime(t *testing.T) {
 	pub.SetEmitter(emitter)
 	reg.lifecycle = pub
 
+	binding := serveFarShellFixture(t, reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"})
 	// THE REQUEST CONTEXT, as production holds it for a remote open too.
-	openCtx, disconnect := context.WithCancel(context.Background())
+	openCtx, disconnect := context.WithCancel(context.WithValue(t.Context(), sshPaneBindingKey{}, binding))
+	defer disconnect()
 	opened, selected, err := reg.OpenHosted(openCtx, session.Config{
 		Kind: session.KindRemote, Host: "host.example", Cwd: t.TempDir(),
 		PaneID: "pane-far-1", ProfileID: "profile-1",
-		Remote: &ssh.ConnectConfig{User: "u", DesiredMode: "helper"},
+		Remote: &ssh.ConnectConfig{User: "u", IntegrationMode: "helper"},
 	}, "")
 	if err != nil {
 		t.Fatalf("opening a far-helper pane through the shipped opener: %v", err)

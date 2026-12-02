@@ -73,6 +73,13 @@ function methodEntry(name, resultFiles, operation, mutating) {
   // A paged stored-rows read may be answered at once with a retry hint rather
   // than queued behind the connection's four response slots (ADR-y45sp41c). It is
   // an internal answer: the renderer retries, and the person sees nothing.
+  if (name === 'open') {
+    entry.errors.push({
+      code: -32015,
+      message: 'The local shell should run this SSH command',
+      'x-nocx-errorSchema': ref('open.typedPlain.schema.json'),
+    })
+  }
   if (name === 'ledger.artifact') {
     entry.errors.push({
       code: -32014,

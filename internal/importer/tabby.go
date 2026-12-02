@@ -252,7 +252,11 @@ func convertTabbyProfile(source TabbyProfile, fields tabbyOptions) (profile.SSHP
 				for i := 0; i+1 < len(forward.Content); i += 2 {
 					field := forward.Content[i].Value
 					switch field {
-					case "type", "host", "port", "targetAddress", "targetPort", "description":
+					case "type", "host", "port", "targetAddress", "targetPort":
+					case "description":
+						if forward.Content[i+1].Value != "" && forward.Content[i+1].Tag != "!!null" {
+							warn("forwardedPorts.description", "Forward descriptions are not supported")
+						}
 					default:
 						warn("forwardedPorts."+field, "This Tabby forwarding option is not supported")
 					}

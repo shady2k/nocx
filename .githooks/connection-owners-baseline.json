@@ -3,14 +3,19 @@
     "DO NOT EDIT MANUALLY except for a new entry's reason. Regenerate with",
     "`node .githooks/update-connection-owners-baseline.mjs`.",
     "",
-    "Every entry is a site OUTSIDE the SSH transport (internal/ssh,",
-    "internal/helper/sshsvc, internal/sshtest) that decides a fact about an SSH",
-    "connection: it names an x/crypto/ssh object, dials a network, reads an",
-    "ExitError or sends a keepalive. ADR-ba6xet1b says one owner exists — the",
-    "backend connection manager behind the Carrier interface — and the stages of",
-    "nocx-oalo1 remove these. The list may only SHRINK or stay level; the updater",
-    "refuses growth without --allow-growth, and an entry with no reason fails the",
-    "check.",
+    "Every entry is a site OUTSIDE the one owner of the fact it decides. For the",
+    "transport rules that owner is the SSH transport (internal/ssh,",
+    "internal/helper/sshsvc, internal/helper/sshconn, internal/sshtest): the entry",
+    "names an x/crypto/ssh object, dials a network, reads an ExitError or sends a",
+    "keepalive. For C23/C24 (helper-decider, panel-host-path) the owner is",
+    "internal/farhelper: the entry reads the host mode or the machine consent, dials",
+    "a helper client, builds a Git factory on one, or reaches a host for a panel by a",
+    "road of its own. A site that is LAWFUL rather than debt (the hosted shell",
+    "carrier, the local helper door) is an ALLOWLIST entry in the check, never a row",
+    "here. ADR-ba6xet1b",
+    "and ADR-727g63tr say one owner exists, and the stages of nocx-oalo1 remove these.",
+    "The list may only SHRINK or stay level; the updater refuses growth without",
+    "--allow-growth, and an entry with no reason fails the check.",
     "",
     "Keyed on rule + file + enclosing function + the object referenced, never on a",
     "line, so an unrelated edit above a baselined site does not churn this file.",
@@ -28,20 +33,36 @@
   ],
   "violations": [
     {
-      "rule": "exit-error-read",
-      "file": "internal/session/session.go",
-      "func": "github.com/shady2k/nocx/internal/session.realSession.ExitOutcome",
-      "object": "golang.org/x/crypto/ssh.ExitError",
-      "count": 1,
-      "reason": "the coordinator's session registry decides a session's exit cause from whatever channel carried it — a session fact, not a connection fact — and its *gossh.ExitError branch predates helper-hosted sessions: no WaitErr the coordinator holds answers one today (LocalPty answers *exec.ExitError, the helper client its ExitStatus DTO), so whether that branch is reachable is stage 4's to settle. The helper's own reads moved into sshconn.Exit (nocx-oalo1.4.2)."
-    },
-    {
       "rule": "net-dial",
       "file": "internal/httppolicy/dial.go",
       "func": "github.com/shady2k/nocx/internal/httppolicy.Local",
       "object": "net.Dialer",
       "count": 1,
       "reason": "the local Route constructor every request dials through, the SSH lease included; it leaves when the carrier owns channels (design §5.1.2)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/installfaults.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.refuseExec",
+      "object": "golang.org/x/crypto/ssh.Channel",
+      "count": 1,
+      "reason": "the fault fixture REFUSES a session channel the way a read-only mount does (design §10), so it answers on the wire itself; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/installfaults.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.refuseExec",
+      "object": "golang.org/x/crypto/ssh.Marshal",
+      "count": 1,
+      "reason": "the same refusal, marshalled into the wire's own status packet; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
+    },
+    {
+      "rule": "xcrypto-ssh-import",
+      "file": "cmd/e2e-sshd/main.go",
+      "func": "github.com/shady2k/nocx/cmd/e2e-sshd.serveConn",
+      "object": "golang.org/x/crypto/ssh.Prohibited",
+      "count": 1,
+      "reason": "the fixture's MaxSessions answer (design §10's Shell row): the sshd's own \"administratively prohibited\"; deleted with cmd/e2e-sshd when the sharded e2e fixtures move to internal/sshtest (nocx-oalo1.8)"
     },
     {
       "rule": "xcrypto-ssh-import",

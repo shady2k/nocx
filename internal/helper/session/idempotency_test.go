@@ -279,3 +279,35 @@ func TestAnOverlongKeyIsRefusedAndNothingIsForked(t *testing.T) {
 		t.Fatalf("a refused spawn consumed %d bytes of the window budget", used)
 	}
 }
+
+// TestSpawnReplyDistinguishesFreshAndReused is the reply's own fact
+// (nocx-oalo1.8.8): the first spawn made a shell and the repeat answered with
+// it. A coordinator chooses its rollback by this field — a failed attach after
+// a fresh spawn closes the shell it made, and the same failure after a repeat
+// must leave the running shell alone — so an answer that did not say which it
+// was made the two indistinguishable.
+func TestSpawnReplyDistinguishesFreshAndReused(t *testing.T) {
+	spawner := &fakeSpawner{}
+	svc := newService(t, newSink(), spawner, session.Limits{})
+
+	first := call[proto.SpawnResult](t, svc, proto.OpSpawn,
+		proto.SpawnParams{Cols: 80, Rows: 24, IdempotencyKey: "pane-reused"})
+	second := call[proto.SpawnResult](t, svc, proto.OpSpawn,
+		proto.SpawnParams{Cols: 80, Rows: 24, IdempotencyKey: "pane-reused"})
+
+	if first.Reused {
+		t.Fatal("the first spawn of a key reported its own shell as reused")
+	}
+	if !second.Reused {
+		t.Fatal("the repeat of a key did not report the existing shell as reused")
+	}
+	if first.Entry.Session != second.Entry.Session {
+		t.Fatalf("the two answers name different sessions: %v and %v", first.Entry.Session, second.Entry.Session)
+	}
+	spawner.mu.Lock()
+	forks := len(spawner.reqs)
+	spawner.mu.Unlock()
+	if forks != 1 {
+		t.Fatalf("%d shells were forked for one key, want 1", forks)
+	}
+}

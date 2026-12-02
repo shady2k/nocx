@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,7 @@ import (
 	"github.com/shady2k/nocx/internal/git"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/helper/consent"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/importer"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
@@ -66,11 +68,17 @@ import (
 // disconnect and a reattached connection becomes the new subscriber. Exactly
 // one monitorExit goroutine is started per session (via monitorOnce).
 type sessionRx struct {
-	ring        *outputRing
-	mu          sync.Mutex // protects subscriber, subState
-	subscriber  *wsConn    // current attached connection (nil if none)
-	subState    *connState // subscriber's connection-scoped state
-	monitorOnce sync.Once
+	// The parking transition waits for admitted effects to finish before
+	// changing binding. The generation also fences queued effects on restore.
+	activityMu        sync.RWMutex
+	parkingGeneration atomic.Uint64
+	parking           atomic.Pointer[parkedPane]
+	ring              *outputRing
+	mu                sync.Mutex // protects subscriber, subState
+	subscriber        *wsConn    // current attached connection (nil if none)
+	subState          *connState // subscriber's connection-scoped state
+	monitorOnce       sync.Once
+	closeRequested    atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
 	// per-pump cursor reaches their exact stream offset.
@@ -110,6 +118,14 @@ type sessionRx struct {
 	// a person holding a key against a stuck channel would otherwise
 	// raise a hundred of them.
 	inputStalled atomic.Bool
+	// incarnation names the SESSION this receiver belongs to, and it is the
+	// fence teardown turns on (nocx-oalo1.7.2, AD-9): a re-attachment adopts
+	// the same session id under a new epoch, so an old incarnation's
+	// monitorExit that arrives late must not take the NEW receiver — or
+	// anything else keyed by that id — down with it. Guarded by ringsMu, like
+	// the map this rx lives in.
+	incarnation    session.Identity
+	hasIncarnation bool
 }
 
 const maxPendingSessionEffects = 64
@@ -215,12 +231,12 @@ func (rx *sessionRx) clearSubscriber(wconn *wsConn) bool {
 	if rx.subscriber == wconn {
 		rx.subscriber = nil
 		rx.subState = nil
+		rx.resetScreenOffer(nil)
 		rx.deliveryMu.Lock()
 		rx.deliveryConn = nil
 		rx.deliveryOffset = 0
 		rx.pendingEffects = nil
 		rx.deliveryMu.Unlock()
-		rx.resetScreenOffer(nil)
 		rx.mu.Unlock()
 		// THE MOMENT THE INTERVAL OPENS. From here until a subscriber is
 		// installed again, the ring's consumer is the recorder, and a writer
@@ -233,9 +249,28 @@ func (rx *sessionRx) clearSubscriber(wconn *wsConn) bool {
 	return false
 }
 
-func (rx *sessionRx) beginDelivery(wconn *wsConn, offset uint64) {
+// ifNoSubscriber runs report while the subscriber slot is still empty, and
+// reports whether it ran.
+//
+// THE SLOT AND THE REPORT ARE ONE STEP (nocx-oalo1.6.16). "Nobody holds this
+// session any more" stops being true the moment an attach takes it, and a
+// report sent afterwards would overwrite the geometry the new client owns with
+// the default. Holding the slot's lock across the report is what makes the
+// departed client's measurement either first (and superseded by the attach's
+// own) or not made at all — never last.
+func (rx *sessionRx) ifNoSubscriber(report func()) bool {
+	rx.mu.Lock()
+	defer rx.mu.Unlock()
+	if rx.subscriber != nil {
+		return false
+	}
+	report()
+	return true
+}
+
+func (rx *sessionRx) beginDelivery(ctx context.Context, wconn *wsConn, offset uint64) {
 	rx.deliveryMu.Lock()
-	if rx.deliveryConn == wconn {
+	if ctx.Err() == nil && rx.deliveryConn == wconn {
 		rx.deliveryOffset = offset
 	}
 	rx.deliveryMu.Unlock()
@@ -417,14 +452,24 @@ func (rx *sessionRx) queueEffect(wconn *wsConn, offset uint64, waitForBytes bool
 }
 
 type WSServer struct {
-	lifetimeCtx context.Context
-	log         log.Logger
-	registry    session.Registry
-	server      *http.Server
-	port        int
+	helperUpdateRecovery atomic.Pointer[helperUpdateRecoveryFunc]
+	lifetimeCtx          context.Context
+	log                  log.Logger
+	registry             session.Registry
+	server               *http.Server
+	port                 int
 	// heartbeatReadWindow bounds how long a half-open connection may hold its
 	// session before an inbound frame proves the peer is still present.
 	heartbeatReadWindow time.Duration
+	// openStep is the test's hold on one open, at a named step. It exists
+	// because the intervals this package has to keep ordered — the answer's
+	// acceptance against a withdrawal, the subscriber install against a
+	// socket's teardown, the open's cleanup against a closer's — are between
+	// two goroutines of the real server, and a fake can widen none of them:
+	// a barrier can only stop the open where it already is. Production never
+	// sets it (only a _test.go file assigns it), so every call below is a nil
+	// check. See ws_open_commit_point_test.go.
+	openStep func(step string)
 
 	// Per-launch capability token (bead nocx-hl3).
 	token       string
@@ -520,6 +565,12 @@ type WSServer struct {
 	// executing and still under its lease's wall clock; this registry is
 	// only the handle session.wait resumes or stops it through.
 	parkedRuns parkedRunRegistry
+	// operationRows is the last state of every live background operation row
+	// and the sockets they are published to (ws_operation_rows.go). The
+	// composition root may pass the same table in with WithOperationRows, so
+	// the party that publishes rows and the party that reconciles a new
+	// socket share one answer.
+	operationRows *OperationRows
 	// lanes is the per-session lane interactivity state (ADR-0020 decision
 	// 3): the awaiting-takeover transition decided in Go from the
 	// renderer's agent.laneInteractivity reports. RequestRun refuses a
@@ -781,6 +832,16 @@ type WSServer struct {
 	// (connections.trustHostKey — accept-on-first-use). When nil, the
 	// handler returns a JSON-RPC error.
 	hostKeyTruster HostKeyTruster
+	// hostModes is the HOST record: the integration method each machine keeps,
+	// by host-key fingerprint (ADR-727g63tr decision 1). The connect-time ask
+	// writes it (ws_integration_method.go) and the open path reads it, which is
+	// what makes the mode the host's rather than a saved connection's.
+	hostModes *hostmode.Store
+	// hostKeyIndex answers which host-key fingerprints known_hosts holds for a
+	// saved connection's destination, which is what lets the editor read and
+	// write the host record a person names by profile (ws_host_mode.go). When
+	// nil, both methods refuse by name.
+	hostKeyIndex HostKeyIndex
 	// helperConsentWriter grants the machine's helper consent when the
 	// connect-time ask is answered "helper" (connections.setIntegrationMethod
 	// — ADR-0069). When nil, choosing helper fails; choosing raw or script
@@ -850,6 +911,8 @@ type WSServer struct {
 	// screenOfferSub owns retries for prompt-boundary frames. Its tasks are
 	// registered with inflight so server shutdown cancels and joins them.
 	screenOfferSub control.Submission
+	// lifecycleSub orders durable lifecycle work before it can reach SQLite.
+	lifecycleSub control.Submission
 	// dialogSub runs the dialog methods off the read loop. It does NOT carry
 	// the native-picker capability: that is dialogAdmit, acquired on the task
 	// goroutine.
@@ -978,6 +1041,10 @@ type WSServer struct {
 	// helperSessionOpener selects the execution-host-owned PTY for remote
 	// opens when the existing helper resolver permits it.
 	helperSessionOpener HelperSessionOpener
+	// paneShellReattacher takes a pane's far-helper shell back after a
+	// transport loss (design §5.4, C16). Bound late by the composition root —
+	// SetPaneShellReattacher — because it adopts through this server.
+	paneShellReattacher PaneShellReattacher
 	// opener is the one path a session comes into existence by, shared
 	// between the `open` handler and the backend's own callers
 	// (nocx-dkawo.6). It is built where the method set is assembled, because
@@ -1011,35 +1078,24 @@ type WSServer struct {
 	gitBindings  map[string]*gitBinding             // bindingID → bookkeeping
 	gitBySession map[session.ID]map[string]struct{} // sessionID → bindingIDs
 
-	// ringsMu protects rx and stopped. One sessionRx per session;
+	// ringsMu protects receiver and session-end admission. One sessionRx per session;
 	// keyed by session.ID. When stopped is true, getOrCreateRx returns nil
 	// so no new rings are created after the server begins shutting down.
 	ringsMu sync.Mutex
 	rx      map[session.ID]*sessionRx
 	stopped bool
+	// unanswered tracks sessions returned by the dial of a renderer open,
+	// through answer acceptance or removal by that open's end owner. Each
+	// record says whether the open MADE the shell or TOOK IT BACK: only a
+	// shell this open made is an unaccepted open's to end (design §5.4, C16).
+	unanswered map[session.ID]openAdoption
 	// sessionRecorders.Add shares the stopped fence under ringsMu; the group
 	// outlives rx removal so Stop drains recorders for ended sessions too.
 	sessionRecorders sync.WaitGroup
-	// closeRequested holds the session ids whose end somebody asked for:
-	// written before the registry close by every caller that ends a session
-	// on purpose — the "close" handler, the layout chain's own close
-	// (closeSessionsForPanes) and anything outside this package that ends
-	// one, through NoteCloseRequested — read and cleared by monitorExit when
-	// that close produces the exit. It is the only thing that can tell a
-	// teardown apart from a loss, because a forced teardown leaves no shell
-	// report and ExitOutcome correctly refuses to invent one — so both
-	// arrive as ExitInterrupted.
-	//
-	// The interval, both ends: an id is in this map from just before the
-	// registry close the asking caller runs until the monitorExit woken by
-	// that close takes it out (takeCloseRequested). Exactly one
-	// monitorExit exists per session (sessionRx.monitorOnce) and it always
-	// runs — at the latest when Stop closes the registry — so an entry left
-	// by a close whose registry close failed is cleared by the session's
-	// eventual end, and no id can be entered twice (ids are unique per
-	// session). Guarded by ringsMu, the mutex that already owns the other
-	// session-keyed transport state.
-	closeRequested map[session.ID]struct{}
+	// closing reserves the registry end while a transport closer is working.
+	// Once it returns, the registry (not a tombstone) rejects a late open.
+	// Guarded by ringsMu with receiver admission.
+	closing map[session.ID]struct{}
 	// lanesMu guards lanes: the per-session resize lanes (ws_session_ops.go).
 	// One lane per session that has been resized or closed; entries are
 	// never deleted (a closed lane is the tombstone that refuses every
@@ -1054,7 +1110,7 @@ type WSServer struct {
 	tunnelConnector tunnel.Connector
 
 	// discoverySched owns the port-discovery cadence (spec §4, nocx-wzc4.2):
-	// settle sample, prompt debounce, hidden-tab pause, one-in-flight. When
+	// settle sample, hidden-tab pause, one-in-flight. When
 	// nil, the ports.* methods return a JSON-RPC error and the cadence hooks
 	// are no-ops.
 	discoverySched *discovery.Scheduler
@@ -1078,6 +1134,7 @@ type WSServer struct {
 	paneMu      sync.Mutex
 	paneRecords map[string]*paneRecord
 	paneEpochs  map[string]uint64
+	parkedPanes map[string]*parkedPane
 	// paneConnectionPolicy is the connection policy's notice that a reconnect
 	// is being carried out and that a pane is gone (ws_pane_reconnect.go). Nil
 	// is a server with no connection policy wired; no offer exists then.
@@ -1140,8 +1197,9 @@ type WSServer struct {
 	// re-adopted session owes before its shell's exit may tear the lane
 	// down. endHoldMu guards endHolds; nothing else takes it, and it takes
 	// nothing else.
-	endHoldMu sync.Mutex
-	endHolds  map[session.ID]*sessionEndHold
+	endHoldMu          sync.Mutex
+	endHolds           map[session.ID]*sessionEndHold
+	attemptProjections map[string]*attemptProjection // protected by lifecycleMu
 	// historySources preserves the submitting target and capture scope for an
 	// app attempt when history policy suppresses its row before completion.
 	historySources map[string]historyAttemptScope
@@ -1809,10 +1867,9 @@ func WithFilesystemRegistry(r *filesystem.Registry) WSServerOption {
 }
 
 // WithFilesystemProviderFactory attaches the provider builder files.open
-// uses. The composition root decides which sessions get which providers —
-// local.New for local sessions today, the SFTP provider with the SFTP worker
-// (design §6 step 4) — and the transport never constructs a provider
-// itself (AD-8). When absent, files.open returns an error.
+// uses. The composition root supplies the local or far-helper provider
+// for the session (AD-8). When the factory is absent, files.open returns
+// an error.
 func WithFilesystemProviderFactory(f FilesystemProviderFactory) WSServerOption {
 	return func(s *WSServer) { s.filesProviderFor = f }
 }
@@ -1856,39 +1913,23 @@ func WithGitRepoFactory(f git.RepoFactory) WSServerOption {
 	return func(s *WSServer) { s.gitFactory = f }
 }
 
-// GitOpenRefusal is the honest non-factory answer the selection carries for
-// one SSH session (remote-helper design §6): a §6 state
-// (unsupportedPlatform, deployFailed, execForbidden) with the message
-// naming what to do about it. State "" is the resolver's Refused — raw, a
-// denied answer, nothing to offer — a machine that has no earned state,
-// and git.open answers the not-available error carrying the reason.
+// GitOpenRefusal carries a helper selection refusal. The far-helper axis
+// supplies Message and leaves State empty, so git.open returns an RPC error.
+// State retains the legacy result-state contract until the renderer migration
+// in nocx-oalo1.6.3 removes it together with its transport branch.
 type GitOpenRefusal struct {
 	State   git.OpenState
 	Message string
 }
 
-// GitOpenSelection is the composition root's selection for one SSH session
-// (ADR-0068): a factory to open through, or a refusal naming the §6 state
-// and what to do about it. git.open never asks — the helper's tier is
-// decided at the connection, or at connect (ADR-0068) — so a machine with
-// no helper-tier answer is a Refusal here, exactly like raw or a denied
-// answer. Refusal and Factory are mutually exclusive.
+// GitOpenSelection is the composition root's current answer for an SSH pane:
+// either a helper-backed factory or a refusal. Selection never starts an
+// install or asks for consent (ADR-0068, ADR-727g63tr).
+// Refusal and Factory are mutually exclusive.
 type GitOpenSelection struct {
 	Factory git.RepoFactory
-	// Refusal — the honest refusal when the machine cannot be served:
-	// unsupportedPlatform, deployFailed or execForbidden with the message
-	// naming what to do, or State "" with the reason for the resolver's
-	// Refused (raw, a denied answer, or no helper-tier answer yet — each
-	// naming the connection setting that would change it). Set means
-	// Factory is nil.
 	Refusal *GitOpenRefusal
 }
-
-// GitFactoryFor resolves the helper-backed factory selection git.open uses
-// for an SSH session — the composition root's answer to "is a helper
-// available for this host, and may it be used" (ADR-0068). Refusal answers
-// its state instead of opening; a selection with neither answers the
-// not-available error.
 
 // HostedSessionOpen is the synchronous result of selecting a helper-owned
 // session. Host, Account and Generation are facts used by later projections;
@@ -1965,6 +2006,28 @@ type HostedSessionOpen struct {
 	// byte before the hole and the first byte after it, which is what lets
 	// the ring place it at an offset that is actually the hole's.
 	ObserveOutputHoles func(func(lost uint64, reason string))
+	// AcceptFirst is the open order's acceptance of the first shown shell
+	// (nocx-oalo1.8.8). The order keeps that shell hidden until the open that
+	// raced for it is accepted; the transport calls this after committing the
+	// answer and installing the shell's receiver, pump and exit monitor, and
+	// the act publishes the winner and opens the order's first-bind barrier.
+	// Nil is an opener with no order racing.
+	AcceptFirst func() error
+	// AbortCarrier ends the carrier a CANDIDATE used when its open lost and
+	// the shell is closed. A served far helper's lane, client and tools belong
+	// to the candidate, and the serving lease other panes share is not touched.
+	// Nil for the ordinary path, whose carrier the transport's teardown owns.
+	AbortCarrier func()
+	// Claim is the idempotency key THIS shell's spawn carried, when the opener
+	// knows it (ALX-2174). An open that raced two carriers has two keys, and
+	// the binding must complete the winner's row — deleting the sibling's key
+	// would settle a request another helper is still running.
+	Claim string
+	// BindingGeneration is the driver binding this open was made under, when
+	// one exists. Zero is an open no driver bound. It rides here so a refused
+	// open can end THIS order and not a newer one for the same pane
+	// (nocx-oalo1.8.8).
+	BindingGeneration uint64
 }
 
 // HelperSessionOpener is "this destination's helper opens the session".
@@ -1991,13 +2054,15 @@ func WithHelperSessionOpener(opener HelperSessionOpener) WSServerOption {
 	return func(s *WSServer) { s.helperSessionOpener = opener }
 }
 
-// It must be side-effect-free: git.open consults it twice (the handler's
-// refusal decision, then the open), and the two calls must agree.
+// GitFactoryFor reads the live helper selection for an SSH pane without side
+// effects. The handler and the open currently consult it separately, so a
+// connection-axis change can invalidate the earlier selection. The factory
+// must revalidate availability when opening; a selection is not a lease.
 type GitFactoryFor func(sess session.Session) GitOpenSelection
 
 // WithGitHelperFactory attaches the helper-backed factory selection for SSH
 // sessions (the remote-helper design). The composition root wires it from
-// the helper's install configuration and the consent store; when absent,
+// the pane's connection binding and the far-helper registry; when absent,
 // git.open answers the not-available error for SSH sessions.
 func WithGitHelperFactory(f GitFactoryFor) WSServerOption {
 	return func(s *WSServer) { s.gitHelperFor = f }
@@ -2046,7 +2111,8 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 		rx:                         make(map[session.ID]*sessionRx),
-		closeRequested:             make(map[session.ID]struct{}),
+		closing:                    make(map[session.ID]struct{}),
+		unanswered:                 make(map[session.ID]openAdoption),
 		conns:                      make(map[*wsConn]struct{}),
 		outboundBudget:             outbound.NewBudget(outboundBudgetBytes),
 		tunnels:                    make(map[string]*tunnel.Tunnel),
@@ -2061,6 +2127,7 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		filesBindings:              make(map[string]*filesBinding),
 		filesBySession:             make(map[session.ID]map[string]struct{}),
 		lanes:                      make(map[session.ID]*sessionLane),
+		attemptProjections:         make(map[string]*attemptProjection),
 		historySources:             make(map[string]historyAttemptScope),
 		filesPollInterval:          defaultFilesPollInterval,
 		filesRefreshStateThreshold: defaultFilesRefreshStateThreshold,
@@ -2075,6 +2142,7 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		gitBySession:               make(map[session.ID]map[string]struct{}),
 		paneObserverSweep:          DefaultPaneObserverSweep,
 		blockStream:                &blockStream{},
+		operationRows:              NewOperationRows(),
 	}
 	// The mint's emitter is this server: a drop is told to the renderer
 	// over this socket. Constructed here so there is exactly one store per
@@ -2124,6 +2192,10 @@ func (s *WSServer) buildControlPlane() {
 	s.probeSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.screenOfferSub = &inflightSubmission{inflight: &s.inflight, inner: work}
 	s.askSub = &inflightSubmission{inflight: &s.inflight, inner: work}
+	s.lifecycleSub = &inflightSubmission{inflight: &s.inflight, inner: control.NewKeyedOrderedSubmission("lifecycle")}
+	if s.lifecyclePub != nil {
+		s.lifecyclePub.SetLaneSubmission(s.submitLifecycleWork)
+	}
 	// The native picker is the same shape: one at a time, the second waits for
 	// the first to close (ADR-8eej3e66 §5). It is acquired on the task
 	// goroutine by the handler.
@@ -2209,7 +2281,11 @@ func (s *WSServer) buildControlPlane() {
 	specs = append(specs, s.notifyFeedSpecs()...)
 	specs = append(specs, s.secretSpecs(gates.configVault, gates.vault, contentOrder)...)
 	specs = append(specs, s.gitSpecs(gates.session, gitOrder, gitBulkhead)...)
-	specs = append(specs, s.filesSpecs(gates.session)...)
+	// One files route for the panel and the assistant: the same two operations,
+	// so the assistant's per-call binding is registered and closed inside the
+	// same scopes a files.* request uses.
+	files := s.filesOperations(gates.session)
+	specs = append(specs, s.filesSpecs(files)...)
 	specs = append(specs, s.apiSpecs(orders.api, gates.vault)...)
 	specs = append(specs, s.contentSpecs(contentOrder, work)...)
 	// history.status rides the plain submission, not the content order: it is
@@ -2217,7 +2293,7 @@ func (s *WSServer) buildControlPlane() {
 	// content domain is exactly what is broken.
 	specs = append(specs, s.historyStatusSpecs(work)...)
 	specs = append(specs, s.checkoutsStatusSpecs(work)...)
-	specs = append(specs, s.agentSpecs(work, contentOrder, configOp, noteOp, snippetOp, s.agentTools, s.assistantClient, s.askSub)...)
+	specs = append(specs, s.agentSpecs(work, contentOrder, configOp, noteOp, snippetOp, s.agentTools, s.assistantClient, s.askSub, files)...)
 	specs = append(specs, s.ledgerSpecs(work, contentOrder)...)
 	specs = append(specs, s.layoutSpecs(work, contentOrder)...)
 	specs = append(specs, s.shellSpecs(gates.session)...)
@@ -2507,7 +2583,11 @@ func (s *WSServer) Stop(ctx context.Context) error {
 		}
 		<-s.sweepExited
 	}
+	if stopper, ok := s.lifecycleSub.(control.Shutdownable); ok {
+		stopper.Shutdown()
+	}
 	s.inflight.stop()
+	s.dropAttemptProjections("")
 	if !s.inflight.waitDrained(s.controlDrainTimeout) {
 		s.log.Warn("abandoning in-flight control work at shutdown", "maxWait", s.controlDrainTimeout)
 	}
@@ -2537,8 +2617,7 @@ func (s *WSServer) Stop(ctx context.Context) error {
 	// transfer ledger and the filesystem registry.
 	var filesCleanup sync.WaitGroup
 	for _, sess := range s.registry.List() {
-		s.closeLane(sess.ID())
-		_ = s.registry.Close(sess.ID())
+		s.stopSession(sess)
 		// Files (fm-w8): Stop closes every session, which closes its
 		// bindings (spec §5.1); the watcher goroutines stop with them.
 		filesCleanup.Add(1)
@@ -2572,6 +2651,10 @@ func (s *WSServer) Stop(ctx context.Context) error {
 	if !waitGroupWithin(&s.sessionRecorders, s.recorderDrainTimeout) {
 		s.log.Warn("abandoning session recorders at shutdown", "maxWait", s.recorderDrainTimeout)
 	}
+
+	s.paneMu.Lock()
+	s.parkedPanes = nil
+	s.paneMu.Unlock()
 
 	return shutdownErr
 }
@@ -2630,23 +2713,53 @@ func (s *WSServer) getRx(id session.ID) *sessionRx {
 	return s.rx[id]
 }
 
-func (s *WSServer) getOrCreateRx(id session.ID) *sessionRx {
-	return s.getOrCreateRxAt(id, 0)
+func (s *WSServer) getOrCreateRx(sess session.Session) *sessionRx {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	if s.stopped || !s.canClaimCloseLocked(sess) {
+		return nil
+	}
+	rx := s.createRxLocked(sess.ID(), 0)
+	// THE RECEIVER BELONGS TO THIS INCARNATION from here (nocx-oalo1.7.2).
+	// A re-adopted session id may already have an older ring under it — the
+	// previous incarnation's, still being torn down — and the newer session
+	// is the one that owns the id now.
+	if rx != nil {
+		rx.bindIncarnation(sess.Identity())
+	}
+	return rx
 }
 
-// getOrCreateRxAt is getOrCreateRx for a session whose stream does not start
-// at zero — one taken back from a helper that outlived the previous
-// coordinator (nocx-k6p18.30). `base` is ignored for a receiver that already
-// exists: the ring is the session's, not the caller's, and a second caller
-// naming a different origin for one stream is a bug rather than a rebase.
+// bindIncarnation records which session incarnation owns this receiver. Called
+// under ringsMu by both routes that put a session into a ring: a fresh open and
+// a re-attachment.
+func (rx *sessionRx) bindIncarnation(identity session.Identity) {
+	rx.incarnation = identity
+	rx.hasIncarnation = true
+}
+
+// sameIncarnation reports whether this receiver belongs to the session
+// incarnation given. An unbound receiver answers true: nothing has claimed it,
+// so nobody may be refused by it.
+func (rx *sessionRx) sameIncarnation(identity session.Identity) bool {
+	return !rx.hasIncarnation || rx.incarnation == identity
+}
+
+// getOrCreateRxAt reserves the receiver before a readoption has registered
+// its session. Unlike an ordinary open, it has no incarnation to check yet.
 func (s *WSServer) getOrCreateRxAt(id session.ID, base uint64) *sessionRx {
 	s.ringsMu.Lock()
 	defer s.ringsMu.Unlock()
-
 	if s.stopped {
 		return nil
 	}
+	if _, closing := s.closing[id]; closing {
+		return nil
+	}
+	return s.createRxLocked(id, base)
+}
 
+func (s *WSServer) createRxLocked(id session.ID, base uint64) *sessionRx {
 	if rx, ok := s.rx[id]; ok {
 		return rx
 	}
@@ -2739,6 +2852,29 @@ func (s *WSServer) removeRx(id session.ID) *sessionRx {
 	return rx
 }
 
+// removeRxFor is removeRx for a TEARDOWN OWNER that must not touch an id a
+// newer incarnation has taken (nocx-oalo1.7.2, AD-9).
+//
+// The three answers are different facts and the caller acts differently on
+// each:
+//
+//	(rx, true)   ours: the receiver was this incarnation's and is removed
+//	(nil, false) the id holds no receiver — another closer removed it
+//	(nil, true)  a NEWER incarnation's receiver holds the id: leave it alone
+func (s *WSServer) removeRxFor(id session.ID, identity session.Identity) (*sessionRx, bool) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	rx, ok := s.rx[id]
+	if !ok {
+		return nil, false
+	}
+	if !rx.sameIncarnation(identity) {
+		return nil, true
+	}
+	delete(s.rx, id)
+	return rx, true
+}
+
 // NoteCloseRequested records that the end of this session was ASKED for by
 // something that is not this server's own close handler: the composition
 // root's worker closer, which ends a participant by ending its session on the
@@ -2755,27 +2891,159 @@ func (s *WSServer) NoteCloseRequested(id session.ID) {
 	s.markCloseRequested(id)
 }
 
-// markCloseRequested records that the user asked for this session's end.
-// Called by the "close" handler BEFORE the registry close, because the
-// registry close is what wakes monitorExit and the marker has to be there
-// when it looks.
+// Expected-exit intent needs no per-ID tombstone. It goes on the receiver
+// when close is requested and is consumed by the monitor, which holds the
+// receiver even after removal. Without a monitor it dies with the receiver.
 func (s *WSServer) markCloseRequested(id session.ID) {
-	s.ringsMu.Lock()
-	defer s.ringsMu.Unlock()
-	s.closeRequested[id] = struct{}{}
+	if rx := s.getRx(id); rx != nil {
+		rx.closeRequested.Store(true)
+	}
 }
 
-// takeCloseRequested reports whether this session's end was asked for, and
-// clears the marker. Read-and-clear: the marker describes one teardown, and
-// the exit it describes happens once.
-func (s *WSServer) takeCloseRequested(id session.ID) bool {
+func (s *WSServer) canClaimCloseLocked(sess session.Session) bool {
+	id := sess.ID()
+	if _, closing := s.closing[id]; closing {
+		return false
+	}
+	current, err := s.registry.Get(id)
+	return err == nil && sess.Identity().SameIncarnation(id, current)
+}
+
+// claimClose reserves the end from admission until the closer returns. The
+// caller must release it even if retirement is refused and the session lives.
+func (s *WSServer) claimClose(sess session.Session) bool {
 	s.ringsMu.Lock()
 	defer s.ringsMu.Unlock()
-	_, ok := s.closeRequested[id]
-	if ok {
-		delete(s.closeRequested, id)
+	return s.claimCloseLocked(sess)
+}
+
+func (s *WSServer) claimCloseLocked(sess session.Session) bool {
+	if !s.canClaimCloseLocked(sess) {
+		return false
 	}
-	return ok
+	s.closing[sess.ID()] = struct{}{}
+	return true
+}
+
+func (s *WSServer) releaseClose(id session.ID) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	delete(s.closing, id)
+	if pending, ok := s.unanswered[id]; ok {
+		current, err := s.registry.Get(id)
+		if err != nil || !pending.identity.SameIncarnation(id, current) {
+			delete(s.unanswered, id)
+		}
+	}
+}
+
+// openAdoption is what one open's dial answered, as the rollback needs it: the
+// incarnation that was adopted, and whether the shell existed BEFORE this open.
+//
+// THE TWO ROLLBACKS ARE DIFFERENT ACTS (design §5.4, C16). A shell this open
+// spawned is ended when nobody accepts the open — no registry entry and no
+// pane can name it, so nothing else ever will. A shell this open TOOK BACK ran
+// Since before the open began, the helper holds it, and ending it here would
+// kill a process the reconnect exists to preserve: the rollback detaches the
+// temporary attachment and leaves the shell where a later reconnect can find
+// it again.
+type openAdoption struct {
+	identity  session.Identity
+	takenBack bool
+}
+
+// trackUnanswered starts when the dial returns an adopted session, before
+// the binding write or any renderer setup can hold up the open. takenBack is
+// the opener's own answer: the session was re-attached, not spawned.
+func (s *WSServer) trackUnanswered(sess session.Session, takenBack bool) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	id := sess.ID()
+	current, err := s.registry.Get(id)
+	if err == nil && sess.Identity().SameIncarnation(id, current) {
+		s.unanswered[id] = openAdoption{identity: sess.Identity(), takenBack: takenBack}
+	}
+}
+
+// rollBackAdoption is the one undo an unaccepted open owns, and which verb it
+// is depends on where the shell came from (see openAdoption).
+func (s *WSServer) rollBackAdoption(sess session.Session, takenBack bool) {
+	if sess == nil {
+		return
+	}
+	if takenBack {
+		// DETACH, NOT END: the shell was running before this open and stays
+		// running for the next attempt. Reg.Close is the detach verb
+		// (nocx-isjh4) and a helper-hosted channel answers it by letting go of
+		// the subscriber, never by asking the helper to end the process.
+		if err := s.registry.Close(sess.ID()); err != nil {
+			s.log.Warn("detaching the shell a refused reconnect took back", "session_id", string(sess.ID()), "error", err)
+		}
+		return
+	}
+	if err := s.registry.EndSession(sess.ID()); err != nil {
+		s.log.Warn("ending the session an unaccepted open made", "session_id", string(sess.ID()), "error", err)
+	}
+}
+
+// enqueueOpenAnswer shares the admission fence with Stop. A successful
+// enqueue and release of the open's ownership are one step, for both replies.
+func (s *WSServer) enqueueOpenAnswer(sess session.Session, enqueue func() error) error {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	if s.stopped {
+		return errOpenShuttingDown
+	}
+	if !s.canClaimCloseLocked(sess) {
+		return context.Canceled
+	}
+	if s.openStep != nil {
+		s.openStep("before-answer-enqueue")
+	}
+	if err := enqueue(); err != nil {
+		return err
+	}
+	delete(s.unanswered, sess.ID())
+	return nil
+}
+
+func (s *WSServer) stopSession(sess session.Session) {
+	id := sess.ID()
+	s.ringsMu.Lock()
+	claimed := s.claimCloseLocked(sess)
+	adoption, pending := s.unanswered[id]
+	s.ringsMu.Unlock()
+	if !claimed {
+		return
+	}
+	defer s.releaseClose(id)
+	s.closeLane(id)
+	if pending && adoption.identity.SameIncarnation(id, sess) {
+		// THE SHELL'S OWN HISTORY DECIDES THE VERB (design §5.4, C16): an
+		// unaccepted shell this open spawned is ended, an unaccepted
+		// RE-ATTACHMENT is only let go, because the process predates the open
+		// and a later coordinator can still take it back.
+		s.rollBackAdoption(sess, adoption.takenBack)
+		// Stop already closes rings and releases files and git below. No
+		// monitor was started for an unanswered open.
+		s.removeRx(id)
+		s.discardLateOpenRegistrations(id, sess)
+		s.unwatchPane(id)
+		return
+	}
+	_ = s.registry.Close(id)
+}
+
+// retireExitedSession takes the natural end only if neither another closer
+// nor shutdown has claimed it. Retire under the fence, but finish outside it.
+func (s *WSServer) retireExitedSession(rx *sessionRx, sess session.Session) func() error {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	if s.stopped || rx.closeRequested.Load() || !s.canClaimCloseLocked(sess) {
+		return nil
+	}
+	_, finish, _ := s.registry.PrepareEndSession(sess.ID())
+	return finish
 }
 
 // Responder is the outbound capability handed to control-plane handlers:
@@ -2963,6 +3231,16 @@ func (w *wsConn) TryCriticalNotify(method string, params json.RawMessage) error 
 	}))
 }
 
+// TryNotifySent is TryCriticalNotify with a witness on the frame leaving the
+// queue. The background-row reconciliation uses it to send a snapshot one row
+// at a time: the next frame is enqueued only when the previous one has been
+// written, or dropped by a close, so a large snapshot cannot fill the reserved
+// queue or overtake its own order.
+func (w *wsConn) TryNotifySent(method string, params json.RawMessage, sent func()) error {
+	return w.out.TryEnqueueResponseFrameSent(websocket.TextMessage,
+		mustMarshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params}), sent)
+}
+
 // respond delivers a pre-built jsonrpcResponse through the Responder
 // capability. It is the migration seam for handlers that build a response
 // in a local variable before replying; the enqueue is non-blocking either
@@ -2978,6 +3256,8 @@ func respond(r Responder, resp jsonrpcResponse) error {
 	return r.TryResult(resp.ID, resp.Result)
 }
 
+const maxRecentlyExitedSessions = 256
+
 // connState tracks sessions this connection is attached to (opened or
 // reattached). On disconnect the entries are discarded — sessions and their
 // rings survive (AD-9). It still gates data-frame/resize/close so a
@@ -2990,7 +3270,44 @@ type connState struct {
 	agentConversations map[string]struct{}
 	mu                 sync.Mutex
 	sessions           map[session.ID]session.Session
-	generation         uint64
+	// Oldest first. A natural exit stays here until eviction or this
+	// connection registers another incarnation of the same ID.
+	recentlyExited []session.ID
+	generation     uint64
+	// gone is set by this connection's own teardown before it cancels or
+	// scans anything. From that moment no open may install it as a
+	// subscriber: the scan that empties the slots and the install that fills
+	// one take THIS lock, so a socket that went can never be left holding a
+	// session it opened (nocx-oalo1.6.16).
+	gone bool
+}
+
+// markGone records that this connection's teardown has begun. Read-and-held:
+// nothing ever clears it, because a connection is one incarnation.
+func (c *connState) markGone() {
+	c.mu.Lock()
+	c.gone = true
+	c.mu.Unlock()
+}
+
+// installSubscriber installs wconn as rx's one subscriber unless this
+// connection can no longer carry it, and reports whether it did.
+//
+// THE CHECK AND THE INSTALL ARE ONE STEP, and the step is the connection's own
+// lock — the same one its teardown holds while it empties every slot this
+// socket still held. Either the install happens first (and that scan then
+// clears it, reporting the foreground interval's close), or the teardown
+// happened first and this refuses. A check before the lock would leave the
+// window the review of cruelty measured: the teardown walks the sessions,
+// finds the slot empty, and the dead socket fills it afterwards.
+func (c *connState) installSubscriber(rx *sessionRx, wconn *wsConn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gone {
+		return false
+	}
+	rx.setSubscriber(wconn, c)
+	return true
 }
 
 func newConnState() *connState {
@@ -3008,13 +3325,67 @@ func (c *connState) nextGeneration() uint64 {
 func (c *connState) add(sess session.Session) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sessions[sess.ID()] = sess
+	c.addLocked(sess)
+}
+
+func (c *connState) addLocked(sess session.Session) {
+	id := sess.ID()
+	if index := slices.Index(c.recentlyExited, id); index >= 0 {
+		c.recentlyExited = slices.Delete(c.recentlyExited, index, index+1)
+	}
+	c.sessions[id] = sess
 }
 
 func (c *connState) remove(id session.ID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.sessions, id)
+}
+
+// retireIfSame removes sess from c only if c still holds that exact session
+// incarnation. A helper re-adoption shares session.ID across incarnations, so
+// a retiring predecessor's teardown must not evict its re-adopted successor.
+// A natural exit records a close receipt in the same critical section.
+func (c *connState) retireIfSame(sess session.Session, naturalExit bool) {
+	if sess == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := sess.ID()
+	if c.sessions[id] != sess {
+		return
+	}
+	delete(c.sessions, id)
+	if naturalExit {
+		if len(c.recentlyExited) == maxRecentlyExitedSessions {
+			copy(c.recentlyExited, c.recentlyExited[1:])
+			c.recentlyExited[maxRecentlyExitedSessions-1] = id
+		} else {
+			c.recentlyExited = append(c.recentlyExited, id)
+		}
+	}
+}
+
+func (c *connState) recentlyExitedSession(id session.ID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Contains(c.recentlyExited, id)
+}
+
+// supersededByNewerIncarnation reports whether a different incarnation of
+// sess.ID() has already been admitted into s.registry. Because openInto
+// registers lifecycle lanes, integration status, connection membership and
+// pane admissions only after opener.Open admits the newer incarnation into
+// s.registry, checking this under the relevant map lock prevents a retiring
+// predecessor's monitorExit from wiping state belonging to its re-adopted
+// successor (nocx-oalo1.7.4).
+func (s *WSServer) supersededByNewerIncarnation(sess session.Session) bool {
+	if sess == nil || s.registry == nil {
+		return false
+	}
+	current, err := s.registry.Get(sess.ID())
+	return err == nil && !sess.Identity().SameIncarnation(sess.ID(), current)
 }
 
 func (c *connState) has(id session.ID) bool {
@@ -3124,16 +3495,29 @@ type openParams struct {
 	// inside the SSH auth chain from the credential store.
 	Kind      string `json:"kind,omitempty"`
 	ProfileID string `json:"profileId,omitempty"`
-	// Host opens a direct SSH connection without a saved profile. When set
-	// (and ProfileID is empty), the backend resolves the host through
-	// ~/.ssh/config (ssh -G) and opens a direct session. User optionally
-	// overrides the resolved user.
+	Restore   bool   `json:"restore,omitempty"`
+	// Host opens a direct SSH connection without a saved profile, and is the
+	// name the person CHOSE — a host name, an IP, or an ~/.ssh/config alias.
+	// The one resolution of what that name means (its HostName, Port,
+	// IdentityFile, IdentitiesOnly, RemoteCommand…) happens where the dial
+	// target is built, so an alias must arrive as an alias and never as the
+	// address an earlier question resolved it to (nocx-u0yy1). User
+	// optionally overrides the resolved user.
 	Host string `json:"host,omitempty"`
 	User string `json:"user,omitempty"`
-	// DesiredMode is a one-shot integration-method override for a direct-host
-	// ssh open with no saved profile (ADR-0069) — see OpenSpec.DesiredMode.
-	// Empty is the ordinary case.
-	DesiredMode string `json:"desiredMode,omitempty"`
+	// Port is the port the person chose for this destination — what Quick
+	// Connect's `host:port` means. Absent leaves the port entirely to the
+	// destination's own configuration (an alias's Port directive, or ssh's
+	// 22), which is why it is a POINTER: "no port was named" and "port 0"
+	// are different claims and only the first is legitimate (nocx-u0yy1).
+	//
+	// It is a float64 ON THE WIRE and not an int, because the contract's
+	// `type: integer` names the mathematical value: `22.0` and `2.2e1` are
+	// the port 22, exactly as the JSON Schema validator reads them. Decoding
+	// into an int would refuse a payload the contract accepts, and the two
+	// answers must agree. validateOpenRaw refuses a fraction before
+	// portOrZero narrows the accepted value to the opener's own int.
+	Port *float64 `json:"port,omitempty"`
 	// Shell pins the far shell the launcher must target (nocx-pu4.1): a
 	// user who knows their host runs zsh can say so, and where detection
 	// is wrong they have an override. Empty means detect — the launcher
@@ -3155,7 +3539,12 @@ type openParams struct {
 	// It carries provenance only. Nothing about this session's capabilities,
 	// gates or lanes reads it — the parent gains no right over the child by
 	// being named here (ADR-0020 §5).
-	Parent *openParentParams `json:"parent,omitempty"`
+	Parent *sessionWireRef `json:"parent,omitempty"`
+	// Park names the local incarnation a hosted open is to cover in this pane.
+	Park *sessionWireRef `json:"park,omitempty"`
+	// TypedOptions is present (even when empty) for an interactive command
+	// from the local composer, and absent for ordinary SSH opens.
+	TypedOptions []string `json:"typedOptions,omitempty"`
 	// PaneID names the PANE this session is the pipe of (nocx-isoph.2). It
 	// is the durable identity — client-minted, UUIDv7, and UNTRUSTED like
 	// every other id in the layout chain (design §7) — and it is what the
@@ -3181,12 +3570,8 @@ type openParams struct {
 	Cwd string `json:"cwd,omitempty"`
 }
 
-// openParentParams is the claimed parent edge: the FULL identity of the
-// opener, never a bare session id. The id alone re-resolves to whatever holds
-// it now, which is exactly the ambiguity (instanceId, sessionEpoch) exists to
-// remove (nocx-3oupk) — and the edge is written once and never revisited, so
-// an ambiguity admitted here is permanent.
-type openParentParams struct {
+// sessionWireRef identifies one incarnation across open, attach and exit.
+type sessionWireRef struct {
 	SessionID    string `json:"sessionId"`
 	InstanceID   string `json:"instanceId"`
 	SessionEpoch uint64 `json:"sessionEpoch"`
@@ -3203,7 +3588,8 @@ type resizeParams struct {
 
 // closeParams is the payload of the "close" RPC method.
 type closeParams struct {
-	SessionID string `json:"sessionId"`
+	SessionID    string `json:"sessionId"`
+	RestoreLocal bool   `json:"restoreLocal,omitempty"`
 }
 
 // attachParams is the payload of the "attach" RPC method: the AD-9 reconnect
@@ -3582,6 +3968,12 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	go s.readLoop(ctx, wconn, state, readErr)
 
 	<-readErr
+	// THE TEARDOWN IS DECLARED BEFORE IT ACTS (nocx-oalo1.6.16): an open that
+	// is still running may not install this socket as its session's subscriber
+	// once its teardown has begun, and this flag under the state lock is what
+	// the install reads. Set first, so the scan below and any install cannot
+	// disagree about which came first.
+	state.markGone()
 	// A disconnected renderer cannot cancel through the socket, so wake every
 	// cancellable read before the connection's handler state is discarded.
 	wconn.requestCancels.cancelAll()
@@ -3618,7 +4010,14 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	// this session any more (session.NoClient). The session stays alive and
 	// keeps producing into its ring — this is AD-9, not a close.
 	for _, sess := range orphaned {
-		s.takeSize(sess.ID(), sess, session.NoClient())
+		// Only while the slot is still empty: a newer attach that took the
+		// session between the scan above and this report owns the geometry
+		// (nocx-eidfb.2, nocx-oalo1.6.16).
+		rx := s.getRx(sess.ID())
+		if rx == nil {
+			continue
+		}
+		rx.ifNoSubscriber(func() { s.takeSize(rx, sess, session.NoClient()) })
 	}
 }
 
@@ -3662,7 +4061,7 @@ func (s *WSServer) detachSession(sid session.ID, sess session.Session, wconn *ws
 		return
 	}
 	if rx.clearSubscriber(wconn) {
-		s.takeSize(sid, sess, session.NoClient())
+		s.takeSize(rx, sess, session.NoClient())
 	}
 	rx.ring.wake()
 	state.remove(sid)
@@ -4122,30 +4521,27 @@ func (s *WSServer) connMethodsFor(wconn *wsConn) map[string]controlMethod {
 
 // --- control-plane handlers -----------------------------------------------
 
-// desiredModeForAck reports the resolved destination mode for the open ack
-// (nocx-mlm7). The resolver stamps the mode on the ConnectConfig it builds
-// from the profile's effective desiredMode; a direct-host open (alias or
-// ad-hoc — no profile to say otherwise) and a local session keep the
-// hardcoded default. Unknown values fall back to that same default so
-// malformed profile data can never violate the open schema over the real
-// socket.
+// integrationModeForAck reports the mode the session opened with, for the
+// open ack (ADR-727g63tr decision 1). The open path stamps the HOST's recorded
+// mode on the ConnectConfig by the fingerprint its dial observed, so this reads
+// that one value; a local session, and a remote one whose open path never
+// reached a dial (a refusal answered before the probe), has none and says auto,
+// which is "not yet answered" (ADR-0033).
 //
-// The default is auto, and it must stay the same value the cascade's
-// hardcoded default carries (ADR-0033) — not a literal that merely happens
-// to agree today. Two defaults for one absent mode is what let the ack call
-// a connection `script` while the consent resolver read the same absence as
-// `auto` and offered an upgrade, which is exactly what D8 forbids for a
-// machine at script.
-func desiredModeForAck(remote *ssh.ConnectConfig) string {
-	if remote == nil || remote.DesiredMode == "" {
-		return string(profile.DefaultDesiredMode())
+// An unrecognised value also answers auto rather than reaching the wire: the
+// open schema's enum is the closed set, and malformed profile data must not be
+// able to violate it over the real socket.
+func integrationModeForAck(remote *ssh.ConnectConfig) string {
+	if remote == nil || remote.IntegrationMode == "" {
+		return string(hostmode.Auto)
 	}
-	switch profile.DesiredMode(remote.DesiredMode) {
-	case profile.DesiredAuto, profile.DesiredRaw, profile.DesiredScript, profile.DesiredHelper:
-		return remote.DesiredMode
-	default:
-		return string(profile.DefaultDesiredMode())
+	if mode, ok := hostmode.Parse(remote.IntegrationMode); ok {
+		return string(mode)
 	}
+	if remote.IntegrationMode == string(hostmode.Auto) {
+		return remote.IntegrationMode
+	}
+	return string(hostmode.Auto)
 }
 
 // replayStoredForwards opens the profile's stored forwards at connect time
@@ -4157,7 +4553,7 @@ func desiredModeForAck(remote *ssh.ConnectConfig) string {
 // Every result with a tunnel record is registered in the transport ledger
 // WITHOUT a pane owner (spec §7.3): stored forwards are connection-owned
 // and must survive pane close. A row that failed to start is still
-// registered so ports.status shows it — the panel must not contradict a
+// registered so tunnel.list shows it — the panel must not contradict a
 // forward the backend knows failed (AGENTS.md: a soft degrade must be
 // visible in the product, not only in a log). One row's failure never
 // stops another's; that contract lives in connectfwd.Replay, and this
@@ -4217,7 +4613,9 @@ func (s *WSServer) replayStoredForwards(profileID, host string, cfg *ssh.Connect
 // trackTunnelConnectionOwned registers a tunnel in the ledger WITHOUT a tab
 // owner (spec §7.3): a stored forward is the connection's, not the opening
 // tab's, so closing the tab must not stop it. It stays stoppable through
-// tunnel.stop and visible in ports.status for the life of the connection.
+// tunnel.stop and visible in tunnel.list for the life of the connection —
+// the ledger is read by the method that writes it, whatever the connection's
+// helper axis says (ALX-1852).
 func (s *WSServer) trackTunnelConnectionOwned(t *tunnel.Tunnel) {
 	s.tunnelMu.Lock()
 	s.tunnels[t.ID] = t
@@ -4384,7 +4782,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 	ring := rx.ring
 	var pending []byte
 	pos := startOffset
-	rx.beginDelivery(wconn, pos)
+	rx.beginDelivery(ctx, wconn, pos)
 
 	for {
 		// Snapshot before checking the queue. If an effect is published after
@@ -4393,7 +4791,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		wake := rx.effectWakeSnapshot()
 		// The displacement check comes FIRST, before any wait: a pump that
 		// has lost the session must not send the byte it is already holding.
-		if cur, _ := rx.getSubscriber(); cur != wconn {
+		if cur, _ := rx.getSubscriber(); ctx.Err() != nil || cur != wconn {
 			return
 		}
 		// The recording's own revision of what this session no longer holds,
@@ -4434,7 +4832,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 			if hole != nil {
 				end := from
 				rx.deliveryMu.Lock()
-				if rx.deliveryConn != wconn {
+				if ctx.Err() != nil || rx.deliveryConn != wconn {
 					rx.deliveryMu.Unlock()
 					return
 				}
@@ -4496,7 +4894,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		}
 
 		rx.deliveryMu.Lock()
-		if rx.deliveryConn != wconn {
+		if ctx.Err() != nil || rx.deliveryConn != wconn {
 			rx.deliveryMu.Unlock()
 			return
 		}
@@ -4563,32 +4961,16 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	<-sess.Done()
 
-	// EndSession, not Close (nocx-isjh4, closer 2), and FIRST — moved ahead
-	// of unwatchPane by nocx-xn63t.6.4. This call only ever does anything
-	// for a session whose shell exited with nobody else having touched the
-	// registry yet — Stop() and an explicit close both remove the registry
-	// row themselves, before their own Close/EndSession call can wake this
-	// goroutine, so this line is a no-op for either of them (Reg.Close/
-	// EndSession refuse an id already gone). For the case it DOES act on,
-	// the exit status and the session's recorded output are already this
-	// coordinator's own, in memory, before Done() ever fires — recorded via
-	// the notify path (internal/helper/client.Client.sessionExited) and the
-	// session-output ring this goroutine closes below — so nothing the
-	// "persist, then close" ordering ITSELF requires depends on running
-	// this before unwatchPane.
+	parking := rx.parking.Load()
+	if parking != nil {
+		parking.teardown.Lock()
+		defer parking.teardown.Unlock()
+	}
+
+	// For a natural exit, end rather than detach (nocx-isjh4). The helper
+	// round trip must finish before unwatchPane: the admissions owner can
+	// close the shared carrier when the last pane stops using it.
 	//
-	// What DOES require it: EndSession's own round trip (internal/helper/
-	// client's AttachedSession.EndSession) is this coordinator's only
-	// chance to tell the far helper the session is over, and unwatchPane
-	// ends in helperRegistry.SessionEnded, which — since nocx-xn63t.6.3 —
-	// legitimately closes that same shared client once no git binding
-	// holds it open. Called after unwatchPane, EndSession's CloseSession
-	// could find that client already gone: the far helper never hears it,
-	// and keeps listing a session this coordinator has already given up on
-	// until its own unclaimed-session TTL sweeps it — measured against
-	// e2e/remote-coordinator-reclaim.spec.ts's 60s bound. So the message
-	// that tells the far helper goes out while the connection to send it on
-	// is still guaranteed open.
 	// THE END HOLD (nocx-zg3k3.5.11 Round 4, REVIEW-2's decision): a
 	// re-adopted session whose helper retained a lifecycle window replays it
 	// through its lane — start, rows, end, domain close — and the exit carry
@@ -4613,58 +4995,100 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		s.dropSessionEndHold(sess.ID())
 	}
 
-	_ = s.registry.EndSession(sess.ID())
+	var restored *sessionWireRef
+	var paneSubscriber *wsConn
+	cause, status := sess.ExitOutcome()
+	// The close handler takes the same fence before trying to claim the
+	// session. Publish the receipt before it can see the retired registry
+	// entry, and release the fence before the helper round trip.
+	s.paneMu.Lock()
+	finish := s.retireExitedSession(rx, sess)
+	if finish != nil && cause == session.ExitExited {
+		if _, state := rx.getSubscriber(); state != nil {
+			state.retireIfSame(sess, true)
+		}
+	}
+	if parking != nil {
+		cancel := parking.cancelOpen
+		cancelled := cancel != nil && cancel.remote == refOf(sess)
+		if !s.stopping() {
+			clean := cause == session.ExitExited && !rx.closeRequested.Load()
+			restored = s.settleParkedExitLocked(parking, sess, clean || cancelled)
+			if rec := s.paneRecords[sess.PaneID()]; rec != nil {
+				paneSubscriber = rec.wconn
+			}
+		}
+		if cancelled {
+			parking.cancelOpen = nil
+			close(cancel.done)
+		}
+	}
+	s.paneMu.Unlock()
+	if finish != nil {
+		_ = finish()
+	}
 
-	// The pane's observation closes here, because everything below this line
-	// tears down the things a frame could still be about. A session that is
-	// done can produce no further frame, which is what the AD-6 amendment
-	// means by the interval's second end — and this is the end that covers
-	// an enrolment whose own withdrawal never came, because the shell
-	// holding it was killed rather than returning (nocx-szb40.5).
-	s.unwatchPane(sess.ID())
+	// THE ID'S OWNER MAY HAVE MOVED ON (nocx-oalo1.7.2, AD-9). A
+	// re-attachment adopts the SAME session id under a new epoch, and it can
+	// begin in the interval between the registry entry this monitor just
+	// retired and the receiver it is about to remove. When that has happened,
+	// every fact below keyed by this id — the receiver, the connection state,
+	// the lanes, the hold records, the files and git bindings — belongs to the
+	// new incarnation, and deleting them here would tear down a live pane from
+	// its predecessor's teardown.
+	//
+	// The claim is the receiver itself, taken under the ring lock that
+	// admission also uses, so "is it still mine" and "remove it" are one step.
+	claimed, present := s.removeRxFor(sess.ID(), sess.Identity())
+	if present && claimed == nil {
+		// A newer incarnation's receiver holds the id. This monitor's own ring
+		// is the only thing still its own — the session it was made for is
+		// over — so it is closed and nothing else is touched.
+		rx.ring.close()
+		return
+	}
 
-	// The session died on its own: the close gate is terminal here too, so
-	// a resize in flight on a dead channel is cancelled and nothing new is
-	// enqueued. Same gate as the explicit-close path (closeLane is
-	// idempotent).
-	s.closeLane(sess.ID())
+	// Classify the end BEFORE closing pane admissions: a dropped transport
+	// (ExitInterrupted, neither user-requested nor coordinator shutdown) ends
+	// the local attachment and admissions while keeping a far-helper carrier
+	// registered so a reconnect can ask the helper whether the shell survived
+	// (design §5.4, C16).
+	requested := rx.closeRequested.Swap(false)
+	shutdown := s.stopping()
 
 	wconn, state := rx.getSubscriber()
 	if state != nil {
-		state.remove(sess.ID())
+		state.retireIfSame(sess, finish != nil && cause == session.ExitExited && !requested && !shutdown)
 	}
 	rx.ring.close()
-	// The claim on the binding teardown (removeRx). On an explicit close the
-	// handler's closeSession is running the same teardown on its own
-	// goroutine; exactly one of us may delete the bindings, because deleting
-	// them is also the one chance to announce them.
-	owns := s.removeRx(sess.ID()) != nil
+	// The claim on the binding teardown is the receiver removal above. On an
+	// explicit close the handler's closeSession is running the same teardown on
+	// its own goroutine; exactly one of us may delete the bindings, because
+	// deleting them is also the one chance to announce them.
+	owns := claimed != nil
 
-	// The two responsibilities this path used to drop. closeSession has had
-	// both since it was written; monitorExit is the OTHER teardown owner and
-	// carried neither, so everything below held only for a session the user
-	// closed by hand and not for one whose shell simply exited — which is
-	// the ordinary way a session ends.
-	//
-	// cancelRecovery: protocol §12.1 says that when the pty/SSH channel's
-	// Done() closes the session is dead, and the backend must "cancel any
-	// pending restoration, reject late acknowledgements ... and make no
-	// restoration claim". Without this an episode opened moments earlier
-	// outlived the session, so a late lifecycle.recoverAck could still be
-	// accepted for a lane whose shell was gone.
-	//
-	// unregisterLifecycleLanes: without it the lane→session map kept an
-	// entry per dead session for the life of the process, and PublishLifecycle
-	// went on resolving that lane to a session nobody can reach.
-	s.cancelRecovery(sess.ID())
-	s.unregisterLifecycleLanes(sess.ID())
-	// The Stop records and the holds are the session's too (nocx-zas0d), and
-	// they carried the same defect: dropped only by closeSession, so every
-	// stopped command of a shell that exited on its own stayed in memory for
-	// the life of the process.
-	s.dropStopStatesFor(sess.ID())
-	s.dropHeldStopsFor(sess.ID())
-	s.unregisterIntegration(sess.ID())
+	// Tear down per-session.ID transport state BEFORE unwatching pane
+	// admissions (which can wake ReconnectPane for a helper re-adoption of the
+	// same session.ID), and guard every deletion against a newer incarnation
+	// that hostconn may already have admitted concurrently (nocx-oalo1.7.4).
+	if !s.supersededByNewerIncarnation(sess) {
+		s.closeLane(sess.ID())
+		s.cancelRecovery(sess.ID())
+		s.dropStopStatesFor(sess.ID())
+		s.dropHeldStopsFor(sess.ID())
+	}
+	s.unregisterLifecycleLanesFor(sess)
+	s.unregisterIntegrationFor(sess)
+
+	// The pane's observation closes here, once this incarnation's per-id maps
+	// are clean. Skip if a newer incarnation already owns this session.ID.
+	if !s.supersededByNewerIncarnation(sess) {
+		if cause == session.ExitInterrupted && !requested && !shutdown {
+			s.unwatchPaneTransportLost(sess.ID())
+		} else {
+			s.unwatchPane(sess.ID())
+		}
+	}
 
 	// Port discovery (nocx-wzc4.2): if this was the last session on its
 	// profile, forget the target and release its lease.
@@ -4677,46 +5101,26 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// nocx-lzfb). Only the claimant does this: the other owner captured the
 	// same subscriber and will announce with it, and both running is how the
 	// announcement got lost (nocx-2h08).
-	if owns {
+	if owns && !s.supersededByNewerIncarnation(sess) {
 		s.filesSessionClosed(sess.ID())
 		s.gitSessionClosed(sess.ID(), wconn)
 	}
 	// The session's "allow in this session" answers die with it
-	// (ws_sessionpolicy.go). Outside the claim: the claim exists because
-	// deleting a git binding is also the one chance to announce it, and
-	// forgetting an overlay announces nothing. Dropping twice costs nothing;
-	// dropping never leaves a permission alive past the session it was
-	// scoped to.
-	s.sessionPolicy.Drop(sess.ID())
+	// (ws_sessionpolicy.go). Guard against a re-adopted successor sharing the
+	// same session.ID.
+	if !s.supersededByNewerIncarnation(sess) {
+		s.sessionPolicy.Drop(sess.ID())
+	}
 
-	// The cause discriminates an authoritative shell exit (with its status)
-	// from a loss, so a tab whose ssh connection dropped is marked instead
-	// of destroyed (nocx-ictcq). The classification is the session layer's
-	// single owner; here the outcome is only mapped onto the wire fields —
-	// and onto the notification centre's record below.
-	//
-	// It is read BEFORE the subscriber check because the raise that follows
-	// does not need a renderer and the exit notification does. That order is
-	// the whole point of the raise: a session that ended while nothing was
-	// attached is exactly the one the bell exists to remember.
-	cause, status := sess.ExitOutcome()
-
-	// Was this end the user's own doing? Read-and-cleared here, and read
-	// unconditionally so the marker never outlives the session it names
-	// (see closeRequested). It cannot be inferred from the cause: a forced
-	// teardown leaves no shell report, so the session layer classifies a
-	// closed tab exactly as it classifies a dropped connection, and it is
-	// right to — the difference is intent, which only the handler saw.
-	requested := s.takeCloseRequested(sess.ID())
-
-	// Is this end the coordinator's OWN shutdown? ONE read and ONE verdict,
-	// because two things below speak for the same end — the notification
-	// centre's record and the renderer's exit notification — and they must not
-	// be able to disagree about whether this is an end at all
-	// (nocx-xn63t.6.33). The fence is the one getOrCreateRx and recorder
-	// admission already read under ringsMu, so a shutdown that has begun is
-	// visible here however far Stop has got through its own teardown.
-	shutdown := s.stopping()
+	// A SHELL THE HELPER SAID HAD ENDED IS NOT ONE A RECONNECT MAY ASK ABOUT
+	// (design §5.4, C16). The helper has answered the only question a
+	// re-attachment could put to it, so the pane forgets the shell here and
+	// the reconnect that follows opens a replacement rather than asking after
+	// a process it was told is gone. A LOST carrier says nothing of the kind
+	// — that is the case this record exists for — and leaves it standing.
+	if cause == session.ExitExited {
+		s.forgetHostedShell(sess)
+	}
 
 	// The feed's first attested source (spec §9). This is a registry fact,
 	// not a parsed byte: AD-6 is untouched because nothing here reads the
@@ -4778,10 +5182,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		})
 	}
 
-	if wconn == nil {
-		return
-	}
-
 	// THE SAME SHUTDOWN VERDICT, on the wire (nocx-xn63t.6.33). The exit
 	// notification is the renderer's one signal that a session ENDED, and a
 	// pane treats it as terminal: cause "interrupted" sets the pane's lost
@@ -4804,8 +5204,27 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	}
 
 	var statusPtr *int
+	var plainSSH bool
 	if cause == session.ExitExited {
 		statusPtr = &status
+		if carrier, ok := sess.(interface{ PlainSSH() bool }); ok {
+			plainSSH = carrier.PlainSSH()
+		}
+	}
+	if restored != nil {
+		// An explicit pane close may have started during helper teardown.
+		s.paneMu.Lock()
+		defer s.paneMu.Unlock()
+		active, _ := parking.stack.Active()
+		if s.parkedPanes[sess.PaneID()] != parking || active != restored.ref() {
+			restored = nil
+		} else if wconn == nil {
+			// A cancelled open may not yet have installed its subscriber.
+			wconn = paneSubscriber
+		}
+	}
+	if wconn == nil {
+		return
 	}
 	ident := sess.Identity()
 	if err := wconn.TryNotify("exit", mustMarshal(exitNotificationParams{
@@ -4814,6 +5233,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		SessionEpoch: ident.Epoch,
 		Cause:        string(cause),
 		Status:       statusPtr,
+		PlainSSH:     plainSSH,
+		Restored:     restored,
 	})); err != nil {
 		s.log.Debug("write exit notification", "error", err)
 	}
@@ -4844,11 +5265,13 @@ func sessionEndedTitle(host string, cause session.ExitCause) string {
 // is false on the schema, so a field added here but not declared there fails
 // the DTO contract check (AD-8).
 type exitNotificationParams struct {
-	SessionID    string `json:"sessionId"`
-	InstanceID   string `json:"instanceId"`
-	SessionEpoch uint64 `json:"sessionEpoch"`
-	Cause        string `json:"cause"`
-	Status       *int   `json:"status,omitempty"`
+	SessionID    string          `json:"sessionId"`
+	InstanceID   string          `json:"instanceId"`
+	SessionEpoch uint64          `json:"sessionEpoch"`
+	Cause        string          `json:"cause"`
+	Status       *int            `json:"status,omitempty"`
+	Restored     *sessionWireRef `json:"restored,omitempty"`
+	PlainSSH     bool            `json:"plainSSH,omitempty"`
 }
 
 // notifyInputStalled tells the tab that its keystrokes are being dropped:
@@ -4953,6 +5376,21 @@ func (s *WSServer) closeSession(sid session.ID, sess session.Session) {
 	s.discoverySessionClosed(sess)
 }
 
+// discardLateOpenRegistrations removes what an unconfirmed open registered
+// after a closer had already taken the session's end apart (nocx-oalo1.6.16).
+//
+// The closer ended the registry entry and tore down what existed when it
+// looked. An open still running registers its lane, its discovery target and
+// its integration entry after that look, and no later owner ever looks at the
+// session again — so these three are the open's own to take back, and taking
+// them back twice costs nothing (each is a delete, and the discovery teardown
+// re-checks whether the profile still has a live session).
+func (s *WSServer) discardLateOpenRegistrations(sid session.ID, sess session.Session) {
+	s.unregisterLifecycleLanes(sid)
+	s.unregisterIntegration(sid)
+	s.discoverySessionClosed(sess)
+}
+
 // closeSessionsForPanes ends every session that is the pipe of one of
 // paneIDs — the layout domain's half of nocx-isjh4's closer 1. A pane that
 // has just left the layout for good can never be attached to again (its row
@@ -4985,6 +5423,7 @@ func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
 		// would still be produced and published for a pane that no longer
 		// exists — in the transport's maps and in the policy owner's.
 		s.unbindPane(pane)
+		_, _ = s.closeParkedPane(pane, nil, "")
 		s.closePaneSessions(pane)
 	}
 }
@@ -5169,6 +5608,12 @@ func (s *WSServer) registerConn(wc *wsConn) {
 	s.conns[wc] = struct{}{}
 	s.connsRegistered++
 	s.connsMu.Unlock()
+	// The new socket is reconciled against the live background rows once,
+	// here and not on a per-tab attach: a row belongs to the backend, so it
+	// exists for the connection whatever the window is showing.
+	if s.operationRows != nil {
+		s.operationRows.subscribe(wc)
+	}
 	// A client is here again. Whatever is suspended waiting for somebody to
 	// show a dialog to can now be shown one (D9).
 	s.notePresence()
@@ -5184,6 +5629,9 @@ func (s *WSServer) registerConn(wc *wsConn) {
 // pooled reference, so stopping this pane's forwards never touches another
 // pane's on the same shared connection.
 func (s *WSServer) unregisterConn(wc *wsConn) {
+	if s.operationRows != nil {
+		s.operationRows.unsubscribe(wc)
+	}
 	s.connsMu.Lock()
 	delete(s.conns, wc)
 	s.connsMu.Unlock()
@@ -5285,3 +5733,15 @@ func (s *WSServer) SetWorkerRecord(w assistant.WorkerRecord) { s.workerStore = w
 // composition root's hub and PaneReader, which do not exist before the
 // server does.
 func (s *WSServer) SetPaneAccessBinder(b assistant.PaneAccessBinder) { s.paneAccessBinder = b }
+
+// SetHelperUpdateRecovery wires the profile's recovery owner before listen.
+func (s *WSServer) SetHelperUpdateRecovery(recovery helperUpdateRecoveryFunc) {
+	s.helperUpdateRecovery.Store(&recovery)
+}
+
+func (s *WSServer) getHelperUpdateRecovery(ctx context.Context, retry, ack string) map[string]HelperUpdateRecovery {
+	if update := s.helperUpdateRecovery.Load(); update != nil {
+		return (*update)(ctx, retry, ack)
+	}
+	return nil
+}

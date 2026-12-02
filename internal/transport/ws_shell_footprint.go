@@ -26,6 +26,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -88,8 +89,15 @@ func WithRemoteUninstaller(u RemoteUninstaller) WSServerOption {
 // — without a closer the handler cannot prove the close-before-remove
 // order that is the whole point of the rule.
 type HelperChannelCloser interface {
-	CloseHelpersFor(ctx context.Context, fingerprint string) error
-	FinishHelpersFor(fingerprint string)
+	CloseHelpersFor(ctx context.Context, fingerprint string, route HelperUninstallRoute) error
+	FinishHelpersFor(fingerprint string, installInvalidated bool)
+}
+
+// HelperUninstallRoute is the same pinned profile route the removal will use.
+// The closer uses it when a known generation has no live inventory channel.
+type HelperUninstallRoute struct {
+	Host    string
+	Options []ssh.ConnectOption
 }
 
 // RemoteHelperUninstaller removes a helper install from a remote host,
@@ -347,54 +355,41 @@ func (h footprintHandlers) handleFootprintHelperUninstall(ctx context.Context, r
 		return
 	}
 
-	// D25 first: enumerate and deliberately end every session the helper
-	// daemon reports, then close the coordinator's bridge channels.
-	if closeErr := h.closer.CloseHelpersFor(ctx, params.Fingerprint); closeErr != nil {
-		h.log.Warn("helper uninstall could not close live sessions",
-			"host", host, "error", closeErr)
+	// Both inventory and removal must authenticate the machine the operation reserved.
+	opts := []ssh.ConnectOption{func(dst *ssh.ConnectConfig) { *dst = *cfg }, ssh.WithHostKeyPin(params.Fingerprint)}
+	route := HelperUninstallRoute{Host: host, Options: opts}
+	if closeErr := h.closer.CloseHelpersFor(ctx, params.Fingerprint, route); closeErr != nil {
+		h.log.Warn("helper uninstall could not close live sessions", "host", host, "error", closeErr)
 		_ = h.r.TryError(req.ID, RPCError{
 			Code:    -32603,
 			Message: "helper uninstall refused because live helper sessions could not be ended: " + closeErr.Error(),
 		})
 		return
 	}
-	defer h.closer.FinishHelpersFor(params.Fingerprint)
+	installInvalidated := false
+	defer func() { h.closer.FinishHelpersFor(params.Fingerprint, installInvalidated) }()
 
-	// The resolved config travels as one ConnectOption, the same shape the
-	// discovery scheduler uses: every credential, key and jump hop the
-	// profile resolved to reaches the dial exactly as a tab's would.
-	opts := []ssh.ConnectOption{func(dst *ssh.ConnectConfig) { *dst = *cfg }}
+	// Persist revocation before the irreversible operation. Once removal is
+	// attempted, the tree may be partial even if the remote call fails.
+	if h.consent != nil {
+		if rerr := h.consent.Revoke(params.Fingerprint); rerr != nil {
+			h.log.Warn("helper uninstall could not revoke machine consent", "host", host, "error", rerr)
+			_ = h.r.TryError(req.ID, RPCError{
+				Code:    -32603,
+				Message: fmt.Sprintf("machine consent could not be revoked, so helper files were not removed: %s", rerr),
+			})
+			return
+		}
+	}
+	installInvalidated = true
 	removed, err := h.helperUninstaller.UninstallHelper(ctx, host, opts...)
 	if err != nil {
 		h.log.Warn("shell.footprint.helperUninstall failed", "profileId", params.ProfileID, "error", err)
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "helper uninstall failed"})
 		return
 	}
-	// Revoke consent before forgetting observations. If the observation write
-	// fails, restore the grant so a failed local cleanup leaves both stores
-	// describing the same machine state and a retry remains possible.
-	wasGranted := false
-	if h.consent != nil {
-		answer, ok := h.consent.Lookup(params.Fingerprint)
-		wasGranted = ok && answer == consent.Granted
-		if rerr := h.consent.Revoke(params.Fingerprint); rerr != nil {
-			h.log.Warn("helper removed but machine consent could not be revoked",
-				"host", host, "error", rerr)
-			_ = h.r.TryError(req.ID, RPCError{
-				Code:    -32603,
-				Message: "the helper was removed from " + host + " but machine consent could not be revoked: " + rerr.Error(),
-			})
-			return
-		}
-	}
 	if h.helperInstalls != nil {
 		if rerr := h.helperInstalls.RemoveMachine(params.Fingerprint); rerr != nil {
-			if wasGranted && h.consent != nil {
-				if restoreErr := h.consent.Grant(params.Fingerprint); restoreErr != nil {
-					h.log.Warn("helper uninstall rollback could not restore machine consent",
-						"host", host, "error", restoreErr)
-				}
-			}
 			h.log.Warn("helper removed but the footprint observations could not be cleared",
 				"host", host, "error", rerr)
 			_ = h.r.TryError(req.ID, RPCError{

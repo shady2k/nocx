@@ -1,0 +1,31 @@
+/* The pane's start-failure band — the card raised above a terminal whose
+   session would not start (nocx-61bl1).
+
+   PLACEMENT ONLY. Everything visible inside is the kit's StatusCard, and a
+   surface may place a kit component but never repaint it
+   (frontend/src/ui/README.md). There is no background, border, colour, font or
+   padding rule here on purpose: wanting one would mean StatusCard is missing a
+   variant, and the fix would be in the kit.
+
+   The same placement the integration notice arrived at, for the same reason:
+   it takes space rather than overlaying, because the pane's past — the
+   scrollback a restart restored — is what the failure sits above, and a card
+   over it would hide the content it is about.
+
+   It had NO rule at all until nocx-61bl1's review. The pane is a flex column,
+   so a band with no `flex` is `flex-shrink: 1` by default: a tall restored
+   scrollback squeezed the failure until the person could read neither its
+   reason nor its buttons. A card squeezed to nothing is the overlay defect
+   wearing a different hat, which is why its two neighbours state the same
+   three declarations. */
+
+.nocx-pane-error {
+  --wails-draggable: no-drag;
+  /* It never gives up its own height to the terminal. */
+  flex: 0 0 auto;
+  /* FLUSH, ON EVERY SIDE (nocx-ygfkq's rule, kept): the band spans the pane's
+     width and is attached to the top edge it belongs to. The air below it is
+     the kit's own to give up, which the band variance does at the source
+     (status-card.css). */
+  margin: 0;
+}

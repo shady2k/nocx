@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
-import { describe, expect, it, afterEach } from 'vitest'
+import { describe, expect, it, afterEach, vi } from 'vitest'
 import { cleanup } from '@solidjs/testing-library'
 import { HorizontalTabStrip, VerticalTabStrip } from './tab-strip'
-import type { PaneView } from './tab-strip'
+import type { PaneView, TabStrip } from './tab-strip'
+
+/** Strips this file mounted, released by the hook below. A Solid root left
+ *  mounted past its case is one computation that can still run against the
+ *  environment after it has gone (nocx-gd87c). */
+const mountedStrips: TabStrip[] = []
+
+function mountStrip(strip: TabStrip, container: HTMLElement): void {
+  mountedStrips.push(strip)
+  strip.mount(container)
+}
 
 afterEach(() => {
+  for (const strip of mountedStrips.splice(0)) strip.unmount()
   cleanup()
   document.body.innerHTML = ''
 })
@@ -34,7 +45,7 @@ function setupVerticalStrip(): {
   const container = document.createElement('div')
   container.id = 'vertical-tabstrip'
   document.body.appendChild(container)
-  strip.mount(container)
+  mountStrip(strip, container)
   return { strip, container }
 }
 
@@ -305,7 +316,7 @@ describe('the snippets action (nocx-d346)', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     const presses = pressesOf(strip)
 
     const row = snippetsRow()
@@ -353,7 +364,7 @@ describe('the new-note row', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     let presses = 0
     strip.onNewNote = () => (presses += 1)
 
@@ -549,7 +560,7 @@ describe('the actions hold the row still (nocx-4y82c.1.26)', () => {
     const strip = new HorizontalTabStrip()
     const container = document.createElement('div')
     document.body.appendChild(container)
-    strip.mount(container)
+    mountStrip(strip, container)
     const first = makePane(1, '~', '')
     const second = makePane(2, '~', '')
     strip.addPane(first)
@@ -594,5 +605,191 @@ describe('the actions hold the row still (nocx-4y82c.1.26)', () => {
     actions!.dispatchEvent(new Event('pointerleave'))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(tabs[0].style.width).toBe('')
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A STRIP THAT IS GONE DRAWS NOTHING (nocx-gd87c)
+//
+// `mount` renders a Solid root into the host and hangs three listeners and a
+// release timer off it. Nothing unwound them, so a strip replaced by the
+// placement setting — or one a test file mounted per case — stayed subscribed
+// after its host had been cleared, which is how a store update came to run a
+// Solid computation against a document that no longer existed.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('an unmounted strip releases everything it held (nocx-gd87c)', () => {
+  it('takes its rows and its gesture listeners with it', () => {
+    const strip = new HorizontalTabStrip()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountStrip(strip, container)
+    const pane = makePane(1, '~', '')
+    strip.addPane(pane)
+    expect(container.querySelectorAll('.nocx-tab')).toHaveLength(1)
+
+    // A pointer on the actions leaves a release timer and two window
+    // listeners behind, and they used to outlive the strip.
+    const actions = container.querySelector<HTMLElement>('.tabstrip-actions')
+    expect(actions).not.toBeNull()
+    actions!.dispatchEvent(new Event('pointerenter'))
+
+    strip.unmount()
+
+    // The root is gone, not merely fenced off by a mounted guard: nothing the
+    // strip drew is left in its host.
+    expect(container.innerHTML).toBe('')
+    // And a later update has nowhere to go.
+    strip.addPane(makePane(2, '~', ''))
+    strip.refreshPane({ ...pane, title: 'a title that arrives after the window' })
+    strip.setActive(2)
+    expect(container.innerHTML).toBe('')
+
+    // The gesture's own release finds nothing left to restore.
+    window.dispatchEvent(new Event('mouseup'))
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('cancels the measurement frame it armed and the observers it registered', () => {
+    // A frame armed before the teardown is the one piece of work the element
+    // cannot take with it: it runs in a later tick, and it measures whatever
+    // row the strip owns THEN. The frame is captured rather than run, so the
+    // case can show both halves — the cancellation, and the guard that stops
+    // a frame which has already left the queue.
+    const frames = new Map<number, FrameRequestCallback>()
+    let next = 1
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = next++
+      frames.set(id, cb)
+      return id
+    })
+    const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id: number) => {
+      frames.delete(id)
+    })
+    try {
+      const strip = new HorizontalTabStrip()
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      mountStrip(strip, container)
+      const measured = vi.spyOn(strip as unknown as { updateOverflow(): void }, 'updateOverflow')
+      // The premise: mounting really did arm a measurement.
+      expect(frames.size).toBe(1)
+      const pending = [...frames.values()]
+
+      strip.unmount()
+
+      // The frame is cancelled, not merely ignored…
+      expect(cancel).toHaveBeenCalledWith(1)
+      expect(frames.size).toBe(0)
+      // …and one that was already handed to the browser before the teardown
+      // measures nothing.
+      for (const frame of pending) frame(0)
+      expect(measured).not.toHaveBeenCalled()
+    } finally {
+      cancel.mockRestore()
+      raf.mockRestore()
+    }
+  })
+
+  it('does not measure when the UI font arrives after the teardown', async () => {
+    // `document.fonts` is absent in jsdom, so the case supplies the promise a
+    // browser would: it resolves AFTER the strip is gone, which is the whole
+    // point — a font that swaps in late must not schedule a measurement of a
+    // row nothing owns any more.
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb)
+      return frames.length
+    })
+    let resolveFonts: () => void = () => {}
+    const fonts = {
+      ready: new Promise<void>((resolve) => {
+        resolveFonts = resolve
+      }),
+    }
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    try {
+      const strip = new HorizontalTabStrip()
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      mountStrip(strip, container)
+      // The premise: mounting armed the first paint's measurement.
+      expect(frames).toHaveLength(1)
+      frames.length = 0
+
+      strip.unmount()
+      resolveFonts()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(frames).toHaveLength(0)
+    } finally {
+      delete (document as unknown as { fonts?: unknown }).fonts
+      raf.mockRestore()
+    }
+  })
+
+  it('drops the width-freeze fallback when the strip goes away without a mouseup', () => {
+    vi.useFakeTimers()
+    try {
+      const strip = new HorizontalTabStrip()
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      mountStrip(strip, container)
+      strip.addPane(makePane(1, '~', ''))
+      const tab = container.querySelector<HTMLElement>('.nocx-tab')!
+      Object.defineProperty(tab, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ width: 184, height: 38 }) as DOMRect,
+      })
+      const release = vi.spyOn(strip as unknown as { releaseTabWidths(): void }, 'releaseTabWidths')
+
+      container
+        .querySelector<HTMLElement>('.tabstrip-actions')!
+        .dispatchEvent(new Event('pointerenter'))
+      expect(tab.style.width).toBe('184px')
+
+      // The teardown happens with the gesture still open: no mouseup, no
+      // pointerleave. Five seconds later the fallback would have run.
+      strip.unmount()
+      vi.advanceTimersByTime(5000)
+
+      expect(release).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops the deferred style write when the strip goes away after a mouseup', () => {
+    vi.useFakeTimers()
+    try {
+      const strip = new HorizontalTabStrip()
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      mountStrip(strip, container)
+      strip.addPane(makePane(1, '~', ''))
+      const tab = container.querySelector<HTMLElement>('.nocx-tab')!
+      Object.defineProperty(tab, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ width: 184, height: 38 }) as DOMRect,
+      })
+
+      container
+        .querySelector<HTMLElement>('.tabstrip-actions')!
+        .dispatchEvent(new Event('pointerenter'))
+      expect(tab.style.width).toBe('184px')
+      // `mouseup` releases in a LATER task, so the write is pending when the
+      // strip goes away.
+      window.dispatchEvent(new Event('mouseup'))
+      strip.unmount()
+
+      vi.advanceTimersByTime(0)
+
+      // The detached rows keep what they were holding; nothing wrote to them
+      // after the window that owned them had gone.
+      expect(tab.style.width).toBe('184px')
+      expect(tab.style.flex).toBe('0 0 auto')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

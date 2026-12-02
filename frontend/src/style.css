@@ -111,6 +111,7 @@
 @import './styles/components/pane-context.css';
 @import './styles/surfaces/banner.css';
 @import './styles/surfaces/integration-notice.css';
+@import './styles/surfaces/pane-error.css';
 @import './styles/surfaces/integration-waiting.css';
 @import './styles/surfaces/publish-notice.css';
 @import './styles/surfaces/unreconciled-notice.css';

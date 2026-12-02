@@ -32,6 +32,28 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(spec.ConversationID)))
+	model := spec.Model
+	if model == "" {
+		// A resumed pi session can remember an explicit selection made
+		// before its first answer. The fresh catalogue resolves the agent
+		// default without resuming that session.
+		resume := filepath.Join(root, "resume", key+".json")
+		_, statErr := os.Stat(resume)
+		switch {
+		case statErr == nil:
+			models, selected, probeErr := c.queryCatalog(ctx)
+			if probeErr != nil {
+				return harness.Launch{}, fmt.Errorf("resolve pi's default for the resumed conversation: %w", probeErr)
+			}
+			model = catalogueDefault(models, selected)
+			if model == "" {
+				return harness.Launch{}, errors.New("pi has no default model available for the resumed conversation")
+			}
+		case !errors.Is(statErr, os.ErrNotExist):
+			return harness.Launch{}, fmt.Errorf("check pi's resume record: %w", statErr)
+		}
+	}
+
 	dir := filepath.Join(root, "workspaces", key)
 	sessions := filepath.Join(root, "sessions")
 	configs := filepath.Join(root, "configs")
@@ -104,8 +126,8 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	argv := []string{"pi", "--mode", "rpc", "--session-dir", sessions, "--session-id", spec.ConversationID, "--no-builtin-tools", "--tools", "mcp__nocx__*"}
-	if spec.Model != "" {
-		argv = append(argv, "--model", spec.Model)
+	if model != "" {
+		argv = append(argv, "--model", model)
 	}
 	argv = append(argv, "-e", extensionPath)
 	ready = true

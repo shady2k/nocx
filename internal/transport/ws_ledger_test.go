@@ -24,6 +24,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // ── harness ───────────────────────────────────────────────────────────────
@@ -35,7 +36,7 @@ import (
 func newLedgerWSServer(t *testing.T, logger log.Logger, db content.ContentDB) (*WSServer, func()) {
 	t.Helper()
 	ctx := context.Background()
-	ws := NewWSServer(logger, newRegWithStub(logger), WithContentDB(db))
+	ws := newSSHTestServer(logger, newRegWithStub(logger), WithContentDB(db))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -107,13 +108,19 @@ func ledgerCall(t *testing.T, conn *websocket.Conn, method string, params map[st
 
 func mustEntry(t *testing.T, db content.ContentDB, id string) *content.LedgerEntry {
 	t.Helper()
-	e, err := db.Ledger().Entry(context.Background(), id)
-	if err != nil {
-		t.Fatalf("Entry(%q): %v", id, err)
-	}
-	if e == nil {
-		t.Fatalf("no ledger row carries id %q", id)
-	}
+	// THE ROW ARRIVES A MOMENT AFTER THE ANSWER (nocx-oalo1.6.17): the
+	// submit's answer no longer waits for the content store, and the row it
+	// opens is written off that path. The wait is on the ROW, never on a
+	// duration.
+	var e *content.LedgerEntry
+	waittest.WaitFor(t, "the ledger row "+id, func() bool {
+		row, err := db.Ledger().Entry(context.Background(), id)
+		if err != nil {
+			return false
+		}
+		e = row
+		return row != nil
+	})
 	return e
 }
 
@@ -1160,7 +1167,7 @@ func TestLedgerEntry_SaysWhichHostItRanOn(t *testing.T) {
 	logger := log.NewSlogAdapter(nil)
 	db := newLedgerStore(t)
 	reg := newRegWithStub(logger)
-	ws := NewWSServer(logger, reg,
+	ws := newSSHTestServer(logger, reg,
 		// Same reason as the host-rung test: the ssh pane is a helper's, and
 		// this test measures which host a ledger entry reports.
 		sshHelperOpt(reg),

@@ -67,6 +67,28 @@ const (
 	// OpCloseSession deliberately ends one helper-hosted session and removes it
 	// from the inventory.
 	OpCloseSession = "close-session"
+	// OpCloseClaimedSession asks this generation to end whatever session the
+	// caller's IDEMPOTENCY KEY still names, without naming a session at all
+	// (nocx-oalo1.8.7, design §5.2).
+	//
+	// WHY IT IS A SECOND OP AND NOT A FIELD ON close-session. Every shape on
+	// this wire is `additionalProperties: false`, so a `key` field added to
+	// CloseSessionParams is a payload an older generation REJECTS — the
+	// caller would be told `bad_params` about a well-formed request. A new op
+	// is one it answers `unknown_op` to, which a coordinator already reads as
+	// "this machine's helper is older than this app", and the claim is then
+	// left standing for a later start, exactly as this op's own answers say.
+	//
+	// WHY IT EXISTS AT ALL. A coordinator writes the pane's claim durably
+	// before the spawn (SpawnParams.IdempotencyKey), and it dies between that
+	// write and the binding for every reason a process dies. On the next start
+	// the row names a REQUEST — not a session — so no inventory can judge it,
+	// and if the spawn DID reach the helper a shell is running that nothing
+	// will ever claim. The helper is the only party that can answer "is the
+	// request this key named still running", and it answers by settling it:
+	// the session that key resolved to is ended through the same closer
+	// close-session uses, and the key is free.
+	OpCloseClaimedSession = "close-claimed-session"
 	// OpSignal sends one signal to the session's process group.
 	OpSignal = "signal"
 	// OpAdoptLifecycle hands a REPLACING coordinator the lifecycle launch the
@@ -227,6 +249,66 @@ type CloseSessionParams struct {
 // CloseSessionResult is empty; success is the answer that the session ended.
 type CloseSessionResult struct{}
 
+// CloseClaimedSessionParams asks one generation to settle the spawn a durable
+// claim recorded, by the key that claim was written under.
+//
+// IT NAMES NO SESSION, and that is the whole point: the coordinator that wrote
+// the claim never learned the id the helper minted, because it died (or lost
+// the answer) before the spawn's reply reached it. The key is the only name the
+// two parties share.
+type CloseClaimedSessionParams struct {
+	// Generation is the INSTALL generation whose key this is — the same value
+	// HostSessionID.Generation carries elsewhere on this service, and NOT the
+	// numeric runtime incarnation beside it. The keys table is per process, so
+	// a key asked about in the wrong generation names nothing that generation
+	// can confirm; the answer for that case is `unknown`, never `absent`,
+	// because "this process has never heard of your key" is not evidence that
+	// the request is over — an older or newer generation may still be holding
+	// it, and only the one it was written to may say so.
+	Generation GenerationID `json:"generation"`
+	// Key is the caller's idempotency key, opaque here as it is on `spawn`.
+	// The schema bounds it to the same length a spawn enforces: a key longer
+	// than that can never have been taken, so the lookup would only miss — and
+	// a miss is `absent`, which is a truthful answer about a request no spawn
+	// could have made.
+	Key string `json:"key"`
+}
+
+// ClaimOutcome is the closed set of answers close-claimed-session can give.
+// Each is a different fact, and none may be inferred from another:
+//
+//	closed   the key resolved to a session IN THIS GENERATION and that session
+//	         has been ended through the ordinary closer. The request is over
+//	         and the claim may be removed.
+//	absent   this generation has no key, and no request under it is running
+//	         here: the spawn never reached us, or it failed, or the session it
+//	         made was closed and the key released. Also final — but only after
+//	         the wait below, never while a spawn could still be in flight.
+//	unknown  this helper cannot confirm the request is over: the generation is
+//	         not this one, or the wait the caller allowed ran out while a
+//	         spawn was in flight, or a session the key names was being closed
+//	         by somebody else. NEVER a licence to drop a claim — the next
+//	         start asks again, and the age bound is the last resort.
+type ClaimOutcome string
+
+const (
+	// ClaimOutcomeClosed is a session this key held in this generation, now
+	// ended by this request.
+	ClaimOutcomeClosed ClaimOutcome = "closed"
+	// ClaimOutcomeAbsent is a key no request in this generation is running
+	// under, answered only after an in-flight spawn (if any) has finished.
+	ClaimOutcomeAbsent ClaimOutcome = "absent"
+	// ClaimOutcomeUnknown is the honest refusal to judge.
+	ClaimOutcomeUnknown ClaimOutcome = "unknown"
+)
+
+// CloseClaimedSessionResult is the outcome, and it is always present: a caller
+// that guessed which of the three it got from an empty object would be reading
+// its own hope, not the helper's answer.
+type CloseClaimedSessionResult struct {
+	Outcome ClaimOutcome `json:"outcome"`
+}
+
 // SignalParams sends Signal to a process group of the session.
 type SignalParams struct {
 	Session HostSessionID `json:"session"`
@@ -311,6 +393,31 @@ type Notification struct {
 // what stops that.
 type WorkspaceID string
 
+// PlainSSHLaunch names a system SSH destination for the local helper.
+type PlainSSHLaunch struct {
+	Alias        string                `json:"alias"`
+	User         string                `json:"user,omitempty"`
+	Port         int                   `json:"port,omitempty"`
+	IdentityFile string                `json:"identityFile,omitempty"`
+	Jumps        []PlainSSHJump        `json:"jumps,omitempty"`
+	HostKeyCheck *PlainSSHHostKeyCheck `json:"hostKeyCheck,omitempty"`
+}
+
+// PlainSSHHostKeyCheck pins the direct route and the local trust store for a
+// retry after nocx refused a changed host key.
+type PlainSSHHostKeyCheck struct {
+	Host string `json:"host"`
+	User string `json:"user"`
+	Port int    `json:"port"`
+}
+
+// PlainSSHJump is one OpenSSH jump destination, in login order.
+type PlainSSHJump struct {
+	Host string `json:"host"`
+	User string `json:"user,omitempty"`
+	Port int    `json:"port,omitempty"`
+}
+
 // SpawnParams starts one shell under one PTY.
 //
 // There is no argv, and there is no command: host.Register refuses any op whose
@@ -319,6 +426,7 @@ type WorkspaceID string
 // internal/loginshell, which is the same owner the coordinator's own local PTY
 // asks — one answer to "which shell", not two.
 type SpawnParams struct {
+	PlainSSH *PlainSSHLaunch `json:"plainSSH,omitempty"`
 	// Workspace is D15's reservation. Empty is legitimate today.
 	Workspace WorkspaceID `json:"workspace"`
 	// Cwd is where the shell starts. Empty means the helper's own default,
@@ -479,6 +587,13 @@ type LifecycleLaunch struct {
 // same value and cannot drift into two decoders.
 type SpawnResult struct {
 	Entry SessionEntry `json:"entry"`
+	// Reused says this answer is the session an idempotency key ALREADY
+	// named, not one this spawn made. The distinction is the whole of a
+	// rollback's correctness: a failed attach after a fresh spawn must close
+	// the shell it made, while the same failure after a repeat must leave the
+	// shell somebody is already using alone (nocx-oalo1.8.8). It is a fact of
+	// the REPLY and never of the inventory.
+	Reused bool `json:"reused,omitempty"`
 }
 
 // SSHShellKind is the far shell a remote session is launched FOR, in a closed
@@ -508,14 +623,13 @@ const (
 	SSHShellUnknown SSHShellKind = "unknown"
 )
 
-// SSHMode is what the caller WANTS of this session's integration, in the
-// closed set internal/profile declares as DesiredMode.
+// SSHMode is the integration method the HOST keeps (ADR-727g63tr decision 1),
+// in the closed set internal/hostmode declares — auto, raw, script, helper.
 //
 // Spelled here for the leaf-package reason above, and the GATE is not spelled
-// here: whether a mode delivers shell integration is profile.DesiredMode
+// here: whether a mode delivers shell integration is hostmode.Mode
 // .DeliversScripts(), one predicate with one owner, which the helper's ssh
-// spawner asks directly (it is build-tagged, and a tagged helper links
-// internal/profile already through internal/ssh).
+// spawner asks directly.
 type SSHMode string
 
 const (
@@ -615,10 +729,13 @@ type SSHSpawnParams struct {
 	// two facts that the channel exists are the two a caller can already check:
 	// the session's lifecycle window, and what `adopt-lifecycle` answers.
 	Lifecycle *LifecycleLaunch `json:"lifecycle,omitempty"`
-	// DesiredMode is the caller's integration intent, and the helper applies
-	// profile.DesiredMode's own gate to it: `raw` opens a plain login shell
-	// and integrates nothing, and an unrecognised value fails closed.
-	DesiredMode SSHMode `json:"desiredMode"`
+	// IntegrationMode is the mode the HOST keeps, resolved by the open path
+	// from the host record. The helper applies hostmode.Mode's own gate to it:
+	// `raw` opens a plain login shell and integrates nothing, and an
+	// unrecognised value fails closed. The JSON tag keeps its original spelling
+	// because this wire is frozen and versioned (proto.Version): renaming it
+	// would be a protocol bump that buys the helper nothing.
+	IntegrationMode SSHMode `json:"desiredMode"`
 	// AgentToolEndpoint is the LOCAL socket every connection arriving on the
 	// far-side tool socket is piped into: this pane's own coordinator's tool
 	// endpoint on THIS machine, which is the one that asked for the pane.
@@ -681,8 +798,8 @@ type SSHSpawnParams struct {
 	// connection (ADR-0057): the coordinator has no transport of its own left
 	// to probe, so "how often" is a fact this spawn must carry rather than a
 	// setting the far side of the wire could apply on its own — the same
-	// reason Shell and DesiredMode travel per spawn rather than living in the
-	// helper's own defaults. Zero is a real, honest state (a profile with no
+	// reason Shell and IntegrationMode travel per spawn rather than living in
+	// the helper's own defaults. Zero is a real, honest state (a profile with no
 	// interval configured), not a gap: nocx-y6fh7 item 6 measured that the
 	// pre-ADR-0057 coordinator-side prober silently vanished for every
 	// helper-hosted pane once the dial moved here and nothing replaced it —
@@ -822,6 +939,8 @@ type LaunchRecord struct {
 
 // LocalLaunchRecord records the local PTY launch and its integration decision.
 type LocalLaunchRecord struct {
+	// PlainSSH identifies a local OpenSSH process across coordinator restarts.
+	PlainSSH bool `json:"plainSSH,omitempty"`
 	// Shell is the binary the helper actually started, as exec resolved it.
 	Shell string `json:"shell"`
 	// IntegrationRefusal is the launcher's reason, absent when it did not refuse.

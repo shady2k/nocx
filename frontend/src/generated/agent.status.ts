@@ -15,6 +15,10 @@ export interface AgentStatusResult {
     ready: boolean
     reason: null | 'not-installed' | 'not-configured' | 'model-gone' | 'unavailable'
     agentId: string | null
+    /**
+     * True when this chat has a model pin.
+     */
+    chatActive?: boolean
     model: string | null
   }
 }

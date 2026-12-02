@@ -19,6 +19,7 @@ function observation(transport: PaneConnection['transport'], over: Partial<PaneC
     connectionEpoch: 1,
     generation: 1,
     instanceId: 'instance-1',
+    helper: { state: 'serving' as const, action: 'none' as const },
     transport,
     attempt: { shown: 'none' as const, candidate: 'none' as const, reason: '' },
     observedAt: '2026-11-14T00:00:00Z',
@@ -43,7 +44,9 @@ describe('connectionCondition', () => {
     expect(
       connectionCondition(observation({ state: 'reconnecting', attempt: 2, stateMs: 10 })),
     ).toBe('reachable')
-    expect(connectionCondition(observation({ state: 'plain', stateMs: 10 }))).toBe('reachable')
+    expect(
+      connectionCondition(observation({ state: 'plain', stateMs: 10, reason: 'user-requested' })),
+    ).toBe('reachable')
   })
 
   it('takes the slow grade from the backend rather than the milliseconds', () => {
@@ -63,7 +66,7 @@ describe('connectionCondition', () => {
     const failedShell = observation(
       { state: 'connected', stateMs: 10, plainShells: 0 },
       {
-        shellFailure: { code: 1, message: 'no shell' },
+        shellFailure: { code: 1, sequence: 1, message: 'no shell', retryable: false },
         reconnect: { endsShells: 0 },
       },
     )

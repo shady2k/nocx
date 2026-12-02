@@ -68,7 +68,9 @@ func commandBeforeItsRow(t *testing.T) (*lifecycleTestEnv, session.ID, string, *
 	e.ws.blockRowsStore = store
 	sid := session.ID(sidStr)
 	e.ws.AttachBlockRows(sid)
-	attempt := startsACommand(t, e, pub, lane, h, 2, "make")
+	shellID := lifecycle.AttemptID("shell-before-legacy-bind")
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 2, lifecycleStartEvt(&shellID, "make")))
+	attempt := string(shellID)
 	ingest := func(seq uint64, evt lifecycle.Event) {
 		mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, seq, evt))
 	}

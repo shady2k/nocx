@@ -41,9 +41,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
-	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -310,7 +310,7 @@ func (s *WSServer) registerOpenedIntegration(sess session.Session, cfg session.C
 	// the gate said yes and the reporter said no. A configured
 	// RemoteCommand is refused in every mode, so a reason outranks the
 	// mode.
-	requested := profile.DesiredMode(desiredModeForAck(cfg.Remote)).DeliversScripts()
+	requested := hostmode.Mode(integrationModeForAck(cfg.Remote)).DeliversScripts()
 	if reason == ssh.ReasonNone && !requested {
 		return
 	}
@@ -352,6 +352,13 @@ func (s *WSServer) sessionAwaitsIntegration(sid session.ID) bool {
 	return ok && st.status == IntegrationStarting
 }
 
+func (s *WSServer) sessionHasIntegration(sid session.ID) bool {
+	s.integrationMu.Lock()
+	defer s.integrationMu.Unlock()
+	st, ok := s.integrations[sid]
+	return ok && st.status == IntegrationIntegrated
+}
+
 // remoteShellName is what the connect path asked the far host to run. A
 // profile pin is a real shell name; unpinned, the launcher emits a POSIX
 // dispatcher that detects the login shell AT THE FAR END, so the honest
@@ -379,6 +386,29 @@ func (s *WSServer) unregisterIntegration(sid session.ID) {
 	// The bound goes with the entry: a timer for a session nobody can reach
 	// would fire into a map it no longer appears in, and the pane it was
 	// armed for is gone.
+	s.stopStartupBoundLocked(sid)
+	waiters := s.integrationWaiters[sid]
+	delete(s.integrationWaiters, sid)
+	s.integrationMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+// unregisterIntegrationFor removes sid's integration entry only if no newer
+// incarnation of sess.ID() has already been admitted into s.registry
+// (nocx-oalo1.7.4).
+func (s *WSServer) unregisterIntegrationFor(sess session.Session) {
+	if sess == nil {
+		return
+	}
+	s.integrationMu.Lock()
+	if s.supersededByNewerIncarnation(sess) {
+		s.integrationMu.Unlock()
+		return
+	}
+	sid := sess.ID()
+	delete(s.integrations, sid)
 	s.stopStartupBoundLocked(sid)
 	waiters := s.integrationWaiters[sid]
 	delete(s.integrationWaiters, sid)

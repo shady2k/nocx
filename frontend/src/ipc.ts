@@ -3,6 +3,7 @@ import { decodeFrame, encodeFrame, isSessionID, MSG_TYPE_METADATA } from './fram
 import type { DecodedFrame } from './frame'
 import { Dispatcher, RpcError, type CallOptions, type PendingCallView } from './dispatcher'
 import type { AttachResult } from './generated/attach'
+import type { CloseResult } from './generated/close'
 import type { Exit } from './generated/exit'
 import type { Open } from './generated/open'
 import type { SessionEntry, SessionsInventoryResult } from './generated/sessions.inventory'
@@ -100,7 +101,7 @@ export type OpenResult = {
   instanceId?: string
   sessionEpoch?: number
   cwd?: string
-  desiredMode?: Open['desiredMode']
+  integrationMode?: Open['integrationMode']
   /** The workspace the backend RESOLVED for this session (nocx-fraus). It is
    *  derived, never sent: the renderer names a pane and the backend walks
    *  pane -> tab -> workspace itself, so this ack is the only place the
@@ -167,7 +168,12 @@ export type SessionIntentKind = 'key' | 'text' | 'paste' | 'mouse' | 'focus'
  */
 export type OpenWatch = (call: PendingCallView) => void
 
+export type SSHOpenDestination =
+  { profileId: string } | { host: string; user?: string; port?: number }
+
 export interface OpenAnchor {
+  /** An address-only pane being opened from its saved layout. */
+  restore?: boolean
   /**
    * The pane this session is the pipe of: the renderer-minted UUIDv7 the
    * layout chain stores (design §7). The renderer is the only end that knows
@@ -182,6 +188,8 @@ export interface OpenAnchor {
    * blank.
    */
   paneId?: string
+  /** The foreground local incarnation a hosted open should park. */
+  park?: Extract<Exit, { cause: 'exited' }>['restored']
   /**
    * Where the pane's program must START, when the caller knows it.
    *
@@ -335,6 +343,7 @@ interface SessionState {
   protocolErrorCallback: ((message: string) => void) | null
   pendingProtocolErrors: string[]
   protocolBlocked: boolean
+  parked?: boolean
   attachment: SessionAttachment
   attachmentCallback: ((attachment: SessionAttachment) => void) | null
   attachAttempt: Promise<AttachOutcome> | null
@@ -406,11 +415,11 @@ export class SessionHandle {
     /** Where the shell started, ~-abbreviated. Names the tab until a program
      *  sets a title; does not follow `cd` (that needs OSC 7, nocx-5mn.2). */
     readonly cwd: string,
-    /** The resolved destination mode the backend stamped at open
-     *  (nocx-mlm7): the connection-scope default the tab's capability
+    /** The integration method the HOST keeps (ADR-727g63tr decision 1), as the
+     *  backend resolved it for this open: the value the tab's capability
      *  control starts from. Never proof integration succeeded — the reason
      *  field and the arrival of markers confirm or downgrade it. */
-    readonly desiredMode: Open['desiredMode'] = 'script',
+    readonly integrationMode: Open['integrationMode'] = 'auto',
     /** The session that opened this one, as the backend ADMITTED it, or null
      *  for a root session (nocx-9hu9d). The full identity, never a bare id:
      *  an id alone re-resolves to whatever holds it now.
@@ -525,6 +534,36 @@ export class SessionHandle {
 
   detach(): void {
     this.client.detachSession(this.sessionId)
+  }
+
+  cancelParkedOpen(): Promise<CloseResult> {
+    return this.client.dispatcher.call<CloseResult>('close', {
+      sessionId: this.sessionId,
+      restoreLocal: true,
+    })
+  }
+
+  paneRef(): NonNullable<OpenAnchor['park']> | null {
+    return this.client.paneSessionRef(this.sessionId)
+  }
+
+  parkPane(): void {
+    this.cancelPendingIntents()
+    this.client.parkPaneSession(this.sessionId)
+  }
+
+  resumePane(size: SessionSize): Promise<AttachOutcome> {
+    return this.client.resumePaneSession(this.sessionId, size, (epoch) => {
+      this.accessEpoch = epoch
+    })
+  }
+
+  forgetParkedPane(): void {
+    this.client.forgetParkedPaneSession(this.sessionId)
+  }
+
+  forgetEndedSession(): void {
+    this.client.forgetEndedSession(this.sessionId)
   }
 
   onAttachment(cb: (attachment: SessionAttachment) => void): void {
@@ -906,9 +945,9 @@ export class WSClient {
       // what the ring still holds. The outcomes are aggregated so a
       // listener can state what became of the sessions on this reconnect
       // (nocx-gbhwh): resumed, or gone — the backend no longer has them.
-      const reattached = [...this.sessions.entries()].map(([sid, state]) =>
-        this._reattachSession(sid, state),
-      )
+      const reattached = [...this.sessions.entries()]
+        .filter(([, state]) => !state.parked)
+        .map(([sid, state]) => this._reattachSession(sid, state))
       // Report once every attach has settled — the socket is back before
       // this fires, never the other way round. Zero sessions resolves
       // immediately with { resumed: 0, lost: 0 }.
@@ -1059,6 +1098,24 @@ export class WSClient {
       if (typeof instanceId !== 'string' || typeof sessionEpoch !== 'number') {
         return
       }
+      // A DELAYED END OF A PREVIOUS INCARNATION IS NOT THIS SESSION'S
+      // (nocx-3oupk, AD-7). The epoch is the backend's own word for which
+      // session object died, and a re-attachment gives the same id a new one:
+      // the old shell's exit can arrive AFTER the pane has taken its shell
+      // back, and applying it would re-block a session that is alive and
+      // typing. Refused here, once, for every consumer.
+      if (
+        state !== undefined &&
+        ((typeof raw.instanceId === 'string' && raw.instanceId !== state.instanceId) ||
+          (typeof raw.sessionEpoch === 'number' && raw.sessionEpoch !== state.sessionEpoch))
+      ) {
+        log.debug('nocx: dropped a delayed exit from another incarnation', {
+          sessionId: sid,
+          staleEpoch: raw.sessionEpoch,
+          currentEpoch: state.sessionEpoch,
+        })
+        return
+      }
       // THE CAUSE IS THE BACKEND'S WORD, DELIVERED AS IT ARRIVED (design
       // §5.6: "exit keeps ownership of 'this session ended'"). The renderer
       // used to MINT `interrupted` for every cause it did not recognise —
@@ -1068,12 +1125,15 @@ export class WSClient {
       const cause = raw.cause
       const wellFormed =
         cause === 'exited'
-          ? Number.isInteger(raw.status)
-          : (cause === 'interrupted' || cause === 'backend-restarted') && !('status' in raw)
+          ? Number.isInteger(raw.status) && (!('plainSSH' in raw) || raw.plainSSH === true)
+          : (cause === 'interrupted' || cause === 'backend-restarted') &&
+            !('status' in raw) &&
+            !('plainSSH' in raw)
       if (!wellFormed) return
       const exit = { ...raw, sessionId: sid, instanceId, sessionEpoch } as unknown as Exit
       this._flushAck(sid)
-      if (cause === 'interrupted' && state) {
+      const restoresLocal = 'restored' in exit && exit.restored !== undefined
+      if (cause === 'interrupted' && state && !restoresLocal) {
         // A lost helper channel does not prove the shell ended. Retain its
         // identity for the next backend claim, but never its input access.
         state.protocolBlocked = true
@@ -1083,7 +1143,7 @@ export class WSClient {
         })
       }
       state?.exitCallback?.(exit)
-      if (cause !== 'interrupted') this.sessions.delete(sid)
+      if (cause !== 'interrupted' || restoresLocal) this.sessions.delete(sid)
     })
 
     // The backend revised what it believes about reaching a session
@@ -1511,8 +1571,15 @@ export class WSClient {
    * through. Opening lives there because ADR-ba6xet1b makes the renderer's
    * connection module the one place that may ask for a shell.
    */
-  adoptOpen(result: OpenResult, reported: SessionSize): SessionHandle {
-    return this._registerHandle(result, reported)
+  adoptOpen(
+    result: OpenResult,
+    reported: SessionSize,
+    /** What a `pane.opened` says beyond the ack (design §5.4, AD-9). A
+     *  re-attachment keeps the session id and so lands on the record this
+     *  client already holds; these two tell that record how to come back. */
+    reopened: { takenBack?: boolean; replayFrom?: number } = {},
+  ): SessionHandle {
+    return this._registerHandle(result, reported, reopened)
   }
 
   /** The backend instance this client currently knows, or null before an ack
@@ -1525,7 +1592,11 @@ export class WSClient {
   /** The open ack's wire shape (contracts/open.schema.json). Every open —
    *  local, profile SSH, direct-host SSH — carries the resolved launch
    *  policy and the refusal reason alongside the id and cwd. */
-  private _registerHandle(result: OpenResult, reported: SessionSize): SessionHandle {
+  private _registerHandle(
+    result: OpenResult,
+    reported: SessionSize,
+    reopened: { takenBack?: boolean; replayFrom?: number } = {},
+  ): SessionHandle {
     const sid = result?.sessionId
     if (!sid || !isSessionID(sid)) {
       throw new Error(`nocx: invalid session-id from server: ${sid}`)
@@ -1537,12 +1608,18 @@ export class WSClient {
     if (typeof instanceId !== 'string' || typeof sessionEpoch !== 'number') {
       throw new Error(`nocx: invalid session identity from server: ${sid}`)
     }
-    this._registerSession(sid, { instanceId, sessionEpoch }, 0, reported)
+    this._registerSession(
+      sid,
+      { instanceId, sessionEpoch },
+      reopened.replayFrom ?? 0,
+      reported,
+      reopened.takenBack === true,
+    )
     return new SessionHandle(
       this,
       sid,
       result?.cwd ?? '',
-      result?.desiredMode ?? 'script',
+      result?.integrationMode ?? 'auto',
       result?.parent ?? null,
       result?.workspaceId ?? '',
       null,
@@ -1561,6 +1638,7 @@ export class WSClient {
     identity: { instanceId: string; sessionEpoch: number },
     offset: number,
     reported: SessionSize | null = null,
+    takenBack = false,
   ): void {
     this.backendInstance = identity.instanceId
     // Re-registration updates identity in place without discarding callbacks
@@ -1575,6 +1653,23 @@ export class WSClient {
       existing.sessionEpoch = identity.sessionEpoch
       existing.offset = offset
       existing.reported = reported
+      if (takenBack) {
+        // THE SAME SHELL CAME BACK, SO THE RECORD COMES BACK WITH IT
+        // (design §5.4, C16). An interrupted session's record is left
+        // BLOCKED on purpose: a lost channel proves nothing about the shell,
+        // so no screen frame and no keystroke may touch it until a backend
+        // says the shell is there again. A re-attachment is that answer — the
+        // same host session, a new epoch — and the two locks the interrupt
+        // set are exactly what has to be lifted, or the pane stays a
+        // read-only grey rectangle over a live shell (the field report this
+        // row of the review came from). A REPLACEMENT is a different session
+        // id and never reaches here, so nothing about the divider changes.
+        existing.protocolBlocked = false
+        // A failed attach attempt belonged to the incarnation that died;
+        // reusing its promise would make the rebind wait on nothing.
+        existing.attachAttempt = null
+        this._setAttachment(existing, { kind: 'attached' })
+      }
       return
     }
     this.sessions.set(sessionId, {
@@ -1622,11 +1717,55 @@ export class WSClient {
     state.attachmentCallback?.(attachment)
   }
 
-  private _reattachSession(sessionId: string, state: SessionState): Promise<AttachOutcome> {
+  paneSessionRef(sessionId: string): NonNullable<OpenAnchor['park']> | null {
+    const state = this.sessions.get(sessionId)
+    return state
+      ? { sessionId, instanceId: state.instanceId, sessionEpoch: state.sessionEpoch }
+      : null
+  }
+
+  parkPaneSession(sessionId: string): void {
+    const state = this.sessions.get(sessionId)
+    if (!state) return
+    state.parked = true
+    state.protocolBlocked = true
+    state.attachment = { kind: 'attaching' }
+    state.resizeReport = null
+    state.pendingEffects = []
+    state.integrationFact = null
+  }
+
+  resumePaneSession(
+    sessionId: string,
+    size: SessionSize,
+    accessEpoch: (epoch: number | null) => void,
+  ): Promise<AttachOutcome> {
+    const state = this.sessions.get(sessionId)
+    if (!state?.parked) return Promise.resolve('unavailable')
+    state.parked = false
+    state.reported = size
+    return this._reattachSession(sessionId, state, accessEpoch)
+  }
+
+  forgetParkedPaneSession(sessionId: string): void {
+    if (this.sessions.get(sessionId)?.parked) this.forgetEndedSession(sessionId)
+  }
+
+  forgetEndedSession(sessionId: string): void {
+    this._flushAck(sessionId)
+    this.sessions.delete(sessionId)
+  }
+
+  private _reattachSession(
+    sessionId: string,
+    state: SessionState,
+    accessEpoch?: (epoch: number | null) => void,
+  ): Promise<AttachOutcome> {
     if (state.attachAttempt) return state.attachAttempt
     this._setAttachment(state, { kind: 'attaching' })
     const attempt = this._sendAttach(sessionId, state.offset, state, state.reported)
       .then((result): AttachOutcome => {
+        accessEpoch?.(result.accessEpoch ?? null)
         state.protocolBlocked = false
         if (result.reset) {
           state.offset = result.from ?? 0
@@ -1756,10 +1895,21 @@ export class WSClient {
    *  reconnect pass below reattaches only what is in it — which is why live
    *  PTYs were orphaned by closing the window. The list replaces the memory;
    *  it does not replace the reattach. */
-  listLiveSessions(): Promise<LiveSession[]> {
-    return this.dispatcher
-      .call<SessionsLiveResult>('sessions.live', {})
-      .then((result) => result.sessions)
+  listLiveSessions(
+    observeHelperUpdate?: (recovery: SessionsLiveResult['helperUpdateRecovery']) => void,
+    retryHelperUpdatePaneId?: string,
+  ): Promise<LiveSession[]> {
+    const params = retryHelperUpdatePaneId === undefined ? {} : { retryHelperUpdatePaneId }
+    return this.dispatcher.call<SessionsLiveResult>('sessions.live', params).then((result) => {
+      observeHelperUpdate?.(result.helperUpdateRecovery)
+      return result.sessions
+    })
+  }
+
+  async acknowledgeHelperUpdate(acknowledgeHelperUpdateSessionId: string): Promise<void> {
+    await this.dispatcher.call<SessionsLiveResult>('sessions.live', {
+      acknowledgeHelperUpdateSessionId,
+    })
   }
 
   /** The sessions currently held by authenticated helper generations known
@@ -1933,7 +2083,7 @@ export class WSClient {
     const ws = this.dispatcher.socket
     if (!ws || ws.readyState !== WebSocket.OPEN) return false
     const state = this.sessions.get(sessionId)
-    if (!state || sameSize(state.reported, size)) return false
+    if (!state || state.parked || sameSize(state.reported, size)) return false
     // Keep the application receipt even for a fire-and-forget report: an
     // input fence at this same geometry must await it, not submit it again.
     void this.resizeApplied(sessionId, size).catch(() => {})
@@ -1946,7 +2096,8 @@ export class WSClient {
   resizeApplied(sessionId: string, size: SessionSize): Promise<ResizeOutcome> {
     const ws = this.dispatcher.socket
     const state = this.sessions.get(sessionId)
-    if (!ws || ws.readyState !== WebSocket.OPEN || !state) return Promise.resolve('closed')
+    if (!ws || ws.readyState !== WebSocket.OPEN || !state || state.parked)
+      return Promise.resolve('closed')
     const previous = state.resizeReport
     if (previous?.socket === ws && sameSize(previous.size, size)) return previous.receipt
     const closed = (): boolean =>
@@ -2068,7 +2219,7 @@ export class WSClient {
     }
     const ws = this.dispatcher.socket
     if (ws && ws.readyState === WebSocket.OPEN) {
-      void this.dispatcher.call('close', { sessionId }).catch(failed)
+      void this.dispatcher.call<CloseResult>('close', { sessionId }).catch(failed)
     } else {
       failed(new Error('The connection is unavailable'))
     }
@@ -2165,40 +2316,6 @@ export class WSClient {
   ): void {
     const state = this.sessions.get(sessionId)
     if (state) state.observationCallback = cb
-  }
-
-  /** Observe the work the backend reports INSIDE a person's call
-   *  (operation.row), with the call's own identity resolved — the id the
-   *  dispatcher announced, which is what a surface waiting on that call knows
-   *  it by (nocx-q9od5). A frame whose request id names no live call of this
-   *  renderer's is dropped: there is no call here for it to be about.
-   *  Returns an unsubscribe. */
-  onOperationRow(
-    cb: (row: {
-      callID: number
-      title: string
-      done: number
-      total: number
-      machine: string
-    }) => void,
-  ): () => void {
-    return this.dispatcher.subscribe('operation.row', (params: unknown) => {
-      if (!params || typeof params !== 'object') return
-      const raw = params as Record<string, unknown>
-      const requestId = raw.requestId
-      if (typeof requestId !== 'number' && typeof requestId !== 'string') return
-      if (typeof raw.title !== 'string' || raw.title === '') return
-      if (typeof raw.done !== 'number' || typeof raw.total !== 'number') return
-      const callID = this.dispatcher.callIDForRequest(requestId)
-      if (callID === null) return
-      cb({
-        callID,
-        title: raw.title,
-        done: raw.done,
-        total: raw.total,
-        machine: typeof raw.machine === 'string' ? raw.machine : '',
-      })
-    })
   }
 
   /** Report how many sessions resumed and how many are authoritatively absent.

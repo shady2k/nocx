@@ -20,20 +20,20 @@ func TestTheLegNotesTheOpensFirstPromptOnce(t *testing.T) {
 	if trace == nil {
 		t.Fatal("BeginOpen returned no trace with a recorder on the context")
 	}
-	c := newLifecycleCursor(ctx, nil, &atomic.Bool{})
+	c := newLifecycleCursor(nil, &atomic.Bool{})
 	applied := 0
 	apply := func(context.Context) { applied++ }
 	// A hello comes first: it is not a prompt, and a leg that counted it
 	// would report a prompt that had not been drawn yet.
-	if err := c.applyFrame(0, lifecycle.KindHello, apply); err != nil {
+	if err := c.applyFrame(ctx, 0, lifecycle.KindHello, apply); err != nil {
 		t.Fatalf("hello frame: %v", err)
 	}
-	if err := c.applyFrame(0, lifecycle.KindPromptReady, apply); err != nil {
+	if err := c.applyFrame(ctx, 0, lifecycle.KindPromptReady, apply); err != nil {
 		t.Fatalf("prompt_ready frame: %v", err)
 	}
 	// A session's later prompts are the same session's, not this open's: the
 	// first one is the end of the walk being measured.
-	if err := c.applyFrame(0, lifecycle.KindPromptReady, apply); err != nil {
+	if err := c.applyFrame(ctx, 0, lifecycle.KindPromptReady, apply); err != nil {
 		t.Fatalf("second prompt_ready frame: %v", err)
 	}
 	trace.Finish(nil)

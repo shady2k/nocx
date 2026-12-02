@@ -11,6 +11,7 @@ import (
 	"github.com/shady2k/nocx/internal/apifetch"
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/log"
 )
 
@@ -24,6 +25,8 @@ type ToolCall struct {
 	// CallID is the model's own id for this call. The renderer keys on it,
 	// so a call that is announced twice renders once.
 	CallID string
+	// AgentCallKey lets the transport match details to a published start.
+	AgentCallKey string
 	// Args is what the model asked for, AS VALIDATED against the tool's own
 	// schema — the object the call actually ran on, never the raw string the
 	// model emitted. It is what NAMES the call on screen, and it is the same
@@ -103,15 +106,12 @@ type AskParams struct {
 	// the tools refuse and say so, rather than starting a worker into
 	// something that would not hold it.
 	Workers WorkerRecord
-	// Environment is where the pane this run was asked in is — the identity
-	// the transport derives from the session's own facts
-	// (environmentForSession, the one owner of "where is this session") and
-	// hands over with the question. The kernel puts it on the run's
-	// agenttools.RunContext, where a tool that can only act on this machine
-	// reads it and refuses a pane elsewhere (ADR-anntnxdj §5, decision 3).
-	// The zero value names no pane, which those tools refuse rather than
-	// assume this machine.
-	Environment content.Environment
+	// Files is the pane's own file binding, as a source the file tools acquire
+	// one short-lived Handle from per operation (stage 10, ADR-anntnxdj §5).
+	// The transport mints it per run over the same factory and registry the
+	// Files panel uses, and it is the ONLY route the tools have to a disk: no
+	// provider reaches them, and nil builds no file capability at all.
+	Files filesystem.HandleSource
 	// WorkerEnvironment names the environment a spawn would reach. The
 	// composition root owns it, for the reason the tool's resolver is a
 	// constant: the spawner opens a local session, so a value the model

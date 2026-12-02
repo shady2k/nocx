@@ -54,6 +54,13 @@ type localClaimOpener struct {
 
 func (o *localClaimOpener) OpenHosted(ctx context.Context, cfg session.Config, claim string) (HostedSessionOpen, bool, error) {
 	o.claim = claim
+	// THE CARRIER'S WRITE, where the real opener does it: immediately before
+	// the irreversible helper RPC, with the generation that will run the
+	// request (ALX-2174). The transport no longer writes claims before the
+	// dial, because it does not yet know which helper will be asked.
+	if err := WriteSpawnClaim(ctx, content.Session{ID: claim, ClaimGeneration: "gen-local"}); err != nil {
+		return HostedSessionOpen{}, true, err
+	}
 	// The probe: a second row under the same primary key can only be refused.
 	err := o.ledger.CreateSession(ctx, content.Session{ID: claim, WorkspaceID: content.DefaultWorkspaceID})
 	o.claimExists = err != nil

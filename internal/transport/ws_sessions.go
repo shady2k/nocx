@@ -62,6 +62,13 @@ func (h sessionsStatusHandlers) handleSessionsStatus(ctx context.Context, req js
 		// Build a set of profile IDs that currently have live sessions.
 		liveProfiles := make(map[string]string, 8) // profileID -> sessionID (not exposed in v1)
 		for _, sess := range svc.List() {
+			// A hidden open-order candidate is not a profile in use yet: the
+			// pane has not been shown this shell, and reporting the connection
+			// live would draw a row for a pane that may end up with the other
+			// candidate (nocx-oalo1.8.7).
+			if !sessionPublished(sess) {
+				continue
+			}
 			if pid := sess.ProfileID(); pid != "" {
 				liveProfiles[pid] = string(sess.ID())
 			}

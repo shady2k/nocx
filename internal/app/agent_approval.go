@@ -119,6 +119,10 @@ type sessionEndCleanup interface {
 	SessionEnded(sid session.ID)
 }
 
+type sessionTransportLossCleanup interface {
+	SessionTransportLost(sid session.ID)
+}
+
 // enrolledAgent is what one live enrolment holds: the identity the person
 // answered about, the MACHINE that answer was given for, and the interval it
 // opened.
@@ -325,6 +329,26 @@ func (s *agentApprovalService) SessionEnded(sessionID string) {
 	// arrival would let the socket outlive the credential it carried.
 	if s.farToolSockets != nil {
 		s.farToolSockets.SessionEnded(session.ID(sessionID))
+	}
+}
+
+// SessionTransportLost retires admissions, spawn tokens and any dead far tool
+// socket after a transport drop while allowing a far-helper carrier to stay
+// registered for reconnection (nocx-oalo1.7.2, C16).
+func (s *agentApprovalService) SessionTransportLost(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.Forget(session.ID(sessionID))
+	if s.spawnTokens != nil {
+		s.spawnTokens.Forget(session.ID(sessionID))
+	}
+	if s.farToolSockets != nil {
+		if lost, ok := s.farToolSockets.(sessionTransportLossCleanup); ok {
+			lost.SessionTransportLost(session.ID(sessionID))
+		} else {
+			s.farToolSockets.SessionEnded(session.ID(sessionID))
+		}
 	}
 }
 

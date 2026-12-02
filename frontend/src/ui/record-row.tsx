@@ -150,6 +150,9 @@ export interface RecordRowProps {
   focused?: boolean
   /** Row density — see CollectionRow. */
   density?: 'default' | 'dense'
+  /** A row with no action anywhere: it must not light up under the pointer.
+   *  See CollectionRow's `static`; RecordRow forwards it unchanged. */
+  static?: boolean
 }
 
 /** The shared name/meta/status/actions record row inside a CollectionView. */
@@ -203,6 +206,7 @@ export function RecordRow(props: RecordRowProps) {
       selected={props.selected}
       focused={props.focused}
       density={props.density}
+      static={props.static}
       info={
         <div class="ui-record-row" data-disclosure={disclosure()}>
           <Show when={props.expandable !== undefined}>

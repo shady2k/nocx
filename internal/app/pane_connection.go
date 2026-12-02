@@ -25,8 +25,10 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 		ConnectionSequence: s.ConnectionSequence,
 		InstanceID:         s.InstanceID,
 		SessionID:          s.SessionID,
+		Helper:             helperOnTheWire(s.Helper),
 		Transport: transport.PaneConnectionTransport{
 			State:  s.Transport.State,
+			Reason: string(s.Transport.Reason),
 			Stage:  s.Transport.Stage,
 			Person: s.Transport.Person,
 			// CAUSE IS A FACT ABOUT THE END, NOT ABOUT AN ATTEMPT (design §5.6).
@@ -42,17 +44,30 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 			PlainShells: plainShellsOf(s),
 		},
 		Attempt: transport.PaneConnectionAttempt{
-			Shown:     s.Attempt.Shown,
-			Candidate: s.Attempt.Candidate,
-			Reason:    s.Attempt.Reason,
+			Shown:                 s.Attempt.Shown,
+			Candidate:             s.Attempt.Candidate,
+			Reason:                s.Attempt.Reason,
+			ProfileMatchAmbiguous: s.ProfileMatchAmbiguous,
 		},
 		ObservedAt: s.ObservedAt.UTC().Format(time.RFC3339),
 	}
 	if s.ShellFailure != nil {
-		p.ShellFailure = &transport.PaneShellFailure{Code: s.ShellFailure.Code, Message: s.ShellFailure.Message, Data: s.ShellFailure.Data}
+		p.ShellFailure = &transport.PaneShellFailure{
+			Code:      s.ShellFailure.Code,
+			Message:   s.ShellFailure.Message,
+			Data:      s.ShellFailure.Data,
+			Sequence:  s.ShellFailure.Sequence,
+			Retryable: s.ShellFailure.Retryable,
+		}
 	}
 	if s.Transport.HasLook {
 		p.Transport.LookAnsweredAt = s.Transport.LookAnsweredAt.UTC().Format(time.RFC3339)
+	}
+	if s.Transport.State == "failed" && s.Transport.Cause == "known-hosts-invalid" && s.Transport.KnownHostsPath != "" {
+		p.Transport.KnownHosts = &transport.PaneConnectionKnownHosts{
+			Path: s.Transport.KnownHostsPath,
+			Line: s.Transport.KnownHostsLine,
+		}
 	}
 	if s.Quality != nil {
 		p.Quality = &transport.PaneConnectionQuality{
@@ -62,11 +77,31 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 	}
 	// THE OFFER'S PRESENCE IS THE BUTTON (design §5.8): a nil object means no
 	// action is shown, so an empty one could never stand for "offered, ends
-	// nothing".
+	// nothing". WHAT the press does rides along untouched: the driver decided
+	// it, and the transport routes on it (panedriver.Reconnect.Reopens).
 	if s.Reconnect != nil {
-		p.Reconnect = &transport.PaneConnectionReconnect{EndsShells: s.Reconnect.EndsShells}
+		p.Reconnect = &transport.PaneConnectionReconnect{
+			EndsShells:  s.Reconnect.EndsShells,
+			ReopensPane: s.Reconnect.Reopens,
+		}
 	}
 	return p
+}
+
+// helperOnTheWire renders the far helper axis, defaulting a reading nobody
+// made to the wire's own starting shape. The default is a shape rule, not a
+// decision: panedriver already normalizes, and this keeps a hand-built
+// snapshot in a test from producing a payload the schema refuses.
+func helperOnTheWire(h panedriver.Helper) transport.PaneConnectionHelper {
+	state := string(h.State)
+	if state == "" {
+		state = string(panedriver.HelperStarting)
+	}
+	action := h.Action
+	if action == "" {
+		action = panedriver.HelperActionNone
+	}
+	return transport.PaneConnectionHelper{State: state, Reason: h.Reason, Action: action}
 }
 
 // causeOnTheWire answers the cause for the states the renderer's contract gives

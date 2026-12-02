@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -66,7 +67,8 @@ type Fact struct {
 	// capability and raw frames still never cross (decision 7).
 	Destination *Destination `json:"destination,omitempty"`
 	// Recovery publishes only the non-secret episode id and durable sighting state.
-	Recovery *Recovery `json:"recovery,omitempty"`
+	Recovery   *Recovery `json:"recovery,omitempty"`
+	StackDepth int       `json:"-"`
 }
 
 // Destination is where an ssh child domain runs: the destination the
@@ -94,16 +96,18 @@ type Recovery struct {
 // the kernel sets an exit status exactly once, only from an authenticated
 // completion.
 type Attempt struct {
-	ID          string     `json:"id"`
-	State       string     `json:"state"`
-	Command     string     `json:"command,omitempty"`
-	Origin      string     `json:"origin,omitempty"`
-	SubmitID    string     `json:"submitId,omitempty"`
-	StartedAt   time.Time  `json:"startedAt,omitempty"`
-	ExitCode    *int       `json:"exitCode,omitempty"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
-	DurationMs  *int64     `json:"durationMs,omitempty"`
-	Fence       string     `json:"fence,omitempty"`
+	ID           string     `json:"id"`
+	State        string     `json:"state"`
+	Command      string     `json:"command,omitempty"`
+	Origin       string     `json:"origin,omitempty"`
+	SubmitID     string     `json:"submitId,omitempty"`
+	StartedAt    time.Time  `json:"startedAt,omitempty"`
+	ExitCode     *int       `json:"exitCode,omitempty"`
+	CompletedAt  *time.Time `json:"completedAt,omitempty"`
+	DurationMs   *int64     `json:"durationMs,omitempty"`
+	Fence        string     `json:"fence,omitempty"`
+	Started      bool       `json:"-"`
+	ShellAttempt string     `json:"-"`
 }
 
 // Wire names of the lifecycle axis and attempt states. The renderer keys its
@@ -123,23 +127,16 @@ const (
 	OriginShell = "shell"
 )
 
-// derive projects the kernel's read model for one lane into a Fact. ok is
-// false when the lane does not exist — nothing to publish. The read model is
-// the kernel's snapshot at the moment of the call. It is NOT true that only
-// one goroutine publishes a lane — the adapter's pump does, and so do the
-// replays (session open and attach, a Stop's settlement) and the submit and
-// recover handlers — so a derived fact can be stale by the time it is
-// emitted unless the emission is ordered with it. That ordering is the
-// lane's emission turn, and every caller that emits takes it (publishLane,
-// ReplayLane).
+// derive takes the lane projection while its short mutation turn is held.
 func (p *Publisher) derive(lane lifecycle.LaneID) (Fact, bool) {
 	st, err := p.kernel.State(lane)
 	if err != nil {
 		return Fact{}, false
 	}
 	f := Fact{
-		Lane:      string(st.Lane),
-		Lifecycle: lifecycleString(st.Lifecycle),
+		Lane:       string(st.Lane),
+		Lifecycle:  lifecycleString(st.Lifecycle),
+		StackDepth: len(st.Stack),
 	}
 	if st.Domain != "" {
 		f.Domain = string(st.Domain)
@@ -176,12 +173,14 @@ func (p *Publisher) derive(lane lifecycle.LaneID) (Fact, bool) {
 
 func attemptFact(att lifecycle.ExecutionAttempt) *Attempt {
 	a := &Attempt{
-		ID:        string(att.ID),
-		State:     attemptStateString(att.State),
-		Command:   att.Command,
-		Origin:    originString(att.Origin),
-		SubmitID:  att.SubmitID,
-		StartedAt: att.StartedAt,
+		ID:           string(att.ID),
+		State:        attemptStateString(att.State),
+		Command:      att.Command,
+		Origin:       originString(att.Origin),
+		SubmitID:     att.SubmitID,
+		StartedAt:    att.StartedAt,
+		Started:      att.Started,
+		ShellAttempt: string(att.ShellID()),
 	}
 	if att.ExitCode != nil {
 		a.ExitCode = att.ExitCode
@@ -507,7 +506,8 @@ type Publisher struct {
 	mu                  sync.Mutex
 	emitter             Emitter
 	last                map[lifecycle.LaneID]Fact
-	emitting            map[lifecycle.LaneID]chan struct{} // each lane's emission turn (laneEmission)
+	emitting            map[lifecycle.LaneID]*laneOrder
+	submitLane          LaneSubmission
 	known               map[lifecycle.LaneID]struct{}
 	dest                map[lifecycle.DomainID]Destination // ssh children's destinations (nocx-ax79)
 	grantBuilder        GrantBuilder
@@ -529,7 +529,7 @@ func New(k Kernel, opts ...Option) *Publisher {
 	return &Publisher{
 		kernel:              k,
 		last:                make(map[lifecycle.LaneID]Fact),
-		emitting:            make(map[lifecycle.LaneID]chan struct{}),
+		emitting:            make(map[lifecycle.LaneID]*laneOrder),
 		known:               make(map[lifecycle.LaneID]struct{}),
 		dest:                make(map[lifecycle.DomainID]Destination),
 		grantBuilder:        o.grantBuilder,
@@ -565,17 +565,14 @@ func (p *Publisher) RequestDomain(lane lifecycle.LaneID, parent *lifecycle.Domai
 		return h, err
 	}
 	p.mu.Lock()
+	_, known := p.known[lane]
 	p.known[lane] = struct{}{}
 	p.mu.Unlock()
-	// Seed the projection without announcing it: a fresh lane is native, and
-	// telling the renderer "native" about a lane it has never heard of would
-	// be noise. The seed is also what keeps TransportLost from announcing
-	// every unrelated lane that merely exists on another transport — only
-	// lanes whose projection actually changed emit a fact.
-	if f, ok := p.derive(lane); ok {
-		p.mu.Lock()
-		p.last[lane] = f
-		p.mu.Unlock()
+	if !known {
+		// Seed a fresh lane's native state without notifying the renderer.
+		if f, ok := p.derive(lane); ok {
+			p.rememberFact(lane, f)
+		}
 	}
 	return h, nil
 }
@@ -591,15 +588,9 @@ func (p *Publisher) RequestDomain(lane lifecycle.LaneID, parent *lifecycle.Domai
 // step and the renderer has to be told, or the pane it just took back would
 // hold a live authenticated domain and go on rendering as a plain terminal.
 func (p *Publisher) AdoptDomain(lane lifecycle.LaneID, domain lifecycle.DomainID, epoch uint64, capability lifecycle.Capability, recovery lifecycle.FenceNonce, t lifecycle.TransportID) (lifecycle.DomainHandle, error) {
-	h, err := p.kernel.AdoptDomain(lane, domain, epoch, capability, recovery, t)
-	if err != nil {
-		return h, err
-	}
-	p.mu.Lock()
-	p.known[lane] = struct{}{}
-	p.mu.Unlock()
-	p.publishLane(context.Background(), lane)
-	return h, nil
+	return p.adoptDomain(lane, func() (lifecycle.DomainHandle, error) {
+		return p.kernel.AdoptDomain(lane, domain, epoch, capability, recovery, t)
+	})
 }
 
 // AdoptDomainWithEpisode preserves the recovery correlation id already held
@@ -611,15 +602,24 @@ func (p *Publisher) AdoptDomainWithEpisode(lane lifecycle.LaneID, domain lifecyc
 	if !ok {
 		return lifecycle.DomainHandle{}, lifecycle.ErrInvalidArgument
 	}
-	h, err := k.AdoptDomainWithEpisode(lane, domain, epoch, capability, recovery, episodeID, t)
-	if err != nil {
-		return h, err
-	}
-	p.mu.Lock()
-	p.known[lane] = struct{}{}
-	p.mu.Unlock()
-	p.publishLane(context.Background(), lane)
-	return h, nil
+	return p.adoptDomain(lane, func() (lifecycle.DomainHandle, error) {
+		return k.AdoptDomainWithEpisode(lane, domain, epoch, capability, recovery, episodeID, t)
+	})
+}
+
+func (p *Publisher) adoptDomain(lane lifecycle.LaneID, adopt func() (lifecycle.DomainHandle, error)) (lifecycle.DomainHandle, error) {
+	var h lifecycle.DomainHandle
+	err := p.mutateLane(lane, func() error {
+		var err error
+		h, err = adopt()
+		if err == nil {
+			p.mu.Lock()
+			p.known[lane] = struct{}{}
+			p.mu.Unlock()
+		}
+		return err
+	})
+	return h, err
 }
 
 // buildAndDeliverGrant answers one validated domain_request: the builder
@@ -669,7 +669,6 @@ func (p *Publisher) buildAndDeliverGrant(ctx context.Context, out lifecycle.Outb
 		// child that cannot exist, and the builder's log line carries the
 		// reason (fail-open: the pump never panics).
 	}
-	p.publishLane(ctx, out.Envelope.Lane)
 	lifecyclecommit.OnCommit(ctx, func() { _ = p.kernel.Deliver(out) })
 }
 
@@ -893,110 +892,92 @@ func (p *Publisher) openAttemptsIn(snap lifecycle.LaneSnapshot) map[lifecycle.At
 	return open
 }
 
-// transitionsBelow reports to the emitter every transition of the attempts in
-// `before` that the published Fact cannot carry, and it is the ONLY place
-// either one is reported from, whatever mutation caused it. It runs after
-// that mutation succeeded, outside every lock, and reads nothing further when
-// the emitter has not asked for these transitions.
-//
-// IT RUNS BEFORE THE CALLER'S OWN publishLane/publishLaneProjection, and that
-// is load-bearing: PublishAttemptClosed is the ONLY path that raises the
-// attempt's completion notification (block-finished; history.recorded is
-// PART of that report too, historically), so a lane fact that beats it to
-// closing the ledger row leaves nothing for it to report — the notification
-// is silently never raised at all, not merely late (measured: swapping this
-// order once made TestLifecycleCompletion_RaisesAttestedBlockFinished
-// observe zero events instead of one). What DOES need to wait for the lane's
-// own fact is only the WIRE DELIVERY of history.recorded, which the emitter
-// (PublishAttemptClosed → publishClosedAttemptHistory, ws_lifecycle.go)
-// defers by stashing it for PublishLifecycle to flush right after it sends
-// the fact naming the same attempt's completion (nocx-2v80t.3.22) — a
-// renderer that read the receipt before that fact still held the attempt
-// open, and a receipt naming an open attempt attaches to nothing and is
-// dropped for good.
-func (p *Publisher) transitionsBelow(ctx context.Context, before map[lifecycle.AttemptID]bool) {
-	if len(before) == 0 {
-		return
-	}
-	p.mu.Lock()
-	e := p.emitter
-	p.mu.Unlock()
-	te, ok := e.(AttemptTransitionEmitter)
-	if !ok {
-		return
-	}
+// attemptTransitions captures the changes a lane's visible fact cannot carry.
+// Call it under the short mutation turn, before a newer mutation can change
+// the answer. Terminal transitions are emitted before the lane fact; that
+// fact must precede its history receipt on the wire.
+type attemptTransition struct {
+	id     lifecycle.AttemptID
+	closed bool
+}
+
+func (p *Publisher) attemptTransitions(before map[lifecycle.AttemptID]bool) []attemptTransition {
+	var transitions []attemptTransition
 	for attempt, wasStarted := range before {
 		current, ok := p.kernel.Attempt(attempt)
 		switch {
 		case !ok || current.State != lifecycle.AttemptOpen:
-			te.PublishAttemptClosed(ctx, attempt)
+			transitions = append(transitions, attemptTransition{id: attempt, closed: true})
 		case !wasStarted && current.Started:
-			te.PublishAttemptStarted(ctx, attempt)
+			transitions = append(transitions, attemptTransition{id: attempt})
+		}
+	}
+	return transitions
+}
+
+func (p *Publisher) emitTransitions(ctx context.Context, transitions []attemptTransition) {
+	p.mu.Lock()
+	e := p.emitter
+	p.mu.Unlock()
+	if te, ok := e.(AttemptTransitionEmitter); ok {
+		for _, tr := range transitions {
+			if tr.closed {
+				te.PublishAttemptClosed(ctx, tr.id)
+			} else {
+				te.PublishAttemptStarted(ctx, tr.id)
+			}
 		}
 	}
 }
 
-// Ingest applies one frame and publishes what it changed.
-//
-// THE LANE'S EMISSION TURN IS HELD BEFORE THE FRAME'S FIRST STORE WRITE AND
-// THROUGH ITS POST-COMMIT EFFECTS. ADR-0077 decision 8 requires taking it
-// before writes: otherwise a replay may hold the store connection while the
-// frame waits for the turn. Keeping it through queued effects also prevents
-// session.open from publishing post-mutation prompt_ready before the shell
-// receives ACCEPT.
-//
-// A frame's projections write the store, and its writes are one transaction
-// that holds the store's only connection until the frame ends (content's
-// ApplyLifecycleFrame). ReplayLane takes this same turn and then writes the
-// store through the emitter; were the frame to take the turn only after its
-// first write — the attempt transitions report before the lane fact — the two
-// would each hold what the other waits for. Taken first, the turn orders every
-// frame's store work after any replay of its lane, and its own emissions run
-// under the turn it already holds (holdsTurn).
-//
-// ctx is the frame's: every emission the frame causes carries it, and with it
-// the store transaction the frame's writes join. What the frame sends the
-// shell — the ACCEPT, a grant, an enrolment's answer, any other outbound —
-// waits in the frame's post-commit queue (lifecyclecommit, ADR-0077 decision
-// 12) in the order the kernel minted it, and goes out only if the frame is
-// stored; outside a frame it goes out at once. The turn's release is queued
-// after these effects, so session.open cannot replay the new prompt_ready
-// state before ACCEPT and the frame's own fact are delivered.
+// Ingest applies one frame and publishes its snapshot, not any newer submit.
+// Adapter frames already hold the durable turn before opening their cursor
+// transaction. Direct listener frames use the same turn without a cursor.
 func (p *Publisher) Ingest(ctx context.Context, t lifecycle.TransportID, env lifecycle.Envelope) error {
-	turn := p.laneEmission(env.Lane)
-	turn <- struct{}{}
-	releaseOnReturn := true
-	defer func() {
-		if releaseOnReturn {
-			<-turn
+	if p.submitLane != nil {
+		turn, _ := ctx.Value(frameTurnKey{}).(*frameTurn)
+		if turn == nil {
+			return p.OrderLifecycleFrame(ctx, env.Lane, func(ctx context.Context) error { return p.ingest(ctx, t, env) })
 		}
-	}()
-	releaseAfterFrame := func() {
-		releaseOnReturn = false
-		lifecyclecommit.After(ctx, nil, func(bool) { <-turn })
+		if turn.lane != env.Lane {
+			return lifecycle.ErrWrongLane
+		}
 	}
-	ctx = context.WithValue(ctx, heldTurnKey{}, env.Lane)
+	return p.ingest(ctx, t, env)
+}
 
-	// The lane's open attempts are read BEFORE the mutation — the only moment
-	// they can be — because a prompt_ready that closes one also clears the
-	// lane's own reference to it, leaving nothing afterwards to compare
-	// against. The ledger's own forced projection keeps the narrower condition
-	// it was written with (shouldPublishStartedAttempt above).
+func (p *Publisher) ingest(ctx context.Context, t lifecycle.TransportID, env lifecycle.Envelope) error {
+	order := p.laneOrder(env.Lane)
+	if p.submitLane == nil {
+		// Standalone publishers still order replay with the frame's effects.
+		order.turn <- struct{}{}
+		defer lifecyclecommit.After(ctx, nil, func(bool) { <-order.turn })
+	}
+	order.mu.Lock()
 	before := p.openAttemptsOf(env.Lane)
+	prior, _ := p.kernel.State(env.Lane)
 	forceStartedProjection := p.shouldPublishStartedAttempt(env)
 	outs, err := p.kernel.Ingest(t, env)
+	transitions := p.attemptTransitions(before)
+	fact, derived := p.derive(env.Lane)
+	// PromptReady can also prime an unstarted attempt without changing the
+	// public running fact. Never submit on that new authority before commit.
+	confirmPrompt := err == nil && ((env.Event.Kind == lifecycle.KindPromptReady && prior.Lifecycle != lifecycle.LifecyclePromptReady) ||
+		(fact.Lifecycle == LifecyclePromptReady && (prior.Lifecycle != lifecycle.LifecyclePromptReady || string(prior.Domain) != fact.Domain)))
+	if confirmPrompt {
+		order.promptUnconfirmed = true
+	}
+	if turn, _ := ctx.Value(frameTurnKey{}).(*frameTurn); turn != nil {
+		order.pending--
+		turn.mutated = true
+	}
+	order.mu.Unlock()
 	if err != nil {
-		// A REFUSED frame can still have mutated the kernel, and one case
-		// always does: the desync budget is checked AHEAD of the transition
-		// (kernel.go's ingestLocked), so an expired episode revokes the domain
-		// — closing its open attempts — and only then is this frame refused
-		// for arriving at a desynchronized domain. Reporting transitions on
-		// the success path alone left those closures unsaid and a Stop held for
-		// one of them behind, until unrelated session teardown (nocx-zas0d,
-		// review finding 5 of 1e899f6a).
-		p.transitionsBelow(ctx, before)
-		p.publishLane(ctx, env.Lane)
-		releaseAfterFrame()
+		// An exhausted desync budget can close attempts even on refusal.
+		p.emitTransitions(ctx, transitions)
+		if derived {
+			p.emitFact(ctx, fact, false)
+		}
 		return err
 	}
 	if req := env.Event.AgentLaunchCancel; env.Event.Kind == lifecycle.KindAgentLaunchCancel && req != nil && p.agentLaunchResolver != nil {
@@ -1043,11 +1024,22 @@ func (p *Publisher) Ingest(ctx context.Context, t lifecycle.TransportID, env lif
 			lifecyclecommit.OnCommit(ctx, func() { p.deliverAccept(out) })
 		}
 	}
-	p.transitionsBelow(ctx, before)
-	if forceStartedProjection {
-		p.publishLaneProjection(ctx, env.Lane)
+	if confirmPrompt {
+		lifecyclecommit.After(ctx, nil, func(committed bool) {
+			if committed {
+				order.mu.Lock()
+				order.promptUnconfirmed = false
+				order.mu.Unlock()
+			}
+		})
 	}
-	p.publishLane(ctx, env.Lane)
+	p.emitTransitions(ctx, transitions)
+	if derived {
+		if forceStartedProjection && fact.Attempt != nil && fact.Attempt.Started {
+			p.emitProjection(ctx, fact)
+		}
+		p.emitFact(ctx, fact, false)
+	}
 	for _, out := range outs {
 		switch out.Envelope.Event.Kind {
 		case lifecycle.KindDomainGrant, lifecycle.KindAgentLaunchResolved, lifecycle.KindAgentEnrolled, lifecycle.KindAgentWithdrawn, lifecycle.KindAccept:
@@ -1057,7 +1049,6 @@ func (p *Publisher) Ingest(ctx context.Context, t lifecycle.TransportID, env lif
 			_ = p.kernel.Deliver(out) // best-effort; the shell times out in the safe direction
 		})
 	}
-	releaseAfterFrame()
 	return nil
 }
 
@@ -1120,30 +1111,36 @@ func (p *Publisher) OpenAttempt(domain lifecycle.DomainID) (lifecycle.ExecutionA
 // publication (decision 9: it grants no suppression authority, and delay
 // only prolongs the desynchronization).
 func (p *Publisher) NotifyGap(t lifecycle.TransportID, d lifecycle.DomainID, garbageBytes, garbageFrames int) error {
-	lane := ""
-	var before map[lifecycle.AttemptID]bool
-	if dom, ok := p.kernel.Domain(d); ok {
-		lane = string(dom.Lane)
-		// Framing corruption can REVOKE a lane outright (the desync budgets),
-		// and a revoke closes every attempt it holds open — the same closure as
-		// any other, read the same way, before the mutation.
-		before = p.openAttemptsOf(dom.Lane)
+	dom, ok := p.kernel.Domain(d)
+	if !ok {
+		_, err := p.kernel.NotifyGap(t, d, garbageBytes, garbageFrames)
+		return err
 	}
-	outs, err := p.kernel.NotifyGap(t, d, garbageBytes, garbageFrames)
-	p.transitionsBelow(context.Background(), before)
-	if lane != "" {
-		p.publishLane(context.Background(), lifecycle.LaneID(lane))
-	}
-	for _, out := range outs {
-		_ = p.kernel.Deliver(out) // best-effort; the shell times out in the safe direction
-	}
-	return err
+	return p.orderLane(context.Background(), dom.Lane, func(ctx context.Context) error {
+		order := p.laneOrder(dom.Lane)
+		order.mu.Lock()
+		before := p.openAttemptsOf(dom.Lane)
+		outs, err := p.kernel.NotifyGap(t, d, garbageBytes, garbageFrames)
+		transitions := p.attemptTransitions(before)
+		fact, derived := p.derive(dom.Lane)
+		if p.submitLane != nil {
+			order.pending--
+		}
+		order.mu.Unlock()
+		p.emitTransitions(ctx, transitions)
+		if derived {
+			p.emitFact(ctx, fact, false)
+		}
+		for _, out := range outs {
+			_ = p.kernel.Deliver(out)
+		}
+		return err
+	})
 }
 
-// TransportLost forwards the loss and publishes every lane the publisher has
-// seen: every domain bound to the transport (and its descendants) falls to
-// Lost, and each affected lane publishes a lost fact. Unaffected lanes derive
-// unchanged and the dedupe suppresses them.
+// TransportLost atomically mutates all affected lanes. Capture their facts
+// under the short mutation turns and enqueue each before releasing its turn;
+// a writer on one lane must not hold the mutation section of any lane.
 func (p *Publisher) TransportLost(t lifecycle.TransportID) error {
 	p.mu.Lock()
 	lanes := make([]lifecycle.LaneID, 0, len(p.known))
@@ -1151,170 +1148,266 @@ func (p *Publisher) TransportLost(t lifecycle.TransportID) error {
 		lanes = append(lanes, l)
 	}
 	p.mu.Unlock()
-	attempts := make(map[lifecycle.LaneID]lifecycle.AttemptID)
-	// Loss CLOSES every attempt the affected lanes held open (the kernel marks
-	// them unknown), and that closure is reported like any other — read from
-	// the same snapshot the attempt below is read from, before the mutation.
-	openBefore := make(map[lifecycle.LaneID]map[lifecycle.AttemptID]bool)
-	for _, l := range lanes {
-		st, err := p.kernel.State(l)
-		if err != nil || st.Domain == "" {
-			continue
-		}
-		d, exists := p.kernel.Domain(st.Domain)
-		if !exists || d.Transport != t {
-			continue
-		}
-		if st.Attempt != "" {
-			attempts[l] = st.Attempt
-		}
-		openBefore[l] = p.openAttemptsIn(st)
+	slices.Sort(lanes)
+	orders := make([]*laneOrder, len(lanes))
+	for i, lane := range lanes {
+		orders[i] = p.laneOrder(lane)
+		orders[i].mu.Lock()
 	}
-	if err := p.kernel.TransportLost(t); err != nil {
+	before := make([]map[lifecycle.AttemptID]bool, len(lanes))
+	for i, lane := range lanes {
+		if st, err := p.kernel.State(lane); err == nil {
+			before[i] = p.openAttemptsIn(st)
+		}
+	}
+	err := p.kernel.TransportLost(t)
+	var waits []<-chan struct{}
+	var standalone []func(context.Context)
+	for i, lane := range lanes {
+		if err == nil {
+			tr := p.attemptTransitions(before[i])
+			fact, ok := p.derive(lane)
+			work := func(ctx context.Context) {
+				p.emitTransitions(ctx, tr)
+				if ok {
+					p.emitFact(ctx, fact, false)
+				}
+			}
+			if p.submitLane == nil {
+				standalone = append(standalone, work)
+			} else {
+				done := make(chan struct{})
+				if p.submitLane(context.Background(), lane, func(ctx context.Context) {
+					defer close(done)
+					work(ctx)
+				}) == nil {
+					waits = append(waits, done)
+				}
+			}
+		}
+		orders[i].mu.Unlock()
+	}
+	if err != nil {
 		return err
 	}
 	if p.agentLaunchResolver != nil {
 		p.agentLaunchResolver.InvalidateTransport(t)
 	}
-	for _, l := range lanes {
-		p.transitionsBelow(context.Background(), openBefore[l])
-		if attemptID, ok := attempts[l]; ok {
-			p.publishLostLane(context.Background(), l, attemptID)
-			continue
-		}
-		p.publishLane(context.Background(), l)
+	for _, work := range standalone {
+		work(context.Background())
+	}
+	for _, done := range waits {
+		<-done
 	}
 	return nil
 }
 
-// RecoverLane forwards a restoration acknowledgement (decision 8's composite
-// ACK): the lane's Lost → Native transition, permitted only from Lost, and
-// published so the renderer sees the session become a usable conventional
-// terminal. The domain stays permanently Lost; any future integration is a
-// fresh epoch. Idempotent at the kernel (an already-Native lane is a no-op).
+// RecoverLane publishes the acknowledged Lost → Native transition.
 func (p *Publisher) RecoverLane(lane lifecycle.LaneID) error {
-	err := p.kernel.RecoverLane(lane)
-	if err != nil {
-		return err
-	}
-	p.publishLane(context.Background(), lane)
-	return nil
+	return p.mutateLane(lane, func() error { return p.kernel.RecoverLane(lane) })
 }
 
 // SightRecovery records one exact episode's marker sighting and republishes
 // the durable state. It does not move lifecycle authority.
 func (p *Publisher) SightRecovery(lane lifecycle.LaneID, episodeID string) error {
-	if err := p.kernel.SightRecovery(lane, episodeID); err != nil {
-		return err
-	}
-	p.publishLane(context.Background(), lane)
-	return nil
+	return p.mutateLane(lane, func() error { return p.kernel.SightRecovery(lane, episodeID) })
 }
 
-// SubmitAttempt forwards an app-originated attempt (created synchronously at
-// editor submit, before the pty bytes) and publishes the lane's move to
-// running.
+// mutateLane orders an out-of-frame kernel mutation with all frame and submit
+// work, then publishes its snapshot after releasing the mutation section.
+func (p *Publisher) mutateLane(lane lifecycle.LaneID, mutate func() error) error {
+	return p.orderLane(context.Background(), lane, func(ctx context.Context) error {
+		order := p.laneOrder(lane)
+		order.mu.Lock()
+		if p.submitLane != nil {
+			order.pending--
+		}
+		before := p.openAttemptsOf(lane)
+		err := mutate()
+		transitions := p.attemptTransitions(before)
+		fact, derived := p.derive(lane)
+		order.mu.Unlock()
+		if err == nil {
+			p.emitTransitions(ctx, transitions)
+			if derived {
+				p.emitFact(ctx, fact, false)
+			}
+		}
+		return err
+	})
+}
+
+// SubmitAttempt submits and publishes synchronously for non-RPC callers.
 func (p *Publisher) SubmitAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error) {
-	// A submit can CLOSE an attempt: one the shell reached a prompt over and no
-	// start ever attached to is closed by the next submit (kernel.go's
-	// SubmitAttempt), and that closure is invisible in the fact stream for the
-	// same reason the prompt_ready one is — it is read before the mutation.
-	var before map[lifecycle.AttemptID]bool
-	if d, ok := p.kernel.Domain(domain); ok {
-		before = p.openAttemptsOf(d.Lane)
+	done := make(chan struct{})
+	att, err := p.AcceptAttempt(domain, command, cwd, host, submitID, func(lifecycle.ExecutionAttempt) func(context.Context) {
+		return func(context.Context) { close(done) }
+	})
+	if err == nil {
+		<-done
 	}
+	return att, err
+}
+
+// AcceptAttempt registers the accepted attempt and hands its immutable
+// consequences to the lane before another mutation can name its ID. register
+// must only touch memory; its returned work runs after the running fact.
+func (p *Publisher) AcceptAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string, register func(lifecycle.ExecutionAttempt) func(context.Context)) (lifecycle.ExecutionAttempt, error) {
+	d, ok := p.kernel.Domain(domain)
+	if !ok {
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrUnknownDomain
+	}
+	order := p.laneOrder(d.Lane)
+	order.mu.Lock()
+	if order.pending != 0 || order.promptUnconfirmed {
+		order.mu.Unlock()
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+	}
+	before := p.openAttemptsOf(d.Lane)
 	att, err := p.kernel.SubmitAttempt(domain, command, cwd, host, submitID)
 	if err != nil {
+		order.mu.Unlock()
 		return att, err
 	}
-	p.transitionsBelow(context.Background(), before)
-	p.publishLane(context.Background(), att.Lane)
+	transitions := p.attemptTransitions(before)
+	fact, derived := p.derive(d.Lane)
+	persist := register(att)
+	work := func(ctx context.Context) {
+		p.emitTransitions(ctx, transitions)
+		if derived {
+			p.emitFact(ctx, fact, false)
+		}
+		persist(ctx)
+	}
+	if p.submitLane != nil {
+		err = p.submitLane(context.Background(), d.Lane, work)
+		order.mu.Unlock()
+		return att, err
+	}
+	order.mu.Unlock()
+	order.turn <- struct{}{}
+	defer func() { <-order.turn }()
+	work(context.Background())
 	return att, nil
 }
 
-// AbandonAttempt forwards the explicit abandonment (native-mode escape) and
-// publishes the attempt's lane: the attempt's state becomes unknown, which is
-// a projection change even though the lane stays running.
+// AbandonAttempt publishes the terminal projection in the same durable order
+// as Start and Complete, including when there was no Start.
 func (p *Publisher) AbandonAttempt(id lifecycle.AttemptID) error {
-	var before map[lifecycle.AttemptID]bool
-	if att, ok := p.kernel.Attempt(id); ok {
-		before = p.openAttemptsOf(att.Lane)
+	att, ok := p.kernel.Attempt(id)
+	if !ok {
+		return lifecycle.ErrAttemptNotOpen
 	}
-	err := p.kernel.AbandonAttempt(id)
+	return p.mutateLane(att.Lane, func() error { return p.kernel.AbandonAttempt(id) })
+}
+
+// LaneSubmission admits server-owned work in FIFO order for each lane. The
+// implementation carries a context marking that lane's active durable turn.
+type LaneSubmission func(context.Context, lifecycle.LaneID, func(context.Context)) error
+
+// SetLaneSubmission wires the durable order before the publisher is used.
+func (p *Publisher) SetLaneSubmission(submit LaneSubmission) { p.submitLane = submit }
+
+// frameTurnKey distinguishes an ordered frame (including its transaction)
+// from a direct call to Ingest by a listener.
+type frameTurnKey struct{}
+
+// OrderLifecycleFrame admits the complete frame before the cursor transaction
+// begins. The channel reader waits for the result, but a submit only inspects
+// the short mutation state, never this wait.
+func (p *Publisher) OrderLifecycleFrame(ctx context.Context, lane lifecycle.LaneID, apply func(context.Context) error) error {
+	if p.submitLane == nil {
+		return apply(ctx)
+	}
+	return p.orderLane(ctx, lane, func(ctx context.Context) error {
+		turn := &frameTurn{lane: lane}
+		defer func() {
+			if !turn.mutated {
+				order := p.laneOrder(lane)
+				order.mu.Lock()
+				order.pending--
+				order.mu.Unlock()
+			}
+		}()
+		return apply(context.WithValue(ctx, frameTurnKey{}, turn))
+	})
+}
+
+type frameTurn struct {
+	lane    lifecycle.LaneID
+	mutated bool
+}
+
+// orderLane reserves a place in both orders; apply releases the short-order
+// reservation once it has taken its snapshot (or declined to mutate).
+func (p *Publisher) orderLane(ctx context.Context, lane lifecycle.LaneID, apply func(context.Context) error) error {
+	if p.submitLane == nil {
+		return apply(ctx)
+	}
+	order := p.laneOrder(lane)
+	order.mu.Lock()
+	order.pending++
+	result := make(chan error, 1)
+	err := p.submitLane(ctx, lane, func(ctx context.Context) { result <- apply(ctx) })
+	if err != nil {
+		order.pending--
+	}
+	order.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	p.transitionsBelow(context.Background(), before)
-	if att, ok := p.kernel.Attempt(id); ok {
-		p.publishLane(context.Background(), att.Lane)
-	}
-	return nil
+	return <-result
 }
 
-// heldTurnKey marks a context whose goroutine already holds a lane's
-// emission turn (Ingest).
-type heldTurnKey struct{}
-
-// holdsTurn reports whether ctx's goroutine already holds lane's turn.
-func holdsTurn(ctx context.Context, lane lifecycle.LaneID) bool {
-	held, ok := ctx.Value(heldTurnKey{}).(lifecycle.LaneID)
-	return ok && held == lane
+// laneOrder separates the short kernel mutation section from durable work.
+// pending counts admitted frames which have not yet applied their mutation.
+type laneOrder struct {
+	mu                sync.Mutex
+	pending           int
+	promptUnconfirmed bool
+	turn              chan struct{} // emission turn for a standalone publisher
 }
 
-// laneEmission returns the lane's emission turn: a one-slot semaphore that
-// makes deriving a lane's fact, recording it as the dedupe baseline and
-// handing it to the emitter ONE step per lane (see publishLane).
-//
-// A channel rather than a sync.Mutex so a goroutine waiting for its turn is
-// durably blocked in the sense testing/synctest understands, which is what
-// lets the race this exists for be written as a deterministic test
-// (TestPublisherReplayCannotOvertakeTheFactItRaced).
-func (p *Publisher) laneEmission(lane lifecycle.LaneID) chan struct{} {
+func (p *Publisher) laneOrder(lane lifecycle.LaneID) *laneOrder {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	turn, ok := p.emitting[lane]
-	if !ok {
-		turn = make(chan struct{}, 1)
-		p.emitting[lane] = turn
+	order := p.emitting[lane]
+	if order == nil {
+		order = &laneOrder{turn: make(chan struct{}, 1)}
+		p.emitting[lane] = order
 	}
-	return turn
+	return order
 }
 
-// ReplayLane re-emits the lane's current projection unconditionally —
-// bypassing the change-dedupe, which is exactly the point: a reattached
-// frontend (AD-9 reconnect, protocol §12) must receive the current state
-// even if no transition happened since its last view. The emission also
-// refreshes the dedupe baseline, so a replay cannot suppress a later real
-// change.
-//
-// It takes the lane's emission turn like publishLane does, because it is the
-// SECOND goroutine that publishes a lane: session.open replays from the
-// request handler while the lifecycle bridge it has just started ingests the
-// shell's hello from its own (transport's handleOpen).
+// ReplayLane waits behind the lane's durable projections. In server mode it
+// replays the last emitted snapshot: a submit admitted behind this replay
+// may already have mutated the kernel, but its durable turn has not begun.
 func (p *Publisher) ReplayLane(lane lifecycle.LaneID) {
-	turn := p.laneEmission(lane)
+	ctx := context.Background()
+	if p.submitLane != nil {
+		done := make(chan struct{})
+		if p.submitLane(ctx, lane, func(ctx context.Context) {
+			defer close(done)
+			p.mu.Lock()
+			f, ok := p.last[lane]
+			p.mu.Unlock()
+			if ok {
+				p.emitFact(ctx, f, true)
+			}
+		}) == nil {
+			<-done
+		}
+		return
+	}
+	turn := p.laneOrder(lane).turn
 	turn <- struct{}{}
 	defer func() { <-turn }()
-	f, ok := p.derive(lane)
-	if !ok {
-		return
-	}
-	p.mu.Lock()
-	p.last[lane] = f
-	e := p.emitter
-	p.mu.Unlock()
-	if e != nil {
-		e.PublishLifecycle(context.Background(), f)
+	if f, ok := p.derive(lane); ok {
+		p.emitFact(ctx, f, true)
 	}
 }
 
-// publishLaneProjection hands the lane's current fact to a ProjectionEmitter
-// only — server-owned projections, no renderer notification, no dedupe.
-func (p *Publisher) publishLaneProjection(ctx context.Context, lane lifecycle.LaneID) {
-	f, ok := p.derive(lane)
-	if !ok {
-		return
-	}
+func (p *Publisher) emitProjection(ctx context.Context, f Fact) {
 	p.mu.Lock()
 	e := p.emitter
 	p.mu.Unlock()
@@ -1323,44 +1416,19 @@ func (p *Publisher) publishLaneProjection(ctx context.Context, lane lifecycle.La
 	}
 }
 
-// publishLane derives the lane's fact and emits it when it changed since the
-// last emission for that lane. Derivation runs in the caller's goroutine,
-// immediately after the mutation that triggered it.
-//
-// DERIVE, RECORD AND EMIT ARE ONE STEP PER LANE, and they were not. The
-// baseline was recorded under the publisher's lock and the emitter called
-// after it was released, so two goroutines publishing one lane could hand the
-// emitter their facts in the opposite order to the one they derived them in.
-// That is not hypothetical: session.open's replay derived `native` a moment
-// before the bridge ingested the hello, the bridge then recorded and emitted
-// `prompt_ready`, and the replay's `native` reached the renderer LAST. The
-// baseline said prompt_ready, so the shell's own prompt_ready a second later
-// was deduped as "no change" — and the pane sat at `native` with its editor
-// hidden and nothing left to correct it (CI, 2026-09-19,
-// remote-coordinator-reclaim: `.nocx-editor-input` hidden for the whole
-// wait). Under the lane's turn, the last fact emitted is always the lane's
-// state at the last derive, which follows the last mutation.
-//
-// The turn is per LANE, so a slow emitter (a completed attempt's fact waits
-// for its Stop to settle, WSServer.signalDeliveryFor) still stalls no other
-// lane's bookkeeping — only a publisher of the same lane, which has to wait
-// for the earlier fact to be delivered before its own may be.
-func (p *Publisher) publishLane(ctx context.Context, lane lifecycle.LaneID) {
-	if !holdsTurn(ctx, lane) {
-		turn := p.laneEmission(lane)
-		turn <- struct{}{}
-		defer func() { <-turn }()
-	}
-	f, ok := p.derive(lane)
-	if !ok {
-		return
-	}
+func (p *Publisher) emitFact(ctx context.Context, f Fact, replay bool) {
+	lane := lifecycle.LaneID(f.Lane)
 	p.mu.Lock()
-	if last, seen := p.last[lane]; seen && reflect.DeepEqual(last, f) {
-		p.mu.Unlock()
+	last, seen := p.last[lane]
+	p.mu.Unlock()
+	if !replay && seen && sameWireFact(last, f) {
+		// A Start that attaches to an app attempt changes only server facts.
+		// Save them for replay, without sending a second running notification.
+		lifecyclecommit.OnCommit(ctx, func() { p.rememberFact(lane, f) })
 		return
 	}
-	p.last[lane] = f
+	lifecyclecommit.OnCommit(ctx, func() { p.rememberFact(lane, f) })
+	p.mu.Lock()
 	e := p.emitter
 	p.mu.Unlock()
 	if e != nil {
@@ -1368,19 +1436,22 @@ func (p *Publisher) publishLane(ctx context.Context, lane lifecycle.LaneID) {
 	}
 }
 
-func (p *Publisher) publishLostLane(ctx context.Context, lane lifecycle.LaneID, attemptID lifecycle.AttemptID) {
-	f, ok := p.derive(lane)
-	if !ok {
-		return
+func (p *Publisher) rememberFact(lane lifecycle.LaneID, f Fact) {
+	p.mu.Lock()
+	p.last[lane] = f
+	p.mu.Unlock()
+}
+
+func sameWireFact(a, b Fact) bool {
+	wireAttempt := func(orig *Attempt) *Attempt {
+		if orig == nil {
+			return nil
+		}
+		att := *orig
+		att.Started, att.ShellAttempt = false, ""
+		return &att
 	}
-	attempt, ok := p.kernel.Attempt(attemptID)
-	if !ok {
-		p.publishLane(ctx, lane)
-		return
-	}
-	f.Attempt = attemptFact(attempt)
-	if pe, ok := p.emitter.(ProjectionEmitter); ok {
-		pe.PublishLifecycleProjection(ctx, f)
-	}
-	p.publishLane(ctx, lane)
+	a.Attempt, b.Attempt = wireAttempt(a.Attempt), wireAttempt(b.Attempt)
+	a.StackDepth, b.StackDepth = 0, 0
+	return reflect.DeepEqual(a, b)
 }

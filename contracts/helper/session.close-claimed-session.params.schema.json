@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.close-claimed-session.params.schema.json",
+  "title": "HelperSessionCloseClaimedSessionParams",
+  "description": "Asks ONE helper generation to settle the spawn a durable claim recorded, by the idempotency key that claim was written under (nocx-oalo1.8.7, design §5.2). The caller names no session because it never learned one: it died — or lost the answer — between writing the claim and being told the id the helper minted, and the key is the only name both parties share.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["generation", "key"],
+  "properties": {
+    "generation": {
+      "description": "The INSTALL generation whose key this is — the same value every other op on this service carries inside hostSessionId, and not the numeric runtime incarnation beside it. The key table is per helper process, so a key asked about in another generation names nothing this one can confirm; that answer is `unknown`, never `absent`, because 'this process has never heard of your key' is not evidence that the request is over.",
+      "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/generationId"
+    },
+    "key": {
+      "description": "The caller's idempotency key — the same opaque value spawn and spawn-ssh were given, compared and never parsed. It bounds to the same length the spawn enforces, because a key this helper can be asked about lives in the same table a spawn writes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  }
+}

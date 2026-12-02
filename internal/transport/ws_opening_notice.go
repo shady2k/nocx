@@ -24,11 +24,18 @@ func (s *WSServer) notePaneOpening(paneID string) uint64 {
 // settlePaneOpening closes the provisional opening when the opener failed
 // before its real bind. It is a no-op for a policy owner that never published
 // one.
-func (s *WSServer) settlePaneOpening(paneID string, generation uint64) {
+// The CAUSE rides along because the policy owner is what turns it into the
+// pane's state (panedriver.FailOpening): whether the far side refused every
+// session channel is a fact about the failure, and a transport that classified
+// errors itself would be the second reader of a decision panedriver owns
+// (nocx-oalo1.8.8).
+func (s *WSServer) settlePaneOpening(paneID string, generation uint64, cause error) {
 	if paneID == "" || s.paneConnectionPolicy == nil {
 		return
 	}
-	if owner, ok := s.paneConnectionPolicy.(interface{ PaneOpeningFailed(string, uint64) }); ok {
-		owner.PaneOpeningFailed(paneID, generation)
+	if owner, ok := s.paneConnectionPolicy.(interface {
+		PaneOpeningFailed(string, uint64, error)
+	}); ok {
+		owner.PaneOpeningFailed(paneID, generation, cause)
 	}
 }

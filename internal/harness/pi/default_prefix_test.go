@@ -28,31 +28,7 @@ func TestRealPiUnassignedDefaultPinnedAcrossRestart(t *testing.T) {
 			original, fake := configuredPi(t, responses...)
 			agentDir := piAgentDir(original.env)
 			// Both models exist before admission; only the person's default changes.
-			path := filepath.Join(agentDir, "models.json")
-			raw, readErr := os.ReadFile(path) //nolint:gosec // private pi fixture
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			var config struct {
-				Providers map[string]struct {
-					BaseURL string           `json:"baseUrl"`
-					API     string           `json:"api"`
-					APIKey  string           `json:"apiKey"`
-					Models  []map[string]any `json:"models"`
-				} `json:"providers"`
-			}
-			if err := json.Unmarshal(raw, &config); err != nil {
-				t.Fatal(err)
-			}
-			provider := config.Providers["nocx-test"]
-			second := make(map[string]any)
-			for k, v := range provider.Models[0] {
-				second[k] = v
-			}
-			second["id"] = "changed-model"
-			provider.Models = append(provider.Models, second)
-			config.Providers["nocx-test"] = provider
-			writePiJSON(t, path, config)
+			addPiTestModel(t, agentDir, "changed-model")
 			settings := filepath.Join(agentDir, "settings.json")
 			writePiJSON(t, settings, map[string]string{"defaultProvider": "nocx-test", "defaultModel": "test-model"})
 			observations := t.TempDir()
@@ -116,4 +92,33 @@ func TestRealPiUnassignedDefaultPinnedAcrossRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func addPiTestModel(t *testing.T, agentDir, modelID string) {
+	t.Helper()
+	path := filepath.Join(agentDir, "models.json")
+	raw, readErr := os.ReadFile(path) //nolint:gosec // private pi fixture
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var config struct {
+		Providers map[string]struct {
+			BaseURL string           `json:"baseUrl"`
+			API     string           `json:"api"`
+			APIKey  string           `json:"apiKey"`
+			Models  []map[string]any `json:"models"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.Providers["nocx-test"]
+	second := make(map[string]any)
+	for k, v := range provider.Models[0] {
+		second[k] = v
+	}
+	second["id"] = modelID
+	provider.Models = append(provider.Models, second)
+	config.Providers["nocx-test"] = provider
+	writePiJSON(t, path, config)
 }

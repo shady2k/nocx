@@ -36,7 +36,7 @@ import (
 // explicitly so the recipient set is what the test says it is.
 func newHostServer(t *testing.T) *WSServer {
 	t.Helper()
-	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
 	ctx := t.Context()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

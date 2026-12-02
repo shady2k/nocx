@@ -46,13 +46,17 @@ type Carrier struct {
 	client *ssh.RealClient
 	log    log.Logger
 	conns  *hostconn.Manager
+	clock  hostconn.Clock
 }
 
 // Options is what a caller decides about the carrier's connection manager.
 type Options struct {
-	// Clock is the supervisor's time source; nil is the process's.
-	Clock   hostconn.Clock
-	Attempt hostconn.AttemptRunner
+	// Clock schedules supervisor policy; nil is the process clock.
+	Clock hostconn.Clock
+	// ProbeClock measures the carrier's wire round trip. The process clock is
+	// the default, independently of how the supervisor schedules probes.
+	ProbeClock hostconn.Clock
+	Attempt    hostconn.AttemptRunner
 	// Wake is the machine's wake source; nil is ONE WITH NO SIGNAL, which is
 	// what a test driving its own signal wants. The production constructor
 	// (New) supplies internal/wakesource's.
@@ -74,7 +78,10 @@ func New(client *ssh.RealClient, logger log.Logger) *Carrier {
 // source, not by waiting (design §10), and the policy being asserted is the
 // supervisor's.
 func NewWithOptions(client *ssh.RealClient, logger log.Logger, opts Options) *Carrier {
-	c := &Carrier{client: client, log: logger}
+	if opts.ProbeClock == nil {
+		opts.ProbeClock = hostconn.RealClock{}
+	}
+	c := &Carrier{client: client, log: logger, clock: opts.ProbeClock}
 	c.conns = hostconn.NewManager(c, logger,
 		hostconn.WithClock(opts.Clock), hostconn.WithWakeSource(opts.Wake), hostconn.WithAttempt(opts.Attempt))
 	return c
@@ -117,6 +124,35 @@ func (c *Carrier) WatchConnection(key connkey.Key, fn func(hostconn.Facts)) func
 	return c.conns.Supervisor(key).Watch(fn)
 }
 
+// ConnectionFacts answers every connection this helper's supervisors hold, in
+// the table's own stable order.
+//
+// It is the connection TABLE and not the pool's: a pool entry exists only while
+// it carries a transport, and what a coordinator that restarted must learn about
+// is exactly the connections that exist without one of its panes (design §5.10,
+// scenario 7).
+func (c *Carrier) ConnectionFacts() []hostconn.Facts {
+	supers := c.conns.Supervisors()
+	out := make([]hostconn.Facts, 0, len(supers))
+	for _, sup := range supers {
+		out = append(out, sup.Facts())
+	}
+	return out
+}
+
+// WatchConnections registers fn for every connection this helper holds and every
+// one it creates afterwards, delivering each existing connection's current
+// observation before it returns.
+//
+// One subscription for the whole table rather than one per connection: the
+// coordinator that asks for it is asking "what do you hold for me", and a
+// subscription per connection would have to be renewed as connections appear —
+// which is the window a connection created a second after the answer would be
+// lost in.
+func (c *Carrier) WatchConnections(fn func(hostconn.Facts)) func() {
+	return c.conns.WatchConnections(fn)
+}
+
 // Disconnect implements the explicit ssh.disconnect operation. Manual pane
 // reconnection instead uses RegisterReconnect, which closes and registers atomically.
 func (c *Carrier) Disconnect(key connkey.Key) bool {
@@ -133,6 +169,15 @@ func PlanFor(spec ssh.PooledSpec) hostconn.Plan {
 		Key:           spec.Key(),
 		Material:      spec,
 		ProbeInterval: spec.ProbeInterval,
+	}
+	if spec.Admit != nil {
+		plan.Admit = func(link hostconn.Link) error {
+			pooled, ok := Pooled(link)
+			if !ok {
+				return errors.New("sshconn: admission requires a pooled connection")
+			}
+			return spec.Admit(pooled)
+		}
 	}
 	if spec.HoldsPlainShell {
 		plan.Holds = hostconn.HoldsPlainShell
@@ -222,7 +267,7 @@ func (c *Carrier) Dial(ctx context.Context, plan hostconn.Plan, sink hostconn.Ev
 		sink(dialFailure(err))
 		return nil, err
 	}
-	return newLink(pooled, lookFor(spec, hops)), nil
+	return newLink(pooled, lookFor(spec, hops), c.clock), nil
 }
 
 // dialFailure is what the machine is told about a dial that failed. It is the
@@ -234,6 +279,10 @@ func (c *Carrier) Dial(ctx context.Context, plan hostconn.Plan, sink hostconn.Ev
 // attempt may. That split is the design's own (§5.3: "Only network-class
 // failures retry").
 func dialFailure(err error) hostconn.Event {
+	var pinned *ssh.ErrHostKeyPinMismatch
+	if errors.As(err, &pinned) {
+		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseHostKeyChanged}
+	}
 	var changed *ssh.ErrHostKeyMismatch
 	if errors.As(err, &changed) {
 		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseHostKeyChanged}
@@ -243,6 +292,18 @@ func dialFailure(err error) hostconn.Event {
 		// First contact is not a failure to report: it is a question waiting
 		// for the person who decides it (ADR-0034), and the state says so.
 		return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitHostKey}
+	}
+	var knownHosts *ssh.ErrKnownHostsParse
+	if errors.As(err, &knownHosts) {
+		// THIS SIDE'S STORE IS UNREADABLE, WHICH IS NOT A QUESTION AND NOT A
+		// LOSS. A person cannot answer it from a host-key sheet — accepting
+		// would write into the file that cannot be read — and re-dialing
+		// reads the same bytes, so it is a refusal with no retry.
+		return hostconn.Event{
+			Kind:       hostconn.Refused,
+			Cause:      hostconn.CauseKnownHostsInvalid,
+			KnownHosts: hostconn.KnownHostsIssue{Path: knownHosts.Path, Line: knownHosts.Line},
+		}
 	}
 	var noMethod *ssh.ErrNoAuthMethod
 	if errors.As(err, &noMethod) {

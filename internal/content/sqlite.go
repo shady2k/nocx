@@ -502,8 +502,11 @@ func closeUnanchoredEntries(ctx context.Context, conn *sql.Conn, logger log.Logg
 // 22 added entries_by_ended_at for the exact no-evictions history horizon
 // (ADR-0085), 23 added the panel a tab shows to the tabs row
 // (nocx-ouru5.1.18), and 24 retires the skill_checks table with the skill
-// library (ADR-anntnxdj §7).
-const schemaVersion = 25
+// library (ADR-anntnxdj §7). 25 added agent_conversations, 26 adds the saved
+// connection and the route a pane was opened at to the panes row
+// (nocx-oalo1.9.2): a restore binds by the profile's id rather than by
+// re-deriving one from the endpoint string (nocx-yrgxc).
+const schemaVersion = 27
 
 // schema22EntriesByEndedAtIndexDDL is the one index definition introduced by
 // the 21→22 edge. Keep it immutable: a future schema gets its own DDL and rung
@@ -567,7 +570,7 @@ const schema22EntriesByEndedAtIndexDDL = `CREATE INDEX IF NOT EXISTS entries_by_
 //     retained content (§5.4), and physical disk use is the separate
 //     Budget.DiskCeiling number.
 const schemaV1 = `
-` + agentConversationsDDL + `
+` + agentConversationsDDL + "\n" + agentChatsDDL + `
 
 -- The layout chain (nocx-isoph.1, tabs-panes-and-blocks §3): workspace → tab
 -- → pane. A workspace is FLAT — it has no column naming another workspace, so
@@ -674,7 +677,11 @@ CREATE TABLE IF NOT EXISTS panes (
   endpoint   TEXT,                         -- canonical user@host:port; NULL local
   size_share REAL NOT NULL DEFAULT 1.0 CHECK (size_share > 0),
   closed_at  INTEGER,                      -- NULL: in the window
-  digest     TEXT NOT NULL DEFAULT ''      -- the create key's content binding
+  digest     TEXT NOT NULL DEFAULT '',     -- the create key's content binding
+  profile_id TEXT,                         -- the saved connection it was opened from; NULL local/hand-typed
+  ssh_host   TEXT,                         -- the host it applies at, as given; never re-derived
+  ssh_port   INTEGER,                      -- the port as given; NULL = ssh's own default
+  ssh_user   TEXT                          -- the account as given; NULL = the local account
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS sessions (

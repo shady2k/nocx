@@ -303,6 +303,13 @@ func TestPrepareTabbyWarningsIncludeFutureForwardSettings(t *testing.T) {
 	}
 }
 
+func TestPrepareTabbyWarnsBeforeDroppingForwardDescription(t *testing.T) {
+	got := prepareFixture(t, `profiles: [{id: "ssh:p", type: ssh, options: {host: example, forwardedPorts: [{type: Dynamic, port: 1080, description: "private label"}]}}]`)
+	if len(got.Warnings) != 1 || got.Warnings[0].Field != "options.forwardedPorts.description" {
+		t.Fatalf("missing forwarding description warning: %+v", got.Warnings)
+	}
+}
+
 func TestPrepareTabbyWarningProfileLabels(t *testing.T) {
 	got := prepareFixture(t, `profiles:
  - {id: "ssh:named", type: ssh, name: Production, options: {host: example, x11: true}}

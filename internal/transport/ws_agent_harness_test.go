@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/harness/fakeagent/protocol"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -273,7 +275,7 @@ func assertActorTerminalWinsStop(t *testing.T, terminal protocol.Step, want cont
 
 func TestAgentHarnessSerializesToolAndAnswerDelivery(t *testing.T) {
 	backend := &concurrentDeliveryHarness{}
-	h := newAskHarnessWithOpts(t, answeringScript(), WithAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
+	h := newAskHarnessVault(t, answeringScript(), WithAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
 	handler := h.ws.agentTerminalizer(nil)
 	grant := h.ws.runGrantFor("test")
 	var active, maximum, toolCalls atomic.Int32
@@ -322,12 +324,14 @@ func (h *concurrentDeliveryHarness) Run(ctx context.Context, spec agentharness.T
 			if !ok {
 				return
 			}
-			for range 100 {
-				events <- agentharness.Event{Kind: agentharness.EventToolStarted, Tool: &agentharness.ToolCall{ID: "sequential-call"}}
+			for n := range 100 {
+				id := "sequential-call-" + strconv.Itoa(n)
+				events <- agentharness.Event{Kind: agentharness.EventToolStarted, Tool: &agentharness.ToolCall{ID: id}}
 				invocation, err := tools.Admit(ctx)
 				if err == nil {
 					invocation.Context = ctx
 					invocation.Method = "snippets.list"
+					invocation.AgentCallKey = strconv.Itoa(n+1) + ":" + id
 					invocation.RawParams = json.RawMessage(`{}`)
 					_, _ = tools.Dispatch(invocation)
 				}
@@ -385,7 +389,11 @@ func TestAgentHarnessPlacesDelayedToolAtStreamBoundary(t *testing.T) {
 		{Kind: protocol.StepAnswer, Text: "after"},
 		{Kind: protocol.StepEnd, Model: "actual"},
 	}})
-	h := newAskHarnessWithOpts(t, answeringScript(), WithAgentHarness("test", backend.harness), WithAgentPolicy(autonomousPolicyStore(t)))
+	h := newAskHarnessVault(t, answeringScript(), WithAgentHarness("test", backend.harness), WithAgentPolicy(autonomousPolicyStore(t)))
+	// The run reads a real file, so its tools act through the pane's binding:
+	// this asks the server for a real pane and names the file route through
+	// the handler's own builder, so the fixture composes nothing itself.
+	sid := openLocalSession(t, h.conn)
 	handler := h.ws.agentTerminalizer(nil)
 	grant := h.ws.runGrantFor("test")
 	ledger := &boundaryDeliveryLedger{release: make(chan struct{}), entered: make(chan struct{})}
@@ -393,7 +401,7 @@ func TestAgentHarnessPlacesDelayedToolAtStreamBoundary(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- handler.askHarness(t.Context(), askRunContext{}, assistant.AskParams{
-			RunID: "boundary-run", SessionID: "boundary-pane", Environment: content.Environment{Kind: content.EnvLocal}, Grant: grant, FreshGrant: func() *content.Grant { return grant }, AttemptLedger: ledger, KnownMaterial: adapterKnownMaterial(h.v),
+			RunID: "boundary-run", SessionID: sid, Grant: grant, FreshGrant: func() *content.Grant { return grant }, AttemptLedger: ledger, KnownMaterial: adapterKnownMaterial(h.v), Files: handler.filesFor(session.ID(sid)),
 		}, func(ev agentAskEvent) error {
 			switch string(ev.Kind) {
 			case "tool_started":

@@ -37,7 +37,9 @@ type recordingReconciler struct {
 	pending   []content.PendingSession
 	applied   []content.SessionJudgement
 	sweptWith []time.Duration
+	dropped   []string
 	applyErr  error
+	dropErr   error
 }
 
 func (r *recordingReconciler) Pending(context.Context) ([]content.PendingSession, error) {
@@ -52,6 +54,14 @@ func (r *recordingReconciler) Apply(_ context.Context, j content.SessionJudgemen
 func (r *recordingReconciler) SweepStale(_ context.Context, age time.Duration) (int, error) {
 	r.sweptWith = append(r.sweptWith, age)
 	return 0, nil
+}
+
+// DropSpawnClaim is the store's claim half as a double: it records what was
+// settled, so a test asserts on the removal rather than on the row a double
+// does not have.
+func (r *recordingReconciler) DropSpawnClaim(_ context.Context, id string) error {
+	r.dropped = append(r.dropped, id)
+	return r.dropErr
 }
 
 // stubInventory owns one id space and answers with whatever it was given.

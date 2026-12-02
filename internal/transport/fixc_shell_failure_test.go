@@ -65,7 +65,7 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	var sealed atomic.Bool
 	sealed.Store(true)
 	driver := panedriver.New("instance-1", logger)
-	ws := NewWSServer(logger, reg, WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		if sealed.Load() {
 			return "", nil, vault.ErrVaultSealed
 		}
@@ -76,12 +76,12 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	})
 	driver.SetPublisher(func(s panedriver.Snapshot) {
 		shells := s.Transport.PlainShells
-		p := PaneConnection{Generation: s.Generation, PaneID: s.PaneID, ConnectionID: s.ConnectionID, ConnectionEpoch: s.ConnectionEpoch, InstanceID: s.InstanceID, SessionID: s.SessionID, Transport: PaneConnectionTransport{State: s.Transport.State, StateMs: s.Transport.StateMs, PlainShells: &shells}, Attempt: PaneConnectionAttempt{Shown: "none", Candidate: "none"}, ObservedAt: "2026-11-14T11:00:00Z"}
+		p := PaneConnection{Generation: s.Generation, PaneID: s.PaneID, ConnectionID: s.ConnectionID, ConnectionEpoch: s.ConnectionEpoch, InstanceID: s.InstanceID, SessionID: s.SessionID, Helper: PaneConnectionHelper{State: "serving", Action: "none"}, Transport: PaneConnectionTransport{State: s.Transport.State, StateMs: s.Transport.StateMs, PlainShells: &shells}, Attempt: PaneConnectionAttempt{Shown: "none", Candidate: "none"}, ObservedAt: "2026-11-14T11:00:00Z"}
 		if s.Reconnect != nil {
-			p.Reconnect = &PaneConnectionReconnect{EndsShells: s.Reconnect.EndsShells}
+			p.Reconnect = &PaneConnectionReconnect{EndsShells: s.Reconnect.EndsShells, ReopensPane: s.Reconnect.Reopens}
 		}
 		if s.ShellFailure != nil {
-			p.ShellFailure = &PaneShellFailure{Code: s.ShellFailure.Code, Message: s.ShellFailure.Message, Data: s.ShellFailure.Data}
+			p.ShellFailure = &PaneShellFailure{Code: s.ShellFailure.Code, Message: s.ShellFailure.Message, Data: s.ShellFailure.Data, Sequence: s.ShellFailure.Sequence}
 		}
 		ws.PublishPaneConnection(p)
 	})
@@ -188,6 +188,20 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	if closed || ended {
 		t.Fatal("shell recovery closed another pane on healthy connection")
 	}
+	// OWNERSHIP IS ANNOUNCED, NOT MERELY ACHIEVED (nocx-oalo1.6.14). openInto
+	// adds the session to the socket's state BEFORE it acks, and pane.opened is
+	// that ack — so the frame the renderer attaches the replacement on is also
+	// the first moment ownership is guaranteed. The pane.connection naming the
+	// replacement is published earlier, from inside OpenHosted, so reading the
+	// socket's sessions after THAT frame was reading a premise before the event
+	// that produces it.
+	var opened paneOpened
+	if err := json.Unmarshal(readNotification(t, conn, "pane.opened", wantWithin), &opened); err != nil {
+		t.Fatalf("decode pane.opened: %v", err)
+	}
+	if opened.Open.SessionID != string(replacementID) {
+		t.Fatalf("pane.opened names session %q, want the replacement %q", opened.Open.SessionID, replacementID)
+	}
 	state.mu.Lock()
 	attached := state.sessions[replacementID]
 	state.mu.Unlock()
@@ -205,7 +219,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	driver := panedriver.New("instance", logger)
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		close(entered)
 		<-release
 		return "", nil, vault.ErrVaultSealed
@@ -253,7 +267,7 @@ func TestFailedFirstOpenRecoversToFirstOwnedShell(t *testing.T) {
 	reg := session.New(logger, nil)
 	driver := panedriver.New("instance", logger)
 	const firstID = session.ID("33333333333333333333333333333339")
-	ws := NewWSServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+	ws := newSSHTestServer(logger, reg, WithPaneConnectionPolicy(driver), WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 		return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 	}}), WithHelperSessionOpener(&fixcHostedOpener{reg: reg, id: firstID, driver: driver}))
 	if err := ws.Start(ctx); err != nil {
@@ -297,7 +311,7 @@ func TestFailedFirstOpenRecoversToFirstOwnedShell(t *testing.T) {
 func TestIndependentOpenCannotEnterBusyReconnectLifetime(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := session.New(logger, nil)
-	ws := NewWSServer(logger, reg)
+	ws := newSSHTestServer(logger, reg)
 	ws.lifetimeCtx = ctx
 	wc := &wsConn{}
 	state := newConnState()

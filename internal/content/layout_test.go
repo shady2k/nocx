@@ -337,8 +337,16 @@ func TestWorkspaceAndPaneStoreExactlyTheirFields(t *testing.T) {
 		[]string{"id", "name", "colour", "position", "created_at", "payload", "digest"}; !equalStrings(got, want) {
 		t.Fatalf("workspaces columns = %v, want exactly %v", got, want)
 	}
+	// profile_id, ssh_host, ssh_port and ssh_user ARE the pane's own
+	// (nocx-oalo1.9.2): which saved connection it was opened from, and where it
+	// applies. They are not a second copy of the endpoint — the endpoint is the
+	// canonical string, these are the facts a restore binds by, and re-deriving
+	// one from the other is the defect the columns exist to end (nocx-yrgxc).
 	if got, want := columnsOf(t, path, "panes"),
-		[]string{"id", "tab_id", "cwd", "kind", "endpoint", "size_share", "closed_at", "digest"}; !equalStrings(got, want) {
+		[]string{
+			"id", "tab_id", "cwd", "kind", "endpoint", "size_share", "closed_at", "digest",
+			"profile_id", "ssh_host", "ssh_port", "ssh_user",
+		}; !equalStrings(got, want) {
 		t.Fatalf("panes columns = %v, want exactly %v", got, want)
 	}
 }

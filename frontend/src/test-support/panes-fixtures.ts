@@ -17,7 +17,7 @@ import type {
 } from '../ipc'
 import type { PaneConnection } from '../generated/pane.connection'
 import type { LiveSession } from '../generated/sessions.live'
-import { vi, type Mock } from 'vitest'
+import { afterEach, vi, type Mock } from 'vitest'
 import type { SessionFrame } from '../generated/session.frame'
 import type { SessionEffect } from '../generated/session.effect'
 import type { SessionIntentResult } from '../generated/session.intent'
@@ -30,7 +30,7 @@ import { LayoutStore } from '../layout/layout-store'
 import { UIStateClient } from '../uistate-client'
 import type { UIState } from '../generated/uistate'
 import { RpcError, type Dispatcher } from '../dispatcher'
-import type { LayoutClientLike } from '../layout/layout-client'
+import type { LayoutClientLike, PaneFacts } from '../layout/layout-client'
 import type {
   Tab as LayoutTab,
   Pane as LayoutPane,
@@ -40,7 +40,7 @@ import { type ClipboardAccess, type ClipboardGate } from '../clipboard'
 import type { ClipboardBanner } from '../banner'
 import type { SSHProfile } from '../profiles'
 import type { PaneManager } from '../panes'
-import type { DesiredMode } from '../capability'
+import type { HostMode } from '../capability'
 import type { SessionEntry } from '../generated/sessions.inventory'
 import type { SessionObservationChanged } from '../generated/session.observationChanged'
 import type { DriverState } from '../pane-observation'
@@ -222,8 +222,10 @@ export function resetSessionCounter(): void {
 export interface SessionFake {
   sessionId: string
   cwd: string
-  /** The resolved destination mode from the open ack (nocx-mlm7). */
-  desiredMode: DesiredMode
+  paneRef: SessionHandle['paneRef']
+  /** The integration method the HOST keeps, from the open ack
+   *  (ADR-727g63tr decision 1). */
+  integrationMode: HostMode
   /** The opener the backend ADMITTED on the open ack, or null for a root
    *  session (nocx-9hu9d). Null by default: the product opens no session with
    *  a parent yet, so a fixture that claimed one would describe a tree the
@@ -335,7 +337,8 @@ export function makeSession(overrides?: Partial<SessionFake>): SessionFake {
   const handle: SessionFake = {
     sessionId,
     cwd: FIXTURE_CWD,
-    desiredMode: 'script',
+    paneRef: () => null,
+    integrationMode: 'script',
     parent: null,
     awaitsIntegration: false,
     recovered: null,
@@ -493,7 +496,6 @@ export interface ClientFake {
       host: string,
       user?: string,
       anchor?: OpenAnchor,
-      desiredMode?: string,
       watch?: OpenWatch,
     ) => Promise<SessionFake>
   >
@@ -515,25 +517,6 @@ export interface ClientFake {
   onSessionReset: ReturnType<typeof vi.fn>
   onBlockOutputStart: (cb: (anchor: BlockOutputStart) => void) => () => void
   _fireBlockOutputStart: (anchor: BlockOutputStart) => void
-  /** The work the backend reports inside a person's call (nocx-q9od5): the
-   *  row a pane's stated wait draws. Returns an unsubscribe, like the real
-   *  one, and `_fireOperationRow` delivers a frame the way the socket does. */
-  onOperationRow: (
-    cb: (row: {
-      callID: number
-      title: string
-      done: number
-      total: number
-      machine: string
-    }) => void,
-  ) => () => void
-  _fireOperationRow: (row: {
-    callID: number
-    title: string
-    done: number
-    total: number
-    machine: string
-  }) => void
   /** Control-plane calls (history.record, history.query, …). Rejects by
    *  default — the no-store state, which the recall overlay labels
    *  source=session. */
@@ -573,7 +556,8 @@ export interface ClientFake {
    *  drawn (design D5). Answers an empty list by default, which is a cold
    *  backend and the ordinary case; a restore test that means to RECLAIM a
    *  pane overrides it with an entry naming that pane. */
-  listLiveSessions: Mock<() => Promise<LiveSession[]>>
+  listLiveSessions: Mock<WSClient['listLiveSessions']>
+  acknowledgeHelperUpdate: Mock<WSClient['acknowledgeHelperUpdate']>
   /** Helper-owned inventory returned to the overview reader. */
   listHelperSessions: ReturnType<typeof vi.fn>
   /** Take one of those back. Answers a fresh session by default, so a pane
@@ -715,9 +699,6 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
   let backendInstance: string | null = null
   const connectionEpochs = new Map<string, number>()
   const liveEntries: LiveSession[] = []
-  const operationRowHandlers = new Set<
-    (row: { callID: number; title: string; done: number; total: number; machine: string }) => void
-  >()
   const newSession = (): SessionFake => {
     const s = makeSession()
     sessions.push(s)
@@ -730,7 +711,10 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     ),
     openSSHSession: vi.fn(() => Promise.resolve(newSession())),
     openSSHSessionByHost: vi.fn(() => Promise.resolve(newSession())),
-    listLiveSessions: vi.fn(() => Promise.resolve([...liveEntries])),
+    listLiveSessions: vi.fn<WSClient['listLiveSessions']>(() => Promise.resolve([...liveEntries])),
+    acknowledgeHelperUpdate: vi
+      .fn<WSClient['acknowledgeHelperUpdate']>()
+      .mockResolvedValue(undefined),
     reclaimSession: vi.fn<
       (entry: Parameters<WSClient['reclaimSession']>[0]) => Promise<SessionFake>
     >((entry) => {
@@ -756,13 +740,6 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
     },
     _fireBlockOutputStart: (anchor) => {
       for (const cb of [...blockOutputStartHandlers]) cb(anchor)
-    },
-    onOperationRow: (cb) => {
-      operationRowHandlers.add(cb)
-      return () => operationRowHandlers.delete(cb)
-    },
-    _fireOperationRow: (row) => {
-      for (const cb of [...operationRowHandlers]) cb(row)
     },
     notifyPaneClosed: vi.fn(),
     onReconnectResult: vi.fn((cb: (r: { resumed: number; lost: number }) => void) => {
@@ -862,7 +839,6 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
                   text(record.host),
                   typeof record.user === 'string' ? record.user : undefined,
                   anchor,
-                  typeof record.desiredMode === 'string' ? record.desiredMode : undefined,
                   watch,
                 )
           ) as never
@@ -879,6 +855,7 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
             generation: 1,
             instanceId: backendInstance ?? 'test-instance',
             sessionId: replacement.sessionId,
+            helper: { state: 'serving', action: 'none' },
             transport: { state: 'connected', stateMs: 0, plainShells: 1 },
             attempt: { shown: 'none', candidate: 'none', reason: '' },
             observedAt: new Date().toISOString(),
@@ -886,6 +863,11 @@ export function makeClient(overrides?: Partial<ClientFake>): ClientFake {
           client._fireNotification('pane.opened', {
             paneId,
             generation: epoch,
+            // This fixture's reconnect always answers a NEW session id, which
+            // is the replacement half of design §5.4: the shell the pane had
+            // is gone, so the divider is drawn.
+            newShell: true,
+            replayFrom: 0,
             open: { ...replacement, instanceId: backendInstance ?? 'test-instance' },
           })
           return { paneId, registered: true } as never
@@ -976,6 +958,23 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
+ * The four route columns of a pane row with no saved connection and no stated
+ * route (nocx-oalo1.9.2, carrying nocx-yrgxc): a local pane's row, and an ssh
+ * row whose opener stated nothing beyond the endpoint.
+ *
+ * NULL IS THE VALUE, not an omission: the backend always sends the four keys,
+ * so a fixture that leaves them out describes a row the wire never carries.
+ * Spread it into a literal — `{ id, tabId, kind: 'local', endpoint: null,
+ * ...noRoute, sizeShare: 1 }` — so a row names the absence once.
+ */
+export const noRoute = {
+  profileId: null,
+  sshHost: null,
+  sshPort: null,
+  sshUser: null,
+} as const
+
+/**
  * A LayoutClientLike backed by three arrays, standing in for the backend that
  * owns the chain (nocx-isoph.4).
  *
@@ -986,6 +985,24 @@ export function makeBanner(overrides?: Partial<BannerFake>): BannerFake {
  * A fake that only recorded calls would let a test pass while the renderer
  * assumed a lifecycle the backend does not have.
  */
+
+/** The pane columns a create CARRIES — the four route fields included
+ *  (nocx-oalo1.9.2). A fake that copied only cwd, kind and endpoint would let
+ *  a store stop sending the saved connection while every UI test stayed green,
+ *  which is exactly the kind of half-wiring this chain's fakes exist to
+ *  refuse. */
+function paneColumnsOf<T extends PaneFacts>(facts: T): Partial<LayoutPane> {
+  return {
+    cwd: facts.cwd,
+    kind: facts.kind,
+    endpoint: facts.endpoint,
+    profileId: facts.profileId,
+    sshHost: facts.sshHost,
+    sshPort: facts.sshPort,
+    sshUser: facts.sshUser,
+  }
+}
+
 export function makeLayoutBackend(): LayoutClientLike & {
   rows: () => { tabs: LayoutTab[]; panes: LayoutPane[]; workspaces: LayoutWorkspace[] }
   fail: (method: keyof LayoutClientLike, err: Error) => void
@@ -1037,6 +1054,13 @@ export function makeLayoutBackend(): LayoutClientLike & {
     cwd: '',
     kind: 'local',
     endpoint: null,
+    // The route columns are PART OF THE ROW (nocx-oalo1.9.2), not an optional
+    // decoration: a fake that omitted them would let a test pass while the
+    // wire never carried the saved connection a restore binds by.
+    profileId: null,
+    sshHost: null,
+    sshPort: null,
+    sshUser: null,
     sizeShare: 1,
     ...over,
   })
@@ -1092,9 +1116,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       const workspace = { id: ws.id, name: ws.name, colour: ws.colour, position: ws.position }
       const tab = tabRow(ws.firstTab.id, { workspaceId: ws.id, position: 0 })
       const first = paneRow(ws.firstPane.id, ws.firstTab.id, {
-        cwd: ws.firstPane.cwd,
-        kind: ws.firstPane.kind,
-        endpoint: ws.firstPane.endpoint,
+        ...paneColumnsOf(ws.firstPane),
       })
       made = [...made, workspace]
       tabs = [...tabs, tab]
@@ -1172,11 +1194,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
       // answer to a question the chain owns.
       const write = () => {
         const tab = tabRow(t.id, { position: 0, workspaceId: t.workspaceId })
-        const first = paneRow(t.firstPane.id, t.id, {
-          cwd: t.firstPane.cwd,
-          kind: t.firstPane.kind,
-          endpoint: t.firstPane.endpoint,
-        })
+        const first = paneRow(t.firstPane.id, t.id, paneColumnsOf(t.firstPane))
         tabs = [...tabs, tab]
         panes = [...panes, first]
         return { tab, firstPane: first, replayed: false }
@@ -1188,7 +1206,7 @@ export function makeLayoutBackend(): LayoutClientLike & {
     },
 
     createPane: (p) => {
-      const row = paneRow(p.id, p.tabId, { cwd: p.cwd, kind: p.kind, endpoint: p.endpoint })
+      const row = paneRow(p.id, p.tabId, paneColumnsOf(p))
       panes = [...panes, row]
       return Promise.resolve({ pane: row, replayed: false })
     },
@@ -1312,6 +1330,45 @@ export function makeLayoutStore(backend?: ReturnType<typeof makeLayoutBackend>):
 // DOM setup helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Managers a test has mounted, so that one `afterEach` releases them all
+ *  instead of every case restating its own teardown. */
+const mountedManagers = new Set<{ dispose: () => void }>()
+
+/**
+ * REGISTER A MANAGER FOR THE FILE'S TEARDOWN.
+ *
+ * `mountPaneManager` calls this itself; a test that builds one by hand (to
+ * drive a mount failure, say) calls it too. It is not optional bookkeeping:
+ * a manager left alive holds a three-second settle backstop and a
+ * work-finished window, and one of those firing after the jsdom environment
+ * has gone is `ReferenceError: document is not defined` — the crash in
+ * `src/panes.test.ts` (nocx-gd87c).
+ */
+export function trackPaneManager<T extends { dispose: () => void }>(manager: T): T {
+  mountedManagers.add(manager)
+  return manager
+}
+
+/** Release every manager registered since the last call. */
+function disposeMountedPaneManagers(): void {
+  for (const manager of mountedManagers) manager.dispose()
+  mountedManagers.clear()
+}
+
+// THE TEARDOWN BELONGS TO THE FIXTURE, NOT TO EACH FILE THAT USES IT.
+//
+// It used to live inside one `describe` of `panes.test.ts`, which left every
+// `mountPaneManager` call outside it — and every other file that mounts a
+// window — without a teardown. A manager that is never disposed keeps a
+// pane's settle backstop armed, and that timer firing after the jsdom
+// environment has gone is `ReferenceError: document is not defined`
+// (nocx-gd87c). Registered here, at module level, the hook belongs to the
+// root suite of whichever test file imports this module, so one line covers
+// every case of every file rather than restating it per `describe`.
+afterEach(() => {
+  disposeMountedPaneManagers()
+})
+
 /** Create the bare bar + panes container elements and append them to body. */
 export function setupTabBarDOM(): { bar: HTMLElement; panes: HTMLElement } {
   document.body.innerHTML = ''
@@ -1384,6 +1441,11 @@ export async function mountPaneManager(
     l.store,
     ui,
   )
+  // REGISTERED BEFORE THE START, so a start that REFUSES still leaves the
+  // manager in the teardown's hands. `openInitialPane` mounts the strip and
+  // subscribes before its first await, so a rejection would otherwise strand
+  // a mounted window with nobody to dispose it.
+  trackPaneManager(manager)
   // Open the initial tab explicitly — the constructor mounts nothing.
   await manager.openInitialPane(initialPanel)
   return {

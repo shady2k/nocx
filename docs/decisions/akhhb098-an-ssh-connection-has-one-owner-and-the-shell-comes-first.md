@@ -1,10 +1,10 @@
 # ADR-akhhb098 — An SSH connection has one owner, and the shell comes first
 
-- **Status:** proposed (2026-11-06). Becomes accepted when the last stage's prototype holds; until then ADR-0049 stands whole.
+- **Status:** accepted (2026-11-30). The parking prototype passed (`nocx-oalo1.10.1`), and the AD-7 amendment landed in `nocx-oalo1.10.2`.
 - **Date:** 2026-11-06
 - **Taken from** `nocx-oalo1`, the owner's decisions of 2026-11-06; full design in [`.internal/specs/2026-11-06-ssh-foundation-design.md`](../../.internal/specs/2026-11-06-ssh-foundation-design.md)
-- **Supersedes on acceptance:** [ADR-0049](0049-the-channel-we-own-is-the-carrier.md), only for a typed `ssh` our transport can honour. It stands for wrapping a plain `ssh`.
-- **Amends on acceptance:** AD-7: a tab has one active PTY or channel and may hold parked ones beneath it. The amendment lands in `docs/architecture.md` with the stage that needs it.
+- **Supersedes:** [ADR-0049](0049-the-channel-we-own-is-the-carrier.md), only for a typed `ssh` our transport can honour. It stands for wrapping a plain `ssh`.
+- **Amends:** [AD-7](../architecture.md#architectural-decisions). A tab has one active PTY or channel and may hold parked ones beneath it.
 - **Reads, does not change:** AD-1, AD-4, AD-6, AD-8, ADR-0004, ADR-0015, ADR-0024, ADR-0025, ADR-0034, ADR-0068, ADR-0069, ADR-0105, ADR-8eej3e66.
 
 ## Context and problem

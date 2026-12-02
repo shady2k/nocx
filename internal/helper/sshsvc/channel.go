@@ -113,8 +113,9 @@ func mintChannelID() (proto.ChannelID, error) {
 
 // openChannel is one live proxied channel.
 type openChannel struct {
-	id   proto.ChannelID
-	conn *host.Host
+	id      proto.ChannelID
+	conn    *host.Host
+	service *Service
 	// pool is the pooled reference this channel holds, released when the
 	// channel ends. It is nil for a channel a FORWARD accepted: that
 	// connection arrived on a listener, the listener holds the reference that
@@ -133,6 +134,7 @@ type openChannel struct {
 	owner *openForward
 
 	closeOnce sync.Once
+	closeErr  error
 }
 
 // remoteEnd is the far side of one proxied channel: where its bytes come from
@@ -246,19 +248,18 @@ func (s *Service) registerChannel(ch *openChannel) error {
 		s.mu.Unlock()
 		return internalRefusal("channel id collision")
 	}
+	ch.service = s
 	s.channels[ch.id] = ch
 	s.mu.Unlock()
 	return nil
 }
 
-// takeChannel removes one channel from the table and returns it, or nil when
-// this helper does not hold that id.
-func (s *Service) takeChannel(id proto.ChannelID) *openChannel {
+// channel leaves the channel registered until its remote close completes.
+// A concurrent ssh.close must see the same close, not false absence.
+func (s *Service) channel(id proto.ChannelID) *openChannel {
 	s.mu.Lock()
-	ch := s.channels[id]
-	delete(s.channels, id)
-	s.mu.Unlock()
-	return ch
+	defer s.mu.Unlock()
+	return s.channels[id]
 }
 
 // dialChannel acquires the pooled connection and opens the requested kind of
@@ -266,7 +267,7 @@ func (s *Service) takeChannel(id proto.ChannelID) *openChannel {
 // returning, so a refused subsystem does not leave a pool entry behind that
 // nothing owns.
 func (s *Service) dialChannel(ctx context.Context, conn *host.Host, p proto.OpenChannelParams) (*pooledConn, remoteEnd, error) {
-	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, "", false, 0)
+	pool, err := s.acquirePooled(ctx, conn, p.Destination, p.AcceptOnTrust, p.HostKeyFingerprint, false, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -316,6 +317,12 @@ func (s *Service) dialChannel(ctx context.Context, conn *host.Host, p proto.Open
 // every other caller passes zero and nil, which is a no-op through
 // ArmKeepalive's own guard and never claims the connection's one prober.
 func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SSHDestination, acceptOnTrust bool, fingerprint string, holdsPlainShell bool, probeInterval time.Duration) (*pooledConn, error) {
+	// THE DESTINATION IS KEPT WHERE THE CONNECTION IS MADE, which is the one
+	// funnel every holder goes through (a shell, a lane, a forward, a lease, a
+	// probe op). A coordinator that restarted must redial what it finds, and a
+	// connection id is a digest over the account, the credential principal and
+	// the route — it names a connection and cannot be turned back into one.
+	s.rememberDestination(d)
 	ep := endpointOf(d)
 	cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust)
 	if err != nil {
@@ -328,7 +335,17 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 	if err != nil {
 		return nil, err
 	}
+	var admit func(*ssh.PooledConn) error
+	if fingerprint != "" {
+		admit = func(pooled *ssh.PooledConn) error {
+			if pooled.Fingerprint() != fingerprint {
+				return &ssh.ErrHostKeyPinMismatch{Fingerprint: pooled.Fingerprint(), Expected: fingerprint}
+			}
+			return nil
+		}
+	}
 	lease, err := s.client.Acquire(ctx, ssh.PooledSpec{
+		Admit:    admit,
 		Host:     ep.Host,
 		Port:     ep.Port,
 		User:     ep.User,
@@ -490,7 +507,8 @@ func (c *openChannel) pumpToCoordinator(log *slog.Logger) {
 			break
 		}
 	}
-	c.finish(cause, channelExit(c.end))
+	// The close result remains on the channel for an explicit close request.
+	_ = c.finish(cause, channelExit(c.end))
 }
 
 // ChannelData routes bytes the coordinator wrote to one channel. An id this
@@ -510,7 +528,7 @@ func (s *Service) ChannelData(_ context.Context, f proto.ChannelFrame) {
 		// holds one connection for many channels, and a stream the remote
 		// end closed says nothing about the others.
 		s.log.Info("ssh: channel write failed", "channel", f.Channel.String(), "error", err)
-		ch.finish(err.Error(), nil)
+		_ = ch.finish(fmt.Sprint(err), nil)
 	}
 }
 
@@ -527,7 +545,7 @@ func (s *Service) closeChannel(id proto.ChannelID) (proto.CloseChannelResult, er
 	if id.IsZero() {
 		return proto.CloseChannelResult{}, fmt.Errorf("%w: no channel id", errBadChannelParams)
 	}
-	ch := s.takeChannel(id)
+	ch := s.channel(id)
 	if ch == nil {
 		s.log.Debug("ssh: close for an unknown channel", "channel", id.String(), "err", errNoSuchChannel)
 		return proto.CloseChannelResult{}, nil
@@ -536,7 +554,9 @@ func (s *Service) closeChannel(id proto.ChannelID) (proto.CloseChannelResult, er
 	// not an omission: asking for the far process's status here would wait for
 	// a bridge that is still serving somebody, because nothing has ended it
 	// yet — the close itself is what ends it.
-	ch.finish("", nil)
+	if err := ch.finish("", nil); err != nil {
+		return proto.CloseChannelResult{}, fmt.Errorf("close remote channel: %w", err)
+	}
 	return proto.CloseChannelResult{}, nil
 }
 
@@ -546,29 +566,37 @@ func (s *Service) closeChannel(id proto.ChannelID) (proto.CloseChannelResult, er
 //
 // cause is the helper's sentence for an end nobody asked for, empty for an
 // ordinary one.
-func (c *openChannel) finish(cause string, exit *int32) {
+func (c *openChannel) finish(cause string, exit *int32) error {
 	c.closeOnce.Do(func() {
-		// Announced on BOTH ways of ending, and the coordinator tolerates the
-		// redundant one: a notification for an id it has already forgotten is
-		// dropped by its own routing (internal/helper/client). Staying silent
-		// when the COORDINATOR closed first would be tidier and is not taken,
-		// because the tidiness costs a rule — "who closed" would have to be
-		// known at the moment this runs, and the only way to know it is to
-		// hold a second piece of state that can be wrong. One dropped frame is
-		// cheaper than a reader that waits for an end that never comes.
+		c.closeErr = c.end.Close()
+		if errors.Is(c.closeErr, io.EOF) {
+			c.closeErr = nil // The peer already ended the stream.
+		}
+		// A forwarded channel's listener holds the pooled reference.
+		_ = c.pool.Close()
+		if c.owner != nil {
+			c.owner.forget(c.id)
+		}
+		// Publish only after closing the remote end. Exposure of the event
+		// cannot race a retry into false absence while that close blocks.
 		_ = c.conn.SendNotification(proto.Notification{
 			Service: proto.ServiceSSH,
 			Event:   proto.EventChannelClosed,
 			Params:  proto.ChannelClosedEvent{Channel: c.id, Error: cause, Exit: exit},
 		})
-		_ = c.end.Close()
-		// nil for a forwarded channel: the listener holds the reference (see
-		// the field's own doc), and PooledConn.Close is nil-safe anyway.
-		_ = c.pool.Close()
-		if c.owner != nil {
-			c.owner.forget(c.id)
+		if c.closeErr == nil {
+			c.service.forgetChannel(c)
 		}
 	})
+	return c.closeErr
+}
+
+func (s *Service) forgetChannel(c *openChannel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.channels[c.id] == c {
+		delete(s.channels, c.id)
+	}
 }
 
 // validateDestination refuses an open that cannot be performed before anything
@@ -709,6 +737,13 @@ func identityKey(id proto.SSHIdentity) string {
 // transport failure would leave a person staring at "could not open a channel"
 // while the sheet they needed was never raised.
 func classifyChannelError(err error) error {
+	var pinned *ssh.ErrHostKeyPinMismatch
+	if errors.As(err, &pinned) {
+		return &proto.Refusal{
+			Code: proto.ErrCodeHostKeyPinMismatch, Message: pinned.Error(),
+			Details: hostKeyEvidence(pinned.Addr, pinned.Addr, pinned.KeyAlgo, pinned.Key, pinned.Fingerprint, pinned.Expected),
+		}
+	}
 	var refusal *proto.Refusal
 	if errors.As(err, &refusal) {
 		return refusal
@@ -764,6 +799,20 @@ func classifyDialRefusal(err error) (*proto.Refusal, bool) {
 	var refusal *proto.Refusal
 	if errors.As(err, &refusal) {
 		return refusal, true
+	}
+	var knownHosts *ssh.ErrKnownHostsParse
+	if errors.As(err, &knownHosts) {
+		var details json.RawMessage
+		if knownHosts.Path != "" {
+			if raw, merr := json.Marshal(proto.KnownHostsFailure{Path: knownHosts.Path, Line: knownHosts.Line}); merr == nil {
+				details = raw
+			}
+		}
+		return &proto.Refusal{
+			Code:    proto.ErrCodeKnownHostsInvalid,
+			Message: fmt.Sprint(knownHosts),
+			Details: details,
+		}, true
 	}
 	outcome, detail, unclassified := ssh.ClassifyProbeError(err)
 	if unclassified != nil {

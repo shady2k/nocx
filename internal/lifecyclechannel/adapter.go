@@ -123,6 +123,36 @@ type options struct {
 	setupTimeout time.Duration
 	lossReporter LossReporter
 	frameScope   FrameScope
+	frameOrder   FrameOrder
+	frameContext context.Context
+}
+
+// FrameOrder admits a whole frame to its lane's FIFO and returns after it is
+// applied. The lane covers the parent and any nested shell domains. apply must
+// run under the supplied context so ingest already owns the FIFO turn.
+type FrameOrder interface {
+	OrderLifecycleFrame(ctx context.Context, lane lifecycle.LaneID, apply func(context.Context) error) error
+}
+
+// WithFrameOrder passes the turn owner separately when a kernel wrapper only
+// exposes the ingest methods. The leg keeps the caller's context values, not
+// its cancellation; it outlives the request that opened it.
+func WithFrameOrder(ctx context.Context, order FrameOrder) Option {
+	return func(o *options) {
+		o.frameContext = context.WithoutCancel(ctx)
+		o.frameOrder = order
+	}
+}
+
+func (o options) frameTurn(k Kernel) (context.Context, FrameOrder) {
+	ctx, order := o.frameContext, o.frameOrder
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if order == nil {
+		order, _ = k.(FrameOrder)
+	}
+	return ctx, order
 }
 
 // FrameScope applies one frame as one unit of work (ADR-0077). consumed is
@@ -134,7 +164,7 @@ type options struct {
 // context joins the one transaction, and the cursor is its last statement. A
 // refused frame is scoped like any other — the stream carried it and this
 // coordinator dealt with it, and resuming before it would only offer it
-// again. It runs on the pump's goroutine, before the next frame is read.
+// again. It runs inside the FIFO turn, before the pump reads the next frame.
 //
 // kind is the frame's event kind, for the scope's own account of it.
 //
@@ -146,7 +176,7 @@ type options struct {
 // coordinator stopping, and ends the leg quietly, as a handover; any other
 // error is the store refusing the frame, and ends it as a stated loss
 // (LossStoreRefused), so the pane shows that its channel is gone.
-type FrameScope func(consumed uint64, kind lifecycle.EventKind, apply func(ctx context.Context)) error
+type FrameScope func(ctx context.Context, consumed uint64, kind lifecycle.EventKind, apply func(ctx context.Context)) error
 
 // ErrFrameLeftForNext is a FrameScope's answer for a frame this coordinator
 // will not apply because it has begun stopping: nothing of the frame is
@@ -213,6 +243,8 @@ type Adapter struct {
 	openedAt time.Time
 	report   LossReporter
 	scope    FrameScope
+	order    FrameOrder
+	frameCtx context.Context
 
 	mu     sync.Mutex
 	closed bool
@@ -266,6 +298,7 @@ func NewStream(logger log.Logger, k Kernel, conn io.ReadWriteCloser, opts ...Opt
 		scope:    o.frameScope,
 		openedAt: time.Now(),
 	}
+	a.frameCtx, a.order = o.frameTurn(k)
 	a.dec = lifecyclecodec.NewDecoder(conn, lifecyclecodec.Config{}, a.reportGap)
 	bindErr := k.BindTransport(a.id, a)
 	if bindErr != nil {
@@ -357,6 +390,7 @@ func NewAdoptedStream(logger log.Logger, k AdoptingKernel, conn io.ReadWriteClos
 		scope:         o.frameScope,
 		handshakeDone: true,
 	}
+	a.frameCtx, a.order = o.frameTurn(k)
 	a.dec = lifecyclecodec.NewDecoder(conn, lifecyclecodec.Config{}, a.reportGap)
 	if bindErr := k.BindTransport(a.id, a); bindErr != nil {
 		_ = conn.Close()
@@ -779,14 +813,34 @@ func (a *Adapter) pump() {
 // applyFrame ingests one frame inside its scope: ingestErr is the kernel's
 // verdict on the frame, storeErr says its effect could not be stored.
 func (a *Adapter) applyFrame(env lifecycle.Envelope) (ingestErr, storeErr error) {
-	apply := func(ctx context.Context) { ingestErr = a.kernel.Ingest(ctx, a.id, env) }
-	if a.scope == nil {
-		// No scope, no store frame: a leg whose frames nothing records
-		// (a test's, or one with no cursor) applies them under nothing.
-		apply(context.Background())
-		return ingestErr, nil
+	apply := func(ctx context.Context) {
+		// The carrier owns the FIFO lane, not the untrusted envelope. A
+		// mismatched frame is consumed without entering another lane's turn.
+		if env.Lane != a.lane {
+			ingestErr = lifecycle.ErrWrongLane
+			return
+		}
+		ingestErr = a.kernel.Ingest(ctx, a.id, env)
 	}
-	storeErr = a.scope(a.dec.Consumed(), env.Event.Kind, apply)
+	frame := func(ctx context.Context) error {
+		if a.scope == nil {
+			apply(ctx)
+			return nil
+		}
+		return a.scope(ctx, a.dec.Consumed(), env.Event.Kind, apply)
+	}
+	if a.order == nil {
+		storeErr = frame(a.frameCtx)
+		return ingestErr, storeErr
+	}
+	entered := false
+	storeErr = a.order.OrderLifecycleFrame(a.frameCtx, a.lane, func(ctx context.Context) error {
+		entered = true
+		return frame(ctx)
+	})
+	if !entered && errors.Is(storeErr, context.Canceled) {
+		return nil, ErrFrameLeftForNext
+	}
 	return ingestErr, storeErr
 }
 

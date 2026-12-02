@@ -73,16 +73,33 @@ import path from 'node:path'
 
 import { appReadyForInput, test, expect, resolveBackend, type Page } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
-import { startSshd, rpc, type SshdFixture } from './sshd-fixture'
+import {
+  hostKeyFingerprint,
+  recordHostMethod,
+  startSshd,
+  rpc,
+  type SshdFixture,
+} from './sshd-fixture'
 import { readStand } from './stand'
 
 const TAB = '.nocx-tab'
+const PANE = '.pane.active'
 const EDITOR = '.pane.active .nocx-editor-input'
 const HEAD = '.pane.active [data-testid="connection-head"]'
-const RECONNECT = `${HEAD} .ui-button`
 const INDICATOR = '.pane.active .ui-connection-indicator'
 const BOUNDARY = '[data-reconnect-boundary="true"]'
 const RECONNECT_SETTING = '.ui-settings-row[data-key="ssh.reconnect"] select'
+
+/**
+ * The head's recovery offer, and only it. The head carries other buttons —
+ * `Refresh` and `Host settings` are the helper axis — so "a button in the
+ * head" is not the transport's offer; the accessible name is. Both names the
+ * offer can wear are here, because `shellOnly` is a different journey, not a
+ * different offer.
+ */
+function recoveryButton(page: Page) {
+  return page.locator(HEAD).getByRole('button', { name: /^(Reconnect|Retry shell)$/ })
+}
 
 /**
  * The connection's probe cadence, as a person's profile states it — and it is
@@ -204,7 +221,7 @@ async function wire(page: Page, home: string): Promise<Wired> {
   // Unique per run: the stand's store persists across runs in this home, and a
   // stale profile would dial a relay that no longer exists. This spec's
   // subject is the silent-death reconnect, not the connect-time ask
-  // (ADR-0069) — desiredMode is declared explicitly as script so the
+  // (ADR-0069) — script is recorded for the HOST so the
   // connection is never asked.
   const profileName = `e2e-reconnect-${Date.now()}`
   const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
@@ -216,9 +233,9 @@ async function wire(page: Page, home: string): Promise<Wired> {
       user: 'e2e',
       keyPath: fixture.userKey,
       keepaliveInterval: KEEPALIVE_INTERVAL_MS,
-      desiredMode: 'script',
     },
   })
+  await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), 'script')
   return { fixture, proxy, profileId: created.id, profileName }
 }
 
@@ -288,7 +305,7 @@ test('a silently dead connection is reported to the pane, and the shell is not t
             .locator(HEAD)
             .getAttribute('data-state')
             .catch(() => null),
-          reconnect: await page.locator(RECONNECT).count(),
+          reconnect: await recoveryButton(page).count(),
           boundaries: await page.locator(BOUNDARY).count(),
         }),
         { timeout: 60_000 },
@@ -331,7 +348,7 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     generation: number
     open: {
       sessionId: string
-      desiredMode: string
+      integrationMode: string
       awaitsIntegration: boolean
       cwd: string
       workspaceId: string
@@ -368,31 +385,13 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     // prober has to make.
     w.proxy.cut()
 
-    // The pane says this session is GONE and offers the one action that can
-    // act — the mark, the head and the divider are one claim, so a red run
-    // says which part of it the pane failed to make. The tab's own word for it
-    // is the loss, not the reachability mark.
-    await expect
-      .poll(
-        async () => {
-          const state = await page
-            .locator(HEAD)
-            .getAttribute('data-state')
-            .catch(() => null)
-          return {
-            condition: await page
-              .locator(INDICATOR)
-              .first()
-              .getAttribute('data-condition')
-              .catch(() => null),
-            gone: state === 'failed' || state === 'ended' || state === 'reconnecting',
-            reconnect: await page.locator(RECONNECT).count(),
-            boundaries: await page.locator(BOUNDARY).count(),
-          }
-        },
-        { timeout: 60_000 },
-      )
-      .toEqual({ condition: 'lost', gone: true, reconnect: 1, boundaries: 0 })
+    // The head offers recovery, and the corner indicator is reserved for
+    // live sessions with degraded reachability. The divider appears once
+    // the replacement session binds.
+    await expect(recoveryButton(page)).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', /^(failed|ended|reconnecting)$/)
+    await expect(page.locator(INDICATOR)).toHaveCount(0)
+    await expect(page.locator(BOUNDARY)).toHaveCount(0)
 
     // The tab is marked and NOT closed — a lost session is still a place the
     // person was working, and closing it would throw away the scrollback this
@@ -419,12 +418,23 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     w.proxy.pass()
     const sentBeforeReconnect = sent.length
 
-    await page.getByRole('button', { name: 'Reconnect', exact: true }).click()
+    await recoveryButton(page).click()
     await expect.poll(() => opened.length).toBeGreaterThan(0)
     const replacement = opened.at(-1)!
     expect(replacement.generation).toBeGreaterThan(0)
-    expect(replacement.open.desiredMode).toBe('script')
-    expect(replacement.open.awaitsIntegration).toBe(true)
+    expect(replacement.open.integrationMode).toBe('script')
+    // `awaitsIntegration` IS A FACT ABOUT THIS OPEN, not about the method
+    // (ALX-2174): it is true only when the shell entered the integration axis
+    // at `starting`. A shell the open order proved before answering is already
+    // integrated here, and a plain fallback has no domain to wait for, so both
+    // answer false — and both are legitimate replacements. What must hold is
+    // that the field describes the NEW session the pane now shows, not the one
+    // the loss took.
+    expect(typeof replacement.open.awaitsIntegration).toBe('boolean')
+    expect(replacement.open.sessionId).not.toBe('')
+    await expect
+      .poll(async () => page.locator(PANE).getAttribute('data-session-id'))
+      .toBe(replacement.open.sessionId)
     expect(replacement.open.cwd).not.toBe('')
     expect(replacement.open.workspaceId).not.toBe('')
 
@@ -437,7 +447,7 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     // still readable, with a divider saying where it ended.
     const boundary = page.locator(BOUNDARY)
     await expect(boundary).toHaveCount(1)
-    await expect(boundary).toHaveText('New shell — the one above is gone')
+    await expect(boundary).toHaveText('New shell — what the old shell started may still be running')
     await expect(
       page.locator('.pane.active .cmd-block', { hasText: 'before-the-loss' }).first(),
     ).toBeVisible()
@@ -457,7 +467,7 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
   }
 })
 
-test('a host that is merely answering late is marked slow and offered nothing', async ({
+test('a host that is merely answering late is marked slow and offers no transport recovery', async ({
   page,
 }, testInfo) => {
   test.setTimeout(150_000)
@@ -484,7 +494,7 @@ test('a host that is merely answering late is marked slow and offered nothing', 
     // The promise this test exists for. The host is struggling, the session is
     // alive, and the product must not offer to replace it — nor mark the tab
     // as lost.
-    await expect(page.locator(RECONNECT)).toHaveCount(0)
+    await expect(recoveryButton(page)).toHaveCount(0)
     await expect(page.locator(BOUNDARY)).toHaveCount(0)
     await expect(page.locator('.nocx-tab-warning[aria-label="Connection lost"]')).toHaveCount(0)
 

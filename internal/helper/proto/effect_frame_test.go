@@ -159,14 +159,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number, so a bump that nothing asserts is a bump a later edit takes back
-// inside a change about something else. It names the LAST reason the number
-// moved — the reconnect's two halves (nocx-oalo1.5.4): the `disconnect` op and
-// the `reconnect` field on `session.spawn-ssh.params`, a field a frozen shape
-// cannot gain without a fence.
+// number. Version 40 adds `close-claimed-session` to the session service; a
+// 39-helper answers `unknown_op` to it, so the two peers must never meet.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "28" {
-		t.Fatalf("helper protocol version = %q, want 28", Version)
+	if Version != "42" {
+		t.Fatalf("helper protocol version = %q, want 42", Version)
 	}
 }
 

@@ -24,7 +24,7 @@
 import { type SessionHandle, type WSClient } from './ipc'
 import { isProvenSessionAbsence } from './connection/session-claim'
 import type { SessionEntry } from './generated/sessions.inventory'
-import type { LiveSession } from './generated/sessions.live'
+import type { LiveSession, SessionsLiveResult } from './generated/sessions.live'
 import { detectAgentStatus, type AgentStatus } from './agent-status'
 import {
   paneIndicator,
@@ -41,7 +41,7 @@ import { type ClipboardAccess, type ClipboardGate } from './clipboard'
 import type { ClipboardBanner } from './banner'
 import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
-import { resolveSshProfileOverlay } from './quick-connect-assembly'
+import type { AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
@@ -60,6 +60,7 @@ import type {
   ProcessObservation,
 } from './overview/overview-port'
 import { LayoutStore } from './layout/layout-store'
+import type { PaneRoute } from './layout/layout-store'
 import type { UIStateClient } from './uistate-client'
 import { tabLabel } from './layout/tab-label'
 import { stripOrder } from './layout/strip-order'
@@ -90,9 +91,9 @@ import {
   TerminalContent,
   type HostKeyErrorEvidence,
   type HelperConsentAskEvidence,
+  type HelperConsentAnswer,
   type PaneIdentity,
 } from './terminal-content'
-import type { IntegrationMethod } from './host-key-dialog'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource } from './where/branch-source'
 import type { OutputRecordingSource } from './integration/status'
@@ -186,6 +187,9 @@ export class Pane implements PaneHost {
   private _duplicable = false
   private _warning = false
   private _warningLabel = ''
+  /** This tab's session is on another machine (nocx-1el2h) — pushed in by the
+   *  content, which is the only surface that knows where the Enter key goes. */
+  private _remote = false
   private _disposed = false
   private _mountAbort = new AbortController()
   // ── B.5 geometry authority ──────────────────────────────────────────
@@ -431,6 +435,19 @@ export class Pane implements PaneHost {
 
   get warning(): boolean {
     return this._warning
+  }
+
+  /** Whether this tab's session is remote (nocx-1el2h). The pane stores and
+   *  republishes it; the strip draws the server mark from it. */
+  updateRemote(remote: boolean): void {
+    if (this._disposed) return
+    if (remote === this._remote) return
+    this._remote = remote
+    this.onDisplayChange?.()
+  }
+
+  get remote(): boolean {
+    return this._remote
   }
 
   get warningLabel(): string {
@@ -727,11 +744,7 @@ function insertionIndex(from: number, to: number, before: boolean): number {
  * The route identity of this machine, the one backend a tab can be on today.
  *
  * The same vocabulary internal/commandnames.LocalRoute uses, and the same
- * string the notify feed stamps into every occurrence's backendId. It is
- * spelled here rather than imported from ports-client's LOCAL_TARGET_ID
- * because that constant answers a different question — which target the
- * ports methods scope to — and one of the two will change when the helper
- * lands.
+ * string the notify feed stamps into every occurrence's backendId.
  *
  * Exported because the composition root needs it too: a session.focus push
  * carries a session id and nothing else (nocx-jiwq.1), so the backend id it
@@ -778,6 +791,12 @@ interface TabSeat {
 export class PaneManager {
   private readonly panes: Pane[] = []
   private readonly stopWakeReporter: () => void
+  /** Everything the constructor subscribed to, so `dispose` can let it go.
+   *  A window's lifetime is the manager's lifetime: a listener that outlives
+   *  the window holds a closure over panes that no longer exist. */
+  private readonly subscriptions: (() => void)[] = []
+  /** Whether the window this manager served has gone. */
+  private _disposed = false
   private nextPaneId = 1
   private activePane: Pane | null = null
   private readonly panesContainer: HTMLElement
@@ -910,6 +929,7 @@ export class PaneManager {
    * pane and a retry instead of opening a fresh shell.
    */
   private readonly liveByPane = new Map<string, LiveSession>()
+  private helperUpdateRecovery: NonNullable<SessionsLiveResult['helperUpdateRecovery']> = {}
   /**
    * Whether the last `sessions.live` read FAILED, as distinct from answering
    * that the coordinator holds nothing (nocx-3an1s.1.5).
@@ -936,7 +956,7 @@ export class PaneManager {
    *  one per pane: four stored connections behind a host that is not
    *  answering used to mean four toasts. */
   private readonly notReconnected = new Set<string>()
-  private notReconnectedScheduled = false
+  private notReconnectedScheduled: ReturnType<typeof setTimeout> | null = null
   /** Whether a row the chain hands over becomes a pane. False only while a
    *  CLEAN START reads the chain (readLayoutWithoutAdopting): the rows are
    *  learnt, and none of them is opened. */
@@ -969,14 +989,15 @@ export class PaneManager {
    *  retries the same open. */
   onHostKeyError?: (evidence: HostKeyErrorEvidence, signal: AbortSignal) => Promise<boolean>
   /** Called when an SSH connection needs a person's choice of integration
-   *  method for this destination before it may proceed (ADR-0069's
-   *  connect-time ask). Resolves with the chosen method once it was
-   *  written; the content then retries the same open. null means declined
-   *  or cancelled. */
+   *  method for this HOST before it may proceed (ADR-0069's connect-time ask;
+   *  the mode is the host's since ADR-727g63tr decision 1). Resolves with the
+   *  chosen method — plus a sentence when the backend could not remember it —
+   *  and the content then retries the same open, putting the sentence in the
+   *  pane's head. null means declined or cancelled. */
   onHelperConsentAsk?: (
     ask: HelperConsentAskEvidence,
     signal: AbortSignal,
-  ) => Promise<IntegrationMethod | null>
+  ) => Promise<HelperConsentAnswer | null>
   /** The strip's "show all workspaces" button was pressed. Wired by main.tsx
    *  to the overview controller's `open` — the surface's lifetime belongs to
    *  the composition root, and a PaneManager that owned an overlay would be
@@ -997,6 +1018,10 @@ export class PaneManager {
    *  where standing answers are managed (nocx-2019q). Beside onOpenAgentSettings for
    *  the one page that governs what it is about — and wired by main.tsx. */
   onManagePermissions?: () => void
+  /** Open the saved connection's editor on its host-integration field — the
+   *  far helper axis's `host-settings` action (ADR-727g63tr decision 2).
+   *  Wired by main.tsx to the Settings tab's connection editor. */
+  onOpenHostSettings?: (profileId: string) => void
   /** Called when the user performs a UI action that should reset the
    *  vault idle timer. Wired by main.tsx to vaultClient.activity(). */
   onActivity?: () => void
@@ -1095,23 +1120,24 @@ export class PaneManager {
     // asks the backend for something ends here rather than each one also
     // remembering to re-render — which is how two of them end up disagreeing
     // about what "after a close" looks like.
-    this.layout.onChange(() => this.renderFromLayout())
+    this.subscriptions.push(this.layout.onChange(() => this.renderFromLayout()))
 
     // PANEL CHOICES WAITING FOR THEIR TAB'S ROW (see setActiveTabPanel). A
     // create's answer arrives as a layout change, and this is where a write
     // that had nowhere to go yet is sent. One subscription for the window's
     // lifetime; the map is empty except while a create is in flight.
-    this.layout.onChange(() => this.flushPanelsAwaitingRow())
+    this.subscriptions.push(this.layout.onChange(() => this.flushPanelsAwaitingRow()))
 
     // A session this window was holding has been taken by another client
     // (nocx-oevq4, the nocx-server design D8). The pane is still on the strip
     // with its scrollback readable, and it is no longer connected to anything
     // — so the one thing that must not happen is silence, which leaves a
     // terminal that looks live and swallows every keystroke.
-    this.client.onSessionDisplaced((displaced) => {
+    const offSessionDisplaced = this.client.onSessionDisplaced((displaced) => {
       const name = this.sessionDisplayName(displaced.sessionId)
       showToast({
         level: 'warning',
+        key: `session-lifecycle:${displaced.sessionId}`,
         message: name
           ? t(
               'app.displaced.named',
@@ -1124,6 +1150,7 @@ export class PaneManager {
             ),
       })
     })
+    this.subscriptions.push(offSessionDisplaced)
 
     // A worker participant's tab has appeared (nocx-ui8q6.3): workers.spawn
     // minted it directly, with nobody's createTab in flight for this window
@@ -1142,7 +1169,7 @@ export class PaneManager {
     // over the participant's pane while the agent process the tab is
     // actually for keeps running with nobody attached — the exact class of
     // defect a soft degrade the UI contradicts (AGENTS.md).
-    this.client.onWorkerTabCreated((fact) => {
+    const offWorkerTabCreated = this.client.onWorkerTabCreated((fact) => {
       this.liveByPane.set(fact.firstPane.id, {
         sessionId: fact.sessionId,
         instanceId: fact.instanceId,
@@ -1169,6 +1196,7 @@ export class PaneManager {
       // already drew, one seat to the right of where it belongs.
       void this.readLayout()
     })
+    this.subscriptions.push(offWorkerTabCreated)
 
     // A worker participant's tab has LEFT the window (nocx-xn63t.4.6): a
     // coordinator called workers.close, the backend ended the participant's
@@ -1183,7 +1211,7 @@ export class PaneManager {
     // the other way: liveByPane is what adoptionFor consults, and an entry
     // left behind for a pane whose tab is gone would let a later render
     // reclaim a session the backend has already ended.
-    this.client.onWorkerTabClosed((fact) => {
+    const offWorkerTabClosed = this.client.onWorkerTabClosed((fact) => {
       for (const pane of this.layout.panesOf(fact.tabId)) this.liveByPane.delete(pane.id)
       this.layout.applyRemoteTabClosed(fact.tabId)
       // AND THEN ASK FOR THE STRIP, for the created fact's own reason: the
@@ -1194,6 +1222,7 @@ export class PaneManager {
       // strip by the line above.
       void this.readLayout()
     })
+    this.subscriptions.push(offWorkerTabClosed)
 
     window.addEventListener('keydown', this.onKeydown, true)
   }
@@ -1201,6 +1230,53 @@ export class PaneManager {
   /** Return the mount host for the given strip based on orientation. */
   private hostFor(strip: TabStrip): HTMLElement {
     return strip.orientation === 'vertical' ? this.verticalHost : this.bar
+  }
+
+  /**
+   * THE WINDOW IS GOING AWAY — stop everything this manager still holds.
+   *
+   * It is NOT `closePane`, and the difference is the whole method. Closing a
+   * tab is a decision about one pane that the chain records, so it tells the
+   * backend and asks for the replacement. A window going away decides
+   * nothing: the sessions outlive it (design §1), so a teardown that sent
+   * `panes.close` would end work the person never closed. The panes are
+   * merely let go.
+   *
+   * What it must do is stop every deferred thing that could still run, and
+   * it does that through the owner that already cancels it rather than by
+   * growing a second teardown: `Pane.close` cancels the work-finished window,
+   * aborts the mount, drops the viewport observer and disposes the content,
+   * which is where the settle backstop and the opening card live. The strip
+   * releases its Solid root. The rest is this class's own listeners.
+   *
+   * Without it a test file that mounts a manager per case leaves a live pane
+   * per case behind, and the content's three-second settle backstop fires
+   * after the jsdom environment has gone: the strip's Solid computation then
+   * inserts into a `document` that no longer exists, which is the
+   * `ReferenceError` nocx-gd87c was filed for.
+   */
+  dispose(): void {
+    if (this._disposed) return
+    this._disposed = true
+    window.removeEventListener('keydown', this.onKeydown, true)
+    if (this.notReconnectedScheduled !== null) {
+      clearTimeout(this.notReconnectedScheduled)
+      this.notReconnectedScheduled = null
+    }
+    this.notReconnected.clear()
+    for (const unsubscribe of this.subscriptions) unsubscribe()
+    this.subscriptions.length = 0
+    this.displayRevisionListeners.clear()
+    this.paneSetListeners.clear()
+    this.helperInventoryListeners.clear()
+    this.stopWakeReporter()
+    for (const pane of this.panes) {
+      pane.close()
+      pane.pane.remove()
+    }
+    this.panes.length = 0
+    this.activePane = null
+    this.tabStrip.unmount()
   }
 
   get paneCount(): number {
@@ -1262,6 +1338,15 @@ export class PaneManager {
    */
   private async boot(initialPanel?: TabPanel): Promise<void> {
     this.tabStrip.mount(this.hostFor(this.tabStrip))
+    // THE WINDOW CAN GO AWAY WHILE THIS IS STILL ASKING. Every `await` below
+    // is a round trip, and the manager may be disposed inside it — the
+    // composition root tears the window down on a reload, and a test disposes
+    // one before an answer it deliberately held. So each step that RESUMES
+    // the start asks whether there is still a window to resume it for. A
+    // boot that went on would create the first pane, write its tab through
+    // `layout.openTab` and start a terminal in a window nothing can show:
+    // work with no owner, and one more timer armed past teardown (nocx-gd87c).
+    if (this._disposed) return
     // A CLEAN START, when the person asked for one (nocx-yejir). The chain is
     // still READ — a tab opened in this session must be recorded, or the
     // commands run in it have no pane to anchor their blocks to — and any row
@@ -1282,11 +1367,15 @@ export class PaneManager {
     // than the one that was asked for.
     if (!restoreOnStartup()) {
       await this.readLayoutWithoutAdopting()
+      if (this._disposed) return
       const fresh = this.createInitialPane(initialPanel)
       await this.activate(fresh)
+      if (this._disposed) return
       const content = fresh.content
       if (!(content instanceof TerminalContent)) throw new Error('initial pane is not a terminal')
-      if (!(await content.ready)) throw new Error('initial pane failed to start')
+      const ready = await content.ready
+      if (this._disposed) return
+      if (!ready) throw new Error('initial pane failed to start')
       return
     }
     // THE SAVED CONNECTIONS AND THE LIVE SESSIONS BEFORE THE CHAIN, because
@@ -1295,7 +1384,9 @@ export class PaneManager {
     // depends on the other, and a restore should not wait for two round trips
     // where one will do.
     await Promise.all([this.primeProfiles(), this.primeLiveSessions()])
+    if (this._disposed) return
     await this.readLayout()
+    if (this._disposed) return
     // readLayout's change notification has already adopted whatever the
     // backend holds; an empty chain means a first pane to open.
     // ONE ACTIVATION, DECIDED HERE. Adoption puts every stored row on screen
@@ -1325,6 +1416,7 @@ export class PaneManager {
       this.setPanePanel(front, initialPanel)
     }
     await this.activate(front)
+    if (this._disposed) return
     const content = front.content
     if (!(content instanceof TerminalContent)) {
       // `initialPaneReady` is what reports the app healthy, so it may only
@@ -1341,6 +1433,10 @@ export class PaneManager {
     // or not.
     if (this.layout.panes().find((row) => row.id === front.wireId)?.kind === 'ssh') return
     const ok = await content.ready
+    // A start that FAILED in a window that is already gone is not a start
+    // that failed: `initialPaneReady` reports the application's health, and
+    // there is no application left to report on.
+    if (this._disposed) return
     if (!ok) throw new Error('initial pane failed to start')
   }
 
@@ -1426,7 +1522,7 @@ export class PaneManager {
   private async primeLiveSessions(): Promise<void> {
     this.liveInventoryUnavailable = false
     try {
-      this.absorbLiveSessions(await this.client.listLiveSessions())
+      this.absorbLiveSessions(await this.readLiveSessions())
     } catch (err) {
       this.liveInventoryUnavailable = true
       log.warn('nocx: the coordinator could not say what it is still running', {
@@ -1434,6 +1530,12 @@ export class PaneManager {
       })
     }
     log.info('nocx: live sessions the coordinator is holding', { panes: this.liveByPane.size })
+  }
+
+  private readLiveSessions(): Promise<LiveSession[]> {
+    return this.client.listLiveSessions((recovery) => {
+      this.helperUpdateRecovery = recovery ?? {}
+    })
   }
 
   /** One inventory answer becomes the adoption map. */
@@ -1452,7 +1554,7 @@ export class PaneManager {
    *  restore of ten panes costs one read rather than ten. */
   private refreshLiveInventory(): Promise<boolean> {
     if (this.liveInventoryRefresh !== null) return this.liveInventoryRefresh
-    const refresh = this.client.listLiveSessions().then(
+    const refresh = this.readLiveSessions().then(
       (sessions) => {
         this.absorbLiveSessions(sessions)
         this.liveInventoryUnavailable = false
@@ -1618,7 +1720,15 @@ export class PaneManager {
       return () => this.recoverLiveSession(paneId)
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return undefined
+    if (entry === undefined) {
+      if (this.helperUpdateRecovery[paneId] === undefined) return undefined
+      let retry = false
+      return () => {
+        const claim = this.recoverHelperUpdate(paneId, retry)
+        retry = true
+        return claim
+      }
+    }
     this.liveByPane.delete(paneId)
     return () => this.reclaimLiveSession(paneId, entry)
   }
@@ -1639,9 +1749,53 @@ export class PaneManager {
       }
     }
     const entry = this.liveByPane.get(paneId)
-    if (entry === undefined) return null
+    if (entry === undefined) return this.recoverHelperUpdate(paneId, true)
     this.liveByPane.delete(paneId)
     return this.reclaimLiveSession(paneId, entry)
+  }
+
+  private async recoverHelperUpdate(paneId: string, retry: boolean): Promise<SessionHandle | null> {
+    if (retry && this.helperUpdateRecovery[paneId]?.status === 'pending') {
+      try {
+        const sessions = await this.client.listLiveSessions((recovery) => {
+          const current = recovery?.[paneId]
+          if (current === undefined) delete this.helperUpdateRecovery[paneId]
+          else this.helperUpdateRecovery[paneId] = current
+        }, paneId)
+        const live = sessions.find((entry) => entry.paneId === paneId)
+        if (live !== undefined) return this.reclaimLiveSession(paneId, live)
+      } catch (err) {
+        log.warn('nocx: helper update recovery retry failed', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    const recovery = this.helperUpdateRecovery[paneId]
+    if (recovery?.status === 'pending') {
+      throw new LiveSessionUncertainError(
+        t(
+          'app.restore.helperUpdatePending',
+          'Could not confirm that the terminal session ended during the application update.',
+        ),
+      )
+    }
+    if (recovery?.status === 'ended') {
+      delete this.helperUpdateRecovery[paneId]
+      showToast({
+        level: 'warning',
+        message: t('app.restore.helperUpdateEnded', 'Session ended due to application update'),
+        // ONE SESSION, ONE LIFECYCLE NOTICE (nocx-aua3h): a restoration that
+        // reports the same session twice replaces its own line instead of
+        // stacking a second one about the same end.
+        key: `session-lifecycle:${recovery.sessionId}`,
+      })
+      void this.client.acknowledgeHelperUpdate(recovery.sessionId).catch((err: unknown) => {
+        log.warn('nocx: could not acknowledge helper update recovery', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+    }
+    return null
   }
 
   /** Claim one listed session, or say what the failure was.
@@ -1675,6 +1829,7 @@ export class PaneManager {
             'The session this tab was running has ended ({error}) — a new shell was started',
             { error: message },
           ),
+          key: `session-lifecycle:${entry.sessionId}`,
         })
         return null
       }
@@ -1752,6 +1907,11 @@ export class PaneManager {
      *  case and the only one a create had before nocx-ouru5.1.4's Duplicate
      *  asked for a tab beside a row the person POINTED AT. */
     seat?: TabSeat,
+    /** Where an ssh pane was opened from — the saved connection and the route —
+     *  stored on the row so a restore binds by it instead of matching the
+     *  endpoint string (nocx-oalo1.9.2). Absent for a local pane, and absent
+     *  for an ssh pane whose opener knows no route. */
+    route?: PaneRoute,
   ): PaneIdentity {
     // No store is a DEGRADE, not a refusal: the id is minted and simply
     // names no row, which `registered: false` states rather than leaving the
@@ -1768,7 +1928,7 @@ export class PaneManager {
       // shell reports one a round trip later. A duplicate KNOWS the
       // directory (it is the source pane's own verified report), so it says
       // so here, which is also what lets the new shell start there.
-      { kind, endpoint, cwd: seat?.cwd ?? '' },
+      { kind, endpoint, cwd: seat?.cwd ?? '', route },
       seat?.workspaceId ?? this.currentWorkspaceId(),
       seat?.afterTabId ?? (this.activePane ? this.tabIdOfPane(this.activePane) : undefined),
     )
@@ -1889,6 +2049,7 @@ export class PaneManager {
         sessionName: (id) => this.sessionDisplayName(id),
         adoptSession,
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,
@@ -1901,6 +2062,7 @@ export class PaneManager {
         onSnippetAccepted: this.onSnippetAccepted,
         onOpenAgentSettings: this.onOpenAgentSettings,
         onManagePermissions: this.onManagePermissions,
+        onOpenHostSettings: this.onOpenHostSettings,
         onProgramTitleChange: (programTitle) => paneRef.current?.updateProgramTitle(programTitle),
         onPaneObservationChange: (state, children) =>
           paneRef.current?.updatePaneObservation(state, children),
@@ -1947,17 +2109,39 @@ export class PaneManager {
    *  "Production · dev@host" instead of the bare address. Absent for a
    *  hand-typed host and for a connection nobody named — both keep the host
    *  alone, which is what they had. */
-  newSSHPane(profileId: string, host: string, user?: string, port?: number, name?: string): Pane {
+  newSSHPane(
+    profileId: string,
+    host: string,
+    user?: string,
+    port?: number,
+    name?: string,
+    aliasSnapshot?: AliasSnapshot,
+  ): Pane {
     log.info('nocx: newSSHPane called', { profileId, host, user, port, name })
-    // The endpoint is the canonical user@host:port the pane applies at,
-    // which is what §5 stores on an ssh pane — and what a restore reconnects
-    // through, since the chain has no column for the profile a pane was
-    // opened from (see reopenSSH).
-    const identity = this.mintPane('ssh', endpointOf(host, user, port))
+    // The endpoint is the destination the pane applies at, which is what §5
+    // stores — and what a restore reconnects through. The route is stored
+    // BESIDE it, because a restore binds by the saved connection's id rather
+    // than by re-deriving one from this string (nocx-oalo1.9.2, carrying
+    // nocx-yrgxc).
+    //
+    // A DIRECT-HOST row is written with the `ssh://` prefix (nocx-u0yy1): it
+    // is what keeps "the person chose no port" apart from the synthetic `:22`
+    // an older row carries for every destination, so a restore can send 22
+    // only when 22 was actually named. A saved profile keeps its own endpoint
+    // — `user@host:port`, port 22 when the profile names none.
+    const identity = this.mintPane(
+      'ssh',
+      endpointOf(host, user, port, profileId === ''),
+      undefined,
+      sshRouteOf(profileId, host, user, port),
+    )
     return this.buildSSHPane(
       identity,
       { profileId, host, user, port, name },
       connectionLabel(name, host),
+      true,
+      undefined,
+      aliasSnapshot,
     )
   }
 
@@ -2008,10 +2192,26 @@ export class PaneManager {
       }
       // NO cwd: a far login shell starts where that host says, and the wire
       // refuses one on an ssh open for exactly this reason.
-      const identity = this.mintPane('ssh', source.endpoint, {
-        ...seat,
-        cwd: '',
-      })
+      //
+      // A DIRECT-HOST copy rebuilds its endpoint from the pane's own record,
+      // so a copy of `ssh://workbox:22` stays a destination that names 22
+      // (nocx-u0yy1). A saved profile keeps the identifier and the endpoint it
+      // was opened from: its port belongs to the profile.
+      //
+      // And the copy carries the ROUTE its source was opened at, so the copy
+      // restores by id rather than by string-matching an endpoint
+      // (nocx-oalo1.9.2, carrying nocx-yrgxc).
+      const endpoint =
+        ssh.profileId === '' ? endpointOf(ssh.host, ssh.user, ssh.port, true) : source.endpoint
+      const identity = this.mintPane(
+        'ssh',
+        endpoint,
+        {
+          ...seat,
+          cwd: '',
+        },
+        sshRouteOf(ssh.profileId, ssh.host, ssh.user, ssh.port),
+      )
       this.buildSSHPane(identity, ssh, ssh.host)
       return
     }
@@ -2025,13 +2225,23 @@ export class PaneManager {
    *  than "a local pane" may (see buildLocalPane). */
   private buildSSHPane(
     identity: PaneIdentity,
-    sshOpts: { profileId: string; host: string; user?: string; port?: number; name?: string },
+    sshOpts: {
+      profileId: string
+      host: string
+      user?: string
+      port?: number
+      name?: string
+      restore?: boolean
+    },
     title: string,
     activateNow = true,
     /** As buildLocalPane's: the claim that takes back a connection the
      *  coordinator is still holding, rather than making a second one to the
      *  same host beside it. */
     adoptSession?: () => Promise<SessionHandle | null>,
+    /** An alias row's config snapshot, for "Save as connection" only — never
+     *  sent on the open and never stored in the layout (nocx-u0yy1). */
+    aliasSnapshot?: AliasSnapshot,
   ): Pane {
     const { host, user, port } = sshOpts
     const paneRef = { current: undefined as Pane | undefined }
@@ -2055,12 +2265,23 @@ export class PaneManager {
           const pane = paneRef.current
           if (!pane) return
           if (adoptable) {
-            pane.setAdoptState(true, () => this._adoptAlias(host, user, port, pane))
+            // The snapshot is what the config said about this alias; a row
+            // with no snapshot (a hand-typed host) uses the values the open
+            // itself carried.
+            pane.setAdoptState(true, () =>
+              this._adoptAlias(
+                host,
+                user ?? aliasSnapshot?.user,
+                port ?? aliasSnapshot?.port,
+                pane,
+              ),
+            )
           } else {
             pane.setAdoptState(false, () => {})
           }
         },
         onWarningChange: (warning, label) => paneRef.current?.setWarningState(warning, label),
+        onRemoteChange: (remote) => paneRef.current?.updateRemote(remote),
         outputRecording: this.recordingSource(),
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,
@@ -2081,6 +2302,7 @@ export class PaneManager {
         onSnippetAccepted: this.onSnippetAccepted,
         onOpenAgentSettings: this.onOpenAgentSettings,
         onManagePermissions: this.onManagePermissions,
+        onOpenHostSettings: this.onOpenHostSettings,
       },
     )
     const descriptor: ContentDescriptor = {
@@ -2275,6 +2497,10 @@ export class PaneManager {
     // This handles both horizontal→vertical and vertical→horizontal transitions.
     const oldHost = this.hostFor(old)
     const newHost = this.hostFor(newStrip)
+    // and let the old Solid root go. Clearing the host below removes what it
+    // drew; without disposing the root, the old strip stays subscribed to
+    // signals nothing will read, holding its observers and its release timer.
+    old.unmount()
 
     // Clear the old host and strip everything setupContainer put on it.
     // The class matters for layout: when switching vertical→horizontal,
@@ -3162,12 +3388,24 @@ export class PaneManager {
     return this.activePane?.pane ?? null
   }
 
-  /** The ports.* target the ACTIVE tab scopes to (nocx-wzc4.8): the
-   *  reserved "local" for a local shell, the saved-profile id for a
-   *  saved-profile SSH tab, null otherwise (alias tab, Settings, …): the
-   *  ports entry points are no-ops then. */
+  /** The backend pane id of the active terminal used by ports.*. */
   portsTargetId(): string | null {
     return this.activeTerminalContent()?.portsTargetId ?? null
+  }
+
+  /** Find a live SSH pane that can supply listeners for a profile's forward action. */
+  portsPaneForProfile(profileId: string): string | null {
+    for (const { content } of this.panes) {
+      if (
+        content instanceof TerminalContent &&
+        content.savedProfileId() === profileId &&
+        content.activeOrigin()?.kind === 'ssh' &&
+        content.portsTargetId !== null
+      ) {
+        return content.portsTargetId
+      }
+    }
+    return null
   }
 
   /** When portsTargetId is null because the pane walked into an environment
@@ -3187,7 +3425,42 @@ export class PaneManager {
   activeOrigin(): ActiveOrigin | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
-    return pane && origin ? { paneId: pane.id, ...origin } : null
+    if (!pane || !origin) return null
+    return { paneId: pane.id, ...this.withLiveConnection(origin) }
+  }
+
+  /** The CONNECTION a frozen origin rides, read from the terminal tab it was
+   *  opened from (ALX-1793 round 1, B1).
+   *
+   *  A viewer tab (and a diff tab) answers with the origin it was opened from:
+   *  `cwdFollow: false`, and no `connection` at all — deliberately, because
+   *  this object is a snapshot and a copied connection would go stale. But
+   *  every consumer of an origin gates on `helperGate`, which reads a missing
+   *  observation as `starting` (ADR-ba6xet1b). Taken at face value that made
+   *  activating the viewer of a SERVING SSH file look like a connection whose
+   *  helper had not reported: the Files panel held its scope, released the
+   *  binding the viewer was reading through, and the viewer died with "Source
+   *  unavailable" — on a host that was answering.
+   *
+   *  The answer is the LIVE terminal of the same session, read at call time and
+   *  never copied into the snapshot: the pane that has the connection is the
+   *  authority on its axis, and reading it here is what keeps a pause that
+   *  happens while the person is looking at the file from being invisible. A
+   *  session whose terminal tab is gone has no connection to report, and the
+   *  frozen origin is returned as it came.
+   *
+   *  A PANE with an opinion is left alone: `connection !== undefined` means
+   *  the content answered for itself (a terminal always does, even with
+   *  null), and `cwdFollow` true means a live terminal, never a snapshot. */
+  private withLiveConnection(origin: Omit<ActiveOrigin, 'paneId'>): Omit<ActiveOrigin, 'paneId'> {
+    if (origin.cwdFollow || origin.connection !== undefined) return origin
+    const connection = this.terminalContentForSession(origin.sessionId)?.activeOrigin?.()
+      ?.connection
+    // Nothing to add where the live tab has no connection either: the frozen
+    // origin stays exactly as its content answered it, which is also what
+    // every test and the viewer's own identity compare against.
+    if (connection === undefined || connection === null) return origin
+    return { ...origin, connection }
   }
 
   /** The session id of SOME open local pane, or null.
@@ -3464,19 +3737,25 @@ export class PaneManager {
 
   /**
    * Reopen a stored connection: the session the coordinator still holds for
-   * this pane, or a NEW one to the endpoint the row says the pane applies at.
+   * this pane, or a NEW one to the route the row says the pane applies at.
    *
-   * THE PROFILE IS RESOLVED FROM THE ENDPOINT, because the chain has no
-   * column for one — §5 stores where a pane applies, not which saved
-   * connection it was opened from. The match is the one the product already
-   * makes for a hand-typed destination (resolveSshProfileOverlay), and it
-   * counts only when the profile's canonical identity IS this endpoint:
-   * `deploy@srv-01:22` and `srv-01:22` are two destinations, and a profile
-   * that merely shares the host is not the one this pane was opened from.
+   * THE SAVED CONNECTION IS READ FROM THE ROW, not derived from it
+   * (nocx-oalo1.9.2, carrying nocx-yrgxc). Three cases, and each is a
+   * behaviour the string match this replaced got wrong:
    *
-   * NO MATCH IS THE ORDINARY CASE, not a failure — a pane opened on a plain
-   * host or an ssh-config alias never had a profile. It reopens the way it
-   * was opened, through the host, and the far end's config supplies the rest.
+   *  1. `profileId` names a saved connection that still exists: reopen through
+   *     that exact connection, so its port, its credentials and its name come
+   *     back with it. A bare IPv6 host is the case that never worked before —
+   *     `::1` in the route against `[::1]` in the endpoint are one host spelled
+   *     twice, and only the id survives that.
+   *  2. `profileId` names a connection that is GONE: reopen the stored route
+   *     with no profile. NEVER re-bind to another connection that happens to
+   *     share the address — a person who deleted `prod` and made `staging` on
+   *     the same host must not come back logged in as somebody they never
+   *     chose.
+   *  3. `profileId` is null — a hand-typed destination, or a row recorded
+   *     before the column existed: use the stored route, and fall back to
+   *     parsing the endpoint only when the row holds no route.
    *
    * The pane is built SYNCHRONOUSLY, in the turn the row arrives, so the row
    * is on screen before boot chooses which tab is in front.
@@ -3484,28 +3763,61 @@ export class PaneManager {
   private reopenSSH(row: PaneRow): void {
     this.registered.add(row.id)
     const endpoint = row.endpoint ?? ''
-    // The one parser for `user@host:port` in this codebase; an endpoint it
-    // cannot make a host out of leaves `host` empty, and the open is refused
-    // for saying nothing about where to connect — which is the honest answer
-    // to a row that does not say either.
+    // THE ROW'S OWN FORMAT SAYS WHAT IT MEANS (nocx-u0yy1).
+    //
+    // A direct-host row carries the `ssh://` prefix, which is the only way a
+    // destination that names no port can be told apart from the synthetic
+    // `host:22` every older direct row carries. A prefixed row reopens as the
+    // destination it names and NEVER as a saved profile, even when one now
+    // matches: the person opened a host, not that connection.
+    //
+    // An older row has neither the prefix nor a `profileId` — both arrived
+    // with nocx-oalo1.9.2 — so the route beside the endpoint is what it holds,
+    // and the endpoint is read only when the route does not say. An older
+    // `:22` cannot say whether 22 was chosen, so it travels as no choice —
+    // the destination's own configuration answers, exactly as it did when the
+    // row was written. A port other than 22 WAS a choice and travels as one.
+    const direct = endpoint.toLowerCase().startsWith('ssh://')
+    // The one parser for `user@host:port` and `ssh://user@host:port` in this
+    // codebase; an endpoint it cannot make a host out of leaves `host` empty,
+    // and the open is refused for saying nothing about where to connect — the
+    // honest answer to a row that does not say either. It is the FALLBACK now
+    // rather than the source: the route beside it is what the pane was opened
+    // at (nocx-oalo1.9.2, carrying nocx-yrgxc).
     const dest = parseQuickConnect(endpoint).options
-    const overlay = dest.host
-      ? resolveSshProfileOverlay(this.savedProfiles, { host: dest.host, user: dest.user })
-      : null
-    const profileId = overlay?.identity === endpoint ? overlay.profileId : ''
-    // The row names no profile, so the saved connection is found by its
-    // endpoint above — and its NAME comes from that same match, because a
-    // reopened tab is the same tab it was before the restart (nocx-ouru5.1.2).
-    const profileName =
-      profileId === '' ? undefined : this.savedProfiles.find((p) => p.id === profileId)?.name
-    log.info('nocx: reopening a stored connection', { pane: row.id, endpoint, profileId })
+    const saved =
+      row.profileId === null ? null : this.savedProfiles.find((p) => p.id === row.profileId)
+    // A row naming a connection this window no longer has is not a row
+    // opened from one: the id is kept in the store so the fact is not lost,
+    // but reopening it would mean inventing a profile or borrowing another
+    // one's credentials. And a prefixed row is a destination the person
+    // opened, so it binds no connection even when one matches now.
+    const profileId = direct || !saved ? '' : saved.id
+    const host = row.sshHost ?? dest.host
+    const user = row.sshUser ?? dest.user
+    // The route's own port when the opener stated one; otherwise the endpoint
+    // by the rule above, so a saved connection keeps the port it was opened
+    // at and a prefixed row keeps the one it names — never an invented 22.
+    const port =
+      row.sshPort ??
+      (direct || profileId !== '' ? dest.port : dest.port === 22 ? undefined : dest.port)
+    const profileName = saved?.name
+    log.info('nocx: reopening a stored connection', {
+      pane: row.id,
+      endpoint,
+      profileId,
+      direct,
+      // Named so a deleted connection is visible in the log rather than only
+      // in the difference between two runs.
+      recordedProfileId: row.profileId,
+    })
     const pane = this.buildSSHPane(
       { paneId: row.id, registered: Promise.resolve(true) },
-      { profileId, host: dest.host, user: dest.user, port: dest.port, name: profileName },
+      { profileId, host, user, port, name: profileName, restore: true },
       // The tab is named after the endpoint when the host cannot be read,
       // and after the connection's name beside its host otherwise — exactly
       // as a connection opened by hand is named.
-      connectionLabel(profileName, dest.host) || endpoint,
+      connectionLabel(profileName, host) || endpoint,
       false,
       // A CONNECTION THE COORDINATOR STILL HOLDS IS TAKEN BACK, not made a
       // second time. Without this the reconnect below would open another
@@ -3565,11 +3877,15 @@ export class PaneManager {
    */
   private reportNotReconnected(endpoint: string): void {
     log.warn('nocx: a stored connection was not reopened', { endpoint })
-    this.notReconnected.add(endpoint || 'a host')
-    if (this.notReconnectedScheduled) return
-    this.notReconnectedScheduled = true
-    setTimeout(() => {
-      this.notReconnectedScheduled = false
+    // THE SCHEME IS STORAGE'S, NOT THE PERSON'S (nocx-u0yy1): a direct-host
+    // row is stored as `ssh://workbox:22` so a restore can tell a chosen 22
+    // from the default, and none of that belongs in "Could not reconnect to
+    // …".
+    const shown = endpoint.replace(/^ssh:\/\//i, '')
+    this.notReconnected.add(shown || 'a host')
+    if (this.notReconnectedScheduled !== null) return
+    this.notReconnectedScheduled = setTimeout(() => {
+      this.notReconnectedScheduled = null
       const hosts = [...this.notReconnected]
       this.notReconnected.clear()
       if (hosts.length === 0) return
@@ -4013,6 +4329,40 @@ export class PaneManager {
  * connection did not name one: the remote's default user is the far end's to
  * decide, and inventing one here would store a fact nobody stated.
  */
-function endpointOf(host: string, user?: string, port?: number): string {
+function endpointOf(host: string, user?: string, port?: number, direct = false): string {
+  if (direct) {
+    // A direct-host destination keeps the prefix AND keeps "no port chosen"
+    // distinct from ":22" (nocx-u0yy1). The prefix is required even when a
+    // port is written: a bare `workbox:22` is byte-identical to the synthetic
+    // endpoint older rows carry for every destination, so a restore could not
+    // tell the person's 22 from the default it invented.
+    const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+    return `ssh://${user ? `${user}@` : ''}${bracketed}${port !== undefined ? `:${port}` : ''}`
+  }
   return `${user ? `${user}@` : ''}${host}:${port ?? 22}`
+}
+
+/**
+ * The route a pane was opened at, stored BESIDE the endpoint (nocx-oalo1.9.2,
+ * carrying nocx-yrgxc).
+ *
+ * The endpoint above canonicalises — it writes port 22 where nobody typed a
+ * port, and a bare IPv6 host becomes `[::1]` inside it. Those two
+ * normalisations are exactly what a restore cannot undo: re-deriving `host`
+ * and `port` from the string turned an omitted port into a stated 22 and
+ * `::1` into `[::1]`, and the saved connection that matched neither was
+ * silently dropped. So the route keeps what the person gave, and a field
+ * nobody stated is null rather than a default dressed up as a fact.
+ *
+ * An empty `profileId` is "no saved connection" (the renderer's own spelling
+ * for a hand-typed destination), and the store holds null for it: the two
+ * must not become one word with two meanings.
+ */
+function sshRouteOf(profileId: string, host: string, user?: string, port?: number): PaneRoute {
+  return {
+    profileId: profileId === '' ? null : profileId,
+    host: host === '' ? null : host,
+    port: port ?? null,
+    user: user === undefined || user === '' ? null : user,
+  }
 }

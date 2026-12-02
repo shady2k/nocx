@@ -32,6 +32,78 @@ import (
 	"github.com/shady2k/nocx/internal/version"
 )
 
+func TestDesktopAssetMiddleware(t *testing.T) {
+	options := desktopAssetOptions()
+	for _, tc := range []struct {
+		method string
+		path   string
+		probe  bool
+		// document marks the two spellings of the app document: the response
+		// that carries the frame-ancestors policy no <meta> element may carry.
+		document bool
+	}{
+		{method: http.MethodHead, path: "/wails/custom.js", probe: true},
+		{method: http.MethodGet, path: "/wails/custom.js"},
+		{method: http.MethodGet, path: "/wails/runtime.js"},
+		{method: http.MethodHead, path: "/wails/runtime.js"},
+		{method: http.MethodPost, path: "/wails/runtime"},
+		{method: http.MethodGet, path: "/", document: true},
+		{method: http.MethodHead, path: "/", document: true},
+		{method: http.MethodGet, path: "/index.html", document: true},
+		{method: http.MethodHead, path: "/index.html", document: true},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, tc.path, nil)
+			response := httptest.NewRecorder()
+			calls := 0
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r != request || r.Method != tc.method || r.URL.RequestURI() != tc.path {
+					t.Errorf("downstream did not receive the original request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("X-Downstream", "called")
+				w.WriteHeader(http.StatusNotFound)
+			})
+			if options.Middleware != nil {
+				handler = options.Middleware(handler)
+			}
+			handler.ServeHTTP(response, request)
+
+			if tc.probe {
+				if response.Code != http.StatusNoContent || calls != 0 {
+					t.Errorf("status = %d, downstream calls = %d; want 204 and 0", response.Code, calls)
+				}
+				if contentType := response.Header().Get("Content-Type"); contentType != "text/plain; charset=utf-8" {
+					t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", contentType)
+				}
+				if response.Body.Len() != 0 {
+					t.Errorf("body = %q, want empty", response.Body.String())
+				}
+				return
+			}
+
+			// The app document is the only response allowed to claim frames:
+			// WebKit ignores frame-ancestors in a <meta> element and reports it
+			// as an error on every load, so the policy has to arrive as a
+			// header. Nothing else may be framed, and no other response is
+			// touched: the handler's own Content-Security-Policy would be
+			// overwritten by a blanket Set.
+			wantPolicy := ""
+			if tc.document {
+				wantPolicy = "frame-ancestors 'none'"
+			}
+			if got := response.Header().Get("Content-Security-Policy"); got != wantPolicy {
+				t.Errorf("Content-Security-Policy = %q, want %q", got, wantPolicy)
+			}
+
+			if calls != 1 || response.Code != http.StatusNotFound || response.Header().Get("X-Downstream") != "called" {
+				t.Errorf("downstream calls = %d, response = %d %v; want one call and its response",
+					calls, response.Code, response.Header())
+			}
+		})
+	}
+}
+
 func TestRestartWindowStartsInstalledPathBeforeQuitting(t *testing.T) {
 	started := ""
 	quit := 0
@@ -834,6 +906,44 @@ func (s *stubUpdater) Apply(context.Context, *update.UpdateInfo) error   { retur
 func (s *stubUpdater) Reconcile(context.Context) error                   { return s.err }
 func (s *stubUpdater) ReportHealthy(context.Context) error               { return nil }
 func (s *stubUpdater) State(context.Context) update.UpdateState          { return s.state }
+
+type offerBindingUpdater struct {
+	stubUpdater
+	offer   *update.UpdateInfo
+	applied []*update.UpdateInfo
+}
+
+func (s *offerBindingUpdater) Check(context.Context) (*update.UpdateInfo, error) {
+	return s.offer, nil
+}
+
+func (s *offerBindingUpdater) Apply(_ context.Context, info *update.UpdateInfo) error {
+	s.applied = append(s.applied, info)
+	return nil
+}
+
+func TestApplyUpdateRejectsAReplacedVerifiedOfferOfTheSameVersion(t *testing.T) {
+	u := &offerBindingUpdater{offer: &update.UpdateInfo{Version: "0.8.1", OfferID: "first"}}
+	w := &WailsApp{updater: u}
+	first, err := w.CheckForUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.offer = &update.UpdateInfo{Version: first.Version, OfferID: "second"}
+	second, err := w.CheckForUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ApplyUpdate(first.OfferID); err == nil || len(u.applied) != 0 {
+		t.Fatalf("stale offer reached updater: applied=%v err=%v", u.applied, err)
+	}
+	if err := w.ApplyUpdate(second.OfferID); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.applied) != 1 || u.applied[0] != second {
+		t.Fatalf("applied=%v, want only %v", u.applied, second)
+	}
+}
 
 // windowTestBackend answers the discovery socket with a fixed address and
 // token; the WS server it stands for is not this test's subject.

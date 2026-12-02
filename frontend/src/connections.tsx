@@ -2993,24 +2993,22 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                       onBlur={() => profileValidation.touch('port')}
                     />,
                   )}
-                  <Show when={isSaved()}>
-                    <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
-                      <Select
-                        value={profile().group ?? ''}
-                        onChange={(v) => {
-                          const targetGroupId = v || ''
-                          setEditing({ ...profile(), group: targetGroupId || undefined })
-                          setDirtyFields((prev) => new Set(prev).add('group'))
-                          if (profile().id) {
-                            const owner = opening
-                            if (owner) void computeMoveImpact(owner, profile().id, targetGroupId)
-                          }
-                        }}
-                        options={groupOptions()}
-                        placeholder={t('connections.editor.noGroup', '— No group —')}
-                      />
-                    </Field>
-                  </Show>
+                  <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
+                    <Select
+                      value={profile().group ?? ''}
+                      onChange={(v) => {
+                        const targetGroupId = v || ''
+                        setEditing({ ...profile(), group: targetGroupId || undefined })
+                        setDirtyFields((prev) => new Set(prev).add('group'))
+                        if (isSaved()) {
+                          const owner = opening
+                          if (owner) void computeMoveImpact(owner, profile().id, targetGroupId)
+                        }
+                      }}
+                      options={groupOptions()}
+                      placeholder={t('connections.editor.noGroup', '— No group —')}
+                    />
+                  </Field>
                 </Stack>
               ),
             },

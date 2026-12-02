@@ -837,7 +837,25 @@ const nocxPlugin = {
         const TIME_UNIT_PREFIX_RE =
           /^[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/u
         const I18N_TIME_UNIT_RE =
-          /\{\w+\}[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/u
+          /\{(\w+)\}[ \t]*(?:ms|secs?|mins?|hrs?|s|m|h|d|мс|сек|мин|с|ч|д)(?![a-zA-Z0-9_\p{L}])/gu
+
+        const sourceCode = context.sourceCode
+        function resolvesToFixed(node, seen = new Set()) {
+          if (containsToFixed(node)) return true
+          if (node?.type !== 'Identifier') return false
+          const variable =
+            sourceCode.getScope(node).variables.find((v) => v.name === node.name) ??
+            sourceCode.getScope(node).upper?.variables.find((v) => v.name === node.name)
+          if (
+            !variable ||
+            seen.has(variable) ||
+            variable.defs.length !== 1 ||
+            variable.references.some((r) => r.isWrite() && r.identifier !== variable.defs[0].name)
+          )
+            return false
+          seen.add(variable)
+          return resolvesToFixed(variable.defs[0].node.init, seen)
+        }
 
         function isToFixedCall(node) {
           return (
@@ -898,12 +916,39 @@ const nocxPlugin = {
               context.report({ node, messageId: 'duplicateFormatter', data: { name } })
             }
           },
+          Property(node) {
+            if (
+              node.method &&
+              node.key.type === 'Identifier' &&
+              FORMATTER_NAME_RE.test(node.key.name)
+            ) {
+              context.report({
+                node,
+                messageId: 'duplicateFormatter',
+                data: { name: node.key.name },
+              })
+            }
+          },
+          JSXElement(node) {
+            for (let i = 0; i < node.children.length - 1; i++) {
+              const child = node.children[i]
+              const next = node.children[i + 1]
+              if (
+                child.type === 'JSXExpressionContainer' &&
+                resolvesToFixed(child.expression) &&
+                next.type === 'JSXText' &&
+                TIME_UNIT_PREFIX_RE.test(next.value)
+              ) {
+                context.report({ node: child, messageId: 'manualToFixed' })
+              }
+            }
+          },
           TemplateLiteral(node) {
             for (let i = 0; i < node.expressions.length; i++) {
               const expr = node.expressions[i]
               const nextQuasi = node.quasis[i + 1]
               const tail = nextQuasi?.value?.cooked ?? nextQuasi?.value?.raw ?? ''
-              if (containsToFixed(expr) && TIME_UNIT_PREFIX_RE.test(tail)) {
+              if (resolvesToFixed(expr) && TIME_UNIT_PREFIX_RE.test(tail)) {
                 context.report({ node: expr, messageId: 'manualToFixed' })
               }
             }
@@ -913,7 +958,7 @@ const nocxPlugin = {
             const rightStr = staticString(node.right)
             if (
               rightStr !== null &&
-              containsToFixed(node.left) &&
+              resolvesToFixed(node.left) &&
               TIME_UNIT_PREFIX_RE.test(rightStr)
             ) {
               context.report({ node, messageId: 'manualToFixed' })
@@ -928,12 +973,23 @@ const nocxPlugin = {
                   ? callee.property?.name
                   : null
             if (fnName !== 't') return
-            const hasTimeTemplate = node.arguments.some((arg) => {
-              const s = staticString(arg)
-              return s !== null && I18N_TIME_UNIT_RE.test(s)
-            })
-            if (!hasTimeTemplate) return
-            const hasToFixedArg = node.arguments.some((arg) => containsToFixed(arg))
+            const names = new Set(
+              node.arguments.flatMap((arg) => {
+                const s = staticString(arg)
+                return s === null ? [] : [...s.matchAll(I18N_TIME_UNIT_RE)].map((match) => match[1])
+              }),
+            )
+            const hasToFixedArg = node.arguments.some(
+              (arg) =>
+                arg.type === 'ObjectExpression' &&
+                arg.properties.some(
+                  (p) =>
+                    p.type === 'Property' &&
+                    !p.computed &&
+                    names.has(p.key.name ?? p.key.value) &&
+                    resolvesToFixed(p.value),
+                ),
+            )
             if (hasToFixedArg) {
               context.report({ node, messageId: 'manualToFixed' })
             }

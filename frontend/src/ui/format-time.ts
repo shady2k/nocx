@@ -88,8 +88,11 @@ const DEFAULT_ELAPSED_LABELS: ElapsedLabels = {
  *  carries. Empty for non-finite or negative spans rather than "NaNm". */
 export function formatElapsed(ms: number, labels: ElapsedLabels = DEFAULT_ELAPSED_LABELS): string {
   if (!Number.isFinite(ms) || ms < 0) return ''
-  if (ms < SECOND) return labels.ms(Math.round(ms))
-  if (ms < MINUTE) return labels.seconds((ms / SECOND).toFixed(1))
+  if (ms < SECOND && Math.round(ms) < SECOND) return labels.ms(Math.round(ms))
+  if (ms < MINUTE && Number((ms / SECOND).toFixed(1)) < 60) {
+    return labels.seconds((ms / SECOND).toFixed(1))
+  }
+  ms = Math.max(ms, MINUTE)
   const minutes = Math.floor(ms / MINUTE)
   if (ms < HOUR) return labels.minutes(minutes, Math.floor((ms % MINUTE) / SECOND))
   const hours = Math.floor(ms / HOUR)

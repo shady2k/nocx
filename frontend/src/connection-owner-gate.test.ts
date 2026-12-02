@@ -316,13 +316,17 @@ describe('ADR-ba6xet1b — the renderer decides no connection fact', () => {
 describe('ADR-ba6xet1b — the production config carries the tested block', () => {
   const files = ['src/**/*.{ts,tsx}']
 
+  const isOwnerBlock = (b: (typeof productionConfig)[number]) =>
+    JSON.stringify(b.files) === JSON.stringify(files) &&
+    b.rules?.['nocx/no-connection-open'] !== undefined
+
   it('wires the block into the exported config', () => {
-    const wired = productionConfig.filter((b) => JSON.stringify(b.files) === JSON.stringify(files))
+    const wired = productionConfig.filter(isOwnerBlock)
     expect(wired).toHaveLength(1)
   })
 
   it('keeps the wired rules identical to the block under test (no drift, no weakening)', () => {
-    const wired = productionConfig.find((b) => JSON.stringify(b.files) === JSON.stringify(files))
+    const wired = productionConfig.find(isOwnerBlock)
     const fragment = connectionOwnerBlocks.find(
       (b) => JSON.stringify(b.files) === JSON.stringify(files),
     )

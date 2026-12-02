@@ -161,6 +161,25 @@ describe('Duration formatter single-owner rule (ALX-2542) — fixtures fire', ()
     expect(text).toContain('.toFixed(...)')
   })
 
+  it('rejects JSX, local aliases and formatter methods without flagging unrelated translated values', () => {
+    const filename = resolve(FRONTEND_ROOT, 'src/connection/__gate_fixture__.tsx')
+    const verify = (source: string) =>
+      linter.verify(source, durationFormatterBlocks as Linter.FlatConfig[], { filename })
+    for (const source of [
+      'const x = <span>{(elapsed / 1000).toFixed(1)} s</span>',
+      'const n = (elapsed / 1000).toFixed(1); const x = `${n} s`',
+      'const x = { formatDuration(ms: number) { return ms } }',
+    ])
+      expect(
+        verify(source).filter((m) => m.ruleId === 'nocx/no-custom-duration-formatter'),
+      ).toHaveLength(1)
+    expect(
+      verify(
+        "t('api.rateAndWindow', '{percent}% over {window} s', { percent: share.toFixed(1), window: 60 })",
+      ),
+    ).toEqual([])
+  })
+
   it('allows the canonical owner (src/ui/format-time.ts) and test files', () => {
     expect(lintDurationFixture('duration-custom-formatter.ts', 'src/ui/format-time.ts')).toEqual([])
     expect(

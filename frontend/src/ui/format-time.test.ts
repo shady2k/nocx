@@ -92,6 +92,16 @@ describe('compact elapsed time (formatElapsed)', () => {
   })
 })
 
+describe('elapsed rounding boundaries', () => {
+  it('switches units when rounding reaches the next unit', () => {
+    expect(formatElapsed(999.4)).toBe('999ms')
+    expect(formatElapsed(999.5)).toBe('1.0s')
+    expect(formatElapsed(59_949)).toBe('59.9s')
+    expect(formatElapsed(59_999)).toBe('1m 0s')
+    expect(formatElapsed(60_000)).toBe('1m 0s')
+  })
+})
+
 describe('exact milliseconds and stopwatch clock', () => {
   it('formats rounded exact milliseconds for hover titles', () => {
     expect(formatExactMs(0)).toBe('0ms')

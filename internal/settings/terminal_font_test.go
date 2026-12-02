@@ -8,9 +8,25 @@ import (
 )
 
 func TestTerminalFont_SelectionSurvivesReloadAndRejectsUnknownFaces(t *testing.T) {
+	for _, family := range []string{"nordwand-mono", "openmono"} {
+		t.Run(family, func(t *testing.T) {
+			testTerminalFontSelection(t, family)
+		})
+	}
+}
+
+func testTerminalFontSelection(t *testing.T, family string) {
+	t.Helper()
 	doc := &fakeDoc{}
 	reg := settings.New(doc, &fakeSecretStore{})
-	if err := reg.ApplyValues(map[string]any{"terminal.fontFamily": "nordwand-mono"}); err != nil {
+	defaults, err := reg.GetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := defaults.Values["terminal.fontFamily"]; got != "system" {
+		t.Fatalf("default font = %v, want system", got)
+	}
+	if err := reg.ApplyValues(map[string]any{"terminal.fontFamily": family}); err != nil {
 		t.Fatal(err)
 	}
 	reloaded := settings.New(doc, &fakeSecretStore{})
@@ -18,8 +34,8 @@ func TestTerminalFont_SelectionSurvivesReloadAndRejectsUnknownFaces(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.Values["terminal.fontFamily"]; got != "nordwand-mono" {
-		t.Fatalf("font after reload = %v, want nordwand-mono", got)
+	if got := snapshot.Values["terminal.fontFamily"]; got != family {
+		t.Fatalf("font after reload = %v, want %s", got, family)
 	}
 	if applyErr := reloaded.ApplyValues(map[string]any{"terminal.fontFamily": "missing-font"}); !errors.Is(applyErr, settings.ErrValidation) {
 		t.Fatalf("unknown font: %v, want validation error", applyErr)
@@ -28,7 +44,7 @@ func TestTerminalFont_SelectionSurvivesReloadAndRejectsUnknownFaces(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.Values["terminal.fontFamily"]; got != "nordwand-mono" {
+	if got := snapshot.Values["terminal.fontFamily"]; got != family {
 		t.Fatalf("refused font changed selection to %v", got)
 	}
 	if applyErr := reloaded.ApplyValues(map[string]any{"terminal.fontFamily": "system"}); applyErr != nil {

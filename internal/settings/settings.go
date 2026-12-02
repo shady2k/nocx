@@ -1298,12 +1298,13 @@ var TerminalFontFamily = MustRegisterSelect(SelectSpec{
 	Key:         "terminal.fontFamily",
 	Section:     "Terminal",
 	Label:       "Font family",
-	Description: "The monospace font for terminal output and the command editor. Nordwand Mono is bundled and works offline; System default uses the theme's original font stack.",
+	Description: "The monospace font for terminal output and the command editor. Nordwand Mono and OpenMono are bundled and work offline. System default uses the theme's original font stack.",
 	DataClass:   PublicConfig,
 	Default:     "system",
 	Options: []SelectOption{
 		{Value: "system", Label: "System default"},
 		{Value: "nordwand-mono", Label: "Nordwand Mono"},
+		{Value: "openmono", Label: "OpenMono"},
 	},
 })
 

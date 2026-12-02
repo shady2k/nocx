@@ -119,9 +119,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     "How many lines of output the live terminal keeps above the current screen. Pruning happens in whole pages (about 400 KB each), so the terminal usually keeps somewhat more than this — by dozens of lines, sometimes a hundred. Heavily styled output keeps fewer, because the emulator's internal memory ceiling is reached first. Lowering the value prunes live scrollback immediately. Set to 0 for no live scrollback; output remains available to durable capture.",
   'settings.terminal.fontFamily.label': 'Font family',
   'settings.terminal.fontFamily.description':
-    "The monospace font for terminal output and the command editor. Nordwand Mono is bundled and works offline; System default uses the theme's original font stack.",
+    "The monospace font for terminal output and the command editor. Nordwand Mono and OpenMono are bundled and work offline. System default uses the theme's original font stack.",
   'settings.terminal.fontFamily.option.system': 'System default',
   'settings.terminal.fontFamily.option.nordwand-mono': 'Nordwand Mono',
+  'settings.terminal.fontFamily.option.openmono': 'OpenMono',
+  'settings.terminal.fontFamily.loadFailed':
+    'Could not load {family}. The terminal is still using its previous font.',
   'settings.pets.enabled.label': 'Keep a pet',
   'settings.pets.enabled.description':
     'A small animal lives on the top edges of your finished command blocks and reacts to how each command turned out. It cannot be clicked, never takes focus, and covers nothing you can interact with.',

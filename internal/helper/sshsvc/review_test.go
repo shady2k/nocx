@@ -95,12 +95,18 @@ func TestTheGraceBoundaryIsNotCrossedEarly(t *testing.T) {
 	waittest.WaitFor(t, "the connection to read stalled", func() bool {
 		return lastState(holder.States()).Kind == hostconn.Stalled
 	})
-	// The look answers (a new connection passes) and the grace starts there.
-	waittest.WaitFor(t, "the host to answer a look-only dial", func() bool { return f.connections() >= 2 })
+	// A server accept precedes the supervisor processing the answer. Wait for
+	// the supervisor's own evidence before measuring the grace period.
+	waittest.WaitFor(t, "the supervisor to record the answered look", func() bool {
+		for _, facts := range stand.carrier.ConnectionFacts() {
+			if facts.State.Kind == hostconn.Stalled && facts.LookAnswered {
+				return true
+			}
+		}
+		return false
+	})
 
-	// One second before the grace, measured from the look's own answer: not
-	// closed. The answer was processed at some reading inside this second, so
-	// the assertion is a lower bound and cannot race the policy.
+	// One second before the grace, measured from the recorded look: not closed.
 	clock.Advance(hostconn.LookGrace - time.Second)
 	if holder.Lost() {
 		t.Fatal("the connection was closed before the thirty-second grace elapsed")

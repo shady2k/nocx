@@ -203,21 +203,27 @@ func TestABlackholedConnectionReadsStalledWithinThirtySeconds(t *testing.T) {
 	// swallowed; that switch is for a connection that is simply gone.
 	proxy.SilenceEstablished()
 	stalledAt := clock.Now()
-	waittest.WaitForDetail(t, "the stalled observation",
-		func() string { return eventsDetail(log.all()) },
-		func() bool {
-			if _, ok := log.find(proto.ConnectionStalled); ok {
+	clock.Advance(hostconn.ProbeInterval)
+	waittest.WaitFor(t, "the probe to be held", func() bool { return proxy.HeldChunks() > 0 })
+	clock.Advance(hostconn.ProbeDeadline)
+	waittest.WaitFor(t, "the supervisor to report stalled", func() bool {
+		for _, facts := range stand.carrier.ConnectionFacts() {
+			if facts.State.Kind == hostconn.Stalled {
 				return true
 			}
-			// ONE SECOND AT A TIME, so the reading the assertion below takes is
-			// the policy's and not the poll's: a fifteen-second leap would
-			// charge the test for its own granularity.
-			clock.Advance(time.Second)
-			return false
-		})
+		}
+		return false
+	})
 	if elapsed := time.Duration(clock.Now() - stalledAt); elapsed > 30*time.Second {
 		t.Fatalf("stalled after %v of simulated time, want within 30s", elapsed)
 	}
+	// Notification delivery is asynchronous; it must not advance the clock.
+	waittest.WaitForDetail(t, "the stalled observation",
+		func() string { return eventsDetail(log.all()) },
+		func() bool {
+			_, ok := log.find(proto.ConnectionStalled)
+			return ok
+		})
 	stalled, _ := log.find(proto.ConnectionStalled)
 	if stalled.PlainShells != 1 {
 		t.Fatalf("stalled says plainShells=%d, want 1: closing it would end this shell", stalled.PlainShells)

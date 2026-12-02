@@ -12,6 +12,7 @@ import (
 	"github.com/shady2k/nocx/internal/harness/fakeagent/protocol"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/session"
 )
@@ -31,6 +32,11 @@ func newLifecycleLedgerEnv(t *testing.T, withStore bool) (*lifecycleTestEnv, *li
 // env.
 func newLifecycleLedgerEnvWithStore(t *testing.T, db content.ContentDB, extra ...WSServerOption) (*lifecycleTestEnv, *lifecyclepub.Publisher, lifecycle.LaneID, lifecycle.DomainHandle, string, content.ContentDB) {
 	t.Helper()
+	return newLifecycleLedgerEnvWithSetup(t, db, nil, extra...)
+}
+
+func newLifecycleLedgerEnvWithSetup(t *testing.T, db content.ContentDB, setup func(*WSServer), extra ...WSServerOption) (*lifecycleTestEnv, *lifecyclepub.Publisher, lifecycle.LaneID, lifecycle.DomainHandle, string, content.ContentDB) {
+	t.Helper()
 	if db != nil {
 		if _, err := db.Layout().CreateWorkspace(context.Background(),
 			content.Workspace{ID: "ws-lifecycle", Name: "lifecycle"},
@@ -42,7 +48,7 @@ func newLifecycleLedgerEnvWithStore(t *testing.T, db content.ContentDB, extra ..
 	kernel := lifecycle.New(lifecycle.Options{})
 	pub := lifecyclepub.New(kernel)
 	opts := append([]WSServerOption{WithContentDB(db), WithLifecyclePublisher(pub)}, extra...)
-	e := newLifecycleTestEnv(t, opts...)
+	e := newLifecycleTestEnvWithSetup(t, newRegWithStub(log.NewSlogAdapter(nil)), setup, opts...)
 	pub.SetEmitter(e.ws)
 	sid := openLifecycleLedgerSession(t, e, "01930000-0000-7000-8000-0000000000a1")
 	const lane = lifecycle.LaneID("lane-lifecycle")

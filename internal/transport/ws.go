@@ -4955,12 +4955,18 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 
 	var restored *sessionWireRef
 	var paneSubscriber *wsConn
-	if parking != nil {
-		s.paneMu.Lock()
-	}
+	cause, status := sess.ExitOutcome()
+	// The close handler takes the same fence before trying to claim the
+	// session. Publish the receipt before it can see the retired registry
+	// entry, and release the fence before the helper round trip.
+	s.paneMu.Lock()
 	finish := s.retireExitedSession(rx, sess)
+	if finish != nil && cause == session.ExitExited {
+		if _, state := rx.getSubscriber(); state != nil {
+			state.retireIfSame(sess, true)
+		}
+	}
 	if parking != nil {
-		cause, _ := sess.ExitOutcome()
 		cancel := parking.cancelOpen
 		cancelled := cancel != nil && cancel.remote == refOf(sess)
 		if !s.stopping() {
@@ -4974,8 +4980,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 			parking.cancelOpen = nil
 			close(cancel.done)
 		}
-		s.paneMu.Unlock()
 	}
+	s.paneMu.Unlock()
 	if finish != nil {
 		_ = finish()
 	}
@@ -5005,7 +5011,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// the local attachment and admissions while keeping a far-helper carrier
 	// registered so a reconnect can ask the helper whether the shell survived
 	// (design §5.4, C16).
-	cause, status := sess.ExitOutcome()
 	requested := rx.closeRequested.Swap(false)
 	shutdown := s.stopping()
 

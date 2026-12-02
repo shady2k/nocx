@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
@@ -15,6 +17,18 @@ type failingEndChannel struct{ *exitEndableChannel }
 
 func (c *failingEndChannel) EndSession(context.Context) error {
 	return errors.New("helper termination refused")
+}
+
+type gatedNaturalEndChannel struct {
+	*exitEndableChannel
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *gatedNaturalEndChannel) EndSession(ctx context.Context) error {
+	close(c.started)
+	<-c.release
+	return c.exitEndableChannel.EndSession(ctx)
 }
 
 type hostedCloseOpener struct {
@@ -61,7 +75,7 @@ func TestCloseReportsHelperTerminationFailureAfterCleanup(t *testing.T) {
 func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
-	ch := newExitEndableChannel()
+	ch := &gatedNaturalEndChannel{newExitEndableChannel(), make(chan struct{}), make(chan struct{})}
 	ws := NewWSServer(logger, reg, WithHelperSessionOpener(hostedCloseOpener{reg: reg, ch: ch}))
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -71,6 +85,8 @@ func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Close() })
 	other := connectWS(t, ws)
 	t.Cleanup(func() { _ = other.Close() })
+	release := sync.OnceFunc(func() { close(ch.release) })
+	t.Cleanup(release)
 
 	opened := jsonrpcCall(t, owner, "open", map[string]any{"cols": 80, "rows": 24, "paneId": helperOpenPane})
 	var result struct {
@@ -79,6 +95,31 @@ func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
 	decodeJSONRPCResult(t, opened, &result)
 	awaitSubscriber(t, ws, session.ID(result.SessionID))
 	ch.exitAt(&fakeHelperExitStatus{code: 7})
+	select {
+	case <-ch.started:
+	case <-t.Context().Done():
+		t.Fatal("test cancelled before the helper received EndSession")
+	case <-time.After(wantWithin):
+		t.Fatal("the helper did not receive EndSession")
+	}
+	params := map[string]any{"sessionId": result.SessionID}
+	schema := loadSchema(t, "close.schema.json")
+	assertClosed := func(id int) {
+		t.Helper()
+		response := jsonrpcCallWithID(t, owner, "close", params, id)
+		var answer jsonrpcResponse
+		if err := json.Unmarshal(response, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Error != nil {
+			t.Fatalf("the owner could not close its exited session: %+v", answer.Error)
+		}
+		validateJSON(t, schema, answer.Result, "close after natural exit")
+	}
+	// The registry has retired the session and the helper still holds
+	// teardown, so the renderer has yet to receive the exit notification.
+	assertClosed(2)
+	release()
 	var notice exitNotificationParams
 	if err := json.Unmarshal(readNotification(t, owner, "exit", wantWithin), &notice); err != nil {
 		t.Fatal(err)
@@ -86,7 +127,6 @@ func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
 	if notice.SessionID != result.SessionID || notice.Cause != "exited" {
 		t.Fatalf("exit = %+v, want natural exit of %s", notice, result.SessionID)
 	}
-	params := map[string]any{"sessionId": result.SessionID}
 	assertInvalidParams := func(response []byte) {
 		t.Helper()
 		var answer jsonrpcResponse
@@ -100,18 +140,7 @@ func TestCloseAfterNaturalExitOverTheWire(t *testing.T) {
 	assertInvalidParams(jsonrpcCall(t, other, "close", params))
 	assertInvalidParams(jsonrpcCall(t, owner, "close", map[string]any{"sessionId": "ffffffffffffffffffffffffffffffff"}))
 	assertInvalidParams(jsonrpcCall(t, owner, "close", map[string]any{"sessionId": result.SessionID, "restoreLocal": true}))
-	schema := loadSchema(t, "close.schema.json")
-	for id := 2; id <= 3; id++ {
-		response := jsonrpcCallWithID(t, owner, "close", params, id)
-		var answer jsonrpcResponse
-		if err := json.Unmarshal(response, &answer); err != nil {
-			t.Fatal(err)
-		}
-		if answer.Error != nil {
-			t.Fatalf("the owner could not close its exited session: %+v", answer.Error)
-		}
-		validateJSON(t, schema, answer.Result, "close after natural exit")
-	}
+	assertClosed(3)
 }
 
 func TestCloseResultDTOConformsToContract(t *testing.T) {

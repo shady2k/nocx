@@ -642,15 +642,44 @@ func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
 // is not a key this connection has.
 func securityKeyIdentity(identities []string) bool {
 	for _, identity := range identities {
-		name := strings.TrimSuffix(path.Base(identity), ".pub")
-		if !strings.HasSuffix(name, "_sk") {
+		if !isSecurityKeyPath(identity) {
 			continue
 		}
-		if _, err := os.Stat(identity); err == nil {
+		if identityFileExists(identity) {
 			return true
 		}
 	}
 	return false
+}
+
+// hasNonSecurityKeyIdentity reports whether any non-security-key identity file
+// in the list exists on disk. When OpenSSH only supplied its built-in defaults
+// and the machine holds a regular key alongside a default *_sk file, our
+// native transport can authenticate with the regular key instead of forcing
+// Plain SSH.
+func hasNonSecurityKeyIdentity(identities []string) bool {
+	for _, identity := range identities {
+		if isSecurityKeyPath(identity) {
+			continue
+		}
+		if identityFileExists(identity) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSecurityKeyPath(identity string) bool {
+	name := strings.TrimSuffix(path.Base(identity), ".pub")
+	return strings.HasSuffix(name, "_sk")
+}
+
+func identityFileExists(identity string) bool {
+	if identity == "" {
+		return false
+	}
+	info, err := os.Stat(identity)
+	return err == nil && !info.IsDir()
 }
 
 type oracleQuery struct {
@@ -757,15 +786,36 @@ func usesVaultCredential(opts profile.SSHProfileOptions) bool {
 	return opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != ""
 }
 
+// profileUsesNonSecurityKeyAuth reports whether the profile's own options
+// authenticate without relying on OpenSSH's default identity files (or name a
+// non-security-key identity file of their own).
+func profileUsesNonSecurityKeyAuth(opts profile.SSHProfileOptions) bool {
+	if opts.KeyPath != "" && isSecurityKeyPath(opts.KeyPath) {
+		return false
+	}
+	if usesVaultCredential(opts) || opts.KeyPath != "" {
+		return true
+	}
+	switch opts.Auth {
+	case profile.AuthPassword, profile.AuthAgent, profile.AuthKeyboardInteractive:
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOptions) PlainReason {
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
 	}
 	reason := plainRefusal(hc, hc.IdentityFiles)
-	if reason == PlainReasonSecurityKey && usesVaultCredential(opts) {
-		// Vault profiles keep their own credentials when OpenSSH merely
-		// filled in its defaults. Keep the full list for identities-only
-		// and the native authentication ladder downstream.
+	if reason == PlainReasonSecurityKey && (profileUsesNonSecurityKeyAuth(opts) || hasNonSecurityKeyIdentity(hc.IdentityFiles)) {
+		// OpenSSH fills in its built-in identity defaults (including id_*_sk)
+		// whenever no IdentityFile applies. When the profile declares its own
+		// non-SK auth or a regular identity file exists on disk, only an
+		// explicitly configured security key should force Plain SSH. Keep the
+		// full list for identities-only and the native authentication ladder
+		// downstream.
 		if configured, err := hc.ConfiguredIdentityFiles(r.open.ctx); err == nil {
 			reason = plainRefusal(hc, configured)
 		}

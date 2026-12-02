@@ -1354,3 +1354,328 @@ func TestTypedSSHExplicitJumpOverridesMatchedProfileRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultOpenSSHSecurityKeyDoesNotForcePlainSSH(t *testing.T) {
+	sshBin, lookupErr := exec.LookPath("ssh")
+	if lookupErr != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	logger := log.NewSlogAdapter(nil)
+
+	// Confirm the local OpenSSH binary actually emits a default *_sk identity
+	// file when no IdentityFile directive applies.
+	probeHome := t.TempDir()
+	t.Setenv("HOME", probeHome)
+	probeDir := filepath.Join(probeHome, ".ssh")
+	if err := os.Mkdir(probeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probeDir, "id_ed25519_sk"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probeConfig := filepath.Join(probeDir, "config")
+	if err := os.WriteFile(probeConfig, []byte("Host fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := ssh.NewSSHConfigResolver(logger, probeConfig, sshBin).ResolveConfig(t.Context(), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !securityKeyIdentity(defaults.IdentityFiles) {
+		t.Skip("this OpenSSH does not list the default security key")
+	}
+
+	probeFailure := filepath.Join(probeHome, "ssh-probe-failure")
+	t.Setenv("NOCX_TEST_OPENSSH", sshBin)
+	//nolint:gosec // The probe must be executable by the test user in its private directory.
+	if err := os.WriteFile(probeFailure, []byte(`#!/bin/sh
+if [ "$1" = "-o" ] && [ "$2" = "IdentityFile=none" ]; then
+  exit 255
+fi
+exec "$NOCX_TEST_OPENSSH" "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	type requestMode int
+	const (
+		reqSaved requestMode = iota
+		reqQuickConnect
+		reqAdHoc
+		reqTyped
+	)
+
+	authPtr := func(m profile.AuthMode) *profile.AuthMode { return &m }
+
+	for _, tc := range []struct {
+		name           string
+		mode           requestMode
+		host           string
+		regularKey     bool
+		regularKeyDir  bool
+		customKey      bool
+		customSK       bool
+		missingCustom  bool
+		profileKeyPath string // "custom" | "custom_sk" | "missing"
+		profileAuth    *profile.AuthMode
+		typedOptions   []string
+		config         string
+		probeFails     bool
+		wantPlain      PlainReason
+	}{
+		{
+			name:       "saved profile without vault keeps native ssh when id_ed25519 exists alongside id_ed25519_sk",
+			mode:       reqSaved,
+			regularKey: true,
+		},
+		{
+			name:       "ad-hoc quick connect keeps native ssh when id_ed25519 exists alongside id_ed25519_sk",
+			mode:       reqAdHoc,
+			regularKey: true,
+		},
+		{
+			name:       "quick connect matching saved profile keeps native ssh when id_ed25519 exists",
+			mode:       reqQuickConnect,
+			regularKey: true,
+		},
+		{
+			name:       "typed ssh matching saved profile keeps native ssh when id_ed25519 exists",
+			mode:       reqTyped,
+			regularKey: true,
+		},
+		{
+			name:           "saved profile with custom key path keeps native ssh when only default sk exists",
+			mode:           reqSaved,
+			customKey:      true,
+			profileKeyPath: "custom",
+		},
+		{
+			name:           "quick connect matching profile with custom key path keeps native ssh when only default sk exists",
+			mode:           reqQuickConnect,
+			customKey:      true,
+			profileKeyPath: "custom",
+		},
+		{
+			name:           "saved profile with missing non-sk key path keeps native ssh when only default sk exists",
+			mode:           reqSaved,
+			missingCustom:  true,
+			profileKeyPath: "missing",
+		},
+		{
+			name:        "saved profile with password auth keeps native ssh when only default sk exists",
+			mode:        reqSaved,
+			profileAuth: authPtr(profile.AuthPassword),
+		},
+		{
+			name:        "quick connect matching profile with password auth keeps native ssh when only default sk exists",
+			mode:        reqQuickConnect,
+			profileAuth: authPtr(profile.AuthPassword),
+		},
+		{
+			name:        "saved profile with agent auth keeps native ssh when only default sk exists",
+			mode:        reqSaved,
+			profileAuth: authPtr(profile.AuthAgent),
+		},
+		{
+			name:        "saved profile with keyboard-interactive auth keeps native ssh when only default sk exists",
+			mode:        reqSaved,
+			profileAuth: authPtr(profile.AuthKeyboardInteractive),
+		},
+		{
+			name:      "explicit regular IdentityFile in ssh config keeps native ssh when only default sk exists",
+			mode:      reqSaved,
+			customKey: true,
+			config:    "  IdentityFile ~/.ssh/custom_ed25519\n",
+		},
+		{
+			name:       "explicit sk IdentityFile under another host does not affect this host",
+			mode:       reqSaved,
+			regularKey: true,
+			config:     "Host other\n  IdentityFile ~/.ssh/id_ed25519_sk\n",
+		},
+		{
+			name:       "forward directive still forces plain ssh with typed-option instead of sk-identity-file",
+			mode:       reqSaved,
+			regularKey: true,
+			config:     "  ForwardX11 yes\n",
+			wantPlain:  PlainReasonTypedOption,
+		},
+		{
+			name:      "only default sk key on disk with no profile auth still falls back to plain ssh",
+			mode:      reqSaved,
+			wantPlain: PlainReasonSecurityKey,
+		},
+		{
+			name:        "only default sk key on disk with publicKey auth and no keyPath still falls back to plain ssh",
+			mode:        reqSaved,
+			profileAuth: authPtr(profile.AuthPublicKey),
+			wantPlain:   PlainReasonSecurityKey,
+		},
+		{
+			name:      "ad-hoc quick connect with only default sk key on disk still falls back to plain ssh",
+			mode:      reqAdHoc,
+			wantPlain: PlainReasonSecurityKey,
+		},
+		{
+			name:          "directory at id_ed25519 does not count as a regular key",
+			mode:          reqSaved,
+			regularKeyDir: true,
+			wantPlain:     PlainReasonSecurityKey,
+		},
+		{
+			name:       "explicit sk IdentityFile in host config still forces plain ssh even with id_ed25519 on disk",
+			mode:       reqSaved,
+			regularKey: true,
+			config:     "  IdentityFile ~/.ssh/id_ed25519_sk\n",
+			wantPlain:  PlainReasonSecurityKey,
+		},
+		{
+			name:        "explicit sk IdentityFile in host config still forces plain ssh even with agent auth",
+			mode:        reqSaved,
+			profileAuth: authPtr(profile.AuthAgent),
+			config:      "  IdentityFile ~/.ssh/id_ed25519_sk\n",
+			wantPlain:   PlainReasonSecurityKey,
+		},
+		{
+			name:           "saved profile with sk key path still forces plain ssh even with id_ed25519 on disk",
+			mode:           reqSaved,
+			regularKey:     true,
+			customSK:       true,
+			profileKeyPath: "custom_sk",
+			wantPlain:      PlainReasonSecurityKey,
+		},
+		{
+			name:         "typed ssh with explicit sk -i still forces plain ssh even with id_ed25519 on disk",
+			mode:         reqTyped,
+			regularKey:   true,
+			customSK:     true,
+			typedOptions: []string{"-i{{custom_sk}}"},
+			wantPlain:    PlainReasonSecurityKey,
+		},
+		{
+			name:       "probe failure falls back safely to plain ssh",
+			mode:       reqSaved,
+			regularKey: true,
+			probeFails: true,
+			wantPlain:  PlainReasonSecurityKey,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			sshDir := filepath.Join(home, ".ssh")
+			if err := os.Mkdir(sshDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sshDir, "id_ed25519_sk"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.regularKey {
+				if err := os.WriteFile(filepath.Join(sshDir, "id_ed25519"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.regularKeyDir {
+				if err := os.Mkdir(filepath.Join(sshDir, "id_ed25519"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			customPath := filepath.Join(sshDir, "custom_ed25519")
+			if tc.customKey {
+				if err := os.WriteFile(customPath, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			customSKPath := filepath.Join(sshDir, "custom_ed25519_sk")
+			if tc.customSK {
+				if err := os.WriteFile(customSKPath, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			configPath := filepath.Join(sshDir, "config")
+			configBody := "Host fixture\n  HostName fixture.example\n" + tc.config
+			if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			host := tc.host
+			if host == "" {
+				host = "fixture"
+			}
+			ps := newStubProfileStore()
+			var profID string
+			if tc.mode != reqAdHoc {
+				opts := profile.StoredSSHProfileOptions{
+					Host: host,
+					Auth: tc.profileAuth,
+				}
+				switch tc.profileKeyPath {
+				case "custom":
+					opts.KeyPath = str(customPath)
+				case "custom_sk":
+					opts.KeyPath = str(customSKPath)
+				case "missing":
+					opts.KeyPath = str(filepath.Join(sshDir, "missing_ed25519"))
+				}
+				profID = savedProfile(t, ps, profile.SSHProfile{
+					Base:    profile.Base{ID: "saved", Name: "Saved"},
+					Options: opts,
+				})
+			}
+
+			binary := sshBin
+			if tc.mode == reqTyped {
+				// Typed ResolveArgv invokes ssh without -F, which would read
+				// the host's /etc/ssh/ssh_config and pw_dir/.ssh/config. Pin
+				// -F to the test's isolated config so OpenSSH defaults stay
+				// hermetic across environments.
+				isolatedSSH := filepath.Join(home, "ssh-isolated")
+				t.Setenv("NOCX_TEST_SSH_CONFIG", configPath)
+				//nolint:gosec // The wrapper is executable only by the test user.
+				if writeErr := os.WriteFile(isolatedSSH, []byte(`#!/bin/sh
+exec "$NOCX_TEST_OPENSSH" -F "$NOCX_TEST_SSH_CONFIG" "$@"
+`), 0o700); writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				binary = isolatedSSH
+			}
+			if tc.probeFails {
+				binary = probeFailure
+			}
+			r := NewResolver(ps, ps, newStubSecretStore(),
+				WithConfigResolver(ssh.NewSSHConfigResolver(logger, configPath, binary)))
+
+			var req Request
+			switch tc.mode {
+			case reqSaved:
+				req = Request{ProfileID: profID}
+			case reqQuickConnect, reqAdHoc:
+				req = Request{Destination: &Destination{Host: host}}
+			case reqTyped:
+				opts := make([]string, len(tc.typedOptions))
+				for i, opt := range tc.typedOptions {
+					opts[i] = strings.ReplaceAll(opt, "{{custom_sk}}", customSKPath)
+				}
+				req = Request{Typed: &TypedPlan{
+					Destination: Destination{Host: host},
+					Options:     opts,
+				}}
+			}
+
+			answer, err := r.ResolveConnection(t.Context(), req)
+			if err != nil {
+				t.Fatalf("ResolveConnection: %v", err)
+			}
+			if tc.wantPlain != "" {
+				if answer.Carrier != CarrierPlain || answer.Reason != tc.wantPlain || answer.Config != nil {
+					t.Fatalf("ResolveConnection = %+v; want Plain SSH reason %q", answer, tc.wantPlain)
+				}
+				return
+			}
+			if answer.Carrier != CarrierOurs || answer.Reason != "" || answer.Plain != nil || answer.Config == nil {
+				t.Fatalf("ResolveConnection = %+v; want native SSH (CarrierOurs)", answer)
+			}
+		})
+	}
+}

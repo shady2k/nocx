@@ -257,7 +257,7 @@ package coordinator
 // Version 59 lets sessions.live retry one legacy-helper close and acknowledge
 // the cause for the exact session that ended.
 // Version 60 aligns the sessions.live params schema with its null handling.
-const ProtocolVersion = 60
+const ProtocolVersion = 61
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

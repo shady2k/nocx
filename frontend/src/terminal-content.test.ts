@@ -27207,6 +27207,216 @@ describe('a pane whose session will not start', () => {
   })
 })
 
+// ═══════════════════════════════════════════════════════════════════════════
+// A recovered pane takes the same gestures as any other (nocx-61bl1)
+// ═══════════════════════════════════════════════════════════════════════════
+// The first bind failing used to take `mount()` out at its `catch`, before any
+// of its post-bind wiring ran — and Retry then bound a session without ever
+// running it. The recovered terminal looked alive and was deaf: a click on the
+// grid did not take the keyboard, ⌘/Ctrl+Enter summoned nothing, and a block's
+// right-click opened no menu. Asserted through the gestures a person makes,
+// because the wiring itself is invisible: every one of these passed on the
+// broken product when the test read the pane's fields instead of using it.
+describe('a pane recovered by Retry takes the same gestures as any other', () => {
+  const cardOf = (root: ParentNode): HTMLElement | null =>
+    root.querySelector('[data-testid="pane-start-error"]')
+
+  /** The product's own path: a first open that fails, then the card's Retry
+   *  binding the replacement. */
+  async function mountFailedThenRecovered() {
+    const client = makeClient()
+    const replacement = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockResolvedValue(replacement)
+    const mounted = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    const retry = [...cardOf(mounted.tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Retry',
+    )
+    expect(retry).toBeDefined()
+    // The fixture's `lifecycleHandler` reads the FIRST `lifecycle.changed`
+    // subscription ever recorded, and the failed bind's listener is not the
+    // one a recovered pane hears through — a fact delivered to it changes
+    // nothing. Forgetting the dead subscription leaves the retry's own as the
+    // one every later helper finds. (Delivering through the wrong listener was
+    // this test's first draft: the chord looked unclaimed because the pane
+    // never learned a command was running.)
+    client.dispatcher.subscribe.mockClear()
+    retry!.click()
+    await vi.waitFor(() => expect(sessionOf(mounted.content).sessionId).toBe(replacement.sessionId))
+    mounted.content.setVisible(true)
+    return { ...mounted, client }
+  }
+
+  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const live = scrollbackFor(content).mountTarget
+      live.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+      )
+      await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('claims ⌘/Ctrl+Enter for the assistant instead of typing it into the program', async () => {
+    const { client, content, ed, teardown } = await mountFailedThenRecovered()
+    try {
+      // A command has to be RUNNING for the chord to mean "ask the assistant
+      // about it" — the gesture's own premise, stated here rather than
+      // assumed, because a chord that refuses for the wrong reason would
+      // still preventDefault and pass a weaker assertion.
+      //
+      const lifecycle = lifecycleHandler(client, sessionOf(content).sessionId)
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-recovered', state: 'open', origin: 'shell', command: 'sleep 5' },
+      })
+      expect(ed.isVisible).toBe(false)
+      const chord = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      sessionOf(content).intent.mockClear()
+      document.dispatchEvent(chord)
+      // CLAIMED: the pane answers the chord itself. The summon it starts then
+      // waits on the assistant, which this stand has none of — what this test
+      // is about is the listener the recovered pane used to be missing, so the
+      // assertion stops at the claim rather than at somebody's model.
+      expect(chord.defaultPrevented, 'the chord belongs to the pane').toBe(true)
+      // AND NOT PASSED ON: an unconsumed ⌘Enter becomes a CR in whatever is
+      // running, which is the failure a person would see as "the assistant
+      // ate my Enter".
+      expect(sessionOf(content).intent).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('opens a block’s own menu on a right-click inside it', async () => {
+    const { content, teardown } = await mountFailedThenRecovered()
+    try {
+      const scrollback = scrollbackFor(content)
+      const block = createCommandBlock(
+        'command',
+        1,
+        'echo recovered',
+        '~',
+        '',
+        '<span class="term-line">recovered-output</span>',
+        10,
+        0,
+        'success',
+        () => scrollback.scrollbackInner,
+        () => {},
+        new CommandSnapshotStore(),
+        'shell',
+      )
+      scrollback.scrollbackInner.appendChild(block)
+      block.querySelector('.term-line')!.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 40,
+        }),
+      )
+      const menu = document.querySelector<HTMLElement>('[data-testid="block-actions-menu"]')
+      expect(menu, 'the block’s ⋮ menu, opened by the pointer').not.toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  // A CANCELLED RETRY IS NOT A NEW FAILURE (ADR-8eej3e66 §8), and a retry
+  // that binds nothing must not leave the pane blank: the card hid before the
+  // ask, so the attempt has to put the refusal it had back.
+  it('puts the refusal it had back when the retry is cancelled', async () => {
+    const client = makeClient()
+    const abort = new Error('The operation was aborted')
+    abort.name = 'AbortError'
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(abort)
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(client.openSSHSession).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).not.toBeNull(),
+      )
+      const card = cardOf(tab.pane)!
+      // THE ORIGINAL REFUSAL, not the abort: the person cancelled the open,
+      // they did not discover a second, worse problem.
+      expect(card.querySelector('.ui-status-card')?.getAttribute('data-tone')).toBe('danger')
+      expect(card.textContent ?? '').toContain('host is down')
+      expect(card.textContent ?? '').not.toContain('aborted')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('hands a locked vault to the Unlock dialog instead of a card', async () => {
+    const client = makeClient()
+    const onVaultSealed = vi.fn()
+    client.openSSHSession.mockRejectedValueOnce(new RpcError('host is down', -32603))
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('the vault is locked', -32603, { reason: 'vault-sealed' }),
+    )
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        ssh: { profileId: 'ssh:prod', host: 'web-01' },
+        expectedReady: false,
+        attachToDocument: true,
+        hooks: { onVaultSealed },
+      },
+      client,
+    )
+    try {
+      const retry = [...cardOf(tab.pane)!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Retry',
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(onVaultSealed).toHaveBeenCalledTimes(1))
+      // The card is not the answer to a locked vault: the dialog is, and it
+      // asks for the one thing the person can do.
+      expect(cardOf(tab.pane)?.querySelector('.ui-status-card')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A pane that WALKED onto another machine says so (nocx-1el2h)
+// ═══════════════════════════════════════════════════════════════════════════
+// The composer does not name the machine twice (nocx-ygfkq)
 describe('a first SSH open with no session channel', () => {
   it.each(['before', 'after'] as const)(
     'allows Reconnect and resizes its shell when the offer arrives %s the RPC error',

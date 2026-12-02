@@ -11,6 +11,8 @@ import {
 } from './test-support/panes-fixtures'
 import { ClipboardGate } from './clipboard'
 import { SURFACE_SETTINGS, SINGLETON_SETTINGS } from './settings-content'
+import { frameOf } from './painter/fixtures'
+import type { LayoutReadResult } from './generated/layout.read'
 
 // THE TAB MENU'S DUPLICATE (nocx-ouru5.1.4), as the renderer asks for it.
 //
@@ -41,6 +43,14 @@ function pick(label: string): void {
   )
   if (!row) throw new Error(`no menu row ${label}`)
   row.click()
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((release) => {
+    resolve = release
+  })
+  return { promise, resolve }
 }
 
 describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
@@ -85,6 +95,132 @@ describe("the tab's menu offers Duplicate (nocx-ouru5.1.4)", () => {
     // And the strip draws it: a create the store folded in.
     await vi.waitFor(() => expect(bar.querySelectorAll(TAB)).toHaveLength(2))
     expect(manager.paneCount).toBe(2)
+  })
+
+  it('first draws the copy in the backend order, even when the layout read is superseded', async () => {
+    const layout = makeLayoutStore()
+    const create = layout.backend.createTab.bind(layout.backend)
+    const read = layout.backend.read.bind(layout.backend)
+    const { manager, bar, client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      layout,
+    )
+    manager.newPane()
+    const stripIds = () =>
+      [...bar.querySelectorAll(TAB)].map((row) => row.getAttribute('data-pane-id'))
+    await vi.waitFor(() => expect(stripIds()).toHaveLength(2))
+    const [source, neighbour] = stripIds()
+    // Seed the strip positions the backend would have returned for two tabs.
+    // The duplicate's create answer carries just its own row, now at the
+    // position the neighbour held in the old snapshot.
+    layout.backend.read = async () => {
+      const snapshot = await read()
+      return { ...snapshot, tabs: snapshot.tabs.map((tab, position) => ({ ...tab, position })) }
+    }
+    await layout.store.load()
+    layout.backend.createTab = async (params) => {
+      const made = await create(params)
+      return { ...made, tab: { ...made.tab, position: 1 } }
+    }
+    const setPanel = layout.backend.setTabPanel.bind(layout.backend)
+    layout.backend.setTabPanel = async (...args) => {
+      const { tab } = await setPanel(...args)
+      return { tab: { ...tab, position: 1 } }
+    }
+    const firstRead = deferred<LayoutReadResult>()
+    const latestRead = deferred<LayoutReadResult>()
+    const refreshed = vi
+      .spyOn(layout.backend, 'read')
+      .mockReturnValue(latestRead.promise)
+      .mockReturnValueOnce(firstRead.promise)
+
+    menuLabels(bar.querySelectorAll(TAB)[0])
+    pick('Duplicate')
+    await vi.waitFor(() => expect(refreshed).toHaveBeenCalledTimes(1))
+    const latest = layout.store.load()
+    const snapshot = await read()
+    firstRead.resolve(snapshot)
+    await vi.waitFor(() => expect(client._sessions).toHaveLength(3))
+    expect(stripIds()).toEqual([source, neighbour])
+
+    const [first, second, copy] = snapshot.tabs
+    latestRead.resolve({
+      ...snapshot,
+      tabs: [
+        { ...first, position: 0 },
+        { ...copy, position: 1 },
+        { ...second, position: 2 },
+      ],
+    })
+    await latest
+    await vi.waitFor(() => {
+      const ids = stripIds()
+      expect(ids).toHaveLength(3)
+      expect([ids[0], ids[2]]).toEqual([source, neighbour])
+    })
+  })
+
+  it('uses the clicked pane’s verified directory while its layout write is pending', async () => {
+    const layout = makeLayoutStore()
+    const create = vi.spyOn(layout.backend, 'createTab')
+    const { manager, bar, client } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      layout,
+    )
+    const [source] = layout.backend.rows().panes
+    await layout.store.setPaneCwd(source.id, '/tmp/home')
+    manager.newPane()
+    await vi.waitFor(() => expect(client._sessions).toHaveLength(2))
+    const write = layout.backend.setPaneCwd.bind(layout.backend)
+    const pending = deferred<void>()
+    const persist = vi.spyOn(layout.backend, 'setPaneCwd').mockImplementation(async (id, cwd) => {
+      await pending.promise
+      return write(id, cwd)
+    })
+    try {
+      const rows = Array.from({ length: 24 }, () => [])
+      client._sessions[0].fireScreenFrame(
+        frameOf(
+          1,
+          rows,
+          undefined,
+          { cols: 80, rows: 24 },
+          {
+            bufferKind: 'normal',
+            bufferInstance: '1',
+            baseRow: 0,
+            bracketedPaste: false,
+            mouseTracking: false,
+            pointerShape: null,
+            title: null,
+            cwd: { host: '', path: '/tmp/duplicate-me' },
+          },
+        ),
+      )
+      const row = bar.querySelectorAll(TAB)[0]
+      await vi.waitFor(() =>
+        expect(row.querySelector('.nocx-tab-title')?.textContent).toBe('tmp/duplicate-me'),
+      )
+      expect(persist).toHaveBeenCalledWith(source.id, '/tmp/duplicate-me')
+      expect(layout.store.panes().find((pane) => pane.id === source.id)?.cwd).toBe('/tmp/home')
+      expect(row.getAttribute('aria-selected')).toBe('false')
+
+      menuLabels(row)
+      pick('Duplicate')
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(3))
+      expect(create.mock.calls[2][0]).toMatchObject({
+        afterTabId: source.tabId,
+        firstPane: { cwd: '/tmp/duplicate-me' },
+      })
+    } finally {
+      pending.resolve()
+    }
   })
 
   // A DIRECT-HOST COPY IS THE SAME DESTINATION (nocx-u0yy1). The copy's

@@ -246,7 +246,7 @@ export interface TabStrip {
    *  it, the strip is inert: the next `mount` renders a fresh root, and every
    *  call in between draws nothing. */
   unmount(): void
-  addPane(tab: PaneView): void
+  addPane(tab: PaneView, visible?: boolean): void
   refreshPane(tab: PaneView): void
   removePane(paneId: number): void
   setActive(paneId: number): void
@@ -1344,10 +1344,10 @@ abstract class TabStripBase implements TabStrip {
     }, 0)
   }
 
-  addPane(tab: PaneView): void {
+  addPane(tab: PaneView, visible = true): void {
     if (!this.mounted) return
 
-    this._setPaneViews((prev) => [...prev, tab])
+    if (visible) this._setPaneViews((prev) => [...prev, tab])
     this.refreshPane(tab)
 
     // Link pane to button (aria-labelledby)

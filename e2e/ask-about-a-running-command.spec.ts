@@ -355,6 +355,8 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
       .at(-1)
     if (!held) throw new Error('fake-openai: held final response was not recorded')
     await fake.waitForState(held.id, 'streaming')
+    await expect(page.locator(INPUT)).toBeVisible()
+    await expect(page.locator(INPUT)).toBeFocused()
 
     // 1. THE ANSWER A PERSON READS names what is on the screen of the
     //    command they asked about, before the stream closes.
@@ -397,6 +399,7 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     //    the answer menu emits one agent.cancel; arrived prose survives under
     //    stopped (never failed), the frozen summon closes, and the trapped
     //    command is still running.
+    await page.locator(INPUT).focus()
     await page.keyboard.press('Escape')
     await expect.poll(async () => (await recorded(page)).cancels.length).toBe(1)
     await expect(

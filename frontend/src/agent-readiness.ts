@@ -64,6 +64,12 @@ export class AgentReadiness {
     return false
   }
 
+  /** An Ask can report the last known issue while the backend tries again. */
+  get cachedIssue(): ReturnType<typeof agentStatusLine> {
+    if (this._status?.answering.ready !== false) return null
+    return agentStatusLine(this._status)
+  }
+
   get status(): AgentStatusResult | null {
     return this._status
   }

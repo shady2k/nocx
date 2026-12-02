@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/shady2k/nocx/internal/capability"
 	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/session"
@@ -76,48 +75,22 @@ func (h agentHandlers) handleHarnessStatus(ctx context.Context, req jsonrpcReque
 		chat, err := h.agentChat(ctx, conversation)
 		var model string
 		if err == nil {
-			model, result.Answering.ChatActive, err = h.answeringModel(ctx, chat)
+			model, result.Answering.ChatActive, err = h.answeringChoice(ctx, chat)
 		}
 		if model != "" {
 			result.Answering.Model = &model
+		}
+		var ready agentharness.Readiness
+		if err == nil {
+			ready, err = h.checkAnsweringModel(ctx, model)
 		}
 		if err != nil {
 			reason := "unavailable"
 			if errors.Is(err, profile.ErrRoleModelGone) {
 				reason = "model-gone"
-				// Keep the removed choice visible rather than showing the agent's default.
-				if model == "" && h.configOp != nil {
-					_ = h.configOp.Run(ctx, func(_ context.Context, svc capability.ConfigService) error {
-						assignments, loadErr := svc.ListRoleAssignments()
-						for _, assignment := range assignments {
-							if assignment.Role == profile.RoleAnswering && assignment.AgentID == h.harnessID {
-								result.Answering.Model = &assignment.Model
-								break
-							}
-						}
-						return loadErr
-					})
-				}
-				refuse(reason, fmt.Sprint(err))
-			} else {
-				// Catalogue discovery can fail because the agent is absent or not
-				// configured. Keep its actionable readiness diagnostic in that case.
-				switch ready := h.harness.Readiness(ctx); ready.State {
-				case agentharness.NotInstalled:
-					refuse("not-installed", ready.Message)
-				case agentharness.NotConfigured:
-					refuse("not-configured", ready.Message)
-				default:
-					refuse(reason, fmt.Sprint(err))
-				}
 			}
+			refuse(reason, fmt.Sprint(err))
 		} else {
-			var ready agentharness.Readiness
-			if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
-				ready = checker.ReadinessForModel(ctx, model)
-			} else {
-				ready = h.harness.Readiness(ctx)
-			}
 			switch ready.State {
 			case agentharness.Ready:
 				result.Answering.Ready = true

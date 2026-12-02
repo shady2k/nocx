@@ -28,6 +28,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/credential"
+	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/importer"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/profile"
@@ -2239,7 +2240,8 @@ func (s *WSServer) configSpecs(configGate, configVault control.Admission, config
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 		regResponder(configSub, catalog.OpRolesAssign, params(validateRoleAssignRaw), func(r Responder) handlerFunc {
-			h := roleHandlers{op: configOp, wired: rolesWired, r: r}
+			invalidator, _ := s.agentHarness.(agentharness.ModelAuthInvalidator)
+			h := roleHandlers{op: configOp, wired: rolesWired, r: r, invalidateAuth: invalidator, answeringAgent: s.agentHarnessID}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 

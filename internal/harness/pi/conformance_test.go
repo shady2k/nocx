@@ -138,7 +138,7 @@ func realPiDriver(t *testing.T, s harnesstest.DriverSetup) harnesstest.Fixture {
 		if err := json.Unmarshal([]byte(s.HostConfig), &cfg); err != nil {
 			t.Fatal(err)
 		}
-		return harnesstest.Fixture{Harness: newTestConnector(cfg.DataDir, cfg.Env), Model: "nocx-test/test-model"}
+		return harnesstest.Fixture{Harness: newTestConnector(t, cfg.DataDir, cfg.Env), Model: "nocx-test/test-model"}
 	}
 	gate := make(chan struct{})
 	var release sync.Once
@@ -188,6 +188,7 @@ func realPiDriver(t *testing.T, s harnesstest.DriverSetup) harnesstest.Fixture {
 			return &piCancelToolSession{gate: gatePath}, bridge, nil
 		}}
 		c = NewWithBase(c.dataDir, c.env, base)
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
 	}
 	installPiObserver(t, c, s.Dir)
 	cfg := piHostConfig{c.dataDir, c.env}

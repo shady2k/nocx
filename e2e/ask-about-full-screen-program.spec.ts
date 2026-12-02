@@ -609,6 +609,8 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(chatRequests.length).toBeGreaterThanOrEqual(2)
     const answerRequest = chatRequests.at(-1)!
     await fake.waitForState(answerRequest.id, 'streaming', 15_000)
+    await expect(page.locator(INPUT)).toBeVisible()
+    await expect(page.locator(INPUT)).toBeFocused()
 
     // Open the fixture's probe only after the answer has been accepted and is
     // visibly streaming. It writes DURING after the captured frame exists.
@@ -635,10 +637,8 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(chatRequests[1].body).toContain(INITIAL)
     expect(chatRequests[1].body).not.toContain(DURING)
 
-    // Terminalizing the first answer returns the SAME composer while the TUI
-    // remains active. The pinned frame and first answer stay in the one
-    // absolute stack; terminal settlement, not elapsed time or text, is the
-    // return seam.
+    // The pinned frame, the answer and the composer stay in one stack
+    // while the full-screen program keeps running.
     fake.release(answerRequest.id)
     await answerFinished(page, question)
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
@@ -653,13 +653,15 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(firstGeometry.lastAnswerBottom).toBeGreaterThan(firstGeometry.answersTop)
     expect(fileText(resizePath)).toBe(fileText(baselinePath))
 
-    // Submit and finish a follow-up through that returned composer. Hold its
-    // stream so the product must hide the composer for a current turn, retain
-    // the first answer, and then reconcile the composer from the terminal
-    // runState while the alternate-buffer program still owns its PTY.
+    // Send a new question, then steer its held answer from the same composer.
     const followUpQuestion = 'What should I inspect next?'
     const followUpText = `The follow-up remains over ${INITIAL}.`
-    fake.setScript({ chunks: [followUpText, ' The composer is still usable.'], holdAfter: 1 })
+    const steeredText = 'The top line is the marker.'
+    fake.setScript({
+      chunks: [followUpText, ' The composer is still usable.'],
+      holdAfter: 1,
+      toolCalls: [{ name: 'session.read', arguments: {} }],
+    })
     const followUpRequestBase = fake.requests().length
     await page.locator(INPUT).fill(followUpQuestion)
     await page.keyboard.press('Enter')
@@ -671,14 +673,21 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     const followUpRequests = await fake.waitForRequests(followUpRequestBase + 1, 30_000)
     const followUpRequest = followUpRequests.at(-1)!
     await fake.waitForState(followUpRequest.id, 'streaming', 15_000)
-    await expect(page.locator(INPUT)).toBeHidden()
+    await expect(page.locator(INPUT)).toBeVisible()
+    await expect(page.locator(INPUT)).toBeFocused()
+    const steer = 'Focus on the top line.'
+    await page.locator(INPUT).fill(steer)
+    await page.keyboard.press('Enter')
+    await expect(followUpAnswer.locator('.ui-person-message__text')).toHaveText(steer)
     const overlayAnswers = summonedAnswers(page)
     await expect(overlayAnswers).toHaveCount(2)
     await expect(overlayAnswers.nth(0)).toContainText(question)
     await expect(overlayAnswers.nth(1)).toContainText(followUpQuestion)
 
+    fake.setScript({ chunks: [steeredText] })
     fake.release(followUpRequest.id)
     await answerFinished(page, followUpQuestion)
+    expect(fake.requests().at(-1)?.body).toContain(steer)
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
     await expect(page.locator(FREEZE)).toBeVisible()
     await expect(overlayAnswers).toHaveCount(2)
@@ -742,7 +751,9 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     await expect(answer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(followUpAnswer).not.toHaveClass(/nocx-answer-overlay/)
     await expect(answer.locator('[data-answer-body]')).toContainText(INITIAL)
-    await expect(followUpAnswer.locator('[data-answer-body]')).toContainText(followUpText)
+    const followUpProse = followUpAnswer.locator('[data-answer-body]')
+    await expect(followUpProse.first()).toContainText(followUpText)
+    await expect(followUpProse.last()).toContainText(steeredText)
     await expect(page.locator('.cmd-block').filter({ hasText: question })).toHaveCount(1)
     await expect(page.locator('.cmd-block').filter({ hasText: followUpQuestion })).toHaveCount(1)
 

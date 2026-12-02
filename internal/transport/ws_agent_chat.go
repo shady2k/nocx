@@ -50,15 +50,17 @@ func (h agentHandlers) handleNewChat(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	if p.Model != nil {
-		if _, _, err := h.answeringModel(ctx, content.AgentChat{Model: p.Model}); err != nil {
+		if refresher, ok := h.harness.(agentharness.ModelAuthInvalidator); ok {
+			refresher.InvalidateModelAuth(*p.Model)
+		}
+		ready, err := h.checkAnsweringModel(ctx, *p.Model)
+		if err != nil {
 			h.answerError(req, err)
 			return
 		}
-		if checker, ok := h.harness.(agentharness.ModelReadiness); ok {
-			if ready := checker.ReadinessForModel(ctx, *p.Model); ready.State != agentharness.Ready {
-				h.answerError(req, errors.New(ready.Message))
-				return
-			}
+		if ready.State != agentharness.Ready {
+			h.answerError(req, errors.New(ready.Message))
+			return
 		}
 	}
 	anchor := chatAnchor(sid, sess.PaneID())

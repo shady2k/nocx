@@ -6154,7 +6154,7 @@ func TestAgentRunNotifications_DTOsConformToContract(t *testing.T) {
 	}
 	validateJSON(t, stateSchema, raw, "agent.runState DTO (failed with error)")
 	raw, err = json.Marshal(agentRunState{
-		RunID: 7, State: string(content.RunCompleted),
+		RunID: 7, State: string(content.RunCompleted), Model: "provider/actual",
 		UnarmedBounds: []string{
 			"the inactivity bound is not active because shell integration is unavailable",
 			"the output bound is not active because shell integration is unavailable",

@@ -29,6 +29,10 @@ export interface AgentRunState {
     | 'failed'
     | 'interrupted'
   /**
+   * The actual answering model reported by the actor. Present on a terminal state when the actor reported a model.
+   */
+  model?: string
+  /**
    * The reason, present for failed runs and only when a cancelled turn has additional turn-specific detail, such as inability to signal an owned assistant-run child. A user-started host command is outside agent.cancel and never appears here.
    */
   error?: string

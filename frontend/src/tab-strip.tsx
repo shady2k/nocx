@@ -1014,6 +1014,7 @@ abstract class TabStripBase implements TabStrip {
                 <IconButton
                   ariaLabel="More"
                   title="More"
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={(e: MouseEvent) => {
                     const anchor = e.currentTarget
                     if (!(anchor instanceof HTMLElement)) return
@@ -1238,6 +1239,7 @@ abstract class TabStripBase implements TabStrip {
               <IconButton
                 ariaLabel="More"
                 title="More"
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={(e: MouseEvent) => {
                   const anchor = e.currentTarget
                   if (!(anchor instanceof HTMLElement)) return

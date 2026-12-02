@@ -43,7 +43,7 @@ func TestRealPiPersonalInstructionsUpdateEachRun(t *testing.T) {
 }
 
 func TestPromptFileRewrittenBeforeEachPromptAndRemovedOnCleanup(t *testing.T) {
-	c := newTestConnector(t.TempDir(), nil)
+	c := newTestConnector(t, t.TempDir(), nil)
 	spec := harness.TurnSpec{ConversationID: "private-prompt", SystemPrompt: "old instructions"}
 	launch, err := c.Start(context.Background(), spec)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestPromptWriteFailurePreventsPromptEncoding(t *testing.T) {
 // A cancelled startup may finish disposing only after its replacement has
 // encoded a prompt. Order these boundaries explicitly, without timing sleeps.
 func TestOverlappingIncarnationsKeepTheirOwnPrompt(t *testing.T) {
-	c := newTestConnector(t.TempDir(), nil)
+	c := newTestConnector(t, t.TempDir(), nil)
 	spec := harness.TurnSpec{ConversationID: "overlapping", SystemPrompt: "old instructions"}
 	old, err := c.Start(context.Background(), spec)
 	if err != nil {

@@ -112,6 +112,10 @@
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › a healthy host paints blocks without raw fallback, including a repeat open at 50 ms RTT (Q10)",
       "bead": "nocx-oalo1.26"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on a sealed vault ask once and sign in once (C4)",
+      "bead": "nocx-8re3n"
     }
   ]
 }

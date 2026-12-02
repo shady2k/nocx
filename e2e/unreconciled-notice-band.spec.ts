@@ -240,7 +240,7 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
 
     // Stop the coordinator before the helper can report that the command
     // ended. The replacement starts with an open record and no helper to ask.
-    backend.stop()
+    await backend.crash()
     await endDaemonsUnder(backend.isolatedHome)
     endpoint = await backend.start()
     await page.reload()

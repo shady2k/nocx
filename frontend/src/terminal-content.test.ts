@@ -27393,6 +27393,57 @@ describe('a pane whose session will not start', () => {
     }
   })
 
+  it('keeps the head, and its plain SSH action, when the open is refused for the same reason', async () => {
+    // C14 of e2e/ssh-foundation.spec.ts: a changed host key is published as
+    // `failed` with the plain offer, and the open rejected after the key
+    // dialog's Cancel carries that same refusal. Covering the head for a card
+    // would hide `Open with plain ssh` — the one button that continues — and
+    // the card itself knows only the editor and Retry.
+    const client = makeClient()
+    const pane = anchoredPane()
+    client.openSSHSession.mockImplementation(() => {
+      client._firePaneConnection({
+        paneId: pane.paneId,
+        connectionId: 'conn-1',
+        connectionEpoch: 1,
+        generation: 1,
+        instanceId: CONNECTION_INSTANCE,
+        transport: { state: 'failed', cause: 'host-key-changed', stateMs: 0 },
+        helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+        attempt: { shown: 'none', candidate: 'none', reason: '' },
+        observedAt: new Date().toISOString(),
+      })
+      return Promise.reject(
+        new Error('The connection to 127.0.0.1 needs an answer before it can continue'),
+      )
+    })
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: '127.0.0.1' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      expect(cardOf(tab.pane)).toBeNull()
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+      const openPlain = [...head!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent === 'Open with plain ssh',
+      )
+      expect(openPlain).toBeDefined()
+      expect(openPlain!.disabled).toBe(false)
+      openPlain!.click()
+      await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledWith(pane.paneId))
+    } finally {
+      teardown()
+    }
+  })
+
   it('offers no editor when nothing can open one — a pane assembled without the hook', async () => {
     const client = makeClient()
     client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))

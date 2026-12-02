@@ -5892,6 +5892,18 @@ export class TerminalContent extends BasePaneContent {
    *  line under it — reads as two problems. One failure, one surface. */
   private _showStartError(err: unknown): void {
     if (this._disposed || this._paneTarget === null) return
+    // THE HEAD ALREADY STATES THIS REFUSAL, and it is the surface that can
+    // answer it (nocx-61bl1). A refusal that leaves a plain offer — a changed
+    // host key above all — is published as `failed` before the open rejects,
+    // so the head names the cause and offers `Open with plain ssh`. The open
+    // that follows the key dialog's Cancel fails for that same reason, and
+    // covering the head to make room for the card hid the one button that
+    // continues the connection (e2e/ssh-foundation.spec.ts, C14). One
+    // refusal, one surface — and it is the surface carrying the action.
+    if (this._connectionHead !== null && this._connectionStore.plainOffer() !== null) {
+      this._readyResolve(false)
+      return
+    }
     const message = err instanceof Error ? err.message : String(err)
     this._startFailure = message
     if (this._paneErrorCard === null) this._paneErrorCard = mountPaneErrorCard(this._paneTarget)

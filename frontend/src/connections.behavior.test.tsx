@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { Show } from 'solid-js'
-import { cleanup, render, fireEvent } from '@solidjs/testing-library'
+import { cleanup, render, fireEvent, within } from '@solidjs/testing-library'
 import { ConnectionsView } from './connections'
 import { ProfileClient } from './profiles'
 import { createVaultState, UnlockDialog, type VaultController } from './vault'
@@ -2377,6 +2377,78 @@ describe('group editor', () => {
 // ── Move preview test ────────────────────────────────────────────────────
 
 describe('profile move preview', () => {
+  it('assigns a group on creation and preserves later moves (nocx-k2i8w)', async () => {
+    const groups = [...MOCK_GROUPS, { id: 'group:other', name: 'Other' }]
+    let records: SSHProfile[] = []
+    let { container, client } = mount({ profiles: records, groups })
+    client.listProfiles = vi.fn(() => Promise.resolve([...records]))
+    const create = vi.spyOn(client, 'createProfile').mockImplementation((profile) => {
+      const saved = { ...profile, id: `ssh:created-${records.length}` }
+      records = [...records, saved]
+      return Promise.resolve(saved)
+    })
+    vi.spyOn(client, 'updateProfile').mockImplementation((profile) => {
+      records = records.map((record) => (record.id === profile.id ? profile : record))
+      return Promise.resolve(profile)
+    })
+    const impact = vi.spyOn(client, 'moveImpact').mockResolvedValue(IMPACT_COSMETIC)
+    const groupSelect = () =>
+      within(container).getByRole<HTMLSelectElement>('combobox', { name: 'Group' })
+    const start = async (name: string) => {
+      clickButtonByText(container, '+ New connection')
+      await vi.waitFor(() => expect(container.querySelector('#quick-connect-input')).toBeTruthy())
+      fireEvent.input(container.querySelector('#quick-connect-input')!, {
+        target: { value: 'deploy@example.com' },
+      })
+      clickButtonByText(container, 'Next')
+      await vi.waitFor(() => expect(container.querySelector('#profile-name')).toBeTruthy())
+      fireEvent.input(container.querySelector('#profile-name')!, { target: { value: name } })
+    }
+    await vi.waitFor(() => expect(container.textContent).toContain('Production'))
+    await start('Grouped')
+    fireEvent.change(groupSelect(), { target: { value: 'group:prod' } })
+    expect(impact).not.toHaveBeenCalled()
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(records).toHaveLength(1))
+    expect(impact).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(records[0].group).toBe('group:prod')
+    expect(records[0].name).toBe('Grouped')
+    container.remove()
+    ;({ container, client } = mount({ profiles: records, groups }))
+    await vi.waitFor(() => expect(container.textContent).toContain('Grouped'))
+    client.listProfiles = vi.fn(() => Promise.resolve([...records]))
+    vi.spyOn(client, 'updateProfile').mockImplementation((profile) => {
+      records = records.map((record) => (record.id === profile.id ? profile : record))
+      return Promise.resolve(profile)
+    })
+    const savedImpact = vi.spyOn(client, 'moveImpact').mockResolvedValue(IMPACT_COSMETIC)
+    await openProfileEditor(container, 'Grouped')
+    expect(groupSelect().value).toBe('group:prod')
+    fireEvent.change(groupSelect(), { target: { value: 'group:other' } })
+    expect(savedImpact).toHaveBeenCalledWith({
+      profileIds: ['ssh:created-0'],
+      targetGroupId: 'group:other',
+    })
+    clickButtonByText(container, 'Save Connection')
+    await vi.waitFor(() => expect(records[0].group).toBe('group:other'))
+    container.remove()
+    ;({ container, client } = mount({ profiles: records, groups }))
+    await vi.waitFor(() => expect(container.textContent).toContain('Grouped'))
+    await openProfileEditor(container, 'Grouped')
+    expect(groupSelect().value).toBe('group:other')
+    clickButtonByText(container, 'Cancel')
+    vi.spyOn(client, 'createProfile').mockImplementation((profile) => {
+      const saved = { ...profile, id: `ssh:created-${records.length}` }
+      records = [...records, saved]
+      return Promise.resolve(saved)
+    })
+    await start('Ungrouped')
+    expect(groupSelect().value).toBe('')
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(records).toHaveLength(2))
+    expect(records[1].group).toBeFalsy()
+  })
   it('moving a profile into a group with different defaults previews the diff', async () => {
     const { container, client } = mount({
       profiles: MOCK_PROFILES,

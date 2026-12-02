@@ -93,8 +93,16 @@ func newLifecycleTestEnv(t *testing.T, opts ...WSServerOption) *lifecycleTestEnv
 // the session's integration axis, the way the production local factory does.
 func newLifecycleTestEnvWithReg(t *testing.T, reg *session.Reg, opts ...WSServerOption) *lifecycleTestEnv {
 	t.Helper()
+	return newLifecycleTestEnvWithSetup(t, reg, nil, opts...)
+}
+
+func newLifecycleTestEnvWithSetup(t *testing.T, reg *session.Reg, setup func(*WSServer), opts ...WSServerOption) *lifecycleTestEnv {
+	t.Helper()
 	logger := log.NewSlogAdapter(nil)
 	ws := NewWSServer(logger, reg, opts...)
+	if setup != nil {
+		setup(ws)
+	}
 	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

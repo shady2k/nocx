@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -678,13 +679,17 @@ func TestBlockRowsQueuedEndWaitsForPriorInterval(t *testing.T) {
 type observedRowsSubmission struct {
 	control.Submission
 	admitted chan string
+	observe  *atomic.Bool
 }
 
 func (s observedRowsSubmission) TrySubmit(ctx context.Context, task control.Task) *control.Rejection {
+	observe := s.observe.Load()
 	if rejected := s.Submission.TrySubmit(ctx, task); rejected != nil {
 		return rejected
 	}
-	s.admitted <- task.Key
+	if observe {
+		s.admitted <- task.Key
+	}
 	return nil
 }
 
@@ -706,8 +711,27 @@ func testBlockRowsExitWhileSubmitIsHeld(t *testing.T, completed bool) {
 	t.Helper()
 	db := newLedgerStore(t)
 	gate := newStoreGate()
-	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithStore(t, &gatedLedgerDB{ContentDB: db, gate: gate})
+	admitted := make(chan string, 16)
+	var observe atomic.Bool
+	openDone := make(chan struct{})
+	e, pub, lane, h, sid, _ := newLifecycleLedgerEnvWithSetup(t, &gatedLedgerDB{ContentDB: db, gate: gate}, func(ws *WSServer) {
+		ws.lifecycleSub = observedRowsSubmission{Submission: ws.lifecycleSub, admitted: admitted, observe: &observe}
+		ws.openStep = func(step string) {
+			if step == "done" {
+				close(openDone)
+			}
+		}
+	})
 	t.Cleanup(gate.open)
+	// The open handler replays lifecycle facts after its answer, and that
+	// replay submits through the same observed submission. A frame it admits
+	// would be read as this test's own Submit, so wait for the open to end
+	// before observing admissions.
+	select {
+	case <-openDone:
+	case <-time.After(wantWithin):
+		t.Fatal("initial open did not finish replaying lifecycle")
+	}
 	id := session.ID(sid)
 	e.ws.AttachBlockRows(id)
 
@@ -724,8 +748,7 @@ func testBlockRowsExitWhileSubmitIsHeld(t *testing.T, completed bool) {
 	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, h2, 1, lifecycleHelloEvt()))
 	ackEstablishmentFrom(t, pub, lane, h2, e.conn)
 
-	admitted := make(chan string, 16)
-	e.ws.lifecycleSub = observedRowsSubmission{Submission: e.ws.lifecycleSub, admitted: admitted}
+	observe.Store(true)
 	waitAdmission := func(what string) {
 		t.Helper()
 		select {

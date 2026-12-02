@@ -17,11 +17,10 @@
  *   - JSX text with a non-whitespace string (a letter of any script, or any
  *     non-whitespace symbol run that is not pure punctuation);
  *   - a string literal / template's static part in a JSX attribute or object
- *     property named for user-facing text: title, aria-label, ariaLabel,
- *     label, placeholder, description, hint, message;
- *   - a string literal argument to showToast / showConfirm as its message or
- *     title fields (they arrive as object literals, caught by the property
- *     rule above when literal).
+ *     property named for user-facing text, such as title, label or message;
+ *   - the question and button labels in showConfirm(message, labels);
+ *   - record details, notification metadata and names rendered by known
+ *     components. A name used as a data identifier is outside that rule.
  *
  * THREE SHAPES THE FIRST VERSION COULD NOT SEE, closed at nocx-dej6.3.8's
  * review because each one is the same defect one expression away from the
@@ -62,6 +61,8 @@ const BASELINE_PATH = resolve(__dirname, 'i18n-hardcoded-baseline.json')
 const ALLOWED_PATH = resolve(__dirname, 'i18n-hardcoded-allowed.json')
 
 const EXCLUDED_DIRS = new Set(['node_modules', 'dist', 'generated', 'i18n'])
+// This API workbench fixture is imported only by Vitest modules.
+const API_TEST_FIXTURE = resolve(FRONTEND_DIR, 'src/api/api-test-fixtures.ts')
 
 /** Text-bearing prop/property names. `label` also carries option lists
  * ({ value, label }), which is intended: an option label is UI copy. */
@@ -74,7 +75,33 @@ const TEXT_PROPS = new Set([
   'description',
   'hint',
   'message',
+  'submitLabel',
+  'addLabel',
+  'emptyLabel',
+  'summary',
+  'pickLabel',
+  'accessibleName',
+  'searchPlaceholder',
+  'searchLabel',
+  'fieldLabel',
+  'fieldDescription',
+  'meta',
+  'buttonLabel',
+  'pathPlaceholder',
+  'pollingLabel',
+  'copyText',
+  'actionsLabel',
+  'closeAria',
+  'closeTitle',
+  'removeTitle',
 ])
+
+const CONFIRM_FIELDS = new Set(['ok', 'cancel'])
+
+// These surfaces display name. A form control's name and a state or glyph's
+// name identify it, even when the value happens to look like a sentence.
+const DISPLAY_NAME_COMPONENTS = new Set(['SubagentRow', 'WorkspaceChip', 'TreeRow'])
+const FACT_COMPONENTS = new Set(['FactList', 'FileReadout'])
 
 /** The left side of an assignment that puts TEXT on an element. `dataset.*`
  *  is data, never copy — `hint.dataset.hint = 'switch'` names a CSS hook, and
@@ -205,7 +232,12 @@ function localLiterals(ast) {
     if (name === null) return
     const init = node.init
     if (init?.type === 'Literal' && typeof init.value === 'string') vars.set(name, init)
-    else if (init?.type === 'TemplateLiteral') vars.set(name, init)
+    else if (
+      init?.type === 'TemplateLiteral' ||
+      init?.type === 'ObjectExpression' ||
+      init?.type === 'ArrayExpression'
+    )
+      vars.set(name, init)
   })
   return { vars, returns }
 }
@@ -250,6 +282,28 @@ function resolvedLiterals(expr, locals, seen = new Set()) {
     return locals.returns.get(name) ?? []
   }
   return []
+}
+
+/** The supported structured text positions can use an inline value or a
+ * same-file binding, just like the scalar positions. */
+function boundExpression(expr, locals) {
+  return expr?.type === 'Identifier' ? (locals.vars.get(expr.name) ?? expr) : expr
+}
+
+function propertyName(property) {
+  if (property.type !== 'Property' || property.computed) return undefined
+  if (property.key.type === 'Identifier') return property.key.name
+  if (property.key.type === 'Literal' && typeof property.key.value === 'string') {
+    return property.key.value
+  }
+}
+
+function isCallNamed(expr, name) {
+  return (
+    expr?.type === 'CallExpression' &&
+    expr.callee.type === 'Identifier' &&
+    expr.callee.name === name
+  )
 }
 
 /**
@@ -312,11 +366,51 @@ export function scanSource(file, source) {
     }
     if (node.type === 'JSXAttribute' && node.name.type === 'JSXIdentifier') {
       const name = node.name.name
-      if (TEXT_PROPS.has(name)) {
-        const value = node.value
-        const inner = value?.type === 'JSXExpressionContainer' ? value.expression : value
-        reportPosition(inner, `attr:${name}`)
+      const component = parent.name?.type === 'JSXIdentifier' ? parent.name.name : undefined
+      const value = node.value
+      const inner = value?.type === 'JSXExpressionContainer' ? value.expression : value
+      const expr = boundExpression(inner, locals)
+      if (component === 'RecordRow' && name === 'detail') {
+        for (const part of expr?.type === 'ArrayExpression' ? expr.elements : [expr]) {
+          reportPosition(part, 'attr:detail')
+        }
+      } else if (component === 'RecordRow' && name === 'meta' && isCallNamed(expr, 'metaLine')) {
+        // The notification surface composes its host and time into one line.
+        // Only in this text position are those arguments known to be copy.
+        for (const part of expr.arguments) reportPosition(part, 'attr:meta')
+      } else if (name === 'facts' && FACT_COMPONENTS.has(component)) {
+        if (expr?.type === 'ArrayExpression') {
+          for (const element of expr.elements) {
+            const fact = boundExpression(element, locals)
+            if (fact?.type !== 'ObjectExpression') continue
+            for (const field of fact.properties) {
+              if (propertyName(field) === 'name') reportPosition(field.value, 'prop:name')
+            }
+          }
+        }
+      } else if (
+        TEXT_PROPS.has(name) ||
+        (name === 'name' && DISPLAY_NAME_COMPONENTS.has(component))
+      ) {
+        reportPosition(expr, `attr:${name}`)
       }
+      return
+    }
+    if (isCallNamed(node, 'showConfirm')) {
+      const [message, labels] = node.arguments
+      reportPosition(message, 'call:showConfirm:message')
+      const options = boundExpression(labels, locals)
+      if (options?.type === 'ObjectExpression') {
+        for (const field of options.properties) {
+          const name = propertyName(field)
+          if (CONFIRM_FIELDS.has(name)) reportPosition(field.value, `call:showConfirm:${name}`)
+        }
+      }
+      return
+    }
+    if (isCallNamed(node, 'confirmLabels')) {
+      reportPosition(node.arguments[0], 'call:confirmLabels:ok')
+      reportPosition(node.arguments[1], 'call:confirmLabels:cancel')
       return
     }
     if (
@@ -327,10 +421,8 @@ export function scanSource(file, source) {
           typeof node.key.value === 'string' &&
           TEXT_PROPS.has(node.key.value)))
     ) {
-      reportPosition(
-        node.value,
-        `prop:${node.key.type === 'Identifier' ? node.key.name : node.key.value}`,
-      )
+      const name = propertyName(node)
+      reportPosition(node.value, `prop:${name}`)
       return
     }
     // Imperative DOM text: the surfaces that build elements by hand.
@@ -374,6 +466,7 @@ export function scanTree(dir, base) {
         walkDir(full)
       } else if (
         (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) &&
+        resolve(full) !== API_TEST_FIXTURE &&
         !entry.name.endsWith('.test.ts') &&
         !entry.name.endsWith('.test.tsx') &&
         !entry.name.endsWith('.d.ts')

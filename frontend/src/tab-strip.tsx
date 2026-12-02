@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js'
+import { For, Show, createSignal, onCleanup } from 'solid-js'
 import { Tab } from './tab'
 import { SubagentRow } from './subagent-row'
 import { Button } from './ui/button'
@@ -356,6 +356,10 @@ abstract class TabStripBase implements TabStrip {
   /** Widths held while a pointer is on the strip's actions; see freezeTabWidths. */
   private frozenTabs: { el: HTMLElement; width: string; flex: string }[] | null = null
   private releaseWidthsTimer: ReturnType<typeof setTimeout> | null = null
+  /** The deferred style write `releaseTabWidths` schedules after `mouseup`.
+   *  Tracked so a teardown between the gesture and the write cancels it: the
+   *  rows it would touch are detached by then (nocx-gd87c). */
+  private releaseStylesTimer: ReturnType<typeof setTimeout> | null = null
 
   // Solid stores/signals — set during mount(), used by imperative API
   private _setPaneViews!: Setter<PaneView[]>
@@ -1050,27 +1054,37 @@ abstract class TabStripBase implements TabStrip {
             // alone leaves a stale fade: a window dragged narrower fires no
             // scroll event, and a row that is already at its maximum width
             // resizes not at all when the eighth tab lands in it.
-            // None is unregistered, and none needs to be: all three are
-            // rooted in this element, the composition root drops the whole
-            // strip and its host together when the placement setting changes
-            // (PaneManager.replaceStrip), and an observer whose only target
-            // has gone is collected with it.
+            // None is unregistered by the element going away, because the
+            // element does not go away on its own: the ROOT is released, and
+            // what this ref registered is released with it (onCleanup below).
             ref={(el: HTMLElement) => {
               // Coalesced to one measurement per frame — a restore mutates
               // the row dozens of times in a tick, and `scrollWidth` is a
               // forced layout every time it is read.
-              let queued = false
+              let queued: number | null = null
+              // WHETHER THIS ELEMENT IS STILL THE STRIP'S (nocx-gd87c). The
+              // frame and the font promise below outlive the element they
+              // were armed for: a frame armed in one tick may run in the
+              // next, and `document.fonts.ready` can resolve later still. A
+              // callback that runs after `unmount` would measure a row that
+              // is gone — or, on a re-mounted strip, measure the NEW row from
+              // the OLD element's frame — so both ask this first.
+              let alive = true
+              const measureNow = (): void => {
+                if (alive) this.updateOverflow()
+              }
               const measure = (): void => {
-                if (queued) return
-                queued = true
-                requestAnimationFrame(() => {
-                  queued = false
-                  this.updateOverflow()
+                if (!alive || queued !== null) return
+                queued = requestAnimationFrame(() => {
+                  queued = null
+                  measureNow()
                 })
               }
-              el.addEventListener('scroll', () => this.updateOverflow(), { passive: true })
-              new ResizeObserver(() => this.updateOverflow()).observe(el)
-              new MutationObserver(measure).observe(el, {
+              el.addEventListener('scroll', measureNow, { passive: true })
+              const resize = new ResizeObserver(measureNow)
+              resize.observe(el)
+              const mutations = new MutationObserver(measure)
+              mutations.observe(el, {
                 childList: true,
                 subtree: true,
                 characterData: true,
@@ -1083,6 +1097,19 @@ abstract class TabStripBase implements TabStrip {
               // a row that only just fits in the fallback metrics overflows
               // silently. `document.fonts` is absent in jsdom.
               void document.fonts?.ready.then(measure)
+              // THE TEARDOWN OWNS EVERYTHING ABOVE. The frame and the font
+              // promise are the two that are not rooted in the element: a
+              // task armed while the strip lived can run after the root is
+              // gone, which is exactly how a measurement came to touch a
+              // document that no longer existed (nocx-gd87c).
+              onCleanup(() => {
+                alive = false
+                if (queued !== null) cancelAnimationFrame(queued)
+                queued = null
+                el.removeEventListener('scroll', measureNow)
+                resize.disconnect()
+                mutations.disconnect()
+              })
             }}
           >
             {/* A group with no heading draws NOTHING above its rows — no
@@ -1275,15 +1302,20 @@ abstract class TabStripBase implements TabStrip {
     this.releaseWidthsTimer = setTimeout(this.releaseTabWidths, 5000)
   }
 
-  /** Drop the gesture's listeners and its fallback timer, touching no row.
+  /** Drop the gesture's listeners and its timers, touching no row.
    *  `unmount` uses this rather than `releaseTabWidths` because a teardown
-   *  must not schedule the release a later task would do. */
+   *  must not leave a deferred write behind — and `releaseTabWidths` uses it
+   *  on `mouseup`, where the previous gesture's write is stale by definition. */
   private endWidthFreeze(): void {
     window.removeEventListener('mouseup', this.releaseTabWidths, true)
     window.removeEventListener('pointercancel', this.releaseTabWidths, true)
     if (this.releaseWidthsTimer !== null) {
       clearTimeout(this.releaseWidthsTimer)
       this.releaseWidthsTimer = null
+    }
+    if (this.releaseStylesTimer !== null) {
+      clearTimeout(this.releaseStylesTimer)
+      this.releaseStylesTimer = null
     }
   }
 
@@ -1295,7 +1327,8 @@ abstract class TabStripBase implements TabStrip {
     // The browser synthesises the click synchronously after mouseup. Release
     // in a later task, so the click already on its way is measured against
     // the geometry it was aimed at.
-    setTimeout(() => {
+    this.releaseStylesTimer = setTimeout(() => {
+      this.releaseStylesTimer = null
       for (const { el, width, flex } of held) {
         el.style.width = width
         el.style.flex = flex

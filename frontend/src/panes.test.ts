@@ -4,7 +4,6 @@ import {
   resetSessionCounter,
   mountPaneManager,
   trackPaneManager,
-  disposeMountedPaneManagers,
   makeClient,
   makeSession,
   childOf,
@@ -199,17 +198,9 @@ describe('PaneManager', () => {
     vi.clearAllMocks()
   })
 
-  // A WINDOW PER CASE, RELEASED EVERY TIME (nocx-gd87c).
-  //
-  // Without this, each case left its manager alive: an unclosed pane keeps
-  // its content mounted, and TerminalContent's three-second settle backstop
-  // then fires after the environment has gone — a strip computation inserting
-  // into a `document` that no longer exists, reported by CI as an unhandled
-  // `ReferenceError`. The manager's own `dispose` is what cancels it; this
-  // hook is what calls it for every case, so no test has to remember.
-  afterEach(() => {
-    disposeMountedPaneManagers()
-  })
+  // A WINDOW PER CASE, RELEASED EVERY TIME (nocx-gd87c): the hook is
+  // `panes-fixtures.ts`'s, so every case of this file — and of every other
+  // file that mounts a window — gets it without restating it.
 
   // ── opening a tab creates a session and a pane ────────────────────────
 
@@ -4367,5 +4358,102 @@ describe('a disposed manager releases the window (nocx-gd87c)', () => {
     const { manager } = await mountPaneManager()
     manager.dispose()
     expect(() => manager.dispose()).not.toThrow()
+  })
+
+  it('opens nothing when the start answer arrives after the window has gone', async () => {
+    // THE ANSWER IS HELD, because that is the state the defect needs: a boot
+    // sitting on a round trip while the window goes away. The first thing
+    // boot asks is what the coordinator is still running, so a session list
+    // that has not answered yet is the window between `openInitialPane` and
+    // the first pane.
+    const { bar, panes } = setupTabBarDOM()
+    type LiveList = Awaited<ReturnType<ClientFake['listLiveSessions']>>
+    let answer: (entries: LiveList) => void = () => {}
+    const held = new Promise<LiveList>((resolve) => {
+      answer = resolve
+    })
+    const client = makeClient()
+    client.listLiveSessions.mockReturnValue(held)
+    const chain = makeLayoutStore()
+    const openTab = vi.spyOn(chain.store, 'openTab')
+    const ui = makeUIStateBackend().newClient()
+    await ui.load()
+    const { HorizontalTabStrip } = await import('./tab-strip')
+    const manager = trackPaneManager(
+      new PaneManager(
+        bar,
+        bar,
+        panes,
+        client as unknown as WSClient,
+        makeClipboard(),
+        new ClipboardGate(),
+        makeBanner(),
+        {
+          listProfiles: vi.fn().mockResolvedValue([]),
+          listGroups: vi.fn().mockResolvedValue([]),
+        } as unknown as import('./profiles').ProfileClient,
+        new HorizontalTabStrip(),
+        chain.store,
+        ui,
+      ),
+    )
+
+    const started = manager.openInitialPane()
+    // The window goes away while the start is still waiting for its answer.
+    manager.dispose()
+    answer([])
+    await started
+
+    // No initial pane, no tab, no shell: a start whose window has gone must
+    // not decide what that window looks like (nocx-gd87c).
+    expect(manager.paneCount).toBe(0)
+    expect(openTab).not.toHaveBeenCalled()
+    expect(client.openSession).not.toHaveBeenCalled()
+  })
+
+  /** A pane content that is on a session, so the pane arms its own deferred
+   *  work — the settle window that reports finished work — exactly as a real
+   *  terminal's does. */
+  class SessionedContent extends BasePaneContent {
+    async mount(): Promise<void> {}
+    viewportChanged(): void {}
+    focus(): void {}
+    dispose(): void {}
+    lineage(): { sessionId: string; parentSessionId: string | null } {
+      return { sessionId: 'sess-gd87c', parentSessionId: null }
+    }
+  }
+
+  it('leaves no deferred work running when the window goes away', async () => {
+    const { manager, client } = await mountPaneManager()
+    const pane = manager.openPane(new SessionedContent(), {
+      surfaceType: SURFACE_TERMINAL,
+      singletonKey: null,
+      restoreDescriptor: { type: 'local' },
+      supportsAttention: true,
+      defaultTitle: '',
+    })
+    const reports = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'notify.paneWorkFinished')
+
+    // Fake timers only around the window itself: boot is a chain of promises
+    // and mounting under a frozen clock would wait for timers that never run.
+    vi.useFakeTimers()
+    try {
+      // The premise: a real deferred window is armed and pending.
+      pane.updateProgramTitle('⣾ building')
+      pane.updateProgramTitle('✳ done')
+      expect(reports()).toHaveLength(0)
+
+      manager.dispose()
+      vi.advanceTimersByTime(PANE_WORK_FINISHED_SETTLE_MS * 10)
+
+      // Five seconds past a teardown, nothing announces work finished in a
+      // window that is no longer there.
+      expect(reports()).toHaveLength(0)
+      expect(manager.paneCount).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

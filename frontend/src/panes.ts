@@ -1321,6 +1321,15 @@ export class PaneManager {
    */
   private async boot(initialPanel?: TabPanel): Promise<void> {
     this.tabStrip.mount(this.hostFor(this.tabStrip))
+    // THE WINDOW CAN GO AWAY WHILE THIS IS STILL ASKING. Every `await` below
+    // is a round trip, and the manager may be disposed inside it — the
+    // composition root tears the window down on a reload, and a test disposes
+    // one before an answer it deliberately held. So each step that RESUMES
+    // the start asks whether there is still a window to resume it for. A
+    // boot that went on would create the first pane, write its tab through
+    // `layout.openTab` and start a terminal in a window nothing can show:
+    // work with no owner, and one more timer armed past teardown (nocx-gd87c).
+    if (this._disposed) return
     // A CLEAN START, when the person asked for one (nocx-yejir). The chain is
     // still READ — a tab opened in this session must be recorded, or the
     // commands run in it have no pane to anchor their blocks to — and any row
@@ -1341,11 +1350,15 @@ export class PaneManager {
     // than the one that was asked for.
     if (!restoreOnStartup()) {
       await this.readLayoutWithoutAdopting()
+      if (this._disposed) return
       const fresh = this.createInitialPane(initialPanel)
       await this.activate(fresh)
+      if (this._disposed) return
       const content = fresh.content
       if (!(content instanceof TerminalContent)) throw new Error('initial pane is not a terminal')
-      if (!(await content.ready)) throw new Error('initial pane failed to start')
+      const ready = await content.ready
+      if (this._disposed) return
+      if (!ready) throw new Error('initial pane failed to start')
       return
     }
     // THE SAVED CONNECTIONS AND THE LIVE SESSIONS BEFORE THE CHAIN, because
@@ -1354,7 +1367,9 @@ export class PaneManager {
     // depends on the other, and a restore should not wait for two round trips
     // where one will do.
     await Promise.all([this.primeProfiles(), this.primeLiveSessions()])
+    if (this._disposed) return
     await this.readLayout()
+    if (this._disposed) return
     // readLayout's change notification has already adopted whatever the
     // backend holds; an empty chain means a first pane to open.
     // ONE ACTIVATION, DECIDED HERE. Adoption puts every stored row on screen
@@ -1384,6 +1399,7 @@ export class PaneManager {
       this.setPanePanel(front, initialPanel)
     }
     await this.activate(front)
+    if (this._disposed) return
     const content = front.content
     if (!(content instanceof TerminalContent)) {
       // `initialPaneReady` is what reports the app healthy, so it may only
@@ -1400,6 +1416,10 @@ export class PaneManager {
     // or not.
     if (this.layout.panes().find((row) => row.id === front.wireId)?.kind === 'ssh') return
     const ok = await content.ready
+    // A start that FAILED in a window that is already gone is not a start
+    // that failed: `initialPaneReady` reports the application's health, and
+    // there is no application left to report on.
+    if (this._disposed) return
     if (!ok) throw new Error('initial pane failed to start')
   }
 

@@ -34,16 +34,19 @@
  * state the notice exists for. The fixture waits for the OS to report that
  * the helper has exited.
  */
-import { expect, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { BASE_URL } from './base-url'
+import { watchPageForTest } from './failure-context'
 import {
   standalone as base,
   VaultBackend,
   bindResolvableEndpoint,
   promptReady,
+  type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
@@ -190,33 +193,21 @@ async function noticeGeometry(page: Page): Promise<Geometry> {
 }
 
 test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', () => {
-  let home: DisposableRoot
   let backend: VaultBackend
+  let context: BrowserContext | undefined
+  let page: Page
+  let endpoint: BackendEndpoint
 
-  test.beforeEach(() => {
-    home = { root: mkdtempSync(join(tmpdir(), 'nocx-notice-band-')) }
+  test.beforeAll(async ({ browser }, testInfo) => {
+    const home: DisposableRoot = { root: mkdtempSync(join(tmpdir(), 'nocx-notice-band-')) }
     backend = new VaultBackend(serverBin(), home)
-  })
-
-  test.afterEach(async () => {
-    backend?.stop()
-    let isolatedHome = ''
-    try {
-      isolatedHome = backend.isolatedHome
-    } catch {
-      /* the backend never started, so it started no daemon either */
-    }
-    await endDaemonsUnder(isolatedHome)
-  })
-
-  test('the notice spans the pane and meets what is under it with no gap', async ({
-    page,
-  }, testInfo) => {
-    await page.setViewportSize({ width: 1280, height: 800 })
-
-    // ── A pane with an open command, whose session is held by this home's
-    //    helper daemon ────────────────────────────────────────────────────
-    let endpoint = await backend.start()
+    endpoint = await backend.start()
+    context = await browser.newContext({
+      baseURL: BASE_URL,
+      viewport: { width: 1280, height: 800 },
+    })
+    page = await context.newPage()
+    watchPageForTest(testInfo.testId, page, 'page', { closeAfterReport: false })
     const traceparent = traceparentForTest(testInfo.testId)
     await bindResolvableEndpoint(page, async () => ({
       ok: true,
@@ -227,10 +218,26 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
       remedy: '',
       traceparent,
     }))
+    // Load the initial pane as fixture setup. The test starts with its
+    // shell ready so it measures recovery after the coordinator is lost.
     await page.goto('/')
     await promptReady(page)
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 30_000 })
+  })
 
+  test.afterAll(async () => {
+    await context?.close()
+    backend?.stop()
+    let isolatedHome = ''
+    try {
+      isolatedHome = backend.isolatedHome
+    } catch {
+      /* the backend never started, so it started no daemon either */
+    }
+    await endDaemonsUnder(isolatedHome)
+  })
+
+  test('the notice spans the pane and meets what is under it with no gap', async () => {
     const input = page.locator(INPUT)
     await input.fill(STAYS_OPEN)
     await page.keyboard.press('Enter')

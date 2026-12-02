@@ -20,7 +20,11 @@ function backendIds(token) {
     const scope = payload.scp.split(' ').find((entry) => entry.startsWith('Actions.Results:'))
     const [, workflowRunBackendId, workflowJobRunBackendId, extra] = scope?.split(':') ?? []
     if (workflowRunBackendId && workflowJobRunBackendId && extra === undefined) {
-      return { workflowRunBackendId, workflowJobRunBackendId }
+      // The pinned Twirp client serializes ListArtifacts with useProtoFieldName.
+      return {
+        workflow_run_backend_id: workflowRunBackendId,
+        workflow_job_run_backend_id: workflowJobRunBackendId,
+      }
     }
   } catch {
     // JWT contents and parsing errors can contain credentials.
@@ -90,9 +94,9 @@ export async function waitForPagesArtifact({ env, fetch, log }) {
       const elapsed = Math.round(performance.now() - start)
       if (artifacts.length === 0) {
         log(`ListArtifacts ${context} attempt=${attempt} result=empty elapsed_ms=${elapsed}`)
-        await timers.setTimeout(Math.min(intervalMs, deadline - performance.now()), undefined, {
-          signal,
-        })
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) break
+        await timers.setTimeout(Math.min(intervalMs, remaining), undefined, { signal })
         continue
       }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { setImmediate } from 'node:timers/promises'
+import { performance } from 'node:perf_hooks'
+import timers, { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { waitForPagesArtifact } from './probe.mjs'
 
@@ -51,8 +52,8 @@ test('repeats an empty same-job ListArtifacts lookup and accepts the uploaded ID
     assert.equal(request.headers['content-type'], 'application/json')
     assert.equal(request.redirect, 'error')
     assert.deepEqual(JSON.parse(request.body), {
-      workflowRunBackendId: 'run-backend',
-      workflowJobRunBackendId: 'job-backend',
+      workflow_run_backend_id: 'run-backend',
+      workflow_job_run_backend_id: 'job-backend',
     })
   }
   const attempts = logs.filter((line) => line.includes('lookup_at='))
@@ -146,6 +147,26 @@ test('stops an empty-response wait at the deadline without another lookup', asyn
   t.mock.timers.tick(60000)
   await rejected
   assert.equal(requests.length, 1)
+})
+
+test('skips the retry timer when logging an empty response uses the remaining time', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const wait = t.mock.method(timers, 'setTimeout', async () => {})
+  const fetch = t.mock.fn(async () => Response.json({ artifacts: [] }))
+
+  await assert.rejects(
+    waitForPagesArtifact({
+      env,
+      fetch,
+      log(line) {
+        if (line.includes('result=empty')) now = 60_001
+      },
+    }),
+    /60-second deadline/,
+  )
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(wait.mock.callCount(), 0)
 })
 
 test('rejects a missing upload ID before connecting', async () => {

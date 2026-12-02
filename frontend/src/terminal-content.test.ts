@@ -331,7 +331,7 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string; user?: string; port?: number }
+  ssh?: { profileId: string; host: string; user?: string; port?: number; name?: string }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -7061,6 +7061,61 @@ describe('the composer chrome keeps its row height whatever it holds (nocx-i4h04
     expect(chrome).toMatch(/(^|;|\s)height\s*:\s*var\(--control-height-xs\)/)
     expect(chrome).not.toMatch(/min-height/)
     expect(chrome).not.toMatch(/justify-content\s*:\s*(space-between|space-around|space-evenly)/)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The owner's `macmini` connection is named after its own host, so the
+// composer drew `macmini · [server] macmini:~`. The tab dropped the duplicate
+// through connectionLabel; the composer does not use that string — it renders
+// the name and the host as two parts of one line — so it drops the same
+// duplicate before handing the name over.
+describe('the composer names a connection once', () => {
+  const namePartOf = (ed: ReturnType<typeof editorOf>): HTMLElement | null =>
+    ed.root.querySelector<HTMLElement>('[data-part="name"]')
+
+  const hostPart = (ed: ReturnType<typeof editorOf>): string | null | undefined =>
+    ed.root.querySelector<HTMLElement>('[data-part="host"]')?.textContent
+
+  it('drops a name that is the host it names', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'macmini' },
+      attachToDocument: true,
+    })
+    try {
+      // PREMISE: the composer does know the machine — without this the
+      // assertion below would hold on a product that drew no host at all.
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('drops the same name spelled user@host', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', user: 'dev', name: 'dev@macmini' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('dev@macmini')
+      expect(namePartOf(ed)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps a name that says something the host does not', async () => {
+    const { ed, teardown } = await mountTerminal(makeClipboard(), {
+      ssh: { profileId: 'ssh:mac', host: 'macmini', name: 'Production' },
+      attachToDocument: true,
+    })
+    try {
+      expect(hostPart(ed)).toBe('macmini')
+      expect(namePartOf(ed)?.textContent).toBe('Production')
+    } finally {
+      teardown()
+    }
   })
 })
 

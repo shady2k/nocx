@@ -109,7 +109,7 @@ import {
 import { helperAxis, savedProfileId } from './connection/helper-axis'
 import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource, BranchRequest } from './where/branch-source'
-import { connectionLabel } from './connection-label'
+import { connectionLabel, nameRepeatsHost } from './connection-label'
 
 /** What a pane reads when nothing supplied the recording seam: the fact is
  *  unknown and stays unknown, so the card says nothing about this session's
@@ -3385,10 +3385,17 @@ export class TerminalContent extends BasePaneContent {
     // The composer hears the connection's NAME too (nocx-ouru5.1.2): its
     // place line answers "where does Enter go" with the saved connection first
     // and the host beside it. Dropped inside a remote child, where the pane is
-    // somewhere the saved connection does not name (connectionTitle says why).
+    // somewhere the saved connection does not name (connectionTitle says why) —
+    // and dropped when the name IS the machine it names, because the composer
+    // draws those as two separate parts of one line, and `macmini · [server]
+    // macmini` is one fact drawn twice (nocx-ygfkq). Both spellings a person
+    // can type into the name field are compared: the host and the `user@host`
+    // the line beside it shows.
     this.editor?.setLocation(
       location,
-      this._paneWalkedToRemoteChild ? '' : (this.sshOpts?.name ?? ''),
+      this._paneWalkedToRemoteChild || nameRepeatsHost(this.sshOpts?.name, view.host, location)
+        ? ''
+        : (this.sshOpts?.name ?? ''),
     )
     this.pushTitle()
     // The origin answer changed (cwd, host, or the active domain itself):

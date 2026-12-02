@@ -620,7 +620,8 @@ func TestDefaultSecurityKeyBesideRegularKeyStaysOnNativeSSH(t *testing.T) {
 	// 4. Removing id_ed25519 leaves only id_ed25519_sk on disk: a profile without
 	// its own credentials falls back to Plain SSH, while a profile with an
 	// explicit non-sk KeyPath or auth mode stays on native SSH.
-	if err := os.Remove(defaultKey); err != nil {
+	err = os.Remove(defaultKey)
+	if err != nil {
 		t.Fatal(err)
 	}
 	onlySKPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: profileID})
@@ -630,10 +631,11 @@ func TestDefaultSecurityKeyBesideRegularKeyStaysOnNativeSSH(t *testing.T) {
 
 	const keyProfileID = "ssh:custom:macmini-key:0002"
 	keyPath := fx.clientKey
-	if err := store.CreateProfile(profile.SSHProfile{
+	err = store.CreateProfile(profile.SSHProfile{
 		Base:    profile.Base{ID: keyProfileID, Name: "macmini key", Type: "ssh"},
 		Options: profile.StoredSSHProfileOptions{Host: regularAlias, KeyPath: &keyPath},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	keyPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: keyProfileID})
@@ -641,16 +643,17 @@ func TestDefaultSecurityKeyBesideRegularKeyStaysOnNativeSSH(t *testing.T) {
 		t.Fatalf("profile with explicit non-sk KeyPath should stay on native SSH: %+v, %v", keyPlan, err)
 	}
 
-	const pwProfileID = "ssh:custom:macmini-pw:0003"
-	pwAuth := profile.AuthPassword
-	if err := store.CreateProfile(profile.SSHProfile{
-		Base:    profile.Base{ID: pwProfileID, Name: "macmini pw", Type: "ssh"},
-		Options: profile.StoredSSHProfileOptions{Host: regularAlias, Auth: &pwAuth},
-	}); err != nil {
+	const authModeProfileID = "ssh:custom:macmini-auth:0003"
+	authMode := profile.AuthPassword
+	err = store.CreateProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: authModeProfileID, Name: "macmini password", Type: "ssh"},
+		Options: profile.StoredSSHProfileOptions{Host: regularAlias, Auth: &authMode},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	pwPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: pwProfileID})
-	if err != nil || pwPlan.Plain != nil || pwPlan.PlainReason != "" || pwPlan.Config == nil || pwPlan.Config.AuthMode != string(profile.AuthPassword) {
-		t.Fatalf("profile with password auth should stay on native SSH: %+v, %v", pwPlan, err)
+	authModePlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: authModeProfileID})
+	if err != nil || authModePlan.Plain != nil || authModePlan.PlainReason != "" || authModePlan.Config == nil || authModePlan.Config.AuthMode != string(profile.AuthPassword) {
+		t.Fatalf("profile with password auth should stay on native SSH: %+v, %v", authModePlan, err)
 	}
 }

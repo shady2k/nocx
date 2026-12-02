@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/shady2k/nocx/internal/credential"
@@ -230,23 +231,21 @@ func (p *Provider) Get(_ context.Context, id credential.SecretID) (credential.Se
 
 // Put stores a secret at id. Returns ErrVaultSealed when locked.
 func (p *Provider) Put(ctx context.Context, id credential.SecretID, s credential.Secret) error {
+	return p.PutBatch(ctx, []vault.SecretWrite{{ID: id, Value: s}})
+}
+
+// PutBatch encrypts and persists one document for the whole batch.
+func (p *Provider) PutBatch(ctx context.Context, writes []vault.SecretWrite) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if len(writes) == 0 {
+		return nil
+	}
 
-	// "The first mutation creates the blob lazily" is what Unlock's own doc
-	// comment promises when no document exists yet, and this is where the
-	// promise has to be kept. It was not: Put refused with ErrVaultSealed, so
-	// on a brand-new vault every single write failed with "vault is sealed"
-	// while the vault was wide open — and because the renderer turns that
-	// reason into an Unlock dialog, the user unlocked, retried, and was asked
-	// to unlock again, forever (nocx-25k9.20).
-	//
-	// No data key AND no root key is the genuinely sealed case. No data key
-	// with a root key in hand is the first write to an empty store, and it
-	// mints one.
+	// An unlocked empty vault creates its data key on the first mutation.
 	if p.dataKey == nil {
 		if p.rootKey == nil {
 			return vault.ErrVaultSealed
@@ -256,27 +255,37 @@ func (p *Provider) Put(ctx context.Context, id credential.SecretID, s credential
 		}
 	}
 
-	var plaintext []byte
-	if err := s.Use(func(b []byte) error {
-		plaintext = bytes.Clone(b)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read secret: %w", err)
+	next := maps.Clone(p.secrets)
+	for _, write := range writes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := write.Value.Use(func(b []byte) error {
+			next[write.ID] = bytes.Clone(b)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read secret: %w", err)
+		}
 	}
-
-	p.secrets[id] = plaintext
-	return p.saveBlob()
+	return p.persistSecrets(ctx, next)
 }
 
 // Delete removes the secret at id. Returns ErrVaultSealed when locked.
 // Deleting an absent id is not an error.
 func (p *Provider) Delete(ctx context.Context, id credential.SecretID) error {
+	return p.DeleteBatch(ctx, []credential.SecretID{id})
+}
+
+// DeleteBatch publishes the removal of all the IDs in one document.
+func (p *Provider) DeleteBatch(ctx context.Context, ids []credential.SecretID) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
+	if len(ids) == 0 {
+		return nil
+	}
 	if p.dataKey == nil {
 		if p.rootKey != nil {
 			return nil // Unlocked and no file has been created.
@@ -284,8 +293,23 @@ func (p *Provider) Delete(ctx context.Context, id credential.SecretID) error {
 		return vault.ErrVaultSealed
 	}
 
-	delete(p.secrets, id)
-	return p.saveBlob()
+	next := maps.Clone(p.secrets)
+	for _, id := range ids {
+		delete(next, id)
+	}
+	// Persist even when every ID was absent. An earlier attempt may have
+	// renamed this generation but failed to sync the directory.
+	return p.persistSecrets(ctx, next)
+}
+
+func (p *Provider) persistSecrets(ctx context.Context, next map[credential.SecretID][]byte) error {
+	err := p.saveBlob(ctx, next)
+	if err == nil || errors.Is(err, storage.ErrPublicationUncertain) {
+		// The last observed file changed at rename. Preserve that generation
+		// in memory too, so another mutation cannot restore the old one.
+		p.secrets = next
+	}
+	return err
 }
 
 // makeAAD builds the AAD from the current blob version and vault instance.
@@ -325,16 +349,16 @@ func (p *Provider) makeAAD() []byte {
 
 // saveBlob re-encrypts the current secrets with the data key and writes
 // the blob to the DocumentStore. Caller must hold p.mu.
-func (p *Provider) saveBlob() error {
+func (p *Provider) saveBlob(ctx context.Context, secrets map[credential.SecretID][]byte) error {
 	if p.dataKey == nil {
 		return vault.ErrVaultSealed
 	}
 
 	// Serialize secrets.
 	var secretsJSON json.RawMessage
-	if len(p.secrets) > 0 {
+	if len(secrets) > 0 {
 		var err error
-		secretsJSON, err = json.Marshal(p.secrets)
+		secretsJSON, err = json.Marshal(secrets)
 		if err != nil {
 			return fmt.Errorf("marshal secrets: %w", err)
 		}
@@ -370,6 +394,9 @@ func (p *Provider) saveBlob() error {
 		Contents:       hex.EncodeToString(contents),
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := p.docs.Write(p.name, &b); err != nil {
 		return fmt.Errorf("write vault document: %w", err)
 	}

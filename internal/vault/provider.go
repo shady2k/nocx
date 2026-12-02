@@ -27,6 +27,21 @@ type WritableProvider interface {
 	Delete(ctx context.Context, id credential.SecretID) error
 }
 
+// SecretWrite pairs a Vault-minted ID with the value a provider should store.
+type SecretWrite struct {
+	ID    credential.SecretID
+	Value credential.Secret
+}
+
+// BatchWritableProvider persists a batch of mutations in one provider write.
+// An error leaves the outcome uncertain to Vault, which keeps the journal and
+// can retry deletion of the entire batch. Deleting absent IDs must succeed.
+type BatchWritableProvider interface {
+	WritableProvider
+	PutBatch(context.Context, []SecretWrite) error
+	DeleteBatch(context.Context, []credential.SecretID) error
+}
+
 // Reason is a machine-readable discriminator that a Provider.Status()
 // returns when Ready is false. Two states plus a reason beat a longer
 // enum of states nothing in CI can exercise (spec §4.4): the UI needs to

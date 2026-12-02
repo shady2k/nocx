@@ -38,8 +38,9 @@ all matching connections; an inline profile password takes precedence.
 Multiple private keys, `vault://` keys and unsupported options are listed as
 warnings. Preview also shows forwarding listeners reachable beyond loopback.
 Imported defaults are snapshots of Tabby's settings. Key passphrases are saved
-as separate Vault entries for manual linking. Each import can include up to
-16 secrets.
+as separate Vault entries for manual linking.
+Imported secrets become available once the profiles are saved.
+See [ADR-tj4hr433](docs/decisions/tj4hr433-tabby-credentials-follow-the-profile-publication.md).
 
 ## Install (macOS)
 

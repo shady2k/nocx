@@ -1290,6 +1290,10 @@ func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Sec
 		v.mu.Unlock()
 		return credential.Secret{}, ErrVaultSealed
 	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return credential.Secret{}, ErrSecretNotFound
+	}
 	gen := v.gen
 	v.mu.Unlock()
 
@@ -1344,6 +1348,10 @@ func (v *Vault) Delete(ctx context.Context, id credential.SecretID) error {
 	case StateSealed:
 		v.mu.Unlock()
 		return ErrVaultSealed
+	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return ErrSecretNotFound
 	}
 	gen := v.gen
 
@@ -1424,6 +1432,10 @@ func (v *Vault) Exists(ctx context.Context, id credential.SecretID) (bool, error
 	case StateSealed:
 		v.mu.Unlock()
 		return false, ErrVaultSealed
+	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return false, nil
 	}
 	gen := v.gen
 	v.mu.Unlock()
@@ -1756,12 +1768,18 @@ func (v *Vault) ResolveRow(row string, inputs []CredentialInventory) (credential
 func (v *Vault) resolveRowLocked(row string, inputs []CredentialInventory) (credential.SecretID, string, bool) {
 	for _, rec := range v.doc.Secrets {
 		if rowID(rec.ID) == row {
+			if v.importPendingLocked(rec.ID) {
+				return "", "", false
+			}
 			return rec.ID, rec.Kind, true
 		}
 	}
 	for _, cred := range inputs {
 		for _, sr := range collectRefs(cred) {
 			if rowID(sr.ref) == row {
+				if v.importPendingLocked(sr.ref) {
+					return "", "", false
+				}
 				return sr.ref, sr.kind, true
 			}
 		}

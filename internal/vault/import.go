@@ -16,10 +16,6 @@ import (
 
 const importJournalOp = "import"
 
-// MaxImportSecrets bounds provider writes and cleanup work per confirmation.
-// The file provider rewrites one encrypted document per mutation.
-const MaxImportSecrets = 16
-
 const importCleanupTimeout = 30 * time.Second
 
 type ImportSecret struct {
@@ -52,8 +48,8 @@ func (v *Vault) recoverPendingImport(ctx context.Context) {
 // From then until publication is durable or every orphan has been removed,
 // the Vault journal owns all minted IDs, including IDs a failed Put wrote.
 func (v *Vault) ImportSecrets(ctx context.Context, secrets []ImportSecret, publish func(string, []credential.SecretID) error) error {
-	if len(secrets) == 0 || len(secrets) > MaxImportSecrets {
-		return fmt.Errorf("import requires 1 to %d secrets", MaxImportSecrets)
+	if len(secrets) == 0 {
+		return errors.New("import requires at least one secret")
 	}
 	if v.importCommitted == nil {
 		return errors.New("import commit check unavailable")
@@ -79,12 +75,9 @@ func (v *Vault) ImportSecrets(ctx context.Context, secrets []ImportSecret, publi
 	ids := make([]credential.SecretID, len(entries))
 	for i, entry := range entries {
 		ids[i] = entry.NewID
-		if err := ctx.Err(); err != nil {
-			return v.abortImport(ctx, target, err)
-		}
-		if err := provider.Put(ctx, entry.NewID, secrets[i].Value); err != nil {
-			return v.abortImport(ctx, target, fmt.Errorf("store imported secret: %w", err))
-		}
+	}
+	if err := putImportSecrets(ctx, provider, secrets, ids); err != nil {
+		return v.abortImport(ctx, target, fmt.Errorf("store imported secrets: %w", err))
 	}
 	if err := v.recordImport(entries, gen); err != nil {
 		return v.abortImport(ctx, target, err)
@@ -104,6 +97,25 @@ func (v *Vault) ImportSecrets(ctx context.Context, secrets []ImportSecret, publi
 		// Publication is already durable. A failed journal save must
 		// never turn this into a retryable import.
 		v.logger.WarnContext(ctx, "settle published secret import", "error", err)
+	}
+	return nil
+}
+
+func putImportSecrets(ctx context.Context, provider WritableProvider, secrets []ImportSecret, ids []credential.SecretID) error {
+	if batch, ok := provider.(BatchWritableProvider); ok {
+		writes := make([]SecretWrite, len(ids))
+		for i, id := range ids {
+			writes[i] = SecretWrite{ID: id, Value: secrets[i].Value}
+		}
+		return batch.PutBatch(ctx, writes)
+	}
+	for i, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := provider.Put(ctx, id, secrets[i].Value); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -190,21 +202,24 @@ func (v *Vault) recoverImport(ctx context.Context) error {
 		v.mu.Unlock()
 		return nil
 	}
-	target := v.doc.Journal[index].Target
+	entry := v.doc.Journal[index]
 	v.mu.Unlock()
-	if target == "" || v.importCommitted == nil {
+	if entry.Target == "" || v.importCommitted == nil {
 		return errors.New("import commit check unavailable")
 	}
 	scope := catalog.BeginInternal(ctx, catalog.OpInternalVaultRecovery)
 	defer scope.Complete()
-	committed, err := v.importCommitted(target)
+	if entry.Phase == PhaseMetadataRepointed {
+		return v.settleImport(entry.Target, nil, true)
+	}
+	committed, err := v.importCommitted(entry.Target)
 	if err != nil {
 		return err
 	}
 	if committed {
-		return v.settleImport(target, nil, true)
+		return v.settleImport(entry.Target, nil, true)
 	}
-	return v.removeImportOrphans(ctx, target)
+	return v.removeImportOrphans(ctx, entry.Target)
 }
 
 func (v *Vault) removeImportOrphans(ctx context.Context, target string) error {
@@ -212,20 +227,31 @@ func (v *Vault) removeImportOrphans(ctx context.Context, target string) error {
 	entries := slices.Clone(v.doc.Journal)
 	v.mu.Unlock()
 	var cleanupErr error
-	removed := make(map[credential.SecretID]bool)
+	byProvider := make(map[ProviderID][]credential.SecretID)
 	for _, entry := range entries {
 		if entry.Op != importJournalOp || entry.Target != target {
 			continue
 		}
+		providerID, err := parseID(entry.NewID)
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+			continue
+		}
+		byProvider[providerID] = append(byProvider[providerID], entry.NewID)
+	}
+
+	removed := make(map[credential.SecretID]bool)
+	for providerID, ids := range byProvider {
 		if err := ctx.Err(); err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 			break
 		}
-		if err := v.deleteImportSecret(ctx, entry.NewID); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
+		provider, ok := v.reg.Writable(providerID)
+		if !ok {
+			cleanupErr = errors.Join(cleanupErr, unavailable(providerID, ReasonUnknownProvider, errors.New("import provider unavailable")))
 			continue
 		}
-		removed[entry.NewID] = true
+		cleanupErr = errors.Join(cleanupErr, deleteImportSecrets(ctx, provider, ids, removed))
 	}
 	if len(removed) != 0 {
 		cleanupErr = errors.Join(cleanupErr, v.settleImport(target, removed, false))
@@ -233,21 +259,55 @@ func (v *Vault) removeImportOrphans(ctx context.Context, target string) error {
 	return cleanupErr
 }
 
-func (v *Vault) deleteImportSecret(ctx context.Context, id credential.SecretID) error {
-	providerID, err := parseID(id)
-	if err != nil {
-		return err
+func deleteImportSecrets(ctx context.Context, provider WritableProvider, ids []credential.SecretID, removed map[credential.SecretID]bool) error {
+	if batch, ok := provider.(BatchWritableProvider); ok {
+		if err := batch.DeleteBatch(ctx, ids); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			removed[id] = true
+		}
+		return nil
 	}
-	provider, ok := v.reg.Writable(providerID)
-	if !ok {
-		return unavailable(providerID, ReasonUnknownProvider, errors.New("import provider unavailable"))
+	var cleanupErr error
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(cleanupErr, err)
+		}
+		if err := provider.Delete(ctx, id); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+			continue
+		}
+		removed[id] = true
 	}
-	return provider.Delete(ctx, id)
+	return cleanupErr
+}
+
+func importEntryPending(entry JournalEntry) bool {
+	return entry.Op == importJournalOp && entry.Phase != PhaseMetadataRepointed
+}
+
+// importPendingLocked keeps the catalogue and its legacy reference fallback
+// private until the profile store has durably committed the batch.
+func (v *Vault) importPendingLocked(id credential.SecretID) bool {
+	return slices.ContainsFunc(v.doc.Journal, func(entry JournalEntry) bool {
+		return entry.NewID == id && importEntryPending(entry)
+	})
 }
 
 func (v *Vault) settleImport(target string, removed map[credential.SecretID]bool, committed bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if committed {
+		// Publication is already durable. Release the rows now, even when
+		// persisting the journal retirement must wait for another attempt.
+		for i := range v.doc.Journal {
+			entry := &v.doc.Journal[i]
+			if entry.Op == importJournalOp && entry.Target == target {
+				entry.Phase = PhaseMetadataRepointed
+			}
+		}
+	}
 	doc := v.doc
 	doc.Journal = slices.DeleteFunc(slices.Clone(doc.Journal), func(entry JournalEntry) bool {
 		return entry.Op == importJournalOp && entry.Target == target && (committed || removed[entry.NewID])

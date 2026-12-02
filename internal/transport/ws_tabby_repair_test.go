@@ -422,3 +422,153 @@ func TestTabbyImport_RequiresThePreviewRPC(t *testing.T) {
 		t.Fatalf("retired method still reachable: %s", raw)
 	}
 }
+
+// The picker reads vault.inventory. The normal profile write must also reject
+// the handle if a client submits it directly while rollback is pending.
+func TestTabbyImport_ProvisionalRowsCannotBeBound(t *testing.T) {
+	docs := &tabbyRollbackDocs{DocumentStore: storage.NewDocumentStore(t.TempDir())}
+	ps := profile.NewJSONStoreWithDocStore(docs, "profiles.json")
+	provider := file.New(docs, "vault-file.json")
+	registry, err := vault.NewRegistry(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(docs, registry, logtest.Slog(t), vault.WithImportCommitCheck(ps.ConfirmImport))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	const passphrase = "test-password"
+	if _, setupErr := v.Setup(t.Context(), vault.SetupRequest{Passphrase: passphrase}); setupErr != nil {
+		t.Fatal(setupErr)
+	}
+	conn := tabbyRepairConnection(t, ps, v, WithVaultLifecycle(v))
+	const config = "profiles: [{id: pending, type: ssh, name: Pending, options: {host: pending.example, password: private}}]"
+	preview := tabbyRepairPreview(t, conn, config, "")
+	docs.refuseProfileAndFirstCleanup()
+	message := tabbyWireError(t, jsonrpcCall(t, conn, "profiles.tabbyExecute", map[string]any{"planToken": preview.PlanToken}))
+	if !strings.Contains(message, "profile write refused") || !strings.Contains(message, "cleanup write refused") {
+		t.Fatalf("expected both write failures: %s", message)
+	}
+
+	var document vault.Document
+	if found, readErr := docs.Read("vault.json", &document); !found || readErr != nil || len(document.Journal) != 1 {
+		t.Fatalf("pending import journal: %+v, %v", document.Journal, readErr)
+	}
+	id := document.Journal[0].NewID
+	row := vault.RowFor(id)
+	inventory := func() []vault.InventoryEntry {
+		t.Helper()
+		raw := jsonrpcCall(t, conn, "vault.inventory", map[string]any{})
+		var result struct {
+			Entries []vault.InventoryEntry `json:"entries"`
+		}
+		if decodeErr := json.Unmarshal(tabbyWireResult(t, raw, "vault.inventory.schema.json"), &result); decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		return result.Entries
+	}
+	if rows := inventory(); len(rows) != 0 {
+		t.Fatalf("picker offered provisional rows: %+v", rows)
+	}
+
+	if _, getErr := v.Get(t.Context(), id); !errors.Is(getErr, vault.ErrSecretNotFound) {
+		t.Fatalf("provisional value was readable through Vault: %v", getErr)
+	}
+	if _, ok := v.ResolveRow(row, []vault.CredentialInventory{{ID: "existing", SecretID: string(id)}}); ok {
+		t.Fatal("an existing reference made a provisional row selectable")
+	}
+
+	docs.allowProfileWrites()
+	create := func(row string) []byte {
+		t.Helper()
+		return jsonrpcCall(t, conn, "profiles.create", map[string]any{
+			"id": "other", "type": "ssh", "name": "Other",
+			"options": map[string]any{"host": "other.example", "passwordSecret": row},
+		})
+	}
+	if message := tabbyWireError(t, create(row)); !strings.Contains(message, "unknown secret row") {
+		t.Fatalf("direct binding was not refused by Vault: %s", message)
+	}
+	var created struct {
+		Result *profile.SSHProfile `json:"result"`
+	}
+	if raw := create(""); json.Unmarshal(raw, &created) != nil || created.Result == nil {
+		t.Fatalf("ordinary profile create failed: %s", raw)
+	}
+
+	v.Seal()
+	if unsealErr := v.Unseal(t.Context(), vault.UnsealRequest{Passphrase: passphrase}); unsealErr != nil {
+		t.Fatal(unsealErr)
+	}
+	if _, getErr := provider.Get(t.Context(), id); !errors.Is(getErr, vault.ErrSecretNotFound) {
+		t.Fatalf("recovery left the unpublished value: %v", getErr)
+	}
+	profiles, err := ps.LoadProfiles()
+	if err != nil || len(profiles) != 1 || profiles[0].Options.PasswordSecret != "" {
+		t.Fatalf("recovery left a profile referencing the orphan: %+v, %v", profiles, err)
+	}
+
+	encrypted := encryptTabbyVaultForTest(t, `{"secrets":[
+		{"type":"ssh:password","key":{"user":"deploy","host":"web.example.com","port":22},"value":"password"},
+		{"type":"ssh:key-passphrase","key":{"hash":"test-key-hash"},"value":"passphrase"}
+	]}`, "source")
+	raw := previewAndExecuteTabby(t, conn, map[string]any{
+		"config": buildImportConfigYAML(t, &encrypted, 0), "passphrase": "source",
+	})
+	tabbyWireResult(t, raw, "profiles.tabbyExecute.schema.json")
+	rows := inventory()
+	if len(rows) != 2 {
+		t.Fatalf("committed secrets were not offered: %+v", rows)
+	}
+	kinds := make(map[string]string)
+	for _, entry := range rows {
+		resolved, ok := v.ResolveRow(entry.ID, nil)
+		if !ok {
+			t.Fatalf("committed row %q cannot be selected", entry.ID)
+		}
+		if _, err := v.Get(t.Context(), resolved); err != nil {
+			t.Fatalf("committed value %q cannot be used: %v", entry.ID, err)
+		}
+		kinds[entry.Kind] = entry.OwnerID
+	}
+	passphraseOwner, hasPassphrase := kinds[vault.KindKeyPassphrase]
+	if kinds[vault.KindPassword] == "" || !hasPassphrase || passphraseOwner != "" {
+		t.Fatalf("expected a bound password and a standalone passphrase: %+v", rows)
+	}
+}
+
+type tabbyRollbackDocs struct {
+	storage.DocumentStore
+	mu           sync.Mutex
+	failProfile  bool
+	cleanupWrite int
+}
+
+func (d *tabbyRollbackDocs) Write(name string, value any) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if name == "profiles.json" && d.failProfile {
+		return errors.New("profile write refused")
+	}
+	if name == "vault-file.json" && d.cleanupWrite > 0 {
+		d.cleanupWrite--
+		if d.cleanupWrite == 0 {
+			return errors.New("cleanup write refused")
+		}
+	}
+	return d.DocumentStore.Write(name, value)
+}
+
+func (d *tabbyRollbackDocs) refuseProfileAndFirstCleanup() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failProfile = true
+	d.cleanupWrite = 2 // The import writes one value before its first cleanup attempt.
+}
+
+func (d *tabbyRollbackDocs) allowProfileWrites() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failProfile = false
+}

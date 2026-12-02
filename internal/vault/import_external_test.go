@@ -3,6 +3,7 @@ package vault_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,11 +23,19 @@ type importFaultDocs struct {
 	storage.DocumentStore
 	failCatalogue     bool
 	uncertainProfiles bool
+	failRetirement    bool
+	fileWrites        int
 }
 
 func (d *importFaultDocs) Write(name string, value any) error {
+	if name == "vault-file.json" {
+		d.fileWrites++
+	}
 	if doc, ok := value.(*vault.Document); ok && d.failCatalogue && len(doc.Secrets) != 0 {
 		return errors.New("vault catalogue write failed")
+	}
+	if name == "vault.json" && d.failRetirement {
+		return errors.New("import journal retirement failed")
 	}
 	if err := d.DocumentStore.Write(name, value); err != nil {
 		return err
@@ -241,5 +250,101 @@ func TestImportRecoversAfterProviderWriteAndCatalogueFailures(t *testing.T) {
 				t.Fatalf("restart left catalogue or journal entries: %v, %v", doc.Secrets, doc.Journal)
 			}
 		})
+	}
+}
+
+func TestFileImportPersistsOneBlobPerWriteAndRollback(t *testing.T) {
+	for _, publish := range []bool{true, false} {
+		t.Run(fmt.Sprintf("publish=%t", publish), func(t *testing.T) {
+			docs := &importFaultDocs{DocumentStore: storage.NewDocumentStore(t.TempDir())}
+			ps := profile.NewJSONStoreWithDocStore(docs, "profiles.json")
+			provider := file.New(docs, "vault-file.json")
+			v := openImportVault(t, docs, ps, provider)
+			setupImportVault(t, v)
+			old, err := v.CreateNamed(t.Context(), credential.NewSecret("keep me"), vault.SecretMeta{Name: "Existing", Kind: vault.KindPassword})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writesBefore := docs.fileWrites
+			batch := make([]vault.ImportSecret, 20)
+			for i := range batch {
+				batch[i] = vault.ImportSecret{
+					Value: credential.NewSecret(fmt.Sprintf("value %d", i)),
+					Meta:  vault.SecretMeta{Name: fmt.Sprintf("secret %d", i), Kind: vault.KindPassword},
+				}
+			}
+			refusal := errors.New("profile publication refused")
+			var ids []credential.SecretID
+			err = v.ImportSecrets(t.Context(), batch, func(marker string, written []credential.SecretID) error {
+				ids = written
+				if !publish {
+					return refusal
+				}
+				_, publishErr := profile.NewProfileService(ps).ConfirmedImport(nil, nil, profile.ImportCollisions{}, marker)
+				return publishErr
+			})
+			if publish && err != nil || !publish && !errors.Is(err, refusal) {
+				t.Fatalf("import result: %v", err)
+			}
+			if len(ids) != len(batch) {
+				t.Fatalf("publication got %d secret IDs, want %d", len(ids), len(batch))
+			}
+			wantWrites := 1
+			if !publish {
+				wantWrites++
+			}
+			if writes := docs.fileWrites - writesBefore; writes != wantWrites {
+				t.Fatalf("encrypted blob writes = %d, want %d", writes, wantWrites)
+			}
+			v.Close()
+			reopened := file.New(docs, "vault-file.json")
+			v = openImportVault(t, docs, ps, reopened)
+			if err := v.Unseal(t.Context(), vault.UnsealRequest{Passphrase: importTestPassphrase}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := v.Get(t.Context(), old); err != nil {
+				t.Fatalf("existing secret was lost: %v", err)
+			}
+			for _, id := range ids {
+				_, err := reopened.Get(t.Context(), id)
+				if publish && err != nil || !publish && !errors.Is(err, vault.ErrSecretNotFound) {
+					t.Fatalf("provider after restart: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPublishedImportRowsAreAvailableWhenJournalRetirementFails(t *testing.T) {
+	docs := &importFaultDocs{DocumentStore: storage.NewDocumentStore(t.TempDir())}
+	ps := profile.NewJSONStoreWithDocStore(docs, "profiles.json")
+	v := openImportVault(t, docs, ps, file.New(docs, "vault-file.json"))
+	setupImportVault(t, v)
+	var id credential.SecretID
+	err := v.ImportSecrets(t.Context(), []vault.ImportSecret{
+		{Value: credential.NewSecret("value"), Meta: vault.SecretMeta{Name: "Password", Kind: vault.KindPassword}},
+	}, func(marker string, ids []credential.SecretID) error {
+		id = ids[0]
+		if _, err := profile.NewProfileService(ps).ConfirmedImport(nil, nil, profile.ImportCollisions{}, marker); err != nil {
+			return err
+		}
+		docs.failRetirement = true
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("durable import returned an error: %v", err)
+	}
+	if len(readImportJournal(t, docs).Journal) != 1 {
+		t.Fatal("fixture did not leave the journal on disk")
+	}
+	rows, err := v.BuildInventory(t.Context(), nil)
+	if err != nil || len(rows) != 1 || rows[0].ID != vault.RowFor(id) {
+		t.Fatalf("durably published row not offered: %+v, %v", rows, err)
+	}
+	if resolved, ok := v.ResolveRow(rows[0].ID, nil); !ok || resolved != id {
+		t.Fatal("durably published row cannot be selected")
+	}
+	if _, err := v.Get(t.Context(), id); err != nil {
+		t.Fatalf("durably published secret cannot be read: %v", err)
 	}
 }

@@ -18,7 +18,10 @@ provider write until profile publication is durable or the unused value is
 deleted. The profile store writes the batch identifier atomically with the
 profiles and groups, including imports whose secrets are all standalone.
 Normal profile edits preserve this marker. The next credential import can
-replace it after Vault settles the preceding batch.
+replace it after Vault settles the preceding batch. Until publication is
+confirmed, Vault excludes the batch from inventory, row resolution and secret
+reads. A durably published batch becomes available immediately, including when
+the journal retirement needs another attempt.
 
 If profile publication fails before rename, Vault deletes the batch's values
 and catalogue rows. If directory sync fails after rename, Vault retains the
@@ -32,6 +35,7 @@ A confirmation contains the set of profile and group IDs shown as collisions.
 The profile owner compares that set again while holding the document write
 lock. A changed set requires a new preview.
 
-An import can write at most 16 secrets. Each file-provider mutation rewrites
-the encrypted document, so this bounds its write amplification within the
-existing operation and cleanup deadlines.
+The file provider writes one encrypted document for the batch and one for an
+attempted rollback. Providers with individual write operations process items
+under the existing operation and cleanup deadlines. The request size remains
+bounded by the document ingress budget.

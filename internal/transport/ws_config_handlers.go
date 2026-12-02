@@ -1833,9 +1833,6 @@ func planTabbyImport(svc capability.TabbyImportService, configYAML, passphrase s
 		}
 	}
 
-	if len(credentials) > vault.MaxImportSecrets {
-		return nil, nil, fmt.Errorf("Tabby import supports up to %d secrets per batch", vault.MaxImportSecrets)
-	}
 	profiles, groups := prepared.Profiles, prepared.Groups
 	collisions, err := svc.InspectImport(profiles, groups)
 	if err != nil {

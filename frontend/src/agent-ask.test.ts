@@ -600,7 +600,7 @@ describe('AgentInputTarget waiting seam (nocx-ex636)', () => {
     })
     await expect(target.submit('q')).rejects.toThrow('no endpoint configured')
     expect(openAnswer).toHaveBeenCalledTimes(1)
-    expect(onRefusal).toHaveBeenCalledWith('no endpoint configured')
+    expect(onRefusal).toHaveBeenCalledWith('no endpoint configured', handle.el)
     // The block that was opened in case the ask succeeded is gone.
     expect(el.isConnected).toBe(false)
   })
@@ -645,7 +645,7 @@ describe('AgentInputTarget refusal', () => {
       onRefusal,
     })
     await expect(target.submit('q')).rejects.toThrow('no endpoint configured')
-    expect(onRefusal).toHaveBeenCalledWith('no endpoint configured')
+    expect(onRefusal).toHaveBeenCalledWith('no endpoint configured', handle.el)
   })
 })
 

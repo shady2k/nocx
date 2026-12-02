@@ -1287,7 +1287,7 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		if err != nil || ready.State != agentharness.Ready {
 			sentence := ready.Message
 			if err != nil {
-				sentence = err.Error()
+				sentence = fmt.Sprint(err)
 			}
 			streamErr = errors.New(sentence)
 			emitStreamEnded()

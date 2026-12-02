@@ -7,10 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
-	"time"
 
 	"github.com/shady2k/nocx/internal/harness"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestReadinessAndModelsShareCatalogue(t *testing.T) {
@@ -164,19 +165,71 @@ done
 	}
 }
 
-func TestCatalogueCancellationReturnsContextError(t *testing.T) {
+func TestCatalogueCancellationStopsPi(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh
-read request
-while :; do :; done
+read -r request
+printf '%s' "$$" > "$OBSERVATIONS/agent.pid"
+while IFS= read -r request; do :; done
 `
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
 		t.Fatal(err)
 	}
-	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "OBSERVATIONS=" + dir})
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if _, err := c.Models(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Models = %v, want deadline exceeded", err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Models(ctx)
+		result <- err
+	}()
+
+	pid := piPID(t, dir)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Models = %v, want context canceled", err)
+	}
+	waittest.WaitFor(t, "cancelled catalogue process exits", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+}
+
+func TestEmptyCatalogueCanRecoverWithoutRefresh(t *testing.T) {
+	for _, first := range []string{"models", "warm"} {
+		t.Run(first, func(t *testing.T) {
+			dir := t.TempDir()
+			configured := filepath.Join(dir, "configured")
+			script := `#!/bin/sh
+if [ "$1" = "auth" ]; then exit 0; fi
+models='[]'
+if [ -f "$CONFIGURED" ]; then models='[{"provider":"fixture","id":"one"}]'; fi
+while IFS= read -r request; do
+ case "$request" in
+ *get_available_models*) printf '{"type":"response","command":"get_available_models","success":true,"data":{"models":%s}}\n' "$models" ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{}}' ;;
+ esac
+done
+`
+			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
+				t.Fatal(err)
+			}
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "CONFIGURED=" + configured})
+			if first == "warm" {
+				c.Warm("fixture/one")
+				c.probes.Wait()
+			} else {
+				models, err := c.Models(t.Context())
+				if err != nil || len(models) != 0 {
+					t.Fatalf("initial Models = %v, %v; want empty catalogue", models, err)
+				}
+			}
+			if err := os.WriteFile(configured, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			models, err := c.Models(t.Context())
+			if err != nil || len(models) != 1 || models[0].ID != "fixture/one" {
+				t.Fatalf("Models after setup = %v, %v; want fixture/one", models, err)
+			}
+		})
 	}
 }

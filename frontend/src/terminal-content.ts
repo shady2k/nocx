@@ -4603,8 +4603,8 @@ export class TerminalContent extends BasePaneContent {
         // An unavailable-agent refusal is visible in the product, never only in
         // a log (AGENTS.md: a soft degrade the UI contradicts is how a
         // feature that does not exist survives a release).
-        onRefusal: (message) => {
-          if (this._liveAnswer && !this._liveAnswer.el.isConnected) {
+        onRefusal: (message, refusedAnswer) => {
+          if (this._liveAnswer && this._liveAnswer.el === refusedAnswer) {
             this._liveAnswer = null
             this.renderTargetChips()
           }

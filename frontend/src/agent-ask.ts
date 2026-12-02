@@ -38,7 +38,7 @@ export interface AgentAskSeams {
    *  once the agent took it. The message is delivered, not queued as a new
    *  question: the agent still holds the conversation. */
   steer: (runId: number, text: string) => Promise<AgentSteer>
-  onRefusal: (message: string) => void
+  onRefusal: (message: string, refusedAnswer?: HTMLElement) => void
   /** Called after the backend accepts the turn and takes its grants. */
   onTurnAccepted?: (askId: string) => void
   onTurnEnd?: (askId: string) => void
@@ -166,7 +166,7 @@ export class AgentInputTarget implements InputTarget {
       this.seams.onTurnEnd?.(askId)
       handle.el.remove()
       const message = err instanceof Error ? err.message : String(err)
-      this.seams.onRefusal(message)
+      this.seams.onRefusal(message, handle.el)
       throw err
     }
     this.seams.onTurnAccepted?.(askId)

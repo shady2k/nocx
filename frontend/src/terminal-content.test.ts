@@ -19274,6 +19274,44 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     }
   })
 
+  it('restores New chat and model selection when the ask is refused', async () => {
+    const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
+    const call = client.dispatcher.call.getMockImplementation()!
+    let rejectAsk!: (error: Error) => void
+    const pending = new Promise<never>((_resolve, reject) => {
+      rejectAsk = reject
+    })
+    client.dispatcher.call.mockImplementation((...args) =>
+      args[0] === 'agent.ask' ? pending : call(...args),
+    )
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      await vi.waitFor(() => expect(newChatButton(content).style.display).toBe(''))
+      submitFromComposer(content)
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(true))
+
+      rejectAsk(new Error('Could not send the question'))
+      await vi.waitFor(() => expect(newChatButton(content).disabled).toBe(false))
+
+      clickChip(content, 'openrouter · m-a')
+      await vi.waitFor(() =>
+        expect(
+          [...editorOf(content).root.querySelectorAll('[role="option"]')].some(
+            (option) => option.textContent === 'Model B',
+          ),
+        ).toBe(true),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
   it('submits to the current chat when starting a new chat was refused', async () => {
     const { client } = statusClient({ ...READY_ANSWERING, chatActive: true })
     const call = client.dispatcher.call.getMockImplementation()!

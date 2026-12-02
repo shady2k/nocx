@@ -233,9 +233,9 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 	}
 	switch {
 	case errors.Is(err, errPiNotInstalled):
-		return harness.Readiness{State: harness.NotInstalled, Message: err.Error()}, nil
+		return harness.Readiness{State: harness.NotInstalled, Message: fmt.Sprint(err)}, nil
 	case err != nil:
-		return harness.Readiness{State: harness.NotConfigured, Message: err.Error()}, nil
+		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint(err)}, nil
 	case len(snapshot.models) == 0 && chosen == "":
 		c.replaceGeneration(gen)
 		return harness.Readiness{State: harness.NotConfigured, Message: "Configure a provider in pi, then check again."}, nil
@@ -285,7 +285,7 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 		return harness.Readiness{}, errors.New(result.failureMessage())
 	})
 	if err != nil {
-		return harness.Readiness{State: harness.NotConfigured, Message: err.Error()}, nil
+		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint(err)}, nil
 	}
 	return ready, nil
 }

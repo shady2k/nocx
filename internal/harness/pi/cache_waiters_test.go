@@ -3,8 +3,10 @@ package pi
 import (
 	"context"
 	"errors"
-	"runtime"
+	"sync"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestProbeCancelledLastWaiterCannotOverwriteReplacement(t *testing.T) {
@@ -13,6 +15,8 @@ func TestProbeCancelledLastWaiterCannotOverwriteReplacement(t *testing.T) {
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -30,12 +34,19 @@ func TestProbeCancelledLastWaiterCannotOverwriteReplacement(t *testing.T) {
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	<-cancelled
+	waittest.WaitFor(t, "last waiter cancels probe", func() bool {
+		select {
+		case <-cancelled:
+			return true
+		default:
+			return false
+		}
+	})
 	v, _, err := readProbe(context.Background(), c, &slot, nil, func(context.Context) (int, error) { return 2, nil })
 	if err != nil || v != 2 {
 		t.Fatalf("replacement: %d %v", v, err)
 	}
-	close(release)
+	finish()
 	if err := c.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +60,8 @@ func TestProbeOneOfTwoWaitersCancels(t *testing.T) {
 	var slot probe[int]
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error, 1)
 	load := func(ctx context.Context) (int, error) {
@@ -65,20 +78,16 @@ func TestProbeOneOfTwoWaitersCancels(t *testing.T) {
 	second := make(chan int, 1)
 	go func() { v, _, _ := readProbe(context.Background(), c, &slot, nil, load); second <- v }()
 	// Observe registration under the same mutex that protects the flight.
-	for {
+	waittest.WaitFor(t, "both waiters join the probe", func() bool {
 		c.mu.Lock()
-		n := slot.flight.waiters
-		c.mu.Unlock()
-		if n == 2 {
-			break
-		}
-		runtime.Gosched()
-	}
+		defer c.mu.Unlock()
+		return slot.flight != nil && slot.flight.waiters == 2
+	})
 	cancel()
 	if err := <-first; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	close(release)
+	finish()
 	if v := <-second; v != 7 {
 		t.Fatalf("remaining waiter: %d", v)
 	}

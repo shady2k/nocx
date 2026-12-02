@@ -17,7 +17,7 @@ import type {
 } from '../ipc'
 import type { PaneConnection } from '../generated/pane.connection'
 import type { LiveSession } from '../generated/sessions.live'
-import { vi, type Mock } from 'vitest'
+import { afterEach, vi, type Mock } from 'vitest'
 import type { SessionFrame } from '../generated/session.frame'
 import type { SessionEffect } from '../generated/session.effect'
 import type { SessionIntentResult } from '../generated/session.intent'
@@ -1330,6 +1330,45 @@ export function makeLayoutStore(backend?: ReturnType<typeof makeLayoutBackend>):
 // DOM setup helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Managers a test has mounted, so that one `afterEach` releases them all
+ *  instead of every case restating its own teardown. */
+const mountedManagers = new Set<{ dispose: () => void }>()
+
+/**
+ * REGISTER A MANAGER FOR THE FILE'S TEARDOWN.
+ *
+ * `mountPaneManager` calls this itself; a test that builds one by hand (to
+ * drive a mount failure, say) calls it too. It is not optional bookkeeping:
+ * a manager left alive holds a three-second settle backstop and a
+ * work-finished window, and one of those firing after the jsdom environment
+ * has gone is `ReferenceError: document is not defined` — the crash in
+ * `src/panes.test.ts` (nocx-gd87c).
+ */
+export function trackPaneManager<T extends { dispose: () => void }>(manager: T): T {
+  mountedManagers.add(manager)
+  return manager
+}
+
+/** Release every manager registered since the last call. */
+function disposeMountedPaneManagers(): void {
+  for (const manager of mountedManagers) manager.dispose()
+  mountedManagers.clear()
+}
+
+// THE TEARDOWN BELONGS TO THE FIXTURE, NOT TO EACH FILE THAT USES IT.
+//
+// It used to live inside one `describe` of `panes.test.ts`, which left every
+// `mountPaneManager` call outside it — and every other file that mounts a
+// window — without a teardown. A manager that is never disposed keeps a
+// pane's settle backstop armed, and that timer firing after the jsdom
+// environment has gone is `ReferenceError: document is not defined`
+// (nocx-gd87c). Registered here, at module level, the hook belongs to the
+// root suite of whichever test file imports this module, so one line covers
+// every case of every file rather than restating it per `describe`.
+afterEach(() => {
+  disposeMountedPaneManagers()
+})
+
 /** Create the bare bar + panes container elements and append them to body. */
 export function setupTabBarDOM(): { bar: HTMLElement; panes: HTMLElement } {
   document.body.innerHTML = ''
@@ -1402,6 +1441,11 @@ export async function mountPaneManager(
     l.store,
     ui,
   )
+  // REGISTERED BEFORE THE START, so a start that REFUSES still leaves the
+  // manager in the teardown's hands. `openInitialPane` mounts the strip and
+  // subscribes before its first await, so a rejection would otherwise strand
+  // a mounted window with nobody to dispose it.
+  trackPaneManager(manager)
   // Open the initial tab explicitly — the constructor mounts nothing.
   await manager.openInitialPane(initialPanel)
   return {

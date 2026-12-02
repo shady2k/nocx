@@ -791,6 +791,12 @@ interface TabSeat {
 export class PaneManager {
   private readonly panes: Pane[] = []
   private readonly stopWakeReporter: () => void
+  /** Everything the constructor subscribed to, so `dispose` can let it go.
+   *  A window's lifetime is the manager's lifetime: a listener that outlives
+   *  the window holds a closure over panes that no longer exist. */
+  private readonly subscriptions: (() => void)[] = []
+  /** Whether the window this manager served has gone. */
+  private _disposed = false
   private nextPaneId = 1
   private activePane: Pane | null = null
   private readonly panesContainer: HTMLElement
@@ -950,7 +956,7 @@ export class PaneManager {
    *  one per pane: four stored connections behind a host that is not
    *  answering used to mean four toasts. */
   private readonly notReconnected = new Set<string>()
-  private notReconnectedScheduled = false
+  private notReconnectedScheduled: ReturnType<typeof setTimeout> | null = null
   /** Whether a row the chain hands over becomes a pane. False only while a
    *  CLEAN START reads the chain (readLayoutWithoutAdopting): the rows are
    *  learnt, and none of them is opened. */
@@ -1114,20 +1120,20 @@ export class PaneManager {
     // asks the backend for something ends here rather than each one also
     // remembering to re-render — which is how two of them end up disagreeing
     // about what "after a close" looks like.
-    this.layout.onChange(() => this.renderFromLayout())
+    this.subscriptions.push(this.layout.onChange(() => this.renderFromLayout()))
 
     // PANEL CHOICES WAITING FOR THEIR TAB'S ROW (see setActiveTabPanel). A
     // create's answer arrives as a layout change, and this is where a write
     // that had nowhere to go yet is sent. One subscription for the window's
     // lifetime; the map is empty except while a create is in flight.
-    this.layout.onChange(() => this.flushPanelsAwaitingRow())
+    this.subscriptions.push(this.layout.onChange(() => this.flushPanelsAwaitingRow()))
 
     // A session this window was holding has been taken by another client
     // (nocx-oevq4, the nocx-server design D8). The pane is still on the strip
     // with its scrollback readable, and it is no longer connected to anything
     // — so the one thing that must not happen is silence, which leaves a
     // terminal that looks live and swallows every keystroke.
-    this.client.onSessionDisplaced((displaced) => {
+    const offSessionDisplaced = this.client.onSessionDisplaced((displaced) => {
       const name = this.sessionDisplayName(displaced.sessionId)
       showToast({
         level: 'warning',
@@ -1144,6 +1150,7 @@ export class PaneManager {
             ),
       })
     })
+    this.subscriptions.push(offSessionDisplaced)
 
     // A worker participant's tab has appeared (nocx-ui8q6.3): workers.spawn
     // minted it directly, with nobody's createTab in flight for this window
@@ -1162,7 +1169,7 @@ export class PaneManager {
     // over the participant's pane while the agent process the tab is
     // actually for keeps running with nobody attached — the exact class of
     // defect a soft degrade the UI contradicts (AGENTS.md).
-    this.client.onWorkerTabCreated((fact) => {
+    const offWorkerTabCreated = this.client.onWorkerTabCreated((fact) => {
       this.liveByPane.set(fact.firstPane.id, {
         sessionId: fact.sessionId,
         instanceId: fact.instanceId,
@@ -1189,6 +1196,7 @@ export class PaneManager {
       // already drew, one seat to the right of where it belongs.
       void this.readLayout()
     })
+    this.subscriptions.push(offWorkerTabCreated)
 
     // A worker participant's tab has LEFT the window (nocx-xn63t.4.6): a
     // coordinator called workers.close, the backend ended the participant's
@@ -1203,7 +1211,7 @@ export class PaneManager {
     // the other way: liveByPane is what adoptionFor consults, and an entry
     // left behind for a pane whose tab is gone would let a later render
     // reclaim a session the backend has already ended.
-    this.client.onWorkerTabClosed((fact) => {
+    const offWorkerTabClosed = this.client.onWorkerTabClosed((fact) => {
       for (const pane of this.layout.panesOf(fact.tabId)) this.liveByPane.delete(pane.id)
       this.layout.applyRemoteTabClosed(fact.tabId)
       // AND THEN ASK FOR THE STRIP, for the created fact's own reason: the
@@ -1214,6 +1222,7 @@ export class PaneManager {
       // strip by the line above.
       void this.readLayout()
     })
+    this.subscriptions.push(offWorkerTabClosed)
 
     window.addEventListener('keydown', this.onKeydown, true)
   }
@@ -1221,6 +1230,53 @@ export class PaneManager {
   /** Return the mount host for the given strip based on orientation. */
   private hostFor(strip: TabStrip): HTMLElement {
     return strip.orientation === 'vertical' ? this.verticalHost : this.bar
+  }
+
+  /**
+   * THE WINDOW IS GOING AWAY — stop everything this manager still holds.
+   *
+   * It is NOT `closePane`, and the difference is the whole method. Closing a
+   * tab is a decision about one pane that the chain records, so it tells the
+   * backend and asks for the replacement. A window going away decides
+   * nothing: the sessions outlive it (design §1), so a teardown that sent
+   * `panes.close` would end work the person never closed. The panes are
+   * merely let go.
+   *
+   * What it must do is stop every deferred thing that could still run, and
+   * it does that through the owner that already cancels it rather than by
+   * growing a second teardown: `Pane.close` cancels the work-finished window,
+   * aborts the mount, drops the viewport observer and disposes the content,
+   * which is where the settle backstop and the opening card live. The strip
+   * releases its Solid root. The rest is this class's own listeners.
+   *
+   * Without it a test file that mounts a manager per case leaves a live pane
+   * per case behind, and the content's three-second settle backstop fires
+   * after the jsdom environment has gone: the strip's Solid computation then
+   * inserts into a `document` that no longer exists, which is the
+   * `ReferenceError` nocx-gd87c was filed for.
+   */
+  dispose(): void {
+    if (this._disposed) return
+    this._disposed = true
+    window.removeEventListener('keydown', this.onKeydown, true)
+    if (this.notReconnectedScheduled !== null) {
+      clearTimeout(this.notReconnectedScheduled)
+      this.notReconnectedScheduled = null
+    }
+    this.notReconnected.clear()
+    for (const unsubscribe of this.subscriptions) unsubscribe()
+    this.subscriptions.length = 0
+    this.displayRevisionListeners.clear()
+    this.paneSetListeners.clear()
+    this.helperInventoryListeners.clear()
+    this.stopWakeReporter()
+    for (const pane of this.panes) {
+      pane.close()
+      pane.pane.remove()
+    }
+    this.panes.length = 0
+    this.activePane = null
+    this.tabStrip.unmount()
   }
 
   get paneCount(): number {
@@ -1282,6 +1338,15 @@ export class PaneManager {
    */
   private async boot(initialPanel?: TabPanel): Promise<void> {
     this.tabStrip.mount(this.hostFor(this.tabStrip))
+    // THE WINDOW CAN GO AWAY WHILE THIS IS STILL ASKING. Every `await` below
+    // is a round trip, and the manager may be disposed inside it — the
+    // composition root tears the window down on a reload, and a test disposes
+    // one before an answer it deliberately held. So each step that RESUMES
+    // the start asks whether there is still a window to resume it for. A
+    // boot that went on would create the first pane, write its tab through
+    // `layout.openTab` and start a terminal in a window nothing can show:
+    // work with no owner, and one more timer armed past teardown (nocx-gd87c).
+    if (this._disposed) return
     // A CLEAN START, when the person asked for one (nocx-yejir). The chain is
     // still READ — a tab opened in this session must be recorded, or the
     // commands run in it have no pane to anchor their blocks to — and any row
@@ -1302,11 +1367,15 @@ export class PaneManager {
     // than the one that was asked for.
     if (!restoreOnStartup()) {
       await this.readLayoutWithoutAdopting()
+      if (this._disposed) return
       const fresh = this.createInitialPane(initialPanel)
       await this.activate(fresh)
+      if (this._disposed) return
       const content = fresh.content
       if (!(content instanceof TerminalContent)) throw new Error('initial pane is not a terminal')
-      if (!(await content.ready)) throw new Error('initial pane failed to start')
+      const ready = await content.ready
+      if (this._disposed) return
+      if (!ready) throw new Error('initial pane failed to start')
       return
     }
     // THE SAVED CONNECTIONS AND THE LIVE SESSIONS BEFORE THE CHAIN, because
@@ -1315,7 +1384,9 @@ export class PaneManager {
     // depends on the other, and a restore should not wait for two round trips
     // where one will do.
     await Promise.all([this.primeProfiles(), this.primeLiveSessions()])
+    if (this._disposed) return
     await this.readLayout()
+    if (this._disposed) return
     // readLayout's change notification has already adopted whatever the
     // backend holds; an empty chain means a first pane to open.
     // ONE ACTIVATION, DECIDED HERE. Adoption puts every stored row on screen
@@ -1345,6 +1416,7 @@ export class PaneManager {
       this.setPanePanel(front, initialPanel)
     }
     await this.activate(front)
+    if (this._disposed) return
     const content = front.content
     if (!(content instanceof TerminalContent)) {
       // `initialPaneReady` is what reports the app healthy, so it may only
@@ -1361,6 +1433,10 @@ export class PaneManager {
     // or not.
     if (this.layout.panes().find((row) => row.id === front.wireId)?.kind === 'ssh') return
     const ok = await content.ready
+    // A start that FAILED in a window that is already gone is not a start
+    // that failed: `initialPaneReady` reports the application's health, and
+    // there is no application left to report on.
+    if (this._disposed) return
     if (!ok) throw new Error('initial pane failed to start')
   }
 
@@ -2421,6 +2497,10 @@ export class PaneManager {
     // This handles both horizontal→vertical and vertical→horizontal transitions.
     const oldHost = this.hostFor(old)
     const newHost = this.hostFor(newStrip)
+    // and let the old Solid root go. Clearing the host below removes what it
+    // drew; without disposing the root, the old strip stays subscribed to
+    // signals nothing will read, holding its observers and its release timer.
+    old.unmount()
 
     // Clear the old host and strip everything setupContainer put on it.
     // The class matters for layout: when switching vertical→horizontal,
@@ -3803,10 +3883,9 @@ export class PaneManager {
     // …".
     const shown = endpoint.replace(/^ssh:\/\//i, '')
     this.notReconnected.add(shown || 'a host')
-    if (this.notReconnectedScheduled) return
-    this.notReconnectedScheduled = true
-    setTimeout(() => {
-      this.notReconnectedScheduled = false
+    if (this.notReconnectedScheduled !== null) return
+    this.notReconnectedScheduled = setTimeout(() => {
+      this.notReconnectedScheduled = null
       const hosts = [...this.notReconnected]
       this.notReconnected.clear()
       if (hosts.length === 0) return

@@ -30,6 +30,7 @@ import {
   type RunsTiming,
 } from './policy-client'
 import { AssistantPermissionsSection } from './assistant-permissions-section'
+import { setActiveLocale } from './i18n/locale-model'
 import { clearToasts, toasts } from './ui'
 
 /** The effect classes a declared tool carries today — the backend's answer,
@@ -121,6 +122,7 @@ function view(
 
 afterEach(() => {
   cleanup()
+  setActiveLocale('en')
   clearToasts()
 })
 
@@ -345,6 +347,56 @@ describe('assistant permissions: one list, and it does not move', () => {
     expect(bare.querySelector('[data-answers="rules"]')).toBeNull()
     expect(bare.textContent).not.toContain('Commands you have named')
   })
+
+  it.each([
+    {
+      locale: 'en',
+      details: /^Details for/,
+      answered: 'You answered this at a prompt.',
+      written: 'Written into your permissions.',
+      answeredDated: 'You answered this at a prompt on 2 Sep 2026, 10:11:12.',
+      writtenDated: 'Written into your permissions on 2 Sep 2026, 10:11:12.',
+    },
+    {
+      locale: 'ru',
+      details: /^Подробности:/,
+      answered: 'Вы ответили на этот вопрос в диалоге.',
+      written: 'Правило записано в настройках разрешений.',
+      answeredDated: 'Вы ответили на этот вопрос в диалоге: 2 Sep 2026, 10:11:12.',
+      writtenDated: 'Правило записано в настройках разрешений: 2 Sep 2026, 10:11:12.',
+    },
+  ] as const)(
+    'shows the origin of written and answered rules, with and without a date, in $locale',
+    async (words) => {
+      setActiveLocale(words.locale)
+      const date = new Date(2026, 8, 2, 10, 11, 12).toISOString()
+      const { client } = fakeClient([
+        view(matrixWith({}), {
+          rules: [
+            { ...ANSWERED_RULE, createdAt: '0001-01-01T00:00:00Z' },
+            { ...WIDE_RULE, createdAt: '0001-01-01T00:00:00Z' },
+            { ...ANSWERED_RULE, id: 'answered-dated', createdAt: date },
+            { ...WIDE_RULE, id: 'written-dated', createdAt: date },
+          ],
+        }),
+      ])
+      const container = mount(client)
+      await loaded(container)
+
+      const rowFor = (id: string) =>
+        container.querySelector<HTMLElement>(`[data-answer="rule:${id}"]`)
+      const detail = (id: string) =>
+        rowFor(id)?.querySelector('.ui-record-row__detail')?.textContent
+      expect(detail('r-df')).toBe(words.answered)
+      expect(detail('r-find')).toBe(words.written)
+      expect(detail('answered-dated')).toBe(words.answeredDated)
+      expect(detail('written-dated')).toBe(words.writtenDated)
+
+      const written = rowFor('written-dated')!
+      fireEvent.click(within(written).getByRole('button', { name: words.details }))
+      await vi.waitFor(() => expect(panel().textContent).toContain(words.writtenDated))
+    },
+  )
 
   it('offers the answers and Details on a row, and no Save button anywhere', async () => {
     const { client } = fakeClient([view(matrixWith({}), { rules: [ANSWERED_RULE] })])

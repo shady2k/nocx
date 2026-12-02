@@ -392,11 +392,16 @@ function coverage(subject: string): string {
 /** When and how an answer came into being. The zero time means a document
  *  stated none and none was invented, so no date is shown rather than 1 AD. */
 function provenance(rule: PolicyRule): string {
-  const gave =
-    rule.source === 'answered' ? 'You answered this at a prompt' : 'Written into your permissions'
   const at = Date.parse(rule.createdAt)
-  if (!Number.isFinite(at) || rule.createdAt.startsWith('0001-')) return `${gave}.`
-  return `${gave} on ${formatTimestamp(at)}.`
+  if (!Number.isFinite(at) || rule.createdAt.startsWith('0001-')) {
+    return rule.source === 'answered'
+      ? t('assistant.provenance.answered', 'You answered this at a prompt.')
+      : t('assistant.provenance.written', 'Written into your permissions.')
+  }
+  const date = formatTimestamp(at)
+  return rule.source === 'answered'
+    ? t('assistant.provenance.answeredOn', 'You answered this at a prompt on {date}.', { date })
+    : t('assistant.provenance.writtenOn', 'Written into your permissions on {date}.', { date })
 }
 
 /** One thing the page lists. A rule and a row are different objects with

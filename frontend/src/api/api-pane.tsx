@@ -2789,7 +2789,13 @@ export function ApiPane(props: ApiPaneProps) {
     // folder somebody shares through git, and the only undo is a working
     // tree they may not have committed. The question NAMES what goes.
     void showConfirm(
-      `Delete ${target.name}? The file is removed from the collection folder.`,
+      t(
+        'api.confirm.deleteRequest',
+        'Delete {name}? The file is removed from the collection folder.',
+        {
+          name: target.name,
+        },
+      ),
       confirmLabels(t('api.confirm.delete', 'Delete'), t('ui.confirm.cancel', 'Cancel')),
     ).then((yes) => {
       if (yes) void store.deleteRequest(target.handle, target.relPath)
@@ -2930,17 +2936,7 @@ export function ApiPane(props: ApiPaneProps) {
       onSelect: () => {
         const target = malformedMenuTarget
         if (target === null) return
-        // "are you sure" lives in this product, exactly as it does for a
-        // request: a delete removes a file from a folder somebody shares
-        // through git, and the only undo is a working tree they may not
-        // have committed. The question NAMES what goes, because "are you
-        // sure" is a question about nothing.
-        void showConfirm(
-          `Delete ${target.name}? The file is removed from the collection folder.`,
-          confirmLabels(t('api.confirm.delete', 'Delete'), t('ui.confirm.cancel', 'Cancel')),
-        ).then((yes) => {
-          if (yes) void store.deleteRequest(target.handle, target.relPath)
-        })
+        askToDelete(target)
       },
     },
     {

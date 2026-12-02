@@ -74,7 +74,14 @@ function fill(el: HTMLSpanElement, facts: PromptContextFacts, opts: PromptContex
   else el.removeAttribute('title')
 
   const children: Element[] = []
-  if (opts.presentation === 'composer') children.push(iconElement(FolderIcon))
+  // ONE PLACE, ONE ICON (nocx-1el2h). The leading folder says "this path is on
+  // the machine you are talking to", and the host's own pill carries the
+  // server mark that says the same thing from the other side. Drawing both put
+  // two different machines' symbols at the head of one line — a folder and a
+  // server, adjacent — for a composer that is on exactly one of them. The
+  // server replaces the folder when there is a host, per the brand book's
+  // "where does Enter go" answer.
+  if (opts.presentation === 'composer' && !facts.host) children.push(iconElement(FolderIcon))
   if (facts.name) {
     children.push(part('name', facts.name, false))
     // A real span, not CSS `content`: the separator is part of the line a

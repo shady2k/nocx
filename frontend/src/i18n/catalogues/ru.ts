@@ -2037,4 +2037,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'pane.startFailedTitle': 'Этот терминал не запустился',
   'pane.editConnection': 'Изменить подключение',
   'pane.retry': 'Повторить',
+  'block.receipt.connected': 'Подключено к {destination}',
+  'block.receipt.disconnected': 'Отключено от {location}',
 }

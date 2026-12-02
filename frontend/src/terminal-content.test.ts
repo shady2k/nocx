@@ -27118,6 +27118,50 @@ describe('a pane publishes whether its session is remote', () => {
   })
 })
 
+// ═══════════════════════════════════════════════════════════════════════════
+// The tab's server mark was published only for the two ways a pane becomes
+// remote that the pane itself recorded: an SSH connection, and a hand-typed
+// `ssh` it holds a plan for. A local tab that reached another host by any
+// other route — `ssh` inside a subshell or a script, a plain-OpenSSH fallback
+// — walked into a remote child domain with nothing published, so the strip
+// drew a local tab over a composer naming a far machine.
+describe('a pane that walked onto another host says so', () => {
+  it('marks the tab remote on entering a child domain, and local again on leaving', async () => {
+    const client = makeClient()
+    const onRemoteChange = vi.fn()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true, hooks: { onRemoteChange } },
+      client,
+    )
+    const lifecycle = lifecycleHandler(client)
+    try {
+      content.setVisible(true)
+      // This machine's own domain, then the parent suspends as the child
+      // establishes (protocol §9) — the fact shape a hand-typed ssh produces.
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      expect(onRemoteChange).not.toHaveBeenCalled()
+
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'prompt_ready',
+        domain: 'd2',
+        epoch: 1,
+        destination: { host: '192.0.2.93', user: 'pi' },
+      })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(true)
+
+      // The far shell ends: the pane is back on this machine, and the mark
+      // goes with it.
+      lifecycle({ lane: 'lane-1', lifecycle: 'native' })
+      expect(onRemoteChange).toHaveBeenLastCalledWith(false)
+    } finally {
+      teardown()
+    }
+  })
+})
+
 describe('a pane whose session will not start', () => {
   const cardOf = (root: ParentNode): HTMLElement | null =>
     root.querySelector('[data-testid="pane-start-error"]')

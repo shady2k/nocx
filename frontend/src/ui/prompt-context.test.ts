@@ -137,11 +137,38 @@ describe('createPromptContext — the DOM contract', () => {
     )
   })
 
+  // ONE PLACE, ONE ICON (nocx-1el2h, low finding 7). The leading folder says
+  // "this path is on the machine you are on"; the host's pill carries the
+  // server mark for the machine the line actually names. Drawing both put a
+  // folder and a server next to each other at the head of one line, and a
+  // composer is on exactly one machine.
+  it('the composer draws no folder when the line names a host', () => {
+    const remote = createPromptContext(
+      { host: 'dev@staging', hostStrong: true, path: '~/repos/nocx' },
+      { presentation: 'composer' },
+    )
+    expect(remote.querySelector(':scope > svg')).toBeNull()
+    expect(remote.querySelectorAll('svg')).toHaveLength(1)
+    expect(remote.querySelector(':scope > [data-part="host"] svg')).not.toBeNull()
+  })
+
+  it('a local composer keeps the folder — it is the only place mark the line has', () => {
+    const local = createPromptContext({ path: '~/repos/nocx' }, { presentation: 'composer' })
+    const folder = local.querySelector(':scope > svg')
+    expect(folder).not.toBeNull()
+    expect(folder?.getAttribute('aria-hidden')).toBe('true')
+    expect(local.querySelectorAll('svg')).toHaveLength(1)
+  })
+
   it('restating in place drops the remote statement with the host', () => {
     const el = createPromptContext({ host: 'dev@staging', path: '~' }, { presentation: 'composer' })
     expect(el.dataset.remote).toBe('true')
     updatePromptContext(el, { path: '~' }, { presentation: 'composer' })
     expect(el.dataset.remote).toBe(undefined)
+    // The folder comes back with the host's departure: a local line has no
+    // other place mark (one icon, and it is the folder's).
+    expect(el.querySelectorAll('svg')).toHaveLength(1)
+    expect(el.querySelector(':scope > svg')).not.toBeNull()
   })
 
   it('dim tone is stated on the root, for the composer while unfocused', () => {

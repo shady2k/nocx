@@ -2114,6 +2114,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'pane.startFailedTitle': 'This terminal did not start',
   'pane.editConnection': 'Edit connection',
   'pane.retry': 'Retry',
+  'block.receipt.connected': 'Connected to {destination}',
+  'block.receipt.disconnected': 'Disconnected from {location}',
   'panes.unreconciled.desc': 'Their session may still be running: {reasons}',
   'panes.unreconciled.title': {
     one: 'One command in this tab: neither running nor finished',

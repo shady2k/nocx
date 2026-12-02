@@ -2457,7 +2457,28 @@ export class TerminalContent extends BasePaneContent {
     this._parkedLocal = { handle: local, ref }
     this._typedSSH = typed ?? null
     this._publishRemote()
-    return (await this._bindSession(new AbortController().signal, 'rebind', remote)) === 'bound'
+    // A REBIND THAT BINDS NOTHING LEAVES THE PANE A LOCAL ONE (nocx-1el2h).
+    // The typed plan and the tab's remote mark are stated BEFORE the bind —
+    // the head and the composer need them while it is in flight — so a bind
+    // that refuses or throws must take them back, or the shell that is still
+    // local is drawn as an ssh pane for the rest of this tab's life.
+    let outcome: 'bound' | 'uncertain' | 'no-channel' | 'aborted'
+    try {
+      outcome = await this._bindSession(new AbortController().signal, 'rebind', remote)
+    } catch (error) {
+      this._withdrawTypedSSH()
+      throw error
+    }
+    if (outcome !== 'bound') this._withdrawTypedSSH()
+    return outcome === 'bound'
+  }
+
+  /** Undo the remote claim a hosted open stated before its bind (nocx-1el2h):
+   *  the pane is on its own machine again, and the tab says so. */
+  private _withdrawTypedSSH(): void {
+    if (this._typedSSH === null) return
+    this._typedSSH = null
+    this._publishRemote()
   }
 
   private async _restoreIfLocalIsActive(
@@ -2696,11 +2717,21 @@ export class TerminalContent extends BasePaneContent {
   }
 
   /** Restate "this session is on another machine" to the tab, when it moved.
-   *  Two things make it true — a pane opened as an SSH connection, and a
-   *  hand-typed `ssh` that has taken the pane — so the answer is derived in
-   *  ONE place and republished at each transition (nocx-1el2h). */
+   *  THREE things make it true — a pane opened as an SSH connection, a
+   *  hand-typed `ssh` that has taken the pane, and a pane that WALKED onto a
+   *  remote host by any other route (`ssh` typed into a subshell or a script,
+   *  a plain-OpenSSH fallback where no typed plan is held) — so the answer is
+   *  derived in ONE place and republished at each transition (nocx-1el2h).
+   *
+   *  The host is the part the first two cannot see: `_applyEnvironmentView`
+   *  publishes when the active domain reports one, and that is the only fact
+   *  that says where a pane that never became a managed connection now is.
+   *
+   *  This is NOT the answer `activeOrigin()` gives: that one's `kind` says how
+   *  the session was OPENED and must never be inferred from the host. This
+   *  one answers what the tab's server mark draws — where the session is now. */
   private _publishRemote(): void {
-    const remote = this.sshOpts !== undefined || this._typedSSH !== null
+    const remote = this.sshOpts !== undefined || this._typedSSH !== null || this._host !== ''
     if (remote === this._publishedRemote) return
     this._publishedRemote = remote
     this.hooks.onRemoteChange?.(remote)
@@ -3329,6 +3360,12 @@ export class TerminalContent extends BasePaneContent {
     this._isLocal = view.isLocal
     this._host = view.host
     this._user = view.user
+    // THE TAB'S MARK FOLLOWS THE PANE ONTO A HOST IT WALKED TO BY HAND
+    // (nocx-1el2h). `_host` is the only fact that says where the pane IS, so
+    // entering or leaving a remote child re-publishes it — a local tab that
+    // ran `ssh` inside a subshell is on another machine just as much as one
+    // opened from a profile, and the strip said otherwise.
+    this._publishRemote()
     this.programTitle = view.programTitle
     this.cwdTitle = directoryLabel(view.cwd, this.currentHome())
     this.editor?.setCwd(view.cwd)

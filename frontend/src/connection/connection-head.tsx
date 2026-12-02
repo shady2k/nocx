@@ -126,13 +126,21 @@ const PERSON_WORDS: Record<string, string> = {
   'key-signature': 'Waiting for the key\u2019s signature; it may need a touch',
 }
 
-const FAILED_WORDS: Record<string, string> = {
-  'host-key-changed': 'the host key changed, and nothing signs in over a new one',
-  'auth-rejected': 'the server rejected the sign-in',
-  'no-auth-method': 'nothing to sign in with \u2014 this connection has no key, agent or password',
-  'plain-only': 'this connection needs plain ssh',
-  'profile-gone': 'the saved connection is gone',
-  'no-channel': 'the server refused every session channel',
+const FAILED_WORDS: Record<string, () => string> = {
+  'host-key-changed': () =>
+    t(
+      'connection.failed.hostKeyChanged',
+      'the host key changed, and nothing signs in over a new one',
+    ),
+  'auth-rejected': () => t('connection.failed.authRejected', 'the server rejected the sign-in'),
+  'no-auth-method': () =>
+    t(
+      'connection.failed.noAuthMethod',
+      'nothing to sign in with — this connection has no key, agent or password',
+    ),
+  'plain-only': () => t('connection.failed.plainOnly', 'this connection needs plain ssh'),
+  'profile-gone': () => t('connection.failed.profileGone', 'the saved connection is gone'),
+  'no-channel': () => t('connection.failed.noChannel', 'the server refused every session channel'),
 }
 
 function failedReason(
@@ -165,7 +173,7 @@ function failedReason(
     }
     return t('connection.knownHostsInvalid', 'this machine\u2019s known_hosts file cannot be read')
   }
-  return FAILED_WORDS[transport.cause] ?? transport.cause
+  return FAILED_WORDS[transport.cause]?.() ?? transport.cause
 }
 
 const ENDED_WORDS: Record<string, string> = {

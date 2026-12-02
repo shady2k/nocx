@@ -383,7 +383,10 @@ export function NotificationsPanel(props: NotificationsPanelProps) {
                         description: kindDescription(o.kind, catalogue()),
                         tone: toneOf(o.level),
                       }}
-                      meta={metaLine(o.host, live() ? formatWhen(o.at) : 'session closed')}
+                      meta={metaLine(
+                        o.host,
+                        live() ? formatWhen(o.at) : t('notify.session.closed', 'session closed'),
+                      )}
                       detail={o.body === '' ? undefined : o.body}
                       selected={!o.read}
                       // A ROW WITH NO LIVE SESSION OFFERS NOTHING, and that is

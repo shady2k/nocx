@@ -5,6 +5,7 @@ import { createSignal, type Component } from 'solid-js'
 import { mountSidebar, type SidebarAction, type SidebarViewDescriptor } from './sidebar'
 import { createUpdateController } from './update-controller'
 import { ToastHost } from './ui/toast'
+import { toastHostLabels } from './i18n/kit-labels'
 
 const TestIcon: Component = () => <svg data-test-icon="1" />
 const TestView: Component = () => <div>Updates test view</div>
@@ -76,7 +77,7 @@ describe('activity bar update indicator', () => {
       channel: 'stable',
       build: { commit: '', builtAt: '', number: '' },
     })
-    render(() => <ToastHost />)
+    render(() => <ToastHost labels={toastHostLabels()} />)
     mountSidebar(bar, panel, views, [settings], null, undefined, undefined, undefined, {
       title: () => 'Update available',
       icon: TestIcon,

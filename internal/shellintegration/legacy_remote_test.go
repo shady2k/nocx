@@ -217,6 +217,85 @@ func TestInjectedBashStartupPreservesUserExitTrap(t *testing.T) {
 	}
 }
 
+func TestWarmRemotePublishRechecksDiskWithoutTakingLock(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	s := New(testLogger())
+	if err := s.EnsureInstalledRemote(ctx, NewOSFS(), home); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := &retirementLockFS{FS: NewOSFS(), t: t, root: root}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 0 {
+		t.Fatalf("current remote tree acquired %d locks, want zero", fsys.locks)
+	}
+
+	launch := filepath.Join(root, launchName)
+	// #nosec G306 -- the executable carrier keeps its published mode.
+	if err := os.WriteFile(launch, []byte("outdated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 1 {
+		t.Fatalf("repair acquired %d locks, want one", fsys.locks)
+	}
+	want, _ := launchBundle(s.agentNames()).file(launchName)
+	// #nosec G304 -- fixed file under the test home.
+	if got, err := os.ReadFile(launch); err != nil || string(got) != string(want.Data) {
+		t.Fatalf("repair left different launch bytes (read error: %v)", err)
+	}
+
+	residue := filepath.Join(root, tmpName, "manifest-abandoned")
+	if err := os.WriteFile(residue, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 2 {
+		t.Fatalf("cleaning staging residue acquired %d locks in total, want two", fsys.locks)
+	}
+	if _, err := os.Lstat(residue); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("staging residue should be swept under the lock, stat error: %v", err)
+	}
+}
+
+func TestRemotePublishChecksGenerationAndUninstall(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	fsys := NewOSFS()
+	agents := shippedAgentNames()
+	s := New(testLogger(), WithAgentNames(func() []string { return agents }))
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(home, dirName)
+	first := readManifestT(t, root).Generation
+	agents = nil
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	want := launchBundle(s.agentNames()).generation()
+	if got := readManifestT(t, root).Generation; got != want || got == first {
+		t.Fatalf("generation after changing agents = %q, want %q distinct from %q", got, want, first)
+	}
+	if _, _, err := s.UninstallRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if got := readManifestT(t, root).Generation; got != want {
+		t.Fatalf("generation after reinstall = %q, want %q", got, want)
+	}
+}
+
 // A retirement temp belongs to the publisher's staging directory. Hold its
 // lock across the write/rename interval so a concurrent publish cannot sweep
 // the temp while it is still live.
@@ -241,6 +320,17 @@ type retirementLockFS struct {
 	t      *testing.T
 	root   string
 	staged int
+	locks  int
+}
+
+func (f *retirementLockFS) Mkdir(path string, mode os.FileMode) error {
+	if err := f.FS.Mkdir(path, mode); err != nil {
+		return err
+	}
+	if path == filepath.Join(f.root, lockName) {
+		f.locks++
+	}
+	return nil
 }
 
 func (f *retirementLockFS) Rename(src, dst string) error {
@@ -253,8 +343,8 @@ func (f *retirementLockFS) Rename(src, dst string) error {
 	return f.FS.Rename(src, dst)
 }
 
-// Arm only when retirement reaches its first legacy target. Lock acquisition
-// has its own nonce write and must not consume a replacement fault.
+// Arm when retirement rechecks its first legacy target under the lock.
+// Lock acquisition's nonce write must not consume a replacement fault.
 type retirementFaultFS struct {
 	FS
 	faults    *faultFS
@@ -265,8 +355,10 @@ type retirementFaultFS struct {
 
 func (f *retirementFaultFS) Lstat(path string) (fs.FileInfo, error) {
 	if path == f.target && !f.armed {
-		f.armed = true
-		f.faults.setFault(f.operation, f.faults.counts[f.operation]+1, errInjected)
+		if _, err := f.FS.Lstat(filepath.Join(filepath.Dir(path), lockName)); err == nil {
+			f.armed = true
+			f.faults.setFault(f.operation, f.faults.counts[f.operation]+1, errInjected)
+		}
 	}
 	return f.FS.Lstat(path)
 }

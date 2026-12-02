@@ -602,7 +602,11 @@ func (p *Publisher) rel(path string) string {
 //
 // Fail-open contract: any error leaves the previous activation untouched
 // and the next attempt converges with no manual cleanup.
-func (p *Publisher) Publish(bundle Bundle) (res PublishResult, err error) {
+func (p *Publisher) Publish(bundle Bundle) (PublishResult, error) {
+	return p.publishBundle(bundle, (*Publisher).publish)
+}
+
+func (p *Publisher) publishBundle(bundle Bundle, execute func(*Publisher, Bundle) (PublishResult, error)) (res PublishResult, err error) {
 	if verr := validateBundle(bundle); verr != nil {
 		// Nothing exists yet: the wrapped error is all the caller needs.
 		return PublishResult{}, fmt.Errorf("shellintegration: publisher: invalid bundle: %w", verr)
@@ -632,7 +636,7 @@ func (p *Publisher) Publish(bundle Bundle) (res PublishResult, err error) {
 			p.log.Debug("shellintegration: publish joined local waiters", "waiters", joined, "root", p.root)
 		}
 	}()
-	res, err = p.attempt().publish(bundle)
+	res, err = execute(p.attempt(), bundle)
 	return res, err
 }
 
@@ -1233,7 +1237,10 @@ func (p *Publisher) releaseLock(lockDir, noncePath string) func() {
 	}
 }
 
-// checkInstalled applies the post-lock version check. It reports skip=true
+const reasonAlreadyInstalled = "already-installed"
+
+// checkInstalled compares the requested bundle with the committed manifest.
+// The writer calls it under the destination lock. It reports skip=true
 // when nothing must be published: the installed manifest is newer (same
 // protocol) — never downgraded; equality is not the comparison — or runs a
 // protocol we do not understand, in which case it is left strictly alone.
@@ -1265,7 +1272,7 @@ func (p *Publisher) checkInstalled(bundle Bundle) (PublishResult, bool, error) {
 	// which is what lets a person's record change the wrapped set without the
 	// publisher reading a digest as a version going backwards.
 	if m.Protocol == bundle.Protocol && m.Generation == bundle.generation() {
-		return PublishResult{Generation: m.Generation, Version: m.Version, Reason: "already-installed"}, true, nil
+		return PublishResult{Generation: m.Generation, Version: m.Version, Reason: reasonAlreadyInstalled}, true, nil
 	}
 	return PublishResult{}, false, nil
 }

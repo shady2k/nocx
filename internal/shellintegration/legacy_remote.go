@@ -28,18 +28,37 @@ func legacyRetirementStub(generation string) string {
 // A partial set of replacements is safe: every replaced target is inert and
 // the injected startup latch also blocks any old target left behind.
 func (p *Publisher) retireLegacyScripts(generation string) error {
-	// Share the publisher's destination lock: its staging sweep must never
-	// remove a retirement temp file between our write and atomic rename.
-	release, err := p.acquireLock()
-	if err != nil {
-		return err
-	}
-	defer release()
 	names := make([]string, 0, len(scripts))
 	for name := range scripts {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+
+	// A host that never installed the old scripts has no retirement work.
+	// Probe only the fixed targets before taking the destination lock.
+	for _, name := range names {
+		target := p.join(name)
+		_, err := p.fs.Lstat(target)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return boundaryErr("lstat", target, err)
+		default:
+			return p.retireLegacyTargets(generation, names)
+		}
+	}
+	return nil
+}
+
+func (p *Publisher) retireLegacyTargets(generation string, names []string) error {
+	// Recheck the targets under the publisher's destination lock. The
+	// staging sweep must not run between the temp write and atomic rename.
+	release, err := p.acquireLock()
+	if err != nil {
+		return err
+	}
+	defer release()
 	data := []byte(legacyRetirementStub(generation))
 	for _, name := range names {
 		target := p.join(name)

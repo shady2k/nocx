@@ -3967,8 +3967,12 @@ export class TerminalContent extends BasePaneContent {
     signal.addEventListener('abort', onAbort, { once: true })
 
     try {
-      // Wait for pane to become visible and have proper dimensions.
-      await new Promise((resolve) => requestAnimationFrame(resolve))
+      // Pane.start delivers the measured viewport after calling mount.
+      // A pane that already has a box can open without waiting for a paint.
+      await Promise.resolve()
+      if (this._latestViewport === null) {
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }
 
       if (signal.aborted) {
         this._readyResolve(false)

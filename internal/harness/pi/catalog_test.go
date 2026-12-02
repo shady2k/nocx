@@ -122,7 +122,7 @@ done
 }
 
 func TestCatalogueRejectsCancelledCaller(t *testing.T) {
-	c := newTestConnector(t.TempDir(), nil)
+	c := newTestConnector(t, t.TempDir(), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err := c.catalog(ctx); err != context.Canceled {
@@ -156,7 +156,7 @@ done
 			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
 				t.Fatal(err)
 			}
-			c := newTestConnector(t.TempDir(), []string{"PATH=" + dir})
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
 			if _, err := c.Models(context.Background()); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Models error = %v, want %q", err, tc.want)
 			}
@@ -173,7 +173,7 @@ while :; do :; done
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
 		t.Fatal(err)
 	}
-	c := newTestConnector(t.TempDir(), []string{"PATH=" + dir})
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := c.Models(ctx); !errors.Is(err, context.DeadlineExceeded) {

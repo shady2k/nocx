@@ -41,12 +41,14 @@ type probe[T any] struct {
 }
 
 type probeResult[T any] struct {
-	done  chan struct{}
-	value T
-	err   error
+	done    chan struct{}
+	value   T
+	err     error
+	cancel  context.CancelFunc
+	waiters int
 }
 
-func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], load func(context.Context) (T, error)) (T, bool, error) {
+func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], cacheable func(T) bool, load func(context.Context) (T, error)) (T, bool, error) {
 	var zero T
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -64,24 +66,34 @@ func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], load fu
 	}
 	call := slot.flight
 	if call == nil {
-		call = &probeResult[T]{done: make(chan struct{})}
+		probeCtx, cancel := context.WithTimeout(c.probeContext, readinessTimeout)
+		call = &probeResult[T]{done: make(chan struct{}), cancel: cancel}
 		slot.flight = call
 		c.probes.Go(func() {
-			probeCtx, cancel := context.WithTimeout(c.probeContext, readinessTimeout)
 			defer cancel()
 			call.value, call.err = load(probeCtx)
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if call.err == nil && probeCtx.Err() == nil {
-				slot.cached = &call.value
+			if slot.flight == call {
+				if call.err == nil && probeCtx.Err() == nil && (cacheable == nil || cacheable(call.value)) {
+					slot.cached = &call.value
+				}
+				slot.flight = nil
 			}
-			slot.flight = nil
 			close(call.done)
 		})
 	}
+	call.waiters++
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
+		c.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && slot.flight == call {
+			slot.flight = nil
+			call.cancel()
+		}
+		c.mu.Unlock()
 		return zero, false, ctx.Err()
 	case <-call.done:
 		return call.value, false, call.err
@@ -142,7 +154,7 @@ func environmentSource(base harness.Base) func(context.Context) ([]string, strin
 var errPiNotInstalled = errors.New("Install pi to use this agent.")
 
 func (c *Connector) probeEnvironment(ctx context.Context, gen *probeGeneration) (probeEnvironment, error) {
-	setup, _, err := readProbe(ctx, c, &gen.environment, func(ctx context.Context) (probeEnvironment, error) {
+	setup, _, err := readProbe(ctx, c, &gen.environment, nil, func(ctx context.Context) (probeEnvironment, error) {
 		env, dir, err := c.readEnvironment(ctx)
 		if err != nil {
 			return probeEnvironment{}, fmt.Errorf("pi could not be checked: %w", err)
@@ -186,7 +198,7 @@ func (c *Connector) catalog(ctx context.Context) ([]catalogueModel, string, erro
 }
 
 func (c *Connector) catalogSnapshot(ctx context.Context, gen *probeGeneration) (probeCatalogue, bool, error) {
-	return readProbe(ctx, c, &gen.catalogue, func(ctx context.Context) (probeCatalogue, error) {
+	return readProbe(ctx, c, &gen.catalogue, func(value probeCatalogue) bool { return len(value.models) > 0 }, func(ctx context.Context) (probeCatalogue, error) {
 		setup, err := c.probeEnvironment(ctx, gen)
 		if err != nil {
 			return probeCatalogue{}, err
@@ -249,7 +261,7 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 		gen.auth[chosen] = slot
 	}
 	c.mu.Unlock()
-	ready, _, err := readProbe(ctx, c, slot, func(ctx context.Context) (harness.Readiness, error) {
+	ready, _, err := readProbe(ctx, c, slot, nil, func(ctx context.Context) (harness.Readiness, error) {
 		setup, envErr := c.probeEnvironment(ctx, gen)
 		if envErr != nil {
 			return harness.Readiness{}, envErr

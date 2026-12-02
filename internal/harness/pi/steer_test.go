@@ -19,7 +19,7 @@ import (
 // The steer is pi's own: one command carrying the person's message, answered
 // with "queued".
 func TestCodecSteerIsPiSteerWithTheMessage(t *testing.T) {
-	connector := newTestConnector(t.TempDir(), nil)
+	connector := newTestConnector(t, t.TempDir(), nil)
 	launch, err := connector.Start(context.Background(), harness.TurnSpec{})
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +154,7 @@ func TestRealPiCancelWhileASteerIsQueuedHandsItBack(t *testing.T) {
 			queuedOnce.Do(func() { close(queued) })
 		}
 	}})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
 	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	spec := harness.TurnSpec{ConversationID: "queued-steer", Dir: t.TempDir(), SystemPrompt: "Fixed nocx instructions", Text: "pane=local cwd=/work: look at the logs"}

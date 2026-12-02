@@ -44,7 +44,7 @@ func TestRealPiReadinessUsesDefaultAndChosenModel(t *testing.T) {
 }
 
 func TestReadinessWithoutLoginPathReportsAnEnvironmentFailure(t *testing.T) {
-	c := newTestConnector(t.TempDir(), []string{"PATH="})
+	c := newTestConnector(t, t.TempDir(), []string{"PATH="})
 	got := c.Readiness(t.Context())
 	if got.State != harness.NotConfigured || !strings.Contains(got.Message, "login shell did not provide a PATH") {
 		t.Fatalf("readiness = %+v, want a PATH diagnostic", got)
@@ -76,7 +76,7 @@ done
 				t.Fatal(err)
 			}
 			modelLog := filepath.Join(dir, "selected-model")
-			c := newTestConnector(t.TempDir(), []string{"PATH=" + dir, "MODEL_LOG=" + modelLog})
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "MODEL_LOG=" + modelLog})
 			got := c.Readiness(context.Background())
 			selected, err := os.ReadFile(modelLog) //nolint:gosec // private test file
 			if err != nil || string(selected) != tc.expected {
@@ -153,7 +153,7 @@ done
 			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
 				t.Fatal(err)
 			}
-			c := newTestConnector(t.TempDir(), []string{"PATH=" + dir})
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
 			if got := c.ReadinessForModel(t.Context(), tc.chosen); got.State != tc.state || got.Message != tc.want {
 				t.Fatalf("readiness = %+v, want %s: %s", got, tc.state, tc.want)
 			}
@@ -172,6 +172,7 @@ func TestCloseCancelsAndJoinsWarmup(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
 	c.Warm("fixture/model")
 	c.Warm("fixture/another")
 	select {
@@ -217,7 +218,7 @@ done
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // private fixture
 		t.Fatal(err)
 	}
-	c := newTestConnector(t.TempDir(), []string{"PATH=" + dir, "REPAIRED=" + repaired, "PROVIDER=" + provider})
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "REPAIRED=" + repaired, "PROVIDER=" + provider})
 	t.Cleanup(func() { _ = c.Close(context.Background()) })
 	if ready := c.Readiness(t.Context()); ready.State != harness.NotConfigured || ready.Message != "Configure a provider in pi, then check again." {
 		t.Fatalf("readiness without a provider = %+v", ready)

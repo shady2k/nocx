@@ -4604,6 +4604,10 @@ export class TerminalContent extends BasePaneContent {
         // a log (AGENTS.md: a soft degrade the UI contradicts is how a
         // feature that does not exist survives a release).
         onRefusal: (message) => {
+          if (this._liveAnswer && !this._liveAnswer.el.isConnected) {
+            this._liveAnswer = null
+            this.renderTargetChips()
+          }
           this._discardRefusedSummonedAnswer()
           showToast({ level: 'warning', message })
         },

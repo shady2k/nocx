@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/profile"
@@ -1081,6 +1082,69 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Run("reopen and reload", func(t *testing.T) {
+		writeConfig("")
+		counter := filepath.Join(home, "ssh-calls")
+		binary := filepath.Join(home, "ssh-counted")
+		t.Setenv("NOCX_TEST_SSH_CALLS", counter)
+		//nolint:gosec // The wrapper is executable only by the test user.
+		if writeErr := os.WriteFile(binary, []byte(`#!/bin/sh
+printf 'call\n' >> "$NOCX_TEST_SSH_CALLS"
+exec "$NOCX_TEST_OPENSSH" "$@"
+`), 0o700); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		ps := newStubProfileStore()
+		id := savedProfile(t, ps, profile.SSHProfile{
+			Base:    profile.Base{ID: "saved", Name: "Saved"},
+			Options: profile.StoredSSHProfileOptions{Host: "fixture", KeySecret: "vault-key"},
+		})
+		r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(ssh.NewSSHConfigResolver(logger, config, binary)))
+		req := Request{ProfileID: id}
+		checkCalls := func(want int) {
+			t.Helper()
+			// #nosec G304 -- counter is created by the wrapper inside the test directory.
+			data, readErr := os.ReadFile(counter)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if got := strings.Count(string(data), "\n"); got != want {
+				t.Errorf("ssh -G invocations = %d, want %d", got, want)
+			}
+		}
+		for range 2 {
+			answer, resolveErr := r.ResolveConnection(t.Context(), req)
+			if resolveErr != nil || answer.Carrier != CarrierOurs {
+				t.Fatalf("opening the Vault profile: carrier=%s, error=%v", answer.Carrier, resolveErr)
+			}
+			checkCalls(2)
+		}
+
+		info, statErr := os.Stat(config)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		writeConfig("  IdentityFile ~/.ssh/id_ed25519_sk\n")
+		changed := info.ModTime().Add(time.Second)
+		if timeErr := os.Chtimes(config, changed, changed); timeErr != nil {
+			t.Fatal(timeErr)
+		}
+		_, resolveErr := r.ResolveConnection(t.Context(), req)
+		if resolveErr == nil || !strings.Contains(resolveErr.Error(), "system SSH cannot use the connection's vault credential") {
+			t.Fatalf("opening after explicitly configuring the key: error=%v", resolveErr)
+		}
+		checkCalls(4)
+
+		if removeErr := os.Remove(config); removeErr != nil {
+			t.Fatal(removeErr)
+		}
+		answer, resolveErr := r.ResolveConnection(t.Context(), req)
+		if resolveErr != nil || answer.Carrier != CarrierOurs {
+			t.Fatalf("opening after removing the config: carrier=%s, error=%v", answer.Carrier, resolveErr)
+		}
+		checkCalls(6)
+	})
 
 	for _, tc := range []struct {
 		name, password, key, passphrase, config string

@@ -170,6 +170,16 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
     ).sessions.map((session) => session.sessionId)
   const before = new Set(await live())
   await startConnection(page, profileName)
+  // Observe the new pane binding in the browser before querying the backend.
+  // Polling sessions.live first can see a ready pane almost a second late.
+  await page.waitForFunction(
+    ({ selector, previous }) => {
+      const id = document.querySelector(selector)?.getAttribute('data-session-id')
+      return typeof id === 'string' && !previous.includes(id)
+    },
+    { selector: PANE, previous: [...before] },
+    { timeout: 180_000 },
+  )
   await expect
     .poll(
       async () => {
@@ -727,7 +737,9 @@ test('a healthy host paints blocks without raw fallback, including a repeat open
     w.proxy.slow(25)
     const repeatStart = performance.now()
     await openConnectionPane(page, w.profileName)
-    expect(performance.now() - repeatStart).toBeLessThan(5_000)
+    const warmOpenMs = performance.now() - repeatStart
+    testInfo.annotations.push({ type: 'warm-open-ms', description: warmOpenMs.toFixed(1) })
+    expect(warmOpenMs).toBeLessThan(5_000)
     await expectBlocks('-WARM-BLOCK')
     const attempts = await page.evaluate(
       () => (window as Window & { __foundationAttempts?: string[] }).__foundationAttempts ?? [],

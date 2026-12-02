@@ -75,26 +75,27 @@ func TestRemoteRetirementNeverExposesPartialScript(t *testing.T) {
 			home := t.TempDir()
 			plantLegacyScripts(t, home)
 			root := filepath.Join(home, dirName)
-			if _, err := NewPublisher(testLogger(), NewOSFS(), root).Publish(shippedBundle()); err != nil {
+			s := New(testLogger())
+			if _, err := NewPublisher(testLogger(), NewOSFS(), root).Publish(launchBundle(s.agentNames())); err != nil {
 				t.Fatal(err)
 			}
+			generation := readManifestT(t, root).Generation
 			faults := newFaultFS(NewOSFS())
 			fsys := &retirementFaultFS{
 				FS: faults, faults: faults, operation: operation,
 				target: filepath.Join(root, "shell-integration.bash"),
 			}
-			pub := NewPublisher(testLogger(), fsys, root).attempt()
-			if err := pub.retireLegacyScripts("replacement"); !errors.Is(err, errInjected) {
+			if err := s.EnsureInstalledRemote(context.Background(), fsys, home); !errors.Is(err, errInjected) {
 				t.Fatalf("fault not surfaced: %v", err)
 			}
 			for name := range scripts {
 				data := string(readFileT(t, filepath.Join(root, name)))
-				if data != "# previous integration generation\n" && data != legacyRetirementStub("replacement") {
+				if data != "# previous integration generation\n" && data != legacyRetirementStub(generation) {
 					t.Fatalf("partial legacy target after %s failure", operation)
 				}
 			}
 			// Any failed retirement can be retried, with no broken live file.
-			if err := NewPublisher(testLogger(), NewOSFS(), root).attempt().retireLegacyScripts("replacement"); err != nil {
+			if err := s.EnsureInstalledRemote(context.Background(), NewOSFS(), home); err != nil {
 				t.Fatal(err)
 			}
 			entries, err := os.ReadDir(filepath.Join(root, tmpName))
@@ -217,6 +218,180 @@ func TestInjectedBashStartupPreservesUserExitTrap(t *testing.T) {
 	}
 }
 
+func TestWarmRemotePublishRechecksDiskUnderOneLock(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	s := New(testLogger())
+	if err := s.EnsureInstalledRemote(ctx, NewOSFS(), home); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := &retirementLockFS{FS: NewOSFS(), t: t, root: root}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 1 {
+		t.Fatalf("current remote tree acquired %d locks, want one", fsys.locks)
+	}
+
+	launch := filepath.Join(root, launchName)
+	// #nosec G306 -- the executable carrier keeps its published mode.
+	if err := os.WriteFile(launch, []byte("outdated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 2 {
+		t.Fatalf("repair acquired %d locks in total, want two", fsys.locks)
+	}
+	want, _ := launchBundle(s.agentNames()).file(launchName)
+	// #nosec G304 -- fixed file under the test home.
+	if got, err := os.ReadFile(launch); err != nil || string(got) != string(want.Data) {
+		t.Fatalf("repair left different launch bytes (read error: %v)", err)
+	}
+
+	residue := filepath.Join(root, tmpName, "manifest-abandoned")
+	if err := os.WriteFile(residue, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 3 {
+		t.Fatalf("cleaning staging residue acquired %d locks in total, want three", fsys.locks)
+	}
+	if _, err := os.Lstat(residue); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("staging residue should be swept under the lock, stat error: %v", err)
+	}
+}
+
+func TestWarmRemotePublishExcludesUninstallWhileReadingManifest(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	disk := NewOSFS()
+	s := New(testLogger())
+	if err := s.EnsureInstalledRemote(ctx, disk, home); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := errors.New("uninstall reached the publisher's lock")
+	contender := &uninstallContenderFS{
+		FS: disk, lock: filepath.Join(root, lockName), blocked: blocked,
+	}
+	var attempted bool
+	var uninstallErr error
+	reader := &manifestInterleaveFS{
+		FS: disk, manifest: filepath.Join(root, manifestName),
+		afterRead: func() {
+			attempted = true
+			_, _, uninstallErr = s.UninstallRemote(ctx, contender, home)
+		},
+	}
+	if err := s.EnsureInstalledRemote(ctx, reader, home); err != nil {
+		t.Fatal(err)
+	}
+	if !attempted || !errors.Is(uninstallErr, blocked) {
+		t.Errorf("uninstall while the warm check was in flight: attempted=%v, err=%v; want blocked", attempted, uninstallErr)
+	}
+	verified, err := NewPublisher(testLogger(), disk, root).Verify()
+	if err != nil || !verified.Installed {
+		t.Fatalf("warm publish succeeded without an installed bundle: %+v, %v", verified, err)
+	}
+	if _, _, err := s.UninstallRemote(ctx, contender, home); err != nil {
+		t.Fatalf("uninstall after publish released the lock: %v", err)
+	}
+}
+
+type manifestInterleaveFS struct {
+	FS
+	manifest  string
+	afterRead func()
+}
+
+func (f *manifestInterleaveFS) ReadFile(path string) ([]byte, error) {
+	data, err := f.FS.ReadFile(path)
+	if err == nil && path == f.manifest && f.afterRead != nil {
+		afterRead := f.afterRead
+		f.afterRead = nil
+		afterRead()
+	}
+	return data, err
+}
+
+type uninstallContenderFS struct {
+	FS
+	lock    string
+	blocked error
+}
+
+func (f *uninstallContenderFS) Lstat(path string) (fs.FileInfo, error) {
+	info, err := f.FS.Lstat(path)
+	// Stop the contender at the first held lock, before its stale-lock
+	// backoff, so the fixture can complete the read without a timer.
+	if path == f.lock && err == nil {
+		return nil, f.blocked
+	}
+	return info, err
+}
+
+func TestWarmRemotePublishWithRetiredLegacyScriptsTakesOneLock(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	root := filepath.Join(home, dirName)
+	plantLegacyScripts(t, home)
+	s := New(testLogger())
+	if err := s.EnsureInstalledRemote(ctx, NewOSFS(), home); err != nil {
+		t.Fatal(err)
+	}
+	want := legacyRetirementStub(readManifestT(t, root).Generation)
+	for name := range scripts {
+		if got := string(readFileT(t, filepath.Join(root, name))); got != want {
+			t.Fatalf("legacy target %s was not retired", name)
+		}
+	}
+
+	fsys := &retirementLockFS{FS: NewOSFS(), t: t, root: root}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.locks != 1 || fsys.staged != 0 {
+		t.Fatalf("warm publish with retired scripts: locks=%d, replacements=%d; want one lock and no replacements", fsys.locks, fsys.staged)
+	}
+}
+
+func TestRemotePublishChecksGenerationAndUninstall(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	fsys := NewOSFS()
+	agents := shippedAgentNames()
+	s := New(testLogger(), WithAgentNames(func() []string { return agents }))
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(home, dirName)
+	first := readManifestT(t, root).Generation
+	agents = nil
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	want := launchBundle(s.agentNames()).generation()
+	if got := readManifestT(t, root).Generation; got != want || got == first {
+		t.Fatalf("generation after changing agents = %q, want %q distinct from %q", got, want, first)
+	}
+	if _, _, err := s.UninstallRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureInstalledRemote(ctx, fsys, home); err != nil {
+		t.Fatal(err)
+	}
+	if got := readManifestT(t, root).Generation; got != want {
+		t.Fatalf("generation after reinstall = %q, want %q", got, want)
+	}
+}
+
 // A retirement temp belongs to the publisher's staging directory. Hold its
 // lock across the write/rename interval so a concurrent publish cannot sweep
 // the temp while it is still live.
@@ -224,11 +399,9 @@ func TestRemoteRetirementHoldsPublisherLock(t *testing.T) {
 	home := t.TempDir()
 	plantLegacyScripts(t, home)
 	root := filepath.Join(home, dirName)
-	if _, err := NewPublisher(testLogger(), NewOSFS(), root).Publish(shippedBundle()); err != nil {
-		t.Fatal(err)
-	}
+	s := New(testLogger())
 	fsys := &retirementLockFS{FS: NewOSFS(), t: t, root: root}
-	if err := NewPublisher(testLogger(), fsys, root).attempt().retireLegacyScripts("replacement"); err != nil {
+	if err := s.EnsureInstalledRemote(context.Background(), fsys, home); err != nil {
 		t.Fatal(err)
 	}
 	if fsys.staged != len(scripts) {
@@ -241,6 +414,17 @@ type retirementLockFS struct {
 	t      *testing.T
 	root   string
 	staged int
+	locks  int
+}
+
+func (f *retirementLockFS) Mkdir(path string, mode os.FileMode) error {
+	if err := f.FS.Mkdir(path, mode); err != nil {
+		return err
+	}
+	if path == filepath.Join(f.root, lockName) {
+		f.locks++
+	}
+	return nil
 }
 
 func (f *retirementLockFS) Rename(src, dst string) error {
@@ -253,8 +437,8 @@ func (f *retirementLockFS) Rename(src, dst string) error {
 	return f.FS.Rename(src, dst)
 }
 
-// Arm only when retirement reaches its first legacy target. Lock acquisition
-// has its own nonce write and must not consume a replacement fault.
+// Arm when retirement rechecks its first legacy target under the lock.
+// Lock acquisition's nonce write must not consume a replacement fault.
 type retirementFaultFS struct {
 	FS
 	faults    *faultFS
@@ -265,8 +449,10 @@ type retirementFaultFS struct {
 
 func (f *retirementFaultFS) Lstat(path string) (fs.FileInfo, error) {
 	if path == f.target && !f.armed {
-		f.armed = true
-		f.faults.setFault(f.operation, f.faults.counts[f.operation]+1, errInjected)
+		if _, err := f.FS.Lstat(filepath.Join(filepath.Dir(path), lockName)); err == nil {
+			f.armed = true
+			f.faults.setFault(f.operation, f.faults.counts[f.operation]+1, errInjected)
+		}
 	}
 	return f.FS.Lstat(path)
 }

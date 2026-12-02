@@ -21,25 +21,22 @@ func legacyRetirementStub(generation string) string {
 		":\n"
 }
 
-// retireLegacyScripts touches only the installer's fixed targets, never rc
+// retireLegacyTargets touches only the installer's fixed targets, never rc
 // files. Each replacement is a synced temporary file followed by an atomic
 // rename, so a concurrent source reads one whole inode. Failure is reported
 // and the next publish retries, including when its bundle is already current.
 // A partial set of replacements is safe: every replaced target is inert and
 // the injected startup latch also blocks any old target left behind.
-func (p *Publisher) retireLegacyScripts(generation string) error {
-	// Share the publisher's destination lock: its staging sweep must never
-	// remove a retirement temp file between our write and atomic rename.
-	release, err := p.acquireLock()
-	if err != nil {
-		return err
-	}
-	defer release()
-	names := make([]string, 0, len(scripts))
-	for name := range scripts {
-		names = append(names, name)
+// The caller holds the publisher lock across each replacement.
+func (p *Publisher) retireLegacyTargets(children []fs.FileInfo, generation string) error {
+	var names []string
+	for _, child := range children {
+		if _, legacy := scripts[child.Name()]; legacy {
+			names = append(names, child.Name())
+		}
 	}
 	sort.Strings(names)
+
 	data := []byte(legacyRetirementStub(generation))
 	for _, name := range names {
 		target := p.join(name)

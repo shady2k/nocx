@@ -49,7 +49,7 @@ export class GrantController {
     if (this.ownsChip) this.chip.dataset.control = 'grant'
     this.clearButton = createIconButton({
       size: 'xs',
-      ariaLabel: t('composer.grant.clear', 'Clear marked blocks'),
+      ariaLabel: '',
       icon: () => iconElement(CloseIcon),
       onClick: () => this.clearMarks(),
     })
@@ -145,6 +145,7 @@ export class GrantController {
     const count = this.blocks.length
     this.chip.style.display = this.visible && count > 0 ? '' : 'none'
     this.clearButton.style.display = this.chip.style.display
+    this.clearButton.setAttribute('aria-label', t('composer.grant.clear', 'Clear marked blocks'))
     this.chip.dataset.state = count > 0 ? 'chosen' : 'default'
     const spoken =
       this.automaticBlock === null

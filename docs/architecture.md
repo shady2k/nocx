@@ -165,6 +165,12 @@ to build its immutable cell snapshot. That intermediate data belongs to one
 `apply` call, not a cross-revision cache. A refused frame leaves the installed
 snapshot unchanged.
 
+The Ask composer uses the pane as the transcript anchor and the active chat as
+the assistant's conversation identity. Starting a new chat replaces that identity
+and preserves the terminal transcript. The first answer text establishes the
+conversation's model pin, as specified in
+[ADR-96sxxacd](decisions/96sxxacd-the-ask-composer-can-start-a-new-chat.md).
+
 ## Architectural Decisions
 
 All decisions below are **[ADOPTED]**. Each carries stable IDs; do not re-litigate.

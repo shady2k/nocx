@@ -103,10 +103,7 @@ func (c *Connector) ReadinessForModel(ctx context.Context, chosen string) harnes
 		return harness.Readiness{State: harness.NotConfigured, Message: "Configure a provider in pi, then check again."}
 	}
 	if chosen == "" {
-		chosen = defaultModel
-		if chosen == "" {
-			chosen = models[0].ID
-		}
+		chosen = catalogueDefault(models, defaultModel)
 	}
 	index := slices.IndexFunc(models, func(m catalogueModel) bool { return m.ID == chosen })
 	if index < 0 {
@@ -246,6 +243,13 @@ func (c *Connector) Models(ctx context.Context) ([]harness.Model, error) {
 type catalogueModel struct {
 	harness.Model
 	provider string
+}
+
+func catalogueDefault(models []catalogueModel, selected string) string {
+	if selected == "" && len(models) > 0 {
+		return models[0].ID
+	}
+	return selected
 }
 
 const (

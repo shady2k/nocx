@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { grantBlockFromElement } from './ask-entry'
 import { GrantController, type GrantBlock } from './grant'
+import { setActiveLocale } from './i18n/locale-model'
 
 const SRC_ROOT = resolve(import.meta.dirname ?? new URL('.', import.meta.url).pathname)
 const SOURCE_EXTENSIONS: Record<string, true> = {
@@ -159,6 +160,23 @@ describe('GrantController', () => {
     expect(one.blockEl.dataset.granted).toBeUndefined()
     controller.destroy()
   })
+  it('updates the clear button when the locale changes before repaint', () => {
+    const controller = new GrantController()
+    controller.mount(document.body)
+    const marked = block('localized', 'git status')
+    try {
+      controller.setBlocks([marked])
+      const clear = document.querySelector<HTMLButtonElement>('[data-control="clear-grant"]')!
+      expect(clear.getAttribute('aria-label')).toBe('Clear marked blocks')
+      setActiveLocale('ru')
+      controller.setBlocks([marked])
+      expect(clear.getAttribute('aria-label')).toBe('Снять отметки с блоков')
+    } finally {
+      setActiveLocale('en')
+      controller.destroy()
+    }
+  })
+
   it('shows an automatic frozen screen without counting it as a person mark', () => {
     const controller = new GrantController()
     controller.mount(document.body)

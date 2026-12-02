@@ -3,6 +3,7 @@ package pi
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -65,5 +66,49 @@ func TestRealPiModelPersistenceFailurePreventsAnswerPublication(t *testing.T) {
 		if event.Kind == harness.EventAnswerDelta || event.Kind == harness.EventEnd {
 			t.Fatalf("answer escaped model persistence failure: %+v", event)
 		}
+	}
+}
+
+func TestRealPiUnpinnedExplicitModelReturnsToAgentDefault(t *testing.T) {
+	for _, state := range []string{"failed", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			gate := make(chan struct{})
+			defer close(gate)
+			response := fakemodel.Response{StatusCode: 401, Error: "invalid_grant"}
+			if state == "cancelled" {
+				response = fakemodel.Response{Block: gate}
+			}
+			c, fake := configuredPi(t, response, fakemodel.Response{Text: []string{"default answer"}})
+			t.Cleanup(func() { _ = c.Close(context.Background()) })
+			agentDir := piAgentDir(c.env)
+			addPiTestModel(t, agentDir, "explicit-model")
+			writePiJSON(t, filepath.Join(agentDir, "settings.json"), map[string]string{
+				"defaultProvider": "nocx-test", "defaultModel": "test-model",
+			})
+			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+			defer stop()
+			spec := harness.TurnSpec{ConversationID: "default-after-unanswered-turn", Model: "nocx-test/explicit-model", Text: "first question"}
+			turn := piTurn(t, c, spec)
+			if state == "cancelled" {
+				if _, err := fake.WaitRequests(ctx, 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := turn.Cancel(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			piCollect(t, turn)
+			if _, err := turn.Wait(ctx); err == nil || (state == "cancelled" && !errors.Is(err, harness.ErrCancelled)) {
+				t.Fatalf("first turn %s: %v", state, err)
+			}
+
+			spec.Model = ""
+			spec.Text = "retry using agent default"
+			piSuccess(t, c, spec)
+			requests := fake.Requests()
+			if len(requests) != 2 || requests[0].Model != "explicit-model" || requests[1].Model != "test-model" {
+				t.Fatalf("provider models across the retry = %+v, want explicit-model then test-model", requests)
+			}
+		})
 	}
 }

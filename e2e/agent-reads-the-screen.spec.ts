@@ -334,11 +334,11 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
       })
       .toBe(true)
 
-    // The question is raised over the still-running command. The renderer
-    // freezes its current frame for the overlay and automatically attaches
-    // the owning block id; no person mark or copied rows are involved.
+    // The shell already returned to the prompt, so the chord switches the
+    // inline composer to Ask. Its capture attaches the background program's
+    // screen without adding a manual mark.
     await page.keyboard.press('ControlOrMeta+Enter')
-    await expect(page.locator('.pane.active .nocx-editor [role="status"]')).toBeVisible()
+    await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent')
     await expect(page.locator('[data-control="grant"]')).toBeHidden()
 
     // ── The question ─────────────────────────────────────────────────────

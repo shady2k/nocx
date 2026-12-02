@@ -465,6 +465,7 @@ func (s *session) loop() {
 	var bridge ToolBridge
 	var barrierPassed bool
 	var pinnedModel string
+	var retryFromExplicitModel bool
 	var current *actorTurn
 	var queue []*actorTurn
 	var generation, turnNumber, serial uint64
@@ -782,6 +783,7 @@ func (s *session) loop() {
 		}
 		// Publication is the only point at which Wait and Events become terminal.
 		if current != nil && terminal != nil && settlementDone && !retiring && len(delivery) == 0 && !recovering {
+			retryFromExplicitModel = terminal.Kind == EventFailure && pinnedModel == "" && current.spec.Model != ""
 			observe("terminal", nil)
 			publish(current, *terminal)
 			current = nil
@@ -1214,6 +1216,12 @@ func (s *session) loop() {
 			// process, and only then may the queued turn start another.
 			if current == nil && !retiring && !starting && len(queue) > 0 && !closing && (process == nil || exitBy.IsZero()) {
 				t := queue[0]
+				if process != nil && retryFromExplicitModel && t.spec.Model == "" {
+					// A return to the default after an unanswered turn
+					// must discard the explicit selection in the live process.
+					retire(false)
+					continue
+				}
 				queue = queue[1:]
 				if process != nil {
 					begin(t)

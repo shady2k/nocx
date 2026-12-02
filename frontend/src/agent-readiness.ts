@@ -49,6 +49,7 @@ export class AgentReadiness {
    *  gap forwards. */
   private _issued = 0
   private _applied = 0
+  private pendingRead: Promise<AgentStatusResult> | null = null
   private readonly listeners = new Set<(status: AgentStatusResult | null) => void>()
 
   constructor(private readonly source: AgentStatusSource) {}
@@ -76,6 +77,13 @@ export class AgentReadiness {
     }
   }
 
+  /** After changing the chat, wait out a pending status of the previous chat
+   * so the dispatcher cannot merge the new read into the old one. */
+  async refreshAfterPending(): Promise<AgentStatusResult> {
+    await this.pendingRead?.catch(() => undefined)
+    return this.refresh()
+  }
+
   /**
    * Ask the backend and adopt the answer when it is the newest one seen.
    *
@@ -87,7 +95,14 @@ export class AgentReadiness {
    */
   async refresh(): Promise<AgentStatusResult> {
     const seq = ++this._issued
-    const status = await this.source.status()
+    const read = this.source.status()
+    this.pendingRead = read
+    let status: AgentStatusResult
+    try {
+      status = await read
+    } finally {
+      if (this.pendingRead === read) this.pendingRead = null
+    }
     if (seq <= this._applied) return status
     this._applied = seq
     this._status = status

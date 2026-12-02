@@ -4487,6 +4487,7 @@ export class TerminalContent extends BasePaneContent {
           showToast({ level: 'warning', message })
         },
         onTurnEnd: () => {
+          this.assistantChatActive = false
           this.renderTargetChips()
           this.refreshReadinessIfShown()
           if (!this._summoned) this.clearAutomaticFrozenFrame()
@@ -4718,8 +4719,7 @@ export class TerminalContent extends BasePaneContent {
       const startChat = async (model: string | null): Promise<void> => {
         if (this.assistantChatChange || this._liveAnswer !== null || !this.session) return
         const change = agentClient.newChat(this.session.sessionId, model).then(async () => {
-          this.assistantChatActive = false
-          await readiness.refresh()
+          await readiness.refreshAfterPending()
         })
         this.assistantChatChange = change
         this.renderTargetChips()
@@ -9639,7 +9639,7 @@ export class TerminalContent extends BasePaneContent {
 
   private async ensureAgentReady(): Promise<boolean> {
     if (!this.readiness) return false
-    await this.assistantChatChange
+    await this.assistantChatChange?.catch(() => undefined)
     return this.readiness.ensureReady((message) => {
       showToast({ level: 'warning', message })
       this.hooks.onOpenAgentSettings?.()

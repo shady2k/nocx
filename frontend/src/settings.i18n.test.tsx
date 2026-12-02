@@ -35,6 +35,7 @@ async function mountSettings(page?: string): Promise<HTMLElement> {
     groups: [
       { id: 'application', title: 'Application', order: 0 },
       { id: 'assistant', title: 'Assistant', order: 1 },
+      { id: 'terminal-agents', title: 'Terminal agents', order: 2 },
     ],
     sectionGroups: { Application: 'application' },
   })

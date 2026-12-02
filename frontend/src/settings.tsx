@@ -30,6 +30,7 @@ import { UpdatesSection } from './updates-section'
 import { reconcileRailPages, type SettingsPage } from './settings-rail-pages'
 import type { SnippetsStore } from './snippets/snippets-store'
 import { AssistantPermissionsSection } from './assistant-permissions-section'
+import { Tabs } from './ui/tabs'
 import type { PolicyClient } from './policy-client'
 import { AgentAccessSection } from './agent-access-section'
 import type { AgentAccessClient } from './agent-access-client'
@@ -127,6 +128,9 @@ const PETS_SECTION = 'Pets'
  *  whose control the sweep's degrade contradicts. */
 const WORKTREES_SECTION = 'Worktrees'
 const UPDATES_SECTION = 'Updates'
+/** The section the Answers & Models page owns: the assistant's answer
+ *  behaviour, above the agent rows that say which model may answer. */
+const ANSWERS_SECTION = 'Answers'
 
 /** The clipboard an embedding without one hands the About page. It refuses
  *  rather than resolving: a Copy button that reports success while nothing was
@@ -135,6 +139,156 @@ const UPDATES_SECTION = 'Updates'
 const unavailableClipboard: ClipboardAccess = {
   readText: () => Promise.reject(new Error('no clipboard in this window')),
   writeText: () => Promise.reject(new Error('no clipboard in this window')),
+}
+
+/**
+ * SCREEN DETECTION — the one page that holds the three views of how nocx reads
+ * an agent's screen (v0.9.1 regrouping).
+ *
+ * The rule that reads a pane, the live screen the rule is reading, and the
+ * calibration that checks whether it read correctly are one job seen from
+ * three ends: a rule written blind is a dead rule, and a calibration with no
+ * place to read its evidence is a quiz. They were three rail rows, which made
+ * a person leave the rule to go and look at its effect. They are three tabs of
+ * one page now.
+ *
+ * ONLY THE OPEN TAB IS MOUNTED. `Tabs` renders every panel and hides the ones
+ * that are not current, which is right for a form whose fields keep their
+ * state — and wrong here: the live screen POLLS a pane on a timer that lives
+ * with the component, so a hidden panel would go on reading a screen nobody
+ * is looking at. That is the interval `AgentEmittingSection` documents as its
+ * whole contract ("a surface that has gone away asks nothing"). The panel
+ * therefore mounts its section only while it is the active tab; each view
+ * loads when it is opened, exactly as its own page did.
+ *
+ * THE TAB, NOT THE PAGE, CARRIES THE HEADING. Each of the three sections
+ * renders its own `PageSection` — a title and the one explanation of what that
+ * view is for — so wrapping them in a fourth one drew two headings a few
+ * pixels apart, the page's own and the view's, saying nearly the same thing.
+ * The tab labels are the page's navigation, the open view's `PageSection` is
+ * its heading, and there is exactly one of each on screen.
+ */
+function ScreenDetectionPage(props: {
+  rulesClient?: AgentRulesClient
+  emittingClient?: EmittingClient
+  calibrationClient?: CalibrationClient
+  typingClient?: TypingClient
+  paneName?: (sessionId: string) => string | null
+}) {
+  const [tab, setTab] = createSignal<'rules' | 'live' | 'calibrate'>('rules')
+  return (
+    <Tabs
+      orientation="horizontal"
+      ariaLabel={t('settings.fallback.detection.tabs', 'Screen detection views')}
+      active={tab()}
+      onChange={(id) => setTab(id as 'rules' | 'live' | 'calibrate')}
+      items={[
+        {
+          id: 'rules',
+          label: t('settings.fallback.rules.title', 'Agent rules'),
+          content: () => (
+            <Show when={tab() === 'rules'}>
+              <AgentRulesSectionSlot client={props.rulesClient} />
+            </Show>
+          ),
+        },
+        {
+          id: 'live',
+          label: t('settings.fallback.screens.title', 'Live screen'),
+          content: () => (
+            <Show when={tab() === 'live'}>
+              <AgentEmittingSectionSlot client={props.emittingClient} nameOf={props.paneName} />
+            </Show>
+          ),
+        },
+        {
+          id: 'calibrate',
+          label: t('settings.fallback.calibrate.title', 'Calibrate'),
+          content: () => (
+            <Show when={tab() === 'calibrate'}>
+              <AgentCalibrationSectionSlot
+                client={props.calibrationClient}
+                typing={props.typingClient}
+                nameOf={props.paneName}
+              />
+            </Show>
+          ),
+        },
+      ]}
+    />
+  )
+}
+
+/** One tab's body: the section when its client exists, the sentence saying
+ *  which half is missing when it does not. A component page is registered
+ *  unconditionally — a surface that appears only once some other state exists
+ *  is how a feature ships unreachable. */
+function AgentRulesSectionSlot(props: { client?: AgentRulesClient }) {
+  return (
+    <Show
+      when={props.client}
+      fallback={
+        <PageSection title={t('settings.fallback.rules.title', 'Agent rules')}>
+          {t(
+            'settings.fallback.rules.body',
+            'Editing the rules nocx reads your agents with is not available in this window.',
+          )}
+        </PageSection>
+      }
+    >
+      <AgentRulesSection client={props.client!} />
+    </Show>
+  )
+}
+
+function AgentEmittingSectionSlot(props: {
+  client?: EmittingClient
+  nameOf?: (sessionId: string) => string | null
+}) {
+  return (
+    <Show
+      when={props.client}
+      fallback={
+        <PageSection title={t('settings.fallback.screens.title', 'Live screen')}>
+          {t(
+            'settings.fallback.screens.body',
+            'What an agent is emitting is not available in this window.',
+          )}
+        </PageSection>
+      }
+    >
+      <AgentEmittingSection client={props.client!} nameOf={props.nameOf} />
+    </Show>
+  )
+}
+
+function AgentCalibrationSectionSlot(props: {
+  client?: CalibrationClient
+  typing?: TypingClient
+  nameOf?: (sessionId: string) => string | null
+}) {
+  // BOTH OR NEITHER, the same rule the backend gates the calibration's two
+  // methods with: this view's headline claim is that nocx may type into a pane
+  // running this agent, and the control that checks it is the typing client.
+  return (
+    <Show
+      when={props.client && props.typing}
+      fallback={
+        <PageSection title={t('settings.fallback.calibrate.title', 'Calibrate')}>
+          {t(
+            'settings.fallback.calibrate.body',
+            'Calibrating an agent is not available in this window.',
+          )}
+        </PageSection>
+      }
+    >
+      <AgentCalibrationSection
+        client={props.client!}
+        typing={props.typing!}
+        nameOf={props.nameOf}
+      />
+    </Show>
+  )
 }
 
 /** Stable DOM id for a setting row, derived from the declaration key. */
@@ -662,17 +816,21 @@ export function SettingsComponent(props: SettingsComponentProps) {
         </Show>
       ),
     }
+    // ASSISTANT — what the assistant is and what it may do. Three rows, not
+    // nine: the rail used to hold nine mixed items under one "Assistant"
+    // heading, four of which governed the terminal agents nocx launches
+    // rather than the assistant itself.
     const policyPage: SettingsPage = {
       kind: 'component',
       id: 'policy',
-      title: t('settings.fallback.perms.title', 'Assistant permissions'),
+      title: t('settings.fallback.perms.title', 'Permissions'),
       groupId: 'assistant',
       scrollMode: 'page',
       renderContent: () => (
         <Show
           when={props.policyClient}
           fallback={
-            <PageSection title={t('settings.fallback.perms.title', 'Assistant permissions')}>
+            <PageSection title={t('settings.fallback.perms.title', 'Permissions')}>
               {t(
                 'settings.fallback.perms.body',
                 'Your assistant permissions are not available in this window.',
@@ -685,83 +843,24 @@ export function SettingsComponent(props: SettingsComponentProps) {
       ),
     }
 
-    // LAST IN THE RAIL, and in the 'application' group with Backup and
-    // Snippets. It is the page nobody navigates to on purpose until something
-    // has gone wrong, which is exactly why it must be findable in the obvious
-    // place rather than clever about where it sits.
-    // BESIDE the agent policy, in the same 'assistant' group: both answer
-    // "what is the assistant doing and on what terms", and a person who has
-    // come to repair a detection rule is looking for the agent group.
-    // WHICH AGENTS MAY USE NOCX'S TOOLS, and the way back from an answer
-    // (nocx-6jbad). It sits beside Assistant permissions and is not the same
-    // subject: that page governs what NOCX'S OWN assistant may do, this one
-    // lists the foreign programs a person admitted or refused. The rail does
-    // not yet show that distinction — nocx-t72hg is the regrouping, and this
-    // is a fourth row waiting for it.
-    const agentAccessPage: SettingsPage = {
-      kind: 'component',
-      id: 'agent-access',
-      title: t('settings.fallback.access.title', 'Agent access'),
-      groupId: 'assistant',
-      scrollMode: 'page',
-      renderContent: () => (
-        <Show
-          when={props.agentAccessClient}
-          fallback={
-            <PageSection title={t('settings.fallback.access.title', 'Agent access')}>
-              {t(
-                'settings.fallback.access.body',
-                'Which agents are allowed is not available in this window.',
-              )}
-            </PageSection>
-          }
-        >
-          <AgentAccessSection client={props.agentAccessClient!} />
-        </Show>
-      ),
-    }
-
-    const agentRecordsPage: SettingsPage = {
-      kind: 'component',
-      id: 'agents',
-      title: t('settings.fallback.agents.title', 'Agents'),
-      groupId: 'assistant',
-      scrollMode: 'page',
-      renderContent: () => (
-        <Show
-          when={props.agentRecordsClient}
-          fallback={
-            <PageSection title={t('settings.fallback.agents.title', 'Agents')}>
-              {t(
-                'settings.fallback.agents.body',
-                'Agent launch records are not available in this window.',
-              )}
-            </PageSection>
-          }
-        >
-          <AgentRecordsSection client={props.agentRecordsClient!} />
-        </Show>
-      ),
-    }
-
-    // WHICH AGENTS ARE ON THIS COMPUTER (nocx-a62cl.12.2), directly after the
-    // launch records: that page says how nocx starts an agent and what it
-    // resumes under, this one says whether the agent is here at all, and a
-    // person repairing "it is not installed" is reading the two together. It
-    // is a page of its own rather than a block on the records page because 4b
-    // makes it the assistant's entry — the place a person is sent when no
-    // agent can answer (ADR-anntnxdj decision 6).
+    // ANSWERS & MODELS — the assistant's answer behaviour and the model that
+    // answers, on one page. It OWNS the Go-declared "Answers" section, so
+    // those rows render above the agent cards instead of minting a rail row
+    // of their own; the page id stays `agent-installed` because it is the
+    // address deep links and the assistant's "no agent can answer" entry
+    // already use (ADR-anntnxdj decision 6).
     const agentInstalledPage: SettingsPage = {
       kind: 'component',
       id: 'agent-installed',
-      title: t('settings.fallback.installed.title', 'Agents on this computer'),
+      title: t('settings.fallback.installed.title', 'Answers & Models'),
       groupId: 'assistant',
       scrollMode: 'page',
+      ownsSection: ANSWERS_SECTION,
       renderContent: () => (
         <Show
           when={props.agentRecordsClient}
           fallback={
-            <PageSection title={t('settings.fallback.installed.title', 'Agents on this computer')}>
+            <PageSection title={t('settings.fallback.installed.title', 'Answers & Models')}>
               {t(
                 'settings.fallback.installed.body',
                 'Which agents are on this computer is not available in this window.',
@@ -777,93 +876,83 @@ export function SettingsComponent(props: SettingsComponentProps) {
       ),
     }
 
-    const emittingPage: SettingsPage = {
+    // TERMINAL AGENTS — the programs nocx launches, how it launches them, and
+    // on what terms. A separate group because these pages outlive any
+    // assistant: a person runs pi, claude or codex in a pane whether or not
+    // the assistant is configured, and the regroupping put them where that
+    // is visible (nocx-t72hg, v0.9.1).
+
+    // INSTALLED & LAUNCH — the launch records. The installed agents' own
+    // readiness and model choices live beside the answer settings; this page
+    // is the command, arguments, environment and resume behaviour nocx uses
+    // when it starts each one.
+    const agentRecordsPage: SettingsPage = {
       kind: 'component',
-      id: 'emitting',
-      title: t('settings.fallback.screens.title', 'Agent screens'),
-      groupId: 'assistant',
-      // 'page' rather than 'contained': the grid is inside a kit CodeBlock,
-      // which owns its own scroll cap, so this page has no second scroll
-      // owner of its own.
+      id: 'agents',
+      title: t('settings.fallback.agents.title', 'Installed & Launch'),
+      groupId: 'terminal-agents',
       scrollMode: 'page',
-      // Registered unconditionally, like the pages above it.
       renderContent: () => (
         <Show
-          when={props.emittingClient}
+          when={props.agentRecordsClient}
           fallback={
-            <PageSection title={t('settings.fallback.screens.title', 'Agent screens')}>
+            <PageSection title={t('settings.fallback.agents.title', 'Installed & Launch')}>
               {t(
-                'settings.fallback.screens.body',
-                'What an agent is emitting is not available in this window.',
+                'settings.fallback.agents.body',
+                'Agent launch records are not available in this window.',
               )}
             </PageSection>
           }
         >
-          <AgentEmittingSection client={props.emittingClient!} nameOf={props.paneName} />
+          <AgentRecordsSection client={props.agentRecordsClient!} />
         </Show>
       ),
     }
 
-    // BESIDE the emitting view, in the same 'assistant' group and directly
-    // after it. The two are one job seen from two ends: the emitting view is
-    // what a person looks at while repairing a rule, and calibration is where
-    // the evidence that rule is checked against comes from. A person who has
-    // found one has found the other.
-    // BEFORE the calibration, in the same group, because the rule is what
-    // calibration checks and what the emitting view shows being read. A person
-    // who has just learned their agent is read wrongly starts here.
-    const rulesPage: SettingsPage = {
+    // TOOL ACCESS — which foreign programs a person admitted to nocx's tools,
+    // and how to take an answer back (nocx-6jbad). It is not the assistant's
+    // permissions: that page governs what NOCX'S OWN assistant may do, this
+    // one lists the programs the person brought.
+    const agentAccessPage: SettingsPage = {
       kind: 'component',
-      id: 'rules',
-      title: t('settings.fallback.rules.title', 'Agent rules'),
-      groupId: 'assistant',
+      id: 'agent-access',
+      title: t('settings.fallback.access.title', 'Tool access'),
+      groupId: 'terminal-agents',
       scrollMode: 'page',
       renderContent: () => (
         <Show
-          when={props.rulesClient}
+          when={props.agentAccessClient}
           fallback={
-            <PageSection title={t('settings.fallback.rules.title', 'Agent rules')}>
+            <PageSection title={t('settings.fallback.access.title', 'Tool access')}>
               {t(
-                'settings.fallback.rules.body',
-                'Editing the rules nocx reads your agents with is not available in this window.',
+                'settings.fallback.access.body',
+                'Which agents are allowed is not available in this window.',
               )}
             </PageSection>
           }
         >
-          <AgentRulesSection client={props.rulesClient!} />
+          <AgentAccessSection client={props.agentAccessClient!} />
         </Show>
       ),
     }
 
-    const calibrationPage: SettingsPage = {
+    // SCREEN DETECTION — the rule, the live screen it reads and the
+    // calibration that checks the reading, as three tabs of one page. See
+    // ScreenDetectionPage for why only the open tab is mounted.
+    const screenDetectionPage: SettingsPage = {
       kind: 'component',
-      id: 'calibration',
-      title: t('settings.fallback.calibrate.title', 'Calibrate an agent'),
-      groupId: 'assistant',
+      id: 'screen-detection',
+      title: t('settings.fallback.detection.title', 'Screen detection'),
+      groupId: 'terminal-agents',
       scrollMode: 'page',
       renderContent: () => (
-        <Show
-          // BOTH OR NEITHER, the same rule the backend gates the calibration's
-          // two methods with. This page's headline claim is that nocx may type
-          // into a pane running this agent, and the control that checks it is
-          // the typing client — so a window with one and not the other would
-          // draw a claim it has no way to test.
-          when={props.calibrationClient && props.typingClient}
-          fallback={
-            <PageSection title={t('settings.fallback.calibrate.title', 'Calibrate an agent')}>
-              {t(
-                'settings.fallback.calibrate.body',
-                'Calibrating an agent is not available in this window.',
-              )}
-            </PageSection>
-          }
-        >
-          <AgentCalibrationSection
-            client={props.calibrationClient!}
-            typing={props.typingClient!}
-            nameOf={props.paneName}
-          />
-        </Show>
+        <ScreenDetectionPage
+          rulesClient={props.rulesClient}
+          emittingClient={props.emittingClient}
+          calibrationClient={props.calibrationClient}
+          typingClient={props.typingClient}
+          paneName={props.paneName}
+        />
       ),
     }
 
@@ -917,21 +1006,20 @@ export function SettingsComponent(props: SettingsComponentProps) {
     return reconcileRailPages([
       connectionPage,
       updatesPage,
+      // BEFORE the generated pages, so the ASSISTANT group reads in the order
+      // the regrouping names it: Answers & Models, Instructions, Permissions.
+      agentInstalledPage,
       ...generated,
       backupPage,
       vaultPage,
       secretsPage,
       snippetsPage,
       policyPage,
-      // Beside the permissions page because both are about what may act, and
-      // after it because the assistant is ours and these are the programs a
-      // person brought (nocx-6jbad).
-      agentAccessPage,
+      // TERMINAL AGENTS, in the order the group names them: the launch
+      // records, what may use nocx's tools, and how a screen is read.
       agentRecordsPage,
-      agentInstalledPage,
-      emittingPage,
-      rulesPage,
-      calibrationPage,
+      agentAccessPage,
+      screenDetectionPage,
       aboutPage,
     ])
   })

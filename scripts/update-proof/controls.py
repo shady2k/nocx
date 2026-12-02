@@ -29,6 +29,11 @@ FOCUS = "focus"
 WAIT = "wait"
 REFUSE = "refuse"
 
+# What channel_action asks the driver to do with the channel select.
+PRESS = "press"
+SETTLED = "settled"
+UNREADABLE = "unreadable"
+
 
 def normalise(name):
     return " ".join((name or "").split()).lower()
@@ -78,6 +83,28 @@ class Channel:
                 row += " (off screen)"
             rows.append(row)
         return " | ".join(rows)
+
+
+def channel_action(reading, wanted):
+    """What the proof must do with the combo, from one reading of it.
+
+    SETTLED means the combo already holds `wanted` and must not be touched.
+    That is a decision, not a shortcut: pressing the row that is already the
+    value closes the list without a change, and WebKitGTK then reports NO row
+    marked SELECTED — so the value is unreadable afterwards and the wait that
+    followed could never be satisfied. That is the post-release failure of
+    v0.9.0 (2026-12-01, run 46758484795, `last reading: Stable | Nightly`):
+    a release build starts on the stable channel, so `--channel stable`
+    pressed the row that was already the value (nocx-86e2f).
+
+    UNREADABLE means one reading cannot answer the question: no row selected
+    yet, two rows, or none. The caller keeps reading until its deadline and
+    then fails naming the tree it saw, rather than pressing blind.
+    """
+    choice = reading.choice()
+    if choice is None:
+        return UNREADABLE
+    return SETTLED if choice == normalise(wanted) else PRESS
 
 
 def channel_settled(reading, wanted):

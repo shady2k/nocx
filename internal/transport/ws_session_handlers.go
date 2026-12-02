@@ -1204,6 +1204,8 @@ func (h sessionOpsHandlers) handleResize(ctx context.Context, state *connState, 
 	}
 }
 
+type closeResult struct{}
+
 // handleClose retires the registry identity, cancels the resize lane and marks
 // the expected exit, then completes process and transport teardown. The session
 // gate covers retirement only; slow helper I/O retains the execution lane, never
@@ -1218,7 +1220,6 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 	}
 
 	sid := session.ID(params.SessionID)
-	owned, ok := state.get(sid)
 	if params.RestoreLocal {
 		machine, _ := h.machine.(*WSServer)
 		if machine != nil {
@@ -1226,7 +1227,7 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 				if err != nil {
 					_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "Session termination failed"})
 				} else {
-					_ = h.r.TryResult(req.ID, json.RawMessage(`{}`))
+					_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
 				}
 				return
 			}
@@ -1234,26 +1235,35 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no active parked open to cancel"})
 		return
 	}
+	owned, ok := state.get(sid)
+	var claimed bool
 	if machine, isServer := h.machine.(*WSServer); isServer {
 		// The ordinary close and parking commit share the pane fence.
 		// Once close claims the local identity, that open must roll back.
 		machine.paneMu.Lock()
-		claimed := ok && machine.findParkingForOwner(state, sid) == "" && h.machine.claimClose(owned)
+		claimed = ok && machine.findParkingForOwner(state, sid) == "" && h.machine.claimClose(owned)
 		machine.paneMu.Unlock()
 		if !claimed {
 			if closed, err := machine.closeParkedPane("", state, sid); closed {
 				if err != nil {
 					_ = respond(h.r, newJSONRPCError(req.ID, -32603, "Session termination failed"))
 				} else {
-					_ = respond(h.r, newJSONRPCResult(req.ID, json.RawMessage("{}")))
+					_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
 				}
 				return
 			}
-			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
-			return
 		}
-	} else if !ok || !h.machine.claimClose(owned) {
-		_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
+	} else {
+		claimed = ok && h.machine.claimClose(owned)
+	}
+	if !claimed {
+		// Keep parked-pane teardown ahead of the exit receipt: a local
+		// shell restored beneath the ended remote can still need closing.
+		if state.recentlyExitedSession(sid) {
+			_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
+		} else {
+			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
+		}
 		return
 	}
 	defer h.machine.releaseClose(sid)
@@ -1288,9 +1298,7 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 		return
 	}
 
-	result, _ := json.Marshal(map[string]any{})
-	resp := newJSONRPCResult(req.ID, result)
-	_ = respond(h.r, resp)
+	_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
 }
 
 // handleDetach drops this connection's attachment without ending the

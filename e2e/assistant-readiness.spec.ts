@@ -44,6 +44,12 @@ async function agentSection(page: Page): Promise<void> {
   await settingsReady(page)
   await expect(page.locator(AGENT_NAV)).toHaveAttribute('data-selected', 'true')
   await expect(page.getByRole('heading', { name: 'Agents on this computer' })).toBeVisible()
+  // A finished read is read off the rows: the "check complete" banner is gone
+  // (v0.9.1), and the list stops being busy when the answer lands.
+  await expect(page.getByRole('list', { name: 'Agents on this computer' })).toHaveAttribute(
+    'aria-busy',
+    'false',
+  )
 }
 
 async function backToTerminal(page: Page): Promise<void> {

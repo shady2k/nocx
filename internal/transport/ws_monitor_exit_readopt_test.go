@@ -45,12 +45,15 @@ func TestMonitorExitTeardownPreservesReadoptedIncarnation(t *testing.T) {
 	state.add(newSess)
 
 	// Predecessor's guarded teardown must leave all successor entries intact.
-	state.removeIfSame(oldSess)
+	state.retireIfSame(oldSess, true)
 	ws.unregisterLifecycleLanesFor(oldSess)
 	ws.unregisterIntegrationFor(oldSess)
 
 	if cur, ok := state.get(sid); !ok || cur != newSess {
 		t.Fatalf("connState evicted re-adopted successor: ok=%v cur==new:%v", ok, cur == newSess)
+	}
+	if state.recentlyExitedSession(sid) {
+		t.Fatal("connState remembered an exit for a live successor")
 	}
 	ws.lifecycleMu.Lock()
 	gotSid, laneOK := ws.lifecycleLanes[lane]
@@ -70,12 +73,12 @@ func TestMonitorExitTeardownPreservesReadoptedIncarnation(t *testing.T) {
 	if err = reg.EndSession(sid); err != nil {
 		t.Fatalf("end successor: %v", err)
 	}
-	state.removeIfSame(newSess)
+	state.retireIfSame(newSess, true)
 	ws.unregisterLifecycleLanesFor(newSess)
 	ws.unregisterIntegrationFor(newSess)
 
-	if state.has(sid) {
-		t.Fatalf("connState retained entry after final session exit")
+	if state.has(sid) || !state.recentlyExitedSession(sid) {
+		t.Fatal("connState did not replace the exited session with a close receipt")
 	}
 	ws.lifecycleMu.Lock()
 	_, laneOK = ws.lifecycleLanes[lane]

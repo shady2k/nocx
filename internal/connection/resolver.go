@@ -295,7 +295,7 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 	if r.asker != nil {
 		cfg.PasswordRequester = r.AskerFor(prof.ID)
 	}
-	if o.PasswordSecret != "" || o.KeySecret != "" || o.KeyPassphraseSecret != "" {
+	if usesVaultCredential(o) {
 		cfg.Secrets = r.secrets
 	}
 	if o.PasswordSecret != "" {

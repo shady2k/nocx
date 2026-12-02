@@ -658,7 +658,11 @@ standalone(
       await runShellCommand(page, `ssh -o ProxyCommand=false -p ${proxy.port} e2e@${host}`)
       await expectToast(page, 'Running with OpenSSH: The host uses ProxyCommand')
       const plainBlock = pane.locator('.cmd-block', { hasText: 'ProxyCommand=false' })
-      await expect(plainBlock.locator('.cmd-output')).toContainText(/Connection closed by/)
+      // If false exits before OpenSSH sends its banner, the write hits a broken pipe.
+      // If the write succeeds, reading the peer's banner reports a closed connection.
+      await expect(plainBlock.locator('.cmd-output')).toContainText(
+        /Connection closed by UNKNOWN port 65535\b|banner exchange: Connection to UNKNOWN port 65535: Broken pipe\b/,
+      )
       await expect(pane).toHaveAttribute('data-session-id', localSession!)
       await expect(tabs).toHaveCount(1)
       expect(offers()).toEqual([...profileOffers, ...profileOffers])

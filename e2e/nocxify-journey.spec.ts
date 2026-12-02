@@ -528,10 +528,10 @@ test('a hand-typed ssh: frozen local block, remote blocks, integrated second con
     // way the race went: the journey passed when run alone and failed in the
     // full suite, on both engines, for as long as that locator stood
     // (nocx-8tf6).
-    //
-    // `.last()` because `exit` is the only command typed so far whose text
-    // could match, and the most recent match is the block just submitted.
-    const exitBlock = pane(page).locator('.cmd-block').filter({ hasText: 'exit' }).last()
+    const exitBlocks = pane(page)
+      .locator('.cmd-block')
+      .filter({ has: page.locator('.cmd-header-text[title="exit"]') })
+    const exitBlock = exitBlocks.first()
     await expect(exitBlock).toBeVisible({ timeout: 30_000 })
     await expect(exitBlock).not.toHaveAttribute('data-outcome')
     await expect(editor).toBeVisible({ timeout: 20_000 })
@@ -608,6 +608,12 @@ test('a hand-typed ssh: frozen local block, remote blocks, integrated second con
     // the rest of the session (nocx-axqs). submitInEditor waits for the thing
     // it needs — the editor — instead of betting on the machine.
     await submitInEditor(page, 'exit')
+    // Enter returns before the backend can hide the remote editor. Wait for
+    // this exit's block to settle before checking that the editor returned.
+    const secondExit = exitBlocks.nth(1)
+    await expect(secondExit).toBeVisible({ timeout: 20_000 })
+    await expect(secondExit).not.toHaveClass(/\bcmd-block-running\b/)
+    await expect(secondExit).not.toHaveAttribute('data-outcome')
     await expect(editor).toBeVisible({ timeout: 20_000 })
 
     // ── 5. authentication failure: ordinary terminal, real exit status ──

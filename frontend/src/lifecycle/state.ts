@@ -327,15 +327,9 @@ export class LifecycleKernel {
       }
       case 'prompt_ready': {
         const cur = this._state
-        if (cur.kind === 'prompt_ready') {
-          if (cur.domain.id === fact.domain) return this._state
-          return null // a different domain became active without a native in between
-        }
-        if (cur.kind === 'running') {
-          if (cur.domain.id !== fact.domain) return null
-        }
-        if (cur.kind === 'desynchronized' && cur.domain.id !== fact.domain) return null
-        if (cur.kind === 'desynchronized') {
+        const switchesDomain = 'domain' in cur && cur.domain.id !== fact.domain
+        if (cur.kind === 'prompt_ready' && !switchesDomain) return cur
+        if (cur.kind === 'desynchronized' && !switchesDomain) {
           // decision 7: only a snapshot answering nocx's own refresh
           // request restores authority. resolveDomain with mint=false is
           // pure validation here (the domain is already on the stack — the
@@ -352,13 +346,17 @@ export class LifecycleKernel {
         // The backend owns input readiness independently of attempt settlement.
         // A cancelled parser line can be ready while its unstarted app attempt
         // remains open; retaining that record must not hide the composer.
-        const domain = this.resolveDomain(fact, true)
+        // The backend can activate an ancestor before the child's goodbye.
+        // A direct switch can only resolve a domain already on this stack.
+        const domain = this.resolveDomain(fact, !switchesDomain)
         if (domain === null) return null
         return {
           kind: 'prompt_ready',
           domain,
           pendingAttemptId:
-            cur.kind === 'running' && cur.attempt.state === 'open' ? cur.attempt.id : null,
+            cur.kind === 'running' && !switchesDomain && cur.attempt.state === 'open'
+              ? cur.attempt.id
+              : null,
           [authorityBrand]: true,
         }
       }
@@ -385,8 +383,8 @@ export class LifecycleKernel {
     if (existing !== undefined && existing.domain.id !== fact.domain) return null
 
     const cur = this._state
-    if (cur.kind === 'running') {
-      if (cur.domain.id !== fact.domain) return null // a second top-level attempt
+    const switchesDomain = 'domain' in cur && cur.domain.id !== fact.domain
+    if (cur.kind === 'running' && !switchesDomain) {
       if (existing === undefined) return null // a Start while an attempt runs: violation
       if (a.state === 'completed') {
         if (existing.state !== 'open') return null // exit status is set exactly once
@@ -414,14 +412,13 @@ export class LifecycleKernel {
       return { kind: 'running', domain: cur.domain, attempt: settled, [authorityBrand]: true }
     }
 
-    // From a non-running state: a start at the ready prompt, an activation
-    // with an open attempt, or a replayed current state the renderer missed
-    // (attach / desync snapshot). A fact naming a different domain while
-    // another holds the lane is a stale event and is rejected.
-    if (cur.kind === 'prompt_ready' || cur.kind === 'desynchronized') {
-      if (cur.domain.id !== fact.domain) return null
-    }
-    const domain = this.resolveDomain(fact, cur.kind !== 'desynchronized')
+    // A start at the ready prompt, a suspended domain activating with an
+    // attempt, or a replay of the current state (attach / desync snapshot).
+    // Reject a terminal attempt before resolving the domain: a duplicate
+    // fact from a suspended domain must not close its active child.
+    if (existing !== undefined && existing.state !== 'open') return null
+    const restoresSnapshot = cur.kind === 'desynchronized' && !switchesDomain
+    const domain = this.resolveDomain(fact, !switchesDomain && !restoresSnapshot)
     if (domain === null) return null
 
     let attempt: ExecutionAttempt | null = existing ?? null
@@ -430,10 +427,8 @@ export class LifecycleKernel {
     } else {
       if (attempt.domain.id !== domain.id) return null
       if (a.state === 'open') {
-        if (attempt.state !== 'open') return null
         attempt = { ...attempt, signalDelivery: deliveryOf(fact) ?? attempt.signalDelivery }
       } else {
-        if (attempt.state !== 'open') return null // terminal attempts cannot change state twice
         if (a.state === 'completed') {
           const done = this.completedRecord(attempt, a, fact)
           if (done === null) return null
@@ -446,6 +441,7 @@ export class LifecycleKernel {
     if (attempt === null) return null
     if (
       cur.kind === 'prompt_ready' &&
+      !switchesDomain &&
       cur.pendingAttemptId !== null &&
       cur.pendingAttemptId !== attempt.id
     ) {
@@ -457,7 +453,7 @@ export class LifecycleKernel {
         this._attempts.set(pending.id, { ...pending, state: 'unknown' as const })
       }
     }
-    if (cur.kind === 'desynchronized') {
+    if (restoresSnapshot) {
       // decision 7: the kernel reconciled the domain's open attempts while
       // applying the snapshot — only the attempt it named active survived
       // as open; every other open attempt became unknown. The published

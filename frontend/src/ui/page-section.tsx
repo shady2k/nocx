@@ -56,7 +56,10 @@ export function PageSection(props: PageSectionProps) {
     <section id={props.id} class="ui-page-section">
       <h2>
         {props.title}
-        <Show when={actions() !== undefined}>
+        {/* Truthiness, like Section: `null`/`false` is an absent slot, and a
+            wrapper drawn for it would reserve a column for a control that is
+            not there. */}
+        <Show when={actions()}>
           <span class="ui-page-section__actions">{actions()}</span>
         </Show>
       </h2>

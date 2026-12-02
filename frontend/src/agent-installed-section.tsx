@@ -207,6 +207,14 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
           <For each={agents()}>
             {(agent) => {
               const entry = () => connector(agent.id)
+              /** The connector card that can offer models, or undefined. A
+               *  narrow value rather than `entry()!` inside the Show: a
+               *  Refresh replaces the catalogue under a mounted card, and a
+               *  non-null assertion would be reading yesterday's answer. */
+              const ready = () => {
+                const row = entry()
+                return row !== undefined && row.readiness.state === 'ready' ? row : undefined
+              }
               return (
                 // The wrapper carries the row's identity for a test and for a
                 // person reading the DOM; the appearance stays the kit's.
@@ -249,12 +257,14 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                       control that cannot do what it looks like it does. The
                       per-agent request is keyed by THIS row's id, so one
                       agent's saved model can never render in another's card. */}
-                  <Show when={props.rolesClient && entry()?.readiness.state === 'ready'}>
-                    <RolesSection
-                      client={props.rolesClient!}
-                      agentId={agent.id}
-                      models={entry()!.models}
-                    />
+                  <Show when={props.rolesClient && ready()}>
+                    {(row) => (
+                      <RolesSection
+                        client={props.rolesClient!}
+                        agentId={agent.id}
+                        models={row().models}
+                      />
+                    )}
                   </Show>
                 </div>
               )

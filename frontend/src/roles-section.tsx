@@ -20,7 +20,7 @@
  * longer lists (`profile.ErrRoleModelGone`).
  */
 import { For, Show, createSignal, onMount } from 'solid-js'
-import { Stack, Button, Field, SuggestionField } from './ui'
+import { Stack, Button, SuggestionField } from './ui'
 import { t } from './i18n/locale-model'
 import type { RolesClient, WireRole } from './roles-client'
 
@@ -118,16 +118,17 @@ export function RolesSection(props: RolesSectionProps) {
           ]
           return (
             <div data-role={row.role}>
-              <Field for={`role-${props.agentId}-${row.role}`} label={roleName(row.role)}>
-                <SuggestionField
-                  id={`role-${props.agentId}-${row.role}`}
-                  variant="bound"
-                  value={row.model ?? ''}
-                  suggestions={options()}
-                  disabled={busy()}
-                  onInput={(model) => void commit(row.role, model)}
-                />
-              </Field>
+              {/* No Field wrapper: SuggestionField composes one itself, and a
+                  second one drew the same label twice. */}
+              <SuggestionField
+                id={`role-${props.agentId}-${row.role}`}
+                label={roleName(row.role)}
+                variant="bound"
+                value={row.model ?? ''}
+                suggestions={options()}
+                disabled={busy()}
+                onInput={(model) => void commit(row.role, model)}
+              />
               <Show when={removed()}>
                 <p role="alert">
                   {t('roles.removed', 'The chosen model is no longer listed by this agent:')}{' '}

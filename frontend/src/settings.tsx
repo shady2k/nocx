@@ -160,6 +160,13 @@ const unavailableClipboard: ClipboardAccess = {
  * whole contract ("a surface that has gone away asks nothing"). The panel
  * therefore mounts its section only while it is the active tab; each view
  * loads when it is opened, exactly as its own page did.
+ *
+ * THE TAB, NOT THE PAGE, CARRIES THE HEADING. Each of the three sections
+ * renders its own `PageSection` — a title and the one explanation of what that
+ * view is for — so wrapping them in a fourth one drew two headings a few
+ * pixels apart, the page's own and the view's, saying nearly the same thing.
+ * The tab labels are the page's navigation, the open view's `PageSection` is
+ * its heading, and there is exactly one of each on screen.
  */
 function ScreenDetectionPage(props: {
   rulesClient?: AgentRulesClient
@@ -170,53 +177,45 @@ function ScreenDetectionPage(props: {
 }) {
   const [tab, setTab] = createSignal<'rules' | 'live' | 'calibrate'>('rules')
   return (
-    <PageSection
-      title={t('settings.fallback.detection.title', 'Screen detection')}
-      description={t(
-        'settings.fallback.detection.desc',
-        'How nocx reads an agent’s screen: the rule that reads it, the live screen that rule sees, and the calibration that checks the reading.',
-      )}
-    >
-      <Tabs
-        orientation="horizontal"
-        ariaLabel={t('settings.fallback.detection.tabs', 'Screen detection views')}
-        active={tab()}
-        onChange={(id) => setTab(id as 'rules' | 'live' | 'calibrate')}
-        items={[
-          {
-            id: 'rules',
-            label: t('settings.fallback.rules.title', 'Agent rules'),
-            content: () => (
-              <Show when={tab() === 'rules'}>
-                <AgentRulesSectionSlot client={props.rulesClient} />
-              </Show>
-            ),
-          },
-          {
-            id: 'live',
-            label: t('settings.fallback.screens.title', 'Live screen'),
-            content: () => (
-              <Show when={tab() === 'live'}>
-                <AgentEmittingSectionSlot client={props.emittingClient} nameOf={props.paneName} />
-              </Show>
-            ),
-          },
-          {
-            id: 'calibrate',
-            label: t('settings.fallback.calibrate.title', 'Calibrate'),
-            content: () => (
-              <Show when={tab() === 'calibrate'}>
-                <AgentCalibrationSectionSlot
-                  client={props.calibrationClient}
-                  typing={props.typingClient}
-                  nameOf={props.paneName}
-                />
-              </Show>
-            ),
-          },
-        ]}
-      />
-    </PageSection>
+    <Tabs
+      orientation="horizontal"
+      ariaLabel={t('settings.fallback.detection.tabs', 'Screen detection views')}
+      active={tab()}
+      onChange={(id) => setTab(id as 'rules' | 'live' | 'calibrate')}
+      items={[
+        {
+          id: 'rules',
+          label: t('settings.fallback.rules.title', 'Agent rules'),
+          content: () => (
+            <Show when={tab() === 'rules'}>
+              <AgentRulesSectionSlot client={props.rulesClient} />
+            </Show>
+          ),
+        },
+        {
+          id: 'live',
+          label: t('settings.fallback.screens.title', 'Live screen'),
+          content: () => (
+            <Show when={tab() === 'live'}>
+              <AgentEmittingSectionSlot client={props.emittingClient} nameOf={props.paneName} />
+            </Show>
+          ),
+        },
+        {
+          id: 'calibrate',
+          label: t('settings.fallback.calibrate.title', 'Calibrate'),
+          content: () => (
+            <Show when={tab() === 'calibrate'}>
+              <AgentCalibrationSectionSlot
+                client={props.calibrationClient}
+                typing={props.typingClient}
+                nameOf={props.paneName}
+              />
+            </Show>
+          ),
+        },
+      ]}
+    />
   )
 }
 

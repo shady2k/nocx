@@ -1721,8 +1721,6 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.fallback.rules.title': 'Agent rules',
   'settings.fallback.calibrate.title': 'Calibrate',
   'settings.fallback.detection.title': 'Screen detection',
-  'settings.fallback.detection.desc':
-    'How nocx reads an agent’s screen: the rule that reads it, the live screen that rule sees, and the calibration that checks the reading.',
   'settings.fallback.detection.tabs': 'Screen detection views',
   'settings.fallback.secrets.body': 'Vault secrets are not available in this window.',
   'settings.fallback.protection.body': 'Vault is not available in this window.',

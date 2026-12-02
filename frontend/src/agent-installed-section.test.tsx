@@ -175,6 +175,25 @@ describe('AgentInstalledSection', () => {
     expect(claude.textContent).not.toContain('pi 1.5.2')
   })
 
+  it('draws an installed program with the kit’s green dot, in a row that does not pretend to open', async () => {
+    // `installed` is the state between "not here" and "answered its probe":
+    // the program is on disk and was found. A neutral dot made it read as a
+    // fourth kind of absent, so the dot is the kit's `ok` tone.
+    const { api } = client({ agents: [{ ...PI, readiness: 'installed' }, CLAUDE] })
+    const view = render(() => <AgentInstalledSection client={api} />)
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain('Installed'))
+    const status = row(view.container, 'pi').querySelector('.ui-record-row__status')
+    expect(status?.getAttribute('data-tone')).toBe('ok')
+
+    // A record, not a link: nothing about the row is clickable, so no row may
+    // light up under the pointer. `data-static` is how CollectionRow says so.
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>('[data-agent]'))
+    expect(rows).toHaveLength(2)
+    for (const wrapper of rows) {
+      expect(wrapper.querySelector('[data-static="true"]')).not.toBeNull()
+    }
+  })
+
   it('marks what each row is: an assistant connector or a terminal agent', async () => {
     const { api, catalogue } = client()
     catalogue.mockResolvedValue({

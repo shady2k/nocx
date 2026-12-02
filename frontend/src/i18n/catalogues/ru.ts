@@ -1521,8 +1521,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.fallback.rules.title': 'Правила агентов',
   'settings.fallback.calibrate.title': 'Калибровка',
   'settings.fallback.detection.title': 'Распознавание экрана',
-  'settings.fallback.detection.desc':
-    'Как nocx читает экран агента: правило, которое его читает, живой экран, который видит это правило, и калибровка, которая проверяет чтение.',
   'settings.fallback.detection.tabs': 'Разделы распознавания экрана',
   'settings.fallback.secrets.body': 'Секреты хранилища недоступны в этом окне.',
   'settings.fallback.protection.body': 'Хранилище недоступно в этом окне.',

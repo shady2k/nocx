@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/harness"
 )
@@ -236,4 +239,143 @@ done
 			}
 		})
 	}
+}
+
+// TestReadinessOfTheRecordedOwnerContract is the transcript from the owner's
+// Mac (ALX-2605, 2026-12-03) turned into a fixture. The provider is one the
+// STANDALONE registry knows — models.json names it — so `auth check` answers
+// `credentials_not_configured`, not `provider_not_found`, and nocx-sv2jb's
+// escape could not save it: the RPC session lists the model and runs it, while
+// every standalone answer says the key is missing.
+//
+// The fixture answers exactly the recorded payloads and records each call, so a
+// connector that asks the second authority again fails here on both counts.
+func TestReadinessOfTheRecordedOwnerContract(t *testing.T) {
+	const (
+		provider = "shady2k-gateway"
+		model    = "deepseek-v4.1-flash"
+		chosen   = provider + "/" + model
+	)
+	dir := t.TempDir()
+	asked := filepath.Join(dir, "auth-calls")
+	script := `#!/bin/sh
+if [ "$1" = "auth" ]; then
+ printf '%s\n' "auth $*" >> "$AUTH_CALLS"
+ case "$3" in
+ --model)
+   printf '%s\n' '{"status":"invalid","provider":"shady2k-gateway/deepseek-v4.1-flash","reason":"invalid_state"}'
+   exit 2 ;;
+ --provider)
+   printf '%s\n' '{"status":"not_ready","provider":"shady2k-gateway","reason":"credentials_not_configured"}'
+   exit 1 ;;
+ esac
+ exit 9
+fi
+while IFS= read -r request; do
+ case "$request" in
+ *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shady2k-gateway","id":"deepseek-v4.1-flash","name":"DeepSeek 4.1 Flash"},{"provider":"shady2k-gateway","id":"GigaChat/GigaChat-4-708B-A41","name":"GigaChat 4"}]}}' ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"shady2k-gateway","id":"deepseek-v4.1-flash"}}}' ;;
+ esac
+done
+`
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
+		t.Fatal(err)
+	}
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "AUTH_CALLS=" + asked})
+	models, err := c.Models(t.Context())
+	if err != nil || !slices.ContainsFunc(models, func(m harness.Model) bool { return m.ID == chosen }) {
+		t.Fatalf("catalogue = %+v, %v; want %s", models, err, chosen)
+	}
+	for _, selection := range []string{"", chosen} {
+		if ready := c.ReadinessForModel(t.Context(), selection); ready.State != harness.Ready {
+			t.Fatalf("readiness for %q = %+v, want ready while the catalogue offers it", selection, ready)
+		}
+	}
+	if raw, err := os.ReadFile(asked); err == nil { //nolint:gosec // private test file
+		t.Fatalf("readiness asked the standalone command whose answer it must ignore: %s", raw)
+	}
+}
+
+// TestRealPiReadinessOfTheRecordedOwnerContract replays the same transcript on a
+// real pi, with the same wiring the owner has: a provider extension registers
+// `shady2k-gateway`, and `models.json` names the same provider with a key that
+// does not resolve. The catalogue lists the extension's models, and the two
+// standalone answers are the owner's own — asserted here, because that is the
+// premise the whole rule rests on. Readiness must still be ready on the model
+// the running pi offers.
+func TestRealPiReadinessOfTheRecordedOwnerContract(t *testing.T) {
+	env := isolatedPiEnvironment(t)
+	agentDir := ""
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PI_CODING_AGENT_DIR=") {
+			agentDir = strings.TrimPrefix(entry, "PI_CODING_AGENT_DIR=")
+		}
+	}
+	extensions := filepath.Join(agentDir, "extensions")
+	if err := os.MkdirAll(extensions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const extension = `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerProvider("shady2k-gateway", {
+    name: "SHADY2K-GATEWAY",
+    baseUrl: "https://gateway.invalid/v1",
+    api: "openai-completions",
+    apiKey: "key-the-running-pi-resolves",
+    models: [
+      { id: "deepseek-v4.1-flash", name: "DeepSeek 4.1 Flash" },
+      { id: "GigaChat/GigaChat-4-708B-A41", name: "GigaChat 4" },
+    ],
+  });
+}
+`
+	if err := os.WriteFile(filepath.Join(extensions, "gateway.ts"), []byte(extension), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const models = `{"providers":{"shady2k-gateway":{"baseUrl":"https://gateway.invalid/v1","api":"openai-completions","apiKey":"$NOCX_TEST_UNSET_GATEWAY_KEY"}}}`
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(models), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const chosen = "shady2k-gateway/deepseek-v4.1-flash"
+	c := newTestConnector(t, t.TempDir(), env)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	catalogue, err := c.Models(ctx)
+	if err != nil || !slices.ContainsFunc(catalogue, func(m harness.Model) bool { return m.ID == chosen }) {
+		t.Fatalf("catalogue = %+v, %v; want %s", catalogue, err, chosen)
+	}
+	for _, tc := range []struct{ selector, value, reason string }{
+		{"--model", chosen, `"reason":"invalid_state"`},
+		{"--provider", "shady2k-gateway", `"reason":"credentials_not_configured"`},
+	} {
+		out, code := piAuthCheck(t, env, agentDir, tc.selector, tc.value)
+		if code == 0 || !strings.Contains(out, tc.reason) {
+			t.Fatalf("standalone %s %s answered %d %s, want a refusal with %s", tc.selector, tc.value, code, out, tc.reason)
+		}
+		if strings.Contains(out, "provider_not_found") {
+			t.Fatalf("standalone %s %s answered provider_not_found; the owner's case is the other reason: %s", tc.selector, tc.value, out)
+		}
+	}
+	if ready := c.ReadinessForModel(ctx, chosen); ready.State != harness.Ready {
+		t.Fatalf("readiness of the model the running pi offers = %+v, want ready", ready)
+	}
+}
+
+// piAuthCheck runs the standalone command the connector no longer uses. It is
+// here to state the PREMISE of the test above at the event that consumes it —
+// the exact answers measured on the owner's machine.
+func piAuthCheck(t *testing.T, env []string, dir, selector, value string) (string, int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "pi", "auth", "check", selector, value, "--no-refresh", "--json")
+	cmd.Env, cmd.Dir = env, dir
+	out, err := cmd.Output()
+	if err == nil {
+		return strings.TrimSpace(string(out)), 0
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("pi auth check %s %s: %v", selector, value, err)
+	}
+	return strings.TrimSpace(string(out) + "\n" + string(exit.Stderr)), exit.ExitCode()
 }

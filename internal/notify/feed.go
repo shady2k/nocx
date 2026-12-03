@@ -10,6 +10,8 @@ package notify
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -211,6 +213,8 @@ func (f *Feed) OnChange(fn func(revision uint64)) {
 // caller cannot tell a fresh row from a joined one by the id alone — which is
 // the point: the run is one thing the user reads once.
 func (f *Feed) Add(ev Event) OccurrenceID {
+	ev.TitleSegments = cloneSegments(ev.TitleSegments)
+	ev.BodySegments = cloneSegments(ev.BodySegments)
 	f.pubMu.Lock()
 	defer f.pubMu.Unlock()
 	f.mu.Lock()
@@ -317,16 +321,25 @@ func (f *Feed) RecordDeliveryFailure(ev Event, channel string, cause error) Occu
 		channel = "an unnamed channel"
 	}
 	title := "Not delivered"
+	titleSegments := []Segment{{Key: "notify.delivery.failed.title"}}
 	if ev.Title != "" {
 		title += ": " + ev.Title
+		titleSegments = append(titleSegments, Segment{Key: "notify.delivery.failed.titleSeparator"}, Segment{Text: ev.Title})
 	}
+	causeText := fmt.Sprint(cause)
 	return f.Add(Event{
-		SessionID: ev.SessionID,
-		Title:     title,
-		Body:      fmt.Sprintf("%s could not deliver it: %v", channel, cause),
-		Kind:      ev.Kind,
-		Trust:     TrustAttested,
-		Level:     LevelWarning,
+		SessionID:     ev.SessionID,
+		Title:         title,
+		Body:          fmt.Sprintf("%s could not deliver it: %s", channel, causeText),
+		TitleSegments: titleSegments,
+		BodySegments: []Segment{
+			{Key: "notify.delivery.failed.body", Params: map[string]string{"channel": channel}},
+			{Key: "notify.delivery.failed.causeSeparator"},
+			{Text: causeText},
+		},
+		Kind:  ev.Kind,
+		Trust: TrustAttested,
+		Level: LevelWarning,
 		// The instant is the FAILURE's, not the event's: the delivery it
 		// reports on may have been accepted a whole debounce window earlier.
 		At:          f.clock.Now(),
@@ -381,6 +394,8 @@ func (f *Feed) Snapshot() FeedSnapshot {
 		o := f.items[i]
 		o.Run = make([]RunMember, len(f.items[i].Run))
 		copy(o.Run, f.items[i].Run)
+		o.Event.TitleSegments = cloneSegments(o.Event.TitleSegments)
+		o.Event.BodySegments = cloneSegments(o.Event.BodySegments)
 		out = append(out, o)
 		if f.items[i].ReadAt == nil {
 			unread++
@@ -528,7 +543,28 @@ func (f *Feed) recordDroppedLocked(o Occurrence) {
 	f.dropped.Count += o.Count
 }
 
-func eventBytes(ev Event) int64 { return int64(len(ev.Title) + len(ev.Body)) }
+func cloneSegments(segments []Segment) []Segment {
+	cloned := slices.Clone(segments)
+	for i := range cloned {
+		cloned[i].Params = maps.Clone(cloned[i].Params)
+	}
+	return cloned
+}
+
+func eventBytes(ev Event) int64 {
+	return int64(len(ev.Title)+len(ev.Body)) + segmentBytes(ev.TitleSegments) + segmentBytes(ev.BodySegments)
+}
+
+func segmentBytes(segments []Segment) int64 {
+	var total int64
+	for _, segment := range segments {
+		total += int64(len(segment.Key) + len(segment.Text))
+		for key, value := range segment.Params {
+			total += int64(len(key) + len(value))
+		}
+	}
+	return total
+}
 
 // runBytes is what a row's retained tail costs the byte budget. Titles only:
 // a member carries no body, and its id and instant are fixed-width.

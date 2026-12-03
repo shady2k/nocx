@@ -23,6 +23,8 @@ function occurrence(over: Partial<Occurrence> = {}): Occurrence {
     at: '2026-08-22T10:00:00Z',
     title: 'build finished',
     body: '',
+    titleSegments: [],
+    bodySegments: [],
     kind: 'block.finished',
     level: 'success',
     count: 1,
@@ -78,6 +80,51 @@ describe('the notifications panel speaks the active language', () => {
     expect(container.textContent).toContain('All hosts')
     setActiveLocale('ru')
     expect(container.textContent).toContain('Все хосты')
+  })
+
+  it('translates retained notification text in the already open panel', () => {
+    const segments = {
+      titleSegments: [
+        { key: 'notify.delivery.failed.title' },
+        { key: 'notify.delivery.failed.titleSeparator' },
+        { text: 'Build A' },
+      ],
+      bodySegments: [
+        { key: 'notify.delivery.failed.body', params: { channel: 'banner' } },
+        { key: 'notify.delivery.failed.causeSeparator' },
+        { text: 'permission denied' },
+      ],
+    }
+    const container = mount({
+      occurrences: [occurrence({ title: 'raw title', body: 'raw body', ...segments })],
+    })
+    expect(container.textContent).toContain('Not delivered: Build A')
+    expect(container.textContent).toContain('banner could not deliver it: permission denied')
+
+    setActiveLocale('ru')
+
+    expect(container.textContent).toContain('Не доставлено: Build A')
+    expect(container.textContent).toContain(
+      'banner не смог доставить уведомление: permission denied',
+    )
+    expect(container.textContent).not.toContain('Not delivered: Build A')
+  })
+
+  it('keeps each raw slot readable when a segment field is absent or a key is unknown', () => {
+    const segments = { bodySegments: [{ text: 'partial ' }, { key: 'unknown.segment' }] }
+    const olderNotification = occurrence({
+      title: 'Original title',
+      body: 'Original body',
+      ...segments,
+    })
+    Reflect.deleteProperty(olderNotification, 'titleSegments')
+    setActiveLocale('ru')
+    const container = mount({ occurrences: [olderNotification] })
+
+    expect(container.textContent).toContain('Original title')
+    expect(container.textContent).toContain('Original body')
+    expect(container.textContent).not.toContain('unknown.segment')
+    expect(container.textContent).not.toContain('partial')
   })
 
   it('agrees with the number of dropped notifications', () => {

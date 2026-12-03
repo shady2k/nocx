@@ -91,6 +91,49 @@ func TestNotifyFeedRead_OverTheWireConformsToContract(t *testing.T) {
 	validateJSON(t, schema, envelope.Result, "notify.feed.read result")
 }
 
+func TestNotifyFeedRead_OverTheWireCarriesDeliverySegments(t *testing.T) {
+	feed := newTestFeed(t)
+	feed.RecordDeliveryFailure(notify.Event{
+		SessionID: "s1", Title: "Build A", Kind: notify.KindSessionEnded,
+	}, notify.ChannelBanner, errors.New("permission denied"))
+
+	_, conn := newNotifyFeedWS(t, feed)
+	raw := rawFeedRead(t, conn, 1)
+	validateJSON(t, loadSchema(t, "notify.feed.read.schema.json"), raw, "notify.feed.read result")
+
+	var result struct {
+		Occurrences []struct {
+			Title         string           `json:"title"`
+			Body          string           `json:"body"`
+			TitleSegments []map[string]any `json:"titleSegments"`
+			BodySegments  []map[string]any `json:"bodySegments"`
+		} `json:"occurrences"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Occurrences) != 1 {
+		t.Fatalf("occurrences = %d, want one delivery failure", len(result.Occurrences))
+	}
+	row := result.Occurrences[0]
+	if row.Title != "Not delivered: Build A" || row.Body != "banner could not deliver it: permission denied" {
+		t.Errorf("fallback copy = %q / %q", row.Title, row.Body)
+	}
+	wantTitle := []map[string]any{
+		{"key": "notify.delivery.failed.title"},
+		{"key": "notify.delivery.failed.titleSeparator"},
+		{"text": "Build A"},
+	}
+	wantBody := []map[string]any{
+		{"key": "notify.delivery.failed.body", "params": map[string]any{"channel": "banner"}},
+		{"key": "notify.delivery.failed.causeSeparator"},
+		{"text": "permission denied"},
+	}
+	if !reflect.DeepEqual(row.TitleSegments, wantTitle) || !reflect.DeepEqual(row.BodySegments, wantBody) {
+		t.Errorf("segments = %+v / %+v, want %+v / %+v", row.TitleSegments, row.BodySegments, wantTitle, wantBody)
+	}
+}
+
 // The mark is authoritative: the result carries the revision the renderer
 // applies directly, and the feed the NEXT read returns has no unread rows
 // left. A schema-shaped answer that marked nothing would satisfy the
@@ -164,6 +207,7 @@ func TestNotifyFeedRead_CarriesTheFeedsOwnValues(t *testing.T) {
 	}
 	want := feedOccurrenceDTO{
 		ID: string(id), At: o.At, Title: "deploy failed", Body: "exit status 1",
+		TitleSegments: []feedSegmentDTO{}, BodySegments: []feedSegmentDTO{},
 		Kind: "session.ended", Level: "warning", Count: 2, Read: false,
 		BackendID: "local", SessionID: "s1", Host: "prod-1",
 		Run: []feedRunMemberDTO{

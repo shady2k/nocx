@@ -259,7 +259,7 @@ package coordinator
 // Version 60 aligns the sessions.live params schema with its null handling.
 // Version 62 adds agent.newChat and chat activity to agent.status.
 // Version 64 requires Tabby import confirmation and exposes coded preview warnings.
-const ProtocolVersion = 64
+const ProtocolVersion = 65
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

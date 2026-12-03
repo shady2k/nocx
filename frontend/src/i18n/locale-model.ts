@@ -81,11 +81,17 @@ export function pluralCategory(count: number): Intl.LDMLPluralRule {
 
 function resolveEntry(key: string): CatalogueEntry | undefined {
   const active = CATALOGUES[locale()] as Record<string, CatalogueEntry | undefined>
-  const found = active[key]
-  if (found !== undefined) return found
+  if (Object.prototype.hasOwnProperty.call(active, key)) return active[key]
   // The English catalogue is the completeness check: the active catalogue
   // (ru) may be partial, en may not miss a key the code looks up.
-  return (en as Record<string, CatalogueEntry | undefined>)[key]
+  return Object.prototype.hasOwnProperty.call(en, key)
+    ? (en as Record<string, CatalogueEntry | undefined>)[key]
+    : undefined
+}
+
+/** Whether a dynamic key can be translated through the catalogue fallback. */
+export function hasTranslation(key: string): boolean {
+  return resolveEntry(key) !== undefined
 }
 
 function pickForm(entry: CatalogueEntry, count: number): string {

@@ -520,3 +520,140 @@ func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 		return strings.Count(fx.logBuf.String(), "Accepted publickey") == 2
 	})
 }
+
+func TestDefaultSecurityKeyBesideRegularKeyStaysOnNativeSSH(t *testing.T) {
+	fx := startLiveSshd(t, false, func(cfg *liveSshdConfig) { cfg.clientKeyFile = true })
+	host, rawPort, splitErr := net.SplitHostPort(fx.addr)
+	if splitErr != nil {
+		t.Fatal(splitErr)
+	}
+	port, portErr := strconv.Atoi(rawPort)
+	if portErr != nil {
+		t.Fatal(portErr)
+	}
+	clientKeyBytes, readErr := os.ReadFile(fx.clientKey)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+
+	home := storagetest.IsolateWithHome(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hosts := filepath.Join(sshDir, "known_hosts")
+	if err := os.WriteFile(hosts, []byte(knownhosts.Line([]string{fx.addr}, fx.hostKey)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defaultKey := filepath.Join(sshDir, "id_ed25519")
+	defaultSK := filepath.Join(sshDir, "id_ed25519_sk")
+	if err := os.WriteFile(defaultKey, clientKeyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defaultSK, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const regularAlias = "macmini"
+	const explicitSKAlias = "yubihost"
+	configPath := filepath.Join(sshDir, "config")
+	config := fmt.Sprintf(
+		"Host %s\n  HostName %s\n  User %s\n  Port %d\nHost %s\n  HostName %s\n  User %s\n  Port %d\n  IdentityFile %q\nHost *\n  UserKnownHostsFile %q\n  GlobalKnownHostsFile none\n  StrictHostKeyChecking yes\n",
+		regularAlias, host, fx.user, port,
+		explicitSKAlias, host, fx.user, port, defaultSK,
+		hosts,
+	)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := profile.NewJSONStore(filepath.Join(home, "profiles.json"))
+	const profileID = "ssh:custom:macmini:0001"
+	if err := store.CreateProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: profileID, Name: "macmini", Type: "ssh"},
+		Options: profile.StoredSSHProfileOptions{Host: regularAlias},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resolver := connection.NewResolver(store, store, nil,
+		connection.WithConfigResolver(ssh.NewSSHConfigResolver(fx.log(), configPath, "")))
+	prepare := prepareSSHOpen(resolver)
+
+	// 1. Saved profile without vault credentials or KeyPath stays on native SSH
+	// when ~/.ssh/id_ed25519 exists alongside an unrelated ~/.ssh/id_ed25519_sk,
+	// and the native client resolves the regular key and connects to sshd.
+	plan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: profileID})
+	if err != nil || plan.Plain != nil || plan.PlainReason != "" || plan.Config == nil {
+		t.Fatalf("saved profile with id_ed25519 + id_ed25519_sk should stay on native SSH: %+v, %v", plan, err)
+	}
+	realClient, err := ssh.NewReal(fx.log(), ssh.WithConfigResolver(ssh.NewSSHConfigResolver(fx.log(), configPath, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = realClient.Close() })
+	target, err := realClient.ResolveTarget(t.Context(), plan.Host,
+		ssh.WithUser(plan.Config.User),
+		ssh.WithPort(plan.Config.Port),
+	)
+	if err != nil {
+		t.Fatalf("native client could not resolve credentials beside id_ed25519_sk: %v", err)
+	}
+	if target.Auth != ssh.DialAuthKey || len(target.Keys) != 1 || target.Keys[0].Credential != ssh.FileRef(defaultKey) {
+		t.Fatalf("expected native key auth with %s, got auth=%s keys=%+v", defaultKey, target.Auth, target.Keys)
+	}
+
+	// 2. Ad-hoc Quick Connect to the same alias also stays on native SSH.
+	quickPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", Host: regularAlias})
+	if err != nil || quickPlan.Plain != nil || quickPlan.PlainReason != "" || quickPlan.Config == nil {
+		t.Fatalf("quick connect with id_ed25519 + id_ed25519_sk should stay on native SSH: %+v, %v", quickPlan, err)
+	}
+
+	// 3. Explicit IdentityFile pointing to a security key still forces Plain SSH,
+	// even while id_ed25519 exists on disk.
+	explicitPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", Host: explicitSKAlias})
+	if err != nil || explicitPlan.Plain == nil || explicitPlan.PlainReason != string(connection.PlainReasonSecurityKey) {
+		t.Fatalf("explicit sk IdentityFile should choose Plain SSH: %+v, %v", explicitPlan, err)
+	}
+
+	// 4. Removing id_ed25519 leaves only id_ed25519_sk on disk: a profile without
+	// its own credentials falls back to Plain SSH, while a profile with an
+	// explicit non-sk KeyPath or auth mode stays on native SSH.
+	err = os.Remove(defaultKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlySKPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: profileID})
+	if err != nil || onlySKPlan.Plain == nil || onlySKPlan.PlainReason != string(connection.PlainReasonSecurityKey) {
+		t.Fatalf("only default sk key on disk with no profile auth should choose Plain SSH: %+v, %v", onlySKPlan, err)
+	}
+
+	const keyProfileID = "ssh:custom:macmini-key:0002"
+	keyPath := fx.clientKey
+	err = store.CreateProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: keyProfileID, Name: "macmini key", Type: "ssh"},
+		Options: profile.StoredSSHProfileOptions{Host: regularAlias, KeyPath: &keyPath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: keyProfileID})
+	if err != nil || keyPlan.Plain != nil || keyPlan.PlainReason != "" || keyPlan.Config == nil || keyPlan.Config.KeyFile != keyPath {
+		t.Fatalf("profile with explicit non-sk KeyPath should stay on native SSH: %+v, %v", keyPlan, err)
+	}
+
+	const authModeProfileID = "ssh:custom:macmini-auth:0003"
+	authMode := profile.AuthPassword
+	err = store.CreateProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: authModeProfileID, Name: "macmini password", Type: "ssh"},
+		Options: profile.StoredSSHProfileOptions{Host: regularAlias, Auth: &authMode},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authModePlan, err := prepare(t.Context(), transport.OpenSpec{Kind: "ssh", ProfileID: authModeProfileID})
+	if err != nil || authModePlan.Plain != nil || authModePlan.PlainReason != "" || authModePlan.Config == nil || authModePlan.Config.AuthMode != string(profile.AuthPassword) {
+		t.Fatalf("profile with password auth should stay on native SSH: %+v, %v", authModePlan, err)
+	}
+}

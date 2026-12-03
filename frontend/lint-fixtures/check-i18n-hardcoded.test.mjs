@@ -58,6 +58,90 @@ describe('must trip', () => {
     expect(violationKey(hits[0])).not.toContain('\n')
   })
 
+  it('checks the confirmation question and both arguments to confirmLabels', () => {
+    const hits = scanSource(
+      's.ts',
+      `const question = 'Delete profile?'
+showConfirm(question, confirmLabels('Delete', 'Cancel'))`,
+    )
+    expect(hits.map(({ context, snippet }) => [context, snippet])).toEqual([
+      ['call:showConfirm:message', 'Delete profile?'],
+      ['call:confirmLabels:ok', 'Delete'],
+      ['call:confirmLabels:cancel', 'Cancel'],
+    ])
+  })
+
+  it('checks direct confirmation label objects, including a same-file binding', () => {
+    const hits = scanSource(
+      's.ts',
+      `const labels = { ok: 'Delete', 'cancel': 'Keep', closeAria: 'Close dialog', closeTitle: 'Close' }
+showConfirm(t('profile.delete', 'Delete profile?'), labels)`,
+    )
+    expect(hits.map(({ context, snippet }) => [context, snippet])).toEqual([
+      ['prop:closeAria', 'Close dialog'],
+      ['prop:closeTitle', 'Close'],
+      ['call:showConfirm:ok', 'Delete'],
+      ['call:showConfirm:cancel', 'Keep'],
+    ])
+  })
+
+  it('checks text-bearing button, field, and accessibility labels', () => {
+    const hits = scanSource(
+      's.tsx',
+      `const A = () => <Form submitLabel="Create" addLabel="Add" emptyLabel="Nothing yet"
+        accessibleName="Status" closeAria="Close dialog" closeTitle="Close" />`,
+    )
+    expect(hits.map((h) => h.context)).toEqual([
+      'attr:submitLabel',
+      'attr:addLabel',
+      'attr:emptyLabel',
+      'attr:accessibleName',
+      'attr:closeAria',
+      'attr:closeTitle',
+    ])
+  })
+
+  it('checks strings and lists of strings in RecordRow.detail', () => {
+    const hits = scanSource(
+      's.tsx',
+      `const detail = ['Offline', 'Retry later'];
+const A = () => <><RecordRow detail="Ready" /><RecordRow detail={detail} /></>`,
+    )
+    expect(hits.map(({ context, snippet }) => [context, snippet])).toEqual([
+      ['attr:detail', 'Ready'],
+      ['attr:detail', 'Offline'],
+      ['attr:detail', 'Retry later'],
+    ])
+  })
+
+  it("checks session closed in the notification row's meta composition", () => {
+    const hits = scanSource(
+      'src/notify/notifications-panel.tsx',
+      `const A = () => <RecordRow meta={metaLine(o.host, live() ? formatWhen(o.at) : 'session closed')} />`,
+    )
+    expect(hits.map(({ context, snippet }) => [context, snippet])).toEqual([
+      ['attr:meta', 'session closed'],
+    ])
+  })
+
+  it('checks a displayed name even when it is a lowercase token or ends in Error', () => {
+    const hits = scanSource(
+      's.tsx',
+      `const facts = [{ name: 'machine', value: 'host' }];
+const A = () => <><FactList facts={facts} />
+  <FileReadout facts={[{ name: 'OpenError', value: result }]} />
+  <WorkspaceChip name="default" />
+  <TreeRow name="folder" />
+</>`,
+    )
+    expect(hits.map(({ context, snippet }) => [context, snippet])).toEqual([
+      ['prop:name', 'machine'],
+      ['prop:name', 'OpenError'],
+      ['attr:name', 'default'],
+      ['attr:name', 'folder'],
+    ])
+  })
+
   it('fails closed on a parse error', () => {
     const hits = scanSource('s.tsx', 'export const x = = = broken')
     expect(hits).toEqual([
@@ -94,6 +178,34 @@ describe('must stay silent', () => {
   it('pure punctuation and entity JSX text', () => {
     expect(scanSource('s.tsx', 'export const A = () => <p>—</p>')).toEqual([])
     expect(scanSource('s.tsx', 'export const A = () => <p>&mdash;</p>')).toEqual([])
+  })
+
+  it('leaves translated confirmation labels, record text, and display names alone', () => {
+    expect(
+      scanSource(
+        's.tsx',
+        `showConfirm(t('q', 'Delete?'), confirmLabels(t('yes', 'Delete'), t('no', 'Cancel')))
+const A = () => <><RecordRow detail={t('detail', 'Ready')}
+  meta={metaLine(host, live() ? formatWhen(at) : t('session.closed', 'session closed'))} />
+  <FactList facts={[{ name: t('machine', 'Machine'), value: host }]} />
+  <WorkspaceChip name={t('workspace', 'Default')} />
+</>`,
+      ),
+    ).toEqual([])
+  })
+
+  it('leaves identifier names, unrelated detail fields, and data arguments alone', () => {
+    expect(
+      scanSource(
+        's.tsx',
+        `const state = { name: 'waiting' }
+const descriptor = { name: 'StatusError', detail: 'wire token' }
+const glyph = { name: 'lock' }
+function read(argument) { return argument }
+const A = () => <><input name="Home folder" /><Radio name="Terminal mode" />
+  <Icon name="lock" /><RecordRow detail={read('wire token')} /></>`,
+      ),
+    ).toEqual([])
   })
 
   it('a non-text attribute name', () => {

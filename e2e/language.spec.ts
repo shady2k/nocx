@@ -1,5 +1,7 @@
 import {
   appReadyForInput,
+  expectToast,
+  recordToasts,
   promptReady,
   test,
   expect,
@@ -30,6 +32,9 @@ test('switching the language to Russian re-renders settings in Russian', async (
   await promptReady(page)
   await page.keyboard.press('Meta+,')
   await settingsReady(page)
+  await expect(page.getByPlaceholder('Search settings…')).toBeVisible()
+  await expect(page.getByRole('tablist', { name: 'Terminal tabs' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'New tab', exact: true })).toBeVisible()
 
   // Open the Interface section where ui.language lives.
   // Generated sections take the Go section name verbatim: the rail item id
@@ -48,6 +53,8 @@ test('switching the language to Russian re-renders settings in Russian', async (
   // is the settings chrome the stage translated, and Interface's own group
   // heading ("application" → Приложение) resolves through the catalogue.
   const search = page.getByPlaceholder('Поиск настроек…')
+  await expect(page.getByRole('tablist', { name: 'Вкладки терминала' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Новая вкладка', exact: true })).toBeVisible()
   await expect(page.locator('.ui-grouped-nav__heading').first()).toContainText(
     /Приложение|Ассистент|История|Интерфейс|Терминал/,
   )
@@ -96,4 +103,32 @@ test('switching the language to Russian re-renders settings in Russian', async (
   // about what a person sees when they switch back.
   await switchLanguage(page, 'en')
   await expect(page.locator('button[data-view="files"]')).toHaveAttribute('aria-label', 'Files')
+})
+
+test('inline SSH explains the OpenSSH fallback in each language', async ({ page }) => {
+  await recordToasts(page)
+  await page.goto('/')
+  await appReadyForInput(page)
+  await promptReady(page)
+
+  const terminalTab = page.locator('.nocx-tab[aria-selected="true"]').first()
+  const terminalId = await terminalTab.getAttribute('data-pane-id')
+  const editor = page.locator('.pane.active .nocx-editor-input')
+  // The proxy exits immediately. This exercises the inline SSH decision and
+  // the real toast without opening a remote connection.
+  const command = 'ssh -o ProxyCommand=false 127.0.0.1'
+  for (const [locale, message] of [
+    ['en', 'Running with OpenSSH: The host uses ProxyCommand'],
+    ['ru', 'Запуск через OpenSSH: Хост использует ProxyCommand'],
+  ] as const) {
+    if (locale === 'ru') {
+      await switchLanguage(page, locale)
+      await page.locator(`.nocx-tab[data-pane-id="${terminalId}"]`).click()
+      await promptReady(page)
+    }
+    await editor.click()
+    await editor.pressSequentially(command)
+    await editor.press('Enter')
+    await expectToast(page, message)
+  }
 })

@@ -131,6 +131,7 @@ import type { ScrollbackController } from './scrollback/controller'
 import { pushOverlay, popOverlay } from './ui/overlay/stack'
 import { _resetThemeState, getCurrentTheme, setCurrentTheme } from './renderers/theme-adapter'
 import { showToast } from './ui/toast'
+import { setActiveLocale } from './i18n/locale-model'
 import type { CapturedFrame } from './frame/types'
 import { createCapturedFrameView } from './frame/display'
 import { emptyAttrs } from './scrollback/serializer'
@@ -2906,43 +2907,48 @@ describe('the snippet env view (nocx-jj77)', () => {
 })
 
 describe('vault references in the prompt (ADR-0021, the renderer half)', () => {
-  it('an unresolved reference is NOT sent: the draft stays and the editor stays up', async () => {
-    // The real submit seam: Enter -> beforeSubmit -> planSubmit ->
-    // vault.resolveLine -> the editor keeps the draft on a refusal.
-    const client = makeClient()
-    const callMock = client.call
-    callMock.mockImplementation((method: string, params: unknown) => {
-      if (method === 'vault.resolveLine') {
-        const req = params as { line?: string }
-        const line = typeof req?.line === 'string' ? req.line : ''
-        return Promise.resolve({ line, refs: [{ name: 'nope', resolved: false }] })
-      }
-      return Promise.reject(new Error('no store wired (fake)'))
-    })
-    const { view, ed, content, teardown } = await mountTerminal(
-      makeClipboard(),
-      { attachToDocument: true },
-      client,
-    )
-    const withSession = content as unknown as { session: SessionFake }
-    try {
-      content.setVisible(true)
-      ed.show()
-      ed.insertText('curl {{secret:nope}} https://api')
-      view.contentDOM.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+  it.each([
+    { names: ['api-key'], message: 'Неизвестный секрет: api-key. Команда не отправлена.' },
+    {
+      names: ['api-key', 'deploy-token'],
+      message: 'Неизвестные секреты: api-key, deploy-token. Команда не отправлена.',
+    },
+  ])(
+    'reports unresolved references by name and keeps the draft ($names)',
+    async ({ names, message }) => {
+      const client = makeClient()
+      client.call.mockImplementation((method: string, params: unknown) => {
+        if (method === 'vault.resolveLine') {
+          const { line } = params as { line: string }
+          return Promise.resolve({ line, refs: names.map((name) => ({ name, resolved: false })) })
+        }
+        return Promise.reject(new Error('no store wired (fake)'))
+      })
+      const { view, ed, content, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true },
+        client,
       )
-      // The verdict is async (references resolve over the wire): drain the
-      // chain, then assert the refusal.
-      for (let i = 0; i < 5; i++) await Promise.resolve()
-      expect(withSession.session.send).not.toHaveBeenCalled()
-      // The draft is intact and the editor is still up — nothing was lost.
-      expect(ed.getDoc()).toBe('curl {{secret:nope}} https://api')
-      expect(ed.isVisible).toBe(true)
-    } finally {
-      teardown()
-    }
-  })
+      const draft = 'curl ' + names.map((name) => '{{secret:' + name + '}}').join(' ')
+      vi.mocked(showToast).mockClear()
+      setActiveLocale('ru')
+      try {
+        content.setVisible(true)
+        ed.show()
+        ed.insertText(draft)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith({ level: 'danger', message }))
+        expect(sessionOf(content).send).not.toHaveBeenCalled()
+        expect(ed.getDoc()).toBe(draft)
+        expect(ed.isVisible).toBe(true)
+      } finally {
+        setActiveLocale('en')
+        teardown()
+      }
+    },
+  )
 })
 
 describe('the live prompt says where Enter will land (nocx-3779)', () => {

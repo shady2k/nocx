@@ -59,6 +59,7 @@ import {
   watchFixture,
 } from './api-test-fixtures'
 import { createSecretChip } from '../ui/secret-chip'
+import { setActiveLocale } from '../i18n/locale-model'
 
 /** The chip's words, supplied the way a surface supplies them. */
 const CHIP_TITLES = {
@@ -111,6 +112,7 @@ afterEach(() => {
   liveHandles.length = 0
   cleanup()
   document.body.replaceChildren()
+  setActiveLocale('en')
   // The toast queue is module state shared by every test in this file, and
   // the import path below reads it as its account of what the person was
   // told. A queue left standing would let one test read the last one's toast.
@@ -5082,31 +5084,43 @@ describe("a request's actions are behind the right button", () => {
     expect(menuItem('Delete request…')).toBeTruthy()
   })
 
-  it('acts on the row that was aimed at, not on the request that happens to be open', async () => {
-    const remove = vi.fn().mockResolvedValue({})
-    const disk = twoRequests({ deleteRequest: remove })
-    const { bar } = await mountApp(disk.services)
-    await openWorkbench(bar)
-    await vi.waitFor(() => row('users/archive.json'))
+  it.each([
+    [
+      'en',
+      'Delete request…',
+      'Delete',
+      'Delete archive? The file is removed from the collection folder.',
+    ],
+    ['ru', 'Удалить запрос…', 'Удалить', 'Удалить archive? Файл будет удалён из папки коллекции.'],
+  ] as const)(
+    'names and deletes the request aimed at in %s',
+    async (locale, action, confirm, question) => {
+      const remove = vi.fn().mockResolvedValue({})
+      const disk = twoRequests({ deleteRequest: remove })
+      const { bar } = await mountApp(disk.services)
+      await openWorkbench(bar)
+      await vi.waitFor(() => row('users/archive.json'))
 
-    // One request in the form, and the right button aimed at the OTHER one.
-    fireEvent.click(row(CREATE_REL_PATH))
-    await vi.waitFor(() => expect(crumbName()).toBe('create'))
-    await pickOnRow('users/archive.json', 'Delete request…')
+      // One request in the form, and the right button aimed at the OTHER one.
+      fireEvent.click(row(CREATE_REL_PATH))
+      await vi.waitFor(() => expect(crumbName()).toBe('create'))
+      setActiveLocale(locale)
+      await pickOnRow('users/archive.json', action)
 
-    // The question names the file that goes. Reading the OPEN request here —
-    // which is what the header's door used to hand in — would name one file
-    // and remove another.
-    await vi.waitFor(() => expect(confirmText()).toContain('archive'))
-    expect(confirmText()).not.toContain('Delete create?')
+      // The question names the file that goes. Reading the OPEN request here —
+      // which is what the header's door used to hand in — would name one file
+      // and remove another.
+      await vi.waitFor(() => expect(confirmText()).toContain(question))
+      expect(remove).not.toHaveBeenCalled()
 
-    fireEvent.click(
-      [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(
-        (b) => (b.textContent ?? '').trim() === 'Delete',
-      ) as HTMLButtonElement,
-    )
-    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(HANDLE, 'users/archive.json'))
-  })
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+          (b) => (b.textContent ?? '').trim() === confirm,
+        ) as HTMLButtonElement,
+      )
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(HANDLE, 'users/archive.json'))
+    },
+  )
 
   it('duplicates the row that was aimed at, leaving the open request alone', async () => {
     const disk = twoRequests()
@@ -5377,69 +5391,89 @@ describe('a collection can be given a folder', () => {
     await vi.waitFor(() => expect(crumbName()).toBe('Untitled request'))
   })
 
-  it('a file that will not read is still a file: its row carries the reason on hover and two acts', async () => {
-    // THE OLD RULE WAS ABSENCE. A malformed row's whole answer was the
-    // reason printed under it, so the right button was left to the platform
-    // and the row's reason sat in the document flow as a red paragraph. The
-    // rule was written for a menu of REQUEST acts — Duplicate, Rename, Send
-    // — all of which need a decoded request; it is false for acts on a
-    // FILE, and a reason the kit forbids in the document flow (a message
-    // about an action does not live there) has a home the kit provides: the
-    // row's own hover.
-    const remove = vi.fn().mockResolvedValue({})
-    const { bar } = await mountApp({
-      deleteRequest: remove,
-      listCollections: vi.fn().mockResolvedValue({
-        collections: [
-          collectionsFixture({
-            collection: collectionFixture({
-              requests: [],
-              folders: [],
-              malformed: [{ relPath: 'users/oops.json', reason: 'unexpected end of JSON input' }],
+  it.each([
+    [
+      'en',
+      'Delete…',
+      'Copy Absolute Path',
+      'Delete',
+      'Delete oops.json? The file is removed from the collection folder.',
+    ],
+    [
+      'ru',
+      'Удалить…',
+      'Копировать полный путь',
+      'Удалить',
+      'Удалить oops.json? Файл будет удалён из папки коллекции.',
+    ],
+  ] as const)(
+    'names the malformed request, keeps its hover reason and offers file actions in %s',
+    async (locale, action, copy, confirm, question) => {
+      // THE OLD RULE WAS ABSENCE. A malformed row's whole answer was the
+      // reason printed under it, so the right button was left to the platform
+      // and the row's reason sat in the document flow as a red paragraph. The
+      // rule was written for a menu of REQUEST acts — Duplicate, Rename, Send
+      // — all of which need a decoded request; it is false for acts on a
+      // FILE, and a reason the kit forbids in the document flow (a message
+      // about an action does not live there) has a home the kit provides: the
+      // row's own hover.
+      const remove = vi.fn().mockResolvedValue({})
+      const { bar } = await mountApp({
+        deleteRequest: remove,
+        listCollections: vi.fn().mockResolvedValue({
+          collections: [
+            collectionsFixture({
+              collection: collectionFixture({
+                requests: [],
+                folders: [],
+                malformed: [{ relPath: 'users/oops.json', reason: 'unexpected end of JSON input' }],
+              }),
             }),
-          }),
-        ],
-        defaultRoot: DEFAULT_ROOT,
-      }),
-    })
-    await openWorkbench(bar)
-    const rowEl = await vi.waitFor(() => treeRow('!users/oops.json'))
+          ],
+          defaultRoot: DEFAULT_ROOT,
+        }),
+      })
+      await openWorkbench(bar)
+      const rowEl = await vi.waitFor(() => treeRow('!users/oops.json'))
 
-    // The reason is the row's hover — whatever the person-facing sentence
-    // is, the row's title IS that function's answer (the sentences are the
-    // other module's tests) — and it lives nowhere else.
-    expect(rowEl.querySelector('.ui-tree-row__name')?.getAttribute('title')).toBe(
-      malformedReason('unexpected end of JSON input'),
-    )
-    // THE DECODER'S OWN WORDS ARE NOWHERE IN THE TREE. The class check this
-    // replaced was vacuous — the stylesheet rule for `.api-tree__reason`
-    // left with the paragraphs, so nothing could wear the class even if the
-    // raw reason were still printed. What matters is the TEXT: the reason
-    // lives on the hover and only on the hover, so the raw sentence appears
-    // in no descendant's content (a `title` is an attribute, not content).
-    const tree = workbench().querySelector('.api-tree')
-    if (!tree) throw new Error('no tree on screen')
-    expect(tree.textContent).not.toContain('unexpected end of JSON input')
+      // The reason is the row's hover — whatever the person-facing sentence
+      // is, the row's title IS that function's answer (the sentences are the
+      // other module's tests) — and it lives nowhere else.
+      expect(rowEl.querySelector('.ui-tree-row__name')?.getAttribute('title')).toBe(
+        malformedReason('unexpected end of JSON input'),
+      )
+      // THE DECODER'S OWN WORDS ARE NOWHERE IN THE TREE. The class check this
+      // replaced was vacuous — the stylesheet rule for `.api-tree__reason`
+      // left with the paragraphs, so nothing could wear the class even if the
+      // raw reason were still printed. What matters is the TEXT: the reason
+      // lives on the hover and only on the hover, so the raw sentence appears
+      // in no descendant's content (a `title` is an attribute, not content).
+      const tree = workbench().querySelector('.api-tree')
+      if (!tree) throw new Error('no tree on screen')
+      expect(tree.textContent).not.toContain('unexpected end of JSON input')
 
-    // Right-clicking opens ONE of ours, with the two acts that need no
-    // decoded request.
-    const e = rightClick(rowEl)
-    expect(e.defaultPrevented).toBe(true)
-    await vi.waitFor(() => menuItem('Delete…'))
-    expect(menuItem('Copy Absolute Path')).toBeTruthy()
-    expect(document.querySelectorAll('.ui-context-menu__item')).toHaveLength(2)
+      // Right-clicking opens ONE of ours, with the two acts that need no
+      // decoded request.
+      setActiveLocale(locale)
+      const e = rightClick(rowEl)
+      expect(e.defaultPrevented).toBe(true)
+      await vi.waitFor(() => menuItem(action))
+      expect(menuItem(copy)).toBeTruthy()
+      expect(document.querySelectorAll('.ui-context-menu__item')).toHaveLength(2)
 
-    // Delete names the file that goes, and only a confirmation reaches the
-    // backend with this row's handle and path.
-    fireEvent.click(menuItem('Delete…'))
-    await vi.waitFor(() => expect(confirmText()).toContain('oops.json'))
-    fireEvent.click(
-      [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(
-        (b) => (b.textContent ?? '').trim() === 'Delete',
-      ) as HTMLButtonElement,
-    )
-    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(HANDLE, 'users/oops.json'))
-  })
+      // Delete names the file that goes, and only a confirmation reaches the
+      // backend with this row's handle and path.
+      fireEvent.click(menuItem(action))
+      await vi.waitFor(() => expect(confirmText()).toContain(question))
+      expect(remove).not.toHaveBeenCalled()
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(
+          (b) => (b.textContent ?? '').trim() === confirm,
+        ) as HTMLButtonElement,
+      )
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(HANDLE, 'users/oops.json'))
+    },
+  )
 
   it('Copy Path on a malformed file puts the collection path and relPath on the clipboard', async () => {
     const { bar } = await mountApp({

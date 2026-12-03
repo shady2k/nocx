@@ -3,8 +3,16 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ScriptedToolCall } from './fake-openai'
 
-export function configurePiHome(root: string, baseUrl: string): NodeJS.ProcessEnv {
-  const agentDir = join(root, 'home', '.pi', 'agent')
+/** Where this disposable home keeps pi's own agent directory. A spec that
+ *  configures pi AFTER the app is up writes there, so the person's change is
+ *  one file write away from the running backend, exactly as pi's own edit is. */
+export function piAgentDir(root: string): string {
+  return join(root, 'home', '.pi', 'agent')
+}
+
+/** Write the one provider nocx's e2e answers from. Separately callable because
+ *  a spec may start with an EMPTY pi and configure it while the app is running. */
+export function writePiModels(agentDir: string, baseUrl: string): void {
   mkdirSync(agentDir, { recursive: true })
   writeFileSync(
     join(agentDir, 'models.json'),
@@ -29,6 +37,11 @@ export function configurePiHome(root: string, baseUrl: string): NodeJS.ProcessEn
     }),
     { mode: 0o600 },
   )
+}
+
+export function configurePiHome(root: string, baseUrl: string): NodeJS.ProcessEnv {
+  const agentDir = piAgentDir(root)
+  writePiModels(agentDir, baseUrl)
   return { PI_CODING_AGENT_DIR: agentDir }
 }
 

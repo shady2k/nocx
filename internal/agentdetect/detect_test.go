@@ -78,8 +78,8 @@ func detectionByID(t *testing.T, rows []agentrecord.Detection, id string) agentr
 }
 
 // A login-shell PATH holding pi and codex that print their versions, and no
-// claude at all. Detection reports installation only: pi readiness depends on
-// the selected model and provider, not an argumentless auth check.
+// claude at all. Detection reports installation only: pi readiness is the RPC
+// catalogue of the selected model and provider (ADR-h2r2thr7), not a probe.
 // Every agent of the record appears exactly once.
 func TestDetectFindsPiOnTheLoginShellPathAndClaudeNowhere(t *testing.T) {
 	dir := t.TempDir()

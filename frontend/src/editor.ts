@@ -715,8 +715,20 @@ export class CommandEditor {
     this.repairModel = state.kind === 'action' && !state.canChoose && state.page !== null
     const canChoose = state.kind === 'ready' || state.canChoose === true
     this.modelChip.disabled = busy || (!canChoose && !this.repairModel)
-    const label = state.kind === 'ready' ? `${state.agentId} · ${state.model}` : state.text
-    this.modelChip.title = label
+    // The chip is the SWITCH whenever there is something to switch with. An
+    // exception that can still be repaired by choosing another model keeps the
+    // pair on the chip and carries its sentence in the title/aria, and the
+    // person sees the full sentence where it is acted on — the refusal of a
+    // question (beforeAsk) and Settings. Letting the message BE the label is
+    // what pushed the model switch off the row (ALX-2605).
+    const label =
+      state.kind === 'ready'
+        ? `${state.agentId} · ${state.model}`
+        : state.canChoose === true
+          ? `${state.agentId ?? ''} · ${state.model ?? t('roles.agentDefault', 'Agent default')}`
+          : state.text
+    const message = state.kind === 'ready' ? '' : state.text
+    this.modelChip.title = message === '' || message === label ? label : `${label} — ${message}`
     this.modelChipLabel.textContent = label
     this.modelChipChevron.style.display = canChoose ? '' : 'none'
     if (canChoose) {
@@ -728,8 +740,8 @@ export class CommandEditor {
     this.modelChip.setAttribute(
       'aria-label',
       this.repairModel
-        ? t('editor.chip.opensSettings', '{text}. Opens settings.', { text: label })
-        : label,
+        ? t('editor.chip.opensSettings', '{text}. Opens settings.', { text: this.modelChip.title })
+        : this.modelChip.title,
     )
     this.modelPicker.setCurrent(state.kind === 'ready' ? (state.modelId ?? '') : null)
   }

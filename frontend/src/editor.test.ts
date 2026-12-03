@@ -1322,10 +1322,13 @@ describe('the Ask model selector', () => {
     expect(pick).toHaveBeenCalledExactlyOnceWith('shady2k-gateway/GigaChat/4')
   })
 
-  it('keeps Settings in the footer and only goes there automatically for an unconfigured connector', async () => {
+  it('keeps Settings in the footer, and shows a catalogue failure in the popover instead of leaving', async () => {
     const { ed } = setup()
     const openSettings = vi.fn()
-    const load = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(null)
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: 'openai/gpt-5', name: 'GPT 5' }])
+      .mockRejectedValueOnce(new Error('pi could not be reached'))
     ed.configureModelPicker({
       load,
       pick: vi.fn(),
@@ -1336,17 +1339,47 @@ describe('the Ask model selector', () => {
     ed.setModelChip(ready)
     modelButton(ed).click()
     await vi.waitFor(() => expect(settings(ed)).toBeDefined())
+    // Opening the popover asks for a FRESH catalogue: that is how a model added
+    // in pi appears without a trip through Settings.
+    expect(load).toHaveBeenCalledWith(true)
     expect(openSettings).not.toHaveBeenCalled()
     settings(ed).click()
     expect(openSettings).toHaveBeenCalledTimes(1)
-    ed.setModelChip({
-      kind: 'action',
-      text: 'Check credentials',
-      page: 'agent-installed',
-      canChoose: true,
-    })
+
+    // A failure is told where the person is looking. Leaving the popover for
+    // Settings would take the question they were about to ask with it.
     modelButton(ed).click()
-    await vi.waitFor(() => expect(openSettings).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() =>
+      expect(ed.root.querySelector<HTMLElement>('[data-variant="model"]')!.textContent).toContain(
+        'pi could not be reached',
+      ),
+    )
+    expect(modelButton(ed).getAttribute('aria-expanded')).toBe('true')
+    expect(openSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-reads the catalogue from the refresh control without leaving the popover', async () => {
+    const { ed } = setup()
+    const load = vi.fn().mockResolvedValue([{ id: 'openai/gpt-5', name: 'GPT 5' }])
+    ed.configureModelPicker({
+      load,
+      pick: vi.fn(),
+      newChat: vi.fn(),
+      reportError: vi.fn(),
+      openSettings: vi.fn(),
+    })
+    ed.setModelChip(ready)
+    modelButton(ed).click()
+    const panel = () => ed.root.querySelector<HTMLElement>('[data-variant="model"]')!
+    await vi.waitFor(() => expect(panel().querySelector('[role="option"]')).not.toBeNull())
+    const refresh = [...panel().querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.dataset.control === 'refresh-models',
+    )!
+    expect(refresh.textContent).toBe('Refresh models')
+    load.mockResolvedValueOnce([{ id: 'gateway/new-model', name: 'New Model' }])
+    refresh.click()
+    await vi.waitFor(() => expect(panel().textContent).toContain('New Model'))
+    expect(load).toHaveBeenLastCalledWith(true)
   })
 
   it('uses the current locale when a composer opened earlier shows its model picker', async () => {
@@ -1371,6 +1404,40 @@ describe('the Ask model selector', () => {
     } finally {
       setActiveLocale('en')
     }
+  })
+
+  it('keeps the model switch on the chip while a readiness sentence explains it', async () => {
+    // ALX-2605: the readiness message took the chip's whole width and the model
+    // picker was gone from the row. The chip is the SWITCH whenever a model can
+    // be chosen; the sentence rides beside it and is acted on where it is
+    // shown (the ask refusal and Settings).
+    const { ed } = setup()
+    const openSettings = vi.fn()
+    const load = vi.fn().mockResolvedValue([{ id: 'pi/other', name: 'Other' }])
+    ed.configureModelPicker({
+      load,
+      pick: vi.fn(),
+      newChat: vi.fn(),
+      reportError: vi.fn(),
+      openSettings,
+    })
+    const message = 'Configure credentials for the selected provider in pi, then check again.'
+    ed.setModelChip({
+      kind: 'action',
+      text: message,
+      page: 'agent-installed',
+      canChoose: true,
+      agentId: 'pi',
+      model: null,
+    })
+    const chip = modelButton(ed)
+    expect(chip.textContent).toBe('pi · Agent default')
+    expect(chip.title).toContain(message)
+    expect(chip.getAttribute('aria-label')).toContain(message)
+    chip.click()
+    await vi.waitFor(() => expect(load).toHaveBeenCalledWith(true))
+    expect(openSettings).not.toHaveBeenCalled()
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('opens the installation repair and shows New chat only for an active conversation', () => {

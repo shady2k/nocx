@@ -1,4 +1,4 @@
-/** Real pi readiness, through the composer's chip and Settings (nocx-a62cl.5.4). */
+/** Real pi readiness, through the composer's chip, its model panel and Settings (nocx-a62cl.5.4). */
 import { expect, type Page } from '@playwright/test'
 import {
   existsSync,
@@ -20,12 +20,15 @@ import {
 } from './harness'
 import { readStand } from './stand'
 import { FakeOpenAI } from './fake-openai'
-import { configurePiHome } from './pi-home'
+import { configurePiHome, piAgentDir, writePiModels } from './pi-home'
 
 const TITLE = '.nocx-tab-title'
 const INPUT = '.pane.active .nocx-editor-input'
 const CHIPS = '.pane.active [data-control^="model"]:visible'
 const AGENT_NAV = '.ui-grouped-nav__item[data-item="agent-installed"]'
+const MODEL_PANEL = 'Choose a model'
+/** The pair the chip names while a model can still be chosen. */
+const AGENT_DEFAULT_CHIP = 'pi · Agent default'
 
 async function openApp(page: Page, endpoint: BackendEndpoint): Promise<void> {
   await bindEndpoint(page, endpoint)
@@ -52,6 +55,32 @@ async function agentSection(page: Page): Promise<void> {
   )
 }
 
+/**
+ * The chip's own route to Settings. The two unready states reach it differently:
+ * an agent with no model to switch to has the sentence AS its label and one
+ * click is the page, while an agent that still offers a choice keeps the pair on
+ * the chip (ALX-2605) and its repair is one click further, in the model panel's
+ * footer (ALX-2623).
+ */
+async function openAgentSectionFromChip(
+  page: Page,
+  state: 'not installed' | 'not configured',
+  sentence: string,
+): Promise<void> {
+  const chips = page.locator(CHIPS)
+  if (state === 'not installed') {
+    await expect(chips).toHaveText([sentence])
+    await chips.click()
+    return
+  }
+  await expect(chips).toHaveText([AGENT_DEFAULT_CHIP])
+  await expect(chips).toHaveAttribute('title', new RegExp(sentence))
+  await chips.click()
+  const panel = page.getByRole('dialog', { name: MODEL_PANEL })
+  await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet')
+  await panel.getByRole('button', { name: 'Assistant settings…' }).click()
+}
+
 async function backToTerminal(page: Page): Promise<void> {
   await page.locator(TITLE).first().click()
   await expect(page.locator(INPUT)).toBeVisible()
@@ -66,7 +95,7 @@ async function backToTerminalAfterSummon(page: Page): Promise<void> {
 }
 
 function emptyPiHome(root: string): NodeJS.ProcessEnv {
-  const agentDir = join(root, 'home', '.pi', 'agent')
+  const agentDir = piAgentDir(root)
   mkdirSync(agentDir, { recursive: true })
   expect(existsSync(join(agentDir, 'models.json'))).toBe(false)
   return { PI_CODING_AGENT_DIR: agentDir }
@@ -91,7 +120,7 @@ test.describe('the assistant reports its agent readiness', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
 
   for (const state of ['not installed', 'not configured'] as const) {
-    test(`${state}: the sentence and chip lead to the agent section`, async ({ page }) => {
+    test(`${state}: the chip leads to the agent section`, async ({ page }) => {
       const root = mkdtempSync(join(tmpdir(), 'nocx-readiness-'))
       const env = emptyPiHome(root)
       if (state === 'not installed') withoutPiOnLoginPath(root)
@@ -102,9 +131,7 @@ test.describe('the assistant reports its agent readiness', () => {
           state === 'not installed'
             ? 'Install pi to use this agent.'
             : 'Configure a provider in pi, then check again.'
-        const chips = page.locator(CHIPS)
-        await expect(chips).toHaveText([sentence])
-        await chips.click()
+        await openAgentSectionFromChip(page, state, sentence)
         await agentSection(page)
         const pi = page.locator('[data-agent="pi"]')
         await expect(pi).toContainText(
@@ -159,9 +186,9 @@ test.describe('the assistant reports its agent readiness', () => {
     try {
       await openApp(page, await backend.start(configurePiHome(root, fake.baseUrl())))
       const chips = page.locator(CHIPS)
-      await expect(chips).toHaveText(['pi · Agent default'])
+      await expect(chips).toHaveText([AGENT_DEFAULT_CHIP])
       await chips.click()
-      const panel = page.getByRole('dialog', { name: 'Choose a model' })
+      const panel = page.getByRole('dialog', { name: MODEL_PANEL })
       await expect(panel.getByRole('combobox', { name: 'Filter models…' })).toBeFocused()
       await expect(panel.getByRole('option', { name: 'Agent default' })).toHaveAttribute(
         'aria-selected',
@@ -189,7 +216,59 @@ test.describe('the assistant reports its agent readiness', () => {
       await expect(newChat).toBeEnabled()
       await newChat.click()
       await expect(newChat).toBeHidden()
-      await expect(chips).toHaveText(['pi · Agent default'])
+      await expect(chips).toHaveText([AGENT_DEFAULT_CHIP])
+    } finally {
+      backend.stop()
+      await fake.stop()
+    }
+  })
+
+  test('a provider added in pi is chosen from the panel and answers the question', async ({
+    page,
+  }) => {
+    // The state the person is in when pi is installed and has nothing to run:
+    // every model the agent offers is choosable, and a newly configured one
+    // must be reachable from the composer without a detour through Settings —
+    // the panel reads pi again on Refresh (ALX-2605, ALX-2623).
+    const fake = new FakeOpenAI()
+    await fake.start()
+    const root = mkdtempSync(join(tmpdir(), 'nocx-readiness-configure-'))
+    const env = emptyPiHome(root)
+    const backend = new VaultBackend(readStand().server, { root })
+    try {
+      await openApp(page, await backend.start(env))
+      const chips = page.locator(CHIPS)
+      await expect(chips).toHaveText([AGENT_DEFAULT_CHIP])
+      await expect(chips).toHaveAttribute(
+        'title',
+        new RegExp('Configure a provider in pi, then check again.'),
+      )
+      await chips.click()
+      const panel = page.getByRole('dialog', { name: MODEL_PANEL })
+      await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet')
+
+      // The person configures a provider in pi itself. That change lives in
+      // pi's own directory, so the panel has to ASK pi again to see it.
+      writePiModels(piAgentDir(root), fake.baseUrl())
+      await panel.getByRole('button', { name: 'Refresh models' }).click()
+      const offered = panel.getByRole('option', { name: 'Disposable E2E model' })
+      await expect(offered).toBeVisible()
+      await offered.click()
+
+      // Choosing a model pins it to this conversation, and the chip names it.
+      await expect(chips).toHaveText(['pi · nocx-e2e/e2e-model'])
+
+      const question = 'Which model is answering now?'
+      const answer = 'The chosen pi model answered.'
+      fake.setScript({ chunks: [answer] })
+      const before = fake.requests().length
+      await page.locator(INPUT).fill(question)
+      await page.keyboard.press('Enter')
+      const block = page.locator('.cmd-block').filter({ hasText: question }).first()
+      await expect(block).toContainText(answer, { timeout: 30_000 })
+      await expect(block).toHaveAttribute('data-outcome', 'success')
+      const requests = await fake.waitForRequests(before + 1)
+      expect(JSON.parse(requests[before].body).model).toBe('e2e-model')
     } finally {
       backend.stop()
       await fake.stop()

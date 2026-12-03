@@ -152,13 +152,67 @@ describe('AgentInstalledSection', () => {
     expect(row(view.container, 'codex').textContent).toContain('Not configured')
   })
 
+  it('offers the models of an agent whose default is not configured, so a working one can be chosen', async () => {
+    // The blocked dead end of ALX-2605: pi's default model was refused while
+    // the rest of its catalogue was fine, and the choice was hidden WITH the
+    // readiness verdict — leaving the person nothing to choose. The row's
+    // verdict and its catalogue are two facts and are drawn independently.
+    const { api, catalogue } = client({ agents: [{ ...PI, readiness: 'installed' }] })
+    catalogue.mockResolvedValue({
+      agents: [
+        {
+          id: 'pi',
+          readiness: { state: 'not_configured', message: 'Configure credentials' },
+          models: [
+            { id: 'shady2k-gateway/deepseek-v4.1-flash', name: 'DeepSeek 4.1 Flash' },
+            { id: 'shady2k-gateway/GigaChat/GigaChat-4-708B-A41', name: 'GigaChat 4' },
+          ],
+        },
+      ],
+    })
+    const dispatcher = new Dispatcher(fixedEndpoint(9876))
+    const call = vi.spyOn(dispatcher, 'call').mockImplementation((method, params) => {
+      const agentId = (params as { agentId: string }).agentId
+      const roles = [
+        {
+          role: 'answering',
+          model: method === 'roles.assign' ? (params as { model: string }).model : null,
+        },
+      ]
+      return Promise.resolve({ agentId, roles })
+    })
+    const view = render(() => (
+      <AgentInstalledSection client={api} rolesClient={new RolesClient(dispatcher)} />
+    ))
+    const field = await screen.findByRole('combobox', { name: 'Answering' })
+    expect(row(view.container, 'pi').contains(field)).toBe(true)
+    expect(row(view.container, 'pi').textContent).toContain('Not configured')
+
+    fireEvent.focus(field)
+    fireEvent.click(
+      await screen.findByRole('option', {
+        name: 'GigaChat 4 (shady2k-gateway/GigaChat/GigaChat-4-708B-A41)',
+      }),
+    )
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('roles.assign', {
+        agentId: 'pi',
+        role: 'answering',
+        model: 'shady2k-gateway/GigaChat/GigaChat-4-708B-A41',
+      }),
+    )
+  })
+
   it('lists every agent the backend answered, with its version and what it says about being ready', async () => {
     const { api, detect } = client()
     const view = render(() => <AgentInstalledSection client={api} />)
 
     await waitFor(() => expect(view.container.textContent).toContain('pi 1.5.2'))
     expect(detect).toHaveBeenCalledTimes(1)
-    expect(detect).toHaveBeenCalledWith(false)
+    // Opening Settings asks for a fresh answer, not the one the backend already
+    // gave: that is what makes a model added in pi appear without a detour
+    // through the Refresh button (ALX-2605).
+    expect(detect).toHaveBeenCalledWith(true)
 
     // Found: the name, the version the command printed, and the readiness its
     // own probe reported.
@@ -246,7 +300,7 @@ describe('AgentInstalledSection', () => {
 
     await waitFor(() => expect(view.container.textContent).toContain('Ready'))
     expect(detect).toHaveBeenCalledTimes(1)
-    expect(detect).toHaveBeenLastCalledWith(false)
+    expect(detect).toHaveBeenLastCalledWith(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
 
@@ -375,7 +429,7 @@ describe('connector catalogue in Settings', () => {
       expect(row(view.container, 'pi').textContent).not.toContain(
         locale === 'en' ? 'Models available to this agent:' : 'Модели, доступные этому агенту:',
       )
-      expect(catalogue).toHaveBeenLastCalledWith(false)
+      expect(catalogue).toHaveBeenLastCalledWith(true)
       fireEvent.click(
         screen.getByRole('button', { name: locale === 'en' ? 'Refresh' : 'Обновить' }),
       )

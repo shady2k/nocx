@@ -4410,7 +4410,15 @@ export class TerminalContent extends BasePaneContent {
       // (nocx-1ebrs.66.1.28). The show seam below covers the writes this pane
       // cannot see; this covers the ones that are still in flight when it
       // arrives, which the show cannot.
-      this._aiConfigUnsub = onAiConfigChanged(() => this.refreshReadinessIfShown())
+      //
+      // `afterPending` is the other half (ALX-2623): a status read issued
+      // BEFORE the write is still in flight, and the dispatcher merges an
+      // identical call into it — so a plain refresh would adopt the pair from
+      // before the write and the chip would go on naming the old model. The
+      // write's read waits that one out, the way a new chat already does.
+      this._aiConfigUnsub = onAiConfigChanged(() =>
+        this.refreshReadinessIfShown({ afterPending: true }),
+      )
 
       this.inputTargets = createRegistry((target) => {
         // The per-target draft swap (nocx-4ff.7): snapshot the editor
@@ -4875,17 +4883,14 @@ export class TerminalContent extends BasePaneContent {
         this.refreshReadiness({ afterPending: true })
       }
       this.editor.configureModelPicker({
-        load: async () => {
+        // The catalogue the picker draws is the backend's one catalogue, asked
+        // for fresh when the popover opens: `refresh` asks pi again, so a model
+        // added in pi is there without a detour through Settings. The picker
+        // shows a failure in place; nothing here navigates on its behalf.
+        load: async (refresh) => {
           const answering = readiness.status?.answering
-          const agentId = answering?.agentId
-          const { agents } = await agentRecords.catalogue()
-          let connector = agents.find((agent) => agent.id === agentId)
-          if (answering?.ready && !connector?.models.length) {
-            const refreshed = await agentRecords.catalogue(true)
-            connector = refreshed.agents.find((agent) => agent.id === agentId)
-          }
-          if (connector?.models.length) return connector.models
-          return answering?.ready ? [] : null
+          const { agents } = await agentRecords.catalogue(refresh)
+          return agents.find((agent) => agent.id === answering?.agentId)?.models ?? []
         },
         pick: (model) => startChat(model),
         newChat: () => startChat(null),
@@ -8110,11 +8115,15 @@ export class TerminalContent extends BasePaneContent {
    * call it — the pane coming to the front, and a configuration write
    * landing while it already is (nocx-1ebrs.66.1.28) — share this one rule,
    * so a Run pane pays no readiness call at either.
+   *
+   * `afterPending` belongs to the write and never to the show: a read issued
+   * before the write is what the dispatcher merges the new one into, so the
+   * write's read waits it out first (ALX-2623).
    */
-  private refreshReadinessIfShown(): void {
+  private refreshReadinessIfShown({ afterPending = false }: { afterPending?: boolean } = {}): void {
     if (!this._active) return
     if (this.inputTargets?.active().id !== this.agentTarget?.id) return
-    this.refreshReadiness()
+    this.refreshReadiness({ afterPending })
   }
 
   /**

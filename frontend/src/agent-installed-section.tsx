@@ -155,8 +155,12 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
     }
   }
 
+  // Opening Settings is a person looking at what the agents offer NOW: the
+  // catalogue is asked for fresh here rather than served from the last answer,
+  // which is what made a model added in pi wait for a manual Refresh
+  // (ALX-2605). The Refresh button stays for a second look in the same visit.
   onMount(() => {
-    void read(false)
+    void read(true)
   })
 
   /** The card states exist only while they have something to say: a read is
@@ -207,13 +211,14 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
           <For each={agents()}>
             {(agent) => {
               const entry = () => connector(agent.id)
-              /** The connector card that can offer models, or undefined. A
-               *  narrow value rather than `entry()!` inside the Show: a
-               *  Refresh replaces the catalogue under a mounted card, and a
-               *  non-null assertion would be reading yesterday's answer. */
-              const ready = () => {
-                const row = entry()
-                return row !== undefined && row.readiness.state === 'ready' ? row : undefined
+              /** The models this agent OFFERS, or undefined when it offers none.
+               *  A length check rather than the bare array: an empty array is
+               *  truthy, and an empty combobox is a control that cannot do what
+               *  it looks like it does. */
+              const offered = () => {
+                if (!props.rolesClient) return undefined
+                const models = entry()?.models
+                return models !== undefined && models.length > 0 ? models : undefined
               }
               return (
                 // The wrapper carries the row's identity for a test and for a
@@ -257,12 +262,17 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                       control that cannot do what it looks like it does. The
                       per-agent request is keyed by THIS row's id, so one
                       agent's saved model can never render in another's card. */}
-                  <Show when={props.rolesClient && ready()}>
-                    {(row) => (
+                  {/* The choice is drawn whenever the agent OFFERS models, not
+                      only when its default model is ready: a not-configured
+                      default is precisely the state in which the person needs
+                      the other models (ALX-2605). The backend asks each
+                      connector for its models independently of the verdict. */}
+                  <Show when={offered()}>
+                    {(models) => (
                       <RolesSection
                         client={props.rolesClient!}
                         agentId={agent.id}
-                        models={row().models}
+                        models={models()}
                       />
                     )}
                   </Show>

@@ -283,6 +283,9 @@ func TestTheSettingsProbeAuthenticatesThroughThisMachinesHelper(t *testing.T) {
 	// A fresh client: the known_hosts was written after this one was built, and
 	// knownhosts snapshots the file.
 	cfg, host := probeCfg(srv)
+	// Switching a profile from a key file to Password leaves its key path
+	// on the profile. The explicit method must also govern a fresh probe.
+	cfg.KeyFile = "/nonexistent/previous-profile-key"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

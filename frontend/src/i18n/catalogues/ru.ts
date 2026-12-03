@@ -997,7 +997,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.editor.passwordForHead': 'Пароль для',
   'connections.editor.connectionWord': 'подключения',
   'connections.editor.passwordDescription':
-    'Пароль сохраняется в подключение сразу — закрытие этого редактора его не отменит.',
+    'Введённый пароль сохранится вместе с подключением. Чтобы сохранить его сразу, нажмите на замок.',
   'connections.editor.tabGeneral': 'Общие',
   'connections.editor.tabAuthentication': 'Аутентификация',
   'connections.editor.tabAdvanced': 'Дополнительно',

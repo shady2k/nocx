@@ -172,7 +172,7 @@ export const AuthenticationEditor: Component<AuthenticationEditorProps> = (props
         publicKeyAction={props.publicKeyAction}
         suffix={props.authSuffix}
       />
-      <Show when={props.auth === 'password'}>
+      <Show when={props.auth === 'password' || props.auth === ''}>
         <SecretTextField
           id={`${props.id}-password`}
           label={t('connections.auth.password', 'Password')}

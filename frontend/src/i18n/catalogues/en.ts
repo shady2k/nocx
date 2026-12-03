@@ -764,7 +764,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.editor.passwordForHead': 'Password for',
   'connections.editor.connectionWord': 'connection',
   'connections.editor.passwordDescription':
-    "Storing a password saves it to the connection immediately — closing this editor afterwards won't undo it.",
+    'Save Connection stores the typed password. Use the lock to store it immediately.',
   'connections.editor.tabGeneral': 'General',
   'connections.editor.tabAuthentication': 'Authentication',
   'connections.editor.tabAdvanced': 'Advanced',

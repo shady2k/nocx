@@ -698,10 +698,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   async function mintProfilePassword(
     owner: EditorOpening,
     password: string,
+    persistOnMint = true,
   ): Promise<SecretEntry | undefined> {
     const draft = editing()
     if (!draft) return undefined
     const current = { ...draft, options: { ...draft.options } }
+    const authChanged = dirtyFields().has('auth')
     const isNew = !current.id || !profiles().some((p) => p.id === current.id)
     const generatedName = secretNameFor(
       'password',
@@ -727,12 +729,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         setProfilePasswordValue('')
       })
       void loadSecretRows()
-      if (!isNew) {
+      if (!isNew && persistOnMint) {
         try {
           await props.client.patchProfile({
             id: current.id,
             set: {
-              'options.auth': 'password',
+              ...(authChanged ? { 'options.auth': current.options.auth ?? '' } : {}),
               'options.passwordSecret': mintedRow.row,
             },
           })
@@ -2429,12 +2431,24 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const isNew = !profile.id || !profiles().some((x) => x.id === profile.id)
     const origProfile = profiles().find((p) => p.id === profile.id)
     if (origProfile && origProfile.group !== profile.group) dirty.add('group')
-    const pendingMints = [...owner.pendingMints]
     const gate = profileGate(owner)
+    // Start the mint on the submitted opening, just like a press of the
+    // field's lock. Save itself persists the binding after the vault answers.
+    const auth = fieldText('auth')
+    const password = profilePasswordValue()
+    if (
+      profileValidation.valid() &&
+      (auth === '' || auth === 'password') &&
+      password &&
+      owner.pendingMints.size === 0
+    ) {
+      void mintProfilePassword(owner, password, false)
+    }
+    const pendingMints = [...owner.pendingMints]
     if (!(await gate)) return
     const minted = await Promise.all(pendingMints)
     for (const entry of minted) {
-      if (!entry) continue
+      if (!entry) return
       profile.options.passwordSecret = entry.id
       dirty.add('passwordSecret')
     }
@@ -3129,7 +3143,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                     passwordSource={profilePasswordSource()}
                     passwordDescription={t(
                       'connections.editor.passwordDescription',
-                      "Storing a password saves it to the connection immediately — closing this editor afterwards won't undo it.",
+                      'Save Connection stores the typed password. Use the lock to store it immediately.',
                     )}
                     passwordDraft={profilePasswordValue()}
                     onPasswordDraftChange={setProfilePasswordValue}

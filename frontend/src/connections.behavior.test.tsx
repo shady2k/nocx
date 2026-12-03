@@ -670,6 +670,54 @@ describe('quick connect', () => {
 // ── Inline secret minting from the connection form (ADR-0017) ─────────────
 
 describe('inline password minting', () => {
+  it('shows an inherited password in Auto and saves a typed replacement without changing the method', async () => {
+    const { container, client } = mount({
+      profiles: [{ ...MOCK_PROFILES[0], group: 'group:prod' }],
+      groups: MOCK_GROUPS,
+      effectiveProfiles: [
+        {
+          id: MOCK_PROFILES[0].id,
+          fields: {
+            passwordSecret: {
+              value: 'secrow:prod-pass',
+              source: { kind: 'group', id: 'group:prod', label: 'Production' },
+            },
+          },
+        },
+      ],
+      secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:prod-pass' }],
+    })
+    const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:new' })
+    const patch = vi.spyOn(client, 'patchProfile').mockResolvedValue(MOCK_EFFECTIVE_CRED)
+    await waitForProfiles(container, 1)
+    await openProfileEditor(container, 'prod-web')
+    selectProfileSection(container, 'Authentication')
+    await vi.waitFor(() => expect(chipText(passwordField(container))).toBe('Password for prod-web'))
+    fireEvent.input(passwordField(container), { target: { value: 'replacement' } })
+    clickButtonByText(container, 'Save Connection')
+    await vi.waitFor(() => expect(patch).toHaveBeenCalled())
+    expect(mint).toHaveBeenCalledTimes(1)
+    expect(mint).toHaveBeenCalledWith('replacement', 'Password for deploy@web.example.com')
+    for (const [params] of patch.mock.calls) {
+      expect(params.set).toEqual({ 'options.passwordSecret': 'secrow:new' })
+    }
+  })
+
+  it('keeps a replacement in the editor if saving its password fails', async () => {
+    const { container, client } = mount({ profiles: MOCK_PROFILES.slice(0, 1) })
+    const mint = vi.spyOn(client, 'savePassword').mockRejectedValue(new Error('vault unavailable'))
+    const patch = vi.spyOn(client, 'patchProfile')
+    await waitForProfiles(container, 1)
+    await openProfileEditor(container, 'prod-web')
+    selectProfileSection(container, 'Authentication')
+    clickSegmentedOption(container, 'Password')
+    fireEvent.input(passwordField(container), { target: { value: 'replacement' } })
+    clickButtonByText(container, 'Save Connection')
+    await vi.waitFor(() => expect(mint).toHaveBeenCalled())
+    expect(passwordField(container).value).toBe('replacement')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
   // Setting a password mints the secret at the action moment and binds the
   // returned row to the profile. There is no credential object to create or
   // name: the secret owns its name, and the profile saves with
@@ -956,9 +1004,7 @@ describe('password binding persists at the mint', () => {
     expect(patchSpy.mock.calls[0][0].set).toMatchObject({
       'options.passwordSecret': 'secrow:pass-w8',
     })
-    // The pair stays together: the editor only ever offers a password under
-    // the Password method, and the stored profile must say so too, or the
-    // binding becomes invisible on reopen.
+    // The Password method explicitly selected above is persisted with its row.
     expect(patchSpy.mock.calls[0][0].set).toMatchObject({
       'options.auth': 'password',
     })
@@ -1057,7 +1103,7 @@ describe('password binding persists at the mint', () => {
     // under the "Set Password" action row and it is the field's description
     // now. It is the same promise about the same write, and it must be
     // readable BEFORE the lock is pressed, not after.
-    expect(container.textContent).toContain('saves it to the connection immediately')
+    expect(container.textContent).toContain('Use the lock to store it immediately')
   })
 
   it('a refused binding write says the password was stored but the connection was not updated, and Save retries', async () => {

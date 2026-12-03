@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -755,11 +756,63 @@ class ReplacementWarningTests(unittest.TestCase):
     one protocol replace nothing (ADR-0104).
     """
 
-    def observation(self, home):
+    def observation(self, home, desktop=None):
         return proof.RestartObservation(
             {"version": "0.8.1"}, {"version": "0.8.1"}, [],
             {"coordinator": "c", "window": "w"},
-            home / "nocx.AppImage", set(), home, home / "journal.json", home / "backup.app")
+            home / "nocx.AppImage", set(), home, home / "journal.json", home / "backup.app",
+            desktop)
+
+    def test_the_sentence_the_proof_waits_for_is_the_launchers_current_message(self):
+        """A reworded notice is a proof failure in ordinary CI, not at a protocol bump.
+
+        The proof finds the warning by a fragment of the sentence launcher.replace
+        raises. It drifted once already: the sentence changed with the helper
+        protocol warning (4757fa050), and the nightly only noticed on the first
+        protocol bump that reached the branch at all. The whole template is not
+        the check — it carries the substituted reason — so the stable opening is.
+        """
+        launcher = DIRECTORY.parent.parent / "internal/coordinator"
+        literals = "".join(
+            literal
+            for path in sorted(launcher.glob("*.go")) if not path.name.endswith("_test.go")
+            for literal in re.findall(r'"((?:[^"\\]|\\.)*)"', path.read_text()))
+        self.assertIn(proof.Desktop.NOTICE, literals,
+                      "Desktop.NOTICE no longer occurs in internal/coordinator's message "
+                      "literals; the proof would look for a sentence the product does not show")
+        self.assertNotIn("%s", proof.Desktop.NOTICE,
+                         "the matched fragment must not carry the substituted reason")
+
+    def test_a_warning_raised_after_the_final_tick_is_still_waited_for(self):
+        # main.go raises the dialog on GTK's main loop from its own goroutine
+        # (`go w.shell.Present(n)`), so it can land after the tick whose
+        # journal cleanup makes the restart observation succeed. The dialog is
+        # then one frame away and the sample the last tick happened to take is
+        # empty — the shape that could fail the proof with the warning on screen.
+        with tempfile.TemporaryDirectory() as temp:
+            desktop = mock.Mock()
+            desktop.notice.side_effect = ["", "", proof.Desktop.NOTICE]
+            observation = self.observation(Path(temp), desktop)
+            self.assertEqual(observation.wait_for_notice(), proof.Desktop.NOTICE)
+            self.assertEqual(observation.notice_seen, proof.Desktop.NOTICE)
+
+    def test_a_warning_seen_while_the_update_was_pending_is_not_polled_for_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            desktop = mock.Mock()
+            observation = self.observation(Path(temp), desktop)
+            observation.notice_seen = proof.Desktop.NOTICE
+            self.assertEqual(observation.wait_for_notice(), proof.Desktop.NOTICE)
+            desktop.notice.assert_not_called()
+
+    def test_a_warning_that_never_appears_is_a_named_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            desktop = mock.Mock()
+            desktop.notice.return_value = ""
+            desktop.text.return_value = "Settings About"
+            observation = self.observation(Path(temp), desktop)
+            with self.assertRaisesRegex(
+                    proof.ProofError, "not observed: the replacement warning"):
+                observation.wait_for_notice(timeout=0)
 
     def test_a_protocol_change_is_announced_and_required(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -218,6 +218,14 @@ jobs:
         with:
           go-version: '1.26'
           cache: true
+      # THE UPDATE PROOF'S RULES, on every pull request. They need no display,
+      # no session bus and no AppImage, and this is where a reworded product
+      # sentence becomes a red check: Desktop.NOTICE finds the replacement
+      # warning by a fragment of internal/coordinator/launcher.go's message, and
+      # that fragment drifted from the sentence without any test noticing until
+      # a protocol bump reached the branch (nocx-vh2hr.1.34).
+      - name: Update-proof rules and replacement-warning drift
+        run: python3 -m unittest discover -s scripts/update-proof -p 'test_*.py'
       - name: Workflow decision and refusal tests
         run: |
           node --test .github/actions/pages-artifact/probe.test.mjs

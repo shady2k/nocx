@@ -242,8 +242,9 @@ func TestResolveBackendReturnsHeldStartupFailureBeforeRetry(t *testing.T) {
 func TestShowNoticesKeepsWhatItCannotShow(t *testing.T) {
 	w := &WailsApp{logger: logtest.Slog(t)}
 	w.notices.Announce(coordinator.Notice{
-		Kind:    coordinator.NoticeSessionsLost,
-		Message: "The nocx backend that was already running has been stopped and replaced.",
+		Kind: coordinator.NoticeSessionsLost,
+		Message: "The running nocx backend needs to restart because it speaks discovery protocol 64 and " +
+			"this build speaks 65. Some sessions may end during the restart.",
 	})
 
 	// No Wails application in this process: this is the startup case, and it
@@ -315,8 +316,9 @@ func TestAReplacementEndsWithAWindowAndThenTheNotice(t *testing.T) {
 		},
 	}
 	w.notices.Announce(coordinator.Notice{
-		Kind:    coordinator.NoticeSessionsLost,
-		Message: "The nocx backend that was already running has been stopped and replaced.",
+		Kind: coordinator.NoticeSessionsLost,
+		Message: "The running nocx backend needs to restart because it speaks discovery protocol 64 and " +
+			"this build speaks 65. Some sessions may end during the restart.",
 	})
 
 	if got := w.ResolveBackend(); !got.OK {
@@ -387,8 +389,9 @@ func TestAnUnpressedNoticeDoesNotHoldTheLaunchOpen(t *testing.T) {
 		},
 	}
 	w.notices.Announce(coordinator.Notice{
-		Kind:    coordinator.NoticeSessionsLost,
-		Message: "The nocx backend that was already running has been stopped and replaced.",
+		Kind: coordinator.NoticeSessionsLost,
+		Message: "The running nocx backend needs to restart because it speaks discovery protocol 64 and " +
+			"this build speaks 65. Some sessions may end during the restart.",
 	})
 
 	resolved := make(chan BackendResolution, 1)

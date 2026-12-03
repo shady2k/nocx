@@ -250,7 +250,17 @@ class Desktop:
         actions = node.queryAction()
         require(actions.nActions > 0 and actions.doAction(0), "control refused activation: " + name)
 
-    NOTICE = "has been stopped and replaced"
+    NOTICE = "The running nocx backend needs to restart because"
+    # THE SENTENCE IS FOUND BY ITS STABLE OPENING, NOT BY THE WHOLE TEMPLATE.
+    # launcher.replace builds the message with the reason substituted for %s
+    # ("...because %s. Some sessions may end during the restart."), so nothing
+    # past that placeholder can be matched against what the dialog shows. The
+    # fragment used to be the whole previous sentence, and when the sentence
+    # changed with the helper-protocol warning (4757fa050) only this proof kept
+    # the old words — the nightly found out on the first protocol bump, months
+    # later. test_prove_linux.py now binds this fragment to launcher.go's own
+    # literals, so the drift is an ordinary CI failure.
+    #
     # THE SURFACE THE TOOLKIT GIVES THIS WARNING (nocx-vh2hr.1.22). The notice
     # is a Wails message dialog, which is a GtkMessageDialog, and GTK gives
     # that widget's own accessible the role ALERT — not DIALOG, which is what a
@@ -524,6 +534,25 @@ class RestartObservation:
         return self.processes if (self.windows and self.servers and not self.old_still_running
                                   and not self.journal.exists() and self.backup.exists()) else None
 
+    def wait_for_notice(self, timeout=120):
+        """The warning as it appears, waited for rather than sampled once.
+
+        main.go hands the dialog to GTK's main loop from its own goroutine
+        (`go w.shell.Present(n)`), so it can land after the tick whose journal
+        cleanup lets the restart observation succeed. Reading the sample that
+        tick happened to take reports no warning for one that is a frame away.
+        The sample is reused when the warning was already up while the update
+        was pending, which is the stronger evidence.
+        """
+        if self.notice_seen:
+            return self.notice_seen
+        if self.desktop is None:
+            return ""
+        self.notice_seen = wait_for(
+            "the replacement warning the new window raises after replacing a coordinator",
+            self.desktop.notice, timeout=timeout, describe=self.desktop.text)
+        return self.notice_seen
+
     def replaced_coordinator(self):
         """Whether the new window says it stopped a previous coordinator.
 
@@ -715,10 +744,12 @@ def run(args, evidence):
         # half: an update must neither depend on the answer nor ignore a
         # dismissal.
         if restarted.replaced_coordinator():
-            require(restarted.notice_seen,
-                    "the new window replaced a coordinator and never showed the person "
-                    "why: no replacement warning appeared while the update was pending")
-            evidence["replacementNotice"] = restarted.notice_seen
+            # Wait for what the replacement CAUSES. main.go raises the dialog
+            # off the caller's goroutine, so the last observation tick can
+            # precede it; asserting on that one sample is the race
+            # nocx-vh2hr.1.19 left open.
+            notice = restarted.wait_for_notice()
+            evidence["replacementNotice"] = notice
             # dismiss_notice refuses, with the roles it read, a warning that
             # is not in a message surface or has nothing pressable in it; ''
             # therefore means the warning went away before it could be

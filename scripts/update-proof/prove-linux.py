@@ -258,8 +258,9 @@ class Desktop:
     # fragment used to be the whole previous sentence, and when the sentence
     # changed with the helper-protocol warning (4757fa050) only this proof kept
     # the old words — the nightly found out on the first protocol bump, months
-    # later. test_prove_linux.py now binds this fragment to launcher.go's own
-    # literals, so the drift is an ordinary CI failure.
+    # later. test_prove_linux.py now binds this fragment to the template that
+    # fills NoticeSessionsLost.Message in launcher.replace, and to nothing else
+    # the package says, so the drift is an ordinary CI failure.
     #
     # THE SURFACE THE TOOLKIT GIVES THIS WARNING (nocx-vh2hr.1.22). The notice
     # is a Wails message dialog, which is a GtkMessageDialog, and GTK gives
@@ -517,12 +518,17 @@ class RestartObservation:
         # the update finalised anyway" is a fact and not an inference from the
         # log (nocx-vh2hr.1.19).
         self.notice_seen = ""
+        # A warning read in the tick that already found the update finished.
+        # Nothing in that reading proves it was up while the update was still
+        # pending, so it can never satisfy criterion 6 (ALX-2588).
+        self.notice_after_finalisation = ""
         self.window_text = ""
 
     def observe(self):
         self.window_text = log_tail(self.window, 400)
+        notice = ""
         if self.desktop is not None and not self.notice_seen:
-            self.notice_seen = self.desktop.notice()
+            notice = self.desktop.notice()
         self.processes = profile_processes(self.home)
         self.windows = [p for p in self.processes
                         if p["sha256"] == self.identities["window"]
@@ -531,27 +537,43 @@ class RestartObservation:
         self.servers = [p for p in self.processes if "nocx-server" in p["executable"]
                         and p["sha256"] in self.permitted]
         self.old_still_running = any(p["pid"] in self.old_windows for p in self.processes)
-        return self.processes if (self.windows and self.servers and not self.old_still_running
-                                  and not self.journal.exists() and self.backup.exists()) else None
+        finalised = bool(self.windows and self.servers and not self.old_still_running
+                         and not self.journal.exists() and self.backup.exists())
+        if notice:
+            if finalised:
+                self.notice_after_finalisation = notice
+            else:
+                self.notice_seen = notice
+        return self.processes if finalised else None
 
     def wait_for_notice(self, timeout=120):
-        """The warning as it appears, waited for rather than sampled once.
+        """The warning, but only as evidence for criterion 6.
+
+        `docs/agents/update-proof.md` asks for the warning on screen WHILE the
+        update is still pending. It is raised before the old coordinator is
+        stopped (Launcher.replace announces first), so an ordinary run has it up
+        for many ticks before the journal goes; that sample is the evidence and
+        it is reused rather than re-read.
 
         main.go hands the dialog to GTK's main loop from its own goroutine
-        (`go w.shell.Present(n)`), so it can land after the tick whose journal
-        cleanup lets the restart observation succeed. Reading the sample that
-        tick happened to take reports no warning for one that is a frame away.
-        The sample is reused when the warning was already up while the update
-        was pending, which is the stronger evidence.
+        (`go w.shell.Present(n)`), so a first appearance AFTER the tick whose
+        journal cleanup completes the observation is possible. Waiting for it is
+        still worth doing — the failure can then name what was shown and when —
+        but it is a failure: the person was told only once the update had already
+        finished, which is exactly what the old unqualified wait turned green
+        (ALX-2588).
         """
         if self.notice_seen:
             return self.notice_seen
         if self.desktop is None:
             return ""
-        self.notice_seen = wait_for(
+        late = self.notice_after_finalisation or wait_for(
             "the replacement warning the new window raises after replacing a coordinator",
             self.desktop.notice, timeout=timeout, describe=self.desktop.text)
-        return self.notice_seen
+        raise ProofError(
+            "the replacement warning first appeared after the update had finalised; "
+            "criterion 6 wants it on screen while the update is still pending, and a "
+            "run that only sees it afterwards proves the opposite: " + late)
 
     def replaced_coordinator(self):
         """Whether the new window says it stopped a previous coordinator.
@@ -744,10 +766,10 @@ def run(args, evidence):
         # half: an update must neither depend on the answer nor ignore a
         # dismissal.
         if restarted.replaced_coordinator():
-            # Wait for what the replacement CAUSES. main.go raises the dialog
-            # off the caller's goroutine, so the last observation tick can
-            # precede it; asserting on that one sample is the race
-            # nocx-vh2hr.1.19 left open.
+            # THE WARNING MUST PRECEDE THE FINALISATION, not merely arrive. The
+            # sample the observation took while the journal was still there is
+            # the evidence; a dialog whose first appearance comes after the
+            # journal is gone is refused by name (ALX-2588).
             notice = restarted.wait_for_notice()
             evidence["replacementNotice"] = notice
             # dismiss_notice refuses, with the roles it read, a warning that

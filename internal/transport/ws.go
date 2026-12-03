@@ -127,6 +127,12 @@ type sessionRx struct {
 	// the map this rx lives in.
 	incarnation    session.Identity
 	hasIncarnation bool
+	exitCleaned    chan struct{} // closed after this receiver's ID-keyed teardown
+}
+
+type sessionRecorderDrain struct {
+	active int
+	done   chan struct{}
 }
 
 const maxPendingSessionEffects = 64
@@ -1093,10 +1099,17 @@ type WSServer struct {
 	// sessionRecorders.Add shares the stopped fence under ringsMu; the group
 	// outlives rx removal so Stop drains recorders for ended sessions too.
 	sessionRecorders sync.WaitGroup
+	recorderDrains   map[session.ID]*sessionRecorderDrain
 	// closing reserves the registry end while a transport closer is working.
 	// Once it returns, the registry (not a tombstone) rejects a late open.
 	// Guarded by ringsMu with receiver admission.
 	closing map[session.ID]struct{}
+	// A monitor that already took its receiver still owns the ID-keyed
+	// bindings until it finishes tearing them down. Guarded by ringsMu.
+	exitCleanup map[session.ID]chan struct{}
+	// A readoption waiting for its predecessor holds admission without
+	// displacing the receiver that owns teardown.
+	readopting map[session.ID]struct{}
 	// lanesMu guards lanes: the per-session resize lanes (ws_session_ops.go).
 	// One lane per session that has been resized or closed; entries are
 	// never deleted (a closed lane is the tombstone that refuses every
@@ -2076,6 +2089,9 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 		},
 		rx:                         make(map[session.ID]*sessionRx),
 		closing:                    make(map[session.ID]struct{}),
+		exitCleanup:                make(map[session.ID]chan struct{}),
+		readopting:                 make(map[session.ID]struct{}),
+		recorderDrains:             make(map[session.ID]*sessionRecorderDrain),
 		unanswered:                 make(map[session.ID]openAdoption),
 		conns:                      make(map[*wsConn]struct{}),
 		outboundBudget:             outbound.NewBudget(outboundBudgetBytes),
@@ -2683,51 +2699,44 @@ func (s *WSServer) getOrCreateRx(sess session.Session) *sessionRx {
 	if s.stopped || !s.canClaimCloseLocked(sess) {
 		return nil
 	}
-	rx := s.createRxLocked(sess.ID(), 0)
-	// THE RECEIVER BELONGS TO THIS INCARNATION from here (nocx-oalo1.7.2).
-	// A re-adopted session id may already have an older ring under it — the
-	// previous incarnation's, still being torn down — and the newer session
-	// is the one that owns the id now.
-	if rx != nil {
-		rx.bindIncarnation(sess.Identity())
+	id := sess.ID()
+	identity := sess.Identity()
+	if current := s.rx[id]; current != nil {
+		if !current.hasIncarnation {
+			return nil
+		}
+		if current.sameIncarnation(identity) {
+			return current
+		}
 	}
+	if _, pending := s.readopting[id]; pending {
+		return nil
+	}
+	rx := s.installRxLocked(id, 0)
+	rx.bindIncarnation(identity)
 	return rx
 }
 
-// bindIncarnation records which session incarnation owns this receiver. Called
-// under ringsMu by both routes that put a session into a ring: a fresh open and
-// a re-attachment.
+// bindIncarnation assigns the receiver to the session the registry admitted.
+// The caller holds ringsMu.
 func (rx *sessionRx) bindIncarnation(identity session.Identity) {
 	rx.incarnation = identity
 	rx.hasIncarnation = true
 }
 
-// sameIncarnation reports whether this receiver belongs to the session
-// incarnation given. An unbound receiver answers true: nothing has claimed it,
-// so nobody may be refused by it.
 func (rx *sessionRx) sameIncarnation(identity session.Identity) bool {
-	return !rx.hasIncarnation || rx.incarnation == identity
+	return rx.hasIncarnation && rx.incarnation == identity
 }
 
-// getOrCreateRxAt reserves the receiver before a readoption has registered
-// its session. Unlike an ordinary open, it has no incarnation to check yet.
-func (s *WSServer) getOrCreateRxAt(id session.ID, base uint64) *sessionRx {
-	s.ringsMu.Lock()
-	defer s.ringsMu.Unlock()
-	if s.stopped {
-		return nil
+// installRxLocked replaces the current receiver and closes its ring. The old
+// monitor still holds its own receiver and can close that ring again safely.
+func (s *WSServer) installRxLocked(id session.ID, base uint64) *sessionRx {
+	if old := s.rx[id]; old != nil {
+		old.ring.close()
 	}
-	if _, closing := s.closing[id]; closing {
-		return nil
+	rx := &sessionRx{
+		ring: newOutputRingAt(base), effectWake: make(chan struct{}), exitCleaned: make(chan struct{}),
 	}
-	return s.createRxLocked(id, base)
-}
-
-func (s *WSServer) createRxLocked(id session.ID, base uint64) *sessionRx {
-	if rx, ok := s.rx[id]; ok {
-		return rx
-	}
-	rx := &sessionRx{ring: newOutputRingAt(base), effectWake: make(chan struct{})}
 	s.rx[id] = rx
 	return rx
 }
@@ -2828,6 +2837,10 @@ func (s *WSServer) removeRx(id session.ID) *sessionRx {
 func (s *WSServer) removeRxFor(id session.ID, identity session.Identity) (*sessionRx, bool) {
 	s.ringsMu.Lock()
 	defer s.ringsMu.Unlock()
+	return s.removeRxForLocked(id, identity)
+}
+
+func (s *WSServer) removeRxForLocked(id session.ID, identity session.Identity) (*sessionRx, bool) {
 	rx, ok := s.rx[id]
 	if !ok {
 		return nil, false
@@ -2837,6 +2850,29 @@ func (s *WSServer) removeRxFor(id session.ID, identity session.Identity) (*sessi
 	}
 	delete(s.rx, id)
 	return rx, true
+}
+
+// claimExitRx takes the binding teardown along with the receiver. A readopt
+// that arrives after this claim waits for the ID-keyed cleanup to finish.
+func (s *WSServer) claimExitRx(sess session.Session) (*sessionRx, bool) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	id := sess.ID()
+	if s.exitCleanup[id] != nil {
+		return nil, true
+	}
+	rx, present := s.removeRxForLocked(id, sess.Identity())
+	if rx != nil {
+		s.exitCleanup[id] = rx.exitCleaned
+	}
+	return rx, present
+}
+
+func (s *WSServer) releaseExitRx(id session.ID) {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	close(s.exitCleanup[id])
+	delete(s.exitCleanup, id)
 }
 
 // NoteCloseRequested records that the end of this session was ASKED for by
@@ -4668,17 +4704,13 @@ func (s *WSServer) pumpToRing(ctx context.Context, sess session.Session, ring *o
 	// shares the stopped fence under ringsMu, so no recorder starts after Stop
 	// has begun waiting.
 	s.ringsMu.Lock()
-	if s.stopped {
+	sid := sess.ID()
+	if rx := s.rx[sid]; s.stopped || rx == nil || rx.ring != ring {
 		s.ringsMu.Unlock()
 		return
 	}
-	sid := sess.ID()
 	if s.sessionRecorder != nil {
-		s.sessionRecorders.Add(1)
-		go func(ctx context.Context, sid session.ID, ring *outputRing) {
-			defer s.sessionRecorders.Done()
-			s.recordSessionOutput(ctx, sid, ring)
-		}(ctx, sid, ring)
+		s.startSessionRecorderLocked(ctx, sid, ring)
 	}
 	s.ringsMu.Unlock()
 
@@ -4925,6 +4957,18 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	<-sess.Done()
 
+	// A readopt can have reserved the ID before this goroutine woke. Read
+	// the hold under the same fence so we only await the predecessor's hold.
+	s.ringsMu.Lock()
+	current := s.rx[sess.ID()]
+	if (current != nil && current != rx) || s.exitCleanup[sess.ID()] != nil {
+		s.ringsMu.Unlock()
+		rx.ring.close()
+		return
+	}
+	hold := s.waitSessionEnd(sess.ID())
+	s.ringsMu.Unlock()
+
 	parking := rx.parking.Load()
 	if parking != nil {
 		parking.teardown.Lock()
@@ -4950,13 +4994,13 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	//
 	// AFTER the wait, and BEFORE EndSession: the settle from the helper's
 	// own record. It is idempotent with the deferred boundary consults, and
-	if hold := s.waitSessionEnd(sess.ID()); hold != nil {
+	if hold != nil {
 		select {
 		case <-hold.drained:
 		case <-hold.released:
 		}
 		s.settleAdoptedTerminalDomains(sess.ID())
-		s.dropSessionEndHold(sess.ID())
+		s.dropSessionEndHold(sess.ID(), hold)
 	}
 
 	var restored *sessionWireRef
@@ -5003,7 +5047,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	//
 	// The claim is the receiver itself, taken under the ring lock that
 	// admission also uses, so "is it still mine" and "remove it" are one step.
-	claimed, present := s.removeRxFor(sess.ID(), sess.Identity())
+	claimed, present := s.claimExitRx(sess)
 	if present && claimed == nil {
 		// A newer incarnation's receiver holds the id. This monitor's own ring
 		// is the only thing still its own — the session it was made for is
@@ -5084,6 +5128,9 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// — that is the case this record exists for — and leaves it standing.
 	if cause == session.ExitExited {
 		s.forgetHostedShell(sess)
+	}
+	if owns {
+		s.releaseExitRx(sess.ID())
 	}
 
 	// The feed's first attested source (spec §9). This is a registry fact,
@@ -5306,7 +5353,12 @@ func (s *WSServer) closeSession(sid session.ID, sess session.Session) {
 	// tab. It captured the same subscriber and will announce with it; running
 	// the teardown here as well would delete the bindings it is about to
 	// announce and lose the notification (spec §5.2, nocx-lzfb, nocx-2h08).
-	rx := s.removeRx(sid)
+	var rx *sessionRx
+	if sess == nil {
+		rx = s.removeRx(sid)
+	} else {
+		rx, _ = s.removeRxFor(sid, sess.Identity())
+	}
 	if rx == nil {
 		return
 	}

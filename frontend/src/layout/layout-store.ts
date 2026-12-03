@@ -91,6 +91,7 @@ export class LayoutStore {
   /** How many reads have been STARTED (nocx-tdiqs). The newest one's answer
    *  is the one folded in; see load(). */
   private reads = 0
+  private latestRead = Promise.resolve()
   /** How many CONFIRMED facts have been folded in outside load() — a create
    *  the backend answered, a remote tab fact — since the store was made.
    *  A read whose request predates a fold cannot be known to describe it,
@@ -188,8 +189,7 @@ export class LayoutStore {
    *  SEQUENCE and an answer older than the newest request is dropped: the
    *  newer read already describes the backend at a later moment, and folding
    *  the older one in would put a tab that has since appeared back out of the
-   *  cache. A lock would be the wrong shape here — the newer request is the
-   *  one worth waiting for, so the older one is simply not consulted.
+   *  cache. Calls with superseded answers wait for the newer read to settle.
    *
    *  AND A READ DOES NOT OUTVOTE A FACT IT PREDATES (nocx-1ebrs.56). The
    *  sequence above compares REQUESTS; it cannot see the read whose request
@@ -200,12 +200,16 @@ export class LayoutStore {
    *  with no gesture anywhere. So an answer that arrives while a confirmed
    *  fact landed in between is not folded: the read is made again, and the
    *  loop below is what asks. */
-  async load(): Promise<void> {
-    const mine = ++this.reads
+  load(): Promise<void> {
+    this.latestRead = this.readSnapshot(++this.reads)
+    return this.latestRead
+  }
+
+  private async readSnapshot(mine: number): Promise<void> {
     for (;;) {
       const atRequest = this.mutations
       const next = await this.client.read()
-      if (mine !== this.reads) return
+      if (mine !== this.reads) return this.latestRead
       if (atRequest === this.mutations) {
         this.state = next
         this.changed()

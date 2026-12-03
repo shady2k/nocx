@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
@@ -99,6 +100,13 @@ func readoptServer(t *testing.T, rec SessionOutputRecorder) (*WSServer, *session
 	ws := NewWSServer(log.NewSlogAdapter(slog.New(slog.NewTextHandler(io.Discard, nil))), reg,
 		WithSessionOutputRecorder(rec))
 	return ws, reg
+}
+
+// getOrCreateRxAt installs a receiver for fixtures that have no session.
+func (s *WSServer) getOrCreateRxAt(id session.ID, base uint64) *sessionRx {
+	s.ringsMu.Lock()
+	defer s.ringsMu.Unlock()
+	return s.installRxLocked(id, base)
 }
 
 // THE PROPERTY: the recording continues. A previous coordinator recorded the
@@ -208,6 +216,165 @@ func TestAFailedReadoptLeavesNoReceiverBehind(t *testing.T) {
 	if rx := ws.getRx(session.ID("sid-failed")); rx != nil {
 		t.Fatal("a failed re-adoption left a receiver behind: a later claim could resolve against " +
 			"a ring for a session the registry does not hold")
+	}
+}
+
+type blockedReadoptRecorder struct {
+	*fakeRecorder
+	entered chan struct{}
+	release chan struct{}
+	first   sync.Once
+}
+
+func (r *blockedReadoptRecorder) Append(ctx context.Context, in content.SessionOutputAppend) (content.SessionOutputResult, error) {
+	r.first.Do(func() {
+		close(r.entered)
+		<-r.release
+	})
+	return r.fakeRecorder.Append(ctx, in)
+}
+
+// A test can release its predecessor once re-adoption starts waiting. An
+// implementation that calls Attach straight away instead signals from there.
+type readoptWaitContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *readoptWaitContext) signal() {
+	c.once.Do(func() { close(c.entered) })
+}
+
+func (c *readoptWaitContext) Done() <-chan struct{} {
+	c.signal()
+	return c.Context.Done()
+}
+
+func TestReadoptResumesAfterThePreviousRecordersRingTail(t *testing.T) {
+	const (
+		sid  = session.ID("sid-buffered-output")
+		tail = "buffered by the previous receiver"
+		next = "produced while disconnected"
+	)
+	rec := &blockedReadoptRecorder{
+		fakeRecorder: newFakeRecorder(),
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	unblock := sync.OnceFunc(func() { close(rec.release) })
+	ctx, cancel := context.WithTimeout(t.Context(), wantWithin)
+	defer cancel()
+	ws, reg := readoptServer(t, rec)
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	defer unblock()
+	cfg := session.Config{Kind: session.KindRemote, Host: "h"}
+	err := ws.ReadoptHostedSession(ctx, sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+		old, err := reg.Adopt(ctx, cfg, sid, newReadoptChannel([]byte(tail)))
+		return HostedSessionOpen{Session: old}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-rec.entered:
+	case <-ctx.Done():
+		t.Fatal("the predecessor's recorder did not attempt to append the ring tail")
+	}
+	if closeErr := reg.Close(sid); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	waiting := &readoptWaitContext{Context: ctx, entered: make(chan struct{})}
+	go func() {
+		select {
+		case <-waiting.entered:
+		case <-ctx.Done():
+		}
+		unblock()
+	}()
+	var resumedAt uint64
+	err = ws.ReadoptHostedSession(waiting, sid, func(ctx context.Context, from uint64) (HostedSessionOpen, error) {
+		waiting.signal()
+		resumedAt = from
+		replayed := []byte(tail + next)[from:]
+		sess, adoptErr := reg.Adopt(ctx, cfg, sid, newReadoptChannel(replayed))
+		return HostedSessionOpen{Session: sess}, adoptErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumedAt != uint64(len(tail)) {
+		t.Fatalf("helper resumed at %d while the old ring still owed %d bytes", resumedAt, len(tail))
+	}
+	waitFor(t, "the ring tail and resumed output to be recorded once", func() bool {
+		return string(rec.recorded()) == tail+next
+	})
+}
+
+func TestReadoptAttachRefusalLeavesNoPredecessorFilesWatch(t *testing.T) {
+	env := newFilesTestEnv(t)
+	ws := env.ws
+	sid := session.ID(env.openSession(t, 1))
+	oldRx := ws.getRx(sid)
+	dir := t.TempDir()
+	bid := env.openBinding(t, string(sid), dir, 2)
+	watcher := env.watchDir(t, bid, []string{dir}, 3)
+	drained := make(chan struct{})
+	releaseMonitor := sync.OnceFunc(func() { close(drained) })
+	defer releaseMonitor()
+	ws.HoldSessionEndFor(sid, drained)
+	_, finish, err := ws.registry.PrepareEndSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finishErr := finish(); finishErr != nil {
+		t.Fatal(finishErr)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), wantWithin)
+	defer cancel()
+	waiting := &readoptWaitContext{Context: ctx, entered: make(chan struct{})}
+	go func() {
+		select {
+		case <-waiting.entered:
+		case <-ctx.Done():
+		}
+		releaseMonitor()
+	}()
+	refusal := errors.New("helper refused Attach")
+	err = ws.ReadoptHostedSession(waiting, sid, func(context.Context, uint64) (HostedSessionOpen, error) {
+		waiting.signal()
+		// The reservation must let the old monitor stop its Files watch
+		// before this failed Attach can leave the session without an owner.
+		if !oldRx.ring.waitForData(ctx, oldRx.ring.written()) {
+			return HostedSessionOpen{}, errors.New("predecessor monitor did not close its ring")
+		}
+		select {
+		case <-watcher.stop:
+			return HostedSessionOpen{}, refusal
+		default:
+			return HostedSessionOpen{}, errors.New("predecessor Files watch survived receiver reservation")
+		}
+	})
+	if !errors.Is(err, refusal) {
+		t.Fatalf("readoption returned %v, want Attach refusal after predecessor cleanup", err)
+	}
+	ws.filesMu.Lock()
+	binding := ws.filesBindings[bid]
+	bySession := ws.filesBySession[sid]
+	ws.filesMu.Unlock()
+	if binding != nil || len(bySession) != 0 || ws.getRx(sid) != nil {
+		t.Fatal("failed readoption left a Files binding or receiver behind")
+	}
+	var unknown *filesystem.ErrUnknownBinding
+	if _, _, acquireErr := ws.filesys.Acquire(bid, nil); !errors.As(acquireErr, &unknown) {
+		t.Fatalf("filesystem registry binding lookup returned %v, want unknown binding", acquireErr)
+	}
+	select {
+	case <-watcher.done:
+	case <-ctx.Done():
+		t.Fatal("the predecessor's Files watcher did not exit")
 	}
 }
 
@@ -429,5 +596,165 @@ func TestARefusedReadoptDisposesTheLifecycleChannelItTookOver(t *testing.T) {
 	ws.lifecycleMu.Unlock()
 	if laneKnown {
 		t.Fatal("a lane was registered for a session the transport refused")
+	}
+}
+
+// Keep the predecessor's teardown behind registry retirement, where a
+// reconnect can already reserve the same session ID.
+func TestReadoptReceiverSurvivesLatePredecessorTeardown(t *testing.T) {
+	for _, stage := range []string{"reserved", "bound"} {
+		t.Run(stage, func(t *testing.T) {
+			const sid = session.ID("sid-reused")
+			const recorded = "already on disk"
+			ctx := t.Context()
+			rec := newFakeRecorder()
+			if _, err := rec.Append(ctx, content.SessionOutputAppend{
+				SessionID: string(sid), Body: []byte(recorded),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ws, reg := readoptServer(t, rec)
+			cfg := session.Config{Kind: session.KindRemote, Host: "h"}
+			old, err := reg.Adopt(ctx, cfg, sid, newReadoptChannel(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldRx := ws.getOrCreateRx(old)
+			oldRx.monitorOnce.Do(func() {})
+			_, finish, err := reg.PrepareEndSession(sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finishErr := finish(); finishErr != nil {
+				t.Fatal(finishErr)
+			}
+			ws.monitorExit(oldRx, old)
+
+			ch := newReadoptChannel(nil)
+			t.Cleanup(func() { _ = reg.Close(sid) })
+			var reserved *sessionRx
+			var reborn session.Session
+			// A helper can arm its replay hold before returning the session.
+			// A predecessor must leave that hold and the new lane alone.
+			drained := make(chan struct{})
+			close(drained)
+			const lane = lifecycle.LaneID("reborn")
+			err = ws.ReadoptHostedSession(ctx, sid, func(ctx context.Context, from uint64) (HostedSessionOpen, error) {
+				reserved = ws.getRx(sid)
+				if reserved == nil || reserved == oldRx || reserved.ring.oldestLocked() != from || from != uint64(len(recorded)) {
+					t.Fatalf("readoption must reserve a new receiver at %d, got from=%d, reused=%t", len(recorded), from, reserved == oldRx)
+				}
+				ws.HoldSessionEndFor(sid, drained)
+				ws.RegisterLifecycleLane(lane, sid)
+				ws.filesBySession[sid] = map[string]struct{}{"new-files": {}}
+				ws.gitBySession[sid] = map[string]struct{}{"new-git": {}}
+				if stage == "reserved" {
+					assertOldTeardownLeavesReceiver(t, ws, old, reserved)
+					ws.monitorExit(oldRx, old)
+				}
+				var adoptErr error
+				reborn, adoptErr = reg.Adopt(ctx, cfg, sid, ch)
+				return HostedSessionOpen{Session: reborn}, adoptErr
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage == "bound" {
+				assertOldTeardownLeavesReceiver(t, ws, old, reserved)
+				ws.monitorExit(oldRx, old)
+			}
+			if ws.getRx(sid) != reserved || ws.getOrCreateRx(reborn) != reserved {
+				t.Fatal("the predecessor's teardown or the open path replaced the readopted receiver")
+			}
+			if ws.waitSessionEnd(sid) == nil {
+				t.Fatal("the predecessor consumed the new session's replay hold")
+			}
+			ws.lifecycleMu.Lock()
+			gotLane := ws.lifecycleLanes[lane]
+			ws.lifecycleMu.Unlock()
+			if gotLane != sid {
+				t.Fatal("the predecessor removed the new session's lifecycle lane")
+			}
+			if _, ok := ws.filesBySession[sid]["new-files"]; !ok {
+				t.Fatal("the predecessor removed the new session's files binding")
+			}
+			if _, ok := ws.gitBySession[sid]["new-git"]; !ok {
+				t.Fatal("the predecessor removed the new session's git binding")
+			}
+			waitCtx, cancel := context.WithTimeout(ctx, wantWithin)
+			defer cancel()
+			if !oldRx.ring.waitForData(waitCtx, 0) {
+				t.Fatal("the predecessor's ring stayed open")
+			}
+
+			// The new incarnation must have its own exit monitor.
+			ch.drained(t)
+			if err := ch.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !reserved.ring.waitForData(waitCtx, uint64(len(recorded))) || ws.getRx(sid) != nil {
+				t.Fatal("the readopted session's monitor did not remove and close its receiver")
+			}
+		})
+	}
+}
+
+func assertOldTeardownLeavesReceiver(t *testing.T, ws *WSServer, old session.Session, reserved *sessionRx) {
+	t.Helper()
+	if rx, present := ws.removeRxFor(old.ID(), old.Identity()); rx != nil || !present {
+		t.Fatalf("removing the predecessor's receiver got (%p, %t), want (nil, true)", rx, present)
+	}
+	ws.closeSession(old.ID(), old)
+	if ws.getRx(old.ID()) != reserved {
+		t.Fatal("closing the predecessor removed the readopted receiver")
+	}
+}
+
+func TestReadoptRollbackKeepsAReplacementReceiver(t *testing.T) {
+	refusal := errors.New("attach failed")
+	for _, answer := range []string{"error", "missing session", "wrong session"} {
+		t.Run(answer, func(t *testing.T) {
+			const sid = session.ID("sid-asked-for")
+			ctx := t.Context()
+			ws, reg := readoptServer(t, nil)
+			cfg := session.Config{Kind: session.KindRemote, Host: "h"}
+			var replacement *sessionRx
+			t.Cleanup(func() { _ = reg.Close(sid) })
+			err := ws.ReadoptHostedSession(ctx, sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+				// Retire this attempt's reservation and install the next
+				// receiver before this attempt can report its failure.
+				if rx := ws.removeRx(sid); rx == nil {
+					t.Fatal("the reattach callback was called without a reservation")
+				}
+				sess, err := reg.Adopt(ctx, cfg, sid, newReadoptChannel(nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				replacement = ws.getOrCreateRx(sess)
+				if replacement == nil {
+					t.Fatal("no replacement receiver")
+				}
+				switch answer {
+				case "error":
+					return HostedSessionOpen{}, refusal
+				case "missing session":
+					return HostedSessionOpen{}, nil
+				default:
+					const other = session.ID("sid-answered-with")
+					t.Cleanup(func() { _ = reg.Close(other) })
+					wrong, err := reg.Adopt(ctx, cfg, other, newReadoptChannel(nil))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return HostedSessionOpen{Session: wrong}, nil
+				}
+			})
+			if err == nil {
+				t.Fatal("the failed reattachment was accepted")
+			}
+			if got := ws.getRx(sid); got != replacement {
+				t.Fatal("rolling back the failed reattachment removed the replacement receiver")
+			}
+		})
 	}
 }

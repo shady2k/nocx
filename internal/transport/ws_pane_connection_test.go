@@ -543,18 +543,20 @@ func TestPaneConnectionReplayedOnAttachAfterStartupReadopt(t *testing.T) {
 	const paneID = "pane-readopt"
 	const sid = session.ID("0123456789abcdef0123456789abcdef")
 
-	sess, err := reg.Adopt(context.Background(), session.Config{
-		Kind:      session.KindRemote,
-		Host:      "vm-agents.example",
-		ProfileID: "prof-vm-agents",
-		PaneID:    paneID,
-		Cols:      80,
-		Rows:      24,
-	}, sid, newReadoptChannel(nil))
-	if err != nil {
-		t.Fatalf("adopt remote session: %v", err)
-	}
-	if err := ws.ReadoptHostedSession(context.Background(), sid, func(_ context.Context, _ uint64) (HostedSessionOpen, error) {
+	var sess session.Session
+	if err := ws.ReadoptHostedSession(context.Background(), sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+		var err error
+		sess, err = reg.Adopt(ctx, session.Config{
+			Kind:      session.KindRemote,
+			Host:      "vm-agents.example",
+			ProfileID: "prof-vm-agents",
+			PaneID:    paneID,
+			Cols:      80,
+			Rows:      24,
+		}, sid, newReadoptChannel(nil))
+		if err != nil {
+			return HostedSessionOpen{}, err
+		}
 		return HostedSessionOpen{
 			Session:       sess,
 			Host:          "vm-agents.example",
@@ -652,26 +654,30 @@ func TestPaneConnectionReplayedOnWebSocketReconnectAndDisplacement(t *testing.T)
 	const paneID = "pane-reconnect"
 	const sid = session.ID("fedcba9876543210fedcba9876543210")
 	staleID := session.NewID()
-	stale, staleErr := reg.Adopt(t.Context(), session.Config{Kind: session.KindRemote, Host: "old.example", PaneID: paneID}, staleID, newReadoptChannel(nil))
-	if staleErr != nil {
-		t.Fatal(staleErr)
-	}
-	if err := ws.ReadoptHostedSession(t.Context(), staleID, func(context.Context, uint64) (HostedSessionOpen, error) {
+	var stale session.Session
+	if err := ws.ReadoptHostedSession(t.Context(), staleID, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+		var err error
+		stale, err = reg.Adopt(ctx, session.Config{Kind: session.KindRemote, Host: "old.example", PaneID: paneID}, staleID, newReadoptChannel(nil))
+		if err != nil {
+			return HostedSessionOpen{}, err
+		}
 		return HostedSessionOpen{Session: stale, Generation: "old-generation"}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := reg.Adopt(context.Background(), session.Config{
-		Kind:   session.KindRemote,
-		Host:   "vm-agents.example",
-		PaneID: paneID,
-		Cols:   80,
-		Rows:   24,
-	}, sid, newReadoptChannel(nil))
-	if err != nil {
-		t.Fatalf("adopt: %v", err)
-	}
-	if err := ws.ReadoptHostedSession(context.Background(), sid, func(_ context.Context, _ uint64) (HostedSessionOpen, error) {
+	var sess session.Session
+	if err := ws.ReadoptHostedSession(context.Background(), sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+		var err error
+		sess, err = reg.Adopt(ctx, session.Config{
+			Kind:   session.KindRemote,
+			Host:   "vm-agents.example",
+			PaneID: paneID,
+			Cols:   80,
+			Rows:   24,
+		}, sid, newReadoptChannel(nil))
+		if err != nil {
+			return HostedSessionOpen{}, err
+		}
 		return HostedSessionOpen{Session: sess, Host: "vm-agents.example", Generation: "gen-42"}, nil
 	}); err != nil {
 		t.Fatalf("ReadoptHostedSession: %v", err)

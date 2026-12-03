@@ -3041,6 +3041,11 @@ export class TerminalContent extends BasePaneContent {
     return this.pane.paneId
   }
 
+  /** The local directory sent for persistence, available before its write settles. */
+  get lastVerifiedLocalCwd(): string | null {
+    return this._reportedCwd || null
+  }
+
   /** The machine this tab's content speaks for (B.9) — the session it was
    *  opened with, answered only while that session is live and in front.
    *  Null when there is no honest answer: no session yet, or a session

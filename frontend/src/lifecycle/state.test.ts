@@ -255,6 +255,38 @@ describe('the lifecycle kernel (ADR-0024 §6)', () => {
     expect(k.domainStack.map((d) => d.id)).toEqual(['root'])
   })
 
+  it('a parent prompt can return directly and abandons only the active child attempt', () => {
+    const k = new LifecycleKernel()
+    k.applyFact(promptReady('parent', 1))
+    k.applyFact(running('parent', 1, { id: 'finished' }))
+    const finished = running('parent', 1, {
+      id: 'finished',
+      state: 'completed',
+      exitCode: 0,
+      fence: FENCE,
+    })
+    k.applyFact(finished)
+    k.applyFact(nativeF())
+    k.applyFact(promptReady('child', 2))
+    k.applyFact(running('child', 2, { id: 'exit' }))
+
+    const child = k.state
+    k.applyFact(promptReady('parent', 3))
+    k.applyFact(running('unrelated', 4, { id: 'not-the-parent' }))
+    k.applyFact(finished)
+    expect(k.state).toBe(child)
+    expect(k.endedDomains).toBe(0)
+
+    k.applyFact(promptReady('parent', 1))
+    expect(k.state).toMatchObject({
+      kind: 'prompt_ready',
+      domain: { id: 'parent' },
+      pendingAttemptId: null,
+    })
+    expect(k.attempt('exit')?.state).toBe('unknown')
+    expect(k.endedDomains).toBe(1)
+  })
+
   it('an event from a closed domain is rejected against the active lane', () => {
     const k = new LifecycleKernel()
     k.applyFact(promptReady('root', 1))

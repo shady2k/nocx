@@ -343,6 +343,55 @@ func TestAReconnectSurvivesTransportLossThroughAgentApprovalWiring(t *testing.T)
 	}
 }
 
+type readoptAfterInventory struct {
+	sessionAdopter
+	beforeReadopt func()
+}
+
+func (a readoptAfterInventory) ReadoptHostedSession(ctx context.Context, sid session.ID, reattach transport.HostedSessionReattach) error {
+	a.beforeReadopt()
+	return a.sessionAdopter.ReadoptHostedSession(ctx, sid, reattach)
+}
+
+func TestLateTransportLossLeavesTheInventoriedHelperClientUsable(t *testing.T) {
+	f := newReattachFixture(t)
+	sid := session.ID(f.binding)
+	carrier := f.reattacher.carrierFor(sid)
+	carrier.mu.Lock()
+	original := carrier.client
+	carrier.mu.Unlock()
+	f.lose(t)
+	if err := original.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	select {
+	case <-original.Done():
+	case <-ctx.Done():
+		t.Fatal("the original helper client did not observe transport loss")
+	}
+	f.coordinator.provider.awaitClosedPeers(t)
+	approval := &agentApprovalService{farToolSockets: f.coordinator.reg}
+	f.reattacher.pass.adopter = readoptAfterInventory{
+		sessionAdopter: f.tp,
+		beforeReadopt: func() {
+			carrier.mu.Lock()
+			replacement := carrier.client
+			carrier.mu.Unlock()
+			if replacement == nil || replacement == original {
+				t.Fatal("the SSH inventory did not acquire a replacement helper client")
+			}
+			approval.SessionTransportLost(f.binding)
+		},
+	}
+
+	taken, took, err := f.reattacher.ReattachPaneShell(ctx, f.spec(f.binding), f.route())
+	if err != nil || !took || taken.Session == nil || taken.Session.ID() != sid {
+		t.Fatalf("reattach after late transport loss: took=%t, session=%v, error=%v", took, taken.Session, err)
+	}
+}
+
 func TestAFarShellWithMissingCarrierWaitsInsteadOfAskingLocalDaemon(t *testing.T) {
 	f := newReattachFixture(t)
 	localStub := &stubLocalReattachRoute{}

@@ -863,6 +863,9 @@ export class PaneManager {
    * a pane can be MOVED to another tab).
    */
   private readonly tabIdOfCreatedPane = new Map<string, string>()
+  /** Duplicate rows wait for the layout read that supplies their neighbours' positions. */
+  private readonly pendingDuplicateRows = new Set<string>()
+  private pendingDuplicateActivation: { pane: Pane; started: Promise<void> } | null = null
 
   /** Panels this window has chosen and the tab's row has not confirmed yet
    *  (ADR-x7cvh8e1). See `setActiveTabPanel`: a write is a round trip and a
@@ -1276,6 +1279,8 @@ export class PaneManager {
     }
     this.panes.length = 0
     this.activePane = null
+    this.pendingDuplicateRows.clear()
+    this.pendingDuplicateActivation = null
     this.tabStrip.unmount()
   }
 
@@ -1937,6 +1942,7 @@ export class PaneManager {
     // — a second Cmd+T before the first answer arrives — has no row in the
     // cache to name it by (nocx-ouru5.1.3).
     this.tabIdOfCreatedPane.set(opened.paneId, opened.tabId)
+    if (seat) this.pendingDuplicateRows.add(opened.paneId)
     // ONE handler with both arms, not a .then() and a .catch(): two handlers
     // on the same promise leave the first one's rejection unhandled, which
     // surfaces as a process-level unhandled rejection rather than as the
@@ -1965,16 +1971,23 @@ export class PaneManager {
         // stale one; the tie broke by array order, and with the first of five
         // tabs active the new tab landed third instead of second.
         //
-        // NOT AWAITED: the session opens on the create's own answer, and
-        // holding the shell behind a round trip only the chrome needs would
-        // put that round trip in the person's way. A failed read is not a
-        // failed tab — readLayout reports it, and the strip keeps the order it
-        // drew.
-        void this.readLayout()
+        // The session starts on the create's answer. A duplicate's strip
+        // row waits for the read so its first position uses the same
+        // snapshot as its neighbours. On read failure, keep the pane
+        // reachable in the last available order and let readLayout report it.
+        void this.readLayout().then(() => {
+          if (!this.pendingDuplicateRows.delete(opened.paneId)) return
+          this.tabStrip.reorder(this.stripRows())
+          const activation = this.pendingDuplicateActivation
+          if (activation?.pane.wireId === opened.paneId) {
+            void this.activateVisiblePane(activation.pane, activation.started)
+          }
+        })
         return true
       },
       (err: unknown) => {
         this.tabIdOfCreatedPane.delete(opened.paneId)
+        this.pendingDuplicateRows.delete(opened.paneId)
         this.unconfirmedPanels.delete(opened.tabId)
         this.panelsAwaitingRow.delete(opened.tabId)
         const message = err instanceof Error ? err.message : String(err)
@@ -2156,9 +2169,9 @@ export class PaneManager {
    * every other "open this again" path uses — mint an identity, seat the tab,
    * build the chrome, open a session.
    *
-   * WHAT IS COPIED IS THE CHAIN'S ANSWER, never the chrome's: the source
-   * pane's ROW says which kind it is, the directory its shell last verified
-   * (osc 7, AD-5) and the endpoint it applies at. A pane with no row is not
+   * The chain names the tab, its kind and endpoint. A local copy uses the
+   * shell's last verified directory (OSC 7, AD-5), which can reach the pane
+   * before the chain confirms its persistence write. A pane with no row is not
    * offered the action at all (Pane.setDuplicable), and a row that somehow
    * arrives without a pane is a no-op rather than an error — the person asked
    * to copy something that has just gone.
@@ -2215,8 +2228,11 @@ export class PaneManager {
       this.buildSSHPane(identity, ssh, ssh.host)
       return
     }
-    log.info('nocx: duplicating a tab', { pane: source.id, kind: source.kind, cwd: source.cwd })
-    this.buildLocalPane(this.mintPane('local', null, seat))
+    const liveCwd =
+      pane.content instanceof TerminalContent ? pane.content.lastVerifiedLocalCwd : null
+    const cwd = liveCwd ?? source.cwd
+    log.info('nocx: duplicating a tab', { pane: source.id, kind: source.kind, cwd })
+    this.buildLocalPane(this.mintPane('local', null, { ...seat, cwd }))
   }
 
   /** The chrome and content of an SSH pane with a given identity — one
@@ -2459,7 +2475,7 @@ export class PaneManager {
         })
     }
     this.attachDisplayChange(pane)
-    this.tabStrip.addPane(pane)
+    this.tabStrip.addPane(pane, !this.pendingDuplicateRows.has(wireId))
     // Later renderer-created tabs choose no panel, including SSH and duplicates.
     // Startup builds without activation and supplies its own default instead.
     if (activateNow && this.tabIdOfCreatedPane.has(wireId)) {
@@ -2521,7 +2537,7 @@ export class PaneManager {
 
     // Transfer every existing pane into the new strip.
     for (const pane of this.panes) {
-      newStrip.addPane(pane)
+      newStrip.addPane(pane, !this.pendingDuplicateRows.has(pane.wireId))
     }
 
     // Wire new strip intents.
@@ -3148,6 +3164,20 @@ export class PaneManager {
 
   /** Activate a pane: show its pane, mount content, focus. */
   async activate(pane: Pane): Promise<void> {
+    if (this.pendingDuplicateRows.has(pane.wireId)) {
+      // Start the shell while the previous tab still has its selection and
+      // keyboard stop. The layout read will publish this tab before selecting it.
+      const pending = this.pendingDuplicateActivation
+      const started = pending?.pane === pane ? pending.started : pane.start()
+      this.pendingDuplicateActivation = { pane, started }
+      return started
+    }
+    return this.activateVisiblePane(pane)
+  }
+
+  private async activateVisiblePane(pane: Pane, started?: Promise<void>): Promise<void> {
+    // A selection made while the read is pending takes precedence.
+    this.pendingDuplicateActivation = null
     log.info('nocx: PaneManager.activate() called', {
       paneId: pane.id,
       isActive: pane === this.activePane,
@@ -3193,7 +3223,8 @@ export class PaneManager {
     log.info('nocx: pane.setActive(true) called', {
       paneClasses: pane.pane.className,
     })
-    await pane.start()
+    await (started ?? pane.start())
+    if (this.activePane !== pane) return
     pane.focus()
     this.onActivePaneChange?.()
   }
@@ -3913,6 +3944,8 @@ export class PaneManager {
   private dropChrome(pane: Pane): void {
     const index = this.panes.indexOf(pane)
     if (index === -1) return
+    this.pendingDuplicateRows.delete(pane.wireId)
+    if (this.pendingDuplicateActivation?.pane === pane) this.pendingDuplicateActivation = null
     const wasActive = pane === this.activePane
     this.removeFromRecent(pane.id)
     pane.close()
@@ -4062,7 +4095,7 @@ export class PaneManager {
    * time. This says what exists; `setExpandedGroup` says what is unfolded.
    */
   private stripRows(): Pane[] {
-    return [...this.panes]
+    return this.panes.filter((pane) => !this.pendingDuplicateRows.has(pane.wireId))
   }
 
   /**

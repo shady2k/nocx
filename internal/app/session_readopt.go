@@ -1187,6 +1187,9 @@ func (rp *readoptPass) readopt(
 		// entry to write and says so by passing no helper: its channel is this
 		// attachment, and there is nothing else it could be reached through.
 		if h != nil {
+			h.mu.Lock()
+			h.attachedClient, _ = carrier.(*client.Client)
+			h.mu.Unlock()
 			rp.registry.mu.Lock()
 			rp.registry.hosts[sid] = h
 			rp.registry.mu.Unlock()

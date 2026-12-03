@@ -142,12 +142,11 @@ func (s *WSServer) releaseSessionEndHolds(sid session.ID) {
 
 // dropSessionEndHold releases and forgets the hold, called by the teardown
 // that consumed it so an ended session leaves nothing in the map.
-func (s *WSServer) dropSessionEndHold(sid session.ID) {
+func (s *WSServer) dropSessionEndHold(sid session.ID, hold *sessionEndHold) {
 	s.endHoldMu.Lock()
-	hold, ok := s.endHolds[sid]
-	delete(s.endHolds, sid)
-	s.endHoldMu.Unlock()
-	if ok {
+	defer s.endHoldMu.Unlock()
+	if s.endHolds[sid] == hold {
+		delete(s.endHolds, sid)
 		hold.releaseNow()
 	}
 }

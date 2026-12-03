@@ -17,7 +17,7 @@ Tabs, command output, notes and interface layout restore after restart; running 
 
 **Stack:** Go backend (PTY, SSH, session, transport) + client-painted cell renderer + Wails v3 desktop shell. Wails uses the platform WebView (WKWebView on macOS and WebKitGTK on Linux; the Linux AppImage carries WebKitGTK).
 
-**Status:** `v0.9.1`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.1 release notes](docs/release-notes/v0.9.1.md).
+**Status:** `v0.9.2`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.2 release notes](docs/release-notes/v0.9.2.md).
 
 ## What makes it different
 
@@ -261,8 +261,11 @@ The e2e suite additionally needs its browser once: `npx playwright install chrom
 
 **Terminal font.** In **Settings → Terminal → Font family**, choose **Nordwand
 Mono** to use the bundled [Nordwand Mono 1.3.4](https://github.com/tywr/Nordwand-Mono/releases/tag/1.3.4)
-without installing a font or downloading one at runtime. Regular, italic, bold,
-and bold italic are included under the [SIL Open Font License](frontend/public/fonts/nordwand-mono/LICENSE-FONT.txt).
+without installing a font or downloading one at runtime, or **OpenMono** for the other bundled
+face, which covers Russian Cyrillic with the Nerd Symbols fallback filling in icons. Regular,
+italic, bold, and bold italic of Nordwand Mono are included under the
+[SIL Open Font License](frontend/public/fonts/nordwand-mono/LICENSE-FONT.txt), and OpenMono under
+[the same licence](frontend/public/fonts/openmono/LICENSE-FONT.txt).
 The choice applies to the command editor and terminal output, is saved across
 restarts, and leaves the accepted terminal grid unchanged when switched live.
 **System default** restores the theme's original font stack and remains the default.
@@ -412,13 +415,15 @@ per-commit gate is static, and a green commit says the tree is formatted,
 linted, type-checked and contract-current — nothing about whether it works.
 
 CI (`ci.yml`) runs on every pull request to `main`, on release branches
-(`release/**`) and manual dispatch, and is called by `release.yml` on a version
-tag (`v*`) so a release gates on a green suite (GitHub Actions, macos-latest for
-the Go and e2e jobs, ubuntu-latest for the frontend). The pull-request run is
-what enforces **no merge without green** on `main`: the pre-commit hook and
-`make ci` run the identical checks as fast local feedback, but a hook is
-bypassable with `--no-verify` and `make connect` is a per-clone step a fresh
-checkout may skip.
+(`release/**`) and manual dispatch. `ci-mac` runs on macos-latest; `ci-backend`,
+`ci-linux`, `ci-frontend`, `ci-e2e` and the `changes`, `ci-pipeline` and
+`ci-backlog` jobs run on ubuntu-latest. A release does not start it: the
+`Release` workflow is dispatched by hand and promotes a nightly whose own proof
+runs are already green, so no version tag calls `ci.yml`. The pull-request run is
+what enforces **no merge without green** on `main`. `make ci` runs host-side checks.
+`make ci-full` adds the platform split checks, portable and Linux-specific Go suites,
+containerized frontend and end-to-end checks, and the native macOS checks. A hook is bypassable
+with `--no-verify`, and `make connect` is a per-clone step a fresh checkout may skip.
 
 Running-command browser checks require output to intersect the viewport and pointer
 actions to pass normal locator actionability. DOM/ARIA rows can survive inside a

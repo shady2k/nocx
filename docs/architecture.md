@@ -177,6 +177,18 @@ and preserves the terminal transcript. The first answer text establishes the
 conversation's model pin, as specified in
 [ADR-96sxxacd](decisions/96sxxacd-the-ask-composer-can-start-a-new-chat.md).
 
+Whether the assistant can answer is the agent's own answer, never a second
+opinion about it: a model is ready when the agent process that will run the turn
+offers that exact model in its catalogue, and a model it does not offer is not
+offered to the person either. A subordinate check that builds its own registry
+(this product once asked `pi auth check` beside `pi`'s RPC catalogue) can refuse
+what the answering process accepts — an extension-registered provider is the
+ordinary case — so it is not consulted
+([ADR-h2r2thr7](decisions/h2r2thr7-pi-readiness-is-the-rpc-catalogue-it-already-answered.md)).
+The catalogue is cached per agent and asked again when a surface that can see a
+person's change opens, which is what makes a model added to the agent appear
+without a manual refresh.
+
 ## Architectural Decisions
 
 All decisions below are **[ADOPTED]**. Each carries stable IDs; do not re-litigate.

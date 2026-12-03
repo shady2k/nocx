@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -21,6 +22,30 @@ sys.path.insert(0, str(DIRECTORY))
 SPEC = importlib.util.spec_from_file_location("update_proof_linux", DIRECTORY / "prove-linux.py")
 proof = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(proof)
+
+
+LAUNCHER = DIRECTORY.parent.parent / "internal/coordinator/launcher.go"
+
+
+def replacement_notice_template(source):
+    """The format string Launcher.replace gives NoticeSessionsLost.Message.
+
+    Bound to the field that fills the dialog, never to the package's strings at
+    large: internal/coordinator also logs "coordinator: replacing an
+    incompatible coordinator", and a search of every literal there accepts that
+    line while the dialog carries a different sentence (ALX-2588). Raises rather
+    than passing when the message stops being one fmt.Sprintf of a literal, so
+    the check is re-pointed instead of quietly ceasing to look.
+    """
+    notice = re.search(
+        r'Kind:\s*NoticeSessionsLost,\s*Message:\s*fmt\.Sprintf\(\s*'
+        r'((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)', source)
+    if notice is None:
+        raise AssertionError(
+            "launcher.go no longer builds NoticeSessionsLost.Message with "
+            "fmt.Sprintf of a literal; re-point this check at the sentence the "
+            "replacement dialog shows")
+    return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', notice.group(1)))
 
 
 class InstallOfferTests(unittest.TestCase):
@@ -755,11 +780,137 @@ class ReplacementWarningTests(unittest.TestCase):
     one protocol replace nothing (ADR-0104).
     """
 
-    def observation(self, home):
+    def observation(self, home, desktop=None):
         return proof.RestartObservation(
             {"version": "0.8.1"}, {"version": "0.8.1"}, [],
             {"coordinator": "c", "window": "w"},
-            home / "nocx.AppImage", set(), home, home / "journal.json", home / "backup.app")
+            home / "nocx.AppImage", set(), home, home / "journal.json", home / "backup.app",
+            desktop)
+
+    def tick(self, observation, home):
+        """One restart observation: the candidate's window and coordinator are up."""
+        install = str(home / "nocx.AppImage")
+        processes = [
+            {"pid": 2, "executable": install, "sha256": "w", "appimage": install},
+            {"pid": 3, "executable": "/opt/nocx/usr/bin/nocx-server", "sha256": "c",
+             "appimage": install},
+        ]
+        with mock.patch.object(proof, "profile_processes", return_value=processes):
+            return observation.observe()
+
+    def update(self, home, finalised):
+        """The journal and backup as an unfinished or a finalised update leaves them."""
+        journal, backup = home / "journal.json", home / "backup.app"
+        if finalised:
+            journal.unlink(missing_ok=True)
+            backup.write_text("previous")
+        else:
+            journal.write_text("{}")
+            backup.unlink(missing_ok=True)
+
+    def test_the_sentence_the_proof_waits_for_is_the_launchers_current_message(self):
+        """A reworded notice is a proof failure in ordinary CI, not at a protocol bump.
+
+        The proof finds the warning by a fragment of the exact template
+        launcher.replace gives NoticeSessionsLost.Message. It drifted once
+        already: the sentence changed with the helper protocol warning
+        (4757fa050), and the nightly only noticed on the first protocol bump that
+        reached the branch at all. The whole template is not the check — it
+        carries the substituted reason — so the stable opening is.
+        """
+        template = replacement_notice_template(LAUNCHER.read_text())
+        self.assertIn(proof.Desktop.NOTICE, template,
+                      "Desktop.NOTICE is not in the sentence NoticeSessionsLost.Message "
+                      "carries; the proof would look for words the dialog never shows")
+        self.assertNotIn("%s", proof.Desktop.NOTICE,
+                         "the matched fragment must not carry the substituted reason")
+
+    def test_the_check_reads_the_notice_and_not_the_launchers_log_lines(self):
+        """The line beside the notice is not the sentence the person is shown.
+
+        A search of every literal in internal/coordinator accepts the log line
+        "coordinator: replacing an incompatible coordinator" as readily as the
+        dialog's sentence, which is how the previous check could pass while the
+        nightly failed (ALX-2588).
+        """
+        source = LAUNCHER.read_text()
+        log_line = "coordinator: replacing an incompatible coordinator"
+        self.assertIn(log_line, source)
+        self.assertNotIn(log_line, replacement_notice_template(source))
+
+    def test_a_message_no_longer_built_from_one_literal_is_refused_loudly(self):
+        with self.assertRaisesRegex(AssertionError, "re-point this check"):
+            replacement_notice_template(
+                "Notice{Kind: NoticeSessionsLost, Message: message}")
+
+    def test_a_warning_first_shown_after_the_journal_is_gone_is_a_named_failure(self):
+        """Criterion 6 wants the warning up while the update was still pending.
+
+        The dialog is handed to GTK's main loop from another goroutine, so it can
+        arrive after the tick whose journal cleanup completes the observation.
+        The old check waited for it at any time and then recorded
+        `updateFinalisedWhileNoticeUnpressed = True`: a green run although the
+        person was told only once the update had already finished. The sequence
+        below is journal gone → dialog first appears, and it must be refused.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            desktop = mock.Mock()
+            desktop.notice.side_effect = ["", proof.Desktop.NOTICE]
+            desktop.text.return_value = "Settings About"
+            observation = self.observation(home, desktop)
+            self.update(home, finalised=True)
+            self.assertIsNotNone(self.tick(observation, home))
+            with self.assertRaisesRegex(proof.ProofError,
+                                        "after the update had finalised"):
+                observation.wait_for_notice()
+
+    def test_a_warning_up_while_the_update_was_pending_is_the_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            desktop = mock.Mock()
+            desktop.notice.return_value = proof.Desktop.NOTICE
+            observation = self.observation(home, desktop)
+            self.update(home, finalised=False)
+            self.assertIsNone(self.tick(observation, home))
+            self.assertEqual(observation.notice_seen, proof.Desktop.NOTICE)
+            self.update(home, finalised=True)
+            self.assertIsNotNone(self.tick(observation, home))
+            self.assertEqual(observation.wait_for_notice(), proof.Desktop.NOTICE)
+
+    def test_a_warning_shown_with_the_finalising_tick_is_not_pending_evidence(self):
+        # The sample and the completion are read in one tick, so a warning first
+        # seen there cannot be said to have been up while the update was pending.
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            desktop = mock.Mock()
+            desktop.notice.return_value = proof.Desktop.NOTICE
+            desktop.text.return_value = "Settings About"
+            observation = self.observation(home, desktop)
+            self.update(home, finalised=True)
+            self.assertIsNotNone(self.tick(observation, home))
+            self.assertEqual(observation.notice_seen, "")
+            with self.assertRaisesRegex(proof.ProofError,
+                                        "after the update had finalised"):
+                observation.wait_for_notice()
+
+    def test_a_warning_seen_while_the_update_was_pending_is_not_polled_for_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            desktop = mock.Mock()
+            observation = self.observation(Path(temp), desktop)
+            observation.notice_seen = proof.Desktop.NOTICE
+            self.assertEqual(observation.wait_for_notice(), proof.Desktop.NOTICE)
+            desktop.notice.assert_not_called()
+
+    def test_a_warning_that_never_appears_is_a_named_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            desktop = mock.Mock()
+            desktop.notice.return_value = ""
+            desktop.text.return_value = "Settings About"
+            observation = self.observation(Path(temp), desktop)
+            with self.assertRaisesRegex(
+                    proof.ProofError, "not observed: the replacement warning"):
+                observation.wait_for_notice(timeout=0)
 
     def test_a_protocol_change_is_announced_and_required(self):
         with tempfile.TemporaryDirectory() as temp:

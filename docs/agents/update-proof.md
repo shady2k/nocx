@@ -73,6 +73,12 @@ First run the harness's unit checks (not product acceptance):
 flock /tmp/nocx-sky.lock -c 'nocx-sky-test --e2e "$PWD" /usr/bin/python3 -m unittest discover -s scripts/update-proof -p "test_*.py" -v'
 ```
 
+The same suite runs in `ci-pipeline` on every pull request, because it needs no
+display, bus or AppImage. That is where a reworded product sentence becomes red:
+the proof finds the replacement warning by a fragment of
+`internal/coordinator/launcher.go`'s message, and a test there refuses a fragment
+the launcher no longer contains (nocx-vh2hr.1.34).
+
 Prepare the verifier on the pod:
 
 ```sh

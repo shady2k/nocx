@@ -838,6 +838,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.methodAria': 'Authentication method',
   'connections.auth.user': 'User',
   'connections.auth.password': 'Password',
+  'connections.auth.passwordSavesOnConnection':
+    'A new password is saved on the connection — this value only shows the binding.',
   'connections.auth.notSetInherit': '— Not set (inherit) —',
   'connections.auth.yourUsername': '— Your local username —',
   'connections.auth.none': '— None —',

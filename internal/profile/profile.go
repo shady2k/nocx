@@ -26,6 +26,37 @@ const (
 	AuthKeyboardInteractive AuthMode = "keyboardInteractive"
 )
 
+// AuthModes is the closed vocabulary, in the order a person meets it. Every
+// reader of a stored or restored auth value asks THIS list: the profile store
+// refuses a value outside it, backup restore refuses the same value in a
+// document, and the frontend's AuthMode union offers exactly these. A second
+// copy of the set is a second answer to "is this method real" and would drift
+// the first time one of them gained a member.
+func AuthModes() []AuthMode {
+	return []AuthMode{AuthAuto, AuthPassword, AuthPublicKey, AuthAgent, AuthKeyboardInteractive}
+}
+
+// Valid reports whether m is a member of the vocabulary above.
+func (m AuthMode) Valid() bool {
+	for _, known := range AuthModes() {
+		if m == known {
+			return true
+		}
+	}
+	return false
+}
+
+// PresentsKey reports whether a connection with this method offers its own key
+// — the profile's key file or its bound key secret. Auto may fall through to
+// one; every other method is a decision about WHICH credential the dial
+// presents, so a key path or secret left over from an earlier method is not one
+// of them. internal/ssh applies the same rule when it builds the dial's
+// credential; the resolver asks this one to decide what the destination's
+// OpenSSH configuration is asked about.
+func (m AuthMode) PresentsKey() bool {
+	return m == AuthAuto || m == AuthPublicKey
+}
+
 // BehaviorOnSessionEnd controls what happens to a tab when its session ends.
 type BehaviorOnSessionEnd string
 
@@ -205,6 +236,17 @@ type SSHProfileOptions struct {
 type SSHProfile struct {
 	Base
 	Options StoredSSHProfileOptions `json:"options"`
+}
+
+// Validate refuses a stored value the vocabulary does not contain. It is
+// asked at every write of a profile, so a method spelled `key` or `publickey`
+// is refused where it was typed instead of being stored and then refused by
+// name at connect time — a profile that saves cannot be one that never dials.
+func (p SSHProfile) Validate() error {
+	if p.Options.Auth != nil && !p.Options.Auth.Valid() {
+		return InvalidAuthModeError(*p.Options.Auth)
+	}
+	return nil
 }
 
 // StoredSSHProfileOptions is the presence-aware options type used for JSON
@@ -518,8 +560,11 @@ func (d *ProfileDefaults) UnknownKeys() []string {
 	return keys
 }
 
-// Validate returns an error when unknown keys exist, listing them. It returns
-// nil for a nil receiver or clean defaults.
+// Validate returns an error when unknown keys exist, listing them, or when the
+// auth default is outside the vocabulary. It returns nil for a nil receiver or
+// clean defaults: a group default reaches every profile that inherits it, so an
+// invalid method is refused here rather than at each connection that inherits
+// it.
 func (d *ProfileDefaults) Validate() error {
 	if d == nil {
 		return nil
@@ -527,7 +572,25 @@ func (d *ProfileDefaults) Validate() error {
 	if keys := d.UnknownKeys(); len(keys) > 0 {
 		return fmt.Errorf("unknown keys in defaults: %s", strings.Join(keys, ", "))
 	}
+	if d.Auth != nil && !d.Auth.Valid() {
+		return InvalidAuthModeError(*d.Auth)
+	}
 	return nil
+}
+
+// ErrInvalidAuthMode is what every door returns for a value outside the
+// vocabulary, so a caller can ask the question without matching a sentence.
+var ErrInvalidAuthMode = errors.New("invalid auth mode")
+
+// InvalidAuthModeError names the value and the vocabulary it missed. One
+// sentence for every door that refuses it, so a person sees the same words
+// whether the value was typed into a connection, a group default or a backup.
+func InvalidAuthModeError(m AuthMode) error {
+	known := make([]string, 0, len(AuthModes()))
+	for _, mode := range AuthModes() {
+		known = append(known, strconv.Quote(string(mode)))
+	}
+	return fmt.Errorf("%w %q: it is not one of %s", ErrInvalidAuthMode, string(m), strings.Join(known, ", "))
 }
 
 // hardcodedDefaults returns the base-layer defaults that always apply when

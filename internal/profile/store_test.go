@@ -289,3 +289,49 @@ func TestReplaceConnectionSnapshotRejectsMalformedForwards(t *testing.T) {
 		t.Fatalf("profiles changed after rejected snapshot: %+v", profiles)
 	}
 }
+
+// A profile whose auth value is outside the closed vocabulary is refused where
+// it is written. It used to be stored and then refused at connect time by name,
+// which is the one moment a person cannot do anything about it: the profile was
+// saved, looked fine in the list, and every open of it failed. profiles.patch
+// reaches the store through UpdateProfile, so the same rule covers the field
+// edit the editor actually sends.
+func TestStoreRefusesAnAuthModeOutsideTheVocabulary(t *testing.T) {
+	for _, method := range []AuthMode{"key", "publickey", "auto", "Password"} {
+		t.Run(string(method), func(t *testing.T) {
+			s := newTestStore(t)
+			bad := method
+			p := SSHProfile{
+				Base:    Base{ID: "ssh:bad", Name: "bad"},
+				Options: StoredSSHProfileOptions{Host: "host.example.com", Auth: &bad},
+			}
+			if err := s.CreateProfile(p); err == nil || !errors.Is(err, ErrInvalidAuthMode) {
+				t.Fatalf("CreateProfile(%q) = %v, want ErrInvalidAuthMode", method, err)
+			}
+			good := AuthPublicKey
+			p.Options.Auth = &good
+			if err := s.CreateProfile(p); err != nil {
+				t.Fatalf("CreateProfile(publicKey) = %v", err)
+			}
+			p.Options.Auth = &bad
+			if err := s.UpdateProfile(p); err == nil || !errors.Is(err, ErrInvalidAuthMode) {
+				t.Fatalf("UpdateProfile(%q) = %v, want ErrInvalidAuthMode", method, err)
+			}
+		})
+	}
+}
+
+// A group default reaches every profile that inherits it, so an invalid method
+// is refused at the group's own write — not at each connection that inherits it.
+func TestStoreRefusesAnAuthDefaultOutsideTheVocabulary(t *testing.T) {
+	s := newTestStore(t)
+	bad := AuthMode("key")
+	err := s.CreateGroup(ProfileGroup{
+		ID:       "group:bad",
+		Name:     "bad",
+		Defaults: &ProfileDefaults{SparseSSHOptions: SparseSSHOptions{Auth: &bad}},
+	})
+	if err == nil || !errors.Is(err, ErrInvalidAuthMode) {
+		t.Fatalf("CreateGroup = %v, want ErrInvalidAuthMode", err)
+	}
+}

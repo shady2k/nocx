@@ -71,10 +71,10 @@
     {
       "rule": "nocx/no-error-text-match",
       "file": "frontend/src/connections.tsx",
-      "symbol": "saveProfile",
+      "symbol": "saveProfileOnce",
       "target": "===:\"invalid-key\"",
       "count": 1,
-      "reason": "the connection editor decides which field to mark by reading a refusal off the error's payload. The code is declared, but it is still read from the failure channel; a typed result would say which field. Leaves with the connections editor's refusals"
+      "reason": "the connection editor decides which field to mark by reading a refusal off the error's payload. The code is declared, but it is still read from the failure channel; a typed result would say which field. Leaves with the connections editor's refusals. The symbol was `saveProfile` until a created connection's Save became single-flight, which put the whole submitted operation in `saveProfileOnce`; it is the same site, not a new owner"
     },
     {
       "rule": "nocx/no-error-text-match",

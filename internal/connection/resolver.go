@@ -185,7 +185,7 @@ func (r *Resolver) buildConfig(prof *profile.SSHProfile, visited map[string]bool
 	if err != nil {
 		return nil, err
 	}
-	oracle, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), eff.ResolvedOptions.KeyPath)
+	oracle, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), presentedIdentity(eff.ResolvedOptions))
 	if err != nil {
 		return nil, err
 	}

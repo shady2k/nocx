@@ -145,11 +145,14 @@ var (
 	ErrProfileNotFound   = errors.New("profile not found")
 )
 
-// CreateProfile stores a new profile. It refuses an empty ID and refuses
-// to overwrite an existing one.
+// CreateProfile stores a new profile. It refuses an empty ID, a value outside
+// the auth vocabulary, and refuses to overwrite an existing one.
 func (s *JSONStore) CreateProfile(p SSHProfile) error {
 	if p.ID == "" {
 		return ErrProfileIDRequired
+	}
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", p.ID, err)
 	}
 
 	s.mu.Lock()
@@ -176,10 +179,15 @@ func (s *JSONStore) CreateProfile(p SSHProfile) error {
 }
 
 // UpdateProfile replaces a stored profile. It fails if the profile does not
-// exist — unlike the old SaveProfile, which silently created one.
+// exist — unlike the old SaveProfile, which silently created one — and refuses
+// a value outside the auth vocabulary, which is the same rule CreateProfile
+// applies because profiles.patch reaches the store through this door too.
 func (s *JSONStore) UpdateProfile(p SSHProfile) error {
 	if p.ID == "" {
 		return ErrProfileIDRequired
+	}
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", p.ID, err)
 	}
 
 	s.mu.Lock()

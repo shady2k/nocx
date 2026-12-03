@@ -1071,6 +1071,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.methodAria': 'Метод аутентификации',
   'connections.auth.user': 'Пользователь',
   'connections.auth.password': 'Пароль',
+  'connections.auth.passwordSavesOnConnection':
+    'Новый пароль сохраняется в подключении — здесь показана только привязка.',
   'connections.auth.notSetInherit': '— Не задано (наследуется) —',
   'connections.auth.yourUsername': '— Имя пользователя этой машины —',
   'connections.auth.none': '— Нет —',

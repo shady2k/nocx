@@ -703,6 +703,44 @@ describe('inline password minting', () => {
     }
   })
 
+  it('a second Create pressed while the first is saving creates one connection', async () => {
+    const { container, client } = mount({ profiles: MOCK_PROFILES.slice(0, 1) })
+    let releaseCreate!: () => void
+    const create = vi.spyOn(client, 'createProfile').mockImplementation(
+      (profile) =>
+        new Promise((resolve) => {
+          releaseCreate = () => resolve({ ...profile, id: 'ssh:new' })
+        }),
+    )
+    const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:new' })
+    await waitForProfiles(container, 1)
+
+    clickButtonByText(container, '+ New connection')
+    await vi.waitFor(() => expect(container.querySelector('#quick-connect-input')).toBeTruthy())
+    fireEvent.input(container.querySelector('#quick-connect-input')!, {
+      target: { value: 'deploy@new.example.com' },
+    })
+    clickButtonByText(container, 'Next')
+    await vi.waitFor(() => expect(container.querySelector('#profile-name')).toBeTruthy())
+    selectProfileSection(container, 'Authentication')
+    clickSegmentedOption(container, 'Password')
+    fireEvent.input(passwordField(container), { target: { value: 'one-password' } })
+
+    const editor = findDialogByTitleContaining(container, 'New Connection')!
+    clickButtonByText(container, 'Create Connection', editor)
+    // The second press arrives while the first create is still in flight: the
+    // server mints an ID per call, so two calls are two connections.
+    await vi.waitFor(() => expect(create).toHaveBeenCalled())
+    clickButtonByText(container, 'Create Connection', editor)
+    releaseCreate()
+
+    await vi.waitFor(() =>
+      expect(toasts().some((t) => t.level === 'success' && t.message.includes('Saved'))).toBe(true),
+    )
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(mint).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a replacement in the editor if saving its password fails', async () => {
     const { container, client } = mount({ profiles: MOCK_PROFILES.slice(0, 1) })
     const mint = vi.spyOn(client, 'savePassword').mockRejectedValue(new Error('vault unavailable'))
@@ -2225,6 +2263,42 @@ describe('group editor', () => {
     })
 
     expect(impactSpy).toHaveBeenCalled()
+  })
+
+  it('a group default under Auto shows its bound password and offers no input to replace it', async () => {
+    const groups: ProfileGroup[] = [
+      {
+        id: 'group:prod',
+        name: 'Production',
+        defaults: { auth: '', passwordSecret: 'secrow:group-pass' },
+      },
+    ]
+    const { container, client } = mount({
+      profiles: MOCK_PROFILES.slice(0, 1),
+      groups,
+      secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:group-pass' }],
+    })
+    await waitForProfiles(container, 1)
+    await openGroupEditorByName(container, 'Production')
+    selectGroupSection(container, 'Connection')
+
+    const field = (): HTMLInputElement | null =>
+      container.querySelector<HTMLInputElement>('#group-default-auth-password')
+    await vi.waitFor(() => expect(field()).toBeTruthy())
+    // The binding is visible — Auto must not hide what authenticates the
+    // connections that inherit it — and it cannot be typed over, because
+    // Save Group has no way to store a replacement.
+    expect(chipText(field()!)).toBe('Password for prod-web')
+    expect(field()!.disabled).toBe(true)
+
+    const apply = vi.spyOn(client, 'groupApply').mockResolvedValue(groups)
+    clickButtonByText(
+      container,
+      'Save Group',
+      findDialogByTitle(container, 'Edit Group: Production')!,
+    )
+    await vi.waitFor(() => expect(apply).toHaveBeenCalled())
+    expect(apply.mock.calls[0][0][0].defaults?.passwordSecret).toBe('secrow:group-pass')
   })
 
   it('dangerous change gates the save button', async () => {

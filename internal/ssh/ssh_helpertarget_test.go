@@ -1016,10 +1016,10 @@ func TestResolveTargetHonoursTheChosenMethodOverAStaleKeyBinding(t *testing.T) {
 // alias for them would be a second answer to "which method is this" that no
 // surface in the product writes.
 //
-// A stored value wins no exception: the RPC patch path stores whatever string it
-// is handed, so this is the shape a hand-edited profile or a foreign client
-// produces, and the refusal names the mode because the fix is a profile edit and
-// not a host to go and look at.
+// A stored value wins no exception: the profile store refuses this spelling on
+// the way in, but a document written before it did — or edited by hand — still
+// reaches the dial, so this is the shape it has to answer for. The refusal names
+// the mode because the fix is a profile edit and not a host to go and look at.
 func TestResolveTargetRefusesAModeOutsideTheVocabulary(t *testing.T) {
 	_, err := targetTestClient(t).ResolveTarget(context.Background(), "prod.example.com",
 		WithUser("deploy"),

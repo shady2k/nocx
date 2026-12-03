@@ -975,8 +975,7 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 		if p.Options.ReadyTimeout < 0 {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has negative readyTimeout", ErrInvalidDocument, p.ID)
 		}
-		validAuth := map[profile.AuthMode]bool{"": true, "password": true, "publicKey": true, "agent": true, "keyboardInteractive": true}
-		if !validAuth[p.Options.Auth] {
+		if !p.Options.Auth.Valid() {
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q has invalid auth mode %q", ErrInvalidDocument, p.ID, p.Options.Auth)
 		}
 		validBeh := map[profile.BehaviorOnSessionEnd]bool{"": true, "auto": true, "keep": true, "reconnect": true, "close": true}
@@ -1011,8 +1010,7 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 			if o.ReadyTimeout < 0 {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has negative default readyTimeout", ErrInvalidDocument, g.ID)
 			}
-			validAuth := map[profile.AuthMode]bool{"": true, "password": true, "publicKey": true, "agent": true, "keyboardInteractive": true}
-			if !validAuth[o.Auth] {
+			if !o.Auth.Valid() {
 				return Document{}, RestoreOmissions{}, fmt.Errorf("%w: group %q has invalid default auth mode %q", ErrInvalidDocument, g.ID, o.Auth)
 			}
 		}

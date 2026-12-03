@@ -224,38 +224,65 @@ func (c *Connector) ReadinessForModel(ctx context.Context, chosen string) harnes
 	return ready
 }
 
+// Snapshot answers a Settings or popover catalogue row from ONE `pi --mode rpc`
+// run: the models pi listed and the verdict on its own default are two readings
+// of the same answer. Asking for the models separately launched pi a second time
+// per pass, and when that run failed its error removed a row the first run had
+// already answered (ALX-2623).
+func (c *Connector) Snapshot(ctx context.Context) harness.CatalogueSnapshot {
+	snapshot, ready, _ := c.observe(ctx, "")
+	return harness.CatalogueSnapshot{Readiness: ready, Models: slices.Clone(snapshot.models)}
+}
+
+// CheckModel validates a selection against the same observation of pi.
 func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Readiness, error) {
+	_, ready, err := c.observe(ctx, chosen)
+	return ready, err
+}
+
+// observe is the ONE reading of pi behind every readiness answer: one RPC
+// catalogue run, the models it listed, and the verdict on the model asked
+// about. `chosen` empty means pi's own default model.
+func (c *Connector) observe(ctx context.Context, chosen string) (probeCatalogue, harness.Readiness, error) {
 	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
 	gen := c.currentGeneration()
 	snapshot, cached, err := c.catalogSnapshot(ctx, gen)
-	find := func(snapshot probeCatalogue, choice string) int {
-		return slices.IndexFunc(snapshot.models, func(m harness.Model) bool { return m.ID == choice })
-	}
-	if err == nil && chosen != "" && cached && find(snapshot, chosen) < 0 {
+	if err == nil && chosen != "" && cached && !snapshot.offers(chosen) {
 		// A cached miss can mean the user has just added the provider. One
 		// caller starts fresh discovery and others catching the same miss join it.
 		gen = c.replaceGeneration(gen)
 		snapshot, _, err = c.catalogSnapshot(ctx, gen)
 	}
+	ready, checkErr := catalogueVerdict(snapshot, err, chosen)
+	if err == nil && chosen == "" && !snapshot.servesDefault() {
+		// A default pi does not offer — or no catalogue at all — is not kept as
+		// the answer: the next read asks pi again, which is how a repaired
+		// settings.json is picked up without a manual Refresh.
+		c.replaceGeneration(gen)
+	}
+	return snapshot, ready, checkErr
+}
+
+// catalogueVerdict is the ONE place a snapshot becomes a readiness answer, so a
+// catalogue row and a per-request model check cannot disagree about the same
+// reading of pi.
+func catalogueVerdict(snapshot probeCatalogue, err error, requested string) (harness.Readiness, error) {
 	switch {
 	case errors.Is(err, errPiNotInstalled):
 		return harness.Readiness{State: harness.NotInstalled, Message: fmt.Sprint(err)}, nil
 	case err != nil:
 		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint(err)}, nil
-	case len(snapshot.models) == 0 && chosen == "":
-		c.replaceGeneration(gen)
+	case requested == "" && len(snapshot.models) == 0:
 		return harness.Readiness{State: harness.NotConfigured, Message: "Configure a provider in pi, then check again."}, nil
 	}
-	requested := chosen
+	chosen := requested
 	if chosen == "" {
 		chosen = catalogueDefault(snapshot.models, snapshot.selected)
 	}
-	index := find(snapshot, chosen)
-	if index < 0 {
+	if !snapshot.offers(chosen) {
 		ready := harness.Readiness{State: harness.NotConfigured, Message: "The selected model is not in pi's catalogue: " + chosen}
 		if requested == "" {
-			c.replaceGeneration(gen)
 			return ready, nil
 		}
 		return ready, harness.ErrModelNotOffered
@@ -270,6 +297,20 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 	// provider (or of a built-in one an extension redirects), while pi answered
 	// requests on exactly that model. ALX-2605, nocx-js5iq.
 	return harness.Readiness{State: harness.Ready, Message: "pi is ready to answer."}, nil
+}
+
+// offers reports whether pi listed this exact model.
+func (s probeCatalogue) offers(model string) bool {
+	return slices.ContainsFunc(s.models, func(m harness.Model) bool { return m.ID == model })
+}
+
+// servesDefault reports whether the model pi names as its default — or, when it
+// names none, the first it offers — is one it also offers.
+func (s probeCatalogue) servesDefault() bool {
+	if len(s.models) == 0 {
+		return false
+	}
+	return s.offers(catalogueDefault(s.models, s.selected))
 }
 
 // Warm starts one background check of the configured choice during app startup.

@@ -251,3 +251,47 @@ func TestCatalogueRefreshKeepsTheModelsOfAnUnreadyAgent(t *testing.T) {
 		t.Fatalf("catalogue did not recover after an unready refresh: %#v %v", rows, err)
 	}
 }
+
+// snapshotConnector answers a catalogue row in one observation, the way the pi
+// adapter does: the verdict and the models come out of the same read, and the
+// two separate questions must not be asked at all.
+type snapshotConnector struct {
+	Harness
+	snapshots atomic.Int32
+	answer    CatalogueSnapshot
+}
+
+func (c *snapshotConnector) Snapshot(context.Context) CatalogueSnapshot {
+	c.snapshots.Add(1)
+	return c.answer
+}
+
+// TestCatalogueRowComesFromOneObservation is the ALX-2623 rule at the service:
+// a connector that can answer readiness and models together is asked ONCE per
+// pass, so one Settings open cannot launch the agent twice or answer the model
+// list from a second run whose failure empties it.
+func TestCatalogueRowComesFromOneObservation(t *testing.T) {
+	answer := CatalogueSnapshot{
+		Readiness: Readiness{State: NotConfigured, Message: "the default model is gone"},
+		Models:    []Model{{ID: "model", Name: "Model"}},
+	}
+	connector := &snapshotConnector{answer: answer}
+	rows, err := NewCatalogue(map[string]Harness{"agent": connector}).Catalogue(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.snapshots.Load() != 1 {
+		t.Fatalf("%d observations, want one", connector.snapshots.Load())
+	}
+	want := []AgentCatalogue{{ID: "agent", Readiness: answer.Readiness, Models: answer.Models}}
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("got %#v, want %#v", rows, want)
+	}
+	// The row is a copy: a surface that edits it cannot reach the connector's
+	// own slice.
+	rows[0].Models[0].ID = "caller mutation"
+	again, err := NewCatalogue(map[string]Harness{"agent": connector}).Catalogue(context.Background(), false)
+	if err != nil || again[0].Models[0].ID != "model" || connector.answer.Models[0].ID != "model" {
+		t.Fatalf("snapshot aliased: %#v %v", again, err)
+	}
+}

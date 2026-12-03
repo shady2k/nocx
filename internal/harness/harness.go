@@ -91,6 +91,23 @@ type Cataloguer interface {
 	Models(ctx context.Context) ([]Model, error)
 }
 
+// CatalogueSnapshot is one agent's readiness and models taken together: the two
+// answers a catalogue row needs, read from ONE observation of the agent.
+type CatalogueSnapshot struct {
+	Readiness Readiness
+	Models    []Model
+}
+
+// Snapshotter is the optional capability of answering a catalogue row in one
+// observation. Readiness and Models are two questions about the same state, and
+// asking them separately is a second read of the agent: it can launch it twice
+// per pass, answer the list from one run and the verdict from another, and let
+// the second run's failure remove a row the first had already answered
+// (ALX-2623). A connector that can read both at once says so here.
+type Snapshotter interface {
+	Snapshot(ctx context.Context) CatalogueSnapshot
+}
+
 // ConnectorFacts states facts the product must show independently of optional
 // operations. Harness requires these facts for every supported connector.
 type ConnectorFacts interface {

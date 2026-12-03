@@ -19511,6 +19511,64 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     }
   })
 
+  it("reads the saving write's model instead of a status call issued before it", async () => {
+    // ALX-2623: the reply to `roles.assign` announces the write, and a read
+    // it issues right away can be MERGED by the dispatcher into the
+    // `agent.status` already in flight (dispatcher.ts mergeKey) — so the
+    // answer that comes back is the pair from before the write and the chip
+    // goes on naming the old model. The write's read therefore waits that
+    // one out, exactly as a new chat already does.
+    const client = makeClient()
+    const state = { answering: MISSING_MODEL_ANSWERING, asks: 0 }
+    // A holder rather than a `let`: the resolver is installed inside the
+    // promise's executor and called from the test body.
+    const stale = { release: () => {} }
+    let pending: Promise<AgentStatusResult> | null = null
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.status') {
+        // One in-flight read, shared by every caller that asks the same
+        // question before it settles — the dispatcher's merge, modelled here.
+        if (pending) return pending
+        state.asks += 1
+        if (state.asks > 1) return Promise.resolve({ answering: state.answering, message: null })
+        pending = new Promise((resolve) => {
+          stale.release = () => {
+            pending = null
+            resolve({ answering: state.answering, message: null })
+          }
+        })
+        return pending
+      }
+      return Promise.resolve({
+        id: 'att-0',
+        domain: 'd1',
+        state: 'open',
+        command: '',
+        cwd: '',
+        host: '',
+        origin: 'app',
+        submitId: submitToken(client),
+        startedAt: '2026-08-08T12:00:00Z',
+      })
+    })
+    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      switchToAsk(content)
+      // The chip's first read is in flight and has not answered yet.
+      await vi.waitFor(() => expect(state.asks).toBe(1))
+      // The person saves a model in Settings: the write lands, and only then
+      // does the old read answer — with the pair from before it.
+      state.answering = READY_ANSWERING
+      notifyAiConfigChanged()
+      stale.release()
+      await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
+      expect(state.asks).toBe(2)
+    } finally {
+      teardown()
+    }
+  })
+
   it('discards a late reply that would repaint an older state', async () => {
     // Two refreshes racing is the ORDINARY case here: adding an endpoint
     // and immediately choosing a model is one gesture apart.

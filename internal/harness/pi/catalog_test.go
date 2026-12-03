@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -124,6 +125,78 @@ done
 	// A failed launch retires the snapshot, so the next readiness read is one
 	// more catalogue run — and still no auth run.
 	assertLaunches("catalogue\ncatalogue\ncatalogue\ncatalogue\ncatalogue\n", 4)
+}
+
+// TestCataloguePassAsksPiOnce is the ALX-2623 rule: one Settings or popover
+// open is ONE run of `pi --mode rpc`, and the row it produces carries both the
+// verdict and the models that run answered. Readiness and Models used to be two
+// questions about one state, so the second launched pi again — and on a launch
+// failure its error took the whole pass down with it, removing the agent list
+// the readiness check had already answered.
+func TestCataloguePassAsksPiOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		state   harness.ReadinessState
+		message string
+		models  []string
+	}{
+		{
+			name: "empty catalogue",
+			body: `*get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[]}}' ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{}}' ;;`,
+			state:   harness.NotConfigured,
+			message: "Configure a provider in pi, then check again.",
+		},
+		{
+			name: "default model not offered",
+			body: `*get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"one"}]}}' ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"gone"}}}' ;;`,
+			state:   harness.NotConfigured,
+			message: "The selected model is not in pi's catalogue: fixture/gone",
+			models:  []string{"fixture/one"},
+		},
+		{
+			name:    "launch failure",
+			body:    `*) exit 1 ;;`,
+			state:   harness.NotConfigured,
+			message: "pi's models could not be checked",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			log := filepath.Join(dir, "launches")
+			script := "#!/bin/sh\nprintf 'launch\\n' >> \"$LAUNCH_LOG\"\nwhile IFS= read -r request; do\n case \"$request\" in\n" + tc.body + "\n esac\ndone\n"
+			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture in private test directory
+				t.Fatal(err)
+			}
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "LAUNCH_LOG=" + log})
+			rows, err := harness.NewCatalogue(map[string]harness.Harness{"pi": c}).Catalogue(t.Context(), false)
+			if err != nil {
+				t.Fatalf("catalogue pass failed: %v", err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("rows = %#v, want the one agent", rows)
+			}
+			if rows[0].Readiness.State != tc.state || !strings.Contains(rows[0].Readiness.Message, tc.message) {
+				t.Fatalf("readiness = %+v, want %s %q", rows[0].Readiness, tc.state, tc.message)
+			}
+			ids := make([]string, 0, len(rows[0].Models))
+			for _, model := range rows[0].Models {
+				ids = append(ids, model.ID)
+			}
+			if !slices.Equal(ids, tc.models) {
+				t.Fatalf("models = %v, want %v", ids, tc.models)
+			}
+			raw, err := os.ReadFile(log) //nolint:gosec // private fixture launch log
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launches := strings.Count(string(raw), "launch\n"); launches != 1 {
+				t.Fatalf("pi launched %d times in one catalogue pass, want once", launches)
+			}
+		})
+	}
 }
 
 func TestCatalogueRejectsCancelledCaller(t *testing.T) {

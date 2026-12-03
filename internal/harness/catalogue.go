@@ -109,7 +109,19 @@ func (c *CatalogueService) catalogue(ctx context.Context, refresh bool) ([]Agent
 				invalidator.InvalidateCatalogue()
 			}
 		}
-		row := AgentCatalogue{ID: id, Readiness: connector.Readiness(ctx)}
+		row := AgentCatalogue{ID: id}
+		// A connector that can read readiness and models together is asked
+		// ONCE: two questions about one state are two runs of the agent, and the
+		// second one's failure is not a different answer, it is the same answer
+		// arriving twice (ALX-2623).
+		if snapshotter, ok := connector.(Snapshotter); ok {
+			snapshot := snapshotter.Snapshot(ctx)
+			row.Readiness = snapshot.Readiness
+			row.Models = slices.Clone(snapshot.Models)
+			rows = append(rows, row)
+			continue
+		}
+		row.Readiness = connector.Readiness(ctx)
 		// The models are asked for independently of the readiness verdict: an
 		// agent whose default model is not configured can still offer the
 		// models that are, and those are the ones a person can choose.

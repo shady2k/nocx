@@ -4410,7 +4410,15 @@ export class TerminalContent extends BasePaneContent {
       // (nocx-1ebrs.66.1.28). The show seam below covers the writes this pane
       // cannot see; this covers the ones that are still in flight when it
       // arrives, which the show cannot.
-      this._aiConfigUnsub = onAiConfigChanged(() => this.refreshReadinessIfShown())
+      //
+      // `afterPending` is the other half (ALX-2623): a status read issued
+      // BEFORE the write is still in flight, and the dispatcher merges an
+      // identical call into it — so a plain refresh would adopt the pair from
+      // before the write and the chip would go on naming the old model. The
+      // write's read waits that one out, the way a new chat already does.
+      this._aiConfigUnsub = onAiConfigChanged(() =>
+        this.refreshReadinessIfShown({ afterPending: true }),
+      )
 
       this.inputTargets = createRegistry((target) => {
         // The per-target draft swap (nocx-4ff.7): snapshot the editor
@@ -8107,11 +8115,15 @@ export class TerminalContent extends BasePaneContent {
    * call it — the pane coming to the front, and a configuration write
    * landing while it already is (nocx-1ebrs.66.1.28) — share this one rule,
    * so a Run pane pays no readiness call at either.
+   *
+   * `afterPending` belongs to the write and never to the show: a read issued
+   * before the write is what the dispatcher merges the new one into, so the
+   * write's read waits it out first (ALX-2623).
    */
-  private refreshReadinessIfShown(): void {
+  private refreshReadinessIfShown({ afterPending = false }: { afterPending?: boolean } = {}): void {
     if (!this._active) return
     if (this.inputTargets?.active().id !== this.agentTarget?.id) return
-    this.refreshReadiness()
+    this.refreshReadiness({ afterPending })
   }
 
   /**

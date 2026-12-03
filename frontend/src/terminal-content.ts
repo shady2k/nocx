@@ -1138,10 +1138,10 @@ const oppositeWheelPress: Readonly<Record<string, string | undefined>> = {
 function discardReversedWheelSteps(
   queue: PendingSessionCall[],
   session: SessionHandle,
-  intent: SessionIntent,
+  payload: string,
 ): void {
-  if (intent.kind !== 'mouse' || !intent.payload.startsWith('press wheel-')) return
-  const [, button, x, y] = intent.payload.split(' ')
+  if (!payload.startsWith('press wheel-')) return
+  const [, button, x, y] = payload.split(' ')
   const opposite = oppositeWheelPress[button]
   if (!opposite) return
   const superseded = `press ${opposite} ${x} ${y}`
@@ -4253,6 +4253,10 @@ export class TerminalContent extends BasePaneContent {
       // is (onCaretPlaced above), not at the page's fallback corner.
       const intentInput = new IntentInput({
         emit: (intent) => this.onSessionIntent(intent),
+        onPartialWheel: (payload) => {
+          if (this.session && this._connectionGate() === 'send')
+            discardReversedWheelSteps(this._sessionCallQueue, this.session, payload)
+        },
         // The pointer's cell is the painter's mapping, not a second geometry
         // calculation in the input element. A frame may arrive between event
         // delivery and handling, so read the currently installed mapping.
@@ -11148,7 +11152,8 @@ export class TerminalContent extends BasePaneContent {
         intent: { kind: 'text', payload: tail.intent.payload + intent.payload },
       }
     } else {
-      discardReversedWheelSteps(this._sessionCallQueue, session, intent)
+      if (intent.kind === 'mouse')
+        discardReversedWheelSteps(this._sessionCallQueue, session, intent.payload)
       this._sessionCallQueue.push({ type: 'intent', session, intent })
     }
     void this.drainSessionCallQueue()

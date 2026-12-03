@@ -459,6 +459,18 @@ describe('a wheel gesture is counted in lines, not in events (nocx-1ebrs.26)', (
     expect(intents).toHaveLength(3)
   })
 
+  it('counts a reversed axis from its first pixel and preserves the other remainder', () => {
+    const { surface, intents } = wheelPane()
+    surface.dispatchEvent(wheel(16, { deltaX: -15 }))
+    surface.dispatchEvent(wheel(-4))
+    expect(intents).toEqual([])
+    surface.dispatchEvent(wheel(-13, { deltaX: -2 }))
+    expect(intents.map((intent) => intent.payload)).toEqual([
+      'press wheel-up 2 3',
+      'press wheel-left 2 3',
+    ])
+  })
+
   it('reports both directions, and a delta of a line is already a line', () => {
     const { surface, intents } = wheelPane()
     surface.dispatchEvent(wheel(-17))

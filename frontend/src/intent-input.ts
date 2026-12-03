@@ -258,6 +258,8 @@ export interface IntentInputOptions {
    *  which is the behaviour before the accumulator and never the intended
    *  one. */
   lineHeight?: () => number
+  /** A sub-row movement can cancel queued steps but is not itself sent. */
+  onPartialWheel?: (payload: string) => void
   /** Whether an UNCLAIMED keyboard is this element's to read
    *  (nocx-1ebrs.66.1.19).
    *
@@ -295,6 +297,7 @@ export class IntentInput {
     ((clientX: number, clientY: number) => { x: number; y: number } | null) | null
   private readonly mouseTracking: (() => boolean) | null
   private readonly lineHeight: (() => number) | null
+  private readonly onPartialWheel: IntentInputOptions['onPartialWheel']
   private readonly mayAdoptUnclaimedKey: ((e: KeyboardEvent) => boolean) | null
   private readonly listeners: Array<() => void> = []
 
@@ -340,6 +343,7 @@ export class IntentInput {
     this.cellAt = options.cellAt ?? null
     this.mouseTracking = options.mouseTracking ?? null
     this.lineHeight = options.lineHeight ?? null
+    this.onPartialWheel = options.onPartialWheel
     this.mayAdoptUnclaimedKey = options.mayAdoptUnclaimedKey ?? null
 
     const element = createTerminalInput()
@@ -662,13 +666,18 @@ export class IntentInput {
       this.wheelTracking = true
       this.resetWheel()
     }
+    const cell = this.cellAt?.(e.clientX, e.clientY)
+    if (!cell) return
     const line = this.lineHeight?.() ?? 0
     if (!(line > 0)) {
       // No row pitch to count in (the pane has no committed metric yet). One
       // event is one step, which is what this did before and is the degrade
       // rather than a second rule.
       const button = e.deltaY < 0 ? 'wheel-up' : e.deltaY > 0 ? 'wheel-down' : null
-      if (button !== null && this.emitMouse('press', button, e)) e.preventDefault()
+      if (button !== null) {
+        this.emit({ kind: 'mouse', payload: `press ${button} ${cell.x} ${cell.y}` })
+        e.preventDefault()
+      }
       return
     }
     const scale =
@@ -677,30 +686,36 @@ export class IntentInput {
         : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
           ? Math.max(line, this.surface?.clientHeight ?? line)
           : 1
-    this.wheelPx.x += e.deltaX * scale
-    this.wheelPx.y += e.deltaY * scale
-    let reported = false
-    while (this.wheelPx.y <= -line) {
-      if (!this.emitMouse('press', 'wheel-up', e)) break
-      this.wheelPx.y += line
-      reported = true
+    const vertical = this.reportWheelAxis('y', e.deltaY * scale, line, cell)
+    const horizontal = this.reportWheelAxis('x', e.deltaX * scale, line, cell)
+    if (vertical || horizontal) e.preventDefault()
+  }
+
+  private reportWheelAxis(
+    axis: 'x' | 'y',
+    delta: number,
+    line: number,
+    cell: { x: number; y: number },
+  ): boolean {
+    if (!delta) return false
+    const button =
+      axis === 'y'
+        ? delta < 0
+          ? 'wheel-up'
+          : 'wheel-down'
+        : delta < 0
+          ? 'wheel-left'
+          : 'wheel-right'
+    const remainder = this.wheelPx[axis]
+    const pixels = (remainder * delta < 0 ? 0 : remainder) + delta
+    this.wheelPx[axis] = pixels % line
+    const steps = Math.floor(Math.abs(pixels) / line)
+    const payload = `press ${button} ${cell.x} ${cell.y}`
+    if (steps === 0) this.onPartialWheel?.(payload)
+    for (let i = 0; i < steps; i++) {
+      this.emit({ kind: 'mouse', payload })
     }
-    while (this.wheelPx.y >= line) {
-      if (!this.emitMouse('press', 'wheel-down', e)) break
-      this.wheelPx.y -= line
-      reported = true
-    }
-    while (this.wheelPx.x <= -line) {
-      if (!this.emitMouse('press', 'wheel-left', e)) break
-      this.wheelPx.x += line
-      reported = true
-    }
-    while (this.wheelPx.x >= line) {
-      if (!this.emitMouse('press', 'wheel-right', e)) break
-      this.wheelPx.x -= line
-      reported = true
-    }
-    if (reported) e.preventDefault()
+    return steps > 0
   }
 
   private emitMouse(

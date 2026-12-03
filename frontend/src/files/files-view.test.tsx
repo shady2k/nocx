@@ -1627,6 +1627,9 @@ describe('downloading a file from the tree', () => {
       store,
       saver,
       report: (m) => said.push(m),
+      // Never reached here: the browser saver answers `platform`, which is
+      // the absence of a path to report.
+      saved: () => {},
     })
     const surface: DownloadSurface = { services, store, flow }
     return { services, store, flow, saver, surface, said }

@@ -10,7 +10,7 @@ import type { DownloadRequest, DownloadServices } from './download-client'
 import type { FilesDownloadDone } from '../generated/files.downloadDone'
 import type { FilesDownloadProgress } from '../generated/files.downloadProgress'
 import type { FilesDownloadResult } from '../generated/files.download'
-import type { DownloadSaver } from './download-save'
+import type { DownloadSaver, DownloadSaveOutcome } from './download-save'
 
 export { fakeClock } from './upload-fixtures'
 
@@ -84,16 +84,25 @@ export function fakeDownloadServices(): DownloadServices & {
   return api
 }
 
-/** A saver that records the URLs it was handed instead of navigating. The
- *  real one clicks an anchor, which jsdom cannot follow and a test must not
- *  want it to: what the flow owes is "the platform was asked, exactly once,
- *  with the resolved URL". */
-export function fakeSaver(): DownloadSaver & { saved: string[] } {
+/** A saver that records what it was handed instead of saving. Both real ones
+ *  either navigate (jsdom cannot follow that) or ask a native window (jsdom
+ *  has none), and what the flow owes in either case is "the platform was
+ *  asked, exactly once, with the resolved URL and the backend's name". The
+ *  OUTCOME is the test's to set, because it is the platform's to decide. */
+export function fakeSaver(
+  outcome: DownloadSaveOutcome = { kind: 'platform' },
+): DownloadSaver & { saved: string[]; names: string[]; outcome: DownloadSaveOutcome } {
   const saved: string[] = []
-  return {
+  const names: string[] = []
+  const api = {
     saved,
-    save(url: string) {
+    names,
+    outcome,
+    save(url: string, name: string): Promise<DownloadSaveOutcome> {
       saved.push(url)
+      names.push(name)
+      return Promise.resolve(api.outcome)
     },
   }
+  return api
 }

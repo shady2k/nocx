@@ -153,6 +153,39 @@ export function HostRestoreWindow(width: number, height: number, x: number, y: n
 }
 
 /**
+ * HostRevealPath shows a saved file in the platform's file manager — Finder's
+ * "Show in Finder", xdg-open's containing directory. It reuses the revealer
+ * files.reveal already uses, so the desktop window and the backend answer one
+ * question with one behaviour per platform rather than two.
+ * 
+ * Revealing is not opening: nothing is executed, and the path is the one this
+ * window just saved. A renderer that named another path could ask the file
+ * manager to highlight a file the person can already see in it.
+ */
+export function HostRevealPath(path: string): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.HostRevealPath", path);
+}
+
+/**
+ * HostSaveDownload saves one download to a destination the person picks, and
+ * returns that absolute path — or "" when they cancel the dialog.
+ * 
+ * The URL is the one `files.download` answered with, resolved against the
+ * coordinator's own HTTP origin; the name is the base name the backend
+ * measured on the file handle it opened. Both arrive from the renderer, so
+ * neither is trusted: the scheme and the name are refused or reduced by
+ * internal/downloadsave before anything is fetched or written.
+ * 
+ * The bytes do not pass through the webview: the body is streamed from the
+ * coordinator's HTTP route straight to disk, which is the whole reason this
+ * is not the browser's anchor click. The transfer's progress still reaches
+ * the person the way it always did — files.downloadProgress over the control
+ * plane — because it is the same transfer, fetched by a different client.
+ */
+export function HostSaveDownload(rawURL: string, name: string): $CancellablePromise<string> {
+    return $Call.ByName("main.WailsApp.HostSaveDownload", rawURL, name);
+}
+/**
  * Log logs a message from the frontend.
  * 
  * It reaches this process's stderr rather than the backend's log file: the

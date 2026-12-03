@@ -1650,6 +1650,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'files.upload.fileEllipsis': 'Загрузить файл…',
   'files.download': 'Скачать',
   'files.showInFinder': 'Показать в Finder',
+  'files.downloadSaved': 'Файл {name} сохранён: {path}',
+  'files.downloadRevealFailed': 'Не удалось показать {path}: {reason}',
   'files.searching.label': 'Поиск в открытой папке',
   'files.searching.text': 'Поиск в открытой папке…',
   'files.loading.label': 'Чтение папки',

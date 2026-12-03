@@ -388,6 +388,15 @@ type WailsApp struct {
 	// died (D4). Shown as a dialog once the shell can raise one.
 	notices noticeRecorder
 
+	// saveDialogMu is the capacity-one gate on the native save dialog
+	// (downloadsave.go, ALX-2710), for the reason the transport's picker
+	// gate exists: a dialog a person left open is what keeps it held, and a
+	// second one stacked over it is a person answering a question they
+	// cannot see. It is held across the DIALOG and released before the file
+	// is streamed, so a second save waits for the first answer rather than
+	// for the first download to finish.
+	saveDialogMu sync.Mutex
+
 	// shell is the window surface a notice is raised on, and nil until main has
 	// created the window. A nil shell means "nothing can be shown yet": every
 	// notice stays recorded rather than being dropped, because the one message

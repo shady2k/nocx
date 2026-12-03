@@ -17,13 +17,15 @@ function fixture() {
   const store = createDownloadStore({ services })
   const saver = fakeSaver()
   const said: { message: string; level: string }[] = []
+  const landed: { path: string; name: string }[] = []
   const flow = createDownloadFlow({
     services,
     store,
     saver,
     report: (message, level) => said.push({ message, level }),
+    saved: (path, name) => landed.push({ path, name }),
   })
-  return { services, store, saver, flow, said }
+  return { services, store, saver, flow, said, landed }
 }
 
 describe('fetching one file', () => {
@@ -65,13 +67,77 @@ describe('fetching one file', () => {
     expect(f.saver.saved).toEqual([`http://127.0.0.1:7331/download/${ticket}`])
   })
 
+  it('hands over the backend`s name, so the native dialog opens with it', async () => {
+    // The name is the one measured on the open handle, and the save dialog
+    // is the first thing that needs one — the browser takes it from
+    // Content-Disposition instead, which does not exist yet at this point.
+    const f = fixture()
+    f.services.nextResult.push(downloadResultFixture({ name: 'measured.iso' }))
+    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    expect(f.saver.names).toEqual(['measured.iso'])
+  })
+
   it('says nothing on the happy path', async () => {
     // The file appearing in the person's downloads IS the report, exactly
-    // as an uploaded file appearing in the destination is.
+    // as an uploaded file appearing in the destination is. Nothing names a
+    // path either: the browser never told this side one.
     const f = fixture()
     f.services.nextResult.push(downloadResultFixture())
     await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
     expect(f.said).toEqual([])
+    expect(f.landed).toEqual([])
+  })
+})
+
+describe('when the window saves it', () => {
+  it('names the path the person chose in the dialog', async () => {
+    // The path is the whole of what a person asked to be able to see: in a
+    // window with no download shelf, "downloaded" and no destination is the
+    // report the browser gives and the complaint this work answers.
+    const f = fixture()
+    f.saver.outcome = { kind: 'saved', path: '/Users/alice/Downloads/big.iso' }
+    f.services.nextResult.push(downloadResultFixture({ name: 'big.iso' }))
+    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    expect(f.landed).toEqual([{ path: '/Users/alice/Downloads/big.iso', name: 'big.iso' }])
+    expect(f.said).toEqual([])
+    // The save happened, so the transfer is not cancelled behind it.
+    expect(f.services.cancels).toEqual([])
+  })
+
+  it('a dismissed dialog cancels the transfer instead of leaving it fetching', async () => {
+    // Nobody will fetch the ticket, and the row would sit running until the
+    // ticket expired. The cancel is quiet and changes no phase: what the
+    // row becomes is files.downloadDone's to say.
+    const f = fixture()
+    f.saver.outcome = { kind: 'cancelled' }
+    f.services.nextResult.push(downloadResultFixture({ transferId: 'f'.repeat(32) }))
+    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    expect(f.services.cancels).toEqual(['f'.repeat(32)])
+    expect(f.landed).toEqual([])
+    expect(f.store.transfers()[0]).toMatchObject({ phase: 'running' })
+    expect(f.said).toEqual([])
+  })
+
+  it('a save that failed says why and ends the row rather than waiting', async () => {
+    // No bytes are going to be asked for, so the reason is the renderer's
+    // to record — and a person who asked for a file and got an error has to
+    // be told.
+    const f = fixture()
+    f.saver.outcome = { kind: 'failed', reason: 'download: the backend answered 410 Gone' }
+    f.services.nextResult.push(downloadResultFixture({ name: 'big.iso' }))
+    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    expect(f.said).toEqual([
+      {
+        message: 'Could not save big.iso: download: the backend answered 410 Gone',
+        level: 'danger',
+      },
+    ])
+    expect(f.store.transfers()[0]).toMatchObject({
+      phase: 'failed',
+      error: 'big.iso: download: the backend answered 410 Gone',
+    })
+    expect(f.services.cancels).toHaveLength(1)
+    expect(f.landed).toEqual([])
   })
 })
 

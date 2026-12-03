@@ -8,8 +8,8 @@
 // through the renderer at all (`download-save.ts`).
 //
 // So the whole gesture is: mint a transfer, record it from the RESULT, and
-// hand the URL to the platform. Two things can go wrong here and both are
-// the renderer's own half:
+// hand the URL to the platform. Three things can go wrong here and all three
+// are the renderer's own half:
 //
 // - `files.download` was refused. No transfer exists, so there is no row to
 //   fail — the refusal is reported and nothing else happens. (A row minted
@@ -17,9 +17,12 @@
 // - The URL cannot be resolved, which means there is no connection to
 //   resolve it against. The transfer DOES exist, the ticket will expire
 //   unredeemed, and the row says so rather than sitting at 0% forever.
+// - The platform would not save it — its dialog was dismissed, or the
+//   window's write failed. Only a saver that owns the destination can tell
+//   us, and each answer has its own consequence (see `saveOne`).
 //
-// Everything after the save is the backend's account: files.downloadProgress
-// moves the row and files.downloadDone ends it.
+// Everything after a save that happened is the backend's account:
+// files.downloadProgress moves the row and files.downloadDone ends it.
 
 import type { ToastLevel } from '../ui/toast'
 import type { DownloadServices } from './download-client'
@@ -54,15 +57,23 @@ export interface DownloadFlow {
   fetch(target: DownloadTarget): Promise<void>
 }
 
+/** Tell the person where one download landed. Reached only by a saver that
+ *  KNOWS the destination — the native one — because a surface that offered a
+ *  path for a browser-chosen save would be showing a path nobody told it.
+ *  Not exported for the reason above: a caller passes a function. */
+type SavedDownloadReport = (path: string, name: string) => void
+
 export interface DownloadFlowDeps {
   services: DownloadServices
   store: DownloadStore
   saver: DownloadSaver
   report: DownloadReport
+  /** Report a save that landed on a path this person chose. */
+  saved: SavedDownloadReport
 }
 
 export function createDownloadFlow(deps: DownloadFlowDeps): DownloadFlow {
-  const { services, store, saver, report } = deps
+  const { services, store, saver, report, saved } = deps
 
   async function fetchOne(target: DownloadTarget): Promise<void> {
     let result
@@ -95,7 +106,42 @@ export function createDownloadFlow(deps: DownloadFlowDeps): DownloadFlow {
     }
     // Exactly once. The ticket is one-shot: a retry would be a 410, which
     // would report a failure for a file that may already be on the disk.
-    saver.save(url)
+    await saveOne(result.transferId, result.name, url)
+  }
+
+  /** Hand the URL to the platform and answer for what it did with it.
+   *
+   *  The browser's answer is "platform": the navigation is the save and
+   *  everything after it is files.downloadDone's account. The window's
+   *  answers are its own and each one changes what is true right now:
+   *
+   *  - saved — the bytes are on disk at a path this person chose, and the
+   *    row would otherwise never say where;
+   *  - cancelled — nothing will fetch the ticket, so the transfer is asked
+   *    to stop rather than left open until its TTL. The row's final word
+   *    is still files.downloadDone's (it answers `cancelled`), which is
+   *    why this is not recorded as a failure;
+   *  - failed — no bytes are going to be asked for, so the reason is
+   *    recorded here and said out loud, and the transfer is cancelled for
+   *    the same reason as above.
+   */
+  async function saveOne(transferId: string, name: string, url: string): Promise<void> {
+    const outcome = await saver.save(url, name)
+    switch (outcome.kind) {
+      case 'platform':
+        return
+      case 'saved':
+        saved(outcome.path, name)
+        return
+      case 'cancelled':
+        store.cancel(transferId)
+        return
+      case 'failed':
+        store.failLocally(transferId, `${name}: ${outcome.reason}`)
+        store.cancel(transferId)
+        report(`Could not save ${name}: ${outcome.reason}`, 'danger')
+        return
+    }
   }
 
   return { fetch: fetchOne }

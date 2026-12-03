@@ -1431,6 +1431,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'files.upload.fileEllipsis': 'Upload File…',
   'files.download': 'Download',
   'files.showInFinder': 'Show in Finder',
+  'files.downloadSaved': 'Saved {name} to {path}',
+  'files.downloadRevealFailed': 'Could not show {path}: {reason}',
   'files.searching.label': 'Searching opened directory',
   'files.searching.text': 'Searching opened directory…',
   'files.loading.label': 'Loading directory',

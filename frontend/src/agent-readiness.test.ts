@@ -191,11 +191,15 @@ describe('AgentReadiness invocation gate', () => {
       const repair = vi.fn()
       expect(await readiness.ensureReady(repair)).toBe(false)
       expect(repair).toHaveBeenCalledExactlyOnceWith(message)
+      // A model that can still be chosen keeps the pair on the chip and its
+      // sentence beside it, so the switch is never displaced by the message
+      // (ALX-2605).
+      const choose = ['not-configured', 'model-gone'].includes(reason)
       expect(modelChipState(readiness.status)).toEqual({
         kind: 'action',
         text: message,
         page: 'agent-installed',
-        ...(['not-configured', 'model-gone'].includes(reason) ? { canChoose: true } : {}),
+        ...(choose ? { canChoose: true, agentId: 'pi', model: null } : {}),
       })
     },
   )

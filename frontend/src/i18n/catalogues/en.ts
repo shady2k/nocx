@@ -2218,6 +2218,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'editor.model.empty': 'No matching models',
   'editor.model.filter': 'Filter models…',
   'editor.model.loading': 'Loading models…',
+  'editor.model.refresh': 'Refresh models',
+  'editor.model.none': 'This agent offers no models yet',
   'editor.model.newChat': 'New chat',
   'editor.model.settings': 'Assistant settings…',
   'footprint.nothingInstalled': 'Nothing was installed on {where}',

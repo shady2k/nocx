@@ -19,7 +19,6 @@ type probeGenerationKey struct{}
 type probeGeneration struct {
 	environment probe[probeEnvironment]
 	catalogue   probe[probeCatalogue]
-	auth        map[string]*probe[harness.Readiness]
 }
 
 type probeEnvironment struct {
@@ -29,7 +28,7 @@ type probeEnvironment struct {
 }
 
 type probeCatalogue struct {
-	models   []catalogueModel
+	models   []harness.Model
 	selected string
 }
 
@@ -101,7 +100,7 @@ func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], cacheab
 }
 
 func newProbeGeneration() *probeGeneration {
-	return &probeGeneration{auth: make(map[string]*probe[harness.Readiness])}
+	return &probeGeneration{}
 }
 
 func (c *Connector) currentGeneration() *probeGeneration {
@@ -127,14 +126,22 @@ func (c *Connector) replaceGeneration(gen *probeGeneration) *probeGeneration {
 	return c.generation
 }
 
+// InvalidateModelAuth retires what is known about the chosen model, for a
+// selection that has just been written. Credentials are resolved by the same pi
+// that answers the catalogue, so the model's readiness and the catalogue it
+// comes from are one answer and are retired together: `chosen` names the model
+// the caller wrote, and the next check asks pi again.
+//
+// The LOGIN SHELL is deliberately kept. A person picking a model changed their
+// selection, not their environment, and re-reading the shell on every pick is a
+// process launch nobody asked for. An environment that really changed is
+// covered where it is observed: TurnFailed retires the whole generation on an
+// authentication failure, and Settings' Refresh retires it deliberately.
 func (c *Connector) InvalidateModelAuth(chosen string) {
+	_ = chosen
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if chosen == "" && c.generation.catalogue.cached != nil {
-		snapshot := c.generation.catalogue.cached
-		chosen = catalogueDefault(snapshot.models, snapshot.selected)
-	}
-	delete(c.generation.auth, chosen)
+	c.generation.catalogue = probe[probeCatalogue]{}
 }
 
 func environmentSource(base harness.Base) func(context.Context) ([]string, string, error) {
@@ -192,7 +199,7 @@ func (c *Connector) sessionEnvironment(ctx context.Context) ([]string, error) {
 	return slices.Clone(setup.env), err
 }
 
-func (c *Connector) catalog(ctx context.Context) ([]catalogueModel, string, error) {
+func (c *Connector) catalog(ctx context.Context) ([]harness.Model, string, error) {
 	snapshot, _, err := c.catalogSnapshot(ctx, c.generationFor(ctx))
 	return snapshot.models, snapshot.selected, err
 }
@@ -223,7 +230,7 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 	gen := c.currentGeneration()
 	snapshot, cached, err := c.catalogSnapshot(ctx, gen)
 	find := func(snapshot probeCatalogue, choice string) int {
-		return slices.IndexFunc(snapshot.models, func(m catalogueModel) bool { return m.ID == choice })
+		return slices.IndexFunc(snapshot.models, func(m harness.Model) bool { return m.ID == choice })
 	}
 	if err == nil && chosen != "" && cached && find(snapshot, chosen) < 0 {
 		// A cached miss can mean the user has just added the provider. One
@@ -254,40 +261,15 @@ func (c *Connector) CheckModel(ctx context.Context, chosen string) (harness.Read
 		return ready, harness.ErrModelNotOffered
 	}
 
-	c.mu.Lock()
-	slot := gen.auth[chosen]
-	if slot == nil {
-		slot = &probe[harness.Readiness]{}
-		gen.auth[chosen] = slot
-	}
-	c.mu.Unlock()
-	ready, _, err := readProbe(ctx, c, slot, nil, func(ctx context.Context) (harness.Readiness, error) {
-		setup, envErr := c.probeEnvironment(ctx, gen)
-		if envErr != nil {
-			return harness.Readiness{}, envErr
-		}
-		auth := authProbe{executable: setup.executable, env: setup.env, dir: setup.dir}
-		result := auth.check(ctx, "--model", chosen)
-		if result.reason == "invalid_state" {
-			result = auth.check(ctx, "--provider", snapshot.models[index].provider)
-		}
-		// The standalone auth command cannot see providers loaded by RPC extensions.
-		if result.err == nil || result.reason == "provider_not_found" {
-			return harness.Readiness{State: harness.Ready, Message: "pi is ready to answer."}, nil
-		}
-		c.mu.Lock()
-		if ctx.Err() == nil && c.generation == gen && gen.auth[chosen] == slot {
-			// Credentials can come from the login environment. Re-read it
-			// with the catalogue and auth after a repair.
-			c.generation = newProbeGeneration()
-		}
-		c.mu.Unlock()
-		return harness.Readiness{}, errors.New(result.failureMessage())
-	})
-	if err != nil {
-		return harness.Readiness{State: harness.NotConfigured, Message: fmt.Sprint(err)}, nil
-	}
-	return ready, nil
+	// The model is one the RPC session itself offers, and that session is the
+	// one that will run the turn: it resolved this provider's credentials to
+	// list it. There is NO second opinion here. `pi auth check` builds its own
+	// registry, never loads extensions, and answers
+	// `credentials_not_configured` for a provider the running pi authenticates
+	// in-process — so asking it refused every model of an extension-registered
+	// provider (or of a built-in one an extension redirects), while pi answered
+	// requests on exactly that model. ALX-2605, nocx-js5iq.
+	return harness.Readiness{State: harness.Ready, Message: "pi is ready to answer."}, nil
 }
 
 // Warm starts one background check of the configured choice during app startup.
@@ -307,7 +289,13 @@ func (c *Connector) TurnFailed(ctx context.Context, reason string, early bool) {
 	if !early && !isAuthFailure(reason) {
 		return
 	}
-	gen, _ := ctx.Value(probeGenerationKey{}).(*probeGeneration)
+	gen, ok := ctx.Value(probeGenerationKey{}).(*probeGeneration)
+	if !ok {
+		// No turn context to name the snapshot it ran against: the current one
+		// is the only honest reading, and retiring nothing would leave a
+		// refused request's facts in place forever.
+		gen = c.currentGeneration()
+	}
 	c.replaceGeneration(gen)
 }
 

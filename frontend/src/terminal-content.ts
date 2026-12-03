@@ -4875,17 +4875,14 @@ export class TerminalContent extends BasePaneContent {
         this.refreshReadiness({ afterPending: true })
       }
       this.editor.configureModelPicker({
-        load: async () => {
+        // The catalogue the picker draws is the backend's one catalogue, asked
+        // for fresh when the popover opens: `refresh` asks pi again, so a model
+        // added in pi is there without a detour through Settings. The picker
+        // shows a failure in place; nothing here navigates on its behalf.
+        load: async (refresh) => {
           const answering = readiness.status?.answering
-          const agentId = answering?.agentId
-          const { agents } = await agentRecords.catalogue()
-          let connector = agents.find((agent) => agent.id === agentId)
-          if (answering?.ready && !connector?.models.length) {
-            const refreshed = await agentRecords.catalogue(true)
-            connector = refreshed.agents.find((agent) => agent.id === agentId)
-          }
-          if (connector?.models.length) return connector.models
-          return answering?.ready ? [] : null
+          const { agents } = await agentRecords.catalogue(refresh)
+          return agents.find((agent) => agent.id === answering?.agentId)?.models ?? []
         },
         pick: (model) => startChat(model),
         newChat: () => startChat(null),

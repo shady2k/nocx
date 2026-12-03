@@ -10,7 +10,12 @@ export interface ComposerModel {
 }
 
 export interface ModelPickerOptions {
-  load: () => Promise<ReadonlyArray<ComposerModel> | null>
+  /** The models this agent offers. `refresh` asks for a fresh catalogue — the
+   *  popover is opened BY a person, so opening it is the moment to see what pi
+   *  offers now, and the footer's refresh repeats that on demand. A failure is
+   *  told IN PLACE: a picker that navigates away on an error takes the person's
+   *  context with it (ALX-2605). */
+  load: (refresh: boolean) => Promise<ReadonlyArray<ComposerModel>>
   pick: (model: string) => Promise<void>
   openSettings: () => void
   reportError: (error: unknown) => void
@@ -24,6 +29,7 @@ export class ModelPicker {
   private readonly footer = document.createElement('div')
   private readonly status = document.createElement('div')
   private readonly settingsButton: HTMLButtonElement
+  private readonly refreshButton: HTMLButtonElement
   private options: ModelPickerOptions | null = null
   private models: ReadonlyArray<ComposerModel> = []
   private rows: FloatingPanelRow[] = []
@@ -31,6 +37,7 @@ export class ModelPicker {
   private cursor = -1
   private revision = 0
   private loading = false
+  private error = ''
   private saving = false
 
   constructor(
@@ -63,7 +70,14 @@ export class ModelPicker {
         this.options?.openSettings()
       },
     })
-    this.footer.append(this.status, this.settingsButton)
+    this.refreshButton = createButton({
+      label: '',
+      size: 'sm',
+      variant: 'ghost',
+      onClick: () => void this.load(true),
+    })
+    this.refreshButton.dataset.control = 'refresh-models'
+    this.footer.append(this.status, this.refreshButton, this.settingsButton)
     this.search.setAttribute('role', 'combobox')
     this.search.setAttribute('aria-autocomplete', 'list')
     this.search.setAttribute('aria-expanded', 'true')
@@ -90,29 +104,40 @@ export class ModelPicker {
       this.close()
       return
     }
-    if (!this.options) return
-    const revision = ++this.revision
-    this.models = []
     this.search.value = ''
     this.cursor = -1
-    this.loading = true
-    this.render()
+    // `load` draws the panel before its first await, so the field exists by the
+    // time this runs and the person can filter while the catalogue is read.
+    const loading = this.load(true)
     this.search.focus()
+    await loading
+  }
+
+  /** Ask for the catalogue and draw it. `refresh` is the difference between
+   *  reading what the backend already answered and asking pi again; opening the
+   *  popover asks, because a person opening it is looking at what pi offers now.
+   */
+  private async load(refresh: boolean): Promise<void> {
+    const options = this.options
+    if (!options) return
+    const revision = ++this.revision
+    this.loading = true
+    this.error = ''
+    this.render()
     try {
-      const models = await this.options.load()
+      const models = await options.load(refresh)
       if (revision !== this.revision) return
-      if (models === null) {
-        this.close()
-        this.options.openSettings()
-        return
-      }
-      this.models = models
-      this.loading = false
-      this.render()
+      this.models = Array.isArray(models) ? models : []
+      this.error = ''
     } catch (error) {
       if (revision !== this.revision) return
-      this.close(true)
-      this.options.reportError(error)
+      this.models = []
+      this.error = error instanceof Error ? error.message : String(error)
+    } finally {
+      if (revision === this.revision) {
+        this.loading = false
+        this.render()
+      }
     }
   }
 
@@ -135,6 +160,7 @@ export class ModelPicker {
     this.search.setAttribute('aria-label', filter)
     this.panel.root.setAttribute('aria-label', t('editor.model.choose', 'Choose a model'))
     this.settingsButton.textContent = t('editor.model.settings', 'Assistant settings…')
+    this.refreshButton.textContent = t('editor.model.refresh', 'Refresh models')
     const query = this.search.value.trim().toLowerCase()
     const defaultName = t('roles.agentDefault', 'Agent default')
     const rows: FloatingPanelRow[] = []
@@ -157,9 +183,13 @@ export class ModelPicker {
     this.rows = rows
     this.status.textContent = this.loading
       ? t('editor.model.loading', 'Loading models…')
-      : rows.length === 0
-        ? t('editor.model.empty', 'No matching models')
-        : ''
+      : this.error !== ''
+        ? this.error
+        : this.models.length === 0
+          ? t('editor.model.none', 'This agent offers no models yet')
+          : rows.length === 0
+            ? t('editor.model.empty', 'No matching models')
+            : ''
     this.status.hidden = this.status.textContent === ''
     this.chip.setAttribute('aria-expanded', 'true')
     this.panel.show({

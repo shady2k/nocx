@@ -17,9 +17,11 @@ import (
 func TestReadinessAndModelsShareCatalogue(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "launches")
+	// A fixture that RECORDS an auth launch rather than refusing it: the
+	// assertion below is that `pi auth check` is never run, because readiness
+	// is the answer of the same RPC session that lists the models (nocx-js5iq).
 	script := `#!/bin/sh
 if [ "$1" = "auth" ]; then
- [ "$5" = "--no-refresh" ] || exit 2
  printf 'auth\n' >> "$LAUNCH_LOG"
  exit 0
 fi
@@ -86,12 +88,12 @@ done
 			t.Fatalf("probe launches = %q, %d shells, %v; want %q and %d shells", raw, shells.Load(), err, want, wantShells)
 		}
 	}
-	assertLaunches("catalogue\nauth\n", 1)
+	assertLaunches("catalogue\n", 1)
 	c.InvalidateModelAuth("fixture/one")
 	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
 		t.Fatalf("refreshed auth readiness = %+v", ready)
 	}
-	assertLaunches("catalogue\nauth\nauth\n", 1)
+	assertLaunches("catalogue\ncatalogue\n", 1)
 	settings := harness.NewCatalogue(map[string]harness.Harness{"pi": c})
 	if _, err := settings.Catalogue(t.Context(), false); err != nil {
 		t.Fatal(err)
@@ -99,11 +101,11 @@ done
 	if _, err := settings.Catalogue(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\n", 2)
+	assertLaunches("catalogue\ncatalogue\ncatalogue\n", 2)
 	if _, err := c.CheckModel(t.Context(), "fixture/gone"); !errors.Is(err, harness.ErrModelNotOffered) {
 		t.Fatalf("missing model: %v", err)
 	}
-	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\ncatalogue\n", 3)
+	assertLaunches("catalogue\ncatalogue\ncatalogue\ncatalogue\n", 3)
 	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
 		t.Fatalf("readiness before launch = %+v", ready)
 	}
@@ -119,7 +121,9 @@ done
 	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
 		t.Fatalf("readiness after launch failure = %+v", ready)
 	}
-	assertLaunches("catalogue\nauth\nauth\ncatalogue\nauth\ncatalogue\nauth\ncatalogue\nauth\n", 4)
+	// A failed launch retires the snapshot, so the next readiness read is one
+	// more catalogue run — and still no auth run.
+	assertLaunches("catalogue\ncatalogue\ncatalogue\ncatalogue\ncatalogue\n", 4)
 }
 
 func TestCatalogueRejectsCancelledCaller(t *testing.T) {
@@ -200,7 +204,6 @@ func TestEmptyCatalogueCanRecoverWithoutRefresh(t *testing.T) {
 			dir := t.TempDir()
 			configured := filepath.Join(dir, "configured")
 			script := `#!/bin/sh
-if [ "$1" = "auth" ]; then exit 0; fi
 models='[]'
 if [ -f "$CONFIGURED" ]; then models='[{"provider":"fixture","id":"one"}]'; fi
 while IFS= read -r request; do

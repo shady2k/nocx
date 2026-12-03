@@ -127,6 +127,10 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
   }) => {
     // Hold only the real refresh result at the wire so the in-flight state
     // can be checked without racing a fast probe or adding a timed delay.
+    // ONLY the refresh control's request: opening the section asks for a fresh
+    // catalogue by itself (ALX-2605), and holding that one would freeze the
+    // page before the test can click anything.
+    let holdRefresh = false
     let refreshId: string | number | undefined
     let releaseRefresh!: () => void
     let resultHeld!: () => void
@@ -144,7 +148,11 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
               method?: string
               params?: { refresh?: boolean }
             }
-            if (request.method === 'agentRecords.catalogue' && request.params?.refresh === true) {
+            if (
+              holdRefresh &&
+              request.method === 'agentRecords.catalogue' &&
+              request.params?.refresh === true
+            ) {
               refreshId = request.id
             }
           }
@@ -177,6 +185,7 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
     await expect(page.locator(CLAUDE_ROW)).toContainText('Not installed')
 
     rmSync(modelFile)
+    holdRefresh = true
     const refresh = page.getByRole('button', { name: 'Refresh' })
     await refresh.click()
     await held

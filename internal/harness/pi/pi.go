@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,91 +60,10 @@ func (c *Connector) Readiness(ctx context.Context) harness.Readiness {
 	return c.ReadinessForModel(ctx, "")
 }
 
-type authProbe struct {
-	executable string
-	env        []string
-	dir        string
-}
+// boundedOutput bounds a diagnostic without blocking the pipes that carry it.
+type boundedOutput struct{ bytes.Buffer }
 
-type authResult struct {
-	err      error
-	reason   string
-	sentence string
-}
-
-func (p authProbe) check(ctx context.Context, selector, value string) authResult {
-	args := []string{"auth", "check", selector, value, "--no-refresh"}
-	stdout, stderr, err := p.run(ctx, append(args, "--json"))
-	if err != nil && rejectsJSONFlag(stdout+"\n"+stderr) {
-		stdout, stderr, err = p.run(ctx, args)
-	}
-	result := authResult{err: err, sentence: strings.TrimSpace(stdout + "\n" + stderr)}
-	var reply struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-	}
-	if json.Unmarshal([]byte(stdout), &reply) == nil && reply.Status != "" {
-		result.reason = reply.Reason
-		result.sentence = ""
-	}
-	if reply.Status == "invalid" && result.reason == "" {
-		result.reason = "invalid_credentials"
-	}
-	return result
-}
-
-func rejectsJSONFlag(output string) bool {
-	output = strings.ToLower(output)
-	return strings.Contains(output, "--json") &&
-		(strings.Contains(output, "unknown option") || strings.Contains(output, "unrecognized option") ||
-			strings.Contains(output, "unknown argument") || strings.Contains(output, "unexpected argument"))
-}
-
-func (p authProbe) run(ctx context.Context, args []string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, p.executable, args...) //nolint:gosec // resolved pi executable, direct argv
-	cmd.Env, cmd.Dir = p.env, p.dir
-	proc.InOwnGroup(cmd)
-	cmd.Cancel = func() error { return proc.KillGroupImmediately(cmd) }
-	cmd.WaitDelay = time.Second
-	var stdout, stderr authOutput
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
-}
-
-func (r authResult) failureMessage() string {
-	switch r.reason {
-	case "credentials_not_configured":
-		return "Configure credentials for the selected provider in pi, then check again."
-	case "expired", "credentials_expired":
-		return "pi's credentials have expired."
-	}
-	sentence := r.sentence
-	if sentence == "invalid" || sentence == "not_ready" {
-		sentence = ""
-	}
-	var exit *exec.ExitError
-	if errors.As(r.err, &exit) {
-		switch exit.ExitCode() {
-		case 2:
-			if sentence != "" {
-				return "pi's credentials are invalid. " + sentence
-			}
-			return "pi's credentials are invalid."
-		case 1:
-			if sentence != "" {
-				return sentence
-			}
-			return "pi could not authenticate the selected model."
-		}
-	}
-	return fmt.Sprint("pi could not authenticate: ", r.err)
-}
-
-// authOutput bounds the CLI's human-readable diagnostic without blocking its pipes.
-type authOutput struct{ bytes.Buffer }
-
-func (w *authOutput) Write(p []byte) (int, error) {
+func (w *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
 	if remaining := 64<<10 - w.Len(); remaining > 0 {
 		if len(p) > remaining {
@@ -178,19 +98,10 @@ func (c *Connector) Models(ctx context.Context) ([]harness.Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := make([]harness.Model, len(models))
-	for i, model := range models {
-		result[i] = model.Model
-	}
-	return result, nil
+	return slices.Clone(models), nil
 }
 
-type catalogueModel struct {
-	harness.Model
-	provider string
-}
-
-func catalogueDefault(models []catalogueModel, selected string) string {
+func catalogueDefault(models []harness.Model, selected string) string {
 	if selected == "" && len(models) > 0 {
 		return models[0].ID
 	}
@@ -199,8 +110,8 @@ func catalogueDefault(models []catalogueModel, selected string) string {
 
 const readinessTimeout = 10 * time.Second
 
-func queryCatalog(ctx context.Context, setup probeEnvironment) ([]catalogueModel, string, error) {
-	var models []catalogueModel
+func queryCatalog(ctx context.Context, setup probeEnvironment) ([]harness.Model, string, error) {
+	var models []harness.Model
 	var selected string
 	var gotModels, gotState bool
 	type model struct {
@@ -231,10 +142,7 @@ func queryCatalog(ctx context.Context, setup probeEnvironment) ([]catalogueModel
 		if r.Command == "get_available_models" {
 			gotModels = true
 			for _, m := range r.Data.Models {
-				models = append(models, catalogueModel{
-					Model:    harness.Model{ID: m.Provider + "/" + m.ID, Name: m.Name},
-					provider: m.Provider,
-				})
+				models = append(models, harness.Model{ID: m.Provider + "/" + m.ID, Name: m.Name})
 			}
 		} else {
 			gotState = true
@@ -249,7 +157,7 @@ func queryCatalog(ctx context.Context, setup probeEnvironment) ([]catalogueModel
 	proc.InOwnGroup(cmd)
 	cmd.Cancel = func() error { return proc.KillGroupImmediately(cmd) }
 	cmd.WaitDelay = time.Second
-	var stderr authOutput
+	var stderr boundedOutput
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

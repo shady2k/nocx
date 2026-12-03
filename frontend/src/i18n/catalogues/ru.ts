@@ -2808,6 +2808,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'editor.model.empty': 'Подходящих моделей нет',
   'editor.model.filter': 'Фильтр моделей…',
   'editor.model.loading': 'Загрузка моделей…',
+  'editor.model.refresh': 'Обновить модели',
+  'editor.model.none': 'Этот агент пока не предлагает моделей',
   'editor.model.newChat': 'Новый чат',
   'editor.model.settings': 'Настройки ассистента…',
   'pane.startFailedTitle': 'Этот терминал не запустился',

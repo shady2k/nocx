@@ -25,10 +25,21 @@ import { agentStatusLine } from './agent-status-line'
 /** What the chip in the composer's chrome row says right now (nocx-rikz5).
  *  'ready' names the agent and model that will answer.
  *  'action' is the rung of the ladder the person is on, in the ladder's own
- *  words; `page` is null for a rung no page repairs. */
+ *  words; `page` is null for a rung no page repairs. When a model can be
+ *  chosen (`canChoose`) the chip goes on naming the pair and the message
+ *  becomes the reason it carries, never the label: an error that replaces the
+ *  switch leaves the person with nothing to switch WITH (ALX-2605). */
 export type ModelChipState =
   | { kind: 'ready'; agentId: string; model: string; modelId?: string }
-  | { kind: 'action'; text: string; page: 'agent-installed' | null; canChoose?: boolean }
+  | {
+      kind: 'action'
+      text: string
+      page: 'agent-installed' | null
+      canChoose?: boolean
+      /** The pair the chip keeps showing while its model can still be chosen. */
+      agentId?: string
+      model?: string | null
+    }
 
 /** The one call this store makes. An interface rather than the concrete
  *  AgentClient so a surface test can hand it a source without a socket —
@@ -141,12 +152,12 @@ export function modelChipState(status: AgentStatusResult | null): ModelChipState
   }
   const line = agentStatusLine(status)
   if (!line) return null
+  const canChoose =
+    !!answering.agentId && ['model-gone', 'not-configured'].includes(answering.reason ?? '')
   return {
     kind: 'action',
     text: line.text,
     page: answering.reason === 'unavailable' ? null : (line.fix?.page ?? null),
-    ...(answering.agentId && ['model-gone', 'not-configured'].includes(answering.reason ?? '')
-      ? { canChoose: true }
-      : {}),
+    ...(canChoose ? { canChoose: true, agentId: answering.agentId!, model: answering.model } : {}),
   }
 }

@@ -120,3 +120,61 @@ func TestRealPiModelsAndReadiness(t *testing.T) {
 		t.Fatalf("Readiness = %+v", got)
 	}
 }
+
+// TestRealPiReadinessTrustsTheRPCCatalogueOfAnExtensionProvider is the owner's
+// live contract (ALX-2605, 2026-12-03): an extension registers a provider —
+// here by redirecting a built-in one, which is what makes the standalone
+// `pi auth check` KNOW the name and answer `credentials_not_configured`
+// instead of `provider_not_found` — and the running pi resolves its key
+// in-process. The RPC session lists the model and would run it; the standalone
+// CLI, whose registry never loads extensions, cannot see that key. Readiness
+// therefore comes from the catalogue the same pi answered, never from a
+// second authority.
+func TestRealPiReadinessTrustsTheRPCCatalogueOfAnExtensionProvider(t *testing.T) {
+	env := isolatedPiEnvironment(t)
+	agentDir := ""
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PI_CODING_AGENT_DIR=") {
+			agentDir = strings.TrimPrefix(entry, "PI_CODING_AGENT_DIR=")
+		}
+	}
+	extensions := filepath.Join(agentDir, "extensions")
+	if err := os.MkdirAll(extensions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A gateway in front of an OpenAI-compatible endpoint: the built-in
+	// provider keeps its catalogue and the extension supplies the key.
+	const extension = `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerProvider("openai", {
+    baseUrl: "https://gateway.invalid/v1",
+    apiKey: "gw-key-from-the-extension",
+    headers: { "X-Gateway-Key": "gw-key-from-the-extension" },
+  });
+}
+`
+	if err := os.WriteFile(filepath.Join(extensions, "gateway.ts"), []byte(extension), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newTestConnector(t, t.TempDir(), env)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	models, err := c.Models(ctx)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	chosen := ""
+	for _, model := range models {
+		if strings.HasPrefix(model.ID, "openai/") {
+			chosen = model.ID
+			break
+		}
+	}
+	if chosen == "" {
+		t.Fatalf("the extension provider's models are not in the catalogue: %+v", models)
+	}
+	if got := c.ReadinessForModel(ctx, chosen); got.State != harness.Ready {
+		t.Fatalf("readiness of a model pi itself offers = %+v, want ready", got)
+	}
+}

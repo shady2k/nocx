@@ -27,7 +27,7 @@ func TestRealPiReadinessUsesDefaultAndChosenModel(t *testing.T) {
 			agentDir = strings.TrimPrefix(entry, "PI_CODING_AGENT_DIR=")
 		}
 	}
-	// Select a configured model's provider explicitly, not an argument-less auth probe.
+	// A configured model is ready by being in the catalogue; the check names it.
 	if got := c.ReadinessForModel(context.Background(), "nocx-test/test-model"); got.State != harness.Ready {
 		t.Fatalf("chosen readiness = %+v", got)
 	}
@@ -51,113 +51,71 @@ func TestReadinessWithoutLoginPathReportsAnEnvironmentFailure(t *testing.T) {
 	}
 }
 
-func TestReadinessAuthUsesPiSentenceAndInvalidCredentials(t *testing.T) {
-	for _, tc := range []struct{ code, sentence, state, expected string }{
-		{"1", "Sign in to the selected provider.", `"model":{"provider":"fixture","id":"selected"}`, "fixture/selected"},
-		{"2", "broken credentials", `"model":{"provider":"fixture","id":"selected"}`, "fixture/selected"},
-		{"1", "No default model.", ``, "fixture/first"},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			dir := t.TempDir()
-			script := `#!/bin/sh
+// TestReadinessIsTheCataloguesAnswer holds the core rule of nocx-js5iq: the
+// model a turn will run on must be one the RPC session itself offers, and the
+// fixture below RECORDS any `pi auth check` launch so a run of this test proves
+// the connector never asked a second authority. `pi auth check` builds its own
+// registry without extensions and answers `credentials_not_configured` for a
+// provider the running pi authenticates in-process (ALX-2605).
+func TestReadinessIsTheCataloguesAnswer(t *testing.T) {
+	const extensionModel = "shady2k-gateway/GigaChat/GigaChat-4-708B-A41"
+	dir := t.TempDir()
+	launches := filepath.Join(dir, "launches")
+	script := `#!/bin/sh
 if [ "$1" = "auth" ]; then
- printf '%s' "$4" > "$MODEL_LOG"
- printf '%s\n' '` + tc.sentence + `'
- exit ` + tc.code + `
+ printf 'auth\n' >> "$LAUNCHES"
+ printf '%s\n' '{"status":"not_ready","provider":"shady2k-gateway","reason":"credentials_not_configured"}'
+ exit 1
 fi
 while IFS= read -r request; do
  case "$request" in
- *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"first"},{"provider":"fixture","id":"selected"}]}}' ;;
- *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{` + tc.state + `}}' ;;
- esac
-done
-`
-			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
-				t.Fatal(err)
-			}
-			modelLog := filepath.Join(dir, "selected-model")
-			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "MODEL_LOG=" + modelLog})
-			got := c.Readiness(context.Background())
-			selected, err := os.ReadFile(modelLog) //nolint:gosec // private test file
-			if err != nil || string(selected) != tc.expected {
-				t.Fatalf("default model selection %q: %v", selected, err)
-			}
-			c.ReadinessForModel(context.Background(), "fixture/first")
-			selected, err = os.ReadFile(modelLog) //nolint:gosec // private test file
-			if err != nil || string(selected) != "fixture/first" {
-				t.Fatalf("chosen model selection %q: %v", selected, err)
-			}
-			if got.State != harness.NotConfigured || !strings.Contains(got.Message, tc.sentence) {
-				t.Fatalf("readiness = %+v", got)
-			}
-			if tc.code == "2" && !strings.Contains(got.Message, "credentials are invalid") {
-				t.Fatalf("invalid readiness = %+v", got)
-			}
-		})
-	}
-}
-
-func TestPiReadinessAuthJSON(t *testing.T) {
-	const extension = "shady2k-gateway/GigaChat/GigaChat-4-708B-A41"
-	for _, tc := range []struct {
-		name, chosen, want string
-		state              harness.ReadinessState
-	}{
-		{"cold agent default from RPC", "", "pi is ready to answer.", harness.Ready},
-		{"extension fallback by provider", extension, "pi is ready to answer.", harness.Ready},
-		{"extension identified on model check", "extension/another", "pi is ready to answer.", harness.Ready},
-		{"builtin missing credentials", "anthropic/claude-sonnet-4-5", "Configure credentials for the selected provider in pi, then check again.", harness.NotConfigured},
-		{"builtin invalid credentials after provider fallback", "builtin/invalid", "pi's credentials are invalid.", harness.NotConfigured},
-		{"builtin expired credentials", "builtin/expired", "pi's credentials have expired.", harness.NotConfigured},
-		{"legacy invalid marker", "legacy/invalid", "pi's credentials are invalid.", harness.NotConfigured},
-		{"legacy unsupported JSON option", "legacy/flag", "pi is ready to answer.", harness.Ready},
-		{"absent model", "extension/absent", "The selected model is not in pi's catalogue: extension/absent", harness.NotConfigured},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			script := `#!/bin/sh
-if [ "$1" = "auth" ]; then
- case "$4" in
- legacy/flag)
-   if [ "$6" = "--json" ]; then printf '%s\n' 'Unknown option: --json' >&2; exit 2; fi
-   exit 0 ;;
- legacy/invalid) printf '%s\n' invalid; exit 2 ;;
- esac
- [ "$5" = "--no-refresh" ] && [ "$6" = "--json" ] || exit 9
- case "$4" in
- shady2k-gateway/GigaChat/GigaChat-4-708B-A41)
-   printf '%s\n' '{"status":"invalid","provider":"shady2k-gateway/GigaChat/GigaChat-4-708B-A41","reason":"invalid_state"}'; exit 2 ;;
- shady2k-gateway)
-   printf '%s\n' '{"status":"not_ready","provider":"shady2k-gateway","reason":"provider_not_found"}'
-   printf '%s\n' 'a diagnostic on stderr' >&2; exit 1 ;;
- extension/another)
-   printf '%s\n' '{"status":"not_ready","provider":"extension","reason":"provider_not_found"}'; exit 1 ;;
- anthropic/claude-sonnet-4-5)
-   printf '%s\n' '{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}'; exit 1 ;;
- builtin/invalid)
-   printf '%s\n' '{"status":"invalid","provider":"builtin","reason":"invalid_state"}'; exit 2 ;;
- builtin)
-   printf '%s\n' '{"status":"invalid","provider":"builtin","reason":"invalid_credentials"}'; exit 2 ;;
- builtin/expired)
-   printf '%s\n' '{"status":"not_ready","provider":"builtin","reason":"expired"}'; exit 1 ;;
- esac
- exit 9
-fi
-while IFS= read -r request; do
- case "$request" in
- *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"anthropic","id":"claude-sonnet-4-5"},{"provider":"shady2k-gateway","id":"GigaChat/GigaChat-4-708B-A41"},{"provider":"extension","id":"another"},{"provider":"builtin","id":"invalid"},{"provider":"builtin","id":"expired"},{"provider":"legacy","id":"invalid"},{"provider":"legacy","id":"flag"}]}}' ;;
+ *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shady2k-gateway","id":"GigaChat/GigaChat-4-708B-A41"}]}}' ;;
  *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"shady2k-gateway","id":"GigaChat/GigaChat-4-708B-A41"}}}' ;;
  esac
 done
 `
-			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
-				t.Fatal(err)
-			}
-			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
-			if got := c.ReadinessForModel(t.Context(), tc.chosen); got.State != tc.state || got.Message != tc.want {
-				t.Fatalf("readiness = %+v, want %s: %s", got, tc.state, tc.want)
-			}
-		})
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
+		t.Fatal(err)
+	}
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "LAUNCHES=" + launches})
+	for _, chosen := range []string{"", extensionModel} {
+		if got := c.ReadinessForModel(t.Context(), chosen); got.State != harness.Ready {
+			t.Fatalf("readiness for %q = %+v, want ready", chosen, got)
+		}
+	}
+	if raw, err := os.ReadFile(launches); err == nil { //nolint:gosec // private test file
+		t.Fatalf("readiness asked a second authority: %s", raw)
+	}
+}
+
+// TestReadinessOfAModelTheCatalogueDoesNotOffer is the negative half: a model
+// pi does not offer stays unavailable, and an explicit selection is reported as
+// not offered so the surface can offer another one instead of calling the
+// person's pi broken.
+func TestReadinessOfAModelTheCatalogueDoesNotOffer(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = "auth" ]; then exit 0; fi
+while IFS= read -r request; do
+ case "$request" in
+ *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"offered"}]}}' ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"offered"}}}' ;;
+ esac
+done
+`
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
+		t.Fatal(err)
+	}
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir})
+	ready, err := c.CheckModel(t.Context(), "fixture/absent")
+	if !errors.Is(err, harness.ErrModelNotOffered) {
+		t.Fatalf("absent model error = %v, want ErrModelNotOffered", err)
+	}
+	if ready.State != harness.NotConfigured || !strings.Contains(ready.Message, "fixture/absent") {
+		t.Fatalf("absent model readiness = %+v", ready)
+	}
+	if got := c.Readiness(t.Context()); got.State != harness.Ready {
+		t.Fatalf("default readiness = %+v, want the offered default", got)
 	}
 }
 
@@ -193,24 +151,19 @@ func TestCloseCancelsAndJoinsWarmup(t *testing.T) {
 	}
 }
 
+// TestReadinessRecoversAfterProviderAndCredentialRepairs keeps the repair loop
+// honest on the new authority: with nothing configured pi's catalogue is empty;
+// once a provider is configured the same read is ready without a manual
+// Refresh, because an empty catalogue is never cached as a fact.
 func TestReadinessRecoversAfterProviderAndCredentialRepairs(t *testing.T) {
 	dir := t.TempDir()
-	repaired := filepath.Join(dir, "repaired")
 	provider := filepath.Join(dir, "provider")
 	script := `#!/bin/sh
-if [ "$1" = auth ]; then
- if [ -f "$REPAIRED" ]; then exit 0; fi
- printf '%s\n' '{"status":"invalid","reason":"credentials_expired"}'
- exit 2
-fi
+models='[]'
+if [ -f "$PROVIDER" ]; then models='[{"provider":"fixture","id":"one"}]'; fi
 while IFS= read -r request; do
  case "$request" in
- *get_available_models*)
-   if [ -f "$PROVIDER" ]; then
-     printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"one"}]}}'
-   else
-     printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[]}}'
-   fi ;;
+ *get_available_models*) printf '{"type":"response","command":"get_available_models","success":true,"data":{"models":%s}}\n' "$models" ;;
  *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"one"}}}' ;;
  esac
 done
@@ -218,21 +171,69 @@ done
 	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // private fixture
 		t.Fatal(err)
 	}
-	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "REPAIRED=" + repaired, "PROVIDER=" + provider})
-	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "PROVIDER=" + provider})
 	if ready := c.Readiness(t.Context()); ready.State != harness.NotConfigured || ready.Message != "Configure a provider in pi, then check again." {
 		t.Fatalf("readiness without a provider = %+v", ready)
 	}
 	if err := os.WriteFile(provider, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ready := c.Readiness(t.Context()); ready.State != harness.NotConfigured || ready.Message != "pi's credentials have expired." {
-		t.Fatalf("first check = %+v", ready)
-	}
-	if err := os.WriteFile(repaired, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
-		t.Fatalf("readiness after repairing credentials = %+v", ready)
+		t.Fatalf("readiness after configuring the provider = %+v", ready)
+	}
+}
+
+// TestAuthenticationFailureAtRequestTimeRetiresTheCatalogue is the other half of
+// "the request is the authority" (ADR-h2r2thr7): readiness is the catalogue, so
+// a key the catalogue cannot see is caught where it bites — the answer — and the
+// failure the person reads is the request's own. What the connector owes that
+// loop is the retirement: after an authentication failure the NEXT readiness read
+// asks pi again instead of repeating the snapshot that let the request through.
+func TestAuthenticationFailureAtRequestTimeRetiresTheCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		reason  string
+		retires bool
+	}{
+		{"authentication_error: invalid x-api-key", true},
+		{"invalid_api_key", true},
+		{"401 Unauthorized", true},
+		{"no api key found for provider shady2k-gateway", true},
+		{"the provider refused the request (500)", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			dir := t.TempDir()
+			launches := filepath.Join(dir, "launches")
+			script := `#!/bin/sh
+printf 'catalogue\n' >> "$LAUNCHES"
+while IFS= read -r request; do
+ case "$request" in
+ *get_available_models*) printf '%s\n' '{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"one"}]}}' ;;
+ *get_state*) printf '%s\n' '{"type":"response","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"one"}}}' ;;
+ esac
+done
+`
+			if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o700); err != nil { //nolint:gosec // executable CLI fixture in private test directory
+				t.Fatal(err)
+			}
+			c := newTestConnector(t, t.TempDir(), []string{"PATH=" + dir, "LAUNCHES=" + launches})
+			if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+				t.Fatalf("readiness = %+v", ready)
+			}
+			c.TurnFailed(t.Context(), tc.reason, false)
+			if ready := c.Readiness(t.Context()); ready.State != harness.Ready {
+				t.Fatalf("readiness after the failed turn = %+v", ready)
+			}
+			raw, err := os.ReadFile(launches) //nolint:gosec // private test file
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if tc.retires {
+				want = 2
+			}
+			if got := strings.Count(string(raw), "catalogue"); got != want {
+				t.Fatalf("catalogue launches = %d, want %d: the snapshot was%s retired", got, want, map[bool]string{true: "", false: " not"}[tc.retires])
+			}
+		})
 	}
 }

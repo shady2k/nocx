@@ -159,7 +159,7 @@ async function removeSnippet(page: Page, title: string): Promise<void> {
   await page
     .getByRole('dialog')
     .filter({ hasText: `Delete "${title}"?` })
-    .getByRole('button', { name: 'OK', exact: true })
+    .getByRole('button', { name: 'Delete', exact: true })
     .click()
   // The record is gone when the LIST says so: the delete control belongs to
   // the row, so a count of zero over every row carrying this exact title is

@@ -1,6 +1,7 @@
 import {
   appReadyForInput,
   expectToast,
+  openControlPlane,
   recordToasts,
   promptReady,
   test,
@@ -8,6 +9,7 @@ import {
   settingsReady,
   switchLanguage,
 } from './harness'
+import { readStand } from './stand'
 
 // Stage 3 close gate (nocx-dej6.3, owner's ru-l10n plan step 10): switching
 // ui.language to Русский re-renders the settings surface without a restart —
@@ -18,13 +20,28 @@ import {
 // regression that renders English reads as an English-string assertion
 // failing, never as a silent pass.
 //
-// The language is a PERSISTED setting on a SHARED stand, so this spec is the
-// one that can poison the rest of its shard: it switches through
-// `switchLanguage`, and the harness puts the window back to English after every
-// test whether this one passes, fails or times out (e2e/harness.ts,
-// `restoreEnglishLanguage`). That is why the restore is not spelled here — a
-// restore inside the body is exactly what a failing assertion skips, which is
-// how one red test turned into twenty-four in the #745 run.
+// Language is a persisted setting on the shared stand. The harness restores
+// English before each test starts, including after a test that left Russian.
+
+test.describe('when the shared stand has Russian saved', () => {
+  test.beforeAll(async () => {
+    const { port, token } = readStand()
+    const wire = await openControlPlane(port, token)
+    try {
+      await wire.call('settings.set', { key: 'ui.language', value: 'ru' })
+    } finally {
+      wire.close()
+    }
+  })
+
+  test('the next test starts in English with just the terminal tab', async ({ page }) => {
+    await page.goto('/')
+    await appReadyForInput(page)
+    const tabs = page.getByRole('tablist', { name: 'Terminal tabs' })
+    await expect(tabs.getByRole('button', { name: 'New tab', exact: true })).toBeVisible()
+    await expect(tabs.getByRole('tab')).toHaveCount(1)
+  })
+})
 
 test('switching the language to Russian re-renders settings in Russian', async ({ page }) => {
   await page.goto('/')
@@ -99,8 +116,7 @@ test('switching the language to Russian re-renders settings in Russian', async (
   )
   await search.fill('')
 
-  // The restore is the harness's; asserting it here too keeps this spec honest
-  // about what a person sees when they switch back.
+  // A person can switch back to English without reloading either.
   await switchLanguage(page, 'en')
   await expect(page.locator('button[data-view="files"]')).toHaveAttribute('aria-label', 'Files')
 })

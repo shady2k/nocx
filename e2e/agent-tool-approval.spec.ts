@@ -203,10 +203,7 @@ test.describe('a proposed tool reaches the approval prompt (nocx-aospw)', () => 
   test('the question and its widths follow the language a person switched to', async ({ page }) => {
     await openApp(page)
 
-    // ── Switch the language through the surface that owns it. The helper is
-    // the harness's, so the way back is the harness's too: `restoreEnglishLanguage`
-    // runs after every test, on the failure path as well, which is what keeps
-    // this persisted setting from reaching the next spec in the shard.
+    // This scenario uses the spec's disposable backend.
     await switchLanguage(page, 'ru')
 
     // ── Back to the terminal, and ask again. Real pi uses this file's
@@ -227,12 +224,5 @@ test.describe('a proposed tool reaches the approval prompt (nocx-aospw)', () => 
     await expect(prompt).toBeVisible({ timeout: 20_000 })
     await expect(prompt).toContainText('один раз')
     await expect(prompt).toContainText('в этом сеансе')
-
-    // Leaving the window English is the harness's job, not this test's: the
-    // afterEach in e2e/harness.ts restores the language after every test,
-    // which is the only version of this that also runs when the assertions
-    // above fail. Nothing here reads an English name while Russian is on
-    // screen — `switchLanguage` drives the rail by `data-item`, the Go section
-    // name, and the option by its endonym.
   })
 })

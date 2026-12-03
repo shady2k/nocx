@@ -921,6 +921,28 @@ func TestFeedRecordsADeliveryFailureAsItsOwnRow(t *testing.T) {
 	}
 }
 
+func TestFeedOwnsRetainedNotificationSegments(t *testing.T) {
+	f := newFailureFeed(t)
+	ev := failedEvent()
+	ev.BodySegments = []Segment{{
+		Key: "notify.delivery.failed.body", Params: map[string]string{"channel": "banner"},
+	}}
+	f.Add(ev)
+	ev.BodySegments[0].Params["channel"] = "changed by caller"
+
+	first := f.Snapshot().Occurrences[0].Event.BodySegments
+	if got := first[0].Params["channel"]; got != "banner" {
+		t.Fatalf("retained channel = %q after the caller changed the event", got)
+	}
+	first[0].Key = "changed by snapshot reader"
+	first[0].Params["channel"] = "changed by snapshot reader"
+
+	next := f.Snapshot().Occurrences[0].Event.BodySegments
+	if next[0].Key != "notify.delivery.failed.body" || next[0].Params["channel"] != "banner" {
+		t.Errorf("retained segment = %+v after the reader changed its snapshot", next[0])
+	}
+}
+
 // TestFeedCollapsesARunOfDeliveryFailures: a sink that is broken rather than
 // unlucky fails every delivery, and the failures compact into one counted row
 // like any other run. Collapse is what keeps a broken channel from being a

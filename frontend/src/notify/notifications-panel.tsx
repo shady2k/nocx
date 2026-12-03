@@ -44,11 +44,29 @@ import { Select } from '../ui/select'
 import type { BadgeTone } from '../ui/badge'
 import type { FeedStore } from './feed-store'
 import type { Kind, NotifyCatalogue } from '../generated/notify.catalogue'
-import type { NotifyFeedRead } from '../generated/notify.feed.read'
-import { t, tPlural } from '../i18n/locale-model'
+import type { NotifyFeedRead, Segment } from '../generated/notify.feed.read'
+import { hasTranslation, t, tPlural } from '../i18n/locale-model'
 
 type Occurrence = NotifyFeedRead['occurrences'][number]
 type RunMember = Occurrence['run'][number]
+
+// Resolve on render so a retained row follows the window's current language.
+// An older peer can omit the arrays. An unknown key makes the whole sentence
+// fall back to its raw copy so partial translations never surface.
+function segmentText(segments: readonly Segment[] | undefined, raw: string): string {
+  if (!segments?.length) return raw
+
+  let text = ''
+  for (const segment of segments) {
+    if ('text' in segment) {
+      text += segment.text
+    } else {
+      if (!hasTranslation(segment.key)) return raw
+      text += t(segment.key, undefined, segment.params)
+    }
+  }
+  return text
+}
 
 /** Level maps onto the kit's tone vocabulary. info is neutral, not "info":
  *  an ordinary completion is not an advisory, and toning every row blue is
@@ -377,14 +395,21 @@ export function NotificationsPanel(props: NotificationsPanelProps) {
                   return (
                     <RecordRow
                       density="dense"
-                      title={o.count > 1 ? `${o.title} ×${o.count}` : o.title}
+                      title={
+                        o.count > 1
+                          ? `${segmentText(o.titleSegments, o.title)} ×${o.count}`
+                          : segmentText(o.titleSegments, o.title)
+                      }
                       kind={{
                         label: kindLabel(o.kind, catalogue()),
                         description: kindDescription(o.kind, catalogue()),
                         tone: toneOf(o.level),
                       }}
-                      meta={metaLine(o.host, live() ? formatWhen(o.at) : 'session closed')}
-                      detail={o.body === '' ? undefined : o.body}
+                      meta={metaLine(
+                        o.host,
+                        live() ? formatWhen(o.at) : t('notify.session.closed', 'session closed'),
+                      )}
+                      detail={segmentText(o.bodySegments, o.body) || undefined}
                       selected={!o.read}
                       // A ROW WITH NO LIVE SESSION OFFERS NOTHING, and that is
                       // decided rather than unfinished (nocx-4ii6g). The two
@@ -453,14 +478,16 @@ function Run(props: { occurrence: Occurrence }) {
       class="notifications-panel__run"
       role="list"
       aria-label={
-        t('notify.chrome.occurrences.aria', 'Occurrences of') + ' ' + props.occurrence.title
+        t('notify.chrome.occurrences.aria', 'Occurrences of') +
+        ' ' +
+        segmentText(props.occurrence.titleSegments, props.occurrence.title)
       }
     >
       <For each={props.occurrence.run}>
         {(member: RunMember) => (
           <RecordRow
             density="dense"
-            title={member.title}
+            title={segmentText(member.titleSegments, member.title)}
             meta={formatWhen(member.at)}
             selected={!member.read}
             actions={<></>}

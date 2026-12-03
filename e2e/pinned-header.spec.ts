@@ -745,7 +745,8 @@ test.describe('a tall block keeps its own header at the top of the pane', () => 
     // that changed -- no scroll, no scroller resize. A per-trigger check had
     // no path here, so an oversized header stayed pinned (and a newly compact
     // one stayed unpinned). The decision has to follow the header's own size.
-    await page.setViewportSize({ width: 900, height: 640 })
+    const viewport = { width: 900, height: 640 }
+    await page.setViewportSize(viewport)
     await page.goto('/')
     await promptReady(page)
     const words = Array.from({ length: 40 }, (_, i) => `word-${String(i + 1).padStart(2, '0')}`)
@@ -756,13 +757,24 @@ test.describe('a tall block keeps its own header at the top of the pane', () => 
     await promptReady(page)
     await outputReady(page, command, 'word-40')
 
+    // Fit the pane to the measured system-font header before pinning it.
+    // The same width can wrap to a different line count on another runner.
     const rest = await read(page)
-    const block = blockOf(rest, command)
-    // THE PREMISE: at the shipped font this header is compact and it pins.
-    expect(block.header!.height, 'the header is compact at the shipped font').toBeLessThanOrEqual(
-      rest.clientHeight / 3,
-    )
-    await scrollTo(page, block.top + 20)
+    const compactPaneHeight = Math.ceil(3 * blockOf(rest, command).header!.height) + 3
+    await page.setViewportSize({
+      ...viewport,
+      height: viewport.height + compactPaneHeight - rest.clientHeight,
+    })
+    await expect
+      .poll(
+        async () => {
+          const reading = await read(page)
+          return reading.clientHeight - 3 * blockOf(reading, command).header!.height
+        },
+        { message: 'the header is compact at the shipped font' },
+      )
+      .toBeGreaterThanOrEqual(0)
+    await scrollTo(page, blockOf(await read(page), command).top + 20)
     await expect
       .poll(async () => blockOf(await read(page), command).header?.top ?? null, { timeout: 5_000 })
       .toBeCloseTo(0, 0)
@@ -774,9 +786,7 @@ test.describe('a tall block keeps its own header at the top of the pane', () => 
     )
 
     try {
-      // THE SETTING, AS SETTINGS WRITES IT. Nordwand Mono is wider: at this
-      // pane the same command's header goes from 140px to 160–180px (the
-      // engines round the face differently) against a ~150px third here.
+      // Nordwand Mono wraps the command onto more lines at the same width.
       const info = await resolveBackend(page)
       await rpc(page, info, 'settings.set', {
         key: 'terminal.fontFamily',

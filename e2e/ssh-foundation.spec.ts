@@ -1209,11 +1209,16 @@ async function c14RoundTrip(page: Page, marker: string): Promise<void> {
   await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: 30_000 })
 }
 
-for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as const) {
+for (const [reason, reasonText, locale = 'en'] of [
+  ...plainC14,
+  ['host-key-changed', '', 'en'],
+  ['host-key-changed', '', 'ru'],
+] as const) {
   const changedKey = reason === 'host-key-changed'
+  const russian = locale === 'ru'
   standalone(
     changedKey
-      ? 'a changed key requires the plain SSH action and blocks sign-in on the plain carrier (C14)'
+      ? `a changed key requires the plain SSH action and blocks sign-in on the plain carrier (C14${russian ? ', Russian' : ''})`
       : `a host requiring ${reason} opens a working plain SSH terminal (C14)`,
     async ({ browser }, testInfo) => {
       standalone.setTimeout(120_000)
@@ -1231,6 +1236,7 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
       let jump: SshdFixture | null = null
       try {
         const endpoint = await backend.start()
+        if (russian) await ask(endpoint, 'settings.set', { key: 'ui.language', value: locale })
         const sshDir = path.join(backend.isolatedHome, '.ssh')
         const hosts = path.join(sshDir, 'known_hosts')
         const configPath = path.join(sshDir, 'config')
@@ -1322,11 +1328,15 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
         await startConnection(page, name)
         await expect(page.locator(TAB)).toHaveCount(2)
         const head = page.locator(HEAD)
-        const openPlain = head.getByRole('button', { name: 'Open with plain ssh' })
+        const openPlain = head.getByRole('button', {
+          name: russian ? 'Открыть через системный SSH' : 'Open with plain ssh',
+        })
 
         if (changedKey) {
           await expect(head).toHaveAttribute('data-state', 'failed', { timeout: 45_000 })
-          await expect(head).toContainText(HOST_KEY_CHANGED)
+          await expect(head).toContainText(
+            russian ? 'ключ хоста изменился, вход с новым ключом заблокирован' : HOST_KEY_CHANGED,
+          )
           await expect(openPlain).toBeEnabled()
           await expect.poll(() => failedHandshakes(fixture)).toBe(1)
           expect(acceptedConnections(fixture)).toBe(1)
@@ -1334,9 +1344,15 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
           expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(0)
           expect(observations.filter((f) => f.includes('"state":"plain"'))).toHaveLength(0)
 
-          const hostKeyDialog = page.getByRole('dialog', { name: 'Host key changed' })
-          await hostKeyDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+          const hostKeyDialog = page.getByRole('dialog', {
+            name: russian ? 'Ключ хоста изменился' : 'Host key changed',
+          })
+          await hostKeyDialog
+            .getByRole('button', { name: russian ? 'Отмена' : 'Cancel', exact: true })
+            .click()
           await expect(hostKeyDialog).toBeHidden()
+          await expect(head).toHaveCount(1)
+          await expect(page.locator(`${PANE} .ui-status-card`)).toHaveCount(0)
           await openPlain.click()
           // OpenSSH may exit before the renderer paints the intermediate
           // state. The notification still records the selected carrier.
@@ -1352,7 +1368,9 @@ for (const [reason, reasonText] of [...plainC14, ['host-key-changed', '']] as co
           expect(sent.filter((f) => f.includes('"action":"open-plain"'))).toHaveLength(1)
           expect(authAttempts(fixture), 'OpenSSH must stop before user authentication').toBe(0)
           expect(authenticatedConnections(fixture)).toBe(0)
-          await expect(head).toContainText('System SSH exited with status 255')
+          await expect(head).toContainText(
+            russian ? 'Системный SSH завершился с кодом 255' : 'System SSH exited with status 255',
+          )
           await expect(page.locator(TAB)).toHaveCount(2)
           expect(readFileSync(hosts, 'utf8')).toBe(`${fixture.knownHosts}\n`)
         } else {

@@ -6,6 +6,7 @@ import {
   RestartWindow,
 } from '../bindings/github.com/shady2k/nocx/wailsapp'
 import { showToast, updateToast, dismissToast, type ToastOptions } from './ui/toast'
+import { confirmLabels } from './i18n/kit-labels'
 import { showConfirm } from './ui/dialog'
 import { log } from './log'
 import { updateFailureMessage } from './update-failure'
@@ -406,8 +407,10 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
               'update.confirm.sessionsMayEnd',
               'Open terminal sessions may end when nocx restarts to apply this update.',
             ),
-        t('update.confirm.install', 'Install update'),
-        t('update.confirm.cancel', 'Cancel'),
+        confirmLabels(
+          t('update.confirm.install', 'Install update'),
+          t('update.confirm.cancel', 'Cancel'),
+        ),
       ).finally(() => {
         confirming = false
       })

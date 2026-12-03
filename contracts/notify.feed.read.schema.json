@@ -36,6 +36,8 @@
         "at",
         "title",
         "body",
+        "titleSegments",
+        "bodySegments",
         "kind",
         "level",
         "count",
@@ -59,6 +61,16 @@
         "body": {
           "description": "Untrusted presentation data, same guarantees as title. Empty when the source had none.",
           "type": "string"
+        },
+        "titleSegments": {
+          "description": "The title as an ordered list of catalogue segments, for a sentence nocx composed. The renderer joins the translated segments in order; an empty list means the raw title is the whole sentence.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/segment" }
+        },
+        "bodySegments": {
+          "description": "The body as an ordered list of catalogue segments, same rules as titleSegments.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/segment" }
         },
         "kind": {
           "description": "The event kind, stamped by the source adapter from the method invoked — never carried on the wire inbound.",
@@ -114,7 +126,7 @@
       "description": "One constituent of a collapsed row. It carries an instant because an expansion whose rows share one timestamp is not worth opening, a title because a run's titles differ (which is why the row keeps the newest one), and its own read flag because each constituent keeps its own unread mark: marking the feed read marks the row and every member it holds, and a later join clears only the ROW's mark.\n\nIt deliberately carries no trust, no level and no body. The row owns severity and detail; a member that could disagree with its row would be a second answer to one question.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "at", "title", "read"],
+      "required": ["id", "at", "title", "titleSegments", "read"],
       "properties": {
         "id": {
           "description": "This constituent's own identity, minted by the feed on the add that created it — distinct from the row's id, which the join does not take.",
@@ -128,11 +140,41 @@
           "description": "The title this constituent arrived with. Untrusted presentation data (ADR-0047 §2.3), same guarantees as the row's: rendered as text, never as markup.",
           "type": "string"
         },
+        "titleSegments": {
+          "description": "Ordered catalogue segments of this constituent's own title. An empty array means the raw title is the whole text.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/segment" }
+        },
         "read": {
           "description": "True once the user marked the feed read while this constituent was held. A join into the row does NOT clear it — it was seen and the new arrival was not, and that difference is the whole reason an expansion shows individual marks.",
           "type": "boolean"
         }
       }
+    },
+    "segment": {
+      "description": "One piece of a composed sentence. A keyed segment names a catalogue entry and its scalar params, which are data (a count, a channel id), never display text. A text segment is verbatim, untranslated text: a program's own words or backend error prose.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key"],
+          "properties": {
+            "key": { "type": "string" },
+            "params": {
+              "type": "object",
+              "additionalProperties": { "type": ["string", "number"] }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string" }
+          }
+        }
+      ]
     },
     "dropped": {
       "type": "object",

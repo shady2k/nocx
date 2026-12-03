@@ -36,6 +36,7 @@ import {
 import { ToastHost } from './ui/toast'
 import type { PortsStatusResult } from './generated/ports.status'
 import type { TunnelOpenResult } from './generated/tunnel.open'
+import { toastHostLabels } from './i18n/kit-labels'
 
 afterEach(() => {
   cleanup()
@@ -134,7 +135,7 @@ function mountPanel(
   const filter = createPortsFilterControl()
   render(() => (
     <>
-      <ToastHost />
+      <ToastHost labels={toastHostLabels()} />
       <PortsPanel
         paneId={pid}
         // The suite's subject is the hand-typed-host empty state; the axis

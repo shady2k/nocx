@@ -91,6 +91,62 @@ func TestNotifyFeedRead_OverTheWireConformsToContract(t *testing.T) {
 	validateJSON(t, schema, envelope.Result, "notify.feed.read result")
 }
 
+func TestNotifyFeedRead_OverTheWireCarriesDeliverySegments(t *testing.T) {
+	feed := newTestFeed(t)
+	feed.RecordDeliveryFailure(notify.Event{
+		SessionID: "s1", Title: "Build A", Kind: notify.KindSessionEnded,
+	}, notify.ChannelBanner, errors.New("permission denied"))
+	feed.RecordDeliveryFailure(notify.Event{
+		SessionID: "s1", Title: "Build B", Kind: notify.KindSessionEnded,
+	}, notify.ChannelBanner, errors.New("permission denied"))
+
+	_, conn := newNotifyFeedWS(t, feed)
+	raw := rawFeedRead(t, conn, 1)
+	validateJSON(t, loadSchema(t, "notify.feed.read.schema.json"), raw, "notify.feed.read result")
+
+	var result struct {
+		Occurrences []struct {
+			Title         string           `json:"title"`
+			Body          string           `json:"body"`
+			TitleSegments []map[string]any `json:"titleSegments"`
+			BodySegments  []map[string]any `json:"bodySegments"`
+			Run           []struct {
+				TitleSegments []map[string]any `json:"titleSegments"`
+			} `json:"run"`
+		} `json:"occurrences"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Occurrences) != 1 {
+		t.Fatalf("occurrences = %d, want one delivery failure", len(result.Occurrences))
+	}
+	row := result.Occurrences[0]
+	if row.Title != "Not delivered: Build B" || row.Body != "banner could not deliver it: permission denied" {
+		t.Errorf("fallback copy = %q / %q", row.Title, row.Body)
+	}
+	wantTitle := func(title string) []map[string]any {
+		return []map[string]any{
+			{"key": "notify.delivery.failed.title"},
+			{"key": "notify.delivery.failed.titleSeparator"},
+			{"text": title},
+		}
+	}
+	wantBody := []map[string]any{
+		{"key": "notify.column.banner.label"},
+		{"key": "notify.delivery.failed.body"},
+		{"key": "notify.delivery.failed.causeSeparator"},
+		{"text": "permission denied"},
+	}
+	if !reflect.DeepEqual(row.TitleSegments, wantTitle("Build B")) || !reflect.DeepEqual(row.BodySegments, wantBody) {
+		t.Errorf("segments = %+v / %+v, want %+v / %+v", row.TitleSegments, row.BodySegments, wantTitle("Build B"), wantBody)
+	}
+	if len(row.Run) != 2 || !reflect.DeepEqual(row.Run[0].TitleSegments, wantTitle("Build B")) ||
+		!reflect.DeepEqual(row.Run[1].TitleSegments, wantTitle("Build A")) {
+		t.Errorf("run segments = %+v, want each member's own title, newest first", row.Run)
+	}
+}
+
 // The mark is authoritative: the result carries the revision the renderer
 // applies directly, and the feed the NEXT read returns has no unread rows
 // left. A schema-shaped answer that marked nothing would satisfy the
@@ -164,11 +220,12 @@ func TestNotifyFeedRead_CarriesTheFeedsOwnValues(t *testing.T) {
 	}
 	want := feedOccurrenceDTO{
 		ID: string(id), At: o.At, Title: "deploy failed", Body: "exit status 1",
+		TitleSegments: []feedSegmentDTO{}, BodySegments: []feedSegmentDTO{},
 		Kind: "session.ended", Level: "warning", Count: 2, Read: false,
 		BackendID: "local", SessionID: "s1", Host: "prod-1",
 		Run: []feedRunMemberDTO{
-			{ID: o.Run[0].ID, At: o.Run[0].At, Title: "deploy failed", Read: false},
-			{ID: o.Run[1].ID, At: o.Run[1].At, Title: "deploy failed", Read: false},
+			{ID: o.Run[0].ID, At: o.Run[0].At, Title: "deploy failed", TitleSegments: []feedSegmentDTO{}, Read: false},
+			{ID: o.Run[1].ID, At: o.Run[1].At, Title: "deploy failed", TitleSegments: []feedSegmentDTO{}, Read: false},
 		},
 		RunDropped: 0,
 	}
@@ -271,7 +328,7 @@ func TestNotifyFeedRead_OverTheWireCarriesTheRunTail(t *testing.T) {
 	}
 }
 
-// A member carries exactly four keys. No trust, no level and no body: the ROW
+// A member carries only its identity, instant, title and read state. The ROW
 // owns severity and detail, and a member that could disagree with its row
 // would be a second answer to one question. Read off the raw bytes, because
 // `additionalProperties: false` in the schema and the absence of a struct
@@ -300,7 +357,7 @@ func TestNotifyFeedRead_AMemberCarriesNoSeverityAndNoDetail(t *testing.T) {
 		t.Fatalf("run = %v, want the fresh row holding itself", row["run"])
 	}
 	member, _ := members[0].(map[string]any)
-	want := map[string]bool{"id": true, "at": true, "title": true, "read": true}
+	want := map[string]bool{"id": true, "at": true, "title": true, "titleSegments": true, "read": true}
 	for key := range member {
 		if !want[key] {
 			t.Errorf("a member carries %q; the row owns severity and detail, and a member that could disagree with its row would be a second answer to one question", key)

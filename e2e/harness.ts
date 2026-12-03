@@ -125,39 +125,7 @@ export async function settingsReady(page: Page): Promise<void> {
   })
 }
 
-/**
- * The interface has ONE language, the stand is SHARED, and every helper above
- * finds its controls by their ENGLISH names — `settingsReady` waits for
- * "Settings sections", the activity bar for "Activity bar", the quick connect
- * for "Local shell". So a spec that switches the interface to Russian and
- * leaves it there does not fail alone: every later spec in that shard reads
- * Russian where it expects English and fails for a reason that has nothing to
- * do with what it measures. Measured on the #745 run: one spec failed at its
- * own assertion, and twenty-four in chromium-2 and eighteen in webkit-1 failed
- * behind it (`proof-matrix`, `sidebar`, `tabs`, `notes`,
- * `renderer-memory-soak` waiting for `[aria-label="Close tab"]`,
- * `shell-startup-visibility` reading «Локальная оболочка`).
- *
- * TWO HALVES, and both are here rather than in the specs:
- *
- *   - `switchLanguage` is the only way a spec changes the language. It says
- *     what it does in the language-free vocabulary the product keeps — the
- *     settings rail's `data-item` is the Go section name, and the option labels
- *     are the catalogue's endonyms («English», «Русский»), the same in both
- *     catalogues — and it waits for the interface to actually be speaking the
- *     language asked for.
- *   - `restoreEnglishLanguage` runs after EVERY test through the module-level
- *     hook below, on the failure path too (which is the point: the spec that
- *     poisoned a shard failed at its own assertion, so nothing inside its body
- *     was going to put the language back). It reads the locale the renderer
- *     itself caches on every reconcile, so a test that never touched the
- *     language pays one `page.evaluate` and a test that did is put back whether
- *     it passed, failed, or timed out.
- *
- * A spec that needs another language is therefore a normal spec: it calls
- * `switchLanguage(page, 'ru')`, reads what it came for, and the harness owns
- * the promise that the next spec starts in English.
- */
+/** Change the language through Settings and wait for the translated interface. */
 export async function switchLanguage(page: Page, locale: 'en' | 'ru'): Promise<void> {
   if ((await activeLocale(page)) !== locale) {
     await page.keyboard.press('Escape')
@@ -188,26 +156,6 @@ async function activeLocale(page: Page): Promise<string | null> {
     return null
   }
 }
-
-/**
- * Put the interface back to English if this test left it elsewhere.
- *
- * Deliberately unconditional at the call site (the hook below runs it for every
- * test) and free for the overwhelming majority: the probe is one evaluate, and
- * the switch happens only when the answer is not English.
- */
-export async function restoreEnglishLanguage(page: Page): Promise<void> {
-  if (page.isClosed()) return
-  const locale = await activeLocale(page)
-  if (locale === null || locale === 'en') return
-  await switchLanguage(page, 'en')
-}
-
-// Registered at the module every spec imports, like the file-root cleanup
-// below: a spec cannot forget it, and it runs on the failure path.
-base.afterEach(async ({ page }) => {
-  await restoreEnglishLanguage(page)
-})
 
 /**
  * Click into the active pane's prompt editor.
@@ -646,6 +594,15 @@ async function resetStand(): Promise<void> {
   const stand = readStand()
   const wire = await openControlPlane(stand.port, stand.token)
   try {
+    // Locale outlives the browser page. Reset it before the next renderer
+    // opens, even if the previous test failed or closed its page in Russian.
+    const settings = (await wire.call('settings.getSnapshot', {})) as {
+      values: Record<string, unknown>
+    }
+    if (settings.values['ui.language'] !== 'en') {
+      await wire.call('settings.reset', { key: 'ui.language' })
+    }
+
     const layout = (await wire.call('layout.read', {})) as { panes: { id: string }[] }
     for (const pane of layout.panes) {
       await wire.call('panes.close', {

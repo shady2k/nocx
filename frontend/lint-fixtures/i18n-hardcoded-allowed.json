@@ -11,40 +11,112 @@
   ],
   "violations": [
     {
-      "file": "src/api/api-test-fixtures.ts",
-      "context": "prop:placeholder",
-      "snippet": "‹API_TOKEN›",
-      "reason": "example value — the fixture placeholder a person replaces with their own token"
+      "file": "src/about-section.tsx",
+      "context": "jsx-text",
+      "snippet": "nocx",
+      "reason": "the product's brand name"
     },
     {
-      "file": "src/api/timing-bar.tsx",
+      "file": "src/agent-approval-prompt.tsx",
+      "context": "prop:name",
+      "snippet": "path",
+      "reason": "the command fact key for the script path, displayed verbatim in the monospaced key column"
+    },
+    {
+      "file": "src/agent-approval-prompt.tsx",
+      "context": "prop:name",
+      "snippet": "verb",
+      "reason": "the command fact key for the shell invocation verb, displayed verbatim in the monospaced key column"
+    },
+    {
+      "file": "src/connections.tsx",
+      "context": "attr:placeholder",
+      "snippet": "127.0.0.1",
+      "reason": "example loopback bind address"
+    },
+    {
+      "file": "src/connections.tsx",
+      "context": "attr:placeholder",
+      "snippet": "host:port",
+      "reason": "example destination in host-and-port notation"
+    },
+    {
+      "file": "src/environment-commands.ts",
       "context": "prop:label",
-      "snippet": "connect",
-      "reason": "technical term — the timing phase's own protocol name"
+      "snippet": "nix-shell",
+      "reason": "the command's executable name"
     },
     {
-      "file": "src/api/timing-bar.tsx",
+      "file": "src/environment-commands.ts",
       "context": "prop:label",
-      "snippet": "resolve",
-      "reason": "technical term — the timing phase's own protocol name"
+      "snippet": "root",
+      "reason": "the Unix account name shown when entering a root shell"
     },
     {
-      "file": "src/api/timing-bar.tsx",
+      "file": "src/environment-commands.ts",
       "context": "prop:label",
-      "snippet": "tls",
-      "reason": "technical term — the protocol's own name"
-    },
-    {
-      "file": "src/assistant-permissions-section.tsx",
-      "context": "attr:title",
-      "snippet": "?",
-      "reason": "the trailing question mark of a composed question title; the words come from t(), the punctuation is the template literal static (same shape as the secrets name-composites)"
+      "snippet": "screen",
+      "reason": "the command's executable name"
     },
     {
       "file": "src/environment-commands.ts",
       "context": "prop:label",
       "snippet": "su",
-      "reason": "technical term — the shell command's own name"
+      "reason": "the command's executable name"
+    },
+    {
+      "file": "src/environment-commands.ts",
+      "context": "prop:label",
+      "snippet": "tmux",
+      "reason": "the command's executable name"
+    },
+    {
+      "file": "src/password-editor.tsx",
+      "context": "attr:label",
+      "snippet": "0–9",
+      "reason": "the digit range used by the password generator"
+    },
+    {
+      "file": "src/password-editor.tsx",
+      "context": "attr:label",
+      "snippet": "A–Z",
+      "reason": "the character range used by the password generator"
+    },
+    {
+      "file": "src/password-editor.tsx",
+      "context": "attr:label",
+      "snippet": "a–z",
+      "reason": "the character range used by the password generator"
+    },
+    {
+      "file": "src/pets/preview.tsx",
+      "context": "jsx-text",
+      "snippet": "exit 1",
+      "reason": "sample exit status in the simulated terminal transcript"
+    },
+    {
+      "file": "src/pets/preview.tsx",
+      "context": "jsx-text",
+      "snippet": "go build ./...",
+      "reason": "sample shell command in the simulated terminal transcript"
+    },
+    {
+      "file": "src/pets/preview.tsx",
+      "context": "jsx-text",
+      "snippet": "go test ./internal/...",
+      "reason": "sample shell command in the simulated terminal transcript"
+    },
+    {
+      "file": "src/pets/preview.tsx",
+      "context": "jsx-text",
+      "snippet": "ok",
+      "reason": "sample command output in the simulated terminal transcript"
+    },
+    {
+      "file": "src/pets/preview.tsx",
+      "context": "jsx-text",
+      "snippet": "~/nocx",
+      "reason": "sample working directory in the simulated terminal transcript"
     },
     {
       "file": "src/scrollback/blocks.ts",
@@ -57,41 +129,6 @@
       "context": "dom:textContent",
       "snippet": "M",
       "reason": "a measured glyph — the character cell-fit measures, never read as copy"
-    },
-    {
-      "file": "src/secrets.tsx",
-      "line": 767,
-      "context": "attr:title",
-      "snippet": "\"\"",
-      "reason": "straight quotes around the secret name in the Replace dialog title composite — punctuation only"
-    },
-    {
-      "file": "src/secrets.tsx",
-      "line": 352,
-      "context": "prop:message",
-      "snippet": "\"\"",
-      "reason": "straight quotes around the user-typed secret name in the Added toast composite — punctuation only, the words ride the secrets.add.* keys (same shape as the baselined connections.tsx composites)"
-    },
-    {
-      "file": "src/secrets.tsx",
-      "line": 396,
-      "context": "prop:message",
-      "snippet": "\"\"",
-      "reason": "straight quotes around the secret name in the Replaced toast composite — punctuation only"
-    },
-    {
-      "file": "src/secrets.tsx",
-      "line": 426,
-      "context": "prop:message",
-      "snippet": "\"\"",
-      "reason": "straight quotes around the new name in the Renamed toast composite — punctuation only"
-    },
-    {
-      "file": "src/secrets.tsx",
-      "line": 481,
-      "context": "prop:message",
-      "snippet": "\"\"",
-      "reason": "straight quotes around the secret name in the Deleted toast composite — punctuation only"
     }
   ]
 }

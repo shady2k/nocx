@@ -250,7 +250,7 @@ import { devicePxToCssPx, displayDpr } from './painter/committed-metric'
 import { measureNaturalAdvance, measureNaturalLineHeight } from './scrollback/cell-metric'
 import { gridRows } from './scrollback/cell-metric'
 import { t } from './i18n/locale-model'
-import { blockReceiptLabels } from './i18n/kit-labels'
+import { blockReceiptLabels, completionDropdownLabels, confirmLabels } from './i18n/kit-labels'
 
 // ── The pane's screen-plane test seam (nocx-zg3k3.2.8) ─────────────────────
 // An e2e spec reads the ACTIVE pane's cell model through
@@ -4350,6 +4350,7 @@ export class TerminalContent extends BasePaneContent {
         dropdown: new CompletionDropdown({
           onHover: (index) => this.completion?.select(index),
           onPick: (index) => this.completion?.acceptIndex(index),
+          labels: completionDropdownLabels(),
         }),
         env: () => ({
           isLocal: !this.sshOpts && this._typedSSH === null,
@@ -5667,7 +5668,10 @@ export class TerminalContent extends BasePaneContent {
           return
         }
         if (text.includes('\n') && this._bufferType === 'normal') {
-          const confirmed = await showConfirm('Paste multi-line text?', 'Paste', 'Cancel')
+          const confirmed = await showConfirm(
+            t('ui.confirm.pasteMultiline', 'Paste multi-line text?'),
+            confirmLabels(t('ui.confirm.paste', 'Paste'), t('ui.confirm.cancel', 'Cancel')),
+          )
           if (!confirmed) return
         }
         this.onSessionIntent({ kind: 'paste', payload: text })
@@ -6165,10 +6169,12 @@ export class TerminalContent extends BasePaneContent {
         : t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
             n: offer.endsShells,
           }),
-      switching
-        ? t('connection.switchToBlocks', 'Switch to blocks')
-        : t('connection.reconnect', 'Reconnect'),
-      t('connection.cancel', 'Cancel'),
+      confirmLabels(
+        switching
+          ? t('connection.switchToBlocks', 'Switch to blocks')
+          : t('connection.reconnect', 'Reconnect'),
+        t('connection.cancel', 'Cancel'),
+      ),
     )
     if (!proceed) return false
     const standing = this._connectionStore.offer()
@@ -7144,7 +7150,10 @@ export class TerminalContent extends BasePaneContent {
       log.warn('nocx: session input stalled', { sid: session.sessionId })
       showToast({
         level: 'danger',
-        message: 'This connection has stopped accepting input — keystrokes are being dropped.',
+        message: t(
+          'terminal.input.stopped',
+          'This connection has stopped accepting input — keystrokes are being dropped.',
+        ),
       })
     })
     session.onReset(() => {
@@ -9469,7 +9478,7 @@ export class TerminalContent extends BasePaneContent {
     // SEVERED (ADR-0024 §4): the integrate/retry actions are deleted with
     // the in-band tier; the surviving editor-presentation actions both
     // restore the editor presentation.
-    this.editor.setRecoveryAction(action.label, () => this._restoreEditor())
+    this.editor.setRecoveryAction(t(action.labelKey), () => this._restoreEditor())
   }
   private _restoreEditor(): void {
     this.nativeMode = false
@@ -9692,7 +9701,10 @@ export class TerminalContent extends BasePaneContent {
       return {
         kind: 'speak',
         reason: 'native-mode',
-        message: 'Native input is active — enable command editor to ask the assistant.',
+        message: t(
+          'terminal.assistant.nativeInput',
+          'Native input is active — enable command editor to ask the assistant.',
+        ),
       }
     }
     const targets = this.inputTargets
@@ -9701,7 +9713,7 @@ export class TerminalContent extends BasePaneContent {
       return {
         kind: 'speak',
         reason: 'missing-assistant-target',
-        message: 'This pane has no assistant.',
+        message: t('terminal.noAssistant', 'This pane has no assistant.'),
       }
     }
     const frameHost = this.scrollback?.terminalLiveContainer
@@ -10005,8 +10017,11 @@ export class TerminalContent extends BasePaneContent {
         () =>
           IconButton({
             size: 'xs',
-            ariaLabel: 'Close the assistant and return to the program',
-            title: 'Close the assistant (Esc)',
+            ariaLabel: t(
+              'terminal.assistant.closeAria',
+              'Close the assistant and return to the program',
+            ),
+            title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
             onClick: () => {
               this.stopCurrentSummonedAnswerAndDismiss()
             },
@@ -10116,7 +10131,10 @@ export class TerminalContent extends BasePaneContent {
         ResizeHandle({
           orientation: 'horizontal',
           pane: 'after',
-          ariaLabel: 'Resize the assistant against the frozen screen',
+          ariaLabel: t(
+            'terminal.assistant.resizeAria',
+            'Resize the assistant against the frozen screen',
+          ),
           get value() {
             return height()
           },
@@ -10517,8 +10535,10 @@ export class TerminalContent extends BasePaneContent {
     if (next === 'shell' && this._summoned) {
       showToast({
         level: 'warning',
-        message:
+        message: t(
+          'terminal.assistant.runningBlocked',
           'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
+        ),
       })
       return
     }
@@ -10674,7 +10694,10 @@ export class TerminalContent extends BasePaneContent {
         })
         showToast({
           level: 'danger',
-          message: 'The command could not be reached, so it may still be running.',
+          message: t(
+            'terminal.stop.unreached',
+            'The command could not be reached, so it may still be running.',
+          ),
         })
       },
     )
@@ -13564,7 +13587,11 @@ export class TerminalContent extends BasePaneContent {
         if (res.partial) {
           showToast({
             level: 'warning',
-            message: `"${res.name}" saved, but the history rewrite is still owed — retry to finish it.`,
+            message: t(
+              'terminal.secrets.savedPartial',
+              '{name} saved, but the history rewrite is still owed — retry to finish it.',
+              { name: `"${res.name}"` },
+            ),
           })
           receipt.markFailed(
             row.captureId,
@@ -13572,7 +13599,12 @@ export class TerminalContent extends BasePaneContent {
           )
           continue
         }
-        showToast({ level: 'success', message: `Stored "${res.name}" in the vault.` })
+        showToast({
+          level: 'success',
+          message: t('terminal.secrets.storedName', 'Stored {name} in the vault.', {
+            name: `"${res.name}"`,
+          }),
+        })
         if (receipt.removeRow(row.captureId)) this.retireReceipt(blockEl)
       } catch (err) {
         // A capture the backend no longer holds cannot be retried, so the
@@ -13581,14 +13613,20 @@ export class TerminalContent extends BasePaneContent {
         if (isCaptureGone(err)) {
           showToast({
             level: 'warning',
-            message: 'This offer is no longer held — the command stays stored masked.',
+            message: t(
+              'terminal.secrets.offerGone',
+              'This offer is no longer held — the command stays stored masked.',
+            ),
           })
           if (receipt.removeRow(row.captureId)) this.retireReceipt(blockEl)
           continue
         }
         showToast({
           level: 'danger',
-          message: 'Could not save the secret — the command stays stored masked.',
+          message: t(
+            'terminal.secrets.saveFailed',
+            'Could not save the secret — the command stays stored masked.',
+          ),
         })
         receipt.markFailed(row.captureId, 'could not save — try again')
       }
@@ -13611,7 +13649,10 @@ export class TerminalContent extends BasePaneContent {
     }
     if (status.state === 'unsealed') return true
     if (status.state === 'sealed') {
-      showToast({ level: 'warning', message: 'Unlock the vault to save this key.' })
+      showToast({
+        level: 'warning',
+        message: t('terminal.secrets.unlockVault', 'Unlock the vault to save this key.'),
+      })
       return false
     }
     // Setting up needs a passphrase, and a passphrase needs a dialog the
@@ -13643,7 +13684,10 @@ export class TerminalContent extends BasePaneContent {
       // once rather than letting it read as the feature having broken.
       showToast({
         level: 'info',
-        message: 'Dismissed — this key will not be offered again in this session.',
+        message: t(
+          'terminal.secrets.dismissedSession',
+          'Dismissed — this key will not be offered again in this session.',
+        ),
       })
     } catch (err) {
       if (isCaptureGone(err)) {
@@ -13653,7 +13697,7 @@ export class TerminalContent extends BasePaneContent {
       }
       showToast({
         level: 'danger',
-        message: 'Could not dismiss the offer — try again.',
+        message: t('terminal.secrets.dismissFailed', 'Could not dismiss the offer — try again.'),
       })
     }
   }
@@ -13691,20 +13735,40 @@ export class TerminalContent extends BasePaneContent {
       const names = (failure.names ?? []).join(', ')
       showToast({
         level: 'danger',
-        message: `Unknown secret${(failure.names ?? []).length === 1 ? '' : 's'}: ${names}. The command was not sent.`,
+        message:
+          failure.names?.length === 1
+            ? t(
+                'terminal.secrets.unknownName',
+                'Unknown secret: {names}. The command was not sent.',
+                {
+                  names,
+                },
+              )
+            : t(
+                'terminal.secrets.unknownNames',
+                'Unknown secrets: {names}. The command was not sent.',
+                {
+                  names,
+                },
+              ),
       })
       return
     }
     if (failure.reason === 'sealed') {
       showToast({
         level: 'danger',
-        message: 'The vault is locked. Unlock it and run the command again.',
+        message: t(
+          'terminal.secrets.vaultLocked',
+          'The vault is locked. Unlock it and run the command again.',
+        ),
       })
       return
     }
     showToast({
       level: 'danger',
-      message: failure.message ?? 'Could not resolve the command. It was not sent.',
+      message:
+        failure.message ??
+        t('terminal.secrets.resolveFailed', 'Could not resolve the command. It was not sent.'),
     })
   }
 }

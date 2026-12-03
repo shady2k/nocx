@@ -420,11 +420,10 @@ CI (`ci.yml`) runs on every pull request to `main`, on release branches
 `ci-backlog` jobs run on ubuntu-latest. A release does not start it: the
 `Release` workflow is dispatched by hand and promotes a nightly whose own proof
 runs are already green, so no version tag calls `ci.yml`. The pull-request run is
-what enforces **no merge without green** on `main`. Locally, `make ci` is the
-host-side half only, and `make ci-full` adds the rest (`ci-mac`, `ci-backend`,
-`ci-linux`, `ci-frontend`, `ci-e2e`); `ci-mac` still runs natively, which is the
-one place a local run and CI can disagree. A hook is bypassable with
-`--no-verify`, and `make connect` is a per-clone step a fresh checkout may skip.
+what enforces **no merge without green** on `main`. `make ci` runs host-side checks.
+`make ci-full` adds the platform split checks, portable and Linux-specific Go suites,
+containerized frontend and end-to-end checks, and the native macOS checks. A hook is bypassable
+with `--no-verify`, and `make connect` is a per-clone step a fresh checkout may skip.
 
 Running-command browser checks require output to intersect the viewport and pointer
 actions to pass normal locator actionability. DOM/ARIA rows can survive inside a

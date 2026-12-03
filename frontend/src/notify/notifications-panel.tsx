@@ -487,7 +487,7 @@ function Run(props: { occurrence: Occurrence }) {
         {(member: RunMember) => (
           <RecordRow
             density="dense"
-            title={member.title}
+            title={segmentText(member.titleSegments, member.title)}
             meta={formatWhen(member.at)}
             selected={!member.read}
             actions={<></>}

@@ -30,15 +30,14 @@ func WithNotifyFeed(f NotifyFeed) WSServerOption {
 	return func(s *WSServer) { s.notifyFeed = f }
 }
 
-// feedRunMemberDTO is one constituent of a collapsed row. Four fields, and
-// the absence of the others is the design: no trust, no level and no body,
-// because the ROW owns severity and detail and a member that could disagree
-// with its row would be a second answer to one question (AD-8).
+// feedRunMemberDTO gives a constituent its own title and localized segments.
+// The row still owns severity and detail (AD-8).
 type feedRunMemberDTO struct {
-	ID    string `json:"id"`
-	At    string `json:"at"`
-	Title string `json:"title"`
-	Read  bool   `json:"read"`
+	ID            string           `json:"id"`
+	At            string           `json:"at"`
+	Title         string           `json:"title"`
+	TitleSegments []feedSegmentDTO `json:"titleSegments"`
+	Read          bool             `json:"read"`
 }
 
 // feedSegmentDTO is one piece of a composed sentence. Exactly one of the two
@@ -168,10 +167,11 @@ func runToDTO(run []notify.RunMember) []feedRunMemberDTO {
 	out := make([]feedRunMemberDTO, 0, len(run))
 	for i := len(run) - 1; i >= 0; i-- {
 		out = append(out, feedRunMemberDTO{
-			ID:    string(run[i].ID),
-			At:    stampOrEmpty(run[i].At),
-			Title: run[i].Title,
-			Read:  run[i].ReadAt != nil,
+			ID:            string(run[i].ID),
+			At:            stampOrEmpty(run[i].At),
+			Title:         run[i].Title,
+			TitleSegments: segmentsToDTO(run[i].TitleSegments),
+			Read:          run[i].ReadAt != nil,
 		})
 	}
 	return out

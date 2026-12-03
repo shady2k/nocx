@@ -11,7 +11,7 @@
  *     and the number together.
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { render } from '@solidjs/testing-library'
+import { fireEvent, render } from '@solidjs/testing-library'
 import { NotificationsPanel } from './notifications-panel'
 import type { FeedStore } from './feed-store'
 import type { NotifyFeedRead, Occurrence } from '../generated/notify.feed.read'
@@ -90,7 +90,8 @@ describe('the notifications panel speaks the active language', () => {
         { text: 'Build A' },
       ],
       bodySegments: [
-        { key: 'notify.delivery.failed.body', params: { channel: 'banner' } },
+        { key: 'notify.column.banner.label' },
+        { key: 'notify.delivery.failed.body' },
         { key: 'notify.delivery.failed.causeSeparator' },
         { text: 'permission denied' },
       ],
@@ -99,13 +100,13 @@ describe('the notifications panel speaks the active language', () => {
       occurrences: [occurrence({ title: 'raw title', body: 'raw body', ...segments })],
     })
     expect(container.textContent).toContain('Not delivered: Build A')
-    expect(container.textContent).toContain('banner could not deliver it: permission denied')
+    expect(container.textContent).toContain('OS banner could not deliver it: permission denied')
 
     setActiveLocale('ru')
 
     expect(container.textContent).toContain('Не доставлено: Build A')
     expect(container.textContent).toContain(
-      'banner не смог доставить уведомление: permission denied',
+      'Баннер ОС — не удалось доставить уведомление: permission denied',
     )
     expect(container.textContent).not.toContain('Not delivered: Build A')
   })
@@ -125,6 +126,42 @@ describe('the notifications panel speaks the active language', () => {
     expect(container.textContent).toContain('Original body')
     expect(container.textContent).not.toContain('unknown.segment')
     expect(container.textContent).not.toContain('partial')
+  })
+
+  it('retranslates each title in an expanded run without substituting the latest title', () => {
+    const member = (id: string, title: string) => ({
+      id,
+      at: '2026-08-22T10:00:00Z',
+      title: `Not delivered: ${title}`,
+      titleSegments: [
+        { key: 'notify.delivery.failed.title' },
+        { key: 'notify.delivery.failed.titleSeparator' },
+        { text: title },
+      ],
+      read: false,
+    })
+    const latest = member('m2', 'Build B')
+    const oldest = member('m1', 'Build A')
+    const container = mount({
+      occurrences: [
+        occurrence({
+          count: 2,
+          title: latest.title,
+          titleSegments: latest.titleSegments,
+          run: [latest, oldest],
+        }),
+      ],
+    })
+    fireEvent.click(container.querySelector('.ui-record-row__disclosure')!)
+    const titles = () =>
+      [...container.querySelectorAll('.notifications-panel__run .ui-record-row__title')].map(
+        (title) => title.textContent,
+      )
+    expect(titles()).toEqual(['Not delivered: Build B', 'Not delivered: Build A'])
+
+    setActiveLocale('ru')
+
+    expect(titles()).toEqual(['Не доставлено: Build B', 'Не доставлено: Build A'])
   })
 
   it('agrees with the number of dropped notifications', () => {

@@ -12,6 +12,7 @@ function member(over: Partial<RunMember> = {}): RunMember {
     id: 'occ-1',
     at: '2026-08-22T10:00:00Z',
     title: 'build finished',
+    titleSegments: [],
     read: false,
     ...over,
   }

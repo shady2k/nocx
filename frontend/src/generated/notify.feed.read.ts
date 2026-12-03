@@ -128,6 +128,10 @@ export interface RunMember {
    */
   title: string
   /**
+   * Ordered catalogue segments of this constituent's own title. An empty array means the raw title is the whole text.
+   */
+  titleSegments: Segment[]
+  /**
    * True once the user marked the feed read while this constituent was held. A join into the row does NOT clear it — it was seen and the new arrival was not, and that difference is the whole reason an expansion shows individual marks.
    */
   read: boolean

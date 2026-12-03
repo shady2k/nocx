@@ -23,20 +23,18 @@ import (
 type OccurrenceID string
 
 // RunMember is one constituent of a collapsed row, retained so an expansion
-// can show what the row compacted (D2). It carries four fields and no more:
-// At, because an expansion whose rows share one timestamp is not worth
-// opening; Title, because a run's titles differ, which is why collapse keeps
-// the newest one; and ReadAt, because each constituent keeps its own unread
-// mark.
+// can show what the row compacted (D2). Each member has its own identity,
+// instant, title (with optional catalogue segments) and unread mark.
 //
 // It deliberately carries no Level, no Trust and no Body. The ROW owns
 // severity and detail — a member that could disagree with its row would be a
 // second answer to one question, which is what AD-8 is about.
 type RunMember struct {
-	ID     OccurrenceID
-	At     time.Time
-	Title  string
-	ReadAt *time.Time
+	ID            OccurrenceID
+	At            time.Time
+	Title         string
+	TitleSegments []Segment
+	ReadAt        *time.Time
 }
 
 // Occurrence is one raised event as the feed remembers it. Count and LastAt
@@ -242,13 +240,14 @@ func (f *Feed) Add(ev Event) OccurrenceID {
 	}
 	f.seq++
 	id := OccurrenceID(fmt.Sprintf("occ-%d", f.seq))
+	member := RunMember{ID: id, At: ev.At, Title: ev.Title, TitleSegments: ev.TitleSegments}
 	// Run holds the row ITSELF, so Count == len(Run) + RunDropped from the
 	// first add and an expansion never special-cases a run of one.
 	f.items = append(f.items, Occurrence{
 		ID: id, Event: ev, Count: 1, LastAt: ev.At,
-		Run: []RunMember{{ID: id, At: ev.At, Title: ev.Title}},
+		Run: []RunMember{member},
 	})
-	f.bytes += eventBytes(ev) + int64(len(ev.Title))
+	f.bytes += eventBytes(ev) + runMemberBytes(member)
 	f.enforceLocked()
 	f.revision++
 	rev := f.revision
@@ -315,6 +314,7 @@ const ChannelPipeline = "the notification pipeline"
 // fact nocx observed about its own delivery, not something the program asked
 // for.
 func (f *Feed) RecordDeliveryFailure(ev Event, channel string, cause error) OccurrenceID {
+	destination := deliveryChannelSegment(channel)
 	if channel == "" {
 		// A table row may leave Destination.Target empty; the row still has
 		// to say something rather than open with ": ".
@@ -333,7 +333,8 @@ func (f *Feed) RecordDeliveryFailure(ev Event, channel string, cause error) Occu
 		Body:          fmt.Sprintf("%s could not deliver it: %s", channel, causeText),
 		TitleSegments: titleSegments,
 		BodySegments: []Segment{
-			{Key: "notify.delivery.failed.body", Params: map[string]string{"channel": channel}},
+			destination,
+			{Key: "notify.delivery.failed.body"},
 			{Key: "notify.delivery.failed.causeSeparator"},
 			{Text: causeText},
 		},
@@ -345,6 +346,21 @@ func (f *Feed) RecordDeliveryFailure(ev Event, channel string, cause error) Occu
 		At:          f.clock.Now(),
 		Attribution: ev.Attribution,
 	})
+}
+
+func deliveryChannelSegment(channel string) Segment {
+	switch channel {
+	case ChannelBanner:
+		return Segment{Key: "notify.column.banner.label"}
+	case ChannelToast:
+		return Segment{Key: "notify.column.toast.label"}
+	case ChannelPipeline:
+		return Segment{Key: "notify.delivery.channel.pipeline"}
+	case "":
+		return Segment{Key: "notify.delivery.channel.unnamed"}
+	default:
+		return Segment{Text: channel}
+	}
 }
 
 // MarkAllRead marks every unread occurrence read and returns the new revision.
@@ -394,6 +410,9 @@ func (f *Feed) Snapshot() FeedSnapshot {
 		o := f.items[i]
 		o.Run = make([]RunMember, len(f.items[i].Run))
 		copy(o.Run, f.items[i].Run)
+		for j := range o.Run {
+			o.Run[j].TitleSegments = cloneSegments(o.Run[j].TitleSegments)
+		}
 		o.Event.TitleSegments = cloneSegments(o.Event.TitleSegments)
 		o.Event.BodySegments = cloneSegments(o.Event.BodySegments)
 		out = append(out, o)
@@ -566,12 +585,16 @@ func segmentBytes(segments []Segment) int64 {
 	return total
 }
 
-// runBytes is what a row's retained tail costs the byte budget. Titles only:
-// a member carries no body, and its id and instant are fixed-width.
+// The title and its segments are the member's variable-sized fields.
+func runMemberBytes(member RunMember) int64 {
+	return int64(len(member.Title)) + segmentBytes(member.TitleSegments)
+}
+
+// runBytes is what a row's retained tail costs the byte budget.
 func runBytes(run []RunMember) int64 {
 	var n int64
 	for _, m := range run {
-		n += int64(len(m.Title))
+		n += runMemberBytes(m)
 	}
 	return n
 }
@@ -583,10 +606,11 @@ func runBytes(run []RunMember) int64 {
 // every byte released is released on the line that drops it. Caller holds mu.
 func (f *Feed) appendRunMemberLocked(idx int, id OccurrenceID, ev Event) {
 	o := &f.items[idx]
-	o.Run = append(o.Run, RunMember{ID: id, At: ev.At, Title: ev.Title})
-	f.bytes += int64(len(ev.Title))
+	member := RunMember{ID: id, At: ev.At, Title: ev.Title, TitleSegments: ev.TitleSegments}
+	o.Run = append(o.Run, member)
+	f.bytes += runMemberBytes(member)
 	for len(o.Run) > f.limits.MaxRunRetained {
-		f.bytes -= int64(len(o.Run[0].Title))
+		f.bytes -= runMemberBytes(o.Run[0])
 		// Slide rather than reslice from the front: the backing array
 		// stays put and its capacity stays usable, so a run of ten
 		// thousand joins reallocates a bounded number of times. Safe

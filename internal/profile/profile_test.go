@@ -431,67 +431,6 @@ func TestValidateGroupTree_DepthExceeded(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// DecodeDefaults (legacy map[string]any)
-// ---------------------------------------------------------------------------
-
-func TestDecodeDefaults_UnknownKeyRecorded(t *testing.T) {
-	m := map[string]any{
-		"passwordSecret": "sec:prod:1",
-		"unknownField":   "value",
-	}
-	d, err := DecodeDefaults(m)
-	if err != nil {
-		t.Fatalf("DecodeDefaults should succeed with unknown keys: %v", err)
-	}
-	if keys := d.UnknownKeys(); len(keys) != 1 || keys[0] != "unknownField" {
-		t.Fatalf("UnknownKeys = %v, want [unknownField]", keys)
-	}
-	if err := d.Validate(); err == nil {
-		t.Fatal("Validate should error for unknown keys")
-	}
-}
-
-func TestDecodeDefaults_LegacyMapDecodes(t *testing.T) {
-	m := map[string]any{
-		"passwordSecret": "sec:prod:1",
-		"port":           2222.0,
-		"user":           "bob",
-	}
-	d, err := DecodeDefaults(m)
-	if err != nil {
-		t.Fatalf("DecodeDefaults: %v", err)
-	}
-	s := d.SparseSSHOptions
-	if s.PasswordSecret == nil || *s.PasswordSecret != "sec:prod:1" {
-		t.Errorf("passwordSecret = %v, want sec:prod:1", s.PasswordSecret)
-	}
-	if s.Port == nil || *s.Port != 2222 {
-		t.Errorf("port = %v, want 2222", s.Port)
-	}
-	if s.User == nil || *s.User != "bob" {
-		t.Errorf("user = %v, want bob", s.User)
-	}
-}
-
-func TestDecodeDefaults_UnknownKeysListed(t *testing.T) {
-	m := map[string]any{
-		"host":            "should-not-fail-now",
-		"canBeJumpServer": true,
-	}
-	d, err := DecodeDefaults(m)
-	if err != nil {
-		t.Fatalf("DecodeDefaults should succeed with unknown keys: %v", err)
-	}
-	keys := d.UnknownKeys()
-	if len(keys) != 2 {
-		t.Fatalf("UnknownKeys = %v, want 2 keys", keys)
-	}
-	if err := d.Validate(); err == nil {
-		t.Fatal("Validate should error for unknown keys")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // ProfileDefaults custom JSON — unknown keys recorded, not rejected
 // ---------------------------------------------------------------------------
 

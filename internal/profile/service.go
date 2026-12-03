@@ -1,6 +1,12 @@
 package profile
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"maps"
+
+	"github.com/shady2k/nocx/internal/storage"
+)
 
 // ImportResult
 // ---------------------------------------------------------------------------
@@ -117,99 +123,151 @@ func (s *ProfileService) SaveGroup(g ProfileGroup) error {
 //  4. Validates the full result.
 //  5. Writes once.
 func (s *ProfileService) AtomicImport(profiles []SSHProfile, groups []ProfileGroup) *ImportResult {
-	result := &ImportResult{}
-	hasFatal := false
-
-	// Step 1: Load current state.
-	storeData, err := s.store.LoadAll()
+	result, err := s.applyImport(profiles, groups, nil, "")
 	if err != nil {
-		result.ImportErrors = append(result.ImportErrors, fmt.Sprintf("load store: %v", err))
-		return result
+		return &ImportResult{ImportErrors: []string{err.Error()}}
 	}
+	return result
+}
 
-	// Step 2: Merge profiles — overwrite on duplicate ID.
+var (
+	// ErrImportPreviewStale means the collisions to which the user consented changed.
+	ErrImportPreviewStale = errors.New("import collisions changed; preview again")
+	// ErrImportPublicationUncertain applies only to the profiles document.
+	ErrImportPublicationUncertain = errors.New("profile import publication is uncertain")
+)
+
+type ImportCollisions struct {
+	Profiles map[string]bool
+	Groups   map[string]bool
+}
+
+func importCollisions(data *storeData, profiles []SSHProfile, groups []ProfileGroup) ImportCollisions {
+	wantedProfiles := make(map[string]bool, len(profiles))
+	for _, p := range profiles {
+		wantedProfiles[p.ID] = true
+	}
+	wantedGroups := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		wantedGroups[g.ID] = true
+	}
+	found := ImportCollisions{Profiles: make(map[string]bool), Groups: make(map[string]bool)}
+	for _, p := range data.Profiles {
+		if wantedProfiles[p.ID] {
+			found.Profiles[p.ID] = true
+		}
+	}
+	for _, g := range data.Groups {
+		if wantedGroups[g.ID] {
+			found.Groups[g.ID] = true
+		}
+	}
+	return found
+}
+
+func (c ImportCollisions) Matches(other ImportCollisions) bool {
+	return maps.Equal(c.Profiles, other.Profiles) && maps.Equal(c.Groups, other.Groups)
+}
+
+// InspectImport derives the collisions and validates the merge from one snapshot.
+func (s *ProfileService) InspectImport(profiles []SSHProfile, groups []ProfileGroup) (ImportCollisions, error) {
+	data, err := s.store.LoadAll()
+	if err != nil {
+		return ImportCollisions{}, fmt.Errorf("load store: %w", err)
+	}
+	collisions := importCollisions(data, profiles, groups)
+	return collisions, prepareImport(data, profiles, groups)
+}
+
+// ConfirmedImport checks the displayed collisions at the write boundary and
+// publishes the credential batch ID in the same document as the profiles.
+func (s *ProfileService) ConfirmedImport(profiles []SSHProfile, groups []ProfileGroup, expected ImportCollisions, batch string) (*ImportResult, error) {
+	result, err := s.applyImport(profiles, groups, &expected, batch)
+	if errors.Is(err, storage.ErrPublicationUncertain) {
+		return nil, fmt.Errorf("%w: %w", ErrImportPublicationUncertain, err)
+	}
+	return result, err
+}
+
+func (s *ProfileService) applyImport(profiles []SSHProfile, groups []ProfileGroup, expected *ImportCollisions, batch string) (*ImportResult, error) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	data, err := s.store.load()
+	if err != nil {
+		return nil, fmt.Errorf("load store: %w", err)
+	}
+	if expected != nil && !expected.Matches(importCollisions(data, profiles, groups)) {
+		return nil, ErrImportPreviewStale
+	}
+	if err := prepareImport(data, profiles, groups); err != nil {
+		return nil, err
+	}
+	if batch != "" {
+		data.ImportBatch = batch
+	}
+	if err := s.store.writeLocked(data); err != nil {
+		return nil, fmt.Errorf("write store: %w", err)
+	}
+	return &ImportResult{ProfilesImported: len(profiles), GroupsImported: len(groups)}, nil
+}
+
+func prepareImport(data *storeData, profiles []SSHProfile, groups []ProfileGroup) error {
+	profileIDs := make(map[string]int, len(data.Profiles))
+	for i, p := range data.Profiles {
+		profileIDs[p.ID] = i
+	}
+	seenProfiles := make(map[string]bool, len(profiles))
 	for _, p := range profiles {
 		if p.ID == "" {
-			result.ImportErrors = append(result.ImportErrors, "profile with empty ID skipped")
-			continue
+			return ErrProfileIDRequired
 		}
+		if seenProfiles[p.ID] {
+			return fmt.Errorf("duplicate imported profile ID: %s", p.ID)
+		}
+		seenProfiles[p.ID] = true
 		if p.Options.Host == "" {
-			result.ImportErrors = append(result.ImportErrors, fmt.Sprintf("%s: host is required", p.ID))
-			hasFatal = true
-			continue
+			return fmt.Errorf("%s: host is required", p.ID)
 		}
-
-		// Sync BehaviorOnSessionEnd from Base to Options for storage.
 		if p.BehaviorOnSessionEnd != "" {
 			v := p.BehaviorOnSessionEnd
 			p.Options.BehaviorOnSessionEnd = &v
 		} else {
 			p.Options.BehaviorOnSessionEnd = nil
 		}
-
-		found := false
-		for i, existing := range storeData.Profiles {
-			if existing.ID == p.ID {
-				storeData.Profiles[i] = p
-				found = true
-				break
-			}
+		if i, exists := profileIDs[p.ID]; exists {
+			data.Profiles[i] = p
+		} else {
+			data.Profiles = append(data.Profiles, p)
 		}
-		if !found {
-			storeData.Profiles = append(storeData.Profiles, p)
-		}
-		// Profiles no longer name credentials (ADR-0017): a profile's secret
-		// references are backend-owned and imports carry none.
-		result.ProfilesImported++
 	}
-
-	// Step 3: Merge groups — overwrite on duplicate ID.
+	groupIDs := make(map[string]int, len(data.Groups))
+	for i, g := range data.Groups {
+		groupIDs[g.ID] = i
+	}
+	seenGroups := make(map[string]bool, len(groups))
 	for _, g := range groups {
 		if g.ID == "" {
-			result.ImportErrors = append(result.ImportErrors, "group with empty ID skipped")
-			continue
+			return ErrGroupIDRequired
 		}
+		if seenGroups[g.ID] {
+			return fmt.Errorf("duplicate imported group ID: %s", g.ID)
+		}
+		seenGroups[g.ID] = true
 		if g.Defaults != nil {
 			if err := g.Defaults.Validate(); err != nil {
-				result.ImportErrors = append(result.ImportErrors, fmt.Sprintf("%s: %v", g.ID, err))
-				hasFatal = true
-				continue
+				return fmt.Errorf("%s: %w", g.ID, err)
 			}
 		}
-		found := false
-		for i, existing := range storeData.Groups {
-			if existing.ID == g.ID {
-				storeData.Groups[i] = g
-				found = true
-				break
-			}
-		}
-		if !found {
-			storeData.Groups = append(storeData.Groups, g)
-		}
-		result.GroupsImported++
-	}
-
-	// Validate group tree.
-	if len(storeData.Groups) > 0 {
-		if err := ValidateGroupTree(storeData.Groups); err != nil {
-			result.ImportErrors = append(result.ImportErrors, fmt.Sprintf("group tree: %v", err))
-			hasFatal = true
+		if i, exists := groupIDs[g.ID]; exists {
+			data.Groups[i] = g
+		} else {
+			data.Groups = append(data.Groups, g)
 		}
 	}
-
-	if hasFatal {
-		// Return the result with errors but do NOT write — store is unchanged.
-		return result
+	if err := ValidateGroupTree(data.Groups); err != nil {
+		return fmt.Errorf("group tree: %w", err)
 	}
-
-	// Step 5: Write once, atomically.
-	if err := s.store.WriteAll(storeData); err != nil {
-		result.ImportErrors = append(result.ImportErrors, fmt.Sprintf("write store: %v", err))
-		return result
-	}
-
-	return result
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -285,5 +343,12 @@ func (s *ProfileService) AtomicReplace(snap ConfigSnapshot) error {
 	if err := ValidateGroupTree(d.Groups); err != nil {
 		return fmt.Errorf("group tree invalid: %w", err)
 	}
-	return s.store.WriteAll(d)
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	current, err := s.store.load()
+	if err != nil {
+		return err
+	}
+	d.ImportBatch = current.ImportBatch
+	return s.store.writeLocked(d)
 }

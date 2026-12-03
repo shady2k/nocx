@@ -40,6 +40,7 @@ import (
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/importer"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
@@ -58,6 +59,7 @@ import (
 	"github.com/shady2k/nocx/internal/transport/outbound"
 	"github.com/shady2k/nocx/internal/tunnel"
 	"github.com/shady2k/nocx/internal/uistate"
+	"github.com/shady2k/nocx/internal/vault"
 	"github.com/shady2k/nocx/internal/version"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -1354,9 +1356,11 @@ type planEntry struct {
 // importPlan is the complete decrypted plan for a Tabby import.
 // Stored server-side by opaque token; secrets never leave the backend.
 type importPlan struct {
-	profiles []profile.SSHProfile
-	groups   []profile.ProfileGroup
-	creds    []credentialPlan
+	profiles   []profile.SSHProfile
+	groups     []profile.ProfileGroup
+	creds      []credentialPlan
+	collisions profile.ImportCollisions
+	provider   vault.ProviderID
 }
 
 // credentialPlan pairs a decrypted tabby secret with the connection target it
@@ -1372,6 +1376,7 @@ type credentialPlan struct {
 	targetUser   string
 	targetHost   string
 	targetPort   int
+	profileID    string // inline source password, bound only to this profile
 }
 
 // planTTL is how long a plan remains valid after creation.
@@ -1390,10 +1395,9 @@ func (s *WSServer) storePlan(plan *importPlan) (string, error) {
 		s.planStore = make(map[string]*planEntry)
 	}
 
-	// Evict expired entries before adding.
 	now := time.Now()
 	for k, e := range s.planStore {
-		if now.Sub(e.createdAt) > planTTL {
+		if !e.inProgress && now.Sub(e.createdAt) > planTTL {
 			delete(s.planStore, k)
 		}
 	}
@@ -3695,7 +3699,7 @@ func paramsBudgetForMethod(method string) int {
 		// matches.
 		return budgetDocument
 	case "backup.create", "backup.preview", "backup.restore", "backup.saveToFile",
-		"profiles.importTabby", "profiles.tabbyPreview":
+		"profiles.tabbyPreview":
 		return budgetDocument
 	case "api.import.postman":
 		// The archive route carries base64 ZIP bytes, so its encoded frame
@@ -5481,43 +5485,21 @@ func parsePrivateKeyMaterial(keyText string) (fingerprint string, passphraseWant
 	return "", false, &errInvalidKeyMaterial{msg: fmt.Sprintf("not a valid private key: %v", parseErr)}
 }
 
-// handleImportTabby parses a Tabby config YAML and imports SSH profiles,
-// groups, and optionally vault secrets into the wired profile/group
-// repositories and SecretStore.
-//
-// When the config carries an encrypted vault section and passphrase is provided,
-// every decrypted secret is stored via Vault.Create and bound to the profile
-// whose connection target the tabby vault keyed it to, by host+port+user. An
-// encrypted vault without a passphrase is an error.
-//
-// Order (ADR-0011 §4): secrets are written first, then the metadata that
-// references them. A crash mid-import orphans secrets — reconciliation
-// recovers on next start. The reverse would leave metadata pointing at
-// nothing, which is a broken profile the user must repair by hand.
-//
-// Collision policy (nocx-y910.1): profiles and groups overwrite on duplicate
-// ID.
-//
-// The passphrase is a parameter of the operation, asked once, stored nowhere
-// — no field, no cache, no package variable.
-// privateKeyLabel names the secret that carries an imported private-key
-// passphrase. Tabby identifies the key only by a hash, which is unreadable on
-// its own, so the label says what it is and keeps enough of the hash to tell
-// two of them apart.
 // ── Tabby import preview types ──────────────────────────────────────────
 
 // TabbyPreviewResponse is returned by profiles.tabbyPreview.
 type TabbyPreviewResponse struct {
-	ProfilesToImport int             `json:"profilesToImport"`
-	GroupsToImport   int             `json:"groupsToImport"`
-	SecretsToImport  int             `json:"secretsToImport"`
-	ProfileEntries   []ProfileEntry  `json:"profileEntries,omitempty"`
-	GroupNames       []string        `json:"groupNames,omitempty"`
-	SecretEntries    []SecretEntry   `json:"secretEntries,omitempty"`
-	SkippedSecrets   []SkippedInfo   `json:"skippedSecrets,omitempty"`
-	Collisions       []CollisionInfo `json:"collisions,omitempty"`
-	SecretProvider   string          `json:"secretProvider"`
-	PlanToken        string          `json:"planToken"`
+	ProfilesToImport int                      `json:"profilesToImport"`
+	GroupsToImport   int                      `json:"groupsToImport"`
+	SecretsToImport  int                      `json:"secretsToImport"`
+	ProfileEntries   []ProfileEntry           `json:"profileEntries,omitempty"`
+	GroupNames       []string                 `json:"groupNames,omitempty"`
+	SecretEntries    []SecretEntry            `json:"secretEntries,omitempty"`
+	SkippedSecrets   []SkippedInfo            `json:"skippedSecrets,omitempty"`
+	Collisions       []CollisionInfo          `json:"collisions,omitempty"`
+	Warnings         []importer.ImportWarning `json:"warnings,omitempty"`
+	SecretProvider   string                   `json:"secretProvider"`
+	PlanToken        string                   `json:"planToken"`
 }
 
 // ProfileEntry describes one profile the import would create or modify.
@@ -5548,26 +5530,6 @@ type CollisionInfo struct {
 // tabbyExecuteParams is the payload for profiles.tabbyExecute.
 type tabbyExecuteParams struct {
 	PlanToken string `json:"planToken"`
-}
-
-// planTabbyImport parses a Tabby config, decrypts its vault (if passphrase
-// supplied), and plans every profile, group, and secret WITHOUT writing
-// anything. Returns the full importPlan for execution and a preview response
-// for the renderer. The plan is stored server-side by the returned token.
-
-// secretProviderName returns a human-readable name for where secrets would be
-// stored. Uses the vault lifecycle if wired, otherwise returns "secret store".
-func (s *WSServer) secretProviderName(ctx context.Context) string {
-	if s.vaultLifecycle == nil {
-		return "secret store"
-	}
-	snap := s.vaultLifecycle.Snapshot(ctx)
-	for _, p := range snap.Providers {
-		if string(p.ID) == "system" && p.Writable && p.Ready {
-			return "OS keychain"
-		}
-	}
-	return "encrypted file"
 }
 
 func privateKeyLabel(hash string) string {

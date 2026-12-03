@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -108,10 +109,17 @@ func WithReasonProbe(rp ReasonProbe) Option {
 
 // Provider implements vault.WritableProvider backed by the OS keychain via
 // the Keyring interface.
+type pendingPut struct {
+	active int
+	done   chan struct{}
+}
+
 type Provider struct {
 	keyring     Keyring
 	timeout     time.Duration
 	reasonProbe ReasonProbe
+	putMu       sync.Mutex
+	pendingPuts map[credential.SecretID]*pendingPut
 	// notInPlay is set by NotInPlay. It short-circuits Probe/Status so a
 	// host whose stance excluded the OS keystore makes NO keyring call at
 	// all — see NotInPlay for why that is the whole point rather than an
@@ -244,9 +252,31 @@ func (p *Provider) Put(ctx context.Context, id credential.SecretID, s credential
 	if err := s.Use(func(b []byte) error { plaintext = string(b); return nil }); err != nil {
 		return err
 	}
+	p.putMu.Lock()
+	if p.pendingPuts == nil {
+		p.pendingPuts = make(map[credential.SecretID]*pendingPut)
+	}
+	pending := p.pendingPuts[id]
+	if pending == nil {
+		pending = &pendingPut{done: make(chan struct{})}
+		p.pendingPuts[id] = pending
+	}
+	pending.active++
+	p.putMu.Unlock()
 	return p.runKeyringOp(ctx, func() error {
+		defer p.finishPut(id, pending)
 		return p.keyring.Set(keychainSecretService, string(id), plaintext)
 	})
+}
+
+func (p *Provider) finishPut(id credential.SecretID, pending *pendingPut) {
+	p.putMu.Lock()
+	defer p.putMu.Unlock()
+	pending.active--
+	if pending.active == 0 {
+		delete(p.pendingPuts, id)
+		close(pending.done)
+	}
 }
 
 // Delete removes the secret identified by id. Removing an absent key succeeds.
@@ -254,7 +284,26 @@ func (p *Provider) Put(ctx context.Context, id credential.SecretID, s credential
 // ctx bounds how long the caller waits. It does NOT cancel the underlying
 // keyring call — see WithTimeout.
 func (p *Provider) Delete(ctx context.Context, id credential.SecretID) error {
+	// A timed-out Put can still land. Wait for that specific ID before
+	// deleting it so a successful cleanup cannot be followed by a late Set.
+	ctx, cancel := p.withTimeout(ctx)
+	defer cancel()
+	p.putMu.Lock()
+	pending := p.pendingPuts[id]
+	p.putMu.Unlock()
+	if pending != nil {
+		select {
+		case <-pending.done:
+		case <-ctx.Done():
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return &vault.ProviderError{Provider: vault.ProviderSystem, Reason: vault.ReasonTimeout, Err: err}
+	}
 	err := p.runKeyringOp(ctx, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return p.keyring.Delete(keychainSecretService, string(id))
 	})
 	if err != nil && errors.Is(err, keyring.ErrNotFound) {

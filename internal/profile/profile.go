@@ -437,7 +437,7 @@ type ProfileDefaults struct {
 }
 
 // allowedDefaultKeys returns the set of JSON field names ProfileDefaults
-// accepts. Used in custom unmarshaling and DecodeDefaults.
+// accepts. Used in custom unmarshaling.
 //
 // desiredMode is READ AND DROPPED (ADR-727g63tr decision 1). A group document
 // written before the method became the host's still carries it, and unknown-key
@@ -879,26 +879,6 @@ func sparseToOptions(s SparseSSHOptions) SSHProfileOptions {
 		o.PortDiscovery = *s.PortDiscovery
 	}
 	return o
-}
-
-// ---------------------------------------------------------------------------
-// Legacy map decode
-// ---------------------------------------------------------------------------
-
-// DecodeDefaults decodes a map[string]any (the old ProfileGroup.Defaults
-// format) into a ProfileDefaults. Unknown keys are recorded (not rejected),
-// so they round-trip safely and are reported by Validate() at write or
-// resolution time.
-func DecodeDefaults(m map[string]any) (ProfileDefaults, error) {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return ProfileDefaults{}, fmt.Errorf("re-encode defaults: %w", err)
-	}
-	var d ProfileDefaults
-	if err := d.UnmarshalJSON(data); err != nil {
-		return ProfileDefaults{}, err
-	}
-	return d, nil
 }
 
 // ---------------------------------------------------------------------------

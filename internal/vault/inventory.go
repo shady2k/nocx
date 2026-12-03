@@ -133,6 +133,12 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 	v.mu.Lock()
 	state := v.stateLocked()
 	records := append([]SecretRecord(nil), v.doc.Secrets...)
+	pending := make(map[credential.SecretID]bool)
+	for _, entry := range v.doc.Journal {
+		if importEntryPending(entry) {
+			pending[entry.NewID] = true
+		}
+	}
 	v.mu.Unlock()
 
 	switch state {
@@ -154,6 +160,9 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 		refs := collectRefs(cred)
 
 		for _, sr := range refs {
+			if pending[sr.ref] {
+				continue
+			}
 			referenced[sr.ref] = true
 
 			providerID, err := parseID(sr.ref)
@@ -207,7 +216,7 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 	// The record is the only source — nothing derived it, and a record whose
 	// name did not land renders as the kind.
 	for _, rec := range records {
-		if referenced[rec.ID] {
+		if referenced[rec.ID] || pending[rec.ID] {
 			continue
 		}
 		providerID, err := parseID(rec.ID)

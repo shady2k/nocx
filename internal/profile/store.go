@@ -55,6 +55,9 @@ type storeData struct {
 	Groups   []ProfileGroup `json:"groups,omitempty"`
 	// Roles holds independent choices for each agent.
 	Roles []RoleAssignment `json:"roles,omitempty"`
+	// ImportBatch is the last credential batch published with the profiles.
+	// Only a later Vault import may supersede it after recovery has settled it.
+	ImportBatch string `json:"importBatch,omitempty"`
 }
 
 func (s *JSONStore) load() (*storeData, error) {
@@ -91,6 +94,22 @@ func (s *JSONStore) WriteAll(d *storeData) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.writeLocked(d)
+}
+
+// ConfirmImport checks the marker and durably republishes a matching document.
+// A previous rename can be visible after a directory-sync failure. Vault may
+// discard its journal only after the profile store confirms durability.
+func (s *JSONStore) ConfirmImport(batch string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.load()
+	if err != nil || d.ImportBatch != batch {
+		return false, err
+	}
+	if err := s.writeLocked(d); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *JSONStore) LoadProfiles() ([]SSHProfile, error) {

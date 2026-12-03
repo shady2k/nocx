@@ -107,93 +107,68 @@ func (s *captureSaveService) RewriteRedaction(ctx context.Context, entryID strin
 // Tabby import — the config + vault write of profiles.tabby*
 // ---------------------------------------------------------------------------
 
-// TabbyImportService is the domain surface of the Tabby import flow: the
-// config reads the planner needs, the vault write the executor needs, and
-// the atomic config write. The plan/parse logic stays with the handler
-// (it owns the Tabby YAML grammar); this service is the only store access.
+// TabbyImportService exposes the owners of profile publication and Vault recovery.
 type TabbyImportService interface {
-	ListProfiles() ([]profile.SSHProfile, error)
-	ListGroups() ([]profile.ProfileGroup, error)
-	// CreateSecret stores value with its catalogue metadata (ADR-0016);
-	// when no vault is wired, the plain store records it namelessly.
-	CreateSecret(ctx context.Context, value credential.Secret, meta vault.SecretMeta) (credential.SecretID, error)
-	AtomicImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup) *profile.ImportResult
+	InspectImport([]profile.SSHProfile, []profile.ProfileGroup) (profile.ImportCollisions, error)
+	ConfirmedImport([]profile.SSHProfile, []profile.ProfileGroup, profile.ImportCollisions, string) (*profile.ImportResult, error)
+	ImportSecrets(context.Context, []vault.ImportSecret, func(string, []credential.SecretID) error) error
+	DefaultProvider() vault.ProviderID
 }
 
-// TabbyImportOperation is the typed operation for profiles.importTabby,
-// profiles.tabbyPreview and profiles.tabbyExecute. Its admission is the one
-// plan for both stores it writes (config and vault), never the two per-store
-// plans composed — stores.go says why that deadlocks.
+type TabbyImportVault interface {
+	ImportSecrets(context.Context, []vault.ImportSecret, func(string, []credential.SecretID) error) error
+	DefaultProvider() vault.ProviderID
+}
+
 type TabbyImportOperation interface {
 	AssistantOperation
 	Run(context.Context, func(context.Context, TabbyImportService) error) error
 }
 
-// NewTabbyImportOperation builds a TabbyImportOperation over the plan its
-// stores are written through, acquired once.
 func NewTabbyImportOperation(
 	stores control.Admission,
-	profiles profile.ProfileRepository,
-	groups profile.GroupRepository,
 	svc *profile.ProfileService,
-	vaultLifecycle SecretVault,
-	store credential.SecretStore,
+	vaultLifecycle TabbyImportVault,
 ) TabbyImportOperation {
 	g := &guard{}
 	return newOperation[TabbyImportService](
 		Direct("TabbyImportOperation"),
 		stores,
 		g,
-		newTabbyImportService(g, profiles, groups, svc, vaultLifecycle, store),
+		&tabbyImportService{guard: g, svc: svc, vault: vaultLifecycle},
 	)
 }
 
-// newTabbyImportService builds the concrete tabby-import service bound to
-// guard g.
-func newTabbyImportService(
-	g *guard,
-	profiles profile.ProfileRepository,
-	groups profile.GroupRepository,
-	svc *profile.ProfileService,
-	vaultLifecycle SecretVault,
-	store credential.SecretStore,
-) *tabbyImportService {
-	return &tabbyImportService{guard: g, profiles: profiles, groups: groups, svc: svc, vault: vaultLifecycle, store: store}
-}
-
 type tabbyImportService struct {
-	guard    *guard
-	profiles profile.ProfileRepository
-	groups   profile.GroupRepository
-	svc      *profile.ProfileService
-	vault    SecretVault
-	store    credential.SecretStore
+	guard *guard
+	svc   *profile.ProfileService
+	vault TabbyImportVault
 }
 
-func (s *tabbyImportService) ListProfiles() ([]profile.SSHProfile, error) {
+func (s *tabbyImportService) InspectImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup) (profile.ImportCollisions, error) {
+	if err := s.guard.check(); err != nil {
+		return profile.ImportCollisions{}, err
+	}
+	return s.svc.InspectImport(profiles, groups)
+}
+
+func (s *tabbyImportService) ConfirmedImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup, expected profile.ImportCollisions, batch string) (*profile.ImportResult, error) {
 	if err := s.guard.check(); err != nil {
 		return nil, err
 	}
-	return s.profiles.LoadProfiles()
+	return s.svc.ConfirmedImport(profiles, groups, expected, batch)
 }
 
-func (s *tabbyImportService) ListGroups() ([]profile.ProfileGroup, error) {
+func (s *tabbyImportService) ImportSecrets(ctx context.Context, secrets []vault.ImportSecret, publish func(string, []credential.SecretID) error) error {
 	if err := s.guard.check(); err != nil {
-		return nil, err
+		return err
 	}
-	return s.groups.LoadGroups()
+	return s.vault.ImportSecrets(ctx, secrets, publish)
 }
 
-func (s *tabbyImportService) CreateSecret(ctx context.Context, value credential.Secret, meta vault.SecretMeta) (credential.SecretID, error) {
-	if err := s.guard.check(); err != nil {
-		return "", err
+func (s *tabbyImportService) DefaultProvider() vault.ProviderID {
+	if s.guard.check() != nil || s.vault == nil {
+		return ""
 	}
-	if s.vault == nil {
-		return s.store.Create(ctx, value)
-	}
-	return s.vault.CreateNamed(ctx, value, meta)
-}
-
-func (s *tabbyImportService) AtomicImport(profiles []profile.SSHProfile, groups []profile.ProfileGroup) *profile.ImportResult {
-	return s.svc.AtomicImport(profiles, groups)
+	return s.vault.DefaultProvider()
 }

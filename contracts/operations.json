@@ -11105,71 +11105,6 @@
       "preempts": []
     },
     {
-      "id": "profiles.importTabby",
-      "kind": "method",
-      "owner": "request",
-      "phases": [
-        {
-          "name": "run",
-          "resources": [
-            {
-              "kind": "store",
-              "name": "config",
-              "mode": "key"
-            }
-          ],
-          "dependencies": [
-            "config",
-            "vault"
-          ]
-        }
-      ],
-      "turn": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-      },
-      "max": {
-        "millis": 30000,
-        "basis": "read",
-        "note": "read: config store write with vault row resolution; no explicit bound today"
-      },
-      "silence": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "answer": {
-        "kind": "none",
-        "millis": 0,
-        "basis": "",
-        "note": ""
-      },
-      "recovery": {
-        "kind": "deadline",
-        "millis": 10000,
-        "basis": "read",
-        "note": "declared bound read from the path it guards; see the operation family note"
-      },
-      "merge": "none",
-      "waiting": "Saving your profiles",
-      "row": "always",
-      "expired": "outcome-unknown",
-      "resources": [
-        {
-          "kind": "store",
-          "name": "config",
-          "mode": "key"
-        }
-      ],
-      "dependencies": [
-        "config",
-        "vault"
-      ],
-      "preempts": []
-    },
-    {
       "id": "profiles.list",
       "kind": "method",
       "owner": "request",
@@ -11444,8 +11379,7 @@
             }
           ],
           "dependencies": [
-            "config",
-            "vault"
+            "config"
           ]
         }
       ],
@@ -11489,8 +11423,7 @@
         }
       ],
       "dependencies": [
-        "config",
-        "vault"
+        "config"
       ],
       "preempts": []
     },

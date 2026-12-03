@@ -322,9 +322,6 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{}`),
 			[]byte(`{"ids":[]}`),
 		},
-		"profiles.importTabby": {
-			[]byte(`{"config":"profiles: []"}`),
-		},
 		"profiles.list": {
 			[]byte(`{}`),
 		},

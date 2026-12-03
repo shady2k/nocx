@@ -799,7 +799,7 @@ func TestOverlappingOperationsBothComplete(t *testing.T) {
 	cfgSvc := newProfileService(t)
 
 	secretOp := capability.NewSecretOperation(storePlan(cfgGate, vltGate), profiles, groups, seam, seam)
-	tabbyOp := capability.NewTabbyImportOperation(storePlan(cfgGate, vltGate), profiles, groups, cfgSvc, seam, seam)
+	tabbyOp := capability.NewTabbyImportOperation(storePlan(cfgGate, vltGate), cfgSvc, nil)
 
 	// Run both in both arrival orders, concurrently, repeatedly.
 	for i := 0; i < 20; i++ {
@@ -816,8 +816,8 @@ func TestOverlappingOperationsBothComplete(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			errs[1] = tabbyOp.Run(context.Background(), func(ctx context.Context, svc capability.TabbyImportService) error {
-				svc.AtomicImport(nil, nil)
-				return nil
+				_, err := svc.ConfirmedImport(nil, nil, profile.ImportCollisions{}, "")
+				return err
 			})
 		}()
 		wg.Wait()
@@ -836,8 +836,8 @@ func TestOverlappingOperationsBothComplete(t *testing.T) {
 		t.Fatalf("sequential secret op failed: %v", err)
 	}
 	if err := tabbyOp.Run(context.Background(), func(ctx context.Context, svc capability.TabbyImportService) error {
-		svc.AtomicImport(nil, nil)
-		return nil
+		_, err := svc.ConfirmedImport(nil, nil, profile.ImportCollisions{}, "")
+		return err
 	}); err != nil {
 		t.Fatalf("sequential tabby op failed: %v", err)
 	}

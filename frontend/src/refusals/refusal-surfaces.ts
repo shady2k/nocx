@@ -167,7 +167,6 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'profiles.effective',
       'profiles.patch',
       'profiles.moveImpact',
-      'profiles.importTabby',
       'profiles.tabbyPreview',
       'profiles.tabbyExecute',
       'groups.list',

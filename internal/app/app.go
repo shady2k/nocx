@@ -1126,7 +1126,7 @@ func New(opts ...Option) (*App, error) {
 	slogger.Info("vault system-provider availability probe",
 		"ready", systemReady, "reason", probeStatus.Reason)
 
-	v, err := vault.New(docStore, reg, slogger)
+	v, err := vault.New(docStore, reg, slogger, vault.WithImportCommitCheck(profileStore.ConfirmImport))
 	if err != nil {
 		return nil, fmt.Errorf("vault init: %w", err)
 	}

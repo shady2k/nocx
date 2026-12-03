@@ -33,7 +33,7 @@ package transport
 // so a synchronous re-run of the handler inside the unwinding TryError
 // re-acquires an admission the first attempt still holds: measured as
 // "Control plane busy" on vault.inventory, vault.resolveLine and
-// profiles.importTabby. Re-submitting the replay through the method's own
+// profiles.tabbyExecute. Re-submitting the replay through the method's own
 // submission works only for the ordered submissions; a bounded-lane method
 // refuses the second task while the first still holds its permit (the lane
 // is non-waiting by design, ADR-0026). The renderer's re-send has neither

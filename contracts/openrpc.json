@@ -16278,122 +16278,6 @@
       }
     },
     {
-      "name": "profiles.importTabby",
-      "params": [
-        {
-          "name": "params",
-          "required": false,
-          "schema": {
-            "$ref": "https://nocx.local/contracts/profiles.importTabby.params.schema.json"
-          }
-        }
-      ],
-      "errors": [
-        {
-          "code": -32601,
-          "message": "Method not found",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32602,
-          "message": "Invalid params",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32603,
-          "message": "Internal error",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This call did not start, or its work reached its declared deadline",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
-          }
-        },
-        {
-          "code": -32005,
-          "message": "This mutation already ran",
-          "x-nocx-errorSchema": {
-            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
-          }
-        }
-      ],
-      "x-nocx-agent-disposition": "operation-owned",
-      "x-nocx-operation": {
-        "id": "profiles.importTabby",
-        "kind": "method",
-        "owner": "request",
-        "phases": [
-          {
-            "name": "run",
-            "resources": [
-              {
-                "kind": "store",
-                "name": "config",
-                "mode": "key"
-              }
-            ],
-            "dependencies": [
-              "config",
-              "vault"
-            ]
-          }
-        ],
-        "turn": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
-        },
-        "max": {
-          "millis": 30000,
-          "basis": "read",
-          "note": "read: config store write with vault row resolution; no explicit bound today"
-        },
-        "silence": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "answer": {
-          "kind": "none",
-          "millis": 0,
-          "basis": "",
-          "note": ""
-        },
-        "recovery": {
-          "kind": "deadline",
-          "millis": 10000,
-          "basis": "read",
-          "note": "declared bound read from the path it guards; see the operation family note"
-        },
-        "merge": "none",
-        "waiting": "Saving your profiles",
-        "row": "always",
-        "expired": "outcome-unknown",
-        "resources": [
-          {
-            "kind": "store",
-            "name": "config",
-            "mode": "key"
-          }
-        ],
-        "dependencies": [
-          "config",
-          "vault"
-        ],
-        "preempts": []
-      },
-      "x-nocx-noResultSchema": true
-    },
-    {
       "name": "profiles.list",
       "params": [
         {
@@ -16841,7 +16725,12 @@
         ],
         "preempts": []
       },
-      "x-nocx-noResultSchema": true
+      "result": {
+        "name": "profiles.tabbyExecuteResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/profiles.tabbyExecute.schema.json"
+        }
+      }
     },
     {
       "name": "profiles.tabbyPreview",
@@ -16900,8 +16789,7 @@
               }
             ],
             "dependencies": [
-              "config",
-              "vault"
+              "config"
             ]
           }
         ],
@@ -16945,12 +16833,16 @@
           }
         ],
         "dependencies": [
-          "config",
-          "vault"
+          "config"
         ],
         "preempts": []
       },
-      "x-nocx-noResultSchema": true
+      "result": {
+        "name": "profiles.tabbyPreviewResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/profiles.tabbyPreview.schema.json"
+        }
+      }
     },
     {
       "name": "profiles.update",
@@ -26596,6 +26488,12 @@
     },
     {
       "$ref": "https://nocx.local/contracts/profiles.effective.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/profiles.tabbyExecute.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/profiles.tabbyPreview.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/roles.assign.schema.json"

@@ -75,6 +75,9 @@ func newAutoSealTimer(d time.Duration) autoSealTimer { return realAutoSealTimer{
 // mutex (spec §4.5) but releases it before calling any provider method, then
 // re-acquires it to record the outcome (ADR-0011 §4).
 type Vault struct {
+	importMu        sync.Mutex
+	importCommitted ImportCommitCheck
+
 	mu           sync.Mutex
 	gen          uint64 // incremented on each Seal
 	store        storage.DocumentStore
@@ -179,7 +182,7 @@ type Vault struct {
 // Reconcile once before returning. A vault that starts serving without
 // reconciling can hand out a reference the journal was about to retire.
 // Reconciliation failures are logged but do not block construction.
-func New(docs storage.DocumentStore, reg *Registry, logger *slog.Logger) (*Vault, error) {
+func New(docs storage.DocumentStore, reg *Registry, logger *slog.Logger, options ...Option) (*Vault, error) {
 	doc, found, err := loadDocument(docs)
 	if err != nil {
 		return nil, err
@@ -195,6 +198,9 @@ func New(docs storage.DocumentStore, reg *Registry, logger *slog.Logger) (*Vault
 		autoSealTimerFactory: newAutoSealTimer,
 		detachWindow:         DefaultDetachWindow,
 	}
+	for _, option := range options {
+		option(v)
+	}
 	v.promptCtx, v.promptCancel = context.WithCancel(context.Background())
 	if found {
 		// Reconcile before returning — provider calls happen here, outside any
@@ -206,6 +212,7 @@ func New(docs storage.DocumentStore, reg *Registry, logger *slog.Logger) (*Vault
 		if err := saveDocument(docs, v.doc); err != nil {
 			return nil, fmt.Errorf("save after reconcile: %w", err)
 		}
+		v.recoverPendingImport(context.Background())
 	}
 
 	if !found {
@@ -635,6 +642,7 @@ func (v *Vault) Unseal(ctx context.Context, req UnsealRequest) error {
 
 	v.wakeAutoSeal()
 	v.logger.Info("vault unsealed", "duration", time.Since(t0))
+	v.recoverPendingImport(ctx)
 	return nil
 }
 
@@ -1282,6 +1290,10 @@ func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Sec
 		v.mu.Unlock()
 		return credential.Secret{}, ErrVaultSealed
 	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return credential.Secret{}, ErrSecretNotFound
+	}
 	gen := v.gen
 	v.mu.Unlock()
 
@@ -1336,6 +1348,10 @@ func (v *Vault) Delete(ctx context.Context, id credential.SecretID) error {
 	case StateSealed:
 		v.mu.Unlock()
 		return ErrVaultSealed
+	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return ErrSecretNotFound
 	}
 	gen := v.gen
 
@@ -1416,6 +1432,10 @@ func (v *Vault) Exists(ctx context.Context, id credential.SecretID) (bool, error
 	case StateSealed:
 		v.mu.Unlock()
 		return false, ErrVaultSealed
+	}
+	if v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return false, nil
 	}
 	gen := v.gen
 	v.mu.Unlock()
@@ -1748,12 +1768,18 @@ func (v *Vault) ResolveRow(row string, inputs []CredentialInventory) (credential
 func (v *Vault) resolveRowLocked(row string, inputs []CredentialInventory) (credential.SecretID, string, bool) {
 	for _, rec := range v.doc.Secrets {
 		if rowID(rec.ID) == row {
+			if v.importPendingLocked(rec.ID) {
+				return "", "", false
+			}
 			return rec.ID, rec.Kind, true
 		}
 	}
 	for _, cred := range inputs {
 		for _, sr := range collectRefs(cred) {
 			if rowID(sr.ref) == row {
+				if v.importPendingLocked(sr.ref) {
+					return "", "", false
+				}
 				return sr.ref, sr.kind, true
 			}
 		}

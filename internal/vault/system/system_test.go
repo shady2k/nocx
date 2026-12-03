@@ -12,6 +12,9 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/shady2k/nocx/internal/credential"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/vault"
 	"github.com/shady2k/nocx/internal/vault/system"
 	"github.com/shady2k/nocx/internal/vault/vaulttest"
@@ -420,5 +423,88 @@ func TestProvider_PurgeAll_ReportsAnUnavailableKeychain(t *testing.T) {
 	p := system.New(system.WithKeyring(failingKeyring{err: errors.New("no-service")}))
 	if err := p.PurgeAll(context.Background()); err == nil {
 		t.Error("PurgeAll returned nil when the keyring failed")
+	}
+}
+
+func TestCleanupWaitsForATimedOutPut(t *testing.T) {
+	kr := newBlockingKeyring()
+	p := system.New(system.WithKeyring(kr), system.WithTimeout(0))
+	unblock := sync.OnceFunc(kr.unblockSet)
+	t.Cleanup(unblock)
+	id, err := vault.MintReferenceForTest(vault.ProviderSystem)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putCtx, cancelPut := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelPut()
+	err = p.Put(putCtx, id, credential.NewSecret("late value"))
+	var providerErr *vault.ProviderError
+	if !errors.As(err, &providerErr) || providerErr.Reason != vault.ReasonTimeout {
+		t.Fatalf("put should time out: %v", err)
+	}
+
+	deleteCtx, cancelDelete := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelDelete()
+	err = p.Delete(deleteCtx, id)
+	if !errors.As(err, &providerErr) || providerErr.Reason != vault.ReasonTimeout {
+		t.Fatalf("delete reported settlement while the put could still land: %v", err)
+	}
+
+	unblock()
+	kr.waitForSetDone()
+	if err := p.Delete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Get(t.Context(), id); !errors.Is(err, vault.ErrSecretNotFound) {
+		t.Fatalf("late value remained after successful cleanup: %v", err)
+	}
+}
+
+func TestSystemVaultImportsMoreThanSixteenSecrets(t *testing.T) {
+	docs := storage.NewDocumentStore(t.TempDir())
+	ps := profile.NewJSONStoreWithDocStore(docs, "profiles.json")
+	provider := system.New(system.WithKeyring(newMemKeyring()))
+	registry, err := vault.NewRegistry(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(docs, registry, logtest.Slog(t), vault.WithImportCommitCheck(ps.ConfirmImport))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	if _, setupErr := v.Setup(t.Context(), vault.SetupRequest{Passphrase: "test-passphrase"}); setupErr != nil {
+		t.Fatal(setupErr)
+	}
+	batch := make([]vault.ImportSecret, 20)
+	for i := range batch {
+		batch[i] = vault.ImportSecret{
+			Value: credential.NewSecret(fmt.Sprintf("value %d", i)),
+			Meta:  vault.SecretMeta{Name: fmt.Sprintf("secret %d", i), Kind: vault.KindPassword},
+		}
+	}
+	var ids []credential.SecretID
+	err = v.ImportSecrets(t.Context(), batch, func(marker string, written []credential.SecretID) error {
+		ids = written
+		_, publishErr := profile.NewProfileService(ps).ConfirmedImport(nil, nil, profile.ImportCollisions{}, marker)
+		return publishErr
+	})
+	if err != nil || len(ids) != len(batch) {
+		t.Fatalf("system Vault stored %d secrets, want %d: %v", len(ids), len(batch), err)
+	}
+	for i, id := range ids {
+		value, err := provider.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := value.Use(func(plaintext []byte) error {
+			if string(plaintext) != fmt.Sprintf("value %d", i) {
+				return fmt.Errorf("wrong value at index %d", i)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

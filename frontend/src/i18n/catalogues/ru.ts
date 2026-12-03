@@ -468,7 +468,34 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.preview.policyOverwrite': 'будет перезаписан',
   'connections.preview.policyRefuse': 'импорт отклонён (уже существует)',
   'connections.preview.skippedHeading': 'Пропущенные секреты',
+  'connections.preview.warningsHeading': 'Проверьте перед импортом',
+  'connections.preview.warningTitle': '{profile} — {field}',
   'connections.preview.destination': 'Назначение:',
+  'connections.preview.warning.multipleKeys': 'Подключение может использовать один закрытый ключ.',
+  'connections.preview.warning.vaultKey': 'Закрытые ключи из хранилища Tabby импортировать нельзя.',
+  'connections.preview.warning.nonFileKey':
+    'Импортируются только пути к локальным закрытым ключам.',
+  'connections.preview.warning.forwardDescription': 'Описания пробросов не импортируются.',
+  'connections.preview.warning.forwardOption': 'Этот параметр проброса не импортируется.',
+  'connections.preview.warning.unsupportedOption': 'Этот параметр не импортируется.',
+  'connections.preview.warning.nonLoopbackBind':
+    'Проброс будет слушать на {address}. К нему могут подключиться другие устройства.',
+  'connections.preview.warning.zeroKeepalive':
+    'При нулевом интервале в Tabby подключения через помощник используют интервал nocx.',
+  'connections.preview.skip.unreadable': 'Не удалось прочитать значение',
+  'connections.preview.skip.missingHost': 'Не указан хост',
+  'connections.preview.skip.missingHash': 'Не указан отпечаток ключа',
+  'connections.preview.skip.unhandledType': 'Неподдерживаемый тип секрета',
+  'connections.preview.passphraseUnbound':
+    'парольная фраза, сохранится в хранилище отдельно для ручной привязки',
+  'connections.preview.password': 'пароль',
+  'connections.preview.provider.system': 'Системная связка ключей',
+  'connections.preview.provider.file': 'Зашифрованный файл',
+  'connections.preview.provider.setup': 'Требуется настроить хранилище',
+  'connections.preview.stale':
+    'Подключения или место хранения секретов изменились. Заново откройте предпросмотр импорта.',
+  'connections.preview.publicationUncertain':
+    'Импорт мог сохраниться. Проверьте подключения и хранилище перед повторной попыткой.',
   'connections.group.tabGeneral': 'Общие',
   'connections.group.tabConnection': 'Подключение',
   'connections.group.tabAdvanced': 'Дополнительно',
@@ -1942,7 +1969,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.profiles.create': 'Сохраняем профиль',
   'operations.waiting.profiles.delete': 'Удаляем профиль',
   'operations.waiting.profiles.effective': 'Сохраняем профили',
-  'operations.waiting.profiles.importTabby': 'Сохраняем профили',
   'operations.waiting.profiles.list': 'Читаем профили',
   'operations.waiting.profiles.moveImpact': 'Сохраняем профили',
   'operations.waiting.profiles.patch': 'Сохраняем профиль',

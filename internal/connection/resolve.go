@@ -191,7 +191,7 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 		return Answer{}, err
 	}
 	dest := profileDestination(eff, prof.Options.Host)
-	oracle, err := r.oracleConfig(ctx, dest, eff.ResolvedOptions.KeyPath)
+	oracle, err := r.oracleConfig(ctx, dest, presentedIdentity(eff.ResolvedOptions))
 	if err != nil {
 		return Answer{}, err
 	}
@@ -786,14 +786,34 @@ func usesVaultCredential(opts profile.SSHProfileOptions) bool {
 	return opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != ""
 }
 
+// presentedIdentity answers which key file the connection will actually
+// offer, for the OpenSSH configuration question. A key path left behind by an
+// earlier method is not a credential of a profile that has since chosen
+// Password, and handing it to `ssh -G` made the refusal table see a security
+// key the dial would never present — the profile then resolved to system SSH,
+// which cannot use its vault password, so opening it from Connections failed
+// while the same profile's Test (which does not consult the refusal table)
+// passed. The chosen method decides; the key path is only its own when the
+// method permits a key at all.
+func presentedIdentity(opts profile.SSHProfileOptions) string {
+	if opts.Auth.PresentsKey() {
+		return opts.KeyPath
+	}
+	return ""
+}
+
 // profileUsesNonSecurityKeyAuth reports whether the profile's own options
 // authenticate without relying on OpenSSH's default identity files (or name a
-// non-security-key identity file of their own).
+// non-security-key identity file of their own). A security key path counts only
+// when the chosen method presents it: a profile that has moved to Password kept
+// the `*_sk` path of its old method, and that path is not what it authenticates
+// with.
 func profileUsesNonSecurityKeyAuth(opts profile.SSHProfileOptions) bool {
-	if opts.KeyPath != "" && isSecurityKeyPath(opts.KeyPath) {
+	identity := presentedIdentity(opts)
+	if identity != "" && isSecurityKeyPath(identity) {
 		return false
 	}
-	if usesVaultCredential(opts) || opts.KeyPath != "" {
+	if usesVaultCredential(opts) || identity != "" {
 		return true
 	}
 	switch opts.Auth {
@@ -845,7 +865,12 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 		if usesVaultCredential(opts) {
 			return Answer{}, errors.New("system SSH cannot use the connection's vault credential; configure its identity in OpenSSH")
 		}
-		launch.IdentityFile = opts.KeyPath
+		// The system's ssh is launched with the identity the profile presents.
+		// A key path the chosen method filtered out is not that identity — the
+		// same rule internal/ssh applies to the credential our own dial builds.
+		if opts.Auth.PresentsKey() {
+			launch.IdentityFile = opts.KeyPath
+		}
 		visited[prof.ID] = true
 		jump = opts.JumpHost
 	}

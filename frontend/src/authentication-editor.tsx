@@ -72,6 +72,12 @@ export interface AuthenticationEditorProps {
    *  binds the row it gets (nocx-3o0ed.4). */
   passwordDraft?: string
   onPasswordDraftChange?: (value: string) => void
+  /** Whether THIS surface's Save stores a typed password. The connection
+   *  editor's does — it mints the literal and binds the row it gets back. A
+   *  group default has no mint of its own, so a literal typed there would only
+   *  drop the stored binding and then be discarded with the draft; under Auto
+   *  the field is a read-only view of the binding on such a surface. */
+  passwordStoredBySave?: boolean
 }
 
 export interface AuthMethodEditorProps {
@@ -135,6 +141,18 @@ export const AuthenticationEditor: Component<AuthenticationEditorProps> = (props
   const passwordText = (): string =>
     props.passwordSecret ? secretReference(props.passwordSecret) : (props.passwordDraft ?? '')
 
+  /** Auto is a method, not a promise that its password field is editable. The
+   *  field appears wherever the binding can be SEEN — a stored password under
+   *  Auto used to be invisible, which is how a connection authenticated with a
+   *  secret its editor never showed — and it is an INPUT only where Save can
+   *  replace it. */
+  const passwordFieldShown = (): boolean =>
+    props.auth === 'password' ||
+    (props.auth === '' &&
+      (props.passwordStoredBySave === true || props.passwordSecret !== undefined))
+  const passwordFieldReadOnly = (): boolean =>
+    props.auth === '' && props.passwordStoredBySave !== true
+
   /** THE WRITE SEAM, and the whole of what the segmented control used to
    *  decide. A value that is exactly one reference binds the profile to that
    *  row; anything else is a literal the person has not stored yet, and
@@ -172,10 +190,15 @@ export const AuthenticationEditor: Component<AuthenticationEditorProps> = (props
         publicKeyAction={props.publicKeyAction}
         suffix={props.authSuffix}
       />
-      <Show when={props.auth === 'password'}>
+      <Show when={passwordFieldShown()}>
         <SecretTextField
           id={`${props.id}-password`}
           label={t('connections.auth.password', 'Password')}
+          // Read-only where nothing would store a replacement. An editable
+          // field there offered a change that could only be lost: typing drops
+          // the binding first, and the surface's Save has no mint to put a new
+          // one in its place.
+          disabled={passwordFieldReadOnly()}
           // Masked while it holds a password, plain once it holds a
           // reference. A typed password is material and belongs behind dots
           // — the dialog this replaced masked it too — while a reference is
@@ -184,8 +207,15 @@ export const AuthenticationEditor: Component<AuthenticationEditorProps> = (props
           type={props.passwordSecret === undefined ? 'password' : 'text'}
           value={passwordText()}
           onInput={onPasswordInput}
-          description={props.passwordDescription}
-          source={props.passwordSource}
+          description={
+            passwordFieldReadOnly()
+              ? t(
+                  'connections.auth.passwordSavesOnConnection',
+                  'A new password is saved on the connection — this value only shows the binding.',
+                )
+              : props.passwordDescription
+          }
+          source={passwordFieldReadOnly() ? undefined : props.passwordSource}
           marks={secretMarks(passwordText(), props.passwordEntries, props.vaultState ?? 'unknown')}
           placeholder={
             props.inherit

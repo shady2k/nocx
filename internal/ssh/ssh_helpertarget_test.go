@@ -958,6 +958,83 @@ func TestResolveTargetDoesNotRekeyAProfileThatBindsAPassword(t *testing.T) {
 	}
 }
 
+// TestResolveTargetHonoursTheChosenMethodOverAStaleKeyBinding is the same
+// boundary for a profile that still NAMES a key after the person switched its
+// method to Password (nocx-rlb9u): a form that changes "how" does not always
+// clear "what", so the explicit method — not the leftover binding — decides
+// which credential is presented. Without the filter the previous profile's key
+// was tried first, and a password destination answered "no supported methods
+// remain" about a key the person had already abandoned.
+//
+// The pair is the point. The SAME key file is honoured under publicKey and
+// ignored under password, because "the stale key was filtered" and "keys stopped
+// working here" are different claims, and only the second would be left standing
+// by a filter that deleted the key cases instead of gating them.
+func TestResolveTargetHonoursTheChosenMethodOverAStaleKeyBinding(t *testing.T) {
+	keyPath := writeTestKeyFile(t)
+
+	// The method the person chose, and a key binding the form left behind.
+	passwordTarget, err := targetTestClient(t).ResolveTarget(context.Background(), "prod.example.com",
+		WithUser("deploy"),
+		WithAuthMode("password"),
+		WithKeyFile(keyPath),
+		WithCredentials(nil, credential.SecretID("stored-password")),
+	)
+	if err != nil {
+		t.Fatalf("ResolveTarget for a password profile with a stale key binding: %v", err)
+	}
+	if passwordTarget.Auth != DialAuthPassword {
+		t.Fatalf("auth = %q, want %q: the chosen method outranks a key the profile no longer means",
+			passwordTarget.Auth, DialAuthPassword)
+	}
+	if len(passwordTarget.Keys) != 0 {
+		t.Fatalf("the destination offers %v; a password profile is not dialed with the key it left behind",
+			passwordTarget.Keys)
+	}
+
+	// The same key, under the method that means it.
+	keyTarget, err := targetTestClient(t).ResolveTarget(context.Background(), "prod.example.com",
+		WithUser("deploy"),
+		WithAuthMode("publicKey"),
+		WithKeyFile(keyPath),
+	)
+	if err != nil {
+		t.Fatalf("ResolveTarget for a publicKey profile: %v", err)
+	}
+	if keyTarget.Auth != DialAuthKey || len(keyTarget.Keys) != 1 {
+		t.Fatalf("auth = %q with %d key(s), want %q with the one key the profile named",
+			keyTarget.Auth, len(keyTarget.Keys), DialAuthKey)
+	}
+}
+
+// TestResolveTargetRefusesAModeOutsideTheVocabulary: the methods are a CLOSED
+// set — "", password, publicKey, agent, keyboardInteractive, the same five
+// internal/profile declares and the frontend's union offers — and a value outside
+// it is a profile that says nothing this process can honour. It is REFUSED by
+// name rather than read as the near-miss it resembles: `key` and `publickey` are
+// the spellings of internal kinds and of nothing a profile can hold, and an
+// alias for them would be a second answer to "which method is this" that no
+// surface in the product writes.
+//
+// A stored value wins no exception: the profile store refuses this spelling on
+// the way in, but a document written before it did — or edited by hand — still
+// reaches the dial, so this is the shape it has to answer for. The refusal names
+// the mode because the fix is a profile edit and not a host to go and look at.
+func TestResolveTargetRefusesAModeOutsideTheVocabulary(t *testing.T) {
+	_, err := targetTestClient(t).ResolveTarget(context.Background(), "prod.example.com",
+		WithUser("deploy"),
+		WithAuthMode("key"),
+		WithKeyFile(writeTestKeyFile(t)),
+	)
+	var noMethod *ErrNoAuthMethod
+	if !errors.As(err, &noMethod) {
+		t.Fatalf("ResolveTarget with mode %q = %v, want *ErrNoAuthMethod", "key", err)
+	}
+	if noMethod.Mode != "key" {
+		t.Fatalf("the refusal names mode %q, want the value the profile holds", noMethod.Mode)
+	}
+}
+
 // ── the rung that follows discovered keys (nocx-1ebrs.44) ─────────────────
 //
 // A connection that names NO credential and NO mode is the ordinary "connect

@@ -764,7 +764,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.editor.passwordForHead': 'Password for',
   'connections.editor.connectionWord': 'connection',
   'connections.editor.passwordDescription':
-    "Storing a password saves it to the connection immediately — closing this editor afterwards won't undo it.",
+    'Save Connection stores the typed password. Use the lock to store it immediately.',
   'connections.editor.tabGeneral': 'General',
   'connections.editor.tabAuthentication': 'Authentication',
   'connections.editor.tabAdvanced': 'Advanced',
@@ -838,6 +838,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.methodAria': 'Authentication method',
   'connections.auth.user': 'User',
   'connections.auth.password': 'Password',
+  'connections.auth.passwordSavesOnConnection':
+    'A new password is saved on the connection — this value only shows the binding.',
   'connections.auth.notSetInherit': '— Not set (inherit) —',
   'connections.auth.yourUsername': '— Your local username —',
   'connections.auth.none': '— None —',

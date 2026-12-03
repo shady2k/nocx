@@ -1212,6 +1212,60 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 	}
 }
 
+// A profile that has moved to Password can still carry the key path of the
+// method it had before. That path is not a credential the dial presents, so it
+// must not decide the carrier either: handed to `ssh -G` it made the refusal
+// table name a security key, the profile resolved to system SSH, and system SSH
+// refuses a profile whose credential is in the vault — so opening it from
+// Connections failed while the same profile's Test, which never asks the
+// refusal table, passed.
+func TestAPasswordProfileDoesNotPresentItsLeftoverSecurityKey(t *testing.T) {
+	sshBin, lookupErr := exec.LookPath("ssh")
+	if lookupErr != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, ".ssh", "id_ed25519_sk")
+	if err := os.Mkdir(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := log.NewSlogAdapter(nil)
+	config := filepath.Join(home, "config")
+	if err := os.WriteFile(config, []byte("Host fixture\n  IdentitiesOnly yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := ssh.NewSSHConfigResolver(logger, config, sshBin).ResolveConfig(t.Context(), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !securityKeyIdentity(defaults.IdentityFiles) {
+		t.Skip("this OpenSSH does not list the default security key")
+	}
+
+	method := profile.AuthPassword
+	ps := newStubProfileStore()
+	id := savedProfile(t, ps, profile.SSHProfile{
+		Base: profile.Base{ID: "saved", Name: "Saved"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "fixture", PasswordSecret: "vault-password",
+			Auth: &method, KeyPath: &key,
+		},
+	})
+	r := NewResolver(ps, ps, newStubSecretStore(), WithConfigResolver(ssh.NewSSHConfigResolver(logger, config, sshBin)))
+	answer, err := r.ResolveConnection(t.Context(), Request{ProfileID: id})
+	if err != nil {
+		t.Fatalf("opening the Password profile: %v", err)
+	}
+	if answer.Carrier != CarrierOurs || answer.Config == nil ||
+		string(answer.Config.SecretID) != "vault-password" {
+		t.Fatalf("ResolveConnection = %+v, config = %+v; want our carrier with the saved password", answer, answer.Config)
+	}
+}
+
 func TestTypedSSHWithoutExplicitIdentityFallsBackForZeroOrSeveralProfiles(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

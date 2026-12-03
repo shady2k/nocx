@@ -455,6 +455,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     pendingMints: Set<Promise<SecretEntry | undefined>>
     settlePasswordAsk?: (entry: SecretEntry | undefined) => void
     hostModeRequest: number
+    /** The CREATE this opening is running, or undefined when none is. A second
+     *  press joins it rather than starting a second one: the whole operation
+     *  belongs to the press that started it, and a new connection exists once.
+     *  An update keeps its own concurrency — two Saves for one saved profile
+     *  are two writes, ordered by the stale-answer rules below. */
+    creating?: Promise<void>
   }
   let opening: EditorOpening | null = null
   let abortOpening: (() => void) | undefined
@@ -698,10 +704,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   async function mintProfilePassword(
     owner: EditorOpening,
     password: string,
+    persistOnMint = true,
   ): Promise<SecretEntry | undefined> {
     const draft = editing()
     if (!draft) return undefined
     const current = { ...draft, options: { ...draft.options } }
+    const authChanged = dirtyFields().has('auth')
     const isNew = !current.id || !profiles().some((p) => p.id === current.id)
     const generatedName = secretNameFor(
       'password',
@@ -727,12 +735,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         setProfilePasswordValue('')
       })
       void loadSecretRows()
-      if (!isNew) {
+      if (!isNew && persistOnMint) {
         try {
           await props.client.patchProfile({
             id: current.id,
             set: {
-              'options.auth': 'password',
+              ...(authChanged ? { 'options.auth': current.options.auth ?? '' } : {}),
               'options.passwordSecret': mintedRow.row,
             },
           })
@@ -2419,22 +2427,56 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   // ── Save / delete / connect ────────────────────────────────────────────
 
-  async function saveProfile(owner: EditorOpening, profile: SSHProfile) {
+  async function saveProfile(owner: EditorOpening, profile: SSHProfile): Promise<void> {
     // All editor inputs belong to the press of Save, not its continuation.
+    const isNew = !profile.id || !profiles().some((x) => x.id === profile.id)
+    if (!isNew) return saveProfileOnce(owner, profile, false)
+    // A connection that does not exist yet is created ONCE. A second press
+    // used to start its own operation: both waited on the same vault write and
+    // then each called createProfile, and the server mints a fresh ID per call,
+    // so one new connection became two. The guard is not on the mint — that was
+    // already shared — but on everything that follows it, which is what makes
+    // the second press a join instead of a duplicate.
+    if (owner.creating) return owner.creating
+    const operation = saveProfileOnce(owner, profile, true)
+    owner.creating = operation
+    try {
+      await operation
+    } finally {
+      if (owner.creating === operation) owner.creating = undefined
+    }
+  }
+
+  async function saveProfileOnce(
+    owner: EditorOpening,
+    profile: SSHProfile,
+    isNew: boolean,
+  ): Promise<void> {
     profile = { ...profile, options: { ...profile.options } }
     const keyText = profileKeyText()
     const keyMode = profileKeyMode()
     const dirty = new Set(dirtyFields())
     const hostMethod = pendingHostMode(profile.id)
-    const isNew = !profile.id || !profiles().some((x) => x.id === profile.id)
     const origProfile = profiles().find((p) => p.id === profile.id)
     if (origProfile && origProfile.group !== profile.group) dirty.add('group')
-    const pendingMints = [...owner.pendingMints]
     const gate = profileGate(owner)
+    // Start the mint on the submitted opening, just like a press of the
+    // field's lock. Save itself persists the binding after the vault answers.
+    const auth = fieldText('auth')
+    const password = profilePasswordValue()
+    if (
+      profileValidation.valid() &&
+      (auth === '' || auth === 'password') &&
+      password &&
+      owner.pendingMints.size === 0
+    ) {
+      void mintProfilePassword(owner, password, false)
+    }
+    const pendingMints = [...owner.pendingMints]
     if (!(await gate)) return
     const minted = await Promise.all(pendingMints)
     for (const entry of minted) {
-      if (!entry) continue
+      if (!entry) return
       profile.options.passwordSecret = entry.id
       dirty.add('passwordSecret')
     }
@@ -3129,8 +3171,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                     passwordSource={profilePasswordSource()}
                     passwordDescription={t(
                       'connections.editor.passwordDescription',
-                      "Storing a password saves it to the connection immediately — closing this editor afterwards won't undo it.",
+                      'Save Connection stores the typed password. Use the lock to store it immediately.',
                     )}
+                    // Save mints the typed password and stores the binding,
+                    // so Auto is editable HERE and read-only where it is not.
+                    passwordStoredBySave
                     passwordDraft={profilePasswordValue()}
                     onPasswordDraftChange={setProfilePasswordValue}
                     passwordSecret={fvStr('passwordSecret') || undefined}

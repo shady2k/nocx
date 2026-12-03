@@ -360,9 +360,10 @@ func (rc *RealClient) resolveDialEndpoint(
 func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedConfig, cfg *ConnectConfig, endpoint *DialEndpoint) error {
 	mode := cfg.AuthMode
 	passwordCapable := mode == "" || mode == "password"
+	keyCapable := mode == "" || mode == "publicKey"
 
 	switch {
-	case cfg.KeySecretID != "":
+	case keyCapable && cfg.KeySecretID != "":
 		// The signer is built here for its PUBLIC half only — the private
 		// half never leaves the call, and the read is stanced so a sealed
 		// vault raises the unlock a person answers (ADR-0032) rather than
@@ -379,7 +380,7 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 		}}
 		return nil
 
-	case cfg.KeyFile != "":
+	case keyCapable && cfg.KeyFile != "":
 		// An inline key FILE: what the profile named. The bytes are read and
 		// parsed HERE — parse and sign, never hand over — and the passphrase,
 		// when the profile binds one, is read from the same store it has always
@@ -414,7 +415,7 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 	case mode == "keyboardInteractive":
 		return rc.resolveInteractiveCredential(resolved, cfg, endpoint)
 
-	case mode == "" || mode == "publicKey":
+	case keyCapable:
 		// NOTHING declared, and the mode permits a key: OpenSSH's own
 		// discovery, in OpenSSH's own order.
 		if keys := rc.discoveredKeys(ctx, resolved, cfg); len(keys) > 0 {

@@ -415,14 +415,16 @@ per-commit gate is static, and a green commit says the tree is formatted,
 linted, type-checked and contract-current — nothing about whether it works.
 
 CI (`ci.yml`) runs on every pull request to `main`, on release branches
-(`release/**`) and manual dispatch (GitHub Actions, macos-latest for the Go and
-e2e jobs, ubuntu-latest for the frontend). A release does not start it: the
+(`release/**`) and manual dispatch. `ci-mac` runs on macos-latest; `ci-backend`,
+`ci-linux`, `ci-frontend`, `ci-e2e` and the `changes`, `ci-pipeline` and
+`ci-backlog` jobs run on ubuntu-latest. A release does not start it: the
 `Release` workflow is dispatched by hand and promotes a nightly whose own proof
 runs are already green, so no version tag calls `ci.yml`. The pull-request run is
-what enforces **no merge without green** on `main`: the pre-commit hook and
-`make ci` run the identical checks as fast local feedback, but a hook is
-bypassable with `--no-verify` and `make connect` is a per-clone step a fresh
-checkout may skip.
+what enforces **no merge without green** on `main`. Locally, `make ci` is the
+host-side half only, and `make ci-full` adds the rest (`ci-mac`, `ci-backend`,
+`ci-linux`, `ci-frontend`, `ci-e2e`); `ci-mac` still runs natively, which is the
+one place a local run and CI can disagree. A hook is bypassable with
+`--no-verify`, and `make connect` is a per-clone step a fresh checkout may skip.
 
 Running-command browser checks require output to intersect the viewport and pointer
 actions to pass normal locator actionability. DOM/ARIA rows can survive inside a

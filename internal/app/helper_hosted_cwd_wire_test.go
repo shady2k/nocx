@@ -204,7 +204,7 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		probes: probes, channels: overHelper, publish: shint, log: logger,
 	}}
 	resolverConfig := &ssh.ConnectConfig{
-		User: fx.user, AuthMode: "publickey", Secrets: key,
+		User: fx.user, AuthMode: "publicKey", Secrets: key,
 		KeySecretID: liveFixtureKeyRef, AuthorizedEndpoint: fx.addr,
 		Shell: ssh.ShellBash, RemoteInstaller: installer,
 	}

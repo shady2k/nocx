@@ -273,7 +273,7 @@ func (j *paneJourney) openSSHWithKey(t *testing.T, mode string, secrets credenti
 		Host: j.srv.addr,
 		Remote: &ssh.ConnectConfig{
 			User:        filesFixtureUser,
-			AuthMode:    "key",
+			AuthMode:    "publicKey",
 			Secrets:     secrets,
 			KeySecretID: secretID,
 			// The credential may only be spent on the endpoint its profile

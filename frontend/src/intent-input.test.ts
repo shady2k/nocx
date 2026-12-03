@@ -409,7 +409,7 @@ describe('the layout owns the character, and the client does not', () => {
 describe('a wheel gesture is counted in lines, not in events (nocx-1ebrs.26)', () => {
   /** A pane whose row pitch is 17px, as a real one reports through the
    *  painter's accepted metric. */
-  function wheelPane(): { surface: HTMLElement; intents: SessionIntent[] } {
+  function wheelPane(lineHeight = 17): { surface: HTMLElement; intents: SessionIntent[] } {
     const intents: SessionIntent[] = []
     const surface = document.createElement('div')
     document.body.append(surface)
@@ -418,7 +418,7 @@ describe('a wheel gesture is counted in lines, not in events (nocx-1ebrs.26)', (
       surface,
       cellAt: () => ({ x: 2, y: 3 }),
       mouseTracking: () => true,
-      lineHeight: () => 17,
+      lineHeight: () => lineHeight,
     })
     document.body.append(input.element)
     live.push(input)
@@ -498,6 +498,42 @@ describe('a wheel gesture is counted in lines, not in events (nocx-1ebrs.26)', (
     surface.dispatchEvent(new PointerEvent('pointerleave', {}))
     surface.dispatchEvent(wheel(8))
     expect(intents).toHaveLength(0)
+  })
+
+  describe('on a fractional row pitch', () => {
+    // 17.6px is the pitch a pane reports at 125% scaling, and five rows of it
+    // are 88px to the last bit: `88 % 17.6` is 17.599999999999994, a whole row
+    // left over although five steps had just been sent, so the following pixel
+    // reported a sixth step nobody scrolled.
+    const fractional = (): ReturnType<typeof wheelPane> => wheelPane(17.6)
+    const five = (button: string): string[] =>
+      Array.from({ length: 5 }, () => `press ${button} 2 3`)
+
+    it('keeps the five rows of 88px on the vertical axis in both directions', () => {
+      for (const [delta, button] of [
+        [88, 'wheel-down'],
+        [-88, 'wheel-up'],
+      ] as const) {
+        const { surface, intents } = fractional()
+        surface.dispatchEvent(wheel(delta))
+        expect(intents.map((intent) => intent.payload)).toEqual(five(button))
+        surface.dispatchEvent(wheel(Math.sign(delta)))
+        expect(intents).toHaveLength(5)
+      }
+    })
+
+    it('keeps the five rows of 88px on the horizontal axis in both directions', () => {
+      for (const [delta, button] of [
+        [88, 'wheel-right'],
+        [-88, 'wheel-left'],
+      ] as const) {
+        const { surface, intents } = fractional()
+        surface.dispatchEvent(wheel(0, { deltaX: delta }))
+        expect(intents.map((intent) => intent.payload)).toEqual(five(button))
+        surface.dispatchEvent(wheel(0, { deltaX: Math.sign(delta) }))
+        expect(intents).toHaveLength(5)
+      }
+    })
   })
 
   it('does not divide a delta from a program that is not tracking the mouse', () => {

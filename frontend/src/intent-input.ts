@@ -708,8 +708,12 @@ export class IntentInput {
           : 'wheel-right'
     const remainder = this.wheelPx[axis]
     const pixels = (remainder * delta < 0 ? 0 : remainder) + delta
-    this.wheelPx[axis] = pixels % line
     const steps = Math.floor(Math.abs(pixels) / line)
+    // What the steps did NOT spend, rather than `pixels % line`: on a
+    // fractional pitch (17.6px at 125% scaling) `88 % 17.6` is 17.599999999999994
+    // — a whole row left over although five steps were just sent — and the next
+    // pixel then reported a sixth step nobody scrolled.
+    this.wheelPx[axis] = pixels - Math.sign(pixels) * (steps * line)
     const payload = `press ${button} ${cell.x} ${cell.y}`
     if (steps === 0) this.onPartialWheel?.(payload)
     for (let i = 0; i < steps; i++) {

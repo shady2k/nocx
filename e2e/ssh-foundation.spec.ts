@@ -170,6 +170,16 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
     ).sessions.map((session) => session.sessionId)
   const before = new Set(await live())
   await startConnection(page, profileName)
+  // Observe the new pane binding in the browser before querying the backend.
+  // Polling sessions.live first can see a ready pane almost a second late.
+  await page.waitForFunction(
+    ({ selector, previous }) => {
+      const id = document.querySelector(selector)?.getAttribute('data-session-id')
+      return typeof id === 'string' && !previous.includes(id)
+    },
+    { selector: PANE, previous: [...before] },
+    { timeout: 180_000 },
+  )
   await expect
     .poll(
       async () => {
@@ -658,7 +668,11 @@ standalone(
       await runShellCommand(page, `ssh -o ProxyCommand=false -p ${proxy.port} e2e@${host}`)
       await expectToast(page, 'Running with OpenSSH: The host uses ProxyCommand')
       const plainBlock = pane.locator('.cmd-block', { hasText: 'ProxyCommand=false' })
-      await expect(plainBlock.locator('.cmd-output')).toContainText(/Connection closed by/)
+      // If false exits before OpenSSH sends its banner, the write hits a broken pipe.
+      // If the write succeeds, reading the peer's banner reports a closed connection.
+      await expect(plainBlock.locator('.cmd-output')).toContainText(
+        /Connection closed by UNKNOWN port 65535\b|banner exchange: Connection to UNKNOWN port 65535: Broken pipe\b/,
+      )
       await expect(pane).toHaveAttribute('data-session-id', localSession!)
       await expect(tabs).toHaveCount(1)
       expect(offers()).toEqual([...profileOffers, ...profileOffers])
@@ -723,7 +737,9 @@ test('a healthy host paints blocks without raw fallback, including a repeat open
     w.proxy.slow(25)
     const repeatStart = performance.now()
     await openConnectionPane(page, w.profileName)
-    expect(performance.now() - repeatStart).toBeLessThan(5_000)
+    const warmOpenMs = performance.now() - repeatStart
+    testInfo.annotations.push({ type: 'warm-open-ms', description: warmOpenMs.toFixed(1) })
+    expect(warmOpenMs).toBeLessThan(5_000)
     await expectBlocks('-WARM-BLOCK')
     const attempts = await page.evaluate(
       () => (window as Window & { __foundationAttempts?: string[] }).__foundationAttempts ?? [],

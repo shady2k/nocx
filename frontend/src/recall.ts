@@ -65,6 +65,8 @@ import { commandFragment } from './command-text'
 // person a moment earlier and the two must not drift apart.
 import { HISTORY_UNAVAILABLE_RECALL_DESC, HISTORY_UNAVAILABLE_RECALL_TITLE } from './history-status'
 import { t, tPlural } from './i18n/locale-model'
+import { elapsedLabels } from './i18n/kit-labels'
+import { formatElapsed } from './ui/format-time'
 
 /**
  * The scrollTop that puts `row` FULLY inside `list`'s visible box — its top
@@ -210,28 +212,14 @@ export function relativeTime(endedAt: number | null, now: number): string {
   return tPlural('recall.time.months', months, '{count} months ago')
 }
 
-/** Human duration from a millisecond span (the detail pane's "duration").
- *  Sub-second shows milliseconds, seconds carry one decimal under 10,
- *  then minutes and hours. Rounds, never floors, so a 61.6 s run reads
- *  "1m 2s" rather than "1m 1s". */
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`
-  const s = ms / 1000
-  if (s < 60) {
-    const tenths = Math.round(s * 10)
-    return `${tenths % 10 === 0 ? tenths / 10 : (tenths / 10).toFixed(1)}s`
-  }
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ${Math.round(s % 60)}s`
-  return `${Math.floor(m / 60)}h ${m % 60}m`
-}
-
 /** The detail pane's duration fact: running while open, unknown when the
- *  start was never observed, else the span between the two timestamps. */
+ *  start was never observed, else the span between the two timestamps.
+ *  Clamps a skewed clock to 0ms and delegates to the UI Kit's one elapsed
+ *  formatter (ui/format-time.ts). */
 function detailDuration(entry: HistoryEntry): string {
   if (entry.endedAt === null) return 'running'
   if (entry.startedAt === null || entry.startedAt === undefined) return '—'
-  return formatDuration(entry.endedAt - entry.startedAt)
+  return formatElapsed(Math.max(0, entry.endedAt - entry.startedAt), elapsedLabels())
 }
 /**
  * Give back the text a command was actually RUN with, for the commands run in

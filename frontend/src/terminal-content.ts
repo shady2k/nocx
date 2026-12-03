@@ -122,7 +122,7 @@ const RECORDING_UNKNOWN: OutputRecordingSource = {
   subscribe: () => () => {},
 }
 import { BlockReceipt } from './ui/block-receipt'
-import type { BlockNotice, BlockNoticeState } from './ui/block-notice'
+import type { BlockNoticeState } from './ui/block-notice'
 import type { Capture, HistoryRecorded, Redaction } from './generated/history.recorded'
 import {
   blockOutputText,
@@ -1443,7 +1443,7 @@ export class TerminalContent extends BasePaneContent {
   /** The answer being written right now outside a summon, and the Stop its
    *  own menu carries. Null between turns. */
   private assistantChatActive = false
-  private assistantChatChange: Promise<void> | null = null
+  private assistantChatChange: ReturnType<AgentClient['newChat']> | null = null
   private _liveAnswer: { el: HTMLElement; running: RunningBlockActions } | null = null
   private grantedBlocks: GrantBlock[] = []
   private grantController: GrantController | null = null
@@ -1561,6 +1561,7 @@ export class TerminalContent extends BasePaneContent {
     if (
       active &&
       (this.editor.rootContains(active) ||
+        isTextEntry(active, this.scrollback?.terminalLiveContainer) ||
         (this.scrollback?.terminalLiveContainer.contains(active) && !this._restoredShellDraft()) ||
         this.receipt?.root.contains(active) ||
         active.closest('[data-block-control]') ||
@@ -4516,10 +4517,6 @@ export class TerminalContent extends BasePaneContent {
           // pending automatic attachment belongs to that gesture, not to the
           // next question typed without pressing the chord again.
           this._pendingAutomaticAttachment = null
-          // Agent asks keep the editor visible by default. A summoned answer
-          // is the one accepted case where the submitted question must give
-          // the overlay to its current answer without exposing it to a refusal.
-          if (this._summoned && this._currentSummonedAnswer() !== null) this.editor?.hide()
         },
         // A new answer block, kept at the bottom of the view — the same
         // rule a command's output lives by, which the ask path never had:
@@ -4538,9 +4535,7 @@ export class TerminalContent extends BasePaneContent {
           this._liveAnswer = running === undefined ? null : { el: handle.el, running }
           this.renderTargetChips()
           if (this._summoned && this._summonedCommand !== null) {
-            // The editor hides itself when the question submits. Keep every
-            // answer in ask order above the one existing composer rather than
-            // putting it above the command it describes.
+            // Keep every answer in ask order above the composer in the overlay.
             const surface = this._ensureSummonStack()
             if (surface !== null) {
               handle.el.classList.add('nocx-answer-overlay')
@@ -4581,10 +4576,12 @@ export class TerminalContent extends BasePaneContent {
             // carry the method and lose the follow, which is the gap nobody
             // notices until one of the four event kinds stops scrolling.
             notice: (state: BlockNoticeState) => {
-              let drawn!: BlockNotice
-              this._mutateSummonAnswers(() => {
-                drawn = handle.notice(state)
-              })
+              const drawn = this._mutateSummonAnswers(() => handle.notice(state))
+              this.scrollback?.scrollToBottom()
+              return drawn
+            },
+            steer: (...args) => {
+              const drawn = this._mutateSummonAnswers(() => handle.steer(...args))
               this.scrollback?.scrollToBottom()
               return drawn
             },
@@ -4611,7 +4608,11 @@ export class TerminalContent extends BasePaneContent {
         // An unavailable-agent refusal is visible in the product, never only in
         // a log (AGENTS.md: a soft degrade the UI contradicts is how a
         // feature that does not exist survives a release).
-        onRefusal: (message) => {
+        onRefusal: (message, refusedAnswer) => {
+          if (this._liveAnswer && this._liveAnswer.el === refusedAnswer) {
+            this._liveAnswer = null
+            this.renderTargetChips()
+          }
           this._discardRefusedSummonedAnswer()
           showToast({ level: 'warning', message })
         },
@@ -4621,9 +4622,23 @@ export class TerminalContent extends BasePaneContent {
           this.refreshReadinessIfShown()
           if (!this._summoned) this.clearAutomaticFrozenFrame()
         },
-        // Both preflight and a raced backend refusal use the same readiness
-        // owner, so the reason, chip and Settings destination stay together.
-        ensureReady: () => this.ensureAgentReady(),
+        beforeAsk: () => {
+          const issue = this.readiness?.cachedIssue
+          const openSettings = this.hooks.onOpenAgentSettings
+          if (issue) {
+            showToast({
+              level: 'warning',
+              key: 'agent-ask-readiness',
+              message: issue.text,
+              ...(issue.fix && openSettings
+                ? { duration: 0, actions: [{ label: issue.fix.label, onClick: openSettings }] }
+                : {}),
+            })
+          }
+          // A submission follows the persisted chat choice. The chip's
+          // subsequent status read can finish while the answer is running.
+          return this.assistantChatChange?.catch(() => undefined)
+        },
         // Where a standing answer is managed, for the receipt the turn
         // draws when one is saved (nocx-2019q).
         openPermissions: () => this.hooks.onManagePermissions?.(),
@@ -4847,9 +4862,7 @@ export class TerminalContent extends BasePaneContent {
       this.editor.setTargetExtensions(this.inputTargets.active().editorExtensions?.() ?? [])
       const startChat = async (model: string | null): Promise<void> => {
         if (this.assistantChatChange || this._liveAnswer !== null || !this.session) return
-        const change = agentClient.newChat(this.session.sessionId, model).then(async () => {
-          await readiness.refreshAfterPending()
-        })
+        const change = agentClient.newChat(this.session.sessionId, model)
         this.assistantChatChange = change
         this.renderTargetChips()
         try {
@@ -4858,6 +4871,7 @@ export class TerminalContent extends BasePaneContent {
           this.assistantChatChange = null
           this.renderTargetChips()
         }
+        this.refreshReadiness({ afterPending: true })
       }
       this.editor.configureModelPicker({
         load: async () => {
@@ -5329,6 +5343,7 @@ export class TerminalContent extends BasePaneContent {
       this._globalKeydown = (e: KeyboardEvent) => {
         // Read the flag the chrome set, not the class it rendered (nocx-fttm).
         if (!target.isConnected || !this._active) return
+        if (e.key === 'Escape' && (e.defaultPrevented || e.isComposing || e.keyCode === 229)) return
         if (this._bounceOnKey && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) {
           const copying = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c'
           if (!copying) {
@@ -5447,17 +5462,17 @@ export class TerminalContent extends BasePaneContent {
           }
           return
         }
-        // Once an accepted summoned answer owns the overlay, the editor is
-        // intentionally hidden so the answer is readable. Selection above,
-        // then text controls, overlays and the block menu below retain their
-        // established Escape priority. Only an otherwise-unclaimed Escape
-        // reaches the answer's exact Stop action before the summon thaws.
-        if (e.key === 'Escape' && this._summoned && this._currentSummonedAnswer() !== null) {
+        // The focused composer handles its own Escape. From elsewhere in the
+        // pane, an unclaimed Escape stops the accepted answer and thaws the overlay.
+        if (e.key === 'Escape' && this._summoned) {
           const active = document.activeElement
           if (isTextEntry(active, this.scrollback?.terminalLiveContainer)) return
           if (hasOpenOverlays()) return
           if (document.querySelector('.ui-context-menu')) return
-          if (this.stopCurrentSummonedAnswerAndDismiss()) e.preventDefault()
+          const handled = this.editor?.isVisible
+            ? this.editor.handleExternalEscape(e)
+            : this.stopCurrentSummonedAnswerAndDismiss()
+          if (handled) e.preventDefault()
           return
         }
         // AN ORDINARY ANSWER IS STOPPABLE FROM THE KEYBOARD TOO
@@ -8066,7 +8081,9 @@ export class TerminalContent extends BasePaneContent {
       // Tab changes hide rather than unmount this pane. End the summon and
       // seat its answers at that visibility boundary, so nothing remains
       // painted over the program when this pane returns.
+      const wasSummoned = this._summoned
       this._endSummonAndSeatAnswers()
+      if (wasSummoned) this._syncLifecycleOwnership()
       this.markAffordance?.hide()
       this.grantController?.setVisible(false)
       this.scrollback?.blockManager.closeOverflowMenus()
@@ -8100,10 +8117,11 @@ export class TerminalContent extends BasePaneContent {
    * toast on purpose — nothing the person did has been refused, and the ask
    * path raises its own visible refusal when a question actually fails.
    */
-  private refreshReadiness(): void {
+  private refreshReadiness({ afterPending = false }: { afterPending?: boolean } = {}): void {
     const readiness = this.readiness
     if (!readiness) return
-    void readiness.refresh().catch((err: unknown) => {
+    const refresh = afterPending ? readiness.refreshAfterPending() : readiness.refresh()
+    void refresh.catch((err: unknown) => {
       log.warn('nocx: the assistant readiness could not be read', {
         error: err instanceof Error ? err.message : String(err),
       })
@@ -9667,12 +9685,7 @@ export class TerminalContent extends BasePaneContent {
     }
     if (editor.isVisible) return { kind: 'silent', reason: 'editor-visible' }
     if (this._summonPending) return { kind: 'silent', reason: 'summon-pending' }
-    // A hidden editor can still belong to the current streaming answer. Treat
-    // that interval like the capture already in flight: consume the chord, but
-    // never start a second transaction that could overwrite the sole frame and
-    // marker cleanup references. Its own reason, because the two facts are not
-    // the same one — a refusal that names the wrong state is a wrong answer to
-    // whoever reads it next.
+    // A summon owns its frame and markers until it unwinds.
     if (this._summoned) return { kind: 'silent', reason: 'summon-active' }
     if (!this.hasRunningCommand()) return { kind: 'silent', reason: 'no-running-command' }
     if (this.nativeMode) {
@@ -10259,13 +10272,10 @@ export class TerminalContent extends BasePaneContent {
    * a nested absolute surface can be measured mid-layout, and a fresh
    * derivation reads its own zero viewport as the reader having walked away
    * (nocx-yfpxl). */
-  private _mutateSummonAnswers(mutation: () => void): void {
+  private _mutateSummonAnswers<T>(mutation: () => T): T {
     const list = this._summonAnswerList
-    if (list === null) {
-      mutation()
-      return
-    }
-    this._summonTail.mutateFollowingTail(list, mutation)
+    if (list === null) return mutation()
+    return this._summonTail.mutateFollowingTail(list, mutation)
   }
 
   private _terminalizeSummonedAnswer(answer: HTMLElement): void {
@@ -11404,12 +11414,9 @@ export class TerminalContent extends BasePaneContent {
       editor.hide()
       return
     }
-    // A non-terminal summoned answer is the turn's ownership fact. While it
-    // exists, a lifecycle completion for a child command is only an
-    // intermediate result: the assistant turn still owns the overlay and the
-    // person's keystroke must not be advertised as available to the composer.
-    // The answer's terminal close clears this fact, then this same projection
-    // restores the editor and seats the answer.
+    // A lifecycle completion can be an intermediate tool result while the
+    // assistant is still answering. Keep that turn and its composer together
+    // until its terminal closes the overlay's last active answer.
     if (!this.hasRunningCommand() && this._currentSummonedAnswer() === null) {
       // Restore the editor before removing its stack, then seat all answer
       // nodes consecutively after the command.
@@ -11447,9 +11454,6 @@ export class TerminalContent extends BasePaneContent {
         nativeMode: this.nativeMode,
       })
     }
-    // A restored draft keeps the composer as the shell input owner. Grid
-    // focus and input honor that same _restoredShellDraft decision.
-    const answerInSummon = this._summoned && this._currentSummonedAnswer() !== null
     if (show) {
       // THE SHELL IS BACK INSIDE THE WAIT (ADR-tqjt5rkk). The box never left
       // the screen, so there is nothing to restore: calling the departure off
@@ -11465,8 +11469,7 @@ export class TerminalContent extends BasePaneContent {
         // The attribute is set before show/focus and CSS takes the editor out
         // of flow, so this branch never settles or measures the scrollback.
         this._setEditorPlacement('overlay')
-        if (answerInSummon) editor.hide()
-        else if (!editor.isVisible) editor.show()
+        if (!editor.isVisible) editor.show()
       } else {
         // The composer coming BACK is a displacement of its own — the prompt
         // returns, the box re-enters the layout, and the scrollback moves by

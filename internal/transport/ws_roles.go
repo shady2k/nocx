@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 
 	"github.com/shady2k/nocx/internal/capability"
+	agentharness "github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/profile"
 )
 
 type roleHandlers struct {
-	op    capability.ConfigOperation
-	wired bool
-	r     Responder
+	op             capability.ConfigOperation
+	invalidateAuth agentharness.ModelAuthInvalidator
+	answeringAgent string
+	wired          bool
+	r              Responder
 }
 
 func (h roleHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
@@ -37,6 +40,9 @@ func (h roleHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 			if err := svc.AssignRole(a); err != nil {
 				_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "", err))
 				return nil
+			}
+			if h.invalidateAuth != nil && a.Role == profile.RoleAnswering && a.AgentID == h.answeringAgent {
+				h.invalidateAuth.InvalidateModelAuth(a.Model)
 			}
 		}
 		assignments, err := svc.ListRoleAssignments()

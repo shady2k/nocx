@@ -32,7 +32,7 @@
 
 import { For, Show, createEffect } from 'solid-js'
 import { Caption } from '../ui/caption'
-import { formatElapsed } from './api-model'
+import { formatElapsed } from '../ui/format-time'
 import type { ApiTimings } from './api-model'
 
 /** One drawn phase: what it is called, how long it took, and the class that

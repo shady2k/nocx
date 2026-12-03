@@ -112,18 +112,21 @@ test.describe('the assistant reports its agent readiness', () => {
         )
         await expect(pi).toContainText(sentence)
 
-        // Asking from the composer refuses BEFORE an answer block is created.
+        // Ordinary Ask keeps the question and the readiness error in the pane.
         await backToTerminal(page)
         const question = 'Can you help me configure this pane?'
         await page.locator(INPUT).fill(question)
         await page.keyboard.press('Enter')
+        const answer = page.locator('.pane.active .cmd-block').filter({ hasText: question })
+        await expect(answer).toHaveAttribute('data-outcome', 'failure')
+        await expect(answer).toContainText(sentence)
+        await page.getByRole('button', { name: 'Check agent settings', exact: true }).click()
         await agentSection(page)
-        await expect(page.locator('.pane.active [data-agent="pi"]')).toContainText(sentence)
+        await expect(pi).toContainText(sentence)
         await backToTerminal(page)
-        await expect(page.locator('.cmd-block').filter({ hasText: question })).toHaveCount(0)
+        await expect(answer).toHaveAttribute('data-outcome', 'failure')
 
-        // The same refusal applies when the ordinary composer is gone and a
-        // person summons help over a running program.
+        // Summoning still checks readiness before taking the program's keyboard.
         await page.locator(INPUT).fill('')
         await page.locator(INPUT).click()
         await page.keyboard.press('ControlOrMeta+Enter')
@@ -138,7 +141,7 @@ test.describe('the assistant reports its agent readiness', () => {
         await page.locator('.pane.active .terminal-live-container').click()
         await page.keyboard.press('ControlOrMeta+Enter')
         await agentSection(page)
-        await expect(page.locator('.pane.active [data-agent="pi"]')).toContainText(sentence)
+        await expect(pi).toContainText(sentence)
         await backToTerminalAfterSummon(page)
       } finally {
         backend.stop()

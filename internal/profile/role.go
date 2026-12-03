@@ -74,18 +74,26 @@ func ResolveRole(role ModelRole, agentID string, assignments []RoleAssignment, m
 	if !ValidModelRole(role) {
 		return "", fmt.Errorf("role %q: %w", role, ErrRoleUnknown)
 	}
-	for _, a := range assignments {
-		if a.Role != role || a.AgentID != agentID {
-			continue
-		}
-		for _, m := range models {
-			if m.ID == a.Model {
-				return a.Model, nil
-			}
-		}
-		return "", fmt.Errorf("role %q: model %q for agent %q: %w", role, a.Model, agentID, ErrRoleModelGone)
+	model := AssignedModel(role, agentID, assignments)
+	if model == "" {
+		return "", nil
 	}
-	return "", nil
+	for _, m := range models {
+		if m.ID == model {
+			return model, nil
+		}
+	}
+	return "", fmt.Errorf("role %q: model %q for agent %q: %w", role, model, agentID, ErrRoleModelGone)
+}
+
+// AssignedModel reads a role's stored choice without consulting a catalogue.
+func AssignedModel(role ModelRole, agentID string, assignments []RoleAssignment) string {
+	for _, a := range assignments {
+		if a.Role == role && a.AgentID == agentID {
+			return a.Model
+		}
+	}
+	return ""
 }
 
 // RoleRepository persists choices keyed by agent and role.

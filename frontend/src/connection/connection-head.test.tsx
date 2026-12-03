@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PaneConnection } from '../generated/pane.connection'
+import { setActiveLocale } from '../i18n/locale-model'
 import type { ConnectionSource } from './connection-store'
 import { ConnectionStore } from './connection-store'
 import { mountConnectionHead, type ConnectionHeadHandle } from './connection-head'
@@ -87,6 +88,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setActiveLocale('en')
   head?.dispose()
   head = null
   store.dispose()
@@ -120,6 +122,18 @@ describe('the connection head', () => {
     expect(line()).toBe('Connecting · 0:02 · waiting for the SSH answer')
     vi.advanceTimersByTime(3000)
     expect(line()).toBe('Connecting · 0:05 · waiting for the SSH answer')
+  })
+
+  it('formats long stalled waits as h:mm:ss via the shared UI Kit clock', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'stalled', stateMs: 5_230_900, plainShells: 0 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('No answer for 1:27:10')
   })
 
   it('says what a person is being asked for, with no clock running', () => {
@@ -230,7 +244,94 @@ describe('the connection head', () => {
       }),
     )
     expect(target.querySelector('.ui-button')).toBeNull()
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
+  })
+
+  it('formats connected duration with the shared elapsed formatter across magnitudes', () => {
+    mount()
+    const observedAt = '2026-11-14T00:00:03Z'
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 420, plainShells: 0 },
+        observedAt,
+      }),
+    )
+    expect(line()).toBe('Connected · 420ms')
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        transport: { state: 'connected', stateMs: 43 * 60_000 + 8_000, plainShells: 0 },
+        observedAt,
+      }),
+    )
+    expect(line()).toBe('Connected · 43m 8s')
+
+    // 5230.9 s — the long-lived connection reported in ALX-2542 — reads as
+    // hours and minutes like command blocks, never raw seconds.
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 3,
+        transport: { state: 'connected', stateMs: 5_230_900, plainShells: 0 },
+        observedAt,
+      }),
+    )
+    expect(line()).toBe('Connected · 1h 27m')
+    expect(line()).not.toContain('5230')
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 4,
+        transport: { state: 'connected', stateMs: 27 * 3_600_000, plainShells: 0 },
+        observedAt,
+      }),
+    )
+    expect(line()).toBe('Connected · 1d 3h')
+  })
+
+  it('ticks connected duration across unit boundaries locally', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 59_000, plainShells: 0 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('Connected · 59.0s')
+    vi.advanceTimersByTime(1000)
+    expect(line()).toBe('Connected · 1m 0s')
+  })
+
+  it('floors slight negative clock skew on connected observations to 0ms', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 0, plainShells: 0 },
+        // 200 ms ahead of fake system time (00:00:03.000Z).
+        observedAt: '2026-11-14T00:00:03.200Z',
+      }),
+    )
+    expect(line()).toBe('Connected · 0ms')
+  })
+
+  it('localizes the connected duration units in Russian', () => {
+    setActiveLocale('ru')
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'connected', stateMs: 5_230_900, plainShells: 0 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toBe('Подключено · 1 ч 27 мин')
   })
 
   it('says a healthy transport whose shell failed is not Connected, and offers the shell-only retry', () => {
@@ -320,17 +421,17 @@ describe('the connection head', () => {
         observedAt: '2026-11-14T00:00:03Z',
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
     head?.note('the host\u2019s method was not saved')
     // ONE LINE, STILL (design §5.8): the fact that matters about the host rides
     // the sentence the head already says, and the healthy tone becomes a
     // warning because there is something to act on.
-    expect(line()).toBe('Connected · 1.4 s \u00b7 the host\u2019s method was not saved')
+    expect(line()).toBe('Connected · 1.4s \u00b7 the host\u2019s method was not saved')
     expect(target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-tone')).toBe(
       'warn',
     )
     head?.note(null)
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
   })
 
   it('says the helper is starting quietly, and shows no button for it', () => {
@@ -343,7 +444,7 @@ describe('the connection head', () => {
         helper: { state: 'starting', action: 'none' },
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s · Preparing the nocx helper')
+    expect(line()).toBe('Connected · 1.4s · Preparing the nocx helper')
     expect(target.querySelector('.ui-button')).toBeNull()
     expect(
       target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-helper'),
@@ -394,7 +495,7 @@ describe('the connection head', () => {
         helper: { state: 'serving', action: 'none' },
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
     expect(target.querySelector('.ui-button')).toBeNull()
   })
 
@@ -415,7 +516,7 @@ describe('the connection head', () => {
         observedAt: '2026-11-14T00:00:03Z',
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
     expect(target.querySelector('.ui-button')).toBeNull()
     expect(
       target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-attempt'),
@@ -434,7 +535,7 @@ describe('the connection head', () => {
         observedAt: '2026-11-14T00:00:03Z',
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s · Blocks are ready')
+    expect(line()).toBe('Connected · 1.4s · Blocks are ready')
     const header = target.querySelector<HTMLElement>('[data-testid="connection-head"]')
     expect(header?.getAttribute('data-tone')).toBe('ok')
     expect(header?.getAttribute('data-attempt')).toBe('plain:ready')
@@ -460,7 +561,7 @@ describe('the connection head', () => {
       }),
     )
     expect(line()).toBe(
-      'Connected · 1.4 s · Blocks unavailable · the accepted domain was lost before prompt_ready',
+      'Connected · 1.4s · Blocks unavailable · the accepted domain was lost before prompt_ready',
     )
     expect(target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-tone')).toBe(
       'warn',
@@ -478,7 +579,7 @@ describe('the connection head', () => {
         observedAt: '2026-11-14T00:00:03Z',
       }),
     )
-    expect(line()).toBe('Connected · 1.4 s')
+    expect(line()).toBe('Connected · 1.4s')
     expect(
       target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-attempt'),
     ).toBe('integrated:none')

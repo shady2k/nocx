@@ -1143,10 +1143,12 @@ type WSServer struct {
 	// (ws_pane_connection.go). It is separate from connsMu because a
 	// notification is written per observation, while connsMu is taken at
 	// accept and teardown.
-	paneMu      sync.Mutex
-	paneRecords map[string]*paneRecord
-	paneEpochs  map[string]uint64
-	parkedPanes map[string]*parkedPane
+	paneMu          sync.Mutex
+	paneRecords     map[string]*paneRecord
+	paneEpochs      map[string]uint64
+	paneConnections map[string]PaneConnection
+	detachedPanes   map[string]*detachedPaneRecord
+	parkedPanes     map[string]*parkedPane
 	// paneConnectionPolicy is the connection policy's notice that a reconnect
 	// is being carried out and that a pane is gone (ws_pane_reconnect.go). Nil
 	// is a server with no connection policy wired; no offer exists then.

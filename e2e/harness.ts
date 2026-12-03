@@ -1905,6 +1905,19 @@ export class VaultBackend {
     }
   }
 
+  /** Lose the coordinator without delivering session exits to it. Wait for
+   * the child to release the profile lock before a replacement may start. */
+  async crash(): Promise<void> {
+    this.preserveLog()
+    const proc = this.proc
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise<void>((resolveExit) => proc.once('exit', () => resolveExit()))
+      proc.kill('SIGKILL')
+      await exited
+    }
+    this.proc = null
+  }
+
   /** Stop the running server. */
   stop(): void {
     this.preserveLog()

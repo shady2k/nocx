@@ -1552,13 +1552,18 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		// changes nothing about it. Nothing about AD-7 moves either: the
 		// notification a caller cares about is still replayIntegration below,
 		// unchanged in position.
-		_ = r.TryResult(req.ID, mustMarshal(attachResult{
+		result := mustMarshal(attachResult{
 			Resumed:           !needsReset,
 			Reset:             needsReset,
 			From:              from,
 			AwaitsIntegration: h.machine.sessionAwaitsIntegration(sid),
 			AccessEpoch:       accessEpochOf(ctx, h.intents, sid),
-		}))
+		})
+		if machine, ok := h.machine.(*WSServer); ok && sess.Kind() == session.KindRemote {
+			machine.answerRemoteAttach(rx, sess, wconn, state, r, req.ID, result)
+		} else {
+			_ = r.TryResult(req.ID, result)
+		}
 
 		// The response is queued first, then retained gap facts in the same
 		// ordered outbound path. Queue admission is not a delivery receipt:

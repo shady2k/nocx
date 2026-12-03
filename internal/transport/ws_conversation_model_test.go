@@ -93,10 +93,11 @@ func TestConversationRolePinsActualDefaultOverTheWire(t *testing.T) {
 	backend.mu.Lock()
 	backend.models = []agentharness.Model{{ID: "changed-role"}}
 	backend.mu.Unlock()
-	_, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "pin-third", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 3)
-	if rpcErr == nil || !strings.Contains(rpcErr.Message, "no longer") || !strings.Contains(rpcErr.Message, "actual-model") {
-		t.Fatalf("removed pinned model: %+v", rpcErr)
+	res, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "pin-third", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 3)
+	if rpcErr != nil || res.Model != "actual-model" {
+		t.Fatalf("prepared response for the pinned model: %+v, error %+v", res, rpcErr)
 	}
+	assertModelFailure(t, h, res.RunID, "model is no longer offered", "actual-model")
 }
 
 func TestConversationRoleChosenAndRemovedModelOverTheWire(t *testing.T) {
@@ -111,18 +112,118 @@ func TestConversationRoleChosenAndRemovedModelOverTheWire(t *testing.T) {
 	if rpcErr != nil {
 		t.Fatalf("ask: %+v", rpcErr)
 	}
-	readNotification(t, h.conn, "agent.runState", 5*time.Second)
-	if res.Model != "chosen" || backend.modelAt(0) != "chosen" {
-		t.Fatalf("chosen response %+v model %q", res, backend.modelAt(0))
+	raw = readNotification(t, h.conn, "agent.runState", 5*time.Second)
+	validateJSON(t, loadSchema(t, "agent.runState.schema.json"), raw, "actual model on the wire")
+	var terminal agentRunState
+	if err := json.Unmarshal(raw, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := h.db.Ledger().Entry(t.Context(), res.EntryID)
+	if err != nil || entry == nil || len(entry.Executions) != 1 {
+		t.Fatalf("restorable turn = %+v, %v", entry, err)
+	}
+	var facts content.RunFacts
+	if err := json.Unmarshal([]byte(entry.Executions[0].Payload), &facts); err != nil {
+		t.Fatal(err)
+	}
+	if res.Model != "" || backend.modelAt(0) != "chosen" || terminal.Model != "chosen" || facts.Model != terminal.Model {
+		t.Fatalf("prepared model %q, started %q, terminal %+v, durable %+v", res.Model, backend.modelAt(0), terminal, facts)
 	}
 	// A different pane/session has no conversation pin and resolves the role anew.
 	sid2 := openLocalSession(t, h.conn)
 	backend.mu.Lock()
 	backend.models = nil
 	backend.mu.Unlock()
-	_, rpcErr = askOverWire(t, h.conn, map[string]any{"askId": "chosen-removed", "sessionId": sid2, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 3)
-	if rpcErr == nil || !strings.Contains(rpcErr.Message, "chosen") {
-		t.Fatalf("removed choice: %+v", rpcErr)
+	res, rpcErr = askOverWire(t, h.conn, map[string]any{"askId": "chosen-removed", "sessionId": sid2, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 3)
+	if rpcErr != nil || res.Model != "" {
+		t.Fatalf("prepared response after model removal: %+v, error %+v", res, rpcErr)
+	}
+	assertModelFailure(t, h, res.RunID, "model is no longer offered", "chosen")
+	if model, err := h.db.Ledger().ConversationModel(t.Context(), sid2, "test"); err != nil || model != "" {
+		t.Fatalf("failed run pinned model %q, error %v", model, err)
+	}
+}
+
+func assertModelFailure(t *testing.T, h *askHarness, runID int64, parts ...string) {
+	t.Helper()
+	raw := readNotification(t, h.conn, "agent.runState", 5*time.Second)
+	validateJSON(t, loadSchema(t, "agent.runState.schema.json"), raw, "model failure on the wire")
+	var terminal agentRunState
+	if err := json.Unmarshal(raw, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	if terminal.RunID != runID || terminal.State != "failed" || terminal.Model != "" {
+		t.Fatalf("startup failure = %+v", terminal)
+	}
+	for _, part := range parts {
+		if !strings.Contains(terminal.Error, part) {
+			t.Fatalf("startup failure = %q, want %q", terminal.Error, part)
+		}
+	}
+}
+
+type heldModelCheck struct {
+	agentharness.Harness
+	entered chan struct{}
+	unblock chan struct{}
+	ready   agentharness.Readiness
+}
+
+func (h *heldModelCheck) CheckModel(ctx context.Context, _ string) (agentharness.Readiness, error) {
+	close(h.entered)
+	select {
+	case <-ctx.Done():
+		return agentharness.Readiness{}, ctx.Err()
+	case <-h.unblock:
+		return h.ready, nil
+	}
+}
+
+func TestAgentAskAcknowledgesBeforeReadiness_OverTheWireConformsToContract(t *testing.T) {
+	for _, ready := range []agentharness.Readiness{
+		{State: agentharness.NotInstalled, Message: "Install pi to use this agent."},
+		{State: agentharness.NotConfigured, Message: "pi's credentials are invalid."},
+	} {
+		t.Run(string(ready.State), func(t *testing.T) {
+			backend := &heldModelCheck{
+				Harness: newScriptedAgent(t, answerScript("must not answer")).harness,
+				entered: make(chan struct{}), unblock: make(chan struct{}), ready: ready,
+			}
+			h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+			sid := openLocalSession(t, h.conn)
+			params := map[string]any{
+				"askId": "held-readiness", "sessionId": sid, "question": "why?", "cwd": "/repo",
+				"attachedContent": []any{},
+			}
+			raw := jsonrpcCallWithID(t, h.conn, "agent.ask", params, 2)
+			var reply struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if err := json.Unmarshal(raw, &reply); err != nil {
+				t.Fatal(err)
+			}
+			validateJSON(t, loadSchema(t, "agent.ask.schema.json"), reply.Result, "prepared while readiness is held")
+			var prepared agentAskResponse
+			if err := json.Unmarshal(reply.Result, &prepared); err != nil || prepared.State != "prepared" || prepared.Model != "" {
+				t.Fatalf("prepared = %+v, %v", prepared, err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			select {
+			case <-backend.entered:
+			case <-ctx.Done():
+				t.Fatal("the acknowledged run did not reach readiness")
+			}
+			replay, rpcErr := askOverWire(t, h.conn, params, 3)
+			if rpcErr != nil || replay.RunID != prepared.RunID || !replay.Replayed {
+				t.Fatalf("replayed response = %+v, error %+v", replay, rpcErr)
+			}
+			close(backend.unblock)
+			assertModelFailure(t, h, prepared.RunID, ready.Message)
+			if model, err := h.db.Ledger().ConversationModel(t.Context(), sid, "test"); err != nil || model != "" {
+				t.Fatalf("failed run pinned model %q, error %v", model, err)
+			}
+		})
 	}
 }
 

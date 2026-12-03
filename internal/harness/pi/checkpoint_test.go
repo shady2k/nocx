@@ -81,7 +81,7 @@ func TestCodecCheckpointsFailedAndCancelledFirstTurn(t *testing.T) {
 			if err := os.WriteFile(session, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			connector := newTestConnector(dir, nil)
+			connector := newTestConnector(t, dir, nil)
 			codec := connector.NewCodec(harness.SessionInfo{ConversationID: "conversation"}, harness.Launch{})
 			plan := codec.BeginTurn(harness.TurnSpec{})
 			if err := plan[0].Check(map[string]any{"sessionFile": session, "messageCount": float64(0)}); err != nil {
@@ -102,7 +102,7 @@ func TestCodecCheckpointsFailedAndCancelledFirstTurn(t *testing.T) {
 }
 
 func TestCodecNonemptySessionWithoutRecordIsLost(t *testing.T) {
-	connector := newTestConnector(t.TempDir(), nil)
+	connector := newTestConnector(t, t.TempDir(), nil)
 	plan := connector.NewCodec(harness.SessionInfo{ConversationID: "missing-record"}, harness.Launch{}).BeginTurn(harness.TurnSpec{})
 	err := plan[0].Check(map[string]any{"sessionFile": "native.jsonl", "messageCount": float64(2)})
 	if err == nil || !strings.Contains(err.Error(), "lost") {

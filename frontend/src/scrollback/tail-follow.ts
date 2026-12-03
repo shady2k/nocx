@@ -107,9 +107,10 @@ export class TailFollow {
    *  followed. The decision belongs to the pre-mutation state: after the
    *  mutation the content is taller and every scroller reads "scrolled away"
    *  by exactly the amount that was just added. */
-  mutateFollowingTail(el: HTMLElement, mutation: () => void): void {
+  mutateFollowingTail<T>(el: HTMLElement, mutation: () => T): T {
     const following = this._reread(el)
-    mutation()
+    const result = mutation()
     if (following) el.scrollTop = el.scrollHeight
+    return result
   }
 }

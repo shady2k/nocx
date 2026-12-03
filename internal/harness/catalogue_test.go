@@ -139,7 +139,7 @@ func TestCatalogueCoalescesAndCancelledWaiterDoesNotCancelPass(t *testing.T) {
 	waiting := make(chan struct{})
 	second := make(chan error, 1)
 	go func() {
-		rows, err := service.Catalogue(catalogueWaitContext{Context: context.Background(), waiting: waiting}, true)
+		rows, err := service.Catalogue(catalogueWaitContext{Context: context.Background(), waiting: waiting}, false)
 		if err == nil && (len(rows) != 1 || rows[0].Models[0].ID != "model") {
 			err = errors.New("missing shared result")
 		}
@@ -229,8 +229,9 @@ func TestCatalogueRefreshDropsModelsWhenConnectorBecomesUnready(t *testing.T) {
 	if err != nil || rows[0].Readiness.State != NotConfigured || len(rows[0].Models) != 0 || modelCalls != 1 {
 		t.Fatalf("refresh retained ready facts: %#v %v, model calls=%d", rows, err, modelCalls)
 	}
+	state = Ready
 	rows, err = service.Catalogue(context.Background(), false)
-	if err != nil || rows[0].Readiness.State != NotConfigured || len(rows[0].Models) != 0 {
-		t.Fatalf("unready refresh not cached: %#v %v", rows, err)
+	if err != nil || rows[0].Readiness.State != Ready || len(rows[0].Models) != 1 {
+		t.Fatalf("catalogue did not recover after an unready refresh: %#v %v", rows, err)
 	}
 }

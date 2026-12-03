@@ -1227,9 +1227,17 @@ func (rp *readoptPass) readopt(
 	})
 	if err == nil && adopted && cfg.Kind == session.KindRemote && cfg.Remote != nil {
 		if binder, ok := rp.local.(interface {
-			readoptSSHConnection(context.Context, session.Config, session.Session) error
+			readoptSSHConnection(context.Context, session.Config, session.Session, func(ssh.DialTarget, uint64)) error
 		}); ok {
-			if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession); bindErr != nil {
+			var onBound func(ssh.DialTarget, uint64)
+			if recorder, ok := rp.adopter.(interface {
+				NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64)
+			}); ok {
+				onBound = func(target ssh.DialTarget, generation uint64) {
+					recorder.NoteReadoptedPaneSSH(cfg.PaneID, target, generation)
+				}
+			}
+			if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession, onBound); bindErr != nil {
 				nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
 					"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
 			}
@@ -1267,7 +1275,7 @@ func (rp *readoptPass) readopt(
 // readoptSSHConnection restores the same pane binding as an ordinary open.
 // Binding is deliberately after adoption: a failure to name the connection
 // may refuse panels, but must never cost the shell that survived the restart.
-func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session) error {
+func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, onBound func(ssh.DialTarget, uint64)) error {
 	if cfg.PaneID == "" || o.paneConnections() == nil {
 		return nil
 	}
@@ -1285,6 +1293,9 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	binding, err := o.bindSSHConnection(ctx, cfg, client, target)
 	if err != nil {
 		return err
+	}
+	if onBound != nil {
+		onBound(target, binding.generation)
 	}
 	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
 	return nil

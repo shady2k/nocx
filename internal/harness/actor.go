@@ -785,6 +785,11 @@ func (s *session) loop() {
 		if current != nil && terminal != nil && settlementDone && !retiring && len(delivery) == 0 && !recovering {
 			retryFromExplicitModel = terminal.Kind == EventFailure && pinnedModel == "" && current.spec.Model != ""
 			observe("terminal", nil)
+			if terminal.Kind == EventFailure && !cancelling {
+				if observer, ok := s.protocol.(turnFailureObserver); ok {
+					observer.TurnFailed(current.ctx, terminal.Failure.Reason, !promptWritten)
+				}
+			}
 			publish(current, *terminal)
 			current = nil
 			terminal = nil

@@ -15,7 +15,7 @@
 // there to report. The root the panel is actually showing lives on the panel
 // element as data-root, which is what the checks read.
 
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js'
 import { t } from '../i18n/locale-model'
 import type { Component } from 'solid-js'
 import type { SidebarViewDescriptor } from '../sidebar'
@@ -121,6 +121,8 @@ const MoreIcon: Component = () => (
 
 export const FILES_VIEW_ID = 'files'
 
+const FILES_DROP_TARGET = FILES_VIEW_ID
+
 /** The activity-bar order. Ports registers 0 (main.tsx); Files registers
  *  BELOW it so it sorts to the top of the view zone — an owner requirement
  *  (the first icon is Files), asserted in files-view.test.tsx. */
@@ -159,6 +161,7 @@ interface FilesPanelProps {
    *  the panel then shows no transfers and offers no Upload action, rather
    *  than offering one that reaches nothing. */
   upload: UploadSurface | null
+  uploadDestination: () => UploadDestination | null
   /** How the person names the files to upload — the descriptor's own `pick`,
    *  handed down so the row menu and the header overflow raise the SAME
    *  picker. Building a second one here is how the two placements would come
@@ -704,8 +707,48 @@ function FilesPanel(props: FilesPanelProps) {
   const axisHelper = () => props.activeOrigin()?.connection?.helper
   const axisPaneId = () => props.activeOrigin()?.connection?.paneId ?? null
 
+  const dropSession = (): string | undefined => {
+    const origin = props.store.origin()
+    if (
+      !props.visible() ||
+      !props.native() ||
+      props.upload === null ||
+      props.store.axisGate() !== null ||
+      origin === null ||
+      origin.sessionId !== props.activeOrigin()?.sessionId ||
+      !uploadMovesTheFile({ native: true, kind: origin.kind })
+    ) {
+      return undefined
+    }
+    return origin.sessionId
+  }
+  createEffect(() => {
+    const uploader = props.upload
+    if (uploader === null) return
+    onCleanup(
+      uploader.services.subscribeDropped((drop) =>
+        untrack(() => {
+          if (drop.target !== FILES_DROP_TARGET || drop.sessionId !== dropSession()) return
+          const destination = props.uploadDestination()
+          if (destination === null) {
+            reportUnknownFolder()
+            return
+          }
+          const sources = drop.sources.filter((source) => source.sourceTicket !== '')
+          if (sources.length !== 0) void uploader.flow.send(destination, sources)
+        }),
+      ),
+    )
+  })
+
   return (
-    <div class="files-panel" data-testid="files-panel" data-root={props.store.root()?.path}>
+    <div
+      class="files-panel"
+      data-testid="files-panel"
+      data-root={props.store.root()?.path}
+      data-file-drop-target={dropSession() === undefined ? undefined : FILES_DROP_TARGET}
+      data-session-id={dropSession()}
+    >
       <Show when={gated()}>
         <HelperAxisCard
           surface="files"
@@ -866,6 +909,13 @@ export interface FilesViewDeps {
   activeProfileId?: () => string | null
 }
 
+function reportUnknownFolder(): void {
+  showToast({
+    level: 'warning',
+    message: t('files.unknownFolder', 'nocx does not know which folder this panel is showing yet.'),
+  })
+}
+
 /** Build the Files view descriptor. The store is created once, per
  *  descriptor, and shared between the header action (refresh) and the panel
  *  body — one signal, one backend call site (the ports pause pattern). */
@@ -916,13 +966,7 @@ export function createFilesView(deps: FilesViewDeps): SidebarViewDescriptor {
     if (upload === null || store.axisGate() !== null) return
     const destination = uploadDestination()
     if (destination === null) {
-      showToast({
-        level: 'warning',
-        message: t(
-          'files.unknownFolder',
-          'nocx does not know which folder this panel is showing yet.',
-        ),
-      })
+      reportUnknownFolder()
       return
     }
     const sources = await pick()
@@ -1081,6 +1125,7 @@ export function createFilesView(deps: FilesViewDeps): SidebarViewDescriptor {
         activeOrigin={props.activeOrigin}
         visible={props.visible}
         upload={upload}
+        uploadDestination={uploadDestination}
         download={download}
         pickSources={pick}
         native={native}

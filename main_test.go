@@ -1228,3 +1228,85 @@ func TestStopKeptCoordinatorWithNoCoordinatorRunning(t *testing.T) {
 		t.Error("nothing was running, yet a stop was reported")
 	}
 }
+
+// A native drop reaches the daemon with the paths the platform reported and
+// the attributes of the element they landed on (nocx-4qlbd). The paths are the
+// one thing this window may name and the renderer may not: they travel over
+// the discovery socket, never through the page.
+func TestADroppedFileReachesTheDaemonWithItsTarget(t *testing.T) {
+	done := make(chan struct{})
+	var gotPaths []string
+	var gotAttrs map[string]string
+	w := &WailsApp{
+		logger: logtest.Slog(t),
+		drop: dropFunc(func(_ context.Context, paths []string, attrs map[string]string) error {
+			gotPaths, gotAttrs = paths, attrs
+			close(done)
+			return nil
+		}),
+	}
+
+	w.droppedFiles(
+		[]string{"/Users/somebody/Desktop/report.pdf"},
+		map[string]string{"data-session-id": "0123456789abcdef0123456789abcdef", "data-file-drop-target": "terminal"},
+		func(bool) { t.Error("a successful drop reported a refusal") },
+	)
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the drop never reached the daemon seam")
+	}
+	if len(gotPaths) != 1 || gotPaths[0] != "/Users/somebody/Desktop/report.pdf" {
+		t.Fatalf("the daemon was handed %v", gotPaths)
+	}
+	if gotAttrs["data-file-drop-target"] != "terminal" {
+		t.Fatalf("the daemon was handed attrs %v", gotAttrs)
+	}
+}
+
+// A drop the daemon does not take is reported by COUNT. The names are paths on
+// this machine, and the window log is a file on disk that ends up attached to
+// issues: a filename there is a directory tree in somebody's home.
+func TestAFailedDropIsReportedByCountAndNeverByPath(t *testing.T) {
+	logger := logtest.Slog(t)
+	w := &WailsApp{
+		logger: logger,
+		drop: dropFunc(func(context.Context, []string, map[string]string) error {
+			return errors.New("no renderer is attached to receive the dropped files")
+		}),
+	}
+
+	reported := make(chan bool, 1)
+	w.droppedFiles([]string{"/Users/somebody/secret-project/customers.csv"}, map[string]string{"data-session-id": "0123456789abcdef0123456789abcdef"}, func(partial bool) { reported <- partial })
+	select {
+	case partial := <-reported:
+		if partial {
+			t.Error("a refused drop was reported as partial")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the window was not told about the refusal")
+	}
+
+	if !logtest.WaitForSlog(logger, 10*time.Second, func(r logtest.Record) bool {
+		return r.Message == "dropped files were not offered for upload"
+	}) {
+		t.Fatalf("a failed drop was not reported")
+	}
+	text := logtest.TextSlog(logger)
+	if !strings.Contains(text, "count=1") {
+		t.Fatalf("the report does not carry the count:\n%s", text)
+	}
+	if strings.Contains(text, "customers.csv") || strings.Contains(text, "/Users/somebody") {
+		t.Fatalf("the report carries the path:\n%s", text)
+	}
+}
+
+func TestDesktopBuildHasNativeFileDrop(t *testing.T) {
+	if os.Getenv("NOCX_REQUIRE_NATIVE_DROP") != "1" {
+		t.Skip("the desktop CI build supplies the pinned Wails patch")
+	}
+	if !nativeFileDropSupported() {
+		t.Fatal("the desktop build lacks the native file drop bridge")
+	}
+}

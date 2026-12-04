@@ -330,7 +330,11 @@ jobs:
         run: golangci-lint run $(make -s print-darwin-pkgs)
 
       - name: Build
-        run: go build -tags gtk3 ./...
+        run: |
+          workspace=$(scripts/wails-native-drop/prepare.sh)
+          GOWORK="$workspace" go build -tags gtk3 ./...
+          GOWORK="$workspace" NOCX_REQUIRE_NATIVE_DROP=1 go test -tags gtk3 . -run '^TestDesktopBuildHasNativeFileDrop$'
+          GOWORK="$workspace" go test -tags gtk3 github.com/wailsapp/wails/v3/pkg/application -run '^TestNativeFileDrop'
 
       # THE DEAD-CODE RATCHET, darwin half. It ran in the pre-commit hook and
       # nowhere else until Wails v3 took away the CGO_ENABLED=0 cross-GOOS
@@ -350,7 +354,9 @@ jobs:
       - name: Install deadcode
         run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
       - name: Dead-code ratchet (darwin)
-        run: node .githooks/check-deadcode.mjs --platform=darwin/arm64
+        run: |
+          workspace=$(scripts/wails-native-drop/prepare.sh)
+          GOWORK="$workspace" node .githooks/check-deadcode.mjs --platform=darwin/arm64
 
       # THE OS-SPECIFIC PACKAGES ONLY, and the list comes from the Makefile
       # (`make ci-mac` runs the same set locally, in a disposable root).
@@ -1011,7 +1017,13 @@ jobs:
         run: make ci-local-ssh-split
 
       - name: Build
-        run: go build -tags gtk3 ./...
+        run: |
+          workspace=$(scripts/wails-native-drop/prepare.sh)
+          GOWORK="$workspace" go build -tags gtk3 ./...
+          GOWORK="$workspace" NOCX_REQUIRE_NATIVE_DROP=1 go test -tags gtk3 . -run '^TestDesktopBuildHasNativeFileDrop$'
+          GOWORK="$workspace" go test -tags gtk3 github.com/wailsapp/wails/v3/pkg/application -run '^TestNativeFileDrop'
+          cc -Wall -Wextra -Werror -I "$(dirname "$workspace")/wails/pkg/application" scripts/wails-native-drop/uri-test.c $(pkg-config --cflags --libs glib-2.0) -o "$RUNNER_TEMP/test-drop-uri"
+          "$RUNNER_TEMP/test-drop-uri"
 
       # THE WHOLE-TREE LINT, ON THE PLATFORM THAT CAN DO IT CHEAPLY
       # (nocx-ouru5.1.13). It ran in ci-mac and nowhere else until this change,
@@ -1058,7 +1070,9 @@ jobs:
         run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
       - name: Dead-code ratchet (linux)
         if: matrix.keyring == 'no-secret-service'
-        run: node .githooks/check-deadcode.mjs --platform=linux/amd64
+        run: |
+          workspace=$(scripts/wails-native-drop/prepare.sh)
+          GOWORK="$workspace" node .githooks/check-deadcode.mjs --platform=linux/amd64
 
       # BOTH MATRIX LEGS, unlike the ratchet above and for the difference
       # between the two: deadcode is static analysis, whose answer cannot depend

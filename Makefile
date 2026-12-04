@@ -336,6 +336,9 @@ require-local-helper: helper-local
 helpers-this-machine: HELPER_TARGETS := $(HELPER_LOCAL_PLATFORM)
 helpers-this-machine: helpers require-local-helper
 
+# Only desktop builds need the patched, version-pinned Wails workspace.
+WAILS_GO = workspace=$$(scripts/wails-native-drop/prepare.sh) && GOWORK="$$workspace" $(GO)
+
 all: lint test build
 
 # A local build is a DEVELOPMENT build: it resolves the nocx-dev profile, so it
@@ -344,7 +347,7 @@ all: lint test build
 # artefact; CI does that from a tag.
 build: build-server
 	$(FRONTEND_BUILD)
-	$(GO) build $(if $(WAILS_PLATFORM_TAGS),-tags "$(WAILS_PLATFORM_TAGS)") -ldflags "$(LDFLAGS)" -o build/bin/nocx .
+	$(WAILS_GO) build $(if $(WAILS_PLATFORM_TAGS),-tags "$(WAILS_PLATFORM_TAGS)") -ldflags "$(LDFLAGS)" -o build/bin/nocx .
 
 # The coordinator, built BESIDE the application binary and never instead of
 # it. Both bundles put the two in one directory — nocx.app/Contents/MacOS on
@@ -387,7 +390,7 @@ build-server: helpers require-local-helper
 # build of the same binary.
 build-release: helpers require-local-helper
 	$(FRONTEND_BUILD)
-	$(GO) build -tags "$(strip release production $(WAILS_PLATFORM_TAGS))" -ldflags "$(LDFLAGS)" -o build/bin/nocx .
+	$(WAILS_GO) build -tags "$(strip release production $(WAILS_PLATFORM_TAGS))" -ldflags "$(LDFLAGS)" -o build/bin/nocx .
 	CGO_ENABLED=$(SERVER_CGO) $(GO) build -tags release -ldflags "$(LDFLAGS)" -o build/bin/nocx-server ./cmd/nocx-server
 
 # A local dev loop: build the embedded frontend and run the app with the dev
@@ -402,7 +405,7 @@ build-release: helpers require-local-helper
 # release's four when a remote host of another platform needs one.
 dev: helpers-this-machine
 	$(FRONTEND_BUILD)
-	$(GO) run -tags "$(strip $(WAILS_PLATFORM_TAGS))" .
+	$(WAILS_GO) run -tags "$(strip $(WAILS_PLATFORM_TAGS))" .
 
 
 # The same app in an ordinary browser instead of the Wails webview: backend
@@ -1299,7 +1302,7 @@ test-ci:
 
 build-ci:
 	@echo "=== go build ./... ==="
-	$(GO) build $(if $(WAILS_PLATFORM_TAGS),-tags "$(WAILS_PLATFORM_TAGS)") ./...
+	$(WAILS_GO) build $(if $(WAILS_PLATFORM_TAGS),-tags "$(WAILS_PLATFORM_TAGS)") ./...
 
 # The repo-root gates: a different eslint config and a different tree from
 # frontend/'s, covering e2e/, the hooks and the config files. They ran ONLY in

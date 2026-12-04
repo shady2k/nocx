@@ -2,18 +2,21 @@ package coordinator
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/shady2k/nocx/internal/filedrop"
 	"github.com/shady2k/nocx/internal/storage"
 )
 
@@ -35,6 +38,10 @@ const (
 	// connects and then says nothing must not hold a goroutine and a
 	// descriptor for the life of a daemon that is measured in days.
 	exchangeTimeout = 30 * time.Second
+
+	// Release the connection before the client's exchange deadline. A
+	// blocked filesystem call can still hold the single drop slot.
+	dropTimeout = 8 * time.Second
 )
 
 // The refusals, as sentinels rather than strings, because every one of them
@@ -89,6 +96,11 @@ type Config struct {
 	Build Build
 	// Backend is the running WS server this socket points clients at.
 	Backend Backend
+	// Dropper is where a window drop's paths are minted into upload sources
+	// — the transport's own source-ticket store, through the daemon's
+	// composition root. Optional: a daemon built without one answers a drop
+	// honestly instead of pretending, and the shipped daemon always has one.
+	Dropper Dropper
 	// Peers answers who is on the other end of a connection.
 	Peers PeerCredentials
 	// Owner answers who owns the runtime directory.
@@ -110,7 +122,10 @@ type Server struct {
 	flock    *fileLock
 	closed   bool
 
-	conns sync.WaitGroup
+	conns       sync.WaitGroup
+	dropSlot    chan struct{}
+	dropContext context.Context
+	cancelDrop  context.CancelFunc
 }
 
 // NewServer validates the configuration and computes the paths. It touches
@@ -131,10 +146,14 @@ func NewServer(cfg Config) (*Server, error) {
 	case cfg.Logger == nil:
 		return nil, errors.New("coordinator: no logger")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
-		cfg:    cfg,
-		socket: filepath.Join(cfg.Dir, socketName),
-		lock:   filepath.Join(cfg.Dir, lockName),
+		dropSlot:    make(chan struct{}, 1),
+		dropContext: ctx,
+		cancelDrop:  cancel,
+		cfg:         cfg,
+		socket:      filepath.Join(cfg.Dir, socketName),
+		lock:        filepath.Join(cfg.Dir, lockName),
 	}, nil
 }
 
@@ -285,53 +304,110 @@ func (s *Server) serve(conn *net.UnixConn) {
 		return
 	}
 
-	reader := bufio.NewReader(conn)
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 4096), filedrop.MaxFrameBytes)
 	for {
 		if err := conn.SetDeadline(time.Now().Add(exchangeTimeout)); err != nil {
 			s.cfg.Logger.Debug("coordinator: setting exchange deadline", "error", err)
 			return
 		}
-		line, err := reader.ReadBytes('\n')
-		if len(line) == 0 {
-			if err != nil && !errors.Is(err, io.EOF) {
-				s.cfg.Logger.Debug("coordinator: reading a request", "error", err)
-			}
+		if !scanner.Scan() {
+			s.readFailed(conn, scanner.Err())
 			return
 		}
 		var req Request
-		if jsonErr := json.Unmarshal(line, &req); jsonErr != nil {
-			// The offending bytes are deliberately NOT logged: a client
-			// that got its framing wrong may have half a hello in there.
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			s.cfg.Logger.Debug("coordinator: refusing an unparseable request")
 			if !s.write(conn, Response{Error: "request is not newline-delimited JSON"}) {
 				return
 			}
+		} else if req.Type == RequestDrop {
+			s.write(conn, s.drop(req))
+			return
 		} else if !s.write(conn, s.answer(req)) {
 			return
 		}
-		if err != nil {
-			return
-		}
+	}
+}
+
+func (s *Server) readFailed(conn *net.UnixConn, err error) {
+	if errors.Is(err, bufio.ErrTooLong) {
+		s.cfg.Logger.Warn("coordinator: refusing an oversized request")
+		s.write(conn, Response{Error: "request exceeds the size bound"})
+	} else if err != nil {
+		s.cfg.Logger.Debug("coordinator: reading a request", "error", err)
 	}
 }
 
 // answer maps one request to one response. The token is read here and
 // nowhere else, and it is never given to the logger.
 func (s *Server) answer(req Request) Response {
-	if req.Type != RequestHello {
+	switch req.Type {
+	case RequestHello:
+		s.cfg.Logger.Debug("coordinator: hello",
+			"clientProtocol", clientProtocol(req),
+			"clientVersion", clientVersion(req),
+		)
+		return Response{Hello: &Hello{
+			Build:     s.cfg.Build,
+			Protocol:  ProtocolVersion,
+			WSAddress: s.cfg.Backend.WSAddress(),
+			WSToken:   s.cfg.Backend.WSToken(),
+		}}
+	default:
 		s.cfg.Logger.Debug("coordinator: unknown request type", "type", req.Type)
 		return Response{Error: "unknown request type " + strconv.Quote(req.Type)}
 	}
-	s.cfg.Logger.Debug("coordinator: hello",
-		"clientProtocol", clientProtocol(req),
-		"clientVersion", clientVersion(req),
-	)
-	return Response{Hello: &Hello{
-		Build:     s.cfg.Build,
-		Protocol:  ProtocolVersion,
-		WSAddress: s.cfg.Backend.WSAddress(),
-		WSToken:   s.cfg.Backend.WSToken(),
-	}}
+}
+
+// drop leaves the server's connection group free to drain on shutdown.
+// The slot stays occupied until filesystem I/O returns, even when the
+// request has expired, so a single hung mount cannot accumulate workers.
+func (s *Server) drop(req Request) Response {
+	if clientProtocol(req) != ProtocolVersion {
+		return Response{Error: "incompatible drop protocol"}
+	}
+	drop := req.Drop
+	if drop == nil || len(drop.Paths) == 0 || len(drop.Paths) > filedrop.MaxFiles {
+		return Response{Error: "invalid number of dropped files"}
+	}
+	for _, path := range drop.Paths {
+		if len(path) > filedrop.MaxPathBytes || !filepath.IsAbs(path) ||
+			!utf8.ValidString(path) || strings.ContainsRune(path, 0) {
+			return Response{Error: "invalid dropped file path"}
+		}
+	}
+	if s.cfg.Dropper == nil {
+		return Response{Error: "this daemon cannot mint upload sources"}
+	}
+	ctx, cancel := context.WithTimeout(s.dropContext, dropTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return Response{Error: "discovery is closing"}
+	}
+	select {
+	case s.dropSlot <- struct{}{}:
+	default:
+		return Response{Error: "another drop is still being read"}
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := s.cfg.Dropper.Dropped(ctx, drop.Paths, drop.Attrs)
+		<-s.dropSlot
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if errors.Is(err, filedrop.ErrPartial) {
+			return Response{Error: filedrop.ErrPartial.Error()}
+		}
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{}
+	case <-ctx.Done():
+		return Response{Error: "drop was cancelled or timed out"}
+	}
 }
 
 func clientProtocol(req Request) int {
@@ -379,6 +455,7 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.cancelDrop()
 	listener, lock := s.listener, s.flock
 	s.listener, s.flock = nil, nil
 	s.mu.Unlock()

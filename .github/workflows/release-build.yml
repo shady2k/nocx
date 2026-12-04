@@ -597,6 +597,7 @@ jobs:
           # About page said "Wails: unknown" in every shipped 0.6.x build. The
           # number is the pin in go.mod — the same source the module list would
           # have answered from.
+          wails_workspace=$(scripts/wails-native-drop/prepare.sh)
           WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
           [ -n "$WAILS_VERSION" ] || { echo "::error::cannot read the pinned wails version from go.mod"; exit 1; }
           LDFLAGS="-X github.com/shady2k/nocx/internal/version.Version=${VERSION}"
@@ -623,11 +624,11 @@ jobs:
           # and the LDFLAGS is the whole of what it needs.
           CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
             CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" \
-            go build -tags "release production" -ldflags "$LDFLAGS" \
+            GOWORK="$wails_workspace" go build -tags "release production" -ldflags "$LDFLAGS" \
             -o build/bin/darwin-amd64/nocx .
           CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
             CGO_CFLAGS="-arch arm64" CGO_LDFLAGS="-arch arm64" \
-            go build -tags "release production" -ldflags "$LDFLAGS" \
+            GOWORK="$wails_workspace" go build -tags "release production" -ldflags "$LDFLAGS" \
             -o build/bin/darwin-arm64/nocx .
           # The coordinator is a SECOND executable in the bundle: the desktop
           # app finds, spawns and attaches to it, so installing the app is
@@ -1186,6 +1187,7 @@ jobs:
           set -euo pipefail
           # The shell's version, stamped for the same reason as the macOS job's
           # (nocx-1ebrs.11): the coordinator answers app.about and links no window.
+          wails_workspace=$(scripts/wails-native-drop/prepare.sh)
           WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
           [ -n "$WAILS_VERSION" ] || { echo "::error::cannot read the pinned wails version from go.mod"; exit 1; }
           LDFLAGS="-X github.com/shady2k/nocx/internal/version.Version=${VERSION}"
@@ -1202,7 +1204,7 @@ jobs:
           # it (nocx-xy9z, nocx-v3yw). `production` is v3's tag for
           # production semantics; `release` selects the shipped profile
           # directory (appdir.go).
-          go build -tags "release production gtk3" -ldflags "$LDFLAGS" -o build/bin/nocx .
+          GOWORK="$wails_workspace" go build -tags "release production gtk3" -ldflags "$LDFLAGS" -o build/bin/nocx .
           # The coordinator, which the AppImage must carry: on Linux the
           # daemon is copied out of the image on first run and spawned from a
           # versioned path, because the image's FUSE mount goes away with the

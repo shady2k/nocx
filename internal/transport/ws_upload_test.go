@@ -495,7 +495,7 @@ func TestFilesUpload_ACollisionDoesNotSpendTheTicket(t *testing.T) {
 	if err := os.WriteFile(src, want, 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestFilesUpload_ASourceTicketWithSkipMovesNothing(t *testing.T) {
 	if err := os.WriteFile(src, []byte("replacement"), 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -882,7 +882,7 @@ func TestFilesUpload_ASourceTicketMovesTheBytesToTheSink(t *testing.T) {
 	if err := os.WriteFile(src, want, 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -926,7 +926,7 @@ func TestFilesUpload_ASourceTicketIsRedeemedExactlyOnce(t *testing.T) {
 	if err := os.WriteFile(src, []byte("once"), 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -968,7 +968,7 @@ func TestFilesUpload_RefusesATicketDroppedOnAnotherTab(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	// Minted the way a window drop mints: bound to the tab it landed on.
-	pick, err := e.ws.UploadSources().mint(src, session.ID(sidA))
+	pick, err := e.ws.UploadSources().mint(context.Background(), src, session.ID(sidA))
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -1006,7 +1006,7 @@ func TestFilesUpload_ATicketIsRedeemedByTheTabItWasDroppedOn(t *testing.T) {
 	if err := os.WriteFile(src, want, 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().mint(src, session.ID(sid))
+	pick, err := e.ws.UploadSources().mint(context.Background(), src, session.ID(sid))
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -1043,7 +1043,7 @@ func TestFilesUpload_APickerTicketIsBoundByTheTabThatRedeemsIt(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	// Mint, not mint(path, sid): this is the picker seam's call.
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

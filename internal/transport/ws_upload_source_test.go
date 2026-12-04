@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/shady2k/nocx/internal/filedrop"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -44,7 +45,7 @@ func TestSourceTicketStore_TicketIsRandomAndBoundInShape(t *testing.T) {
 	st := NewSourceTicketStore(nil)
 	seen := map[string]bool{}
 	for i := 0; i < 64; i++ {
-		pick, err := st.Mint(seedFile(t, "f.bin", 3))
+		pick, err := st.Mint(t.Context(), seedFile(t, "f.bin", 3))
 		if err != nil {
 			t.Fatalf("Mint: %v", err)
 		}
@@ -63,7 +64,7 @@ func TestSourceTicketStore_TicketIsRandomAndBoundInShape(t *testing.T) {
 func TestSourceTicketStore_MintYieldsBaseNameAndSizeOnly(t *testing.T) {
 	path := seedFile(t, "notes.txt", 11)
 	st := NewSourceTicketStore(nil)
-	pick, err := st.Mint(path)
+	pick, err := st.Mint(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestSourceTicketStore_MintYieldsBaseNameAndSizeOnly(t *testing.T) {
 func TestSourceTicketStore_ClaimIsOneShot(t *testing.T) {
 	path := seedFile(t, "one.bin", 4)
 	st := NewSourceTicketStore(nil)
-	pick, err := st.Mint(path)
+	pick, err := st.Mint(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -135,7 +136,7 @@ func TestSourceTicketStore_ExpiresAndIsEvicted(t *testing.T) {
 	st := NewSourceTicketStore(nil)
 	base := time.Now()
 	st.now = func() time.Time { return base }
-	pick, err := st.Mint(path)
+	pick, err := st.Mint(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -144,7 +145,7 @@ func TestSourceTicketStore_ExpiresAndIsEvicted(t *testing.T) {
 		t.Fatalf("ticket expired before its TTL")
 	}
 
-	pick2, err := st.Mint(path)
+	pick2, err := st.Mint(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -154,7 +155,7 @@ func TestSourceTicketStore_ExpiresAndIsEvicted(t *testing.T) {
 	}
 	// And the eviction pass, not only the claim-time check: minting again
 	// must not find the expired entry still occupying the map.
-	if _, err := st.Mint(path); err != nil {
+	if _, err := st.Mint(t.Context(), path); err != nil {
 		t.Fatalf("Mint after expiry: %v", err)
 	}
 	if st.Len() != 1 {
@@ -168,11 +169,11 @@ func TestSourceTicketStore_IsBounded(t *testing.T) {
 	path := seedFile(t, "many.bin", 1)
 	st := NewSourceTicketStore(nil)
 	for i := 0; i < maxSourceTickets; i++ {
-		if _, err := st.Mint(path); err != nil {
+		if _, err := st.Mint(t.Context(), path); err != nil {
 			t.Fatalf("Mint %d: %v", i, err)
 		}
 	}
-	if _, err := st.Mint(path); err == nil {
+	if _, err := st.Mint(t.Context(), path); err == nil {
 		t.Fatalf("Mint past the bound succeeded; want a refusal")
 	}
 	if st.Len() != maxSourceTickets {
@@ -196,7 +197,7 @@ func TestSourceTicketStore_MintErrorsNameNoPath(t *testing.T) {
 	}
 	st := NewSourceTicketStore(nil)
 	for what, path := range cases {
-		_, err := st.Mint(path)
+		_, err := st.Mint(t.Context(), path)
 		if err == nil {
 			t.Errorf("%s was minted; want a refusal", what)
 			continue
@@ -256,7 +257,7 @@ func TestFilesDropped_MintsPerFileAndNamesNoDestination(t *testing.T) {
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
 
-	if err := st.Dropped(paths, map[string]string{
+	if err := st.Dropped(context.Background(), paths, map[string]string{
 		"data-file-drop-target": "terminal",
 		"data-session-id":       dropSessionID,
 	}); err != nil {
@@ -312,7 +313,7 @@ func TestFilesDropped_MintsPerFileAndNamesNoDestination(t *testing.T) {
 func TestFilesDropped_RefusesATargetThatNamesNoSession(t *testing.T) {
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
-	err := st.Dropped([]string{seedFile(t, "x.bin", 1)}, map[string]string{
+	err := st.Dropped(context.Background(), []string{seedFile(t, "x.bin", 1)}, map[string]string{
 		"data-file-drop-target": "terminal",
 	})
 	if err == nil {
@@ -331,7 +332,7 @@ func TestFilesDropped_RefusesATargetThatNamesNoSession(t *testing.T) {
 func TestFilesDropped_RefusesASessionIDThatIsNotOne(t *testing.T) {
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
-	err := st.Dropped([]string{seedFile(t, "x.bin", 1)}, map[string]string{
+	err := st.Dropped(context.Background(), []string{seedFile(t, "x.bin", 1)}, map[string]string{
 		"data-session-id":       "../../etc/passwd",
 		"data-file-drop-target": "terminal",
 	})
@@ -351,7 +352,7 @@ func TestDropped_CarriesTheTargetName(t *testing.T) {
 	em := &recordingEmitter{kind: session.KindLocal}
 	st := NewSourceTicketStore(em)
 
-	if err := st.Dropped([]string{seedFile(t, "acme.postman_collection.json", 2)}, map[string]string{
+	if err := st.Dropped(context.Background(), []string{seedFile(t, "acme.postman_collection.json", 2)}, map[string]string{
 		"data-session-id":       dropSessionID,
 		"data-file-drop-target": "api-import",
 	}); err != nil {
@@ -379,7 +380,7 @@ func TestDropped_RefusesATargetThatNamesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			em := remoteEmitter()
 			st := NewSourceTicketStore(em)
-			if err := st.Dropped([]string{seedFile(t, "acme.postman_collection.json", 2)}, attrs); err == nil {
+			if err := st.Dropped(context.Background(), []string{seedFile(t, "acme.postman_collection.json", 2)}, attrs); err == nil {
 				t.Fatal("Dropped succeeded with a target that names nothing")
 			}
 			if st.Len() != 0 {
@@ -406,8 +407,8 @@ func TestFilesDropped_SkipsWhatCannotBeMintedAndSaysSo(t *testing.T) {
 	}
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
-	err := st.Dropped([]string{file, sub}, map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"})
-	if err == nil {
+	err := st.Dropped(context.Background(), []string{file, sub}, map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"})
+	if !errors.Is(err, filedrop.ErrPartial) {
 		t.Fatalf("a drop with an unusable member reported success")
 	}
 	if strings.Contains(err.Error(), dir) {
@@ -434,7 +435,7 @@ type fakeUploadPicker struct {
 	fail  error
 }
 
-func (f *fakeUploadPicker) OpenFileForUpload(_ context.Context) (SourcePick, error) {
+func (f *fakeUploadPicker) OpenFileForUpload(ctx context.Context) (SourcePick, error) {
 	f.opens++
 	if f.fail != nil {
 		return SourcePick{}, f.fail
@@ -442,7 +443,7 @@ func (f *fakeUploadPicker) OpenFileForUpload(_ context.Context) (SourcePick, err
 	if f.path == "" {
 		return SourcePick{}, nil // cancelled
 	}
-	return f.store.Mint(f.path)
+	return f.store.Mint(ctx, f.path)
 }
 
 // THE HEADLINE, and the whole point of the task: a source ticket cannot be
@@ -672,7 +673,7 @@ func TestFilesDropped_ReachesTheRendererOverTheSocket(t *testing.T) {
 	e := newDropEnv(t)
 	path := seedFile(t, "dropped.bin", 5)
 
-	if err := e.ws.UploadSources().Dropped([]string{path},
+	if err := e.ws.UploadSources().Dropped(context.Background(), []string{path},
 		map[string]string{"data-session-id": e.sid, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped: %v", err)
 	}
@@ -725,7 +726,7 @@ func TestFilesDropped_WithNoRendererMintsNothing(t *testing.T) {
 	})
 
 	st := e.ws.UploadSources()
-	err := st.Dropped([]string{seedFile(t, "nobody.bin", 1)}, map[string]string{"data-session-id": e.sid, "data-file-drop-target": "terminal"})
+	err := st.Dropped(context.Background(), []string{seedFile(t, "nobody.bin", 1)}, map[string]string{"data-session-id": e.sid, "data-file-drop-target": "terminal"})
 	if err == nil {
 		t.Fatalf("a drop with no renderer attached reported success")
 	}
@@ -829,7 +830,7 @@ func TestSourceTicketStore_ATicketNamesBytesNotAName(t *testing.T) {
 	}
 
 	st := NewSourceTicketStore(nil)
-	pick, err := st.Mint(path)
+	pick, err := st.Mint(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -876,7 +877,7 @@ func TestFilesUpload_ARedeemedTicketUploadsTheBytesThatWereChosen(t *testing.T) 
 	if err := os.WriteFile(src, chosen, 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(src)
+	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -910,7 +911,7 @@ func TestSourceTicketStore_ExpiryClosesTheOpenHandle(t *testing.T) {
 	st := NewSourceTicketStore(nil)
 	base := time.Now()
 	st.now = func() time.Time { return base }
-	pick, err := st.Mint(seedFile(t, "expiring.bin", 4))
+	pick, err := st.Mint(t.Context(), seedFile(t, "expiring.bin", 4))
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -920,7 +921,7 @@ func TestSourceTicketStore_ExpiryClosesTheOpenHandle(t *testing.T) {
 
 	st.now = func() time.Time { return base.Add(2 * sourceTicketTTL) }
 	// Any mint runs the sweep; this one is the ordinary path to it.
-	if _, err := st.Mint(seedFile(t, "later.bin", 1)); err != nil {
+	if _, err := st.Mint(t.Context(), seedFile(t, "later.bin", 1)); err != nil {
 		t.Fatalf("Mint after expiry: %v", err)
 	}
 	if err := held.Close(); !errors.Is(err, os.ErrClosed) {
@@ -956,7 +957,7 @@ func TestFilesDropped_AnUndeliveredDropClosesItsHandles(t *testing.T) {
 	em := &failingEmitter{}
 	st := NewSourceTicketStore(em)
 	em.st = st
-	err := st.Dropped([]string{seedFile(t, "undelivered.bin", 3)},
+	err := st.Dropped(context.Background(), []string{seedFile(t, "undelivered.bin", 3)},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"})
 	if err == nil {
 		t.Fatal("a drop whose emit failed reported success")
@@ -985,7 +986,7 @@ func TestFilesDropped_AnUndeliveredDropClosesItsHandles(t *testing.T) {
 func TestSourceTicketStore_ADroppedTicketCarriesItsTab(t *testing.T) {
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
-	if err := st.Dropped([]string{seedFile(t, "bound.bin", 2)},
+	if err := st.Dropped(context.Background(), []string{seedFile(t, "bound.bin", 2)},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped: %v", err)
 	}
@@ -1011,7 +1012,7 @@ func TestSourceTicketStore_ADroppedTicketCarriesItsTab(t *testing.T) {
 func TestFilesDropped_ALocalTabMintsNoTicket(t *testing.T) {
 	em := &recordingEmitter{kind: session.KindLocal}
 	st := NewSourceTicketStore(em)
-	if err := st.Dropped([]string{seedFile(t, "typed.txt", 3)},
+	if err := st.Dropped(context.Background(), []string{seedFile(t, "typed.txt", 3)},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped: %v", err)
 	}
@@ -1047,7 +1048,7 @@ func TestFilesDropped_ALocalTabCarriesTheAbsolutePath(t *testing.T) {
 	em := &recordingEmitter{kind: session.KindLocal}
 	st := NewSourceTicketStore(em)
 	path := seedFile(t, "typed.txt", 3)
-	if err := st.Dropped([]string{path},
+	if err := st.Dropped(context.Background(), []string{path},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped: %v", err)
 	}
@@ -1074,7 +1075,7 @@ func TestFilesDropped_ARemoteTabCarriesNoPath(t *testing.T) {
 	em := remoteEmitter()
 	st := NewSourceTicketStore(em)
 	path := seedFile(t, "secret.pem", 5)
-	if err := st.Dropped([]string{path},
+	if err := st.Dropped(context.Background(), []string{path},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped: %v", err)
 	}
@@ -1101,7 +1102,7 @@ func TestFilesDropped_ARemoteTabCarriesNoPath(t *testing.T) {
 // conformance test too — this one says it in the mint itself.
 func TestSourceTicket_AMintedPickCarriesNoPath(t *testing.T) {
 	st := NewSourceTicketStore(nil)
-	pick, err := st.Mint(seedFile(t, "picked.bin", 4))
+	pick, err := st.Mint(t.Context(), seedFile(t, "picked.bin", 4))
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -1149,7 +1150,7 @@ func TestFilesUpload_RefusesAPathUnderTheOutboundFieldsName(t *testing.T) {
 func TestFilesDropped_RefusesATabThatIsNotOpen(t *testing.T) {
 	em := &recordingEmitter{unknown: true}
 	st := NewSourceTicketStore(em)
-	err := st.Dropped([]string{seedFile(t, "ghost.bin", 1)},
+	err := st.Dropped(context.Background(), []string{seedFile(t, "ghost.bin", 1)},
 		map[string]string{"data-session-id": dropSessionID, "data-file-drop-target": "terminal"})
 	if err == nil {
 		t.Fatal("a drop on a session that is not open was accepted")
@@ -1174,11 +1175,11 @@ func TestFilesDropped_IsAddressedToTheTabItWasDroppedOn(t *testing.T) {
 	sidB := openRemoteSessionOnConn(t, e.ws, connB, 1)
 
 	st := e.ws.UploadSources()
-	if err := st.Dropped([]string{seedFile(t, "for-a.bin", 1)},
+	if err := st.Dropped(context.Background(), []string{seedFile(t, "for-a.bin", 1)},
 		map[string]string{"data-session-id": e.sid, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped on A: %v", err)
 	}
-	if err := st.Dropped([]string{seedFile(t, "for-b.bin", 2)},
+	if err := st.Dropped(context.Background(), []string{seedFile(t, "for-b.bin", 2)},
 		map[string]string{"data-session-id": sidB, "data-file-drop-target": "terminal"}); err != nil {
 		t.Fatalf("Dropped on B: %v", err)
 	}
@@ -1208,5 +1209,88 @@ func TestFilesDropped_IsAddressedToTheTabItWasDroppedOn(t *testing.T) {
 	}
 	if gotA.SessionID != e.sid {
 		t.Fatalf("tab A heard about session %q, want its own %q", gotA.SessionID, e.sid)
+	}
+}
+
+func TestAClosedOrCanceledDropCannotPublishSources(t *testing.T) {
+	path := seedFile(t, "report.pdf", 1)
+	attrs := map[string]string{dropSessionAttr: dropSessionID, dropTargetAttr: "terminal"}
+
+	t.Run("canceled", func(t *testing.T) {
+		emitter := remoteEmitter()
+		store := NewSourceTicketStore(emitter)
+		t.Cleanup(store.Close)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := store.Dropped(ctx, []string{path}, attrs); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled native drop returned %v", err)
+		}
+		if store.Len() != 0 || len(emitter.picks) != 0 {
+			t.Fatal("canceled native drop published a source")
+		}
+	})
+	t.Run("closed", func(t *testing.T) {
+		emitter := remoteEmitter()
+		store := NewSourceTicketStore(emitter)
+		store.Close()
+		if err := store.Dropped(context.Background(), []string{path}, attrs); err == nil {
+			t.Fatal("closed store accepted a native drop")
+		}
+		if store.Len() != 0 || len(emitter.picks) != 0 {
+			t.Fatal("closed store published a source")
+		}
+	})
+}
+
+func TestAnOpenThatReturnsAfterDropCancellationClosesItsFile(t *testing.T) {
+	fixture, err := os.CreateTemp(t.TempDir(), "report-*.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fixture.Close() })
+	emitter := remoteEmitter()
+	store := NewSourceTicketStore(emitter)
+	t.Cleanup(store.Close)
+	opened := make(chan *os.File, 1)
+	release := make(chan struct{})
+	store.open = func(string) (*os.File, error) {
+		opened <- fixture
+		<-release
+		return fixture, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Dropped(ctx, []string{fixture.Name()}, map[string]string{
+			dropSessionAttr: dropSessionID,
+			dropTargetAttr:  "terminal",
+		})
+	}()
+	var file *os.File
+	select {
+	case file = <-opened:
+	case err := <-done:
+		t.Fatalf("the store did not open the dropped source: %v", err)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the store did not enter its filesystem call")
+	}
+	cancel()
+	close(release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the drop returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drop did not return after the filesystem answered")
+	}
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the abandoned source descriptor was not closed: %v", err)
+	}
+	if store.Len() != 0 || len(emitter.picks) != 0 {
+		t.Fatal("the late file produced a ticket or notification")
 	}
 }

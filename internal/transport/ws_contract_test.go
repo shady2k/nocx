@@ -820,7 +820,7 @@ func TestFilesDropped_DTOConformsToContract(t *testing.T) {
 func TestFilesDropped_OverTheWireConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "files.dropped.schema.json")
 	e := newDropEnv(t)
-	if err := e.ws.UploadSources().Dropped(
+	if err := e.ws.UploadSources().Dropped(context.Background(),
 		[]string{seedFile(t, "dropped-over-the-wire.bin", 3)},
 		map[string]string{"data-session-id": e.sid, "data-file-drop-target": "terminal"},
 	); err != nil {
@@ -861,7 +861,7 @@ func TestFilesDropped_ALocalTabsNotificationConformsToContract(t *testing.T) {
 	e := newFilesTestEnv(t)
 	sid := e.openSession(t, 1) // the `open` method opens a LOCAL session
 	path := seedFile(t, "local-drop.bin", 3)
-	if err := e.ws.UploadSources().Dropped(
+	if err := e.ws.UploadSources().Dropped(context.Background(),
 		[]string{path},
 		map[string]string{"data-session-id": sid, "data-file-drop-target": "api-import"},
 	); err != nil {

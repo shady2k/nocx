@@ -15,6 +15,8 @@
 // line — see [Server.serve], which is the only code that ever names it.
 package coordinator
 
+import "context"
+
 // ProtocolVersion is the version of the whole window<->coordinator surface:
 // this socket's request/response shapes AND the loopback WS control plane the
 // token it hands out opens, every frame under contracts/ included, plus the
@@ -262,12 +264,29 @@ package coordinator
 // Version 66 carries the coordinator build timestamp on discovery.
 // Version 67 adds the files.download save reporting hint for native saves.
 // Version 68 carries the local-network refusal for restored SSH tabs.
-const ProtocolVersion = 68
+// Version 69 adds native window drops to discovery.
+const ProtocolVersion = 69
 
-// RequestHello is the one request this socket answers today. Naming it
-// rather than serving whatever arrives is what lets an unknown request be
-// refused with a reason instead of silently ignored.
+// RequestHello is the request a launcher sends to learn which daemon is
+// serving it. Naming every request rather than serving whatever arrives is
+// what lets an unknown one be refused with a reason instead of silently
+// ignored.
 const RequestHello = "hello"
+
+// RequestDrop asks the daemon to turn the absolute paths of a native window
+// drop into upload sources, and to tell the tab's renderer about them
+// (`files.dropped`).
+//
+// IT IS THE ONE REQUEST THAT CARRIES PATHS INWARD, and it may only do so
+// because of where it arrives: this socket is a unix one, so the daemon knows
+// the uid on the other end, and a webview cannot open one. The renderer is
+// told a name, a size and an opaque ticket and never a path (design R2); the
+// window process, which is this machine's own code, is the one party that may
+// name a file, and this is the direction it names one in. Carrying the same
+// paths over the control plane instead would hand every attached renderer the
+// ability to ask the daemon to read a file of its choosing, which is exactly
+// what R2 forbids.
+const RequestDrop = "drop"
 
 // Request is one line of the client-to-daemon direction.
 type Request struct {
@@ -277,6 +296,27 @@ type Request struct {
 	// is symmetric by design (design §4) and a launcher that could not
 	// state its own version could not be told it is mismatched.
 	Client *ClientIdentity `json:"client,omitempty"`
+	// Drop is the native window drop a RequestDrop carries: the absolute
+	// paths Wails handed the window, and the attributes of the element they
+	// landed on. Absent for every other request.
+	Drop *DropRequest `json:"drop,omitempty"`
+}
+
+// DropRequest is one native file drop as the window process saw it.
+//
+// The attributes are carried verbatim rather than reduced to the two keys the
+// mint reads: which attributes name a drop target is the mint's vocabulary
+// (internal/transport), and a second copy of those key names here would be a
+// second owner of it. Nothing is resolved here either — the daemon mints what
+// it can and refuses the rest, so a target that names no tab is refused by
+// the code that knows what a tab is.
+type DropRequest struct {
+	// Paths are the dropped files' absolute paths, as the platform reported
+	// them. Never empty: a drop with no files is not a drop, and the daemon
+	// refuses it rather than emitting an empty notification.
+	Paths []string `json:"paths"`
+	// Attrs are the dropped-on element's attributes.
+	Attrs map[string]string `json:"attrs,omitempty"`
 }
 
 // ClientIdentity is the launcher's own build and protocol version.
@@ -332,4 +372,15 @@ type Backend interface {
 	WSAddress() string
 	// WSToken is the capability minted for this launch.
 	WSToken() string
+}
+
+// Dropper is where a native window drop becomes upload sources. It is the
+// same shape as the transport's own mint (SourceTicketStore.Dropped), so the
+// composition root hands the store over unchanged — one owner of what a drop
+// may become, not a wrapper that re-checks it.
+type Dropper interface {
+	// Dropped mints one source per readable file among paths and tells the
+	// tab named in attrs what arrived. An error is the store's own sentence
+	// and never names a path.
+	Dropped(ctx context.Context, paths []string, attrs map[string]string) error
 }

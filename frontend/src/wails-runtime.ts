@@ -25,6 +25,22 @@
  */
 import { setTransport } from '@wailsio/runtime'
 
+type NativeMessageBridge = { postMessage(message: string): void }
+
+function nativeMessageBridge(): NativeMessageBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const w = window as unknown as {
+    chrome?: { webview?: NativeMessageBridge }
+    webkit?: { messageHandlers?: { external?: NativeMessageBridge } }
+  }
+  return w.chrome?.webview ?? w.webkit?.messageHandlers?.external
+}
+
+/** Send the hit-test result for a gesture already captured by the native window. */
+export function answerNativeFileDrop(gesture: string, target: string): void {
+  nativeMessageBridge()?.postMessage(`wails:native-file-drop:${gesture}:${target}`)
+}
+
 type GoBridge = Record<string, Record<string, Record<string, (...args: unknown[]) => unknown>>>
 
 function goBridge(): GoBridge | undefined {
@@ -56,12 +72,7 @@ function bridgeMethod(
  * browser and never in jsdom.
  */
 export function hasWailsWebview(): boolean {
-  if (typeof window === 'undefined') return false
-  const w = window as unknown as {
-    chrome?: { webview?: { postMessage?: unknown } }
-    webkit?: { messageHandlers?: { external?: { postMessage?: unknown } } }
-  }
-  return Boolean(w.chrome?.webview?.postMessage ?? w.webkit?.messageHandlers?.external?.postMessage)
+  return typeof nativeMessageBridge()?.postMessage === 'function'
 }
 
 /**

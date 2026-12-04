@@ -1,0 +1,1023 @@
+diff --git a/pkg/application/application_darwin.go b/pkg/application/application_darwin.go
+index cb05aea..c886f8f 100644
+--- a/pkg/application/application_darwin.go
++++ b/pkg/application/application_darwin.go
+@@ -406,6 +406,14 @@ func processApplicationEvent(eventID C.uint, data unsafe.Pointer) {
+ 
+ //export processWindowEvent
+ func processWindowEvent(windowID C.uint, eventID C.uint) {
++	switch events.WindowEventType(eventID) {
++	case events.Mac.WebViewDidStartProvisionalNavigation, events.Mac.WebViewWebContentProcessDidTerminate:
++		nativeFileDropReady(uint(windowID), false)
++	case events.Mac.WebViewDidFinishNavigation:
++		nativeFileDropReady(uint(windowID), true)
++	case events.Mac.WindowShouldClose:
++		nativeFileDropRevoke(uint(windowID))
++	}
+ 	windowEvents <- &windowEvent{
+ 		WindowID: uint(windowID),
+ 		EventID:  uint(eventID),
+@@ -414,13 +422,17 @@ func processWindowEvent(windowID C.uint, eventID C.uint) {
+ 
+ //export processMessage
+ func processMessage(windowID C.uint, message *C.char, origin *C.char, isMainFrame bool) {
++	text := C.GoString(message)
++	if handleNativeFileDropReply(uint(windowID), text, isMainFrame) {
++		return
++	}
+ 	o := ""
+ 	if origin != nil {
+ 		o = C.GoString(origin)
+ 	}
+ 	windowMessageBuffer <- &windowMessage{
+ 		windowId: uint(windowID),
+-		message:  C.GoString(message),
++		message:  text,
+ 		originInfo: &OriginInfo{
+ 			Origin:      o,
+ 			IsMainFrame: isMainFrame,
+@@ -486,8 +498,13 @@ func processWindowKeyEquivalent(windowID C.uint, acceleratorString *C.char) C.bo
+ 	return C.bool(webviewWindow.processKeyBinding(accelerator.String()))
+ }
+ 
++//export rejectExternalFileDrop
++func rejectExternalFileDrop(windowID C.uint) {
++	rejectNativeFileDrop(uint(windowID))
++}
++
+ //export processDragItems
+-func processDragItems(windowID C.uint, arr **C.char, length C.int, x C.int, y C.int) {
++func processDragItems(windowID C.uint, arr **C.char, length C.int, x C.int, y C.int, sequence C.longlong) {
+ 	var filenames []string
+ 	// Convert the C array to a Go slice
+ 	goSlice := (*[1 << 30]*C.char)(unsafe.Pointer(arr))[:length:length]
+@@ -512,10 +529,9 @@ func processDragItems(windowID C.uint, arr **C.char, length C.int, x C.int, y C.
+ 		return
+ 	}
+ 
+-	globalApplication.debug(
+-		"[DragDropDebug] processDragItems: Calling targetWindow.InitiateFrontendDropProcessing",
+-	)
+-	targetWindow.InitiateFrontendDropProcessing(filenames, int(x), int(y))
++	if w, ok := targetWindow.(*WebviewWindow); ok {
++		w.processNativeFileDrop(filenames, int(x), int(y), int64(sequence))
++	}
+ }
+ 
+ //export macosOnDragEnter
+diff --git a/pkg/application/linux_cgo_gtk3.go b/pkg/application/linux_cgo_gtk3.go
+index f71f6fe..8d4555f 100644
+--- a/pkg/application/linux_cgo_gtk3.go
++++ b/pkg/application/linux_cgo_gtk3.go
+@@ -86,6 +86,7 @@ extern gboolean handlePermissionRequest(WebKitWebView*, WebKitPermissionRequest*
+ void handleClick(void*);
+ extern gboolean onButtonEvent(GtkWidget *widget, GdkEventButton *event, uintptr_t user_data);
+ extern gboolean onMenuButtonEvent(GtkWidget *widget, GdkEventButton *event, uintptr_t user_data);
++extern void onNativeDropRejected(uintptr_t);
+ extern void onUriList(char **extracted, gint x, gint y, gpointer data);
+ extern void onDragEnter(gpointer data);
+ extern void onDragLeave(gpointer data);
+@@ -195,6 +196,7 @@ typedef struct Screen {
+ #include <signal.h>
+ #include <stdio.h>
+ #include <string.h>
++#include "native_file_drop_gtk3.h"
+ 
+ static void fix_signal(int signum) {
+     struct sigaction st;
+@@ -279,125 +281,121 @@ static int GetNumScreens(){
+     return 0;
+ }
+ 
+-// Handle file drops from the OS - called when drag data is received
+-static void on_drag_data_received(GtkWidget *widget, GdkDragContext *context, gint x, gint y,
+-                      GtkSelectionData *selection_data, guint target_type, guint time,
+-                      gpointer data)
+-{
+-    // Only process target_type 2 which is our text/uri-list
+-    // Other target types are from internal WebKit drags
+-    if (target_type != 2) {
+-        return;  // Don't interfere with internal drags
+-    }
++// The asynchronous URI selection must answer this widget's actual drag-drop.
++typedef struct {
++    GdkDragContext *context;
++    gint x;
++    gint y;
++    guint time;
++    gint64 deadline;
++} FileDropRequest;
+ 
+-    // Check if we have valid data
+-    if (selection_data == NULL || gtk_selection_data_get_length(selection_data) <= 0) {
+-        gtk_drag_finish(context, FALSE, FALSE, time);
+-        return;
+-    }
+-
+-    const gchar *uri_data = (const gchar *)gtk_selection_data_get_data(selection_data);
+-    gchar **filenames = g_uri_list_extract_uris(uri_data);
+-    if (filenames == NULL || filenames[0] == NULL) {
+-        if (filenames) g_strfreev(filenames);
+-        gtk_drag_finish(context, FALSE, FALSE, time);
+-        return;
+-    }
++static const gchar *file_drop_request_key = "wails-file-drop-request";
+ 
+-    // Build file array for Go
+-    GPtrArray *file_array = g_ptr_array_new();
+-    int iter = 0;
+-    while (filenames[iter] != NULL) {
+-        char *filename = g_filename_from_uri(filenames[iter], NULL, NULL);
+-        if (filename != NULL) {
+-            g_ptr_array_add(file_array, filename);
+-        }
+-        iter++;
+-    }
+-    g_strfreev(filenames);
+-
+-    if (file_array->len > 0) {
+-        // Get stored drop coordinates and data pointer
+-        gint drop_x = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "drop-x"));
+-        gint drop_y = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "drop-y"));
+-        gpointer drop_data = g_object_get_data(G_OBJECT(widget), "drop-data");
+-
+-        // Add NULL terminator and call Go
+-        g_ptr_array_add(file_array, NULL);
+-        onUriList((gchar **)file_array->pdata, drop_x, drop_y, drop_data);
+-    }
+-
+-    // Cleanup
+-    for (guint i = 0; i < file_array->len; i++) {
+-        gpointer item = g_ptr_array_index(file_array, i);
+-        if (item) g_free(item);
+-    }
+-    g_ptr_array_free(file_array, TRUE);
++static void clear_file_drop_request(WebKitWebView *webview)
++{
++    g_object_set_data(G_OBJECT(webview), file_drop_request_key, NULL);
++}
+ 
+-    // Finish the drag successfully to prevent WebKit from opening the file
+-    gtk_drag_finish(context, TRUE, FALSE, time);
++static void free_file_drop_request(gpointer data)
++{
++    FileDropRequest *request = data;
++    g_object_unref(request->context);
++    g_free(request);
+ }
+ 
+-// Track if we've notified about drag entering
+-static gboolean drag_entered = FALSE;
++static GdkAtom file_drop_target(void)
++{
++    return gdk_atom_intern_static_string("text/uri-list");
++}
+ 
+-// Track if a drag started from within the webview (internal HTML5 drag)
+-static gboolean internal_drag_active = FALSE;
++static gboolean is_file_drag(GdkDragContext *context)
++{
++    return g_list_find(gdk_drag_context_list_targets(context), file_drop_target()) != NULL;
++}
+ 
+-// Called when a drag starts FROM this widget (internal drag)
+-static void on_drag_begin(GtkWidget *widget, GdkDragContext *context, gpointer data)
++static gboolean is_external_file_drag(GdkDragContext *context)
+ {
+-    internal_drag_active = TRUE;
++    return is_file_drag(context) && gtk_drag_get_source_widget(context) == NULL;
+ }
+ 
+-// Called when a drag that started from this widget ends
+-static void on_drag_end(GtkWidget *widget, GdkDragContext *context, gpointer data)
++static gboolean can_capture_file_drag(GtkWidget *widget, GdkDragContext *context)
+ {
+-    internal_drag_active = FALSE;
++    if (g_object_get_data(G_OBJECT(widget), "wails-native-file-drop") == NULL) {
++        return TRUE;
++    }
++    // For this prototype only Xdnd can positively identify a foreign source
++    // window. Reject unknown protocols, missing sources and in-process windows.
++    GdkWindow *source = gdk_drag_context_get_source_window(context);
++    return gdk_drag_context_get_protocol(context) == GDK_DRAG_PROTO_XDND &&
++           source != NULL && gdk_window_get_window_type(source) == GDK_WINDOW_FOREIGN;
+ }
+ 
+-// Check if a drag context contains file URIs (external drop)
+-// Returns TRUE only for external file manager drops, FALSE for internal HTML5 drags
+-static gboolean is_file_drag(GdkDragContext *context)
++static void on_drag_data_received(GtkWidget *widget, GdkDragContext *context, gint x, gint y,
++                      GtkSelectionData *selection_data, guint target_type, guint time,
++                      gpointer data)
+ {
+-    GList *targets = gdk_drag_context_list_targets(context);
+-
+-    // Internal HTML5 drags have WebKit-specific targets, external file drops have text/uri-list
+-    for (GList *l = targets; l != NULL; l = l->next) {
+-        GdkAtom atom = GDK_POINTER_TO_ATOM(l->data);
+-        gchar *name = gdk_atom_name(atom);
+-        if (name) {
+-            gboolean is_uri = g_strcmp0(name, "text/uri-list") == 0;
+-            g_free(name);
+-            if (is_uri) {
+-                return TRUE;
++    FileDropRequest *request = g_object_get_data(G_OBJECT(widget), file_drop_request_key);
++    if (request == NULL || request->context != context || request->time != time ||
++        selection_data == NULL || gtk_selection_data_get_target(selection_data) != file_drop_target()) {
++        return;
++    }
++    request = g_object_steal_data(G_OBJECT(widget), file_drop_request_key);
++    g_signal_stop_emission_by_name(widget, "drag-data-received");
++
++    gboolean accepted = FALSE;
++    gint length = gtk_selection_data_get_length(selection_data);
++    const guchar *bytes = gtk_selection_data_get_data(selection_data);
++    if (g_get_monotonic_time() < request->deadline && is_external_file_drag(context) &&
++        can_capture_file_drag(widget, context) && length > 0 && length <= 4 * 1024 * 1024 &&
++        bytes != NULL && memchr(bytes, 0, (gsize)length) == NULL) {
++        gchar **uris = gtk_selection_data_get_uris(selection_data);
++        if (uris != NULL && uris[0] != NULL && g_strv_length(uris) <= 256) {
++            GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
++            for (guint i = 0; uris[i] != NULL; i++) {
++                gchar *path = local_drop_filename(uris[i]);
++                if (path == NULL) {
++                    break;
++                }
++                g_ptr_array_add(paths, path);
++            }
++            if (paths->len == g_strv_length(uris)) {
++                g_ptr_array_add(paths, NULL);
++                onUriList((gchar **)paths->pdata, request->x, request->y, data);
++                accepted = TRUE;
+             }
++            g_ptr_array_unref(paths);
+         }
++        g_strfreev(uris);
+     }
+-    return FALSE;
++    if (!accepted) {
++        onNativeDropRejected((uintptr_t)data);
++    }
++    gtk_drag_finish(context, accepted, FALSE, time);
++    free_file_drop_request(request);
+ }
+ 
+-// Handle the actual drop - called when user releases mouse button
++static const gchar *file_drag_entered_key = "wails-file-drag-entered";
++
+ static gboolean on_drag_drop(GtkWidget *widget, GdkDragContext *context, gint x, gint y,
+                       guint time, gpointer data)
+ {
+-    // Only handle external file drops, let WebKit handle internal HTML5 drags
+-    if (!is_file_drag(context)) {
++    if (!is_external_file_drag(context)) {
+         return FALSE;
+     }
++    g_object_set_data(G_OBJECT(widget), file_drag_entered_key, NULL);
++    if (!can_capture_file_drag(widget, context)) {
++        gtk_drag_finish(context, FALSE, FALSE, time);
++        return TRUE;
++    }
+ 
+-    // Reset drag entered state
+-    drag_entered = FALSE;
+-
+-    // Store coordinates for use in drag-data-received
+-    g_object_set_data(G_OBJECT(widget), "drop-x", GINT_TO_POINTER(x));
+-    g_object_set_data(G_OBJECT(widget), "drop-y", GINT_TO_POINTER(y));
+-    g_object_set_data(G_OBJECT(widget), "drop-data", data);
+-
+-    // Request the file data - this triggers drag-data-received
+-    GdkAtom target = gdk_atom_intern("text/uri-list", FALSE);
+-    gtk_drag_get_data(widget, context, target, time);
+-
++    FileDropRequest *request = g_new(FileDropRequest, 1);
++    *request = (FileDropRequest) {
++        .context = g_object_ref(context), .x = x, .y = y, .time = time,
++        .deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND,
++    };
++    g_object_set_data_full(G_OBJECT(widget), file_drop_request_key, request, free_file_drop_request);
++    gtk_drag_get_data(widget, context, file_drop_target(), time);
+     return TRUE;
+ }
+ 
+@@ -405,15 +403,19 @@ static gboolean on_drag_drop(GtkWidget *widget, GdkDragContext *context, gint x,
+ static gboolean on_drag_motion(GtkWidget *widget, GdkDragContext *context, gint x, gint y, guint time, gpointer data)
+ {
+     // Don't handle internal HTML5 drags
+-    if (internal_drag_active || !is_file_drag(context)) {
++    if (!is_external_file_drag(context)) {
+         return FALSE;
+     }
+ 
++    if (!can_capture_file_drag(widget, context)) {
++        gdk_drag_status(context, 0, time);
++        return TRUE;
++    }
+     gdk_drag_status(context, GDK_ACTION_COPY, time);
+ 
+     // Notify JS once when drag enters
+-    if (!drag_entered) {
+-        drag_entered = TRUE;
++    if (g_object_get_data(G_OBJECT(widget), file_drag_entered_key) == NULL) {
++        g_object_set_data(G_OBJECT(widget), file_drag_entered_key, GINT_TO_POINTER(TRUE));
+         onDragEnter(data);
+     }
+ 
+@@ -427,19 +429,20 @@ static gboolean on_drag_motion(GtkWidget *widget, GdkDragContext *context, gint
+ static void on_drag_leave(GtkWidget *widget, GdkDragContext *context, guint time, gpointer data)
+ {
+     // Don't handle internal HTML5 drags
+-    if (internal_drag_active || !is_file_drag(context)) {
++    if (!is_external_file_drag(context)) {
+         return;
+     }
+ 
+-    if (drag_entered) {
+-        drag_entered = FALSE;
++    if (g_object_get_data(G_OBJECT(widget), file_drag_entered_key) != NULL) {
++        g_object_set_data(G_OBJECT(widget), file_drag_entered_key, NULL);
+         onDragLeave(data);
+     }
+ }
+ 
+ // Set up drag and drop handlers for external file drops with hover effects
+-static void enableDND(GtkWidget *widget, uintptr_t data)
++static void enableDND(GtkWidget *widget, uintptr_t data, gboolean native)
+ {
++    g_object_set_data(G_OBJECT(widget), "wails-native-file-drop", GINT_TO_POINTER(native));
+     // Core handlers for file drop
+     g_signal_connect(G_OBJECT(widget), "drag-data-received", G_CALLBACK(on_drag_data_received), (gpointer)data);
+     g_signal_connect(G_OBJECT(widget), "drag-drop", G_CALLBACK(on_drag_drop), (gpointer)data);
+@@ -464,7 +467,7 @@ static gboolean on_drag_drop_blocked(GtkWidget *widget, GdkDragContext *context,
+ 
+ static gboolean on_drag_motion_blocked(GtkWidget *widget, GdkDragContext *context, gint x, gint y, guint time, gpointer data)
+ {
+-    if (internal_drag_active || !is_file_drag(context)) {
++    if (!is_external_file_drag(context)) {
+         return FALSE;  // Let WebKit handle internal HTML5 drags
+     }
+     // Show "no drop" cursor for external file drags
+@@ -1164,7 +1167,7 @@ func (w *linuxWebviewWindow) close() {
+ func (w *linuxWebviewWindow) enableDND() {
+ 	// Pass the window ID as the gpointer user_data value itself (not a pointer
+ 	// to it) using an integer type, so the Go GC never scans it. See #5631.
+-	C.enableDND((*C.GtkWidget)(w.webview), C.uintptr_t(w.parent.id))
++	C.enableDND((*C.GtkWidget)(w.webview), C.uintptr_t(w.parent.id), gtkBool(w.parent.nativeFileDropHandler != nil))
+ }
+ 
+ func (w *linuxWebviewWindow) disableDND() {
+@@ -1803,6 +1806,7 @@ func handleConfigureEvent(widget *C.GtkWidget, event *C.GdkEventConfigure, data
+ 
+ //export handleDeleteEvent
+ func handleDeleteEvent(widget *C.GtkWidget, event *C.GdkEvent, data C.uintptr_t) C.gboolean {
++	nativeFileDropRevoke(uint(data))
+ 	processWindowEvent(C.uint(data), C.uint(events.Linux.WindowDeleteEvent))
+ 	return C.gboolean(1)
+ }
+@@ -1843,12 +1847,15 @@ func handlePermissionRequest(webview *C.WebKitWebView, request *C.WebKitPermissi
+ func handleLoadChanged(webview *C.WebKitWebView, event C.WebKitLoadEvent, data C.uintptr_t) {
+ 	switch event {
+ 	case C.WEBKIT_LOAD_STARTED:
++		C.clear_file_drop_request(webview)
++		nativeFileDropReady(uint(data), false)
+ 		processWindowEvent(C.uint(data), C.uint(events.Linux.WindowLoadStarted))
+ 	case C.WEBKIT_LOAD_REDIRECTED:
+ 		processWindowEvent(C.uint(data), C.uint(events.Linux.WindowLoadRedirected))
+ 	case C.WEBKIT_LOAD_COMMITTED:
+ 		processWindowEvent(C.uint(data), C.uint(events.Linux.WindowLoadCommitted))
+ 	case C.WEBKIT_LOAD_FINISHED:
++		nativeFileDropReady(uint(data), true)
+ 		// JSC is guaranteed to have initialised by page-load completion, so
+ 		// re-apply SA_ONSTACK now to cover any handlers it installed during load.
+ 		C.install_signal_handlers()
+@@ -2110,13 +2117,18 @@ func onDragOver(x C.gint, y C.gint, data unsafe.Pointer) {
+ 	}
+ }
+ 
++//export onNativeDropRejected
++func onNativeDropRejected(windowID C.uintptr_t) {
++	rejectNativeFileDrop(uint(windowID))
++}
++
+ //export onUriList
+ func onUriList(extracted **C.char, x C.gint, y C.gint, data unsafe.Pointer) {
+ 	// Credit: https://groups.google.com/g/golang-nuts/c/bI17Bpck8K4/m/DVDa7EMtDAAJ
+ 	offset := unsafe.Sizeof(uintptr(0))
+ 	filenames := []string{}
+ 	for *extracted != nil {
+-		filenames = append(filenames, strings.TrimPrefix(C.GoString(*extracted), "file://"))
++		filenames = append(filenames, C.GoString(*extracted))
+ 		extracted = (**C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(extracted)) + offset))
+ 	}
+ 
+@@ -2130,7 +2142,9 @@ func onUriList(extracted **C.char, x C.gint, y C.gint, data unsafe.Pointer) {
+ 	}
+ 
+ 	// Send to frontend for drop target detection and filtering
+-	targetWindow.InitiateFrontendDropProcessing(filenames, int(x), int(y))
++	if w, ok := targetWindow.(*WebviewWindow); ok {
++		w.processNativeFileDrop(filenames, int(x), int(y), -1)
++	}
+ }
+ 
+ var debounceTimer *time.Timer
+@@ -2238,6 +2252,9 @@ func sendMessageToBackend(contentManager *C.WebKitUserContentManager, result *C.
+ 	message := C.jsc_value_to_string(value)
+ 	msg = C.GoString(message)
+ 	defer C.g_free(C.gpointer(message))
++	if handleNativeFileDropReply(thisWindowID, msg, true) {
++		return
++	}
+ 	windowMessageBuffer <- &windowMessage{
+ 		windowId: thisWindowID,
+ 		message:  msg,
+diff --git a/pkg/application/native_file_drop.go b/pkg/application/native_file_drop.go
+new file mode 100644
+index 0000000..324fadd
+--- /dev/null
++++ b/pkg/application/native_file_drop.go
+@@ -0,0 +1,167 @@
++package application
++
++import (
++	"crypto/rand"
++	"encoding/hex"
++	"fmt"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	nativeFileDropTTL   = 5 * time.Second
++	nativeFileDropReply = "wails:native-file-drop:"
++)
++
++type nativeFileDropGesture struct {
++	id      string
++	paths   []string
++	expires time.Time
++	timer   *time.Timer
++}
++
++type nativeFileDropState struct {
++	mu           sync.Mutex
++	ready        bool
++	lastSequence *int64
++	pending      *nativeFileDropGesture
++}
++
++func (s *nativeFileDropState) clear() {
++	if s.pending != nil {
++		s.pending.timer.Stop()
++		s.pending = nil
++	}
++}
++
++func (s *nativeFileDropState) revoke() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.clear()
++}
++
++func (s *nativeFileDropState) setReady(ready bool) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.ready = ready
++	s.clear()
++}
++
++// A nonnegative sequence is supplied by AppKit. GTK has already paired the
++// selection reply with its drop context before crossing into Go.
++func (s *nativeFileDropState) begin(paths []string, sequence int64) *nativeFileDropGesture {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if !s.ready || len(paths) == 0 {
++		return nil
++	}
++	if sequence >= 0 {
++		if s.lastSequence != nil && *s.lastSequence == sequence {
++			return nil
++		}
++		s.lastSequence = &sequence
++	}
++	s.clear()
++	var nonce [16]byte
++	rand.Read(nonce[:])
++	gesture := &nativeFileDropGesture{
++		id:      hex.EncodeToString(nonce[:]),
++		paths:   paths,
++		expires: time.Now().Add(nativeFileDropTTL),
++	}
++	s.pending = gesture
++	gesture.timer = time.AfterFunc(nativeFileDropTTL, func() {
++		s.mu.Lock()
++		defer s.mu.Unlock()
++		if s.pending == gesture {
++			s.clear()
++		}
++	})
++	return gesture
++}
++
++func (s *nativeFileDropState) consume(id string) *nativeFileDropGesture {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	gesture := s.pending
++	if gesture == nil || gesture.id != id {
++		return nil
++	}
++	s.clear()
++	if !time.Now().Before(gesture.expires) {
++		return nil
++	}
++	return gesture
++}
++
++func nativeFileDropWindow(windowID uint) *WebviewWindow {
++	window, ok := globalApplication.Window.GetByID(windowID)
++	if !ok {
++		return nil
++	}
++	webview, _ := window.(*WebviewWindow)
++	if webview == nil || webview.nativeFileDropHandler == nil || webview.isDestroyed() {
++		return nil
++	}
++	return webview
++}
++
++func nativeFileDropReady(windowID uint, ready bool) {
++	if w := nativeFileDropWindow(windowID); w != nil {
++		w.nativeFileDrop.setReady(ready)
++	}
++}
++
++func nativeFileDropRevoke(windowID uint) {
++	if w := nativeFileDropWindow(windowID); w != nil {
++		w.nativeFileDrop.revoke()
++	}
++}
++
++// Called only from the native destination on the UI thread. Do not queue a
++// request for a later document if the current renderer cannot handle it.
++func (w *WebviewWindow) processNativeFileDrop(paths []string, x, y int, sequence int64) {
++	if w.nativeFileDropHandler == nil {
++		w.InitiateFrontendDropProcessing(paths, x, y)
++		return
++	}
++	if w.impl == nil || w.isDestroyed() {
++		return
++	}
++	if gesture := w.nativeFileDrop.begin(paths, sequence); gesture != nil {
++		w.impl.execJS(fmt.Sprintf("window.wailsNativeFileDrop?.(%q,%d,%d)", gesture.id, x, y))
++	}
++}
++
++// Called by the native script bridge before its asynchronous event queue. The
++// window ID comes from the WKWebView delegate or the GTK content manager.
++func handleNativeFileDropReply(windowID uint, message string, allowedFrame bool) bool {
++	reply, ok := strings.CutPrefix(message, nativeFileDropReply)
++	if !ok {
++		return false
++	}
++	if !allowedFrame {
++		return true
++	}
++	id, target, ok := strings.Cut(reply, ":")
++	if !ok || len(id) != 32 || len(target) > 128 {
++		return true
++	}
++	w := nativeFileDropWindow(windowID)
++	if w == nil {
++		return true
++	}
++	gesture := w.nativeFileDrop.consume(id)
++	if gesture != nil && target != "" {
++		w.nativeFileDropHandler(gesture.paths, target, false)
++	}
++	return true
++}
++
++// A positively identified native drop could not be converted into paths.
++func rejectNativeFileDrop(windowID uint) {
++	if w := nativeFileDropWindow(windowID); w != nil {
++		w.nativeFileDropHandler(nil, "", true)
++	}
++}
+diff --git a/pkg/application/native_file_drop_gtk3.h b/pkg/application/native_file_drop_gtk3.h
+new file mode 100644
+index 0000000..c9b4346
+--- /dev/null
++++ b/pkg/application/native_file_drop_gtk3.h
+@@ -0,0 +1,24 @@
++#ifndef WAILS_NATIVE_FILE_DROP_GTK3_H
++#define WAILS_NATIVE_FILE_DROP_GTK3_H
++
++#include <glib.h>
++#include <string.h>
++
++static gchar *local_drop_filename(const gchar *uri)
++{
++    gchar *hostname = NULL;
++    gchar *filename = g_filename_from_uri(uri, &hostname, NULL);
++    gboolean local = hostname == NULL || g_ascii_strcasecmp(hostname, "localhost") == 0;
++    g_free(hostname);
++    if (filename == NULL) {
++        return NULL;
++    }
++    if (!local || !g_path_is_absolute(filename) || strlen(filename) > 4096 ||
++        !g_utf8_validate(filename, -1, NULL)) {
++        g_free(filename);
++        return NULL;
++    }
++    return filename;
++}
++
++#endif
+diff --git a/pkg/application/native_file_drop_supported.go b/pkg/application/native_file_drop_supported.go
+new file mode 100644
+index 0000000..3e34cf2
+--- /dev/null
++++ b/pkg/application/native_file_drop_supported.go
+@@ -0,0 +1,9 @@
++//go:build darwin || (linux && gtk3)
++
++package application
++
++// SetNativeFileDrop is called before the native window starts. It requires
++// EnableFileDrop and keeps OS paths on the Go side of the native bridge.
++func (w *WebviewWindow) SetNativeFileDrop(handler func(paths []string, target string, refused bool)) {
++	w.nativeFileDropHandler = handler
++}
+diff --git a/pkg/application/native_file_drop_test.go b/pkg/application/native_file_drop_test.go
+new file mode 100644
+index 0000000..d00697f
+--- /dev/null
++++ b/pkg/application/native_file_drop_test.go
+@@ -0,0 +1,84 @@
++package application
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestNativeFileDropRequiresLiveWindowGesture(t *testing.T) {
++	var source, other nativeFileDropState
++	drop := func() *nativeFileDropGesture {
++		return source.begin([]string{"/tmp/probe%20note"}, -1)
++	}
++	if drop() != nil || source.consume("missing") != nil {
++		t.Fatal("an unloaded window granted a drop")
++	}
++	source.setReady(true)
++	other.setReady(true)
++	gesture := drop()
++	if gesture == nil {
++		t.Fatal("external gesture did not create a pending drop")
++	}
++	if other.consume(gesture.id) != nil || source.consume("wrong") != nil {
++		t.Fatal("a different window or identifier consumed the drop")
++	}
++
++	var first, second *nativeFileDropGesture
++	var wait sync.WaitGroup
++	wait.Add(2)
++	go func() {
++		defer wait.Done()
++		first = source.consume(gesture.id)
++	}()
++	go func() {
++		defer wait.Done()
++		second = source.consume(gesture.id)
++	}()
++	wait.Wait()
++	if (first == nil) == (second == nil) {
++		t.Fatal("exactly one reply must consume the gesture")
++	}
++	if got := gesture.paths[0]; got != "/tmp/probe%20note" {
++		t.Fatalf("captured path changed: %q", got)
++	}
++}
++
++func TestNativeFileDropRevocation(t *testing.T) {
++	var state nativeFileDropState
++	state.setReady(true)
++	old := state.begin([]string{"/tmp/old"}, -1)
++	latest := state.begin([]string{"/tmp/latest"}, -1)
++	if state.consume(old.id) != nil {
++		t.Fatal("a newer gesture must replace its predecessor")
++	}
++
++	state.setReady(false)
++	state.setReady(true)
++	if state.consume(latest.id) != nil {
++		t.Fatal("a gesture survived document or window revocation")
++	}
++	expired := state.begin([]string{"/tmp/expired"}, -1)
++	// Assert the deadline check independently of scheduling the timer.
++	state.mu.Lock()
++	expired.expires = time.Now().Add(-time.Second)
++	state.mu.Unlock()
++	if state.consume(expired.id) != nil {
++		t.Fatal("an expired gesture granted a drop")
++	}
++}
++
++func TestNativeFileDropDuplicateAppKitDelivery(t *testing.T) {
++	var state nativeFileDropState
++	state.setReady(true)
++	gesture := state.begin([]string{"/tmp/first"}, 42)
++	if gesture == nil || state.consume(gesture.id) == nil {
++		t.Fatal("first delivery must work")
++	}
++	if state.begin([]string{"/tmp/first"}, 42) != nil {
++		t.Fatal("a second AppKit callback for the same drag issued another grant")
++	}
++	if next := state.begin([]string{"/tmp/second"}, 43); next == nil || state.consume(next.id) == nil {
++		t.Fatal("a fresh AppKit drag must work")
++	}
++}
+diff --git a/pkg/application/webview_window.go b/pkg/application/webview_window.go
+index 21c1b77..101a682 100644
+--- a/pkg/application/webview_window.go
++++ b/pkg/application/webview_window.go
+@@ -202,6 +202,8 @@ type WebviewWindow struct {
+ 	destroyed     bool
+ 	destroyedLock sync.RWMutex
+ 
++	nativeFileDrop nativeFileDropState
++	nativeFileDropHandler func(paths []string, target string, refused bool)
+ 	runtimeLoaded  bool
+ 	pendingJS      []string
+ 	pendingJSMutex sync.Mutex
+@@ -276,6 +278,7 @@ func (w *WebviewWindow) onApplicationEvent(
+ }
+ 
+ func (w *WebviewWindow) markAsDestroyed() {
++	w.nativeFileDrop.setReady(false)
+ 	w.destroyedLock.Lock()
+ 	w.destroyed = true
+ 	w.destroyedLock.Unlock()
+@@ -1239,6 +1242,7 @@ func (w *WebviewWindow) Close() {
+ 		return
+ 	}
+ 	InvokeSync(func() {
++		w.nativeFileDrop.revoke()
+ 		w.emit(events.Common.WindowClosing)
+ 	})
+ }
+diff --git a/pkg/application/webview_window_darwin.m b/pkg/application/webview_window_darwin.m
+index 20e8e82..b3062ec 100644
+--- a/pkg/application/webview_window_darwin.m
++++ b/pkg/application/webview_window_darwin.m
+@@ -3,11 +3,11 @@
+ #import <Cocoa/Cocoa.h>
+ #import <QuartzCore/QuartzCore.h>
+ #import "webview_window_darwin.h"
++#import "webview_window_darwin_drag.h"
+ #import "../events/events_darwin.h"
+ extern void processMessage(unsigned int, const char*, const char *, bool);
+ extern void processURLRequest(unsigned int, void *);
+ extern void cancelURLRequest(void *);
+-extern void processDragItems(unsigned int windowId, char** arr, int length, int x, int y);
+ extern void processWindowKeyDownEvent(unsigned int, const char*);
+ extern bool processWindowKeyEquivalent(unsigned int, const char*);
+ extern bool hasListeners(unsigned int);
+@@ -538,8 +538,7 @@ typedef NS_ENUM(NSInteger, MacLiquidGlassStyle) {
+ @end
+ @implementation WebviewWindowDelegate
+ - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+-    NSPasteboard *pasteboard = [sender draggingPasteboard];
+-    if ([[pasteboard types] containsObject:NSFilenamesPboardType]) {
++    if (IsExternalFileDrag(sender)) {
+         if (hasListeners(EventWindowFileDraggingEntered)) {
+              processWindowEvent(self.windowId, EventWindowFileDraggingEntered);
+         }
+@@ -553,40 +552,17 @@ typedef NS_ENUM(NSInteger, MacLiquidGlassStyle) {
+     }
+ }
+ - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+-    return YES;
++    return IsExternalFileDrag(sender);
+ }
+ - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+-    NSPasteboard *pasteboard = [sender draggingPasteboard];
++    WebviewWindow *window = (WebviewWindow *)[sender draggingDestinationWindow];
++    if (!CaptureExternalFileDrop(sender, window.webView, self.windowId)) {
++        return NO;
++    }
+     if (hasListeners(EventWindowFileDraggingPerformed)) {
+         processWindowEvent(self.windowId, EventWindowFileDraggingPerformed);
+     }
+-    if ([[pasteboard types] containsObject:NSFilenamesPboardType]) {
+-        NSArray *files = [pasteboard propertyListForType:NSFilenamesPboardType];
+-        NSUInteger count = [files count];
+-        if (count == 0) {
+-            return NO;
+-        }
+-        char** cArray = (char**)malloc(count * sizeof(char*));
+-        if (cArray == NULL) {
+-            return NO;
+-        }
+-        for (NSUInteger i = 0; i < count; i++) {
+-            NSString* str = files[i];
+-            cArray[i] = (char*)[str UTF8String];
+-        }
+-        // Get the WebviewWindow instance, which is the dragging destination
+-        WebviewWindow *window = (WebviewWindow *)[sender draggingDestinationWindow];
+-        WKWebView *webView = window.webView; // Get the webView from the window
+-        NSPoint dropPointInWindow = [sender draggingLocation];
+-        NSPoint dropPointInView = [webView convertPoint:dropPointInWindow fromView:nil]; // Convert to webView's coordinate system
+-        CGFloat viewHeight = webView.frame.size.height;
+-        int x = (int)dropPointInView.x;
+-        int y = (int)(viewHeight - dropPointInView.y); // Flip Y for web coordinate system
+-        processDragItems(self.windowId, cArray, (int)count, x, y); // self.windowId is from the delegate
+-        free(cArray);
+-        return NO;
+-    }
+-    return NO;
++    return YES;
+ }
+ // Original WebviewWindowDelegate methods continue here...
+ - (BOOL)windowShouldClose:(NSWindow *)sender {
+@@ -1068,9 +1044,7 @@ typedef NS_ENUM(NSInteger, MacLiquidGlassStyle) {
+     }
+ }
+ - (void)webView:(nonnull WKWebView *)webview didStartProvisionalNavigation:(WKNavigation *)navigation {
+-    if( hasListeners(EventWebViewDidStartProvisionalNavigation) ) {
+-        processWindowEvent(self.windowId, EventWebViewDidStartProvisionalNavigation);
+-    }
++    processWindowEvent(self.windowId, EventWebViewDidStartProvisionalNavigation);
+ }
+ - (void)webView:(nonnull WKWebView *)webview didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
+     if( hasListeners(EventWebViewDidReceiveServerRedirectForProvisionalNavigation) ) {
+@@ -1078,9 +1052,7 @@ typedef NS_ENUM(NSInteger, MacLiquidGlassStyle) {
+     }
+ }
+ - (void)webView:(nonnull WKWebView *)webview didFinishNavigation:(WKNavigation *)navigation {
+-    if( hasListeners(EventWebViewDidFinishNavigation) ) {
+-        processWindowEvent(self.windowId, EventWebViewDidFinishNavigation);
+-    }
++    processWindowEvent(self.windowId, EventWebViewDidFinishNavigation);
+ }
+ - (void)webView:(nonnull WKWebView *)webview didCommitNavigation:(WKNavigation *)navigation {
+     if( hasListeners(EventWebViewDidCommitNavigation) ) {
+@@ -1093,9 +1065,7 @@ typedef NS_ENUM(NSInteger, MacLiquidGlassStyle) {
+ // crashes or is jetsammed — notably after macOS sleep. Without this handler the
+ // WKWebView is left showing an unresponsive blank page.
+ - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+-    if( hasListeners(EventWebViewWebContentProcessDidTerminate) ) {
+-        processWindowEvent(self.windowId, EventWebViewWebContentProcessDidTerminate);
+-    }
++    processWindowEvent(self.windowId, EventWebViewWebContentProcessDidTerminate);
+     [webView reload];
+ }
+ // WKUIDelegate - Handle file input element clicks
+diff --git a/pkg/application/webview_window_darwin_drag.h b/pkg/application/webview_window_darwin_drag.h
+index 1ba09d9..5e44894 100644
+--- a/pkg/application/webview_window_darwin_drag.h
++++ b/pkg/application/webview_window_darwin_drag.h
+@@ -4,4 +4,7 @@
+ 
+ @interface WebviewDrag : NSView <NSDraggingDestination>
+ @property unsigned int windowId;
+-@end
+\ No newline at end of file
++@end
++
++BOOL IsExternalFileDrag(id<NSDraggingInfo> sender);
++BOOL CaptureExternalFileDrop(id<NSDraggingInfo> sender, NSView *view, unsigned int windowId);
+diff --git a/pkg/application/webview_window_darwin_drag.m b/pkg/application/webview_window_darwin_drag.m
+index 9adcf46..38a2f29 100644
+--- a/pkg/application/webview_window_darwin_drag.m
++++ b/pkg/application/webview_window_darwin_drag.m
+@@ -2,15 +2,57 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import <AppKit/AppKit.h>
++#include <string.h>
+ #import "webview_window_darwin_drag.h"
+ 
+ #import "../events/events_darwin.h"
+ 
+-extern void processDragItems(unsigned int windowId, char** arr, int length, int x, int y);
++extern void rejectExternalFileDrop(unsigned int windowId);
++extern void processDragItems(unsigned int windowId, char** arr, int length, int x, int y, long long sequence);
+ extern void macosOnDragEnter(unsigned int windowId);
+ extern void macosOnDragExit(unsigned int windowId);
+ extern void macosOnDragOver(unsigned int windowId, int x, int y);
+ 
++// AppKit supplies a source object for in-application drags, including WebKit.
++BOOL IsExternalFileDrag(id<NSDraggingInfo> sender) {
++    return sender != nil && [sender draggingSource] == nil &&
++           [[[sender draggingPasteboard] types] containsObject:NSFilenamesPboardType];
++}
++
++BOOL CaptureExternalFileDrop(id<NSDraggingInfo> sender, NSView *view, unsigned int windowId) {
++    if (!IsExternalFileDrag(sender) || view == nil || view.window != [sender draggingDestinationWindow]) {
++        return NO;
++    }
++
++    id files = [[sender draggingPasteboard] propertyListForType:NSFilenamesPboardType];
++    if (![files isKindOfClass:[NSArray class]] || [files count] == 0 || [files count] > 256) {
++        rejectExternalFileDrop(windowId);
++        return NO;
++    }
++    char *paths[256];
++    NSUInteger index = 0;
++    for (id file in files) {
++        if (![file isKindOfClass:[NSString class]] || ![file hasPrefix:@"/"]) {
++            rejectExternalFileDrop(windowId);
++            return NO;
++        }
++        const char *path = [file UTF8String];
++        NSUInteger length = [file lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++        if (path == NULL || length > 4096 || strlen(path) != length) {
++            rejectExternalFileDrop(windowId);
++            return NO;
++        }
++        paths[index++] = (char *)path;
++    }
++
++    NSPoint point = [view convertPoint:[sender draggingLocation] fromView:nil];
++    NSRect bounds = [view bounds];
++    int x = (int)(point.x - NSMinX(bounds));
++    int y = (int)([view isFlipped] ? point.y - NSMinY(bounds) : NSMaxY(bounds) - point.y);
++    processDragItems(windowId, paths, (int)index, x, y, (long long)[sender draggingSequenceNumber]);
++    return YES;
++}
++
+ @implementation WebviewDrag
+ 
+ // initWithFrame:
+@@ -31,8 +73,7 @@ extern void macosOnDragOver(unsigned int windowId, int x, int y);
+ 
+ // draggingEntered:
+ - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+-    NSPasteboard *pasteboard = [sender draggingPasteboard];
+-    if ([[pasteboard types] containsObject:NSFilenamesPboardType]) {
++    if (IsExternalFileDrag(sender)) {
+         processWindowEvent(self.windowId, EventWindowFileDraggingEntered);
+         // Notify JS for hover effects
+         macosOnDragEnter(self.windowId);
+@@ -43,8 +84,7 @@ extern void macosOnDragOver(unsigned int windowId, int x, int y);
+ 
+ // draggingUpdated:
+ - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+-    NSPasteboard *pasteboard = [sender draggingPasteboard];
+-    if ([[pasteboard types] containsObject:NSFilenamesPboardType]) {
++    if (IsExternalFileDrag(sender)) {
+         // Get the current mouse position
+         NSPoint dropPointInWindow = [sender draggingLocation];
+         NSPoint dropPointInView = [self convertPoint:dropPointInWindow fromView:nil];
+@@ -73,42 +113,16 @@ extern void macosOnDragOver(unsigned int windowId, int x, int y);
+ 
+ // prepareForDragOperation:
+ - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+-    return YES;
++    return IsExternalFileDrag(sender);
+ }
+ 
+ // performDragOperation:
+ - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+-    NSPasteboard *pasteboard = [sender draggingPasteboard];
+-    processWindowEvent(self.windowId, EventWindowFileDraggingPerformed);
+-    if ([[pasteboard types] containsObject:NSFilenamesPboardType]) {
+-        NSArray *files = [pasteboard propertyListForType:NSFilenamesPboardType];
+-        NSUInteger count = [files count];
+-        if (count == 0) {
+-            return NO;
+-        }
+-
+-        char** cArray = (char**)malloc(count * sizeof(char*));
+-        for (NSUInteger i = 0; i < count; i++) {
+-            NSString* str = files[i];
+-            cArray[i] = (char*)[str UTF8String];
+-        }
+-        
+-        NSPoint dropPointInWindow = [sender draggingLocation];
+-        NSPoint dropPointInView = [self convertPoint:dropPointInWindow fromView:nil];
+-        
+-        // Get the window's content view height
+-        NSView *contentView = [self.window contentView];
+-        CGFloat contentHeight = contentView.frame.size.height;
+-        
+-        int x = (int)dropPointInView.x;
+-        // Use the content view height for conversion
+-        int y = (int)(contentHeight - dropPointInView.y);
+-        
+-        processDragItems(self.windowId, cArray, (int)count, x, y);
+-        free(cArray);
+-        return YES;
++    if (!CaptureExternalFileDrop(sender, self, self.windowId)) {
++        return NO;
+     }
+-    return NO;
++    processWindowEvent(self.windowId, EventWindowFileDraggingPerformed);
++    return YES;
+ }
+ 
+ @end

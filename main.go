@@ -191,6 +191,7 @@ func main() {
 		MinWidth:                   uistate.MinWindowWidth,
 		MinHeight:                  uistate.MinWindowHeight,
 		DefaultContextMenuDisabled: true,
+		EnableFileDrop:             nativeFileDropSupported(),
 		// THE QUIT CHORD IS CLAIMED BY THE WINDOW, not by the page and not by
 		// the menu bar alone (nocx-1ebrs.13). Wails hands this map to
 		// -[WebviewWindow performKeyEquivalent:], which runs before the
@@ -229,6 +230,7 @@ func main() {
 	// the call works — see afterLaunch (nocx-1ebrs.6).
 	wailsApp.window = window
 	wailsApp.shell = &wailsShell{window: window, logger: logger}
+	wailsApp.installNativeFileDrop(window)
 	// The window half of the UI-state document (ADR-0098). The shell owns
 	// the native window and the coordinator owns the document, so the shell
 	// restores from what the renderer relays and samples for the renderer to
@@ -465,6 +467,11 @@ type WailsApp struct {
 	// stopKeptCoordinator; tests stand on the decision without signalling
 	// a real process.
 	finishStopKeptCoordinatorFn func(ctx context.Context) (bool, error)
+
+	// drop carries one native file drop to the daemon. The production value
+	// is nil, which selects dropFilePaths over the discovery socket; tests
+	// stand on the gesture without a daemon to mint into (nocx-4qlbd).
+	drop dropSender
 }
 
 // Log logs a message from the frontend.
@@ -946,12 +953,7 @@ func (w *WailsApp) launchCoordinator(ctx context.Context, execPath string) (coor
 
 	dir := coordinator.RuntimeDir(paths)
 	self := currentCoordinatorIdentity()
-	client, err := coordinator.NewClient(coordinator.ClientConfig{
-		Socket: coordinator.SocketPathIn(dir),
-		Self:   self,
-		Dialer: coordinator.SystemDialer{},
-		Logger: w.logger,
-	})
+	client, err := discoveryClient(dir, w.logger)
 	if err != nil {
 		return coordinator.Launch{}, err
 	}
@@ -1318,6 +1320,73 @@ func (w *WailsApp) HostFocusWindow() error {
 	return nil
 }
 
+// ── the native window drop: the one path that travels INWARD ──────
+//
+// A drop is the mirror image of everything else in this file. The client host
+// above perform effects the coordinator asks for; a drop is the WINDOW telling
+// the daemon about a gesture only it could see. The paths it carries are
+// absolute and belong to this machine, and the renderer may never name such a
+// thing inbound (design R2), so they go over the unix discovery socket — the
+// same peer-credentialed channel that hands out the WebSocket token. A webview
+// cannot open a unix socket, which is what keeps the renderer out of this
+// direction while leaving the mint where it belongs: in the daemon that owns
+// the sessions (nocx-4qlbd).
+
+// dropSender carries one native file drop to the daemon that owns the
+// source-ticket mint, so the window can be tested without one.
+type dropSender interface {
+	// Drop hands the absolute paths of the dropped files, and the attributes
+	// of the element they landed on, to the daemon.
+	Drop(ctx context.Context, paths []string, attrs map[string]string) error
+}
+
+// dropFunc adapts one function to the dropSender seam, so production and a
+// test's fake are the same shape and neither needs a second interface.
+type dropFunc func(context.Context, []string, map[string]string) error
+
+func (f dropFunc) Drop(ctx context.Context, paths []string, attrs map[string]string) error {
+	return f(ctx, paths, attrs)
+}
+
+// dropFilePaths is the production dropSender: one request over the discovery
+// socket. There is no other route, deliberately — the same paths over the
+// control plane would let any attached renderer ask the daemon to read a file
+// of its choosing.
+func (w *WailsApp) dropFilePaths(ctx context.Context, paths []string, attrs map[string]string) error {
+	dir, err := runtimeDir()
+	if err != nil {
+		return err
+	}
+	client, err := discoveryClient(dir, w.logger)
+	if err != nil {
+		return err
+	}
+	return client.Drop(ctx, paths, attrs)
+}
+
+// runtimeDir is the directory this build's discovery socket lives in. It is
+// derived from the app directories rather than named, so the nocx/nocx-dev
+// split by build tag keeps working and there is no second way to find it.
+func runtimeDir() (string, error) {
+	paths, err := storage.NewAppPaths()
+	if err != nil {
+		return "", fmt.Errorf("resolving the profile directories: %w", err)
+	}
+	return coordinator.RuntimeDir(paths), nil
+}
+
+// discoveryClient opens this build's end of the discovery socket: one
+// protocol, one client, wherever a window needs to ask the daemon something
+// (the launch, a kept coordinator's turnover, and the drop above).
+func discoveryClient(dir string, logger *slog.Logger) (*coordinator.Client, error) {
+	return coordinator.NewClient(coordinator.ClientConfig{
+		Socket: coordinator.SocketPathIn(dir),
+		Self:   currentCoordinatorIdentity(),
+		Dialer: coordinator.SystemDialer{},
+		Logger: logger,
+	})
+}
+
 // HostRestoreWindow puts the window back where the person left it, from the
 // geometry the renderer just read over the control plane (ADR-0098).
 //
@@ -1514,17 +1583,11 @@ func (w *WailsApp) FinishPendingUpdate() error {
 // the update without this window doing anything. No coordinator at all is
 // the same case one step further on.
 func (w *WailsApp) stopKeptCoordinator(ctx context.Context) (bool, error) {
-	paths, err := storage.NewAppPaths()
+	dir, err := runtimeDir()
 	if err != nil {
-		return false, fmt.Errorf("resolving the profile directories: %w", err)
+		return false, err
 	}
-	dir := coordinator.RuntimeDir(paths)
-	client, err := coordinator.NewClient(coordinator.ClientConfig{
-		Socket: coordinator.SocketPathIn(dir),
-		Self:   currentCoordinatorIdentity(),
-		Dialer: coordinator.SystemDialer{},
-		Logger: w.logger,
-	})
+	client, err := discoveryClient(dir, w.logger)
 	if err != nil {
 		return false, err
 	}

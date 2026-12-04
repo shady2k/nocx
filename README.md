@@ -235,6 +235,10 @@ all:frontend/dist` needs populated before the Go compiler runs, and then runs
 > in an ordinary browser, backed by the real Go backend on a real PTY. It needs
 > no webview and no display.
 
+The desktop build targets prepare the pinned Wails patch for native file drops in
+`build/wails-native/`. To run a direct desktop Go command with the same patch,
+set `GOWORK` to the path printed by `scripts/wails-native-drop/prepare.sh`.
+
 > The inspector needs the flag because right-click cannot reach it: the window
 > disables the default context menu, and the terminal surface uses the right
 > button to paste. The flag applies to dev/debug builds only.

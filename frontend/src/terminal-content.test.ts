@@ -8424,6 +8424,99 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('a prompt over an open attempt takes the running claim off, and the next command never doubles it (ALX-2804)', async () => {
+    // The owner's report, as the facts that produce it: a command whose shell
+    // came back at its prompt with neither a completion nor a block.closed, and
+    // then another command. No fact here invents an outcome — what must hold is
+    // that one pane never presents two commands as running, and that neither
+    // block claims a result nobody reported.
+    const client = makeClient()
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const handler = factHandler(client)
+    try {
+      content.setVisible(true)
+      const scrollback = scrollbackFor(content)
+      const blocks = (): readonly BlockRecord[] => scrollback.blockManager.blocks
+      /** What a header PRESENTS: `[hidden]` is `display: none` (base.css), so
+       *  a hidden signal is one the person can neither see nor use. */
+      const presented = (node: Element | null): boolean =>
+        node !== null && !node.hasAttribute('hidden')
+      /** What a person reads as "this command is running" in the header. */
+      const presentsRunning = (rec: BlockRecord): boolean =>
+        presented(rec.el.querySelector('.ui-spinner'))
+      const submit = (text: string): void => {
+        ed.insertText(text)
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+      }
+      const promptReady = { lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 }
+      const start = (id: string): unknown => ({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id, state: 'open', origin: 'app', submitId: submitToken(client) },
+      })
+
+      handler(promptReady)
+      submit('for d in a b; do echo $d; done')
+      handler(start('att-1'))
+      expect(blocks()).toHaveLength(1)
+      const first = blocks()[0]
+      expect(presentsRunning(first), 'the command is running').toBe(true)
+
+      // THE SHELL IS BACK AND NOTHING ELSE ARRIVED. The kernel keeps the
+      // attempt open (a delayed start may still attach to it) and the ledger
+      // settles nothing, so the block must not go on saying the command runs.
+      handler(promptReady)
+      expect(first.status, "only the attempt's own fact settles it").toBe('running')
+      expect(first.exitCode).toBeNull()
+      expect(first.el.dataset.outcome).toBeUndefined()
+      expect(presentsRunning(first)).toBe(false)
+      expect(presented(first.el.querySelector('[data-control="stop"]'))).toBe(false)
+      expect(presented(first.el.querySelector('[data-control="interrupt"]'))).toBe(false)
+      expect(presented(first.el.querySelector('.cmd-header .ui-meta[data-tone="accent"]'))).toBe(
+        false,
+      )
+      // There is no result, and the header says so instead of saying nothing:
+      // a silent header reads as a successful command.
+      expect(presented(first.el.querySelector('.cmd-header-no-result'))).toBe(true)
+
+      // THE DELAYED START: the running fact for the SAME attempt arrives after
+      // the editor had already come back. The same block runs again — nothing
+      // opens a second one.
+      handler(start('att-1'))
+      expect(blocks()).toHaveLength(1)
+      expect(blocks()[0]).toBe(first)
+      expect(presentsRunning(first)).toBe(true)
+      expect(first.el.querySelector('.cmd-header-no-result')).toBeNull()
+      expect(presented(first.el.querySelector('[data-control="stop"]'))).toBe(true)
+
+      // THE NEXT COMMAND, with the first command still unsettled and still
+      // unsealed: exactly one block presents as running.
+      handler(promptReady)
+      expect(presentsRunning(first)).toBe(false)
+      submit('echo second')
+      handler(start('att-2'))
+      expect(blocks()).toHaveLength(2)
+      const second = blocks()[1]
+      // A new valid attempt proves the retained one is no longer open, so the
+      // kernel settles it as unknown — and nothing may paint a result over it.
+      expect(first.status).toBe('unknown')
+      expect(first.el.dataset.outcome).toBeUndefined()
+      expect(first.el.querySelector('[data-control="stop"]')).toBeNull()
+      expect(first.el.querySelector('.cmd-header-no-result')).toBeNull()
+      expect(blocks().filter(presentsRunning)).toEqual([second])
+    } finally {
+      teardown()
+    }
+  })
+
   it('a submitted command freezes its block and persists history from the authenticated completion', async () => {
     const client = makeClient()
     const { view, ed, content, teardown } = await mountTerminal(

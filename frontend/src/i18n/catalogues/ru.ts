@@ -273,6 +273,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.duration.hours': '{hours} ч {minutes} мин',
   'scrollback.duration.days': '{days} д {hours} ч',
   'scrollback.newShell': 'Новая оболочка — процессы из прежней могут ещё работать',
+  'scrollback.noResult': 'нет результата',
   'scrollback.notRecorded': 'не записано',
   'scrollback.previousSession': 'Предыдущая сессия',
   'scrollback.succeeded': 'Успешно',

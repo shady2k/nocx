@@ -71,6 +71,12 @@ class FakeBlocks implements BlockProjectionPort {
   enterBlock(): void {
     this.events.push('enter')
   }
+  parkBlock(a: ExecutionAttempt): void {
+    this.events.push(`park:${a.id}`)
+  }
+  unparkBlock(a: ExecutionAttempt): void {
+    this.events.push(`unpark:${a.id}`)
+  }
 }
 
 function makeEnv(opts: { unattributed?: UnattributedPort } = {}) {
@@ -85,6 +91,44 @@ function makeEnv(opts: { unattributed?: UnattributedPort } = {}) {
 }
 
 describe('the projections consume the kernel (ADR-0024, bead nocx-u7uh.7)', () => {
+  it('a ready editor over an open attempt parks the block, and its delayed start brings the same one back (ALX-2804)', () => {
+    const { kernel, ledger, blocks } = makeEnv()
+    ledger.open('for d in a b; do echo $d; done', '/repo', '', 'shell')
+    kernel.applyFact(promptReady())
+    kernel.applyFact(
+      running('d1', 1, { id: 'att-1', origin: 'app', submitId: 'sub-1', command: 'for d in …' }),
+    )
+    expect(blocks.events).toEqual(['bind:att-1'])
+    blocks.events.length = 0
+
+    // The shell came back at its prompt with no completion. The kernel keeps
+    // the attempt open (pendingAttemptId) so a delayed start can still attach
+    // to it — and the block is told to stop claiming to run, not to settle.
+    kernel.applyFact(promptReady())
+    expect(kernel.state).toMatchObject({ kind: 'prompt_ready', pendingAttemptId: 'att-1' })
+    expect(blocks.events).toEqual(['park:att-1'])
+
+    // The delayed start of the SAME attempt: back to running, no new block.
+    blocks.events.length = 0
+    kernel.applyFact(
+      running('d1', 1, { id: 'att-1', origin: 'app', submitId: 'sub-1', command: 'for d in …' }),
+    )
+    expect(kernel.state).toMatchObject({ kind: 'running' })
+    expect(blocks.events).toEqual(['unpark:att-1'])
+    // The attempt's own completion still settles it, and the block carries
+    // the code the backend reported — the parked episode invents nothing.
+    blocks.events.length = 0
+    kernel.applyFact(
+      running('d1', 1, {
+        id: 'att-1',
+        state: 'completed',
+        exitCode: 0,
+        fence: 'a'.repeat(64),
+      }),
+    )
+    expect(blocks.events).toEqual(['freeze:att-1:0'])
+  })
+
   it('an app submit binds to the published attempt and completes on its authenticated completion — once', () => {
     const { kernel, ledger, blocks, persist } = makeEnv()
     // The editor submit: app-owned text, before any pty bytes.

@@ -6,7 +6,7 @@ package reveal
 // in Finder. The path is passed verbatim — no shell, no quoting — so a
 // path with spaces or special characters reaches open intact.
 func newRevealer() (*Revealer, error) {
-	return &Revealer{run: realRunner()}, nil
+	return &Revealer{run: realRunner(nil)}, nil
 }
 
 // Reveal shows a path in Finder via `open -R`.

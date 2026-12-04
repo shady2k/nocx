@@ -3,8 +3,11 @@
 package reveal
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // newRevealer builds the Linux revealer. There is no cross-desktop
@@ -13,7 +16,23 @@ import (
 // the best the platform offers. When xdg-open is absent the reveal
 // fails by name (ErrNoFileManager), never as a silent success.
 func newRevealer() (*Revealer, error) {
-	return &Revealer{run: realRunner()}, nil
+	return &Revealer{run: realRunner(xdgOpenEnv)}, nil
+}
+
+func xdgOpenEnv() []string {
+	env := os.Environ()
+	appDir := filepath.Clean(os.Getenv("APPDIR"))
+	const pixbufCache = "GDK_PIXBUF_MODULE_FILE"
+	cache := filepath.Clean(os.Getenv(pixbufCache))
+	if os.Getenv("APPIMAGE") == "" || !filepath.IsAbs(appDir) ||
+		!strings.HasPrefix(cache, appDir+string(os.PathSeparator)) {
+		return env
+	}
+	// linuxdeploy sets a private loader cache for the bundled GTK. The host
+	// file manager must use its own loaders, even when xdg-open exits first.
+	return slices.DeleteFunc(env, func(entry string) bool {
+		return strings.HasPrefix(entry, pixbufCache+"=")
+	})
 }
 
 // Reveal opens the containing directory via xdg-open. The file itself

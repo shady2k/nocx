@@ -8,6 +8,12 @@
   "required": ["bindingId", "path"],
   "properties": {
     "bindingId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
-    "path": { "type": "string", "pattern": "^/", "maxLength": 4096 }
+    "path": { "type": "string", "pattern": "^/", "maxLength": 4096 },
+    "save": {
+      "description": "Reporting hint, not authorization: native means the window reports whether the file was installed; browser keeps the coordinator's transfer notification.",
+      "type": "string",
+      "enum": ["native", "browser"],
+      "default": "browser"
+    }
   }
 }

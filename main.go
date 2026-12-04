@@ -21,6 +21,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/coordinator"
 	"github.com/shady2k/nocx/internal/desktopidentity"
+	"github.com/shady2k/nocx/internal/downloadsave"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/notify/wailsadapter"
@@ -376,10 +377,9 @@ type WailsApp struct {
 	// exercise both binding outcomes without starting a daemon.
 	launchCoordinatorFn func(context.Context, string) (coordinator.Launch, error)
 
-	// launchMu serializes discovery attempts and protects launchFailure. The
-	// renderer normally provides single-flight, but the binding remains safe
-	// when callers arrive concurrently.
-	launchMu sync.Mutex
+	// launchMu serializes discovery and protects launchFailure and backendHello.
+	launchMu     sync.Mutex
+	backendHello coordinator.Hello
 
 	// launchFailure holds a startup failure until the first binding call can
 	// report it to the renderer. A later call retries the launcher.
@@ -389,6 +389,16 @@ type WailsApp struct {
 	// only that an incompatible coordinator was replaced and its sessions
 	// died (D4). Shown as a dialog once the shell can raise one.
 	notices noticeRecorder
+
+	// saveDialogMu is the capacity-one gate on the native save dialog
+	// (downloadsave.go, ALX-2710), for the reason the transport's picker
+	// gate exists: a dialog a person left open is what keeps it held, and a
+	// second one stacked over it is a person answering a question they
+	// cannot see. It is held across the DIALOG and released before the file
+	// is streamed, so a second save waits for the first answer rather than
+	// for the first download to finish.
+	saveDialogMu sync.Mutex
+	downloads    downloadsave.Destinations
 
 	// shell is the window surface a notice is raised on, and nil until main has
 	// created the window. A nil shell means "nothing can be shown yet": every
@@ -730,6 +740,7 @@ func (w *WailsApp) resolveNotificationPermission(host *wailsadapter.Host) {
 //
 //wails:ignore
 func (w *WailsApp) ServiceShutdown() error {
+	w.downloads.Close()
 	if w.geometry != nil {
 		w.geometry.stop()
 	}
@@ -809,9 +820,12 @@ func (w *WailsApp) ResolveBackend() BackendResolution {
 		w.startAttention(context.Background())
 	}
 	resolution := backendResolution(launch.Hello)
-	if resolution.OK && launch.Held {
-		info := version.Info()
-		resolution.WindowBuild = fmt.Sprintf("%s · %s · %s (%s)", info.Version, info.Build, info.Commit, info.Date)
+	if resolution.OK {
+		w.backendHello = launch.Hello
+		if launch.Held {
+			info := version.Info()
+			resolution.WindowBuild = fmt.Sprintf("%s · %s · %s (%s)", info.Version, info.Build, info.Commit, info.Date)
+		}
 	}
 	return resolution
 }

@@ -353,12 +353,8 @@ function FilesPanel(props: FilesPanelProps) {
   /**
    * Download the file the menu was opened on (nocx-9le.8.3).
    *
-   * THE RENDERER NAMES NO DESTINATION. It says which file, and the browser
-   * saves it wherever that person's browser saves files, under the name the
-   * backend put on Content-Disposition. There is no path for the panel to
-   * choose and it must not invent one; the desktop build's native save
-   * dialog is a backend method (nocx-9le.8.4) and will arrive as another
-   * implementation of the saver, not as a path threaded through here.
+   * The desktop dialog uses the row's name; it owns the destination.
+   * The browser uses the attachment's Content-Disposition instead.
    *
    * It appears in the operations list because the flow records it in the
    * download store, which the activity bar reads as a source — the same row
@@ -376,6 +372,7 @@ function FilesPanel(props: FilesPanelProps) {
     await d.flow.fetch({
       bindingId: b.bindingId,
       path: node.path,
+      name: node.name,
       machine: props.store.origin()?.machine ?? '',
     })
   }

@@ -18,10 +18,10 @@ import { fakeClock, fakeDownloadServices } from './download-fixtures'
 import { createDownloadStore, type DownloadStore } from './download-store'
 import { FINISHED_TRANSFERS_RETAINED } from './upload-store'
 
-function fixture() {
+function fixture(native = false) {
   const services = fakeDownloadServices()
   const clock = fakeClock()
-  const store = createDownloadStore({ services, now: clock.now })
+  const store = createDownloadStore({ services, native, now: clock.now })
   return { services, store, clock }
 }
 
@@ -205,6 +205,60 @@ describe('what the renderer knows about a download', () => {
     start(f.store)
     f.services.emitProgress({ transferId: 't1', bytes: 1, total: 4096 })
     expect(f.store.transfer('t1')?.size).toBe(4096)
+  })
+})
+
+describe('downloads to a native destination', () => {
+  function startNative(store: DownloadStore, cancelNative = () => {}): void {
+    store.begin({
+      transferId: 't1',
+      name: 'big.iso',
+      sourcePath: '/srv/big.iso',
+      machine: 'alice@srv-01',
+      size: 400,
+      cancelNative,
+    })
+  }
+
+  it('still allows cancel after the coordinator sent the bytes', () => {
+    const f = fixture(true)
+    const cancelled: string[] = []
+    startNative(f.store, () => cancelled.push('t1'))
+    f.services.emitDone({
+      transferId: 't1',
+      outcome: 'sent',
+      name: 'big.iso',
+      bytes: 400,
+      total: 400,
+    })
+    expect(f.store.transfer('t1')).toMatchObject({ phase: 'running', bytes: 400 })
+    f.store.cancel('t1')
+    expect(cancelled).toEqual(['t1'])
+    expect(f.services.cancels).toEqual(['t1'])
+  })
+
+  it('keeps the local error when a coordinator outcome arrives before or after it', () => {
+    const f = fixture(true)
+    startNative(f.store)
+    f.services.emitDone({
+      transferId: 't1',
+      outcome: 'sent',
+      name: 'big.iso',
+      bytes: 400,
+      total: 400,
+    })
+    f.store.settleNative('t1', 'failed', 'The name is already taken')
+    f.services.emitDone({
+      transferId: 't1',
+      outcome: 'cancelled',
+      name: 'big.iso',
+      bytes: 400,
+      total: 400,
+    })
+    expect(f.store.transfer('t1')).toMatchObject({
+      phase: 'failed',
+      error: 'The name is already taken',
+    })
   })
 })
 

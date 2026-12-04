@@ -101,6 +101,17 @@ describe('what reaches the wire', () => {
     expect(frame?.params).toEqual({ bindingId: 'b1', path: '/srv/big.iso' })
   })
 
+  it('files.download requests native notification handling explicitly', async () => {
+    const { d, s } = await connected()
+    void createDownloadServices(d).download({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      save: 'native',
+    })
+    const frame = frames(s).find((f) => f.method === 'files.download')
+    expect(frame?.params).toEqual({ bindingId: 'b1', path: '/srv/big.iso', save: 'native' })
+  })
+
   it('files.downloadCancel takes the transfer id', async () => {
     const { d, s } = await connected()
     void createDownloadServices(d).cancel('0'.repeat(32))

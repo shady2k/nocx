@@ -6,11 +6,12 @@
 //
 // The clock is `upload-fixtures.ts`'s, re-exported rather than restated: a
 // hand-moved clock is not a per-direction idea, and two of them would drift.
-import type { DownloadRequest, DownloadServices } from './download-client'
+import type { DownloadServices } from './download-client'
+import type { FilesDownloadParams } from '../generated/files.download.params'
 import type { FilesDownloadDone } from '../generated/files.downloadDone'
 import type { FilesDownloadProgress } from '../generated/files.downloadProgress'
 import type { FilesDownloadResult } from '../generated/files.download'
-import type { DownloadSaver } from './download-save'
+import type { BrowserDownloadSaver } from './download-save'
 
 export { fakeClock } from './upload-fixtures'
 
@@ -36,7 +37,7 @@ export function downloadResultFixture(
 export function fakeDownloadServices(): DownloadServices & {
   emitProgress(p: FilesDownloadProgress): void
   emitDone(p: FilesDownloadDone): void
-  downloads: DownloadRequest[]
+  downloads: FilesDownloadParams[]
   cancels: string[]
   nextResult: FilesDownloadResult[]
   /** What `resolveUrl` answers. Null is the real "there is no socket" —
@@ -47,11 +48,11 @@ export function fakeDownloadServices(): DownloadServices & {
   const progress = new Set<(p: FilesDownloadProgress) => void>()
   const done = new Set<(p: FilesDownloadDone) => void>()
   const api = {
-    downloads: [] as DownloadRequest[],
+    downloads: [] as FilesDownloadParams[],
     cancels: [] as string[],
     nextResult: [] as FilesDownloadResult[],
     origin: 'http://127.0.0.1:7331' as string | null,
-    download(req: DownloadRequest): Promise<FilesDownloadResult> {
+    download(req: FilesDownloadParams): Promise<FilesDownloadResult> {
       api.downloads.push(req)
       const r = api.nextResult.shift()
       if (r === undefined) return Promise.reject(new Error('no result queued'))
@@ -84,15 +85,12 @@ export function fakeDownloadServices(): DownloadServices & {
   return api
 }
 
-/** A saver that records the URLs it was handed instead of navigating. The
- *  real one clicks an anchor, which jsdom cannot follow and a test must not
- *  want it to: what the flow owes is "the platform was asked, exactly once,
- *  with the resolved URL". */
-export function fakeSaver(): DownloadSaver & { saved: string[] } {
+export function fakeSaver(): BrowserDownloadSaver & { saved: string[] } {
   const saved: string[] = []
   return {
+    kind: 'browser',
     saved,
-    save(url: string) {
+    save(url) {
       saved.push(url)
     },
   }

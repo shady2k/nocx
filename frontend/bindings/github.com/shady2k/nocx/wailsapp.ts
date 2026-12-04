@@ -4,7 +4,7 @@
 /**
  * WailsApp is the bound service (v3) the frontend reaches over the Wails
  * runtime.
- * 
+ *
  * IT IS A WINDOW AND A LAUNCHER, and no longer a backend (design D3). The
  * sessions, the vault, the stores and the WebSocket live in nocx-server, a
  * process of their own that outlives this window; what this struct holds is
@@ -95,6 +95,36 @@ export function HostBounce(): $CancellablePromise<void> {
 }
 
 /**
+ * HostCancelDownloadSave stops this transfer's local stream and install. The
+ * server's transfer is the renderer's own to cancel (files.downloadCancel);
+ * this is only the half the coordinator cannot reach.
+ */
+export function HostCancelDownloadSave(transferID: string): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.HostCancelDownloadSave", transferID);
+}
+
+/**
+ * HostChooseDownloadDestination asks the person where one download goes and
+ * prepares the place BEFORE any ticket is minted: a ticket lives sixty
+ * seconds, and a dialog a person is thinking about must not spend it. A
+ * dismissed dialog mints nothing at all.
+ */
+export function HostChooseDownloadDestination(name: string): $CancellablePromise<$models.DownloadDestination> {
+    return $Call.ByName("main.WailsApp.HostChooseDownloadDestination", name).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * HostDropDownloadDestination revokes a destination nobody will use — the mint
+ * was refused, or the dialog's place turned out to be unusable. A destination
+ * is one-use either way, so this is a cleanup rather than a security boundary.
+ */
+export function HostDropDownloadDestination(destinationID: string): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.HostDropDownloadDestination", destinationID);
+}
+
+/**
  * HostFocusWindow brings this window to the front. The coordinator asks for
  * it when it has decided a click should land here; the shell only raises.
  */
@@ -115,7 +145,7 @@ export function HostOpenDirectory(): $CancellablePromise<string> {
 /**
  * HostOpenFile opens the platform file picker and returns the chosen ABSOLUTE
  * path, or "" when the person cancelled.
- * 
+ *
  * It cannot be dismissed from here — the v3 open dialog has no cancel handle
  * once shown — so the call returns only when the person acts. That is the
  * contract transport.DialogService has always documented for a
@@ -139,7 +169,7 @@ export function HostOpenUrl(url: string): $CancellablePromise<void> {
 /**
  * HostRestoreWindow puts the window back where the person left it, from the
  * geometry the renderer just read over the control plane (ADR-0098).
- * 
+ *
  * THE SHELL PERFORMS AND DECIDES NOTHING: what the saved geometry means on
  * these displays — the clamp, whether the position can be trusted, which
  * state to re-enter — is uistate.Restore's, applied through uistate.Apply.
@@ -153,8 +183,33 @@ export function HostRestoreWindow(width: number, height: number, x: number, y: n
 }
 
 /**
+ * HostRevealPath shows a saved file in the platform's file manager — Finder's
+ * "Show in Finder", xdg-open's containing directory. It reuses the revealer
+ * files.reveal already uses, so the desktop window and the backend answer one
+ * question with one behaviour per platform rather than two.
+ *
+ * Revealing is not opening: nothing is executed, and the path is the one this
+ * window just saved. A renderer that named another path could ask the file
+ * manager to highlight a file the person can already see in it.
+ */
+export function HostRevealPath(path: string): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.HostRevealPath", path);
+}
+
+/**
+ * HostSaveDownload streams one authorized ticket into the prepared
+ * destination and answers what became of it. It never returns an error for a
+ * save's own outcome; see downloadsave.go's header.
+ */
+export function HostSaveDownload(destinationID: string, transferID: string, ticket: string): $CancellablePromise<$models.DownloadSaved> {
+    return $Call.ByName("main.WailsApp.HostSaveDownload", destinationID, transferID, ticket).then(($result: any) => {
+        return $$createType4($result);
+    });
+}
+
+/**
  * Log logs a message from the frontend.
- * 
+ *
  * It reaches this process's stderr rather than the backend's log file: the
  * renderer is this window's, and the file belongs to the daemon now.
  */
@@ -177,7 +232,7 @@ export function LogFilePath(): $CancellablePromise<string> {
  * ReportHealthy signals that the frontend is running correctly.
  * Called once the initial tab's renderer mounted and its PTY session
  * opened (§7.5). Only then does the updater finalise a pending update.
- * 
+ *
  * It certifies a PAIR: the updater asks the launch probe which coordinator
  * answered this window, and finalises only when that backend is the version
  * this update installed (D4). A mixed pair — the old daemon surviving the
@@ -222,3 +277,5 @@ export function SetUpdateChannel(channel: string): $CancellablePromise<void> {
 const $$createType0 = update$0.UpdateInfo.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = $models.BackendResolution.createFrom;
+const $$createType3 = $models.DownloadDestination.createFrom;
+const $$createType4 = $models.DownloadSaved.createFrom;

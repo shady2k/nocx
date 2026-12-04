@@ -177,12 +177,16 @@ func TestFilesDownload_IsRefusedOnABindingThisConnectionDoesNotOwn(t *testing.T)
 	other := connectWS(t, e.ws)
 	defer func() { _ = other.Close() }()
 
-	resp := callDownload(t, other, downloadParams(bid, p), 3)
-	if resp.Error == nil {
-		t.Fatal("a connection that owns neither the session nor the binding downloaded through it")
-	}
-	if resp.Error.Code != -32602 {
-		t.Errorf("code %d, want -32602", resp.Error.Code)
+	for i, save := range []string{"browser", "native"} {
+		params := downloadParams(bid, p)
+		params["save"] = save
+		resp := callDownload(t, other, params, i+3)
+		if resp.Error == nil {
+			t.Fatalf("save=%q: a connection that owns neither the session nor the binding downloaded through it", save)
+		}
+		if resp.Error.Code != -32602 {
+			t.Errorf("save=%q: code %d, want -32602", save, resp.Error.Code)
+		}
 	}
 }
 
@@ -223,6 +227,25 @@ func TestFilesDownload_RefusesAnyParameterItDoesNotDeclare(t *testing.T) {
 				t.Errorf("code %d, want -32602", resp.Error.Code)
 			}
 		})
+	}
+}
+
+func TestFilesDownload_RejectsUnknownSaveSurface(t *testing.T) {
+	e := newDownloadTestEnv(t)
+	sid := e.openSession(t, 1)
+	dir := t.TempDir()
+	p := fixture(t, dir, "a.txt", "bytes")
+	bid := e.openBinding(t, sid, dir, 2)
+
+	for i, save := range []any{"other", "", nil, 1} {
+		params := downloadParams(bid, p)
+		params["save"] = save
+		if resp := callDownload(t, e.conn, params, i+3); resp.Error == nil || resp.Error.Code != -32602 {
+			t.Errorf("save=%#v: error = %+v, want -32602", save, resp.Error)
+		}
+	}
+	if n := len(e.ws.transfers.pick(func(*runningTransfer) bool { return true })); n != 0 {
+		t.Fatalf("%d transfers were registered by a refused download", n)
 	}
 }
 

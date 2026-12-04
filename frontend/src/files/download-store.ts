@@ -1,41 +1,6 @@
-// DownloadStore — what the renderer knows about the downloads it started.
-//
-// ## The one property, unchanged from the other direction
-//
-// IN-FLIGHT STATE COMES FROM files.download's RESULT AND files.downloadDone,
-// AND NEVER FROM HAVING SEEN A PROGRESS NOTIFICATION.
-//
-// `files.downloadProgress` is an INDICATOR: emitted to the binding's
-// session's current subscriber, resolved at emit time, and DROPPED when
-// there is none. `files.downloadDone` is the opposite — retained against
-// the session and flushed on the next attach — because a transfer is
-// bounded by its session and not by the WebSocket that started it. So a
-// person can start a 4 GB download, close the laptop, and reattach after it
-// finished, receiving one done frame and not a single progress one.
-//
-// The same three rules follow as in `upload-store.ts`, and each is a test:
-//
-// 1. `begin` (from the RPC result) is the only thing that STARTS a row, and
-//    `applyDone` is the only thing that ENDS one.
-// 2. A progress frame for a transfer with no row is ignored, and a progress
-//    frame for a row that has ended does not reopen it.
-// 3. A done frame for a transfer with no row MINTS one, marked `adopted`.
-//
-// ## Why this is a second store and not the upload store parameterised
-//
-// The two hold different records because the two directions ACCOUNT
-// differently, and the differences are exactly the fields a shared record
-// would have to make optional. An upload's terminal frame carries
-// `finalName` (keepBoth may have renamed the file) and `stranded` (it can
-// leave a file behind); a download can do neither, because nothing on the
-// far host is written. What a download's frame carries instead is `bytes`,
-// and on a failure that is the WHOLE account: an upload can be undone and a
-// download cannot, so "how much did they actually get" is the only honest
-// thing left to say. A `destDir` here would be a lie in the same shape —
-// the browser chose where the file went and never told us.
-//
-// What the two DO share is `OperationPhase`, `isTerminalPhase` and the
-// retention bound, all of which live outside both stores already.
+// A browser transfer is settled by its replayable coordinator account. A
+// desktop row takes byte counts from the wire but only a local install can
+// settle it. Replaying the wire cannot recover that local outcome.
 
 import { createSignal, untrack } from 'solid-js'
 import type { FilesDownloadDone } from '../generated/files.downloadDone'
@@ -121,6 +86,7 @@ export interface DownloadStore {
     sourcePath: string
     machine: string
     size: number
+    cancelNative?: () => void
   }): void
   /**
    * Record a failure only the renderer can know about, and that is the
@@ -130,16 +96,16 @@ export interface DownloadStore {
    * still not the terminal ACCOUNT: files.downloadDone overrules it.
    */
   failLocally(transferId: string, error: string): void
+  settleNative(transferId: string, phase: 'written' | 'failed' | 'cancelled', error?: string): void
   /**
    * Record that the renderer's half is over and THE OUTCOME IS UNKNOWN.
    * Not a failure and not an ending: files.downloadCancel still reaches the
    * transfer, and files.downloadDone is what will say how it went.
    */
   unsettle(transferId: string, reason: string): void
-  /** Ask the backend to cancel. Deliberately changes NO phase: the person's
-   *  cancel races the transfer's own completion every time, and what
-   *  actually happened arrives as downloadDone with outcome `cancelled`
-   *  when the cancel landed and `sent` when it did not. */
+  /** Request cancellation without changing phase. The transfer's owner
+   *  decides whether cancellation won: the browser uses the wire account;
+   *  desktop uses the native save result. */
   cancel(transferId: string): void
   /** Drop the wire subscriptions. */
   dispose(): void
@@ -147,6 +113,7 @@ export interface DownloadStore {
 
 export interface DownloadStoreDeps {
   services: DownloadServices
+  native?: boolean
   /** The clock speed is measured against, injected so a test can move it by
    *  hand — a rate derived from a real duration is a test that depends on
    *  timing, which is broken on a fast machine too. */
@@ -163,7 +130,7 @@ export interface DownloadStoreDeps {
 const SPEED_SMOOTHING = 0.4
 
 export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
-  const { services } = deps
+  const { services, native = false } = deps
   const now = deps.now ?? (() => Date.now())
   const [transfers, setTransfers] = createSignal<DownloadTransfer[]>([])
   /** The last progress sample per transfer — the whole of what deriving a
@@ -171,6 +138,7 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
    *  arithmetic bookkeeping, and a surface that could read it would start
    *  rendering it. */
   const samples = new Map<string, { at: number; bytes: number }>()
+  const nativeCancels = new Map<string, () => void>()
   let disposed = false
 
   /** The public lookup: a TRACKED read, so a surface that asks for one
@@ -220,8 +188,10 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
     sourcePath: string
     machine: string
     size: number
+    cancelNative?: () => void
   }): void {
     if (disposed) return
+    if (t.cancelNative !== undefined) nativeCancels.set(t.transferId, t.cancelNative)
     const startedAt = now()
     setTransfers((list) => {
       // A transfer the retained done frame already adopted, now being
@@ -280,8 +250,9 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
     samples.delete(p.transferId)
     setTransfers((list) => {
       const i = list.findIndex((t) => t.transferId === p.transferId)
-      // Rule 3: adopt a transfer this renderer never saw start.
+      // Only browser rows can recover their outcome from wire replay.
       if (i === -1) {
+        if (native) return list
         return retain([
           ...list,
           {
@@ -310,9 +281,16 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
           },
         ])
       }
+      const current = list[i]
+      if (native) {
+        if (isTerminalPhase(current.phase)) return list
+        const next = [...list]
+        next[i] = { ...current, bytes: p.bytes, size: p.total, speedBytesPerSecond: null }
+        return next
+      }
       const next = [...list]
       next[i] = {
-        ...list[i],
+        ...current,
         name: p.name,
         phase,
         size: p.total,
@@ -348,10 +326,31 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
     )
   }
 
+  function settleNative(
+    transferId: string,
+    phase: 'written' | 'failed' | 'cancelled',
+    error: string | null = null,
+  ): void {
+    nativeCancels.delete(transferId)
+    samples.delete(transferId)
+    patch(transferId, (t) =>
+      !native || isTerminalPhase(t.phase)
+        ? t
+        : {
+            ...t,
+            phase,
+            bytes: phase === 'written' ? t.size : t.bytes,
+            endedAt: now(),
+            error,
+            speedBytesPerSecond: null,
+          },
+    )
+  }
+
   function cancel(transferId: string): void {
+    nativeCancels.get(transferId)?.()
     // Fire and forget, and quiet: cancelling a transfer that has already
-    // finished, or one that never existed, is not an error. What happened
-    // arrives as downloadDone either way.
+    // finished, or one that never existed, is not an error.
     void services.cancel(transferId).catch(() => {})
   }
 
@@ -363,8 +362,9 @@ export function createDownloadStore(deps: DownloadStoreDeps): DownloadStore {
     unsubProgress()
     unsubDone()
     samples.clear()
+    nativeCancels.clear()
     setTransfers([])
   }
 
-  return { transfers, transfer: find, begin, failLocally, unsettle, cancel, dispose }
+  return { transfers, transfer: find, begin, failLocally, settleNative, unsettle, cancel, dispose }
 }

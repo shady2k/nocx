@@ -1,8 +1,13 @@
 // Generates the renderer's wire types from result contracts named by the
-// OpenRPC surface manifest in contracts/openrpc.json.
+// OpenRPC surface manifest in contracts/openrpc.json, plus the request
+// contracts listed in REQUEST_SCHEMAS.
 //
-// Params contracts use the `.params.schema.json` suffix and are consumed by the
-// Go transport agreement tests; they are intentionally not renderer result types.
+// Params contracts are otherwise the Go transport agreement tests' input: the
+// renderer names its params in a typed request of its own, and only result
+// types are generated. An exception is declared below rather than derived,
+// because its reason is a renderer that needs one request shape — a shared
+// enum whose two members are the whole of a behaviour difference.
+//
 // The output is committed so a build never depends on a generator being installed,
 // and `--check` is what stops the committed result copy drifting from its schema.
 //
@@ -32,6 +37,14 @@ const BANNER = `/**
  * then the Go transport has to satisfy it.
  */`
 
+/**
+ * Request contracts the renderer imports as types, one schema per line with the
+ * client that needs it. `files.download.params` carries the surface enum
+ * (`browser`/`native`) that decides who reports the save, and restating that
+ * union in TypeScript would be a second copy of a wire value.
+ */
+const REQUEST_SCHEMAS = ['files.download.params.schema.json']
+
 function outputName(schemaFile) {
   return schemaFile.replace(/\.schema\.json$/, '.ts')
 }
@@ -50,12 +63,14 @@ async function main() {
   const entries = (manifest['x-nocx-schemaRefs'] ?? [])
     .map((schema) => basename(new URL(schema.$ref).pathname))
     .filter((f) => f.endsWith('.schema.json') && !f.endsWith('.params.schema.json'))
-    .sort()
 
   if (entries.length === 0) {
     console.error('no *.schema.json under contracts/')
     process.exit(1)
   }
+
+  entries.push(...REQUEST_SCHEMAS)
+  entries.sort()
 
   await mkdir(outDir, { recursive: true })
   let stale = false

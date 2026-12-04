@@ -23,26 +23,17 @@
 
 import type { Dispatcher } from '../dispatcher'
 import type { FilesDownloadResult } from '../generated/files.download'
+import type { FilesDownloadParams } from '../generated/files.download.params'
 import type { FilesDownloadCancelResult } from '../generated/files.downloadCancel'
 import type { FilesDownloadDone } from '../generated/files.downloadDone'
 import type { FilesDownloadProgress } from '../generated/files.downloadProgress'
-
-/** The whole of what a renderer may say about a download: which binding,
- *  and which path on the host that binding views. There is no source
- *  ticket and there is no destination — naming the path is the same
- *  authority the caller already used to list the directory, and where the
- *  file lands is the browser's business and never the renderer's. */
-export interface DownloadRequest {
-  bindingId: string
-  path: string
-}
 
 /** The download feature's entire backend surface, so a test can substitute
  *  a fake — the ports pattern the Files panel already uses. */
 export interface DownloadServices {
   /** Mint one transfer: an id, a one-shot ticket, the URL that redeems it,
    *  the name it lands under and the size measured on the open handle. */
-  download(req: DownloadRequest): Promise<FilesDownloadResult>
+  download(req: FilesDownloadParams): Promise<FilesDownloadResult>
   /** Idempotent: cancelling a finished transfer is not an error, because
    *  the person's cancel races the transfer's own completion every time. */
   cancel(transferId: string): Promise<FilesDownloadCancelResult>
@@ -64,10 +55,11 @@ export interface DownloadServices {
 class DownloadClient {
   constructor(private dispatcher: Dispatcher) {}
 
-  download(req: DownloadRequest): Promise<FilesDownloadResult> {
+  download(req: FilesDownloadParams): Promise<FilesDownloadResult> {
     return this.dispatcher.call<FilesDownloadResult>('files.download', {
       bindingId: req.bindingId,
       path: req.path,
+      ...(req.save === undefined ? {} : { save: req.save }),
     })
   }
 

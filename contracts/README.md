@@ -99,8 +99,8 @@ manifest is not a JSON-RPC result schema, so it is deliberately absent from
    optional.
 2. `cd frontend && npm run contracts` — commit generated files with the schemas.
 3. Import generated result types in the client; do not re-declare them. Params schemas
-   are consumed by the Go registration agreement test rather than emitted as renderer
-   result types.
+   are consumed by the Go registration agreement test. The generator also emits selected
+   request types that a renderer client imports, such as `FilesDownloadParams`.
 4. Add the method's result contract to the Go table in
    `internal/transport/ws_contract_test.go`: one DTO case per interesting shape
    (populated, empty, error-adjacent), and one over-the-socket case.

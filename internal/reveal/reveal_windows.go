@@ -5,7 +5,7 @@ package reveal
 // newRevealer builds the Windows revealer: `explorer.exe /select,<path>`
 // reveals the file in Explorer with the file selected.
 func newRevealer() (*Revealer, error) {
-	return &Revealer{run: realRunner()}, nil
+	return &Revealer{run: realRunner(nil)}, nil
 }
 
 // Reveal shows a path in Explorer via `explorer.exe /select,<path>`.

@@ -153,16 +153,39 @@ const (
 
 // ── wire shapes (contracts/files.download*.schema.json) ──────────────────
 
-// filesDownloadParams is the whole of what a renderer may say about a
-// download: which binding, and which path on the host that binding views.
+type downloadSaveSurface string
+
+const (
+	downloadSaveBrowser downloadSaveSurface = "browser"
+	downloadSaveNative  downloadSaveSurface = "native"
+)
+
+func (surface *downloadSaveSurface) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	switch mode := downloadSaveSurface(value); mode {
+	case downloadSaveBrowser, downloadSaveNative:
+		*surface = mode
+		return nil
+	default:
+		return errors.New("save must be browser or native")
+	}
+}
+
+// filesDownloadParams names the binding and path, and optionally hints at
+// who reports the final result. Save is a reporting hint, not authorization.
+// When omitted, the coordinator reports the result as for a browser download.
 //
 // It is decoded with decodeParamsStrict for the reason files.upload is,
 // even though R2 is not what is being enforced: a tolerant decoder accepts
 // a field, drops it silently, and reads as "that parameter is ignored",
 // which is one refactor away from being read.
 type filesDownloadParams struct {
-	BindingID string `json:"bindingId"`
-	Path      string `json:"path"`
+	BindingID string              `json:"bindingId"`
+	Path      string              `json:"path"`
+	Save      downloadSaveSurface `json:"save,omitempty"`
 }
 
 // filesDownloadResult is what files.download answers. There is exactly one
@@ -399,10 +422,8 @@ func (s *WSServer) settleDownload(rt *runningTransfer) {
 	s.deliverTransferDone(rt.sessionID, rt.id, retainedDone{
 		method: "files.downloadDone", params: mustMarshal(p),
 	})
-	// AND THE TRANSFER'S END BECOMES A NOTIFICATION (nocx-zlxmm), through the
-	// same owner the upload's settle uses and deliberately not through a
-	// parallel one: a person has one answer to "tell me when a transfer
-	// ends", so there is one kind, one toggle and one wording.
+	// Browser downloads use the same notification owner as uploads
+	// (nocx-zlxmm), so both share one kind, toggle and wording.
 	//
 	// No stranded list, for the reason this params struct has no field for
 	// one: a download writes nothing on the far host and so can leave nothing
@@ -512,15 +533,16 @@ func (h downloadHandlers) handleDownload(ctx context.Context, state *connState, 
 		// mint-side expiry timer and from server shutdown.
 		tctx, cancel := context.WithCancel(context.Background())
 		rt := &runningTransfer{
-			id:        id,
-			dir:       dirDownload,
-			sessionID: sid,
-			bindingID: params.BindingID,
-			download:  d,
-			ctx:       tctx,
-			cancel:    cancel,
-			dest:      make(chan io.Writer, 1),
-			done:      make(chan struct{}),
+			id:         id,
+			dir:        dirDownload,
+			sessionID:  sid,
+			bindingID:  params.BindingID,
+			download:   d,
+			nativeSave: params.Save == downloadSaveNative,
+			ctx:        tctx,
+			cancel:     cancel,
+			dest:       make(chan io.Writer, 1),
+			done:       make(chan struct{}),
 			// One slot: the emitter reads the latest byte count off the
 			// transfer, so a second pending wake would only ask it to send
 			// the same number twice.

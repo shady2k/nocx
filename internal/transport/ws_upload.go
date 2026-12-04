@@ -372,8 +372,7 @@ type runningTransfer struct {
 	sessionID session.ID
 	bindingID string
 	// dir is which way this transfer's bytes travel. It is what the shared
-	// machinery below branches on, and it is deliberately the ONLY thing
-	// that differs at this level: an upload waiting for a request body and
+	// machinery below branches on: an upload waiting for a request body and
 	// a download waiting for a response writer have the same identity, the
 	// same session, the same one-shot ticket, the same TTL, the same
 	// bounded map and — the part that made sharing them the honest answer
@@ -401,6 +400,8 @@ type runningTransfer struct {
 	// Content-Length would then describe different bytes from the ones it
 	// sends. An open handle cannot be raced at all.
 	download *transfer.Download
+	// nativeSave only affects reporting; it is false for uploads.
+	nativeSave bool
 	// dest carries the claimed response writer from the GET handler to the
 	// goroutine running the source — the mirror of body. Buffered by one,
 	// for body's reason: the claim happens once, so nothing can queue

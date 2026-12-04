@@ -33,7 +33,7 @@ function recordingDocument(): { doc: Document; clicked: HTMLAnchorElement[] } {
 describe('handing a download to the browser', () => {
   it('clicks an anchor at the URL, once', () => {
     const { doc, clicked } = recordingDocument()
-    createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
+    void createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
 
     expect(clicked).toHaveLength(1)
     expect(clicked[0].href).toBe('http://127.0.0.1:7331/download/abc')
@@ -45,7 +45,7 @@ describe('handing a download to the browser', () => {
     // the sanitised one and the only one the backend built from the handle
     // it actually read.
     const { doc, clicked } = recordingDocument()
-    createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
+    void createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
 
     expect(clicked[0].getAttribute('download')).toBe('')
   })
@@ -58,7 +58,7 @@ describe('handing a download to the browser', () => {
     vi.stubGlobal('fetch', fetchSpy)
     try {
       const { doc } = recordingDocument()
-      createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
+      void createBrowserDownloadSaver(doc).save('http://127.0.0.1:7331/download/abc')
       // A microtask turn, so an implementation that fetched without
       // awaiting would still have called it.
       await Promise.resolve()
@@ -72,7 +72,7 @@ describe('handing a download to the browser', () => {
     // Appending even for a tick is a visible mutation of somebody's page,
     // and a click on a detached element dispatches perfectly well.
     const before = document.body.childNodes.length
-    createBrowserDownloadSaver(recordingDocument().doc).save('http://x/download/abc')
+    void createBrowserDownloadSaver(recordingDocument().doc).save('http://x/download/abc')
     expect(document.body.childNodes.length).toBe(before)
   })
 })

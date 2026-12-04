@@ -1431,6 +1431,18 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'files.upload.fileEllipsis': 'Upload File…',
   'files.download': 'Download',
   'files.showInFinder': 'Show in Finder',
+  'files.downloadSaved': 'Saved {name} to {path}',
+  'files.downloadSavedDurabilityWarning':
+    'Saved {name} to {path}, but could not confirm the save was durable.',
+  'files.downloadOpenFolder': 'Open folder',
+  'files.downloadNameTaken':
+    'The chosen name is already in use in this folder. Choose another name.',
+  'files.downloadDestinationUnavailable': 'The save destination is unavailable.',
+  'files.downloadCoordinatorUnavailable': 'The connection to the backend is unavailable.',
+  'files.downloadTransferFailed': 'The download did not complete.',
+  'files.downloadSaveFailed': 'Could not save {name}: {reason}',
+  'files.downloadFailed': 'Could not download {path}: {reason}',
+  'files.downloadRevealFailed': 'Could not show {path}',
   'files.searching.label': 'Searching opened directory',
   'files.searching.text': 'Searching opened directory…',
   'files.loading.label': 'Loading directory',

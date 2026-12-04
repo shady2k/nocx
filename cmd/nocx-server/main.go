@@ -155,7 +155,7 @@ func run(logger *slog.Logger) error {
 	// environment.
 	socket, err := coordinator.NewServer(coordinator.Config{
 		Dir:     coordinator.RuntimeDir(paths),
-		Build:   coordinator.Build{Version: version.Version, Commit: version.Commit},
+		Build:   coordinator.Build{Version: version.Version, Commit: version.Commit, BuiltAt: version.Date},
 		Backend: backend{ws: a.Transport},
 		Peers:   coordinator.SystemPeerCredentials{},
 		Owner:   coordinator.SystemPathOwner{},

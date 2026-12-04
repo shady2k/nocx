@@ -986,6 +986,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
       // already has for an unreachable backend.
       renderContent: () => (
         <AboutSection
+          windowBuild={props.aboutClient?.windowBuild}
           load={() =>
             props.aboutClient
               ? props.aboutClient.load()

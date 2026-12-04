@@ -1903,6 +1903,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'about.copyDiagnostics': 'Copy diagnostics',
   'about.copyFailedHead': 'Could not copy:',
   'about.checkFailedHead': 'update check failed:',
+  'about.windowBuild': 'Window build',
+  'about.serverBuild': 'Server build',
+  'about.buildMismatchTitle': 'The window and server builds differ',
+  'about.buildMismatch': 'Restart the server to finish this update.',
   'about.facts.version': 'Version',
   'about.facts.build': 'Build',
   'about.facts.commit': 'Commit',
@@ -1995,6 +1999,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'update.later': 'Later',
   'update.restartNow': 'Restart now',
   'update.closeNocx': 'Close nocx',
+  'update.coordinatorBlocked.message':
+    'The installed update is waiting for the nocx server to restart.',
+  'update.coordinatorBlocked.remedy':
+    'Close nocx, then open it again to finish the update. Open sessions may end.',
   'update.finishingHead': 'Finishing the update to nocx',
   'update.confirm.sessionsWillEnd':
     'Open terminal sessions will end when nocx restarts to apply this update.',
@@ -2006,7 +2014,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'update.installedRestart.tail': 'installed — restart to apply',
   'update.installedClose.head': 'nocx',
   'update.installedClose.tail':
-    'installed — close nocx and open it again to finish (this closes open sessions)',
+    'installed — close nocx and open it again to restart the server. Open sessions may end.',
   'update.details.copy': 'Copy details',
   'update.details.copied': 'Update details copied',
   'update.details.copyFailed': 'Could not copy the update details: {error}',

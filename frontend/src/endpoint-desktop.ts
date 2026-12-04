@@ -1,3 +1,4 @@
+import type { BackendResolution as NativeBackendResolution } from '../bindings/github.com/shady2k/nocx/models'
 import { ResolveBackend } from '../bindings/github.com/shady2k/nocx/wailsapp'
 import type {
   EndpointFailure,
@@ -7,14 +8,7 @@ import type {
 } from './endpoint'
 import { t } from './i18n/locale-model'
 
-type BackendResolution = {
-  ok: boolean
-  host: string
-  port: number
-  token: string
-  kind: string
-  message: string
-  remedy: string
+type BackendResolution = NativeBackendResolution & {
   /** See Endpoint.traceparent. Absent on the real wails binding; the e2e
    *  shim (e2e/harness.ts) is the only producer today. */
   traceparent?: string
@@ -33,6 +27,7 @@ function failureKind(kind: string): EndpointFailureKind {
     case 'profile-unusable':
     case 'server-binary-unusable':
     case 'incompatible-coordinator':
+    case 'update-restart-required':
     case 'not-ready':
     case 'no-server':
     case 'token-refused':
@@ -65,11 +60,15 @@ function mapResolution(result: BackendResolution): EndpointResult {
 }
 
 /** One desktop discovery attempt, including a possible daemon launch. */
-export function createDesktopEndpointProvider(): EndpointProvider {
+export function createDesktopEndpointProvider(
+  onWindowBuild?: (build: string | undefined) => void,
+): EndpointProvider {
   return {
     async resolve(): Promise<EndpointResult> {
       try {
-        return mapResolution(await ResolveBackend())
+        const resolution = await ResolveBackend()
+        onWindowBuild?.(resolution.windowBuild)
+        return mapResolution(resolution)
       } catch {
         return { ok: false, failure: noServerFailure() }
       }

@@ -77,6 +77,42 @@ describe('AboutSection', () => {
     }
   })
 
+  it('shows and copies both builds when a nightly update is held', async () => {
+    const windowBuild = '0.2.0 · 202612032007 · a-newer-commit'
+    const clipboard = fakeClipboard()
+    const check = vi.fn((): Promise<UpdateCheckOutcome> =>
+      Promise.resolve({ kind: 'up-to-date', channel: 'nightly' }),
+    )
+    render(() => (
+      <AboutSection
+        load={load(RELEASE)}
+        windowBuild={() => windowBuild}
+        clipboard={clipboard}
+        onCheckForUpdates={check}
+      />
+    ))
+
+    await screen.findByText(windowBuild)
+    expect(screen.getByText('Window build')).toBeTruthy()
+    expect(screen.getByText('Server build')).toBeTruthy()
+    expect(screen.getByText(RELEASE.build)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+    await waitFor(() => {
+      expect(check).toHaveBeenCalled()
+      expect(
+        screen.getByRole('button', { name: 'Check for updates' }).hasAttribute('disabled'),
+      ).toBe(false)
+    })
+    expect(screen.queryByText(/You're up to date/)).toBeNull()
+    expect(screen.getByText('Restart the server to finish this update.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }))
+    await waitFor(() => {
+      expect(clipboard.written[0]).toContain(`Window build: ${windowBuild}`)
+      expect(clipboard.written[0]).toContain(`Server build: ${RELEASE.build}`)
+      expect(clipboard.written[0]).toContain(RELEASE.commit)
+    })
+  })
+
   it('shows the application icon', async () => {
     const { container } = render(() => (
       <AboutSection load={load(RELEASE)} clipboard={fakeClipboard()} />

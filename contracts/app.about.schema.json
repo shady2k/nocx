@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/app.about.schema.json",
   "title": "AppAbout",
-  "description": "The app.about JSON-RPC result: what this build is (nocx-8bbp). Read-only and constant for the life of the process — three fields are written by the linker (-X, see internal/version/version.go for the exact paths) and three are read from the running process. It exists because a person filing a bug, or checking whether an update landed, previously had nothing to read and nothing to quote. Every field is required and every field is a non-empty string: a value the build does not carry is the word \"unknown\", never \"\", because a blank row on the About page cannot be told apart from a row that has not loaded. The renderer therefore never has to decide what to draw for a missing value, and never has to know the \"dev\" sentinel — `development` names that fact on the wire.",
+  "description": "The app.about JSON-RPC result describes the serving coordinator (nocx-8bbp). Its version, commit and link-time build timestamp identify the running server. A desktop window supplies its own identity through desktop discovery when it is served by a different build. The result is read-only and constant for the life of the coordinator. A value the build does not carry is reported as \"unknown\". The development flag identifies an unstamped build.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "commit", "date", "build", "go", "wails", "platform", "development"],

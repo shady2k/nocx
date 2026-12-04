@@ -32,6 +32,8 @@ import { t } from './i18n/locale-model'
 const APP_ICON = './appicon-96.png'
 
 export interface AboutSectionProps {
+  /** The window's own build when discovery kept a different server. */
+  windowBuild?: Accessor<string | undefined>
   /** Reads the build description. A thunk rather than the client itself, so
    *  the page can be driven from a stub without one existing. */
   load: () => Promise<AppAbout>
@@ -65,9 +67,10 @@ export interface AboutSectionProps {
  *  The clipboard takes the whole list including it. Two hand-kept lists would
  *  have been the obvious shape and would have drifted the first time a field
  *  was added to one of them. */
+const BUILD_LABEL = 'about.facts.build'
 const FACTS: { labelKey: string; en: string; of: (a: AppAbout) => string; headline?: true }[] = [
   { labelKey: 'about.facts.version', en: 'Version', of: (a) => a.version, headline: true },
-  { labelKey: 'about.facts.build', en: 'Build', of: (a) => a.build },
+  { labelKey: BUILD_LABEL, en: 'Build', of: (a) => a.build },
   { labelKey: 'about.facts.commit', en: 'Commit', of: (a) => a.commit },
   { labelKey: 'about.facts.built', en: 'Built', of: (a) => a.date },
   { labelKey: 'about.facts.platform', en: 'Platform', of: (a) => a.platform },
@@ -78,14 +81,25 @@ const FACTS: { labelKey: string; en: string; of: (a: AppAbout) => string; headli
 /** The facts the list draws: everything the headline has not already said. */
 const ROWS = FACTS.filter((f) => !f.headline)
 
+function factLabel(fact: (typeof FACTS)[number], windowBuild?: string): string {
+  return windowBuild && fact.labelKey === BUILD_LABEL
+    ? t('about.serverBuild', 'Server build')
+    : t(fact.labelKey, fact.en)
+}
+
 /** What lands on the clipboard: the whole block, one line per row, in the
  *  order it is on screen. Plain text rather than a fenced block — it is pasted
  *  into issue trackers, chat and mail alike, and only one of those renders
  *  markdown. */
-function diagnosticsText(about: AppAbout): string {
-  return ['nocx', ...FACTS.map((fact) => `${t(fact.labelKey, fact.en)}: ${fact.of(about)}`)].join(
-    '\n',
-  )
+function diagnosticsText(about: AppAbout, windowBuild?: string): string {
+  const facts = FACTS.map((fact) => `${factLabel(fact, windowBuild)}: ${fact.of(about)}`)
+  if (!windowBuild) return ['nocx', ...facts].join('\n')
+  return [
+    'nocx',
+    `${t('about.windowBuild', 'Window build')}: ${windowBuild}`,
+    ...facts,
+    t('about.buildMismatch', 'Restart the server to finish this update.'),
+  ].join('\n')
 }
 
 export function AboutSection(props: AboutSectionProps) {
@@ -120,6 +134,7 @@ export function AboutSection(props: AboutSectionProps) {
   async function copy(): Promise<void> {
     const value = about()
     if (!value) return
+    const buildText = diagnosticsText(value, props.windowBuild?.())
     // THE PASTE IS TWO HALVES, READ AT THE MOMENT OF THE PRESS: what this build
     // is (constant) and where the process is stuck (a snapshot of NOW). The
     // second half is asked for here rather than with the page, because a
@@ -139,8 +154,7 @@ export function AboutSection(props: AboutSectionProps) {
       }
     }
     try {
-      const text =
-        diagnostics === '' ? diagnosticsText(value) : `${diagnosticsText(value)}\n\n${diagnostics}`
+      const text = diagnostics === '' ? buildText : `${buildText}\n\n${diagnostics}`
       await props.clipboard.writeText(text)
       showToast({
         message:
@@ -197,6 +211,16 @@ export function AboutSection(props: AboutSectionProps) {
                   />
                 )}
               </Show>
+              <Show when={props.windowBuild?.()}>
+                <StatusCard
+                  tone="warning"
+                  title={t('about.buildMismatchTitle', 'The window and server builds differ')}
+                  description={t(
+                    'about.buildMismatch',
+                    'Restart the server to finish this update.',
+                  )}
+                />
+              </Show>
               <div class="ab-identity">
                 {/* Decorative: the name is beside it in text, so an alt would
                     be read out twice by a screen reader. */}
@@ -220,10 +244,18 @@ export function AboutSection(props: AboutSectionProps) {
                   The kit owns controls; this is content, and dt/dd is what
                   content of this shape is. */}
               <dl class="ab-rows">
+                <Show when={props.windowBuild?.()}>
+                  {(windowBuild) => (
+                    <>
+                      <dt>{t('about.windowBuild', 'Window build')}</dt>
+                      <dd>{windowBuild()}</dd>
+                    </>
+                  )}
+                </Show>
                 <For each={ROWS}>
                   {(row) => (
                     <>
-                      <dt>{t(row.labelKey, row.en)}</dt>
+                      <dt>{factLabel(row, props.windowBuild?.())}</dt>
                       <dd>{row.of(build())}</dd>
                     </>
                   )}
@@ -246,7 +278,9 @@ export function AboutSection(props: AboutSectionProps) {
                   for it lives. Only the up-to-date case: an available build
                   is announced by the update toast, and a failure by the
                   warning card above with its cause. */}
-              <Show when={upToDate()}>{(line) => <p class="ab-check-result">{line()}</p>}</Show>
+              <Show when={!props.windowBuild?.() && upToDate()}>
+                {(line) => <p class="ab-check-result">{line()}</p>}
+              </Show>
             </Stack>
           )}
         </Show>

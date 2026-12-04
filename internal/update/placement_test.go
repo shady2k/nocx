@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/version"
 )
 
 func TestReconcileUsesStateBesideReadOnlyTarget(t *testing.T) {
@@ -194,9 +196,11 @@ func TestRecoveryUsesJournalTargetAfterSelectionChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			u := NewUpdater(UpdaterConfig{InstallPath: selected, StateDir: filepath.Dir(jp), CurrentVersion: "0.2.0", Platform: NewPlatform(), Coordinator: &stubProbe{build: CoordinatorBuild{Version: "0.2.0"}}})
+			u := NewUpdater(UpdaterConfig{InstallPath: selected, StateDir: filepath.Dir(jp), CurrentVersion: "0.2.0", Platform: NewPlatform(), Coordinator: &stubProbe{build: matchingCoordinatorBuild("0.2.0", version.Identity())}})
 			if finalize {
-				err = u.ReportHealthy(context.Background())
+				if err = u.ReportHealthy(context.Background()); err != nil {
+					t.Fatal(err)
+				}
 				if _, statErr := os.Stat(backupPath(install)); statErr != nil {
 					t.Fatalf("journal target backup: %v", statErr)
 				}

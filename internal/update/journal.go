@@ -97,14 +97,10 @@ type journalRecord struct {
 	LaunchAttempts        int                   `json:"launchAttempts"`
 	LaunchAttemptsOwnedBy version.BuildIdentity `json:"launchAttemptsOwnedBy"`
 
-	// HeldByCoordinator records that a healthy window reported against a
-	// protocol-compatible OLDER coordinator kept under ADR-0101 (new
-	// launches take over instead, ADR-0104),
-	// and names that coordinator's version. HeldAt is when the report
-	// arrived; every such report also resets LaunchAttempts, because the
-	// one thing the counter measures — a build that cannot get healthy
-	// enough to report — is disproven each time. Zero values mean no hold
-	// has been recorded (older journals unmarshal to exactly that).
+	// HeldByCoordinator names the build version that survived takeover. The
+	// installed window can be healthy on a compatible coordinator or blocked
+	// by an incompatible one. HeldAt records when the hold was written, and
+	// LaunchAttempts is reset while the update waits for the coordinator.
 	HeldByCoordinator string    `json:"heldByCoordinator,omitempty"`
 	HeldAt            time.Time `json:"heldAt,omitempty"`
 }

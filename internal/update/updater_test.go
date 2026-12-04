@@ -605,7 +605,7 @@ func TestReportHealthy_FinalisesUpdate(t *testing.T) {
 		Platform:       newFakePlatform(),
 		Fetcher:        &mockFetcher{},
 		Keyring:        nil,
-		CurrentVersion: "0.2.0", InstallPath: installPath, StateDir: filepath.Join(filepath.Dir(installPath), "state"), Coordinator: &stubProbe{build: CoordinatorBuild{Version: "0.2.0", Commit: "testsha"}},
+		CurrentVersion: "0.2.0", InstallPath: installPath, StateDir: filepath.Join(filepath.Dir(installPath), "state"), Coordinator: &stubProbe{build: matchingCoordinatorBuild("0.2.0", version.Identity())},
 	})
 
 	if err := u.ReportHealthy(context.Background()); err != nil {
@@ -922,7 +922,7 @@ func TestUpdater_Apply_HappyPath(t *testing.T) {
 		Platform:       newFakePlatform(),
 		Fetcher:        &mockFetcher{body: manifestBody, sig: manifestSig},
 		Keyring:        pubs,
-		CurrentVersion: "0.2.0", InstallPath: installPath, StateDir: filepath.Join(filepath.Dir(installPath), "state"), Coordinator: &stubProbe{build: CoordinatorBuild{Version: "0.2.0", Commit: "testsha"}},
+		CurrentVersion: "0.2.0", InstallPath: installPath, StateDir: filepath.Join(filepath.Dir(installPath), "state"), Coordinator: &stubProbe{build: matchingCoordinatorBuild("0.2.0", version.Identity())},
 	})
 	if err := restarted.Reconcile(ctx); err != nil {
 		t.Fatalf("Reconcile on the restarted build: %v", err)

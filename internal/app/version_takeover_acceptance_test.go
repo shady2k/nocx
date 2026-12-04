@@ -30,7 +30,7 @@ import (
 	"github.com/shady2k/nocx/internal/transport"
 )
 
-func TestAVersionTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGeneration(t *testing.T) {
+func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGeneration(t *testing.T) {
 	// Build before moving HOME, exactly as realHelperArtifacts requires. A
 	// different linker build id changes the content-addressed generation,
 	// not the helper protocol or the implementation behind the shell.
@@ -43,7 +43,7 @@ func TestAVersionTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	ctx := t.Context()
 	stand := &versionTakeoverStand{
 		t: t, dir: storagetest.SocketDir(t), source: newSource,
-		build: coord.Build{Version: "0.6.2", Commit: "after-version-change"},
+		build: coord.Build{Version: "0.6.2", Commit: "after-nightly-update", BuiltAt: "2026-12-03T20:07:00Z"},
 	}
 	var shellPIDs []int
 	t.Cleanup(func() {
@@ -58,7 +58,7 @@ func TestAVersionTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 
 	first := bootLocalAppOn(t, oldSource)
 	stand.current = first
-	oldBuild := coord.Build{Version: "0.6.1", Commit: "before-version-change"}
+	oldBuild := coord.Build{Version: "0.6.2", Commit: "before-nightly-update", BuiltAt: "2026-12-03T08:56:00Z"}
 	if err := stand.serve(oldBuild); err != nil {
 		t.Fatalf("publish the first coordinator: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestAVersionTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	waitForMarkerAnywhere(t, first, sid, "BEFORE-held")
 
 	self := coord.ClientIdentity{
-		Version: stand.build.Version, Commit: stand.build.Commit, Protocol: coord.ProtocolVersion,
+		Version: stand.build.Version, Commit: stand.build.Commit, BuiltAt: stand.build.BuiltAt, Protocol: coord.ProtocolVersion,
 	}
 	client, err := coord.NewClient(coord.ClientConfig{
 		Socket: coord.SocketPathIn(stand.dir), Self: self,
@@ -122,7 +122,7 @@ func TestAVersionTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	}
 	launched, err := launcher.Launch(ctx)
 	if err != nil {
-		t.Fatalf("launch after the Version change: %v", err)
+		t.Fatalf("launch after the nightly update: %v", err)
 	}
 	if !launched.TakenOver || !launched.Spawned || launched.Replaced {
 		t.Fatalf("launch = spawned:%v takenOver:%v replaced:%v; want a preserving takeover",

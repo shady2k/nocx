@@ -589,8 +589,8 @@ ci-full: ci-os-split ci-local-ssh-split ci ci-mac ci-backend ci-linux ci-fronten
 # and identity_other.go answering emptiness rather than an identity. ci-os-split
 # noticed it, as it noticed internal/git above.
 OS_PKG_DIRS := cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
-               internal/coordinator internal/desktopidentity \
-               internal/filesystem/local internal/filesystem/hostsvc \
+               internal/coordinator internal/desktopdialog internal/desktopidentity \
+               internal/filesystem/local internal/filesystem/hostsvc internal/fsatomic \
                internal/git \
                internal/helper/endpoint internal/helper/fishchannel \
                internal/helper/session internal/lifecyclechannel \

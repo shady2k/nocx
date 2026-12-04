@@ -55,7 +55,7 @@ export interface DownloadFlowDeps {
 const SAVE_REASONS: Readonly<Record<string, [key: string, fallback: string]>> = {
   'name-taken': [
     'files.downloadNameTaken',
-    'A file with that name already exists in this folder. Choose another name.',
+    'The chosen name is already in use in this folder. Choose another name.',
   ],
   'destination-unavailable': [
     'files.downloadDestinationUnavailable',
@@ -73,7 +73,8 @@ function reasonMessage(code: string): string {
   return t(entry[0], entry[1])
 }
 
-function couldNotSave(name: string, reason: string): string {
+function couldNotSave(name: string, code: string, reason = reasonMessage(code)): string {
+  if (code === 'name-taken') return reason
   return t('files.downloadSaveFailed', 'Could not save {name}: {reason}', { name, reason })
 }
 
@@ -125,14 +126,14 @@ export function createDownloadFlow(deps: DownloadFlowDeps): DownloadFlow {
     try {
       destination = await native.choose(target.name)
     } catch {
-      report(couldNotSave(target.name, reasonMessage('destination-unavailable')), 'danger')
+      report(couldNotSave(target.name, 'destination-unavailable'), 'danger')
       return
     }
     if (destination.id === '') {
       // Both empty is a dismissed dialog — a decision, and the whole point of
       // asking before minting: nothing was transferred and nothing is said.
       if (destination.reason !== '') {
-        report(couldNotSave(target.name, reasonMessage(destination.reason)), 'danger')
+        report(couldNotSave(target.name, destination.reason), 'danger')
       }
       return
     }
@@ -179,7 +180,7 @@ export function createDownloadFlow(deps: DownloadFlowDeps): DownloadFlow {
         // file: the row says it failed, in the catalogue's own words.
         const reason = reasonMessage('transfer-failed')
         store.settleNative(transferId, 'failed', reason)
-        report(couldNotSave(name, reason), 'danger')
+        report(couldNotSave(name, 'transfer-failed', reason), 'danger')
         void services.cancel(transferId).catch(() => {})
         return
       }
@@ -196,11 +197,13 @@ export function createDownloadFlow(deps: DownloadFlowDeps): DownloadFlow {
           // records the answer without a red toast.
           store.settleNative(transferId, 'cancelled')
           return
-        default:
-          store.settleNative(transferId, 'failed', reasonMessage(outcome.reason))
-          report(couldNotSave(name, reasonMessage(outcome.reason)), 'danger')
+        default: {
+          const reason = reasonMessage(outcome.reason)
+          store.settleNative(transferId, 'failed', reason)
+          report(couldNotSave(name, outcome.reason, reason), 'danger')
           void services.cancel(transferId).catch(() => {})
           return
+        }
       }
     } finally {
       await drop()

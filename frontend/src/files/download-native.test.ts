@@ -140,6 +140,25 @@ it('says why a chosen place could not be prepared, before any transfer exists', 
   })
 })
 
+it.each([
+  ['en', 'The chosen name is already in use in this folder. Choose another name.'],
+  ['ru', 'Выбранное имя уже занято в этой папке. Выберите другое имя.'],
+] as const)(
+  'reports a taken destination once in %s without naming the source file',
+  async (locale, message) => {
+    setActiveLocale(locale)
+    native.HostChooseDownloadDestination.mockResolvedValueOnce({ id: '', reason: 'name-taken' })
+    const f = fixture()
+    await f.flow.fetch({ ...target, name: 'acceptance.txt', path: '/srv/acceptance.txt' })
+
+    expect(f.call).not.toHaveBeenCalled()
+    expect(f.operations()).toEqual([])
+    expect(native.HostSaveDownload).not.toHaveBeenCalled()
+    expect(toasts()).toHaveLength(1)
+    expect(toasts()[0]).toMatchObject({ level: 'danger', message })
+  },
+)
+
 it('drops the reserved destination if mint is refused, without starting a row', async () => {
   // No transfer exists, so a row would sit unfinished for the life of the
   // session — and the refusal is the coordinator's, not a failed save.
@@ -258,13 +277,12 @@ it('reports one localized failure without retry, even after the coordinator sent
   f.done('cancelled')
   expect(f.operations()[0]).toMatchObject({
     phase: 'failed',
-    error: 'В этой папке уже есть файл с таким именем. Выберите другое имя.',
+    error: 'Выбранное имя уже занято в этой папке. Выберите другое имя.',
   })
   expect(toasts()).toHaveLength(1)
   expect(toasts()[0]).toMatchObject({
     level: 'danger',
-    message:
-      'Не удалось сохранить measured.iso: В этой папке уже есть файл с таким именем. Выберите другое имя.',
+    message: 'Выбранное имя уже занято в этой папке. Выберите другое имя.',
   })
   expect(toasts()[0].actions).toBeUndefined()
   expect(native.HostSaveDownload).toHaveBeenCalledTimes(1)

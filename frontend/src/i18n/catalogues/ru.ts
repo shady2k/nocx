@@ -1654,7 +1654,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'files.downloadSavedDurabilityWarning':
     'Файл {name} сохранён: {path}, но не удалось подтвердить запись на диск.',
   'files.downloadOpenFolder': 'Открыть папку',
-  'files.downloadNameTaken': 'В этой папке уже есть файл с таким именем. Выберите другое имя.',
+  'files.downloadNameTaken': 'Выбранное имя уже занято в этой папке. Выберите другое имя.',
   'files.downloadDestinationUnavailable': 'Место сохранения недоступно.',
   'files.downloadCoordinatorUnavailable': 'Нет соединения с сервером.',
   'files.downloadTransferFailed': 'Скачивание не завершено.',

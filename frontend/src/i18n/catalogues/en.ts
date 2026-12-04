@@ -1436,7 +1436,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'Saved {name} to {path}, but could not confirm the save was durable.',
   'files.downloadOpenFolder': 'Open folder',
   'files.downloadNameTaken':
-    'A file with that name already exists in this folder. Choose another name.',
+    'The chosen name is already in use in this folder. Choose another name.',
   'files.downloadDestinationUnavailable': 'The save destination is unavailable.',
   'files.downloadCoordinatorUnavailable': 'The connection to the backend is unavailable.',
   'files.downloadTransferFailed': 'The download did not complete.',

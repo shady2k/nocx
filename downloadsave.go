@@ -18,6 +18,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/shady2k/nocx/internal/desktopdialog"
 	"github.com/shady2k/nocx/internal/downloadsave"
 	"github.com/shady2k/nocx/internal/reveal"
 )
@@ -76,7 +77,7 @@ func (w *WailsApp) HostChooseDownloadDestination(name string) DownloadDestinatio
 	if w.window != nil {
 		dialog = dialog.AttachToWindow(w.window)
 	}
-	target, err := dialog.PromptForSingleSelection()
+	target, err := desktopdialog.PromptSaveFile(dialog.PromptForSingleSelection)
 	if err != nil {
 		return DownloadDestination{Reason: downloadsave.CodeDestination}
 	}

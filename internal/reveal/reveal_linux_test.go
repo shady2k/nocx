@@ -135,3 +135,52 @@ func TestRevealerLinux_RealRunnerInvokesXdgOpen(t *testing.T) {
 		t.Fatalf("xdg-open called with %q, want %q (the containing directory)", string(got), want+"\n")
 	}
 }
+
+func TestRevealerLinux_XdgOpenUsesHostPixbufLoaders(t *testing.T) {
+	for _, packaged := range []bool{true, false} {
+		name := "unpackaged"
+		if packaged {
+			name = "appimage"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			appDir := filepath.Join(dir, "image")
+			t.Setenv("APPIMAGE", "")
+			t.Setenv("APPDIR", "")
+			cache := filepath.Join(dir, "host.loaders")
+			want := cache
+			if packaged {
+				t.Setenv("APPIMAGE", filepath.Join(dir, "nocx.AppImage"))
+				t.Setenv("APPDIR", appDir)
+				cache = filepath.Join(appDir, "usr", "loaders.cache")
+				want = "unset"
+			}
+			t.Setenv("GDK_PIXBUF_MODULE_FILE", cache)
+			t.Setenv("DISPLAY", ":99")
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			script := `#!/bin/sh
+printf '%s\n%s\n' "${GDK_PIXBUF_MODULE_FILE-unset}" "$DISPLAY" > "$1/child.env"
+`
+			if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte(script), 0o755); err != nil { //nolint:gosec // fixture executable
+				t.Fatal(err)
+			}
+			r, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if revealErr := r.Reveal(filepath.Join(dir, "saved.txt")); revealErr != nil {
+				t.Fatal(revealErr)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "child.env")) //nolint:gosec // test output in t.TempDir
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want+"\n:99\n" {
+				t.Fatalf("xdg-open received %q, want loader setting %q and the session display", got, want)
+			}
+			if got := os.Getenv("GDK_PIXBUF_MODULE_FILE"); got != cache {
+				t.Fatalf("parent loader setting changed to %q, want %q", got, cache)
+			}
+		})
+	}
+}

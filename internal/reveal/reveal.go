@@ -36,10 +36,14 @@ var ErrNoFileManager = errors.New("no file manager found (xdg-open is not instal
 // and error. Injected so tests exercise the seam without a real binary.
 type commandRunner func(name string, args ...string) ([]byte, error)
 
-// realRunner runs the command via os/exec.
-func realRunner() commandRunner {
+// realRunner runs the command via os/exec with an optional child environment.
+func realRunner(env func() []string) commandRunner {
 	return func(name string, args ...string) ([]byte, error) {
-		return exec.Command(name, args...).CombinedOutput()
+		cmd := exec.Command(name, args...)
+		if env != nil {
+			cmd.Env = env()
+		}
+		return cmd.CombinedOutput()
 	}
 }
 

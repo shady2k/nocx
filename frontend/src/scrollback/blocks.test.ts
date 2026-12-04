@@ -2283,6 +2283,15 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     manager = new BlockManager(inner, liveContainer, {
       now: () => 1000,
       snapshotStore: freshStore(),
+      // The real composition root always hands these in (terminal-content's
+      // `runningActions`), and a block's running dress is what ALX-2804 is
+      // about: without them the fixture's running block never carries the
+      // `Interrupt`/`Stop` controls a person's dead click landed on.
+      runningActions: {
+        stop: vi.fn(),
+        interrupt: vi.fn(),
+        isActive: (el) => manager.runningBlock?.el === el,
+      },
     })
   })
 
@@ -2302,6 +2311,63 @@ describe("the block's close: the completion and the backend's block.closed (nocx
   })
   const closedOnScreen = (id: string) =>
     !manager.blockForAttempt(id)!.el.classList.contains('cmd-block-running')
+
+  it('a block whose completion landed stops presenting as running while its block.closed is missing (ALX-2804)', () => {
+    // The far shell of an ssh zsh session returned its prompt and the
+    // authenticated completion landed, but the backend's block.closed for
+    // that entry never came. The block must not go on claiming that the
+    // command is still executing: the running slot is already free, so the
+    // spinner and the `Interrupt`/`Stop` controls are a claim nobody can act
+    // on — the manager answers only for the block that owns the slot, so
+    // every click was dropped in silence.
+    const rec = manager.startBlock('for d in a b; do echo $d; done', '~', 0)
+    manager.bindAttempt('att-1')
+    expect(rec.el.querySelector('.ui-spinner')).not.toBeNull()
+    expect(rec.el.querySelector('[data-control="stop"]')).not.toBeNull()
+
+    expect(manager.freezeFromAttempt(attempt(), 4)).toBeNull()
+    expect(manager.runningBlock).toBeNull()
+
+    // The one owner of a settled header drew it: no spinner, no in-progress
+    // word, none of the running signal controls, and the outcome the
+    // completion carried.
+    expect(rec.el.querySelector('.ui-spinner')).toBeNull()
+    expect(rec.el.querySelector('[data-control="stop"]')).toBeNull()
+    expect(rec.el.querySelector('[data-control="interrupt"]')).toBeNull()
+    const header = rec.el.querySelector<HTMLElement>(':scope > .cmd-header')!
+    expect(header.hasAttribute('data-variant')).toBe(false)
+    const right = header.querySelector<HTMLElement>(':scope > .cmd-header-right')!
+    expect(right.textContent).not.toContain('Running')
+    // The outcome the completion carried, drawn by the one owner of a
+    // settled header (a successful command shows the check, not a word).
+    expect(rec.el.dataset.outcome).toBe('success')
+    expect(right.querySelector('.ui-command-block-frame__success')).not.toBeNull()
+    // The block itself still waits for its seal — the boundary is the
+    // backend's — and closes on block.closed as before.
+    expect(rec.el.classList.contains('cmd-block-running')).toBe(true)
+    manager.blockClosed('att-1')
+    expect(rec.el.classList.contains('cmd-block-running')).toBe(false)
+  })
+
+  it('a block displaced by the next start loses the controls that can never act again (ALX-2804)', () => {
+    // The attempt stays the authority — its own fact still decides how the
+    // command ended, so the record stays `running` here (ADR-0024 §5, the
+    // two tests that hold it) — but `Interrupt`/`Stop` answer through
+    // `isActive`, which from this moment can only say "not this block".
+    // Leaving them drew a button whose click was dropped in silence.
+    const first = manager.startBlock('make', '~', 0)
+    manager.bindAttempt('att-1')
+    const second = manager.startBlock('make test', '~', 2)
+    manager.bindAttempt('att-2')
+
+    expect(manager.runningBlock).toBe(second)
+    expect(first.status).toBe('running')
+    expect(first.el.querySelector('[data-control="stop"]')).toBeNull()
+    expect(first.el.querySelector('[data-control="interrupt"]')).toBeNull()
+    // The block that owns the slot keeps both.
+    expect(second.el.querySelector('[data-control="stop"]')).not.toBeNull()
+    expect(second.el.querySelector('[data-control="interrupt"]')).not.toBeNull()
+  })
 
   it('the status lands on the completion, and the block closes on screen only on block.closed', () => {
     manager.startBlock('slow', '~', 0)

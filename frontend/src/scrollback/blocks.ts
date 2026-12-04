@@ -2206,7 +2206,14 @@ export class BlockManager {
    *  this pane's, an entry the backend never closes stays open, which is the
    *  honest state of a block whose rows are not known to be whole. Clearing
    *  the scrollback (`clearAll`, a clear boundary) forgets waiters along
-   *  with their blocks; it closes none. */
+   *  with their blocks; it closes none.
+   *
+   *  WAITING HERE IS ABOUT ROWS AND BOUNDARY, NEVER ABOUT THE HEADER
+   *  (ALX-2804): the logical freeze has already settled the status, the
+   *  exit code and the duration, and it draws them — spinner and signal
+   *  controls off — while this map still holds the record. So a block
+   *  parked here reads as finished, which it is; the seal only says which
+   *  rows are its own. */
   private _awaitingClose = new Map<
     string,
     {
@@ -3157,11 +3164,27 @@ export class BlockManager {
     startAnchor?: BlockScreenAnchor,
   ): BlockRecord {
     // A new authenticated start takes the live seat, never the previous
-    // attempt's outcome. That card waits for its own backend terminal fact.
+    // attempt's outcome: the attempt is the authority, and its own fact
+    // decides how it ended (ADR-0024 §5 — see the two tests that hold this).
     if (this._runningBlock) {
       this._reclaimSeatedHeader?.()
       this._stopTicker()
       this._clearCommandIndicator()
+      // BUT ITS CONTROLS CAN NEVER ACT AGAIN (ALX-2804). `Interrupt` and
+      // `Stop` answer through `RunningBlockActions.isActive`, and that
+      // answers for the block that owns the slot — which, from the line
+      // below, is never this one again. Left in place they were a promise
+      // nothing could keep: a person pressed them and the click was dropped
+      // in silence, which reads as a broken button. The ⋮ menu's own Stop is
+      // the other door to the same handler and refuses on the same condition;
+      // this removes the door that is drawn in the header, and keeps the
+      // block's status and rows exactly as the backend's facts will settle
+      // them.
+      for (const control of this._runningBlock.el.querySelectorAll(
+        '[data-control="interrupt"], [data-control="stop"]',
+      )) {
+        control.remove()
+      }
     }
 
     const id = this._nextId++
@@ -3409,6 +3432,19 @@ export class BlockManager {
         : blockMs
     rec.exitCode = exitCode
     rec.status = status
+    // THE RUNNING DRESS COMES OFF HERE, not at the block.closed that fixes
+    // the boundary (ALX-2804). These are two questions with two owners: the
+    // STATUS is settled by the authenticated event, the ROWS by the
+    // backend's seal (nocx-2v80t.3.27). Leaving the header in its running
+    // dress until the seal made a FINISHED command claim it was still going:
+    // a spinner, a figure frozen mid-count (the ticker stops right above),
+    // and `Interrupt`/`Stop` controls the manager had already stopped
+    // answering to, so a person's click on them was silently dropped. An ssh
+    // zsh session whose block.closed never came sat in `Running · 1.4s` with
+    // both controls dead while the far shell was back at its prompt. The one
+    // owner of a settled header draws it, exactly as the visual freeze will:
+    // same status, same code, same duration, no second vocabulary.
+    settleBlockOutcome(rec.el, 'command', rec.durationMs, { status, exitCode })
     // THE HOLD OUTLIVES THE LOGICAL FREEZE (nocx-4y82c.1.1). The card is
     // still the running presentation and the live grid is still under it until
     // the VISUAL freeze moves the region out, so an outstanding artifact

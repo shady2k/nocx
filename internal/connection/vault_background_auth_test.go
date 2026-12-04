@@ -1,0 +1,262 @@
+package connection
+
+// A SAVED CONNECTION'S VAULT CREDENTIAL IS NOT A REFUSAL REASON (ALX-2777).
+//
+// The owner's Mac has a `Host *` block that says `IdentityAgent none` and names
+// `~/.ssh/id_ed25519_sk`; on `mac-mini` that file exists. Both directives are
+// about how the machine's OpenSSH would SIGN, and a saved connection with its
+// own secret in the Vault does not sign that way: the stored password or the
+// stored key is the one credential, resolved before any discovery arm, so the
+// agent is never opened and no identity file is offered. Nevertheless the
+// refusal table asked them and answered `identity-agent`, the pane was handed to
+// the system's ssh, and that carrier cannot be given a Vault secret — so the tab
+// died with `system SSH cannot use the connection's vault credential` while the
+// same host worked from a typed `ssh` line.
+//
+// These tests are written against REAL `ssh -G` output (`ssh -G` is the one owner
+// of what the configuration means, ADR-0015) over a config file that states the
+// two directives together, plus the transport directives that DO decide the
+// carrier — because the two families differ, and a fix that stopped refusing at
+// all would be a different defect.
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/ssh"
+)
+
+// vaultAuthFixture is one saved-Vault-profile open against a real ssh -G: a
+// temporary HOME holding the `Host *` block a person's machine has, the config
+// file, and the one oracle and resolver over them.
+type vaultAuthFixture struct {
+	resolver *Resolver
+	profile  string
+	config   string
+	home     string
+}
+
+// newVaultAuthFixture prepares the home and the config; options is appended to
+// the fixture host's own block, so a test states the directives it is about
+// without repeating the scaffolding.
+func newVaultAuthFixture(t *testing.T, opts profile.StoredSSHProfileOptions, options string) vaultAuthFixture {
+	t.Helper()
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// THE SECURITY KEY FILE MUST EXIST. ssh -G names a `*_sk` file whether or
+	// not it is on disk, and the refusal reads the disk; a regression that only
+	// wrote the config line would pass for the wrong reason. One byte is enough:
+	// nothing parses it, the question is whether the machine has such a key.
+	key := filepath.Join(home, ".ssh", "id_ed25519_sk")
+	if mkErr := os.MkdirAll(filepath.Dir(key), 0o700); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	if writeErr := os.WriteFile(key, []byte("not a key\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	config := filepath.Join(home, "config")
+	body := "Host fixture\n  HostName 127.0.0.1\n  User fixture-user\n  Port 2222\n" +
+		// The background block the owner's machine carries, in the same output
+		// as whatever the test adds — the simultaneity is the defect.
+		"Host *\n  IdentityAgent none\n  IdentityFile ~/.ssh/id_ed25519_sk\n" + options
+	if writeErr := os.WriteFile(config, []byte(body), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	store := newStubProfileStore()
+	opts.Host = "fixture"
+	id := savedProfile(t, store, profile.SSHProfile{
+		Base:    profile.Base{ID: "saved", Name: "Saved"},
+		Options: opts,
+	})
+	return vaultAuthFixture{
+		resolver: NewResolver(store, store, newStubSecretStore(),
+			WithConfigResolver(ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), config, sshBin))),
+		profile: id,
+		config:  config,
+		home:    home,
+	}
+}
+
+func (f vaultAuthFixture) oracleConfig(t *testing.T) *ssh.HostConfig {
+	t.Helper()
+	hc, err := ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), f.config, "").ResolveConfig(t.Context(), "fixture")
+	if err != nil {
+		t.Fatalf("ssh -G fixture: %v", err)
+	}
+	return hc
+}
+
+// TestSavedVaultProfileOpensNativelyDespiteBackgroundAuthenticationDirectives
+// is the red regression: `identityagent none` and an existing
+// `identityfile ~/.ssh/id_ed25519_sk` are in the SAME `ssh -G` answer, and the
+// saved connection still opens on our own transport with the credential the
+// profile holds.
+func TestSavedVaultProfileOpensNativelyDespiteBackgroundAuthenticationDirectives(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts profile.StoredSSHProfileOptions
+	}{
+		{name: "password", opts: profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}},
+		{name: "key", opts: profile.StoredSSHProfileOptions{KeySecret: "vault-key"}},
+		{name: "key passphrase", opts: profile.StoredSSHProfileOptions{KeySecret: "vault-key", KeyPassphraseSecret: "vault-passphrase"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultAuthFixture(t, tc.opts, "")
+			// The two directives this test is about must really be in the
+			// answer, or the regression would be measuring a config it did not
+			// write.
+			hc := f.oracleConfig(t)
+			if hc.IdentityAgent != "none" {
+				t.Fatalf("ssh -G identityagent = %q, want none", hc.IdentityAgent)
+			}
+			if !securityKeyIdentity(hc.IdentityFiles) {
+				t.Fatalf("ssh -G identityfiles = %v, want the configured security key", hc.IdentityFiles)
+			}
+
+			answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
+			if err != nil {
+				t.Fatalf("a saved Vault connection was refused: %v", err)
+			}
+			if answer.Carrier != CarrierOurs || answer.Config == nil {
+				t.Fatalf("carrier = %q reason = %q, want ours", answer.Carrier, answer.Reason)
+			}
+			if answer.Reason != "" {
+				t.Fatalf("reason = %q, want none for a native answer", answer.Reason)
+			}
+			cfg := answer.Config
+			if string(cfg.SecretID) != tc.opts.PasswordSecret ||
+				string(cfg.KeySecretID) != tc.opts.KeySecret ||
+				string(cfg.PassphraseSecretID) != tc.opts.KeyPassphraseSecret {
+				t.Fatalf("vault bindings lost: %q %q %q", cfg.SecretID, cfg.KeySecretID, cfg.PassphraseSecretID)
+			}
+			// The profile names no key of its own, so the dial must not be
+			// handed the security key from the machine's configuration: it is
+			// not the credential this connection signs with.
+			if cfg.KeyFile != "" {
+				t.Fatalf("KeyFile = %q, want empty for a saved Vault connection", cfg.KeyFile)
+			}
+		})
+	}
+}
+
+// TestSavedVaultProfileKeepsItsOwnKeyOverTheConfigurationsSecurityKey is the
+// other half of "не подменяется": a profile that names a key of its own keeps
+// exactly that key, whatever the machine's `Host *` block says.
+func TestSavedVaultProfileKeepsItsOwnKeyOverTheConfigurationsSecurityKey(t *testing.T) {
+	home := t.TempDir()
+	own := filepath.Join(home, "own_ed25519")
+	if err := os.WriteFile(own, []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{
+		KeyPath: str(own), KeyPassphraseSecret: "vault-passphrase",
+	}, "")
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
+	if err != nil {
+		t.Fatalf("a saved Vault connection with its own key was refused: %v", err)
+	}
+	if answer.Carrier != CarrierOurs || answer.Config == nil || answer.Config.KeyFile != own {
+		t.Fatalf("carrier = %q keyfile = %q, want ours with %q", answer.Carrier, answer.Config.KeyFile, own)
+	}
+}
+
+// TestSavedVaultProfileNamesTheDirectiveBehindSystemSSH pins the sentence a
+// person reads when the system's ssh really is the only carrier. The reason has
+// to name the OpenSSH directive that decided it, while the background
+// authentication directives are in the SAME answer — and it must name the
+// directive without publishing its value.
+func TestSavedVaultProfileNamesTheDirectiveBehindSystemSSH(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		options   string
+		directive string
+		// value is what the directive was given, and what the error may not
+		// repeat: a socket path, a program and its arguments, a file path.
+		value string
+	}{
+		{name: "proxy command", options: "  ProxyCommand /usr/local/bin/nc-helper --jump %h %p\n", directive: "ProxyCommand", value: "nc-helper"},
+		{name: "certificate file", options: "  CertificateFile ~/.ssh/fixture-cert.pub\n", directive: "CertificateFile", value: "fixture-cert.pub"},
+		{name: "pkcs11 provider", options: "  PKCS11Provider /usr/lib/libtoken.so\n", directive: "PKCS11Provider", value: "libtoken.so"},
+		{name: "local forward", options: "  LocalForward 8443 internals.example:443\n", directive: "LocalForward", value: "internals.example:443"},
+		{name: "remote forward", options: "  RemoteForward 9000 localhost:22\n", directive: "RemoteForward", value: "localhost:22"},
+		{name: "dynamic forward", options: "  DynamicForward 1080\n", directive: "DynamicForward", value: "1080"},
+		{name: "x11", options: "  ForwardX11 yes\n", directive: "ForwardX11", value: "yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{KeySecret: "vault-key"}, tc.options)
+			answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
+			if err == nil {
+				t.Fatalf("answer = %+v, want the vault/plain conflict", answer)
+			}
+			if !strings.Contains(err.Error(), "system SSH cannot use the connection's vault credential") {
+				t.Fatalf("error lost its subject: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.directive) {
+				t.Fatalf("error does not name %s: %v", tc.directive, err)
+			}
+			if strings.Contains(err.Error(), tc.value) {
+				t.Fatalf("error publishes the directive's value %q: %v", tc.value, err)
+			}
+		})
+	}
+}
+
+// TestSavedVaultProfileOpenedOnPlainNamesTheAction is the same sentence for the
+// person's own choice: Open Plain cannot carry a Vault secret either, and the
+// error says which action asked for it rather than naming a directive nobody
+// set.
+func TestSavedVaultProfileOpenedOnPlainNamesTheAction(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
+	_, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile, OpenPlain: true})
+	if err == nil {
+		t.Fatal("Open Plain on a Vault connection resolved without a refusal")
+	}
+	if !strings.Contains(err.Error(), "Open Plain") {
+		t.Fatalf("error does not name the action that asked for system ssh: %v", err)
+	}
+}
+
+// TestQuickConnectToASavedVaultProfileUsesItOverBackgroundDirectives covers the
+// same rule on the other door: a quick connect that resolves to exactly one
+// saved Vault connection must open with that connection's credential instead of
+// being sent to the system's ssh by the machine's configuration.
+func TestQuickConnectToASavedVaultProfileUsesItOverBackgroundDirectives(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{
+		Destination: &Destination{Host: "fixture"},
+	})
+	if err != nil {
+		t.Fatalf("quick connect to a saved Vault host was refused: %v", err)
+	}
+	if answer.Carrier != CarrierOurs || answer.Config == nil || string(answer.Config.SecretID) != "vault-password" {
+		t.Fatalf("answer = %+v, want ours with the profile's secret", answer)
+	}
+}
+
+// TestDestinationWithoutAVaultProfileStillRefusesAnIdentityAgent is the
+// counterweight: the row is dropped for a connection that OWNS its credential,
+// never for one that has to discover it. A host with no saved connection behind
+// it still goes to the system's ssh, because our discovery would open the agent
+// this configuration refuses.
+func TestDestinationWithoutAVaultProfileStillRefusesAnIdentityAgent(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{}, "")
+	store := newStubProfileStore()
+	other := NewResolver(store, store, newStubSecretStore(),
+		WithConfigResolver(ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), f.config, "")))
+	answer, err := other.ResolveConnection(t.Context(), Request{Destination: &Destination{Host: "fixture"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonIdentityAgent {
+		t.Fatalf("carrier = %q reason = %q, want plain with %q", answer.Carrier, answer.Reason, PlainReasonIdentityAgent)
+	}
+}

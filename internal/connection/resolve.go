@@ -64,6 +64,7 @@ const (
 	PlainReasonPKCS11Provider  = hostconn.PlainReasonPKCS11Provider
 	PlainReasonIdentityAgent   = hostconn.PlainReasonIdentityAgent
 	PlainReasonSecurityKey     = hostconn.PlainReasonSecurityKey
+	PlainReasonUserRequested   = hostconn.PlainReasonUserRequested
 )
 
 // ErrNoDestination is returned when a request names none, or more than one, of
@@ -254,18 +255,21 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 		}
 	}
 	reason := r.plainReason(hc, profile.SSHProfileOptions{})
-	if len(matched) == 1 && (reason == "" || reason == PlainReasonSecurityKey) {
+	if len(matched) == 1 && (reason == "" || reason == PlainReasonSecurityKey || reason == PlainReasonIdentityAgent) {
 		prof, err := r.findProfile(matched[0])
 		if err != nil {
 			return Answer{}, err
 		}
-		if reason == PlainReasonSecurityKey {
-			eff, err := r.effective(prof)
-			if err != nil {
-				return Answer{}, err
-			}
-			reason = r.plainReason(hc, eff.ResolvedOptions)
+		// The table is asked again WITH the matched connection's own
+		// credential, because that credential decides whether an
+		// authentication directive is a policy or a refusal: a stored Vault
+		// secret keeps the destination for our transport (plainReason), and
+		// a connection without one is refused exactly as it was.
+		eff, err := r.effective(prof)
+		if err != nil {
+			return Answer{}, err
 		}
+		reason = r.plainReason(hc, eff.ResolvedOptions)
 		// The saved connection supplies its credentials and the oracle
 		// snapshot belongs to the name the person opened.
 		return r.answerForSaved(&prof, hc, dest, false, reason)
@@ -609,7 +613,22 @@ func (r *Resolver) matchesOpenSSHDefaults(candidate, dest, resolved Destination,
 // plainRefusal is the closed table of §5.7, in one place, asked of one oracle
 // answer. It answers the FIRST reason in a fixed order, so the same
 // destination always reports the same reason.
-func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
+//
+// ownCredential says this connection authenticates with a credential the SAVED
+// PROFILE holds in the Vault, and it is why the two AUTHENTICATION rows are not
+// asked at all. `IdentityAgent` and an identity file whose key is a security
+// key describe how the machine's OpenSSH would sign — an agent socket, a FIDO
+// key that needs a touch — and neither is read by a dial whose one credential
+// is a stored secret: resolveCredential takes the stored key or the stored
+// password before any discovery arm, so the agent is never opened and no
+// identity file is offered. A destination is therefore not sent to the
+// system's ssh over a policy nothing in our own dial consults.
+//
+// The TRANSPORT rows stay, and they decide whether our dial can reach the host
+// at all: a program instead of a socket, a certificate that is part of how a
+// key is presented, a token provider that signs, a forward. None of them is
+// about which credential signs, so a stored secret answers none of them.
+func plainRefusal(hc *ssh.HostConfig, identities []string, ownCredential bool) PlainReason {
 	if hc.ProxyCommand != "" {
 		return PlainReasonProxyCommand
 	}
@@ -619,11 +638,13 @@ func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
 	if hc.PKCS11Provider != "" {
 		return PlainReasonPKCS11Provider
 	}
-	if hc.IdentityAgent != "" {
-		return PlainReasonIdentityAgent
-	}
-	if securityKeyIdentity(identities) {
-		return PlainReasonSecurityKey
+	if !ownCredential {
+		if hc.IdentityAgent != "" {
+			return PlainReasonIdentityAgent
+		}
+		if securityKeyIdentity(identities) {
+			return PlainReasonSecurityKey
+		}
 	}
 	if len(hc.LocalForwards) > 0 || len(hc.RemoteForwards) > 0 || len(hc.DynamicForwards) > 0 || hc.ForwardX11 {
 		return PlainReasonTypedOption
@@ -680,6 +701,57 @@ func identityFileExists(identity string) bool {
 	}
 	info, err := os.Stat(identity)
 	return err == nil && !info.IsDir()
+}
+
+// systemSSHReason names, for the person reading the refusal, WHY the
+// destination is the system's ssh and not ours. The answer is only ever
+// produced for a saved connection whose credential lives in the Vault, which
+// the system's ssh cannot be handed — so the sentence has to carry the one
+// fact that decides it, and not just the fact that something did.
+//
+// ONLY A DIRECTIVE'S NAME TRAVELS. A value can be a socket path, a program with
+// its arguments, or a file path, and this string is rendered on a pane and
+// collected in diagnostics: the name is the whole of what a person needs to
+// change, and the value is the whole of what must not be published.
+func systemSSHReason(hc *ssh.HostConfig, reason PlainReason) string {
+	if reason == hostconn.PlainReasonUserRequested {
+		return "this connection was opened with Open Plain, which runs the system's ssh"
+	}
+	return fmt.Sprintf("OpenSSH's configuration sets %s for this host, which nocx's own transport does not implement", plainDirective(hc, reason))
+}
+
+// plainDirective names the OpenSSH directive behind a refusal. One row covers
+// the four forwarding requests — the oracle resolves a typed -L/-R/-D and a
+// configuration's own directive into the same answer — so that row reads the
+// host configuration to name the one this host asked for.
+func plainDirective(hc *ssh.HostConfig, reason PlainReason) string {
+	switch reason {
+	case PlainReasonProxyCommand:
+		return "ProxyCommand"
+	case PlainReasonProxyJump:
+		return "ProxyJump"
+	case PlainReasonCertificateFile:
+		return "CertificateFile"
+	case PlainReasonPKCS11Provider:
+		return "PKCS11Provider"
+	case PlainReasonIdentityAgent:
+		return "IdentityAgent"
+	case PlainReasonSecurityKey:
+		return "IdentityFile, whose key is a security key"
+	case PlainReasonTypedOption:
+		switch {
+		case len(hc.LocalForwards) > 0:
+			return "LocalForward"
+		case len(hc.RemoteForwards) > 0:
+			return "RemoteForward"
+		case len(hc.DynamicForwards) > 0:
+			return "DynamicForward"
+		case hc.ForwardX11:
+			return "ForwardX11"
+		}
+		return "an option"
+	}
+	return string(reason)
 }
 
 type oracleQuery struct {
@@ -824,11 +896,18 @@ func profileUsesNonSecurityKeyAuth(opts profile.SSHProfileOptions) bool {
 	}
 }
 
+// plainReason is the refusal table asked with the credential this connection
+// already knows it has. A profile that owns its identity in the Vault is never
+// sent to the system's ssh over what the machine's configuration would sign
+// with (plainRefusal's ownCredential); for a connection whose credential is
+// discovered instead, the rows stay and are refined by the identity-file rules
+// below.
 func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOptions) PlainReason {
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
 	}
-	reason := plainRefusal(hc, hc.IdentityFiles)
+	ownCredential := usesVaultCredential(opts)
+	reason := plainRefusal(hc, hc.IdentityFiles, ownCredential)
 	if reason == PlainReasonSecurityKey && (profileUsesNonSecurityKeyAuth(opts) || hasNonSecurityKeyIdentity(hc.IdentityFiles)) {
 		// OpenSSH fills in its built-in identity defaults (including id_*_sk)
 		// whenever no IdentityFile applies. When the profile declares its own
@@ -837,7 +916,7 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOption
 		// full list for identities-only and the native authentication ladder
 		// downstream.
 		if configured, err := hc.ConfiguredIdentityFiles(r.open.ctx); err == nil {
-			reason = plainRefusal(hc, configured)
+			reason = plainRefusal(hc, configured, ownCredential)
 		}
 	}
 	if reason == "" && r.open.typed && hc.RemoteCommand != "" {
@@ -863,7 +942,7 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 		}
 		opts := eff.ResolvedOptions
 		if usesVaultCredential(opts) {
-			return Answer{}, errors.New("system SSH cannot use the connection's vault credential; configure its identity in OpenSSH")
+			return Answer{}, fmt.Errorf("system SSH cannot use the connection's vault credential: %s; configure its identity in OpenSSH", systemSSHReason(hc, reason))
 		}
 		// The system's ssh is launched with the identity the profile presents.
 		// A key path the chosen method filtered out is not that identity — the

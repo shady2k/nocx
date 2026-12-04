@@ -1118,7 +1118,11 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 			if resolveErr != nil || answer.Carrier != CarrierOurs {
 				t.Fatalf("opening the Vault profile: carrier=%s, error=%v", answer.Carrier, resolveErr)
 			}
-			checkCalls(2)
+			// ONE lookup per open: the refusal table is asked of the answer the
+			// open already has, so the second `ssh -G` this used to spend on
+			// "which identity files did the configuration name" is gone with the
+			// question that needed it (ALX-2777).
+			checkCalls(1)
 		}
 
 		info, statErr := os.Stat(config)
@@ -1130,20 +1134,23 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 		if timeErr := os.Chtimes(config, changed, changed); timeErr != nil {
 			t.Fatal(timeErr)
 		}
-		_, resolveErr := r.ResolveConnection(t.Context(), req)
-		if resolveErr == nil || !strings.Contains(resolveErr.Error(), "system SSH cannot use the connection's vault credential") {
-			t.Fatalf("opening after explicitly configuring the key: error=%v", resolveErr)
+		// A security key the machine's configuration names is how OpenSSH would
+		// sign, and this connection signs with its stored key instead: the
+		// directive cannot take the destination away from our transport.
+		answer, resolveErr := r.ResolveConnection(t.Context(), req)
+		if resolveErr != nil || answer.Carrier != CarrierOurs {
+			t.Fatalf("opening after explicitly configuring the key: carrier=%s, error=%v", answer.Carrier, resolveErr)
 		}
-		checkCalls(4)
+		checkCalls(2)
 
 		if removeErr := os.Remove(config); removeErr != nil {
 			t.Fatal(removeErr)
 		}
-		answer, resolveErr := r.ResolveConnection(t.Context(), req)
+		answer, resolveErr = r.ResolveConnection(t.Context(), req)
 		if resolveErr != nil || answer.Carrier != CarrierOurs {
 			t.Fatalf("opening after removing the config: carrier=%s, error=%v", answer.Carrier, resolveErr)
 		}
-		checkCalls(6)
+		checkCalls(3)
 	})
 
 	for _, tc := range []struct {
@@ -1152,19 +1159,29 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 		wantPlain                               PlainReason
 		wantConflict                            bool
 		probeFails                              bool
+		// explicitList says this config names the file list that applies to the
+		// fixture host, so the identities reported are the configured ones
+		// rather than OpenSSH's built-in defaults.
+		explicitList bool
 	}{
 		{name: "password", password: "vault-password"},
 		{name: "key", key: "vault-key"},
 		{name: "passphrase", passphrase: "vault-passphrase"},
 		{name: "quick connect", key: "vault-key", quick: true},
 		{name: "no vault credentials", wantPlain: PlainReasonSecurityKey},
-		{name: "explicit default list through include", key: "vault-key", config: "  Include " + include + "\n", wantConflict: true},
-		{name: "explicit default key", key: "vault-key", config: "  IdentityFile ~/.ssh/id_ed25519_sk\n", wantConflict: true},
+		// The Vault's own credential outranks what the machine's configuration
+		// would sign with, whether OpenSSH only supplied its defaults or the
+		// person configured the same paths explicitly (ALX-2777).
+		{name: "explicit default list through include", key: "vault-key", config: "  Include " + include + "\n", explicitList: true},
+		{name: "explicit default key", key: "vault-key", config: "  IdentityFile ~/.ssh/id_ed25519_sk\n", explicitList: true},
 		{name: "identity under another host", key: "vault-key", config: "Host other\n  IdentityFile ~/.ssh/id_ed25519_sk\n"},
 		{name: "forward", key: "vault-key", config: "  ForwardX11 yes\n", wantConflict: true},
 		{name: "quick connect forward", key: "vault-key", config: "  ForwardX11 yes\n", quick: true, wantPlain: PlainReasonTypedOption},
 		{name: "forced plain", key: "vault-key", forcePlain: true, wantConflict: true},
-		{name: "oracle cannot distinguish the security key", key: "vault-key", probeFails: true, wantConflict: true},
+		// The extra lookup that told a configured key from a default one is no
+		// longer asked for a Vault connection, so an ssh that refuses to answer
+		// it changes nothing here.
+		{name: "the identity-file probe is not needed", key: "vault-key", probeFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeConfig(tc.config)
@@ -1202,11 +1219,20 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 				return
 			}
 			cfg := answer.Config
+			// The identities reported are the oracle's own list for THIS config,
+			// not the default list the fixture measured before the case wrote its
+			// own: the two cases that configure the security key explicitly list
+			// one file, and the profile's own credential must not be substituted
+			// for either answer (ALX-2777).
+			wantIdentities := defaults.IdentityFiles
+			if configured, resolveErr := answer.HostConfig.ConfiguredIdentityFiles(t.Context()); resolveErr == nil && tc.explicitList {
+				wantIdentities = configured
+			}
 			if answer.Carrier != CarrierOurs || cfg == nil ||
 				string(cfg.SecretID) != tc.password || string(cfg.KeySecretID) != tc.key ||
 				string(cfg.PassphraseSecretID) != tc.passphrase || !answer.HostConfig.IdentitiesOnly ||
-				!reflect.DeepEqual(answer.Identities, defaults.IdentityFiles) {
-				t.Fatalf("ResolveConnection = %+v, config = %+v; want native SSH with Vault and OpenSSH options", answer, cfg)
+				!reflect.DeepEqual(answer.Identities, wantIdentities) || cfg.KeyFile != "" {
+				t.Fatalf("ResolveConnection = %+v, config = %+v, identities = %v (want %v); want native SSH with Vault and OpenSSH options", answer, cfg, answer.Identities, wantIdentities)
 			}
 		})
 	}

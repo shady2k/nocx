@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"strings"
 
 	"github.com/shady2k/nocx/internal/content"
 )
@@ -54,7 +55,19 @@ import (
 // sudoProgram is the one program whose interactive form is refused, spelled
 // as the parse reports it (a path-prefixed `/usr/bin/sudo` is the same
 // program — allowListProgram takes the base name for exactly this reading).
+// Its case is folded below, because macOS's APFS runs `SUDO` as /usr/bin/sudo.
 const sudoProgram = "sudo"
+
+// recognizedProgram answers "is this word the program we mean" for both rules
+// in this file. Case is folded the way denyListProgram folds it, because both
+// decisions are deny-list shaped: a false match can only refuse a command that
+// was going to wait at a prompt, or take a pager away from a program that is
+// not git. A false MISS is the expensive one — on a case-insensitive
+// filesystem `SUDO` and `GIT` reach the very binaries these rules exist for,
+// and the run waits until the lease's clock kills it.
+func recognizedProgram(program string) string {
+	return strings.ToLower(allowListProgram(program))
+}
 
 // sudoNonInteractiveFlags is the WHOLE set of spellings recognized as "this
 // sudo will not ask": sudo's own `-n` and its long form. Anything else — a
@@ -79,13 +92,15 @@ func interactiveCommandRefusal(inv content.Invocation) (string, bool) {
 		return "", false
 	}
 	for _, words := range inv.Commands {
-		if len(words) == 0 || allowListProgram(words[0]) != sudoProgram {
+		if len(words) == 0 || recognizedProgram(words[0]) != sudoProgram {
 			continue
 		}
 		if sudoIsNonInteractive(words[1:]) {
 			continue
 		}
-		return "sudo stops at a password prompt, and an agent command cannot answer one", true
+		// A finished sentence, because refusalResult appends its own sentence
+		// after this clause (every floor reason ends in a full stop).
+		return "sudo stops at a password prompt, and an agent command cannot answer one.", true
 	}
 	return "", false
 }
@@ -151,7 +166,7 @@ func runCommandForRenderer(inv content.Invocation, command string) string {
 	if !inv.Parsed || len(inv.Commands) != 1 || len(inv.Commands[0]) == 0 {
 		return command
 	}
-	if allowListProgram(inv.Commands[0][0]) != "git" {
+	if recognizedProgram(inv.Commands[0][0]) != "git" {
 		return command
 	}
 	return gitPagerNeutralPrefix + command

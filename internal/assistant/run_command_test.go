@@ -32,6 +32,9 @@ func TestAnInteractiveSudoIsRecognized(t *testing.T) {
 		"sudo -S ls",
 		"sudo -A ls",
 		"/usr/bin/sudo -v",
+		"SUDO -v", // macOS APFS runs this as /usr/bin/sudo: case folds here
+		"Sudo apt install ripgrep",
+		"/usr/bin/SUDO -v",
 		"cd /tmp && sudo -v",
 		"sudo -- ls",
 		"sudo -u root -n ls", // an option's argument is not sudo's flag: the
@@ -94,6 +97,11 @@ func TestAnInteractiveSudoIsRefusedBeforeTheQuestionAndBeforeTheRenderer(t *test
 	if !strings.Contains(out, "sudo -n") {
 		t.Fatalf("result = %q, want the one non-interactive spelling named", out)
 	}
+	// The clause ends its own sentence: refusalResult appends one after it,
+	// and a missing full stop reads as "cannot answer one It can never…".
+	if !strings.Contains(out, "cannot answer one. It can never be enabled by policy.") {
+		t.Fatalf("result = %q, want the reason to end before the appended sentence", out)
+	}
 	if len(q.asked) != 0 {
 		t.Fatalf("the person was asked %d question(s) about a command that can never run", len(q.asked))
 	}
@@ -132,6 +140,8 @@ func TestAGitCommandGetsItsPagerTurnedOff(t *testing.T) {
 		"git diff",
 		"git log -3",
 		"git -c core.pager=less diff HEAD",
+		"GIT diff", // macOS APFS runs this as /usr/bin/git
+		"Git log -3",
 		"  git status",
 		"git diff > /tmp/out.txt",
 	} {

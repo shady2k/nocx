@@ -57,7 +57,11 @@ function renderItem(item: GroupedRailItem) {
   }
   return (
     <li class="ui-grouped-nav__item" data-item={item.id} data-selected={item.active() || undefined}>
-      <Button variant="ghost" selected={item.active()} onClick={() => item.onSelect()}>
+      {/* `wrap`: the rail is a fixed column and its labels are names, so a row
+          too narrow for its name takes a second line rather than cutting it.
+          Russian needs this at the default 1024×768 window; English happens
+          not to (nocx-r9adx). */}
+      <Button variant="ghost" wrap selected={item.active()} onClick={() => item.onSelect()}>
         {item.title}
         <Show when={count() !== undefined}>
           <Badge tone="warning">{String(count())}</Badge>

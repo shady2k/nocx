@@ -68,15 +68,26 @@ async function wordsOf(locator: ReturnType<Page['locator']>): Promise<WordBox[]>
 /**
  * The name is drawn WHOLLY inside its control, and no word is split.
  *
- * The control's own border box is the boundary a person can see: the text is
- * this control's content, and a label that reaches past it is one the next
- * ancestor's clipping decides whether to cut — which is exactly how the rail
- * cut «Доступ к инструментам» without any element of its own saying so.
+ * The boundary is the control's CONTENT box — inside its border and its own
+ * padding, not merely inside its border box. The padding is the space that
+ * separates one control's text from the next control's box, so text drawn in
+ * it is text whose pixels a neighbour can claim, which is what happened when a
+ * squeezed segment centred its label over its own padding (nocx-r9adx's
+ * review). A control with no horizontal padding has a content box equal to its
+ * border box, so this is the same assertion for a row that was never at risk;
+ * a label that reaches past the content box is one the next ancestor's
+ * clipping decides whether to cut — which is exactly how the rail cut
+ * «Доступ к инструментам» without any element of its own saying so.
  */
 async function expectNameFits(locator: ReturnType<Page['locator']>, where: string) {
   const box = await locator.evaluate((el) => {
     const rect = el.getBoundingClientRect()
-    return { left: rect.left, right: rect.right }
+    const style = getComputedStyle(el)
+    const px = (value: string) => Number.parseFloat(value) || 0
+    return {
+      left: rect.left + px(style.borderLeftWidth) + px(style.paddingLeft),
+      right: rect.right - px(style.borderRightWidth) - px(style.paddingRight),
+    }
   })
   const words = await wordsOf(locator)
   expect(words.length, `${where}: no text to measure`).toBeGreaterThan(0)
@@ -204,4 +215,108 @@ test('the same names fit in English, at the same window', async ({ page }) => {
   await expect(options.last()).toContainText('Keyboard Interactive')
   await options.last().click()
   await expect(options.last()).toHaveAttribute('aria-checked', 'true')
+})
+
+/**
+ * The other end of the same contract: the SMALLEST window the app opens
+ * (640×480, `uistate.MinWindowWidth`/`MinWindowHeight`).
+ *
+ * A name that is drawn outside its own control is a name that lies about what
+ * it does. At 1024×768 the labels fit and this could not happen; at 640 the
+ * dialog is narrower than the five Russian method names need, and a segment
+ * that shrinks below its own label spills the text into the neighbour's hit
+ * area — measured on the review of nocx-r9adx: the segment was 40.4 px wide
+ * and «Пароль» occupied 47 px, so its right 3.3 px sat over «Открытый ключ» and
+ * clicking there chose the public-key method.
+ *
+ * So the assertion is the one a person's finger makes: take the RIGHT EDGE of
+ * the password label's own text — not a point chosen from the segment — click
+ * it, and require the password option to be the one selected. The neighbour
+ * must not be. The name must also still be wholly inside its own option, which
+ * is what makes the click and the label agree at every point between them.
+ */
+test.describe('at the narrowest window the app opens', () => {
+  /** The last line box of an option's label: where its text really ends. */
+  async function labelEdge(locator: ReturnType<Page['locator']>) {
+    return locator.evaluate((el) => {
+      const label = el.querySelector('.ui-segmented-control__label') ?? el
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0)
+      if (rects.length === 0) return null
+      // The rightmost line box is the one the eye reads as the label's edge.
+      const last = rects.reduce((a, b) => (b.right > a.right ? b : a))
+      return { x: last.right, y: last.top + last.height / 2 }
+    })
+  }
+
+  test('a click on the edge of the password label chooses the password', async ({ page }) => {
+    await page.goto('/')
+    await appReadyForInput(page)
+    await promptReady(page)
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await switchLanguage(page, 'ru')
+
+    // Opened at the default window, then shrunk to the app's minimum: a person
+    // resizes this window while a dialog is up, and the dialog has to survive
+    // it. Going through the settings rail at 640×480 would test the narrow
+    // rail's own scrolling instead, which is a different surface's contract.
+    const editor = await openAuthenticationStep(page, {
+      newConnection: '+ Новое подключение',
+      next: 'Далее',
+    })
+    const authTab = editor.getByRole('tab', { name: 'Аутентификация', exact: true })
+    await expect(authTab).toBeVisible({ timeout: 10_000 })
+    await authTab.click()
+
+    await page.setViewportSize({ width: 640, height: 480 })
+    // The resize is applied by the browser's own layout pass; wait for the
+    // dialog to be narrower than the shrink before measuring, so the numbers
+    // below come from the 640 layout and not from a frame in between.
+    await expect
+      .poll(async () => (await editor.boundingBox())?.width ?? 0, { timeout: 5_000 })
+      .toBeLessThanOrEqual(640)
+
+    const options = editor.locator('.ui-segmented-control__option')
+    await expect(options).toHaveCount(5)
+    for (let i = 0; i < 5; i++) {
+      const option = options.nth(i)
+      await expectNameFits(
+        option,
+        `ru at 640×480: authentication option «${await option.innerText()}»`,
+      )
+    }
+
+    // AUTH_MODES order: Auto, Password, Public Key, Agent, Keyboard Interactive.
+    // Named by its label, not by its position, so a reorder is a failure here
+    // rather than a different test.
+    const password = options.filter({ hasText: /^(Пароль|Password)$/ })
+    const publicKey = options.filter({ hasText: /^(Открытый ключ|Public Key)$/ })
+    await expect(password).toHaveCount(1)
+    await expect(publicKey).toHaveCount(1)
+
+    const edge = await labelEdge(password)
+    expect(edge, 'ru at 640×480: the password label has no text to click').not.toBeNull()
+
+    // One pixel inside the text, at its vertical middle: the last column of
+    // pixels a person can see as «Пароль».
+    const x = edge!.x - 1
+    const y = edge!.y
+    const owner = await page.evaluate(
+      ({ x, y }) => {
+        const hit = document.elementFromPoint(x, y)
+        const option = hit?.closest('.ui-segmented-control__option')
+        return option?.textContent?.trim() ?? null
+      },
+      { x, y },
+    )
+    expect(owner, `the point ${x},${y} on the password label's edge belongs to «${owner}»`).toMatch(
+      /^(Пароль|Password)/,
+    )
+
+    await page.mouse.click(x, y)
+    await expect(password).toHaveAttribute('aria-checked', 'true')
+    await expect(publicKey).toHaveAttribute('aria-checked', 'false')
+  })
 })

@@ -139,6 +139,13 @@ describe('SegmentedControl — translated labels (nocx-r9adx)', () => {
     )
     const option = /\.ui-segmented-control__option\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
     expect(option).toMatch(/flex:\s*1 1 auto/)
+    // Not `min-width: 0`: a segment that may shrink below its own longest word
+    // centres that label over its padding and the neighbour's box takes the
+    // pixels — at 640×480 a click on «Пароль»'s right edge chose «Открытый
+    // ключ» (the review of nocx-r9adx). `min-content` is the floor that keeps
+    // a label inside the segment that owns it.
+    expect(option).toMatch(/min-width:\s*min-content/)
+    expect(option).not.toMatch(/min-width:\s*0\b/)
     const label = /\.ui-segmented-control__label\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
     expect(label).toMatch(/overflow-wrap:\s*break-word/)
     expect(label).not.toMatch(/overflow-wrap:\s*anywhere/)

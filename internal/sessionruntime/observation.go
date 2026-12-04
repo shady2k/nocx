@@ -1058,7 +1058,8 @@ func (s *Session) sightEraseDisplayLocked() {
 	o.OutputStartTrack, o.OutputPrefix = nil, nil
 	o.OutputPrefixBasis = outputPrefixBasis{}
 	o.OutputStartRow, o.OutputMarkDeparted = 0, s.screenDepartedRows
-	o.OutputStartStreamRow = s.departedRows
+	// ED2 resets the on-screen prefix only. The ordered stream still
+	// belongs to the same command, including output that already scrolled.
 }
 
 func (s *Session) sightClearBoundaryLocked() {

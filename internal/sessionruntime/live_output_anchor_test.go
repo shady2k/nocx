@@ -2,6 +2,40 @@ package sessionruntime
 
 import "testing"
 
+func TestInlineRedrawKeepsTheSameCommandsStreamStart(t *testing.T) {
+	s, live := streamSession(t, harnessGeometry(40, 8))
+	obsFeed(t, s, 0, 20)
+	if err := s.Ingest([]byte("$ omp\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	start := s.DepartedRowCount()
+	if err := s.Ingest([]byte("\x1b]133;C\a")); err != nil {
+		t.Fatal(err)
+	}
+	obsFeed(t, s, 20, 20)
+	if s.DepartedRowCount() <= start {
+		t.Fatal("no rows departed during the command")
+	}
+	if err := s.Ingest([]byte("\x1b[2J\x1b[Hcomposer> ")); err != nil {
+		t.Fatal(err)
+	}
+	// Resizing the inline TUI republishes its live anchor at the new width.
+	if _, err := s.CommitGeometry(harnessGeometry(48, 8)); err != nil {
+		t.Fatal(err)
+	}
+	marks := live.snapshot()
+	last := marks[len(marks)-1]
+	if last.kind != "output-start" || last.anchor == nil || last.from != start {
+		t.Fatalf("live redraw mark = %+v, want stream start %d", last, start)
+	}
+	reader := &recordingRowStream{}
+	s.SetRowStream(reader)
+	events := reader.snapshot()
+	if len(events) != 1 || events[0].kind != "output-start" || events[0].from != start {
+		t.Fatalf("redrawn command replay = %+v, want original stream start %d", events, start)
+	}
+}
+
 func TestRunningOutputAnchorFollowsRepaintWithoutMovingStreamStart(t *testing.T) {
 	s, rs := streamSession(t, harnessGeometry(40, 8))
 	ingest := func(text string) {

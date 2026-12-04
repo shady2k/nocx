@@ -363,28 +363,13 @@ func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace t
 		outcome, proven := stopProcessGroup(lg, sid, sess, pgid, grace)
 		lg.Info("foreground signal: stop over the foreground job settled",
 			"session_id", string(sid), "pgid", pgid, "outcome", string(outcome), "group_proven_gone", proven)
-		// A KILL THE KERNEL ACCEPTED IS NOT PROOF THAT THE WHOLE GROUP DIED
-		// (review finding 2 of 66de4d10a). kill(-pgid) reports success when it
-		// reached AT LEAST one process in the group, so over `sudo du | sort |
-		// head` it can kill the person's `sort` and `head` while the root
-		// `du` runs on — and `delivered` there is exactly the word that let
-		// the model start the next command into a busy terminal. When the
-		// group's death was PROVEN (the probe answered gone, or a later rung
-		// found no group at all) the execution is gone with it and there is
-		// nothing left to ask. Otherwise a caller that names its execution
-		// must hear that execution's own end, through the same read the
-		// protected path uses; a caller that names nothing (the manual Stop)
-		// keeps the ladder's own answer, because there is nothing else to ask.
-		if outcome == foregroundDelivered && !proven && fb != nil {
+		// A CALLER THAT NAMED ITS EXECUTION MUST HEAR THAT EXECUTION'S END, not
+		// the kernel's acceptance of a signal (confirmPinnedLadderStop); a
+		// caller that names nothing — the wire's manual Stop — keeps the
+		// ladder's own answer, because there is nothing else to ask.
+		if fb != nil {
 			if attempt, pinned := fb.Pinned(); pinned {
-				if fb.Ended(attempt, grace) {
-					lg.Info("foreground signal: the run's execution has left the lifecycle",
-						"session_id", string(sid), "attempt", string(attempt))
-				} else {
-					lg.Warn("foreground signal: the group took the ladder but the run's attempt is still open",
-						"session_id", string(sid), "attempt", string(attempt), "pgid", pgid)
-					return foregroundUnreconciled
-				}
+				return confirmPinnedLadderStop(lg, sid, fb, attempt, outcome, proven, grace)
 			}
 		}
 		return outcome
@@ -473,12 +458,30 @@ func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession
 		case handoverJob:
 			lg.Info("foreground signal: the started command became the foreground job; stopping its group",
 				"session_id", string(sid), "attempt", string(attempt), "pgid", pgid)
-			// The proof is not this caller's question: a protected-group stop is
-			// answered by the terminal interrupt and the attempt's own end
-			// (stopByTerminalInterrupt below), so a group that merely took the
-			// ladder proves nothing extra here.
-			outcome, _ := stopProcessGroup(lg, sid, sess, pgid, grace)
-			return outcome
+			// THE GROUP THE SHELL HANDS OVER BELONGS TO THE ATTEMPT ONLY WHILE
+			// THAT ATTEMPT IS A STARTED ONE (ALX-2885). awaitJobHandover names
+			// a group the moment the kernel shows one, and the command that
+			// start was reported for can end in that same poll: the group in
+			// front is then whatever the person started next, and signalling it
+			// would stop a command nobody asked to stop — the walk-on the
+			// direct branch refuses before its ladder.
+			pinnedAttempt, pinned := conv.Pinned()
+			if pinned {
+				if _, started := conv.Attempt(); !started {
+					lg.Info("foreground signal: the command ended before its job's group could be signalled",
+						"session_id", string(sid), "attempt", string(pinnedAttempt))
+					return foregroundNothingRunning
+				}
+			}
+			// AND A GROUP THAT MERELY TOOK THE LADDER IS NOT A STOP OF THE
+			// ATTEMPT: the ladder's word is confirmed against the execution the
+			// caller named, exactly as the direct branch does (ALX-2885). A
+			// caller that names no execution — the manual Stop — keeps it.
+			outcome, proven := stopProcessGroup(lg, sid, sess, pgid, grace)
+			if !pinned {
+				return outcome
+			}
+			return confirmPinnedLadderStop(lg, sid, conv, pinnedAttempt, outcome, proven, grace)
 		case handoverEnded:
 			lg.Info("foreground signal: the command ended before it could be stopped",
 				"session_id", string(sid), "attempt", string(attempt))
@@ -511,6 +514,40 @@ func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession
 		return foregroundDelivered
 	}
 	lg.Warn("foreground signal: the attempt stayed open after the terminal interrupt",
+		"session_id", string(sid), "attempt", string(attempt))
+	return foregroundUnreconciled
+}
+
+// confirmPinnedLadderStop turns the process-group ladder's own word into
+// Stop's answer for a caller that NAMED the execution it is stopping.
+//
+// A KILL THE KERNEL ACCEPTED IS NOT PROOF THAT THE WHOLE GROUP DIED (review
+// finding 2 of 66de4d10a). kill(-pgid) reports success when it reached AT LEAST
+// one process in the group, so over `sudo du | sort | head` it can kill the
+// person's `sort` and `head` while the root `du` runs on — and `delivered`
+// there is exactly the word that let the model start the next command into a
+// busy terminal. When the group's death was PROVEN (the probe answered gone, or
+// a later rung found no group at all) the execution is gone with it and there
+// is nothing left to ask. Otherwise the caller must hear that execution's own
+// end, through the same read the protected path uses; a caller that names
+// nothing (the wire's manual Stop) never reaches here, because there is nothing
+// else to ask.
+//
+// IT IS ONE CHECK FOR EVERY LADDER (ALX-2885), and that is the point: the
+// direct branch had it inline, so the HANDOVER branch — a started command the
+// shell was still handing the terminal to, stopped through its job's group —
+// returned the ladder's word and answered `delivered` over an attempt that was
+// still open. Both branches ask this now, and a later one must ask it too.
+func confirmPinnedLadderStop(lg log.Logger, sid session.ID, conv protectedForeground, attempt lifecycle.AttemptID, outcome foregroundOutcome, proven bool, grace time.Duration) foregroundOutcome {
+	if outcome != foregroundDelivered || proven {
+		return outcome
+	}
+	if conv.Ended(attempt, grace) {
+		lg.Info("foreground signal: the stop's execution has left the lifecycle",
+			"session_id", string(sid), "attempt", string(attempt))
+		return outcome
+	}
+	lg.Warn("foreground signal: the group took the ladder but the attempt is still open",
 		"session_id", string(sid), "attempt", string(attempt))
 	return foregroundUnreconciled
 }

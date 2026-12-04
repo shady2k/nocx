@@ -452,9 +452,8 @@ node .githooks/backlog-gate/tracker-sync.mjs publish \
 ```
 
 The sync watcher usually publishes for you. `br` never runs git, and no tracker
-file is committed with code.
-See `AGENTS.md` for the full workflow and for the `bd` → `br` table, which the
-`beads-superpowers` plugin still needs.
+file is committed with code. See `AGENTS.md` for the full workflow and
+[Backlog integration](docs/agents/backlog.md) for the integration itself.
 
 ## Sources of truth
 
@@ -511,13 +510,15 @@ not install them:
 
 | Tool                                                                          | Needed for                                                           | Install                                                                                                                                   |
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `bd` (beads)                                                                  | The backlog — **required** (also in [Prerequisites](#prerequisites)) | `brew install beads` (or `npm i -g @beads/bd`)                                                                                            |
-| [`beads-superpowers`](https://github.com/DollarDill/beads-superpowers) plugin | Superpowers skills + the `bd` session hooks — **recommended**        | `claude plugin marketplace add DollarDill/beads-superpowers` then `claude plugin install beads-superpowers@beads-superpowers-marketplace` |
+| `br` (beads_rust)                                                             | The backlog — **required** (also in [Prerequisites](#prerequisites)) | `curl -fsSL https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh \| bash -s -- --verify`                        |
+| [`beads-superpowers`](https://github.com/DollarDill/beads-superpowers) plugin | Superpowers process skills — **recommended**                         | `claude plugin marketplace add DollarDill/beads-superpowers` then `claude plugin install beads-superpowers@beads-superpowers-marketplace` |
 
-- **Install `bd` before the plugin.** The plugin's hooks call `bd` on every
-  session start, so a missing `bd` makes them fail.
-- The `beads-superpowers` plugin bundles the Superpowers skill system with the
-  Beads integration. It also targets Codex, OpenCode, Cursor and others — the
+- **`br` is the tracker, and nothing starts it for you.** The plugin's tracker
+  half still calls the retired Go `bd` binary; this repository does not use it,
+  and `AGENTS.md` says so. `br` installs no session hook, and this repository
+  vendors none.
+- The `beads-superpowers` plugin bundles the Superpowers skill system. It also
+  targets Codex, OpenCode, Cursor and others — the
   [marketplace README](https://github.com/DollarDill/beads-superpowers) has the
   per-agent variant. (Inside a running session the same two steps are
   `/plugin marketplace add …` and `/plugin install …`.)

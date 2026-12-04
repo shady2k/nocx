@@ -13,7 +13,7 @@ updated: 2026-07-26
 `nocx-6ek` (persistence), `nocx-v1pr` (tabs), `nocx-k0xk` (quality gates) and `nocx-8v51`
 (settings). The seams they moved have stopped moving, so work built against them is no
 longer at risk of being written twice. Nothing is `in_progress` right now; the front is
-the free epics in `bd ready -t epic -u`.
+the free epics in `br ready --type epic --unassigned`.
 
 An earlier version of this section named those four as active tracks and told you to hold
 off on coding. **That instruction is retired.** It is left described here rather than
@@ -21,7 +21,7 @@ silently deleted because it was quoted at people, and someone reading a stale co
 to be able to tell that it lapsed rather than that they misread it.
 
 This paragraph is a snapshot and will go stale the same way. The live answer is always
-`bd list --status in_progress --type epic`, and where it disagrees with this document the
+`br list --status in_progress --type epic`, and where it disagrees with this document the
 command is right.
 
 **Open architectural question, unowned as of 2026-07-26: the frontend has no recorded UI
@@ -35,23 +35,23 @@ deliberately before those start, in either direction. See `nocx-6zu5`.
 After the foundation, the order is: editor core on CodeMirror 6, Warp-style command blocks and
 shell integration → terminal core, terminal UI and the SSH client → secrets vault → Warpify →
 everything else. Every `mvp`-labelled epic comes before every deferred one. That order is
-recorded as `blocks` edges between the epics, so `bd ready` reveals each stage on its own as
-the previous one closes; `bd epic status` shows the whole board. The twelve epics behind the
+recorded as `blocks` edges between the epics, so `br ready` reveals each stage on its own as
+the previous one closes; `br epic status` shows the whole board. The twelve epics behind the
 current front are parked, not cancelled — nothing was deleted and no scope was dropped.
 
 **The textarea editor is not being extended.** It is being replaced by CodeMirror 6 under
 `nocx-2gf`. Work that polishes the textarea internals is obsolete by that decision; work that
 is product behaviour has to be re-asserted against CM6 afterwards.
 
-**Where to see the state.** `bd epic status` prints progress for all fifteen epics live from
-the dependency graph, and `bd ready --exclude-type epic` is the queue. Those two commands
+**Where to see the state.** `br epic status` prints progress for all fifteen epics live from
+the dependency graph, and `br ready` is the queue. Those two commands
 are the view — there is deliberately no generated status page in the repo (`nocx-lg6r`,
 closed won't-do). Note that sections 5 and 6 below duplicate facts beads also owns and are
 not kept current (`nocx-mqav`, closed won't-do): read them as the original strategic intent,
 and this section plus the two commands for what is actually true today.
 
 **If you are an agent**, [AGENTS.md](../AGENTS.md#what-to-work-on-next) is binding on how to
-pick work. Short version: `bd ready --exclude-type epic -u`, take the top, claim it. Do not
+pick work. Short version: `br ready --unassigned`, take the top, claim it. Do not
 widen the query to find something more interesting — everything it hides is hidden on
 purpose.
 

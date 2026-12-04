@@ -6530,30 +6530,25 @@ export class TerminalContent extends BasePaneContent {
           anchor,
           this._screenGeneration,
         )
-        // AN ANCHOR CAN NAME A FRAME THAT IS ALREADY ON SCREEN (nocx-peg8e.1.1).
-        // A resize publishes its frame and the refreshed anchor in that order,
-        // and while the record still held the pre-resize anchor — another
-        // buffer instance, because a reflow renumbers the rows — that frame
-        // placed nothing. A program that is then waiting sends no further
-        // frame, so without this the running block stays on the row it was
-        // minted on, one row above its own output, and the command's echo stays
-        // inside it. Placing against a PAINTED revision is safe for the reason
-        // `setLiveHeight`'s one door exists: the anchor names the frame the
-        // rows came from, and `acceptOutputStartFrame` refuses any other
-        // identity, so nothing here is measured from a frame nobody saw.
-        // The frame the anchor names may be on screen, or in the batch about
-        // to be painted in this same animation frame. Placing it there is what
-        // the paint will read; arriving between the two used to leave the
-        // placement for a frame that never comes.
-        const named =
-          this._pendingPaint?.revision === anchor.screenRevision
-            ? this._pendingPaint
-            : ((this._cellModel?.current()?.revision === anchor.screenRevision
-                ? this._cellModel?.current()
-                : null) ?? null)
-        if (named !== null) {
-          this.scrollback?.blockManager.acceptOutputStartFrame(named)
-          if (this._lastPaintedRevision === anchor.screenRevision) {
+        // A quiet TUI may send no further frame. Place a late anchor on the
+        // current snapshot even if frames coalesced past its revision:
+        // acceptOutputStartFrame checks the buffer identity and subtracts
+        // this snapshot's base row. Move the clip now only if those rows
+        // are already painted; otherwise their pending paint owns the move.
+        const snapshot = this._pendingPaint ?? this._cellModel?.current()
+        const blocks = this.scrollback?.blockManager
+        if (
+          snapshot &&
+          snapshot.revision >= anchor.screenRevision &&
+          snapshot.geometry.cols === anchor.cols
+        ) {
+          blocks?.acceptOutputStartFrame(snapshot)
+          const running = blocks?.runningBlock
+          if (
+            this._lastPaintedRevision === snapshot.revision &&
+            running?.attemptId === anchor.entryId &&
+            running.outputAnchorOffset !== undefined
+          ) {
             this.scrollback?.outputAnchorLanded()
           }
         }

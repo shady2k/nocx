@@ -12624,7 +12624,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     }
   })
 
-  it('places a refreshed anchor that names a frame already on screen (nocx-peg8e.1.1)', async () => {
+  it.each([2, 3])('places a revision 2 anchor after painting revision %i', async (revision) => {
     // THE SHRINK'S OWN RACE. A resize publishes its frame and the refreshed
     // anchor in that order, and the window accepts the frame first: while the
     // record still holds the anchor from before the resize — another buffer
@@ -12679,7 +12679,7 @@ describe('two attempts and the live region stay separate while running (nocx-m87
         rows: 36,
       })
       const shrunk = screenFrame(
-        2,
+        revision,
         ['98', '99', '100', 'prompt top', 'OWN-LINE', ''].concat(
           Array.from({ length: 27 }, () => ''),
         ),
@@ -12694,17 +12694,19 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       expect(block.outputStart).toBeUndefined()
       expect(block.outputAnchorOffset).toBeUndefined()
       const onItsMintRow = scrollback.terminalLiveInner.style.transform
-      // THE REFRESHED ANCHOR, naming the revision that is on screen now.
-      client._fireBlockOutputStart({
+      // A later frame of the same buffer may already be on screen. A quiet
+      // inline TUI need not send another frame to reveal its own rows.
+      const refreshed = {
         entryId: 'att-shrink',
         row: 102,
         fromRow: 0,
         screenRevision: 2,
-        bufferKind: 'normal',
+        bufferKind: 'normal' as const,
         bufferInstance: '1',
         cols: 80,
         rows: 33,
-      })
+      }
+      client._fireBlockOutputStart(refreshed)
       await vi.waitFor(() => {
         expect(block.outputStart).toBe(102)
         expect(block.outputAnchorOffset).toBe(31)
@@ -12714,6 +12716,18 @@ describe('two attempts and the live region stay separate while running (nocx-m87
       // region's own and is asserted in the browser (e2e/top-split.spec.ts and
       // running-block-shows-its-own-rows.spec.ts).
       expect(scrollback.terminalLiveInner.style.transform).not.toBe(onItsMintRow)
+      const placed = scrollback.terminalLiveInner.style.transform
+      for (const incompatible of [
+        { bufferInstance: '2' },
+        { cols: 40 },
+        { screenRevision: revision + 1 },
+      ]) {
+        client._fireBlockOutputStart({ ...refreshed, ...incompatible, row: 71 })
+        expect(scrollback.terminalLiveInner.style.transform).toBe(placed)
+      }
+      sessionOf(content).fireScreenFrame({ ...shrunk, revision: revision + 1 })
+      await flushDisplayFrame()
+      expect(scrollback.terminalLiveInner.style.transform).toBe('')
     } finally {
       teardown()
     }

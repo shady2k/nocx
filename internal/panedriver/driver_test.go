@@ -1218,3 +1218,48 @@ func TestSelectPlainPublishesBeforeAndAfterAdoptionAndFencesTheOldBinding(t *tes
 		t.Fatalf("adopted process: %+v", got)
 	}
 }
+
+// TestAdoptPlainSessionPublishesAReadoptedProcessAndRefusesAGuess is the
+// restart half of SelectPlain: a coordinator that re-adopted a shell across a
+// restart has no open order, so this is the only call that can make the pane's
+// connection observable at all (nocx-btsii).
+//
+// The refusal is the point of the second case. `plain` is a typed fact with a
+// closed set of reasons, and a live process does not say why it is the system's
+// ssh: with no recorded reason nothing may be published, or the renderer would
+// draw a cause this coordinator invented.
+func TestAdoptPlainSessionPublishesAReadoptedProcessAndRefusesAGuess(t *testing.T) {
+	d, out := newDriver(t)
+	if d.AdoptPlainSession("pane-1", "session-1", "instance-1", "") {
+		t.Fatal("a plain process with no recorded reason was adopted")
+	}
+	if len(out.all()) != 0 {
+		t.Fatalf("a refused adoption published %d snapshots", len(out.all()))
+	}
+	if !d.AdoptPlainSession("pane-1", "session-1", "instance-1", hostconn.PlainReasonSecurityKey) {
+		t.Fatal("the re-adopted system SSH process was refused")
+	}
+	got := out.last()
+	if got.PaneID != "pane-1" || got.SessionID != "session-1" || got.InstanceID != "instance-1" {
+		t.Fatalf("re-adopted process named %+v", got)
+	}
+	if got.Transport.State != "plain" || got.Transport.Reason != hostconn.PlainReasonSecurityKey ||
+		got.Quality != nil || got.Reconnect != nil || got.ShellFailure != nil ||
+		got.Helper.State != panedriver.HelperUnavailable || got.Helper.Reason != "plain-ssh" ||
+		got.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("re-adopted process claimed more than the process: %+v", got)
+	}
+	if got.ConnectionID == "" {
+		t.Fatal("re-adopted process has no connection id")
+	}
+	// THE SAME FACT TWICE IS ONE OBSERVATION WITH A NEWER EPOCH, never a second
+	// connection: a recovery that runs again must not renumber the pane's plain
+	// process out from under the panels that already know the id.
+	if !d.AdoptPlainSession("pane-1", "session-1", "instance-1", hostconn.PlainReasonSecurityKey) {
+		t.Fatal("the second adoption was refused")
+	}
+	again := out.last()
+	if again.Transport.Reason != hostconn.PlainReasonSecurityKey || again.ConnectionEpoch <= got.ConnectionEpoch {
+		t.Fatalf("second adoption = %+v, want a newer epoch of the same plain fact", again)
+	}
+}

@@ -283,6 +283,18 @@
   display: none;
 }
 
+/* A SHELL THAT EXISTS WITH NO CONNECTION OBSERVATION IS NOT A DIAL (nocx-btsii).
+   The backend publishes no observation, so the head has nothing to say and
+   draws nothing — a spinner here claimed a dial over a process that may be
+   signed in and drawing, and no observation ever arrived to take it back. The
+   absence is drawn as the absence, the way the corner mark draws nothing in
+   the healthy state.
+   An attribute rather than `hidden`, for the same reason `data-covered` is one:
+   the frame's own `display` is an author rule and `[hidden]` loses to it. */
+.ui-command-block-frame[data-variant='connection'][data-state='unreported'] {
+  display: none;
+}
+
 .ui-connection-head__line {
   flex: 1 1 auto;
   min-width: 0;

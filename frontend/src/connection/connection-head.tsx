@@ -63,8 +63,9 @@ type Tone = 'busy' | 'ok' | 'warn' | 'bad' | 'muted'
 interface HeadFacts {
   /** `starting` is the absence of an observation, not a connection state: the
    *  head is painted on the first frame but claims nothing until the backend
-   *  speaks. */
-  state: PaneConnection['transport']['state'] | 'starting'
+   *  speaks. `unreported` is the same absence over a shell that already EXISTS:
+   *  there is no dial to report, so the head draws nothing at all. */
+  state: PaneConnection['transport']['state'] | 'starting' | 'unreported'
   text: string
   tone: Tone
   busy: boolean
@@ -272,10 +273,26 @@ function factsFor(
   startedAt: number,
   now: number,
   offerEnds: number | null,
+  sessionBound: boolean,
 ): HeadFacts {
   if (observation === null) {
     // NOTHING TOLD, NOTHING CLAIMED (ADR-ba6xet1b): no stage and no clock
     // until the backend publishes its first observation.
+    //
+    // AND OVER A SHELL THAT EXISTS, NOTHING AT ALL (nocx-btsii). The spinner
+    // means "a dial is in progress", which is a statement about a connection
+    // nobody has described. A pane whose shell is already bound is not
+    // waiting for one — its process may be signed in and drawing while the
+    // connection fact is missing (a restore that could not name its
+    // destination, a binding refused, a process re-adopted from a record that
+    // never said why) — and a head that says Connecting there says it forever.
+    // The absence is drawn as the absence: the whole frame is hidden, exactly
+    // as the corner mark draws nothing in the healthy state. THIS INVENTS NO
+    // STATE: it withholds a claim, and the moment the backend speaks the head
+    // draws that answer instead.
+    if (sessionBound) {
+      return { state: 'unreported', text: '', tone: 'muted', busy: false, offer: null }
+    }
     return {
       state: 'starting',
       text: t('connection.connecting', 'Connecting'),
@@ -470,6 +487,12 @@ export interface ConnectionHeadDeps {
    *  offering a door that does not exist. The fold that turns it into that
    *  sentence is `withSavedConnection`, shared with the Git panel. */
   readonly profileId: string | null
+  /** Whether this pane already HOLDS a shell. It is the pane's own binding —
+   *  the session its attach answered — and not a connection fact, which is why
+   *  the backend does not publish it here. The head reads it for one thing
+   *  only: a shell with no observation is not a dial in progress, so no
+   *  spinner may claim one (nocx-btsii). Absent is "nothing is bound yet". */
+  readonly hasSession?: () => boolean
 }
 
 /**
@@ -552,10 +575,14 @@ export function mountConnectionHead(
       })
     const offer = deps.store.offer()
     const observed = observation()
+    const sessionBound = deps.hasSession?.() ?? false
     const base = withNote(
       observed === null
-        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null)
-        : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
+        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null, sessionBound)
+        : withAttempt(
+            factsFor(observed, startedAt, now(), offer?.endsShells ?? null, sessionBound),
+            observed,
+          ),
     )
     const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
     return base.state === 'plain' ? base : withAxis(base, axis)

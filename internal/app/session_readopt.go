@@ -40,6 +40,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -1243,6 +1244,33 @@ func (rp *readoptPass) readopt(
 			}
 		}
 	}
+	if err == nil && adopted && cfg.Kind == session.KindRemote && cfg.Remote == nil && cfg.AdoptedPlainSSH {
+		// A SYSTEM SSH PANE IS A CONNECTION TOO (nocx-btsii). Its transport is
+		// the person's own ssh process, which this coordinator did not dial and
+		// cannot name as one of ours — but the pane's connection fact is still
+		// the backend's to publish, and a restart has no open order to publish
+		// it: the process was forked by a coordinator that is gone. Left
+		// unpublished, the pane's head has no observation to draw and claims a
+		// dial over a shell that is signed in and drawing.
+		//
+		// THE REASON IS THE DURABLE ROUTE'S, never a guess: `plain` is a typed
+		// fact with a closed set of causes, and a process that is alive does not
+		// say why it is the system's ssh. A row written before the cause was
+		// recorded answers empty, and then nothing is published — the honest
+		// absence rather than an invented cause.
+		if binder, ok := rp.local.(interface {
+			readoptPlainSession(context.Context, session.Config, session.Session, content.SessionRoute) error
+		}); ok {
+			var route content.SessionRoute
+			if p.Route != nil {
+				route = *p.Route
+			}
+			if bindErr := binder.readoptPlainSession(ctx, cfg, adoptedSession, route); bindErr != nil {
+				nocxlog.From(ctx).Warn("re-adopted system ssh pane could not publish its connection; the shell remains available",
+					"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
+			}
+		}
+	}
 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
 		// Inventory alone says only that the helper still holds the session.
 		// The stale notice is cleared after the retained lifecycle window has
@@ -1298,6 +1326,27 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 		onBound(target, binding.generation)
 	}
 	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
+	return nil
+}
+
+// readoptPlainSession republishes the process fact of a pane whose shell is the
+// person's own ssh, taken back across a restart (nocx-btsii).
+//
+// IT IS THE READOPT HALF OF SelectPlain. The open path selects the plain route
+// under the order's generation; here there is no order, only a process the
+// daemon kept. The reason travels with the durable route because it is the only
+// place that recorded it — this coordinator never resolved the destination.
+func (o *localHelperOpener) readoptPlainSession(_ context.Context, cfg session.Config, sess session.Session, route content.SessionRoute) error {
+	driver := o.paneConnections()
+	if driver == nil || cfg.PaneID == "" {
+		return nil
+	}
+	if route.PlainReason == "" {
+		return errors.New("the binding records no reason this pane runs on system ssh")
+	}
+	if !driver.AdoptPlainSession(cfg.PaneID, string(sess.ID()), string(sess.Identity().InstanceID), hostconn.PlainReason(route.PlainReason)) {
+		return errors.New("the pane driver refused the re-adopted system ssh process")
+	}
 	return nil
 }
 

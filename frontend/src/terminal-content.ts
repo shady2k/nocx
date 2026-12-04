@@ -4032,6 +4032,11 @@ export class TerminalContent extends BasePaneContent {
     this._connectionHead = mountConnectionHead(target, {
       store: this._connectionStore,
       ...(command === undefined ? {} : { command }),
+      // WHETHER THIS PANE HOLDS A SHELL, asked at paint time (nocx-btsii). A
+      // pane with a session and no connection observation shows nothing rather
+      // than a "Connecting" nobody will ever settle; the store keeps drawing
+      // the backend's answer the moment one arrives.
+      hasSession: () => this.session !== null,
       onReconnect: () => void this.reconnectFromHead(),
       onOpenPlain: (paneId, epoch) => void this.openPlainFromHead(paneId, epoch),
       // The axis action is the backend's offer; this layer only presses it

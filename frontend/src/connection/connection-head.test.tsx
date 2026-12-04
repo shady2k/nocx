@@ -63,6 +63,7 @@ interface MountOpts {
   onRefreshHelper?: (paneId: string, connectionEpoch: number) => void
   onHostSettings?: () => void
   profileId?: string | null
+  hasSession?: () => boolean
 }
 
 function mount(onReconnect = vi.fn(), opts: MountOpts = {}): void {
@@ -77,6 +78,7 @@ function mount(onReconnect = vi.fn(), opts: MountOpts = {}): void {
     onRefreshHelper: opts.onRefreshHelper ?? vi.fn(),
     onHostSettings: opts.onHostSettings ?? vi.fn(),
     profileId: opts.profileId === undefined ? 'profile-1' : opts.profileId,
+    ...(opts.hasSession === undefined ? {} : { hasSession: opts.hasSession }),
   })
 }
 
@@ -108,6 +110,17 @@ describe('the connection head', () => {
     expect(
       target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-stage'),
     ).toBeNull()
+  })
+
+  it('claims nothing when the pane already holds a shell and no observation has arrived', () => {
+    // THE ETERNAL CONNECTING (nocx-btsii). A shell the pane is attached to is
+    // not a dial: with no observation, the head has nothing to say and must
+    // not say "Connecting" forever. The absence is drawn as the absence.
+    mount(vi.fn(), { hasSession: () => true })
+    const head = target.querySelector('[data-testid="connection-head"]')
+    expect(head?.getAttribute('data-state')).toBe('unreported')
+    expect(line()).toBe('')
+    expect(target.querySelector('.ui-spinner')).toBeNull()
   })
 
   it('names the stage and ticks the clock locally', () => {

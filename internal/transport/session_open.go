@@ -735,6 +735,12 @@ func SessionRouteOf(cfg session.Config) *content.SessionRoute {
 	}
 	route := &content.SessionRoute{Host: cfg.Host, ProfileID: cfg.ProfileID}
 	if plain := cfg.PlainSSH; plain != nil {
+		// WHY SYSTEM SSH OWNS THIS PANE travels with the route (nocx-btsii).
+		// The pane's `plain` observation states this reason, and the coordinator
+		// that re-adopts the process after a restart is a different one: without
+		// the record it could only publish a reason it invented, which AD-1's
+		// typed fact does not admit.
+		route.PlainReason = cfg.PlainSSHReason
 		// The live session keeps the alias. A profile's pane records the
 		// address OpenSSH used for a new open after profile deletion.
 		route.Port, route.User = plain.Port, plain.User

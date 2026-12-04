@@ -710,8 +710,56 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 			return false
 		}
 	}
+	c := d.bindPlainLocked(b, reason)
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+// AdoptPlainSession binds a pane to the SYSTEM SSH PROCESS its shell is, for a
+// coordinator that re-adopted that shell across a restart (nocx-btsii).
+//
+// THE COLD START IS WHY IT EXISTS. An ordinary open runs an order that selects
+// the plain route and selects it again on a retry (SelectPlain), so the pane
+// has a generation the selection is fenced against. A restart has no order: the
+// session's process was forked by a coordinator that is gone, and the surviving
+// shell is the whole of what is known. Without this call that pane's connection
+// is never observed at all — its head claims a dial forever over a process that
+// is signed in and drawing.
+//
+// IT REPEATS WHAT AN OPEN PROVES, NEVER MORE. The process fact, the reason the
+// durable route recorded, and the session the adoption named; no Connected, no
+// helper axis but the one a plain connection has. It is the same body SelectPlain
+// uses, so the two cannot describe one pane's plain connection differently.
+func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason hostconn.PlainReason) bool {
+	if d == nil || paneID == "" || sessionID == "" || reason == "" {
+		return false
+	}
+	d.mu.Lock()
+	b := d.panes[paneID]
+	if b == nil {
+		b = &binding{paneID: paneID}
+		b.ctx, b.cancel = context.WithCancel(context.Background())
+		d.panes[paneID] = b
+	}
+	c := d.bindPlainLocked(b, reason)
+	b.sessionID = sessionID
+	if instanceID != "" && d.instance == "" {
+		d.instance = instanceID
+	}
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+// bindPlainLocked moves one pane onto its own process connection and answers
+// the connection it is now bound to. One body, two callers: an open's selection
+// and a restart's adoption are the same fact about the same pane.
+func (d *Driver) bindPlainLocked(b *binding, reason hostconn.PlainReason) *connection {
 	if old := d.conns[b.connectionID]; old != nil {
-		delete(old.panes, paneID)
+		delete(old.panes, b.paneID)
 		if len(old.panes) == 0 {
 			delete(d.conns, b.connectionID)
 		}
@@ -721,7 +769,9 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 		b.orderCancel = nil
 	}
 	d.stopRetryLocked(b)
-	b.connectionID = plainConnectionID(generation)
+	// The id names the generation this selection replaced, exactly as an
+	// ordinary selection does.
+	b.connectionID = plainConnectionID(b.generation)
 	d.nextGeneration++
 	b.generation = d.nextGeneration
 	b.sessionID = ""
@@ -734,13 +784,10 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 	c := &connection{
 		transport: Transport{State: "plain", Reason: reason},
 		helper:    Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone},
-		panes:     map[string]struct{}{paneID: {}},
+		panes:     map[string]struct{}{b.paneID: {}},
 	}
 	d.conns[b.connectionID] = c
-	snap := d.snapshotLocked(paneID, b, c)
-	d.mu.Unlock()
-	d.emit(snap)
-	return true
+	return c
 }
 
 func plainConnectionID(replaced uint64) string {

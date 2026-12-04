@@ -541,3 +541,44 @@ test('a revision with no recording is refused, never read from a later state', (
     /no recording for .*: the store never recorded that revision/,
   )
 })
+
+test('a clone with no store names the missing recording and the recovery that works (nocx-ce1og)', (t) => {
+  // CI: the store import succeeded and the ref was fetched, but the pull
+  // request's head was committed where no tracker is connected, so the ref
+  // holds no recording of it. "run connect first" would send the reader to a
+  // step that already passed, and "record that revision from a connected
+  // copy" to a command that refuses as soon as the branch has moved on.
+  const fixture = trackerCheckout(t, { published: true })
+  execFileSync(
+    'git',
+    ['-C', fixture.code, 'commit', '--allow-empty', '-qm', 'chore: unrecorded (nocx-a)'],
+    { encoding: 'utf8' },
+  )
+  const unrecorded = execFileSync('git', ['-C', fixture.code, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim()
+  const empty = join(fixture.stateDir)
+  rmSync(empty, { recursive: true, force: true })
+  assert.throws(
+    () => inCheckout(fixture, empty, () => readExport(unrecorded)),
+    (error) => {
+      assert.match(error.message, /there is no store at/)
+      assert.ok(
+        error.message.includes(`refs/tracker/state holds no recording of ${unrecorded}`),
+        error.message,
+      )
+      // The recovery offered has to be one that can work. A record run writes
+      // only its own checkout's HEAD, and this revision's state was never
+      // captured, so the way back is a fresh revision whose hook records it -
+      // never a command that refuses on the next machine.
+      assert.ok(error.message.includes('make a new commit (or amend this one)'), error.message)
+      assert.ok(
+        error.message.includes(`sync, if another machine has already recorded ${unrecorded}`),
+        error.message,
+      )
+      assert.ok(!error.message.includes('record --recipe'), error.message)
+      assert.ok(!error.message.includes('record --revision'), error.message)
+      return true
+    },
+  )
+})

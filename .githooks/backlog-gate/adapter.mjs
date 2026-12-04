@@ -243,7 +243,24 @@ function trackerExport(at) {
     }
     if (body === null) {
       body = publishedExport(repo, revision)
-      if (body === null) throw failed
+      if (body === null) {
+        // The store's refusal alone misleads in CI: with no store it says
+        // "run connect first", which a read-only clone cannot do, while the
+        // import step before it reported success. What is missing there is
+        // the revision's recording on the published ref, so say that too -
+        // and say the recovery that exists. A record run writes a revision's
+        // state only while that revision is its own checkout's HEAD, which
+        // tracker-sync refuses for any other because a state standing later
+        // is not what that revision had; so "record this revision from a
+        // connected copy" is advice that refuses the moment the branch has
+        // moved on, and names a step the revision itself never had.
+        throw new Error(
+          `${failed.message}\n` +
+            `refs/tracker/state holds no recording of ${revision} either: that revision was never recorded where this clone can read it. ` +
+            `A recording is written once, when a checkout with a tracker connected cuts or lands a revision, and it is the one state that revision will ever have; a state standing later is not written as it, so a revision whose state was never captured cannot be given one afterwards. ` +
+            `Recover it in a checkout with a tracker connected: make a new commit (or amend this one) so a fresh revision can be recorded, and push that revision; or sync, if another machine has already recorded ${revision}.`,
+        )
+      }
     }
   } else {
     // :0 has no code revision recording. The staged gate compares the active

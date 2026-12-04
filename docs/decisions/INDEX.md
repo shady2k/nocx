@@ -254,6 +254,7 @@ was left alone.
 | 96sxxacd | 2026-12-02 | [The Ask composer can start a new chat](96sxxacd-the-ask-composer-can-start-a-new-chat.md) | Accepted (nocx-hgywu, nocx-p5jg9; amends model pinning in ADR-4khgzeyp §7 and ADR-anntnxdj decision 8) |
 | tj4hr433 | 2026-12-03 | [Tabby credentials follow the profile publication](tj4hr433-tabby-credentials-follow-the-profile-publication.md) | Proposed (ALX-2562, nocx-o2ubr) |
 | h2r2thr7 | 2026-12-03 | [pi's readiness is the RPC catalogue it already answered](h2r2thr7-pi-readiness-is-the-rpc-catalogue-it-already-answered.md) | Accepted (ALX-2605, `nocx-js5iq`; supersedes the `pi auth check` acceptance in `nocx-sv2jb`) |
+| e6g0r2jv | 2026-12-04 | [A native window drop is carried on the discovery socket](e6g0r2jv-a-native-window-drop-is-carried-on-the-discovery-socket.md) | Accepted (2026-12-04, `nocx-4qlbd`, ALX-2709; protocol 68 → 69) |
 | kct3t8h6 | 2026-12-04 | [A stamped build change takes over the coordinator](kct3t8h6-a-stamped-build-change-takes-over-the-coordinator.md) | Accepted (`nocx-tco`) |
 | rmmkybsg | 2026-12-04 | [A restored SSH tab waits on a direct LAN dial](rmmkybsg-a-restored-ssh-tab-waits-on-a-direct-lan-dial.md) | Proposed (nocx-iy5py, ALX-2650) |
 

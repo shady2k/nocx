@@ -1463,6 +1463,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'files.nomatch.title': 'No files match',
   'files.clearFilter': 'Clear filter',
   'files.aria': 'Files',
+  'files.nativeDrop.refused': 'Could not use the dropped files.',
+  'files.nativeDrop.partial': 'Some dropped files could not be used.',
   'files.unknownFolder': 'nocx does not know which folder this panel is showing yet.',
   'files.refresh.title': 'Refresh files',
   'files.more.title': 'More file actions',

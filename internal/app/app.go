@@ -258,11 +258,12 @@ type App struct {
 
 	// UploadSources is the mint for upload SOURCE tickets (design R2): a
 	// file that lives on THIS machine is named to the renderer by an opaque
-	// backend-minted id, never by a path. Exported for the same reason
-	// UIState is — the two gestures that mint one (the native picker and a
-	// drop on the window) only exist where a Wails context does, which is
-	// main.go. A host with no Wails never mints, and dialog.openFileForUpload
-	// then reports itself unavailable.
+	// backend-minted id, never by a path. Exported for the two callers that
+	// mint: the native picker adapter a client host reaches, and the window
+	// drop the discovery socket delivers (nocx-4qlbd) — both of which used
+	// to be main.go's, back when the window was the backend. A host with no
+	// Wails never mints, and dialog.openFileForUpload then reports itself
+	// unavailable.
 	UploadSources *transport.SourceTicketStore
 
 	// UIState owns what the app must remember without being asked

@@ -1,0 +1,2 @@
+# Preserve upstream whitespace and blank context lines in the Wails patch.
+scripts/wails-native-drop/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

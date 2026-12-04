@@ -11,6 +11,7 @@ import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
 import { t } from './i18n/locale-model'
 import { hasWailsWebview, installBrowserTransport } from './wails-runtime'
+import { installNativeFileDrop } from './files/native-drop'
 import { WSClient } from './ipc'
 import { createDesktopEndpointProvider } from './endpoint-desktop'
 import { LayoutStore } from './layout/layout-store'
@@ -1000,6 +1001,7 @@ function main(): void {
   // the method, which a class instance always does — and so were handed in
   // on builds where `dialog.*` answers -32601.
   const nativeRuntime = hasWailsWebview()
+  if (nativeRuntime) installNativeFileDrop()
   const pickers = nativePickers(dialogClient, nativeRuntime)
   registerApiSurface(
     registry,

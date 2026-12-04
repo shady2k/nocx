@@ -157,6 +157,12 @@ func run(logger *slog.Logger) error {
 		Dir:     coordinator.RuntimeDir(paths),
 		Build:   coordinator.Build{Version: version.Version, Commit: version.Commit, BuiltAt: version.Date},
 		Backend: backend{ws: a.Transport},
+		// THE WINDOW'S DROPPED FILES ARE MINTED HERE (nocx-4qlbd). The
+		// window process is the only party that ever sees a native drop's absolute
+		// paths, and it hands them over on this socket; the daemon turns them into
+		// source tickets with the transport's own store, so the gesture lands on
+		// the one mint instead of a second one beside it.
+		Dropper: a.UploadSources,
 		Peers:   coordinator.SystemPeerCredentials{},
 		Owner:   coordinator.SystemPathOwner{},
 		SelfUID: coordinator.SelfUID(),

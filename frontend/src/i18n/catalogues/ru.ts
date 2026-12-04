@@ -1679,6 +1679,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'files.nomatch.desc': 'Открытые папки ищутся целиком, неоткрытые — нет.',
   'files.clearFilter': 'Сбросить фильтр',
   'files.aria': 'Файлы',
+  'files.nativeDrop.refused': 'Не удалось использовать перетащенные файлы.',
+  'files.nativeDrop.partial': 'Часть перетащенных файлов не удалось использовать.',
   'files.unknownFolder': 'nocx ещё не знает, какую папку показывает эта панель.',
   'files.refresh.title': 'Обновить файлы',
   'files.more.title': 'Ещё действия с файлами',

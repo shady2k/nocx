@@ -50,6 +50,7 @@ package transport
 // on, is the opposite motion and there is no wire field that takes it back.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -59,6 +60,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shady2k/nocx/internal/filedrop"
 	"github.com/shady2k/nocx/internal/session"
 )
 
@@ -144,21 +146,21 @@ const (
 	// maxSourceTickets bounds the map. A multi-file drop is the largest
 	// legitimate burst, and 256 is far above any drop a person makes by
 	// hand while still being a bound.
-	maxSourceTickets = 256
+	maxSourceTickets = filedrop.MaxFiles
 	// sourceTicketBytes is the ticket's entropy: 128 bits, the floor D4
 	// sets for both tickets.
 	sourceTicketBytes = 16
 	// dropSessionAttr is the attribute the drop target carries to say which
 	// tab it is. Wails delivers every attribute of the element that carries
 	// data-file-drop-target; this is the one we read.
-	dropSessionAttr = "data-session-id"
+	dropSessionAttr = filedrop.SessionAttr
 	// dropTargetAttr is that element's own attribute, and it carries a NAME
 	// rather than being a bare marker. It is what separates two surfaces
 	// that legitimately share a session: the terminal pane of a local tab
 	// and the API workbench's import ask both name that tab, and without a
 	// target name one drop reaches both — whichever acts first wins, which
 	// is not a rule anybody wrote down.
-	dropTargetAttr = "data-file-drop-target"
+	dropTargetAttr = filedrop.TargetAttr
 )
 
 // Refusals, worded without the path (see the file comment). The caller
@@ -167,6 +169,7 @@ var (
 	errSourceNotAbsolute = errors.New("the chosen file must be named by an absolute path")
 	errSourceUnreadable  = errors.New("the chosen file cannot be read")
 	errSourceNotRegular  = errors.New("only a regular file can be uploaded")
+	errSourceStoreClosed = errors.New("the upload source store is closed")
 	errSourceStoreFull   = errors.New("too many files are waiting to be uploaded")
 	errDropNamesNoTab    = errors.New("the drop target does not name a session")
 	errDropNamesNoTarget = errors.New("the drop target does not name itself")
@@ -217,9 +220,12 @@ func (e *sourceTicketEntry) close() { _ = e.file.Close() }
 // and shared by the two mint sites; the transport reaches it through the
 // dialog seam, and the window drop calls Dropped directly.
 type SourceTicketStore struct {
-	mu      sync.Mutex
-	entries map[string]*sourceTicketEntry
-	emit    DropHost
+	publishMu sync.Mutex
+	mu        sync.Mutex
+	entries   map[string]*sourceTicketEntry
+	closed    bool
+	emit      DropHost
+	open      func(string) (*os.File, error)
 	// now is the clock, injectable so the TTL can be tested as an interval
 	// rather than by sleeping.
 	now func() time.Time
@@ -232,6 +238,7 @@ func NewSourceTicketStore(emit DropHost) *SourceTicketStore {
 	return &SourceTicketStore{
 		entries: make(map[string]*sourceTicketEntry),
 		emit:    emit,
+		open:    os.Open,
 		now:     time.Now,
 	}
 }
@@ -254,15 +261,15 @@ func NewSourceTicketStore(emit DropHost) *SourceTicketStore {
 // that safe is not the binding but the claim: one-shot, TTL-bounded, and
 // answered only to a connection that owns the destination binding, which is
 // re-checked by Registry.Acquire on the same call.
-func (s *SourceTicketStore) Mint(path string) (SourcePick, error) {
-	return s.mint(path, "")
+func (s *SourceTicketStore) Mint(ctx context.Context, path string) (SourcePick, error) {
+	return s.mint(ctx, path, "")
 }
 
 // mint records a file a human just chose and returns what the renderer may
 // know about it. The path is absolute and comes from the platform picker or
 // the window drop — never from the wire. sid is the tab the file was
 // dropped on, empty for the picker.
-func (s *SourceTicketStore) mint(path string, sid session.ID) (SourcePick, error) {
+func (s *SourceTicketStore) mint(ctx context.Context, path string, sid session.ID) (SourcePick, error) {
 	if !filepath.IsAbs(path) {
 		return SourcePick{}, errSourceNotAbsolute
 	}
@@ -277,12 +284,14 @@ func (s *SourceTicketStore) mint(path string, sid session.ID) (SourcePick, error
 	if _, err := describeSource(path); err != nil {
 		return SourcePick{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return SourcePick{}, err
+	}
 
 	// Open before taking the lock: the filesystem call is the slow part and
 	// it needs nothing the lock guards.
-	// #nosec G304 — path came from the platform picker or the window drop,
-	// never from the wire; that is the whole of R2.
-	f, err := os.Open(path) //nolint:gosec // see above
+	// The platform picker or the native window supplies the path (R2).
+	f, err := s.open(path)
 	if err != nil {
 		return SourcePick{}, errSourceUnreadable
 	}
@@ -303,6 +312,14 @@ func (s *SourceTicketStore) mint(path string, sid session.ID) (SourcePick, error
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		_ = f.Close()
+		return SourcePick{}, err
+	}
+	if s.closed {
+		_ = f.Close()
+		return SourcePick{}, errSourceStoreClosed
+	}
 	s.evictExpiredLocked()
 	if len(s.entries) >= maxSourceTickets {
 		_ = f.Close()
@@ -417,7 +434,10 @@ func (s *SourceTicketStore) evictExpiredLocked() {
 // expiry, and the server going away — and it exists so a stopped server
 // leaves no descriptor behind for a gesture nobody will ever finish.
 func (s *SourceTicketStore) Close() {
+	s.publishMu.Lock()
 	s.mu.Lock()
+	s.closed = true
+	s.publishMu.Unlock()
 	defer s.mu.Unlock()
 	for k, e := range s.entries {
 		delete(s.entries, k)
@@ -453,7 +473,7 @@ func (s *SourceTicketStore) Close() {
 // attached renderer leaves the store exactly as it found it, because a
 // ticket nobody is told about is a live credential waiting out its TTL for
 // no reason.
-func (s *SourceTicketStore) Dropped(filenames []string, attrs map[string]string) error {
+func (s *SourceTicketStore) Dropped(ctx context.Context, filenames []string, attrs map[string]string) error {
 	sessionID := attrs[dropSessionAttr]
 	if sessionID == "" {
 		return errDropNamesNoTab
@@ -489,15 +509,24 @@ func (s *SourceTicketStore) Dropped(filenames []string, attrs map[string]string)
 	}
 
 	picks := make([]SourcePick, 0, len(filenames))
+	delivered := false
+	defer func() {
+		if !delivered {
+			s.forget(picks)
+		}
+	}()
 	refused := 0
 	var firstErr error
 	for _, name := range filenames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var pick SourcePick
 		var err error
 		if kind == session.KindLocal {
 			pick, err = describeSource(name)
 		} else {
-			pick, err = s.mint(name, session.ID(sessionID))
+			pick, err = s.mint(ctx, name, session.ID(sessionID))
 		}
 		if err != nil {
 			refused++
@@ -512,18 +541,32 @@ func (s *SourceTicketStore) Dropped(filenames []string, attrs map[string]string)
 	if len(picks) == 0 {
 		return fmt.Errorf("none of the %d dropped files could be read: %w", len(filenames), firstErr)
 	}
-	if err := s.emit.EmitFilesDropped(sessionID, target, picks); err != nil {
-		// Undelivered tickets are live credentials nobody can use. Take
-		// them back rather than leaving them to time out.
-		s.forget(picks)
+	if err := s.publishDrop(ctx, sessionID, target, picks); err != nil {
 		return err
 	}
+	delivered = true
 	if refused > 0 {
-		// A silent skip reads as "all of them arrived". The caller logs
-		// this; the renderer sees the files that did make it.
-		return fmt.Errorf("%d of %d dropped files could not be read: %w", refused, len(filenames), firstErr)
+		return filedrop.ErrPartial
 	}
 	return nil
+}
+
+// publishDrop orders admission to the nonblocking renderer queue against
+// closing the store. A host callback can read tickets through the store's
+// own lock while admission is in progress.
+func (s *SourceTicketStore) publishDrop(ctx context.Context, sessionID, target string, picks []SourcePick) error {
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return errSourceStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.emit.EmitFilesDropped(sessionID, target, picks)
 }
 
 // forget drops tickets that were minted for a delivery that did not happen.

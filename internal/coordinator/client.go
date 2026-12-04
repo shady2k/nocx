@@ -11,6 +11,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/shady2k/nocx/internal/filedrop"
 )
 
 // The client half of the discovery socket: what a launcher uses to learn
@@ -144,16 +146,9 @@ func (c *Client) Hello(ctx context.Context) (Sighting, error) {
 	if err != nil {
 		return Sighting{}, err
 	}
-	defer func() {
-		if cerr := conn.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
-			c.cfg.Logger.Debug("coordinator: closing the discovery connection", "error", cerr)
-		}
-	}()
+	defer c.close(conn)
 
-	deadline := time.Now().Add(exchangeDeadline)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
+	deadline := c.deadline(ctx)
 	if dlErr := conn.SetDeadline(deadline); dlErr != nil {
 		return Sighting{}, fmt.Errorf("coordinator: set deadline on %s: %w", c.cfg.Socket, dlErr)
 	}
@@ -163,31 +158,9 @@ func (c *Client) Hello(ctx context.Context) (Sighting, error) {
 	// to name the process that gave it.
 	pid := peerPIDOf(conn)
 
-	req := Request{Type: RequestHello, Client: &c.cfg.Self}
-	line, err := json.Marshal(req)
+	resp, err := c.exchange(conn, Request{Type: RequestHello, Client: &c.cfg.Self})
 	if err != nil {
-		return Sighting{}, fmt.Errorf("coordinator: encoding the hello: %w", err)
-	}
-	if _, wErr := conn.Write(append(line, '\n')); wErr != nil {
-		return Sighting{}, fmt.Errorf("coordinator: writing the hello to %s: %w", c.cfg.Socket, wErr)
-	}
-
-	answer, err := bufio.NewReader(conn).ReadBytes('\n')
-	if len(answer) == 0 {
-		if err == nil {
-			err = errors.New("empty answer")
-		}
-		return Sighting{}, fmt.Errorf("coordinator: reading the answer from %s: %w", c.cfg.Socket, err)
-	}
-	var resp Response
-	if err := json.Unmarshal(answer, &resp); err != nil {
-		// The bytes are NOT logged: a daemon that got its framing wrong
-		// may have put half a token in them.
-		return Sighting{}, fmt.Errorf("coordinator: the answer from %s is not newline-delimited JSON: %w",
-			c.cfg.Socket, err)
-	}
-	if resp.Error != "" {
-		return Sighting{}, fmt.Errorf("%w: %s", ErrRefused, resp.Error)
+		return Sighting{}, err
 	}
 	if resp.Hello == nil {
 		// Neither a payload nor a reason. Reading this as an empty hello
@@ -205,6 +178,89 @@ func (c *Client) Hello(ctx context.Context) (Sighting, error) {
 		"wsAddress", resp.Hello.WSAddress,
 	)
 	return Sighting{Hello: *resp.Hello, PID: pid}, nil
+}
+
+// Drop hands one native window drop to the daemon: the absolute paths the
+// platform gave the window, and the attributes of the element they landed on.
+//
+// It answers nothing: the daemon resolves the destination and emits the
+// `files.dropped` notification to the tab's renderer itself (design R2), so
+// the window learns only whether the daemon took the gesture. A refusal is
+// the store's own sentence — no path in it — and it is what a drop on a stale
+// tab, an unreadable file or a daemon that cannot mint anything looks like.
+//
+// No connection is kept: a drop is a gesture, and there is one per hand
+// movement, not a stream.
+func (c *Client) Drop(ctx context.Context, paths []string, attrs map[string]string) error {
+	conn, err := c.cfg.Dialer.Dial(ctx, c.cfg.Socket)
+	if err != nil {
+		return err
+	}
+	defer c.close(conn)
+
+	if dlErr := conn.SetDeadline(c.deadline(ctx)); dlErr != nil {
+		return fmt.Errorf("coordinator: set deadline on %s: %w", c.cfg.Socket, dlErr)
+	}
+	_, err = c.exchange(conn, Request{
+		Type:   RequestDrop,
+		Client: &c.cfg.Self,
+		Drop:   &DropRequest{Paths: paths, Attrs: attrs},
+	})
+	return err
+}
+
+// exchange writes one request and reads one answer on a connection whose
+// deadline the caller has already set. It is the ONE place this client frames
+// a line, so hello and drop cannot drift apart in how they say things —
+// they differ in the payload they carry and in what they read back.
+func (c *Client) exchange(conn net.Conn, req Request) (Response, error) {
+	line, err := json.Marshal(req)
+	if err != nil {
+		return Response{}, fmt.Errorf("coordinator: encoding the %s request: %w", req.Type, err)
+	}
+	if _, wErr := conn.Write(append(line, '\n')); wErr != nil {
+		return Response{}, fmt.Errorf("coordinator: writing the %s request to %s: %w", req.Type, c.cfg.Socket, wErr)
+	}
+
+	answer, err := bufio.NewReader(conn).ReadBytes('\n')
+	if len(answer) == 0 {
+		if err == nil {
+			err = errors.New("empty answer")
+		}
+		return Response{}, fmt.Errorf("coordinator: reading the answer from %s: %w", c.cfg.Socket, err)
+	}
+	var resp Response
+	if unmarshalErr := json.Unmarshal(answer, &resp); unmarshalErr != nil {
+		// The bytes are NOT logged: a daemon that got its framing wrong
+		// may have put half a token in them.
+		return Response{}, fmt.Errorf("coordinator: the answer from %s is not newline-delimited JSON: %w",
+			c.cfg.Socket, unmarshalErr)
+	}
+	if req.Type == RequestDrop && resp.Error == filedrop.ErrPartial.Error() {
+		return Response{}, filedrop.ErrPartial
+	}
+	if resp.Error != "" {
+		return Response{}, fmt.Errorf("%w: %s", ErrRefused, resp.Error)
+	}
+	return resp, nil
+}
+
+// deadline is when one exchange gives up: the client's own bound, pulled in
+// by the caller's context when that is sooner.
+func (c *Client) deadline(ctx context.Context) time.Time {
+	deadline := time.Now().Add(exchangeDeadline)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	return deadline
+}
+
+// close closes a discovery connection, reporting a failure nobody acts on at
+// debug level rather than losing it.
+func (c *Client) close(conn net.Conn) {
+	if cerr := conn.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
+		c.cfg.Logger.Debug("coordinator: closing the discovery connection", "error", cerr)
+	}
 }
 
 // peerPIDOf reports the pid the kernel stamped on conn at connect time, or

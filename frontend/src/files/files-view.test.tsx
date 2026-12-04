@@ -293,9 +293,12 @@ describe('files sidebar view', () => {
 
   it('the no-files empty state reads through the catalogue under ru (stage 3e)', async () => {
     setActiveLocale('ru')
-    const services = fakeServices()
-    const { panel, setActiveOrigin } = await mountApp(services)
-    setActiveOrigin(null)
+    const bar = document.createElement('div')
+    const panel = document.createElement('div')
+    document.body.append(bar, panel)
+    const activeOrigin = () => null
+    const view = createFilesView({ services: fakeServices(), activeOrigin })
+    liveHandles.push(mountSidebar(bar, panel, [view], [], undefined, () => null, activeOrigin))
     await vi.waitFor(() => expect(panel.textContent).toContain('Нет файлов для показа'))
     expect(panel.textContent).not.toContain('No files to show')
     // The header action's aria-label is attribute text, not rendered text.
@@ -1368,6 +1371,31 @@ describe('uploading from the panel', () => {
       name: 'notes.txt',
       size: 5,
     })
+  })
+
+  it('uploads a native drop on Files to the shown folder, through the existing upload flow', async () => {
+    const app = await mountOnRemote({ native: () => true })
+    app.services.nextResult = [{ transferId: 't1' }]
+    const panel = app.panel.querySelector<HTMLElement>('[data-testid="files-panel"]')
+    expect(panel?.dataset.fileDropTarget).toBe('files')
+    expect(panel?.dataset.sessionId).toBe(SSH_ORIGIN.sessionId)
+    const sources = [{ sourceTicket: 'dropped-ticket', name: 'notes.txt', size: 5 }]
+    app.services.emitDropped({ sessionId: LOCAL_ORIGIN.sessionId, target: 'files', sources })
+    app.services.emitDropped({ sessionId: SSH_ORIGIN.sessionId, target: 'terminal', sources })
+    app.services.emitDropped({ sessionId: SSH_ORIGIN.sessionId, target: 'files', sources })
+
+    await vi.waitFor(() =>
+      expect(app.services.uploads).toEqual([
+        {
+          bindingId: 'b1',
+          destDir: '/srv',
+          name: 'notes.txt',
+          size: 5,
+          sourceTicket: 'dropped-ticket',
+        },
+      ]),
+    )
+    expect(app.services.bodies).toEqual([])
   })
 
   it('draws no transfer rows at all — the operations indicator owns that list', async () => {

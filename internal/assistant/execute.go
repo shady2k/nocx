@@ -1207,7 +1207,12 @@ func executeRun(ctx context.Context, runner *agenttools.Runner, requester Render
 	// in the result (nocx-6dzxq). Nothing here compares it to anything —
 	// there is exactly one clamp, and it is not in this package.
 	ctx = WithRunQuietBound(ctx, secondsToDuration(p.QuietSeconds))
-	body, err := requester.RequestRun(ctx, sessionID, p.Command)
+	// WHAT THE RENDERER IS ASKED TO SUBMIT (ALX-2867): the model's own text,
+	// with git's pager turned off for this one execution. The refusal of a
+	// command an agent cannot carry is NOT here — it is the kernel's first
+	// PreCall (unsupportedInteraction), so no request of any kind can be made
+	// for one, and this function never has to decide it twice.
+	body, err := requester.RequestRun(ctx, sessionID, runCommandForRenderer(parseCanonicalInvocation(p.Command), p.Command))
 	if err != nil {
 		var leaseErr *RunLeaseError
 		if errors.As(err, &leaseErr) && caused != nil && leaseErr.EntryID != "" {

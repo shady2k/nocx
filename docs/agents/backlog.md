@@ -60,8 +60,10 @@ bug.
   lives in its bead's body.
 - **Document resources:** the plugin's `templates/` and `documents.md`, by the plugin's
   path; nothing is copied in until the document gate is installed.
-- **Workflow ownership:** `br` owns task status. `beads-superpowers` is kept for its process
-  skills only (AGENTS.md, "This file wins over a skill"). ADRs are the decision records.
+- **Workflow ownership:** `br` owns task status, and the skills come from `shady2k-skills`
+  (AGENTS.md, "This file wins over a skill"); a legacy `beads-superpowers` install is
+  disabled, because its `SessionStart` hook calls the retired `bd`. ADRs are the decision
+  records.
 - **Architecture and explorations:** `docs/architecture.md`; explorations are not retained
   as documents unless asked.
 - **Glossary and decisions:** AGENTS.md is the `CONTEXT.md`; decisions are ADRs in

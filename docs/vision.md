@@ -51,9 +51,10 @@ not kept current (`nocx-mqav`, closed won't-do): read them as the original strat
 and this section plus the two commands for what is actually true today.
 
 **If you are an agent**, [AGENTS.md](../AGENTS.md#what-to-work-on-next) is binding on how to
-pick work. Short version: `br ready --unassigned`, take the top, claim it. Do not
-widen the query to find something more interesting — everything it hides is hidden on
-purpose.
+pick work, and choosing and claiming it is the `take-task` skill's job: `br ready` is how you
+look at the queue, not a list to take the top of, because it can return a parent whose
+children are still open. Do not widen the query to find something more interesting —
+everything it hides is hidden on purpose.
 
 ## 1. One-line positioning
 

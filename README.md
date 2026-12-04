@@ -204,9 +204,8 @@ curl -fsSL "https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/
 `nix-ld` is no longer needed. Add **`minisign`** and **`sqlite3`** from nixpkgs
 while you are there:
 the first verifies `br`'s release signatures, the second is how you look at the
-database when `br doctor` disagrees with you. The `beads-superpowers` plugin
-installs via `claude` — see
-[Agent tooling](#agent-tooling).
+database when `br doctor` disagrees with you. The skills this repository works
+through install per agent — see [Agent tooling](#agent-tooling).
 
 ## Getting started
 
@@ -442,17 +441,18 @@ The executable backlog lives in beads, outside the code branches on
 `refs/tracker/state`:
 
 ```bash
-br ready                     # what to work on next (--epic/--parent/-t/-l to narrow)
+br ready                     # the queue (--epic/--parent/-t/-l to narrow)
 br show <id>                 # view an issue
-br update <id> --claim       # claim work
-br close <id> --reason "..." # complete work, with evidence a stranger can check
 node .githooks/backlog-gate/tracker-sync.mjs publish \
   --repo "$(git rev-parse --show-toplevel)" \
   --recipe .githooks/backlog-gate/trackers/br.mjs
 ```
 
-The sync watcher usually publishes for you. `br` never runs git, and no tracker
-file is committed with code. See `AGENTS.md` for the full workflow and
+Choosing and claiming work is `take-task`, filing is `to-backlog`, and closing is
+`close-out` after stage acceptance — `br ready` only shows the queue, and it can
+return a parent whose children are still open. The sync watcher usually publishes
+for you. `br` never runs git, and no tracker file is committed with code. See
+`AGENTS.md` for the full workflow and
 [Backlog integration](docs/agents/backlog.md) for the integration itself.
 
 ## Sources of truth
@@ -508,20 +508,23 @@ below are per-machine and you install them yourself.
 Install these once per machine — they are **not** vendored, and `make init` does
 not install them:
 
-| Tool                                                                          | Needed for                                                           | Install                                                                                                                                   |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `br` (beads_rust)                                                             | The backlog — **required** (also in [Prerequisites](#prerequisites)) | `curl -fsSL https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh \| bash -s -- --verify`                        |
-| [`beads-superpowers`](https://github.com/DollarDill/beads-superpowers) plugin | Superpowers process skills — **recommended**                         | `claude plugin marketplace add DollarDill/beads-superpowers` then `claude plugin install beads-superpowers@beads-superpowers-marketplace` |
+| Tool              | Needed for                                                           | Install                                                                                                            |
+| ----------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `br` (beads_rust) | The backlog — **required** (also in [Prerequisites](#prerequisites)) | `curl -fsSL https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh \| bash -s -- --verify` |
 
-- **`br` is the tracker, and nothing starts it for you.** The plugin's tracker
-  half still calls the retired Go `bd` binary; this repository does not use it,
-  and `AGENTS.md` says so. `br` installs no session hook, and this repository
+- **`br` is the tracker, and nothing starts it for you.** It is a single static
+  binary over SQLite, with no daemon and no session hook, and this repository
   vendors none.
-- The `beads-superpowers` plugin bundles the Superpowers skill system. It also
-  targets Codex, OpenCode, Cursor and others — the
-  [marketplace README](https://github.com/DollarDill/beads-superpowers) has the
-  per-agent variant. (Inside a running session the same two steps are
-  `/plugin marketplace add …` and `/plugin install …`.)
+- **The skills this repository works through come from `shady2k-skills`.** That
+  plugin carries the backlog set (`take-task`, `to-backlog`, `close-out`,
+  `handoff`) and the planning skills beside it; [AGENTS.md](AGENTS.md#work-goes-through-the-skills)
+  lists the install command for each agent — Claude Code, omp, Codex, Pi and
+  Prime Agent.
+- **A legacy `beads-superpowers` install has to be switched off.** Its
+  `SessionStart` hook calls the retired Go `bd` binary, or offers to install it,
+  so a session that starts with that plugin active sends an agent back to `bd`.
+  Disable the plugin in your agent and put nothing in its place: `br` has no
+  hook, and the context a session needs is `AGENTS.md`.
 
 ## License
 

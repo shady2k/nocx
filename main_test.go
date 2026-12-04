@@ -23,6 +23,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/shady2k/nocx/internal/coordinator"
+	"github.com/shady2k/nocx/internal/downloadsave"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/settings"
@@ -195,6 +196,59 @@ func TestResolveBackendReportsSuccessAndFailure(t *testing.T) {
 			t.Fatalf("ResolveBackend() = %#v, want %#v", got, want)
 		}
 	})
+}
+
+func TestHostSaveDownloadUsesTheDiscoveredCoordinator(t *testing.T) {
+	const ticket = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/download/"+ticket {
+			t.Error("unexpected download request")
+		}
+		_, _ = io.WriteString(w, "saved bytes")
+	}))
+	defer server.Close()
+	hello := coordinator.Hello{WSAddress: strings.TrimPrefix(server.URL, "http://")}
+	w := &WailsApp{launchCoordinatorFn: func(context.Context, string) (coordinator.Launch, error) {
+		return coordinator.Launch{Hello: hello}, nil
+	}}
+	t.Cleanup(func() { _ = w.ServiceShutdown() })
+	if got := w.ResolveBackend(); !got.OK {
+		t.Fatal(got)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "file")
+	id, err := w.downloads.Prepare(target, w.downloadBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := w.HostSaveDownload(id, "transfer", ticket)
+	if saved.Outcome != downloadOutcomeSaved || saved.Path != target || saved.Warning != "" {
+		t.Fatalf("save = %+v", saved)
+	}
+	got, err := os.ReadFile(target) //nolint:gosec // fixture in t.TempDir
+	if err != nil || string(got) != "saved bytes" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+
+	// A destination prepared against one coordinator cannot be redeemed from
+	// another: the ticket was minted by the first one, and the second never
+	// saw it. The window answers the refusal instead of sending it onward.
+	replacement := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a ticket travelled to the coordinator that replaced its owner")
+	}))
+	defer replacement.Close()
+	id, err = w.downloads.Prepare(filepath.Join(dir, "other"), w.downloadBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello.WSAddress = strings.TrimPrefix(replacement.URL, "http://")
+	if got := w.ResolveBackend(); !got.OK {
+		t.Fatal(got)
+	}
+	if out := w.HostSaveDownload(id, "transfer", ticket); out.Outcome != downloadOutcomeFailed ||
+		out.Reason != downloadsave.CodeCoordinator {
+		t.Fatalf("changed coordinator: %+v", out)
+	}
 }
 
 func TestResolveBackendReturnsHeldStartupFailureBeforeRetry(t *testing.T) {

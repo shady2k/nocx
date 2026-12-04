@@ -55,6 +55,7 @@ import (
 	"syscall"
 
 	filesystem "github.com/shady2k/nocx/internal/filesystem"
+	"github.com/shady2k/nocx/internal/fsatomic"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 )
@@ -956,7 +957,7 @@ func (s *Service) renameFile(oldpath, newpath string, noReplace bool) error {
 	if !noReplace {
 		return os.Rename(oldpath, newpath)
 	}
-	err := renameNoReplace(oldpath, newpath)
+	err := fsatomic.RenameNoReplace(oldpath, newpath)
 	if errors.Is(err, fs.ErrExist) {
 		return &targetExists{path: newpath}
 	}
@@ -1172,19 +1173,4 @@ func validWriteID(id string) bool {
 		}
 	}
 	return true
-}
-
-// renameNoReplaceFallback installs the temporary only if the name is free,
-// using the one portable pair that has that meaning: a hard link refuses an
-// existing name, and removing the temporary afterwards leaves the target with
-// a single link.
-func renameNoReplaceFallback(oldpath, newpath string) error {
-	if err := os.Link(oldpath, newpath); err != nil {
-		return err
-	}
-	// The data is installed; a temporary this process could not remove is a
-	// leftover for the sweep to report, not a reason to tell the caller the
-	// write failed.
-	_ = os.Remove(oldpath)
-	return nil
 }

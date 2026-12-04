@@ -23,6 +23,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -357,6 +358,36 @@ func TestTransferFinished_ADownloadThatArrivedIsASuccess(t *testing.T) {
 	}
 	if !strings.Contains(ev.Title, "Downloaded") || !strings.Contains(ev.Title, "notes.md") {
 		t.Errorf("title = %q, want the direction and the file", ev.Title)
+	}
+}
+
+func TestTransferFinished_NativeDownloadLeavesTheOutcomeToTheWindow(t *testing.T) {
+	raiser := newTransferRaiser()
+	e := newDownloadTestEnv(t, WithNotifyRaiser(raiser))
+	sid := e.openSession(t, 1)
+	dir := t.TempDir()
+	body := "the window still needs to install these bytes"
+	p := fixture(t, dir, "notes.md", body)
+	bid := e.openBinding(t, sid, dir, 2)
+	params := downloadParams(bid, p)
+	params["save"] = "native"
+	started := callDownload(t, e.conn, params, 3).mustResult(t)
+
+	if code, got := getDownload(t, e.ws, started.Ticket); code != http.StatusOK || got != body {
+		t.Fatalf("GET /download = %d, %q; want 200, %q", code, got, body)
+	}
+	var done filesDownloadDoneParams
+	if err := json.Unmarshal(readNotification(t, e.conn, "files.downloadDone", wantWithin), &done); err != nil {
+		t.Fatalf("decode downloadDone: %v", err)
+	}
+	if done.TransferID != started.TransferID || done.Outcome != downloadStateSent || done.Bytes != int64(len(body)) {
+		t.Fatalf("downloadDone = %+v, want sent for %s with %d bytes", done, started.TransferID, len(body))
+	}
+	awaitTransferState(t, e.ws, started.TransferID)
+	select {
+	case event := <-raiser.arrived:
+		t.Fatalf("coordinator reported a native download outcome: %q", event.Title)
+	default:
 	}
 }
 

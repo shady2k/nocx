@@ -6,11 +6,12 @@
 //
 // The clock is `upload-fixtures.ts`'s, re-exported rather than restated: a
 // hand-moved clock is not a per-direction idea, and two of them would drift.
-import type { DownloadRequest, DownloadServices } from './download-client'
+import type { DownloadServices } from './download-client'
+import type { FilesDownloadParams } from '../generated/files.download.params'
 import type { FilesDownloadDone } from '../generated/files.downloadDone'
 import type { FilesDownloadProgress } from '../generated/files.downloadProgress'
 import type { FilesDownloadResult } from '../generated/files.download'
-import type { DownloadSaver, DownloadSaveOutcome } from './download-save'
+import type { BrowserDownloadSaver } from './download-save'
 
 export { fakeClock } from './upload-fixtures'
 
@@ -36,7 +37,7 @@ export function downloadResultFixture(
 export function fakeDownloadServices(): DownloadServices & {
   emitProgress(p: FilesDownloadProgress): void
   emitDone(p: FilesDownloadDone): void
-  downloads: DownloadRequest[]
+  downloads: FilesDownloadParams[]
   cancels: string[]
   nextResult: FilesDownloadResult[]
   /** What `resolveUrl` answers. Null is the real "there is no socket" —
@@ -47,11 +48,11 @@ export function fakeDownloadServices(): DownloadServices & {
   const progress = new Set<(p: FilesDownloadProgress) => void>()
   const done = new Set<(p: FilesDownloadDone) => void>()
   const api = {
-    downloads: [] as DownloadRequest[],
+    downloads: [] as FilesDownloadParams[],
     cancels: [] as string[],
     nextResult: [] as FilesDownloadResult[],
     origin: 'http://127.0.0.1:7331' as string | null,
-    download(req: DownloadRequest): Promise<FilesDownloadResult> {
+    download(req: FilesDownloadParams): Promise<FilesDownloadResult> {
       api.downloads.push(req)
       const r = api.nextResult.shift()
       if (r === undefined) return Promise.reject(new Error('no result queued'))
@@ -84,25 +85,13 @@ export function fakeDownloadServices(): DownloadServices & {
   return api
 }
 
-/** A saver that records what it was handed instead of saving. Both real ones
- *  either navigate (jsdom cannot follow that) or ask a native window (jsdom
- *  has none), and what the flow owes in either case is "the platform was
- *  asked, exactly once, with the resolved URL and the backend's name". The
- *  OUTCOME is the test's to set, because it is the platform's to decide. */
-export function fakeSaver(
-  outcome: DownloadSaveOutcome = { kind: 'platform' },
-): DownloadSaver & { saved: string[]; names: string[]; outcome: DownloadSaveOutcome } {
+export function fakeSaver(): BrowserDownloadSaver & { saved: string[] } {
   const saved: string[] = []
-  const names: string[] = []
-  const api = {
+  return {
+    kind: 'browser',
     saved,
-    names,
-    outcome,
-    save(url: string, name: string): Promise<DownloadSaveOutcome> {
+    save(url) {
       saved.push(url)
-      names.push(name)
-      return Promise.resolve(api.outcome)
     },
   }
-  return api
 }

@@ -264,7 +264,10 @@ func transferFinishedBody(out transferOutcome) string {
 // both ends: the context exists from this line until Raise returns, and
 // nothing holds it afterwards.
 func (s *WSServer) raiseTransferFinished(rt *runningTransfer, out transferOutcome) {
-	if s.notifyRaiser == nil {
+	// For a native save the coordinator only knows whether bytes were sent.
+	// Only the window knows whether the file was installed, so it alone
+	// reports the outcome to the person. The wire's progress and done still run.
+	if rt.nativeSave || s.notifyRaiser == nil {
 		return
 	}
 	sess, err := s.registry.Get(rt.sessionID)

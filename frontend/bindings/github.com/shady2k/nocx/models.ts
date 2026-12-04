@@ -54,3 +54,74 @@ export class BackendResolution {
         return new BackendResolution($$parsedSource as Partial<BackendResolution>);
     }
 }
+
+/**
+ * DownloadDestination is the window's answer to "where does this one go": the
+ * id of a prepared destination, which is emptied by its first use, or the
+ * catalogue code naming why there is none. Both empty is a dismissed dialog —
+ * a decision, not a failure.
+ */
+export class DownloadDestination {
+    "id": string;
+    "reason": string;
+
+    /** Creates a new DownloadDestination instance. */
+    constructor($$source: Partial<DownloadDestination> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DownloadDestination instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DownloadDestination {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DownloadDestination($$parsedSource as Partial<DownloadDestination>);
+    }
+}
+
+/**
+ * DownloadSaved is the window's answer to "did it land". Path is the absolute
+ * file the person chose; Reason is a catalogue code when the outcome is
+ * failed; Warning is a catalogue code for a save that happened but whose
+ * durability could not be confirmed — still a success, and deliberately not
+ * reported as a failure the person should retry.
+ */
+export class DownloadSaved {
+    "outcome": string;
+    "path": string;
+    "reason": string;
+    "warning": string;
+
+    /** Creates a new DownloadSaved instance. */
+    constructor($$source: Partial<DownloadSaved> = {}) {
+        if (!("outcome" in $$source)) {
+            this["outcome"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+        if (!("warning" in $$source)) {
+            this["warning"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new DownloadSaved instance from a string or object.
+     */
+    static createFrom($$source: any = {}): DownloadSaved {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new DownloadSaved($$parsedSource as Partial<DownloadSaved>);
+    }
+}

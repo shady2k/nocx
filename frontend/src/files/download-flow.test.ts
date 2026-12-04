@@ -32,7 +32,12 @@ describe('fetching one file', () => {
   it('names the file and nothing else — no destination crosses the seam', async () => {
     const f = fixture()
     f.services.nextResult.push(downloadResultFixture())
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
+    })
     // The MACHINE is not on the wire and must not be: it is a label
     // `machine-name.ts` produced for a person, and the backend already
     // knows which host a binding names.
@@ -45,7 +50,12 @@ describe('fetching one file', () => {
     // renderer's second opinion about it.
     const f = fixture()
     f.services.nextResult.push(downloadResultFixture({ name: 'measured.iso', size: 4096 }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
+    })
     expect(f.store.transfers()).toHaveLength(1)
     expect(f.store.transfers()[0]).toMatchObject({
       name: 'measured.iso',
@@ -63,18 +73,13 @@ describe('fetching one file', () => {
     const f = fixture()
     const ticket = 'b'.repeat(64)
     f.services.nextResult.push(downloadResultFixture({ url: `/download/${ticket}` }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
+    })
     expect(f.saver.saved).toEqual([`http://127.0.0.1:7331/download/${ticket}`])
-  })
-
-  it('hands over the backend`s name, so the native dialog opens with it', async () => {
-    // The name is the one measured on the open handle, and the save dialog
-    // is the first thing that needs one — the browser takes it from
-    // Content-Disposition instead, which does not exist yet at this point.
-    const f = fixture()
-    f.services.nextResult.push(downloadResultFixture({ name: 'measured.iso' }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
-    expect(f.saver.names).toEqual(['measured.iso'])
   })
 
   it('says nothing on the happy path', async () => {
@@ -83,60 +88,13 @@ describe('fetching one file', () => {
     // path either: the browser never told this side one.
     const f = fixture()
     f.services.nextResult.push(downloadResultFixture())
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
-    expect(f.said).toEqual([])
-    expect(f.landed).toEqual([])
-  })
-})
-
-describe('when the window saves it', () => {
-  it('names the path the person chose in the dialog', async () => {
-    // The path is the whole of what a person asked to be able to see: in a
-    // window with no download shelf, "downloaded" and no destination is the
-    // report the browser gives and the complaint this work answers.
-    const f = fixture()
-    f.saver.outcome = { kind: 'saved', path: '/Users/alice/Downloads/big.iso' }
-    f.services.nextResult.push(downloadResultFixture({ name: 'big.iso' }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
-    expect(f.landed).toEqual([{ path: '/Users/alice/Downloads/big.iso', name: 'big.iso' }])
-    expect(f.said).toEqual([])
-    // The save happened, so the transfer is not cancelled behind it.
-    expect(f.services.cancels).toEqual([])
-  })
-
-  it('a dismissed dialog cancels the transfer instead of leaving it fetching', async () => {
-    // Nobody will fetch the ticket, and the row would sit running until the
-    // ticket expired. The cancel is quiet and changes no phase: what the
-    // row becomes is files.downloadDone's to say.
-    const f = fixture()
-    f.saver.outcome = { kind: 'cancelled' }
-    f.services.nextResult.push(downloadResultFixture({ transferId: 'f'.repeat(32) }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
-    expect(f.services.cancels).toEqual(['f'.repeat(32)])
-    expect(f.landed).toEqual([])
-    expect(f.store.transfers()[0]).toMatchObject({ phase: 'running' })
-    expect(f.said).toEqual([])
-  })
-
-  it('a save that failed says why and ends the row rather than waiting', async () => {
-    // No bytes are going to be asked for, so the reason is the renderer's
-    // to record — and a person who asked for a file and got an error has to
-    // be told.
-    const f = fixture()
-    f.saver.outcome = { kind: 'failed', reason: 'download: the backend answered 410 Gone' }
-    f.services.nextResult.push(downloadResultFixture({ name: 'big.iso' }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
-    expect(f.said).toEqual([
-      {
-        message: 'Could not save big.iso: download: the backend answered 410 Gone',
-        level: 'danger',
-      },
-    ])
-    expect(f.store.transfers()[0]).toMatchObject({
-      phase: 'failed',
-      error: 'big.iso: download: the backend answered 410 Gone',
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
     })
-    expect(f.services.cancels).toHaveLength(1)
+    expect(f.said).toEqual([])
     expect(f.landed).toEqual([])
   })
 })
@@ -147,7 +105,12 @@ describe('when it cannot start', () => {
     // send one — so it would sit "running" until the session ended.
     const f = fixture()
     f.services.download = () => Promise.reject(new Error('binding is closed'))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
+    })
     expect(f.store.transfers()).toEqual([])
     expect(f.said).toEqual([
       {
@@ -162,7 +125,7 @@ describe('when it cannot start', () => {
     const f = fixture()
     f.services.download = () => Promise.reject(new Error('boom'))
     await expect(
-      f.flow.fetch({ bindingId: 'b1', path: '/x', machine: 'alice@srv-01' }),
+      f.flow.fetch({ bindingId: 'b1', path: '/x', name: 'x', machine: 'alice@srv-01' }),
     ).resolves.toBeUndefined()
   })
 
@@ -173,7 +136,12 @@ describe('when it cannot start', () => {
     const f = fixture()
     f.services.origin = null
     f.services.nextResult.push(downloadResultFixture({ name: 'big.iso' }))
-    await f.flow.fetch({ bindingId: 'b1', path: '/srv/big.iso', machine: 'alice@srv-01' })
+    await f.flow.fetch({
+      bindingId: 'b1',
+      path: '/srv/big.iso',
+      name: 'big.iso',
+      machine: 'alice@srv-01',
+    })
     expect(f.saver.saved).toEqual([])
     expect(f.store.transfers()[0]).toMatchObject({ phase: 'failed' })
     expect(f.store.transfers()[0].error).toContain('no connection')

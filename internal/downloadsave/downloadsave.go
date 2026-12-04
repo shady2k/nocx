@@ -1,156 +1,333 @@
-// Package downloadsave writes one download to a path a person chose in the
-// platform's own save dialog (nocx-9le.8.4, ALX-2710).
-//
-// # Why the window saves it and the coordinator does not
-//
-// The bytes of a download are served by the coordinator's
-// `GET /download/{ticket}` (ADR-0037), and the renderer is handed that URL. In
-// a browser the URL is the whole of the save: the browser streams it to disk
-// and never holds the file in the page. The desktop window has no such
-// behaviour — a click on an `<a download>` in WKWebView saves nothing the
-// person can find — and the renderer must not fetch the body itself, because
-// `fetch(...).blob()` puts a 4 GB file in the webview's heap.
-//
-// So the process that owns the platform does the platform's job: the window
-// asks for a destination with the native save dialog (the same dialog seam
-// the file pickers already use, so no second vocabulary for "a person chose a
-// path") and streams the response body there. The renderer never names a
-// destination and never touches the bytes; it learns only the path to show.
-//
-// # What it refuses, and why each refusal is here rather than in the caller
-//
-// The URL is a renderer-supplied string, so only http(s) with a host is
-// fetched — `file:` would turn a download into a read of a local file nobody
-// chose. The suggested name is reduced to a base name: a path is not a name,
-// and "." or ".." names a directory. The destination is never written
-// in place: the body goes to a hidden temporary beside it and is renamed over
-// the name only when every byte arrived, so a refused transfer, a stopped
-// body or a failed sync leaves nothing that looks like a finished file. A
-// symlink at the chosen name is refused, because rename would replace the
-// link's target — a write to a path nobody chose.
-//
-// The ticket is a credential (ADR-0037) and appears in no message this package
-// returns: the HTTP client's own error carries the request URL verbatim, so
-// the error is folded down to its operation and cause before it leaves here.
+// Package downloadsave owns the window's prepared destinations and streams
+// the coordinator's ticketed HTTP response straight to the chosen directory.
 package downloadsave
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/shady2k/nocx/internal/fsatomic"
 )
 
-// Save streams the response body at rawURL into target.
-//
-// It returns only when the file is whole: every byte copied, synced to disk
-// and renamed into place. Nothing is written under target on any failure.
-func Save(ctx context.Context, client *http.Client, rawURL, target string) error {
-	u, err := parseFetchURL(rawURL)
-	if err != nil {
-		return err
+// The window answers with these catalogue codes rather than with prose: the
+// renderer holds one message per code (frontend/src/files/download-flow.ts), so
+// the code is named here ONCE and the error each refusal is carried on is built
+// from it. A second spelling of "name-taken" would be a message nobody could
+// find.
+const (
+	CodeNameTaken   = "name-taken"
+	CodeDestination = "destination-unavailable"
+	CodeCoordinator = "coordinator-unavailable"
+	CodeTransfer    = "transfer-failed"
+	CodeCancelled   = "cancelled"
+)
+
+// The refusals themselves, for errors.Is.
+var (
+	ErrNameTaken   = errors.New(CodeNameTaken)
+	ErrDestination = errors.New(CodeDestination)
+	ErrCoordinator = errors.New(CodeCoordinator)
+	ErrTransfer    = errors.New(CodeTransfer)
+	ErrCancelled   = errors.New(CodeCancelled)
+)
+
+const maxDestinations = 4
+
+var ticketPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Backend is the loopback coordinator this window was told about by its
+// discovery handshake (AD-8: the address comes from discovery, never from the
+// renderer). A destination is pinned to the Backend it was prepared against,
+// so a ticket cannot travel to a coordinator that replaced it: the new one
+// never minted that ticket and would answer a refusal, which is the correct
+// answer and not a retry.
+type Backend struct {
+	Address string
+}
+
+func (b Backend) valid() bool {
+	host, port, err := net.SplitHostPort(b.Address)
+	if err != nil || (host != "127.0.0.1" && host != "::1") {
+		return false
 	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
+}
+
+type Saved struct {
+	Path    string `json:"path"`
+	Warning string `json:"warning"`
+}
+
+// ReasonOf names a refusal as the code the window reports it by. The sentinels
+// above carry those codes as their text on purpose: they are a closed set the
+// renderer holds one message each for, so a sentence written here would be a
+// second copy of a message the catalogue owns. Anything unrecognised is the
+// transfer's own failure — the caller asked for a file and did not get it, and
+// which line of this package refused is not the person's question.
+func ReasonOf(err error) string {
+	for _, refusal := range []struct {
+		err  error
+		code string
+	}{
+		{ErrNameTaken, CodeNameTaken},
+		{ErrDestination, CodeDestination},
+		{ErrCoordinator, CodeCoordinator},
+		{ErrTransfer, CodeTransfer},
+	} {
+		if errors.Is(err, refusal.err) {
+			return refusal.code
+		}
+	}
+	return CodeTransfer
+}
+
+type destination struct {
+	backend    Backend
+	dir        *os.File
+	temp       *os.File
+	tempName   string
+	targetBase string
+	dirPath    string
+}
+
+func (d *destination) fd() int { return int(d.dir.Fd()) }
+
+func (d *destination) close() {
+	_ = d.temp.Close()
+	_ = unix.Unlinkat(d.fd(), d.tempName, 0)
+	_ = d.dir.Close()
+}
+
+// Destinations is owned by one window. The zero value is ready for use.
+type Destinations struct {
+	mu      sync.Mutex
+	closed  bool
+	pending map[string]*destination
+	active  map[string]context.CancelFunc
+	running sync.WaitGroup
+
+	install func(int, string, int, string) error
+	syncDir func(*os.File) error
+}
+
+// Prepare opens the chosen directory and reserves a private temporary in it.
+// The early existence check is for feedback only; install arbitrates races.
+func (s *Destinations) Prepare(target string, backend Backend) (string, error) {
+	if !backend.valid() {
+		return "", ErrCoordinator
+	}
+	base := filepath.Base(target)
+	if !filepath.IsAbs(target) || base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", ErrDestination
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.pending)+len(s.active) >= maxDestinations {
+		return "", ErrDestination
+	}
+
+	dirPath := filepath.Dir(target)
+	dirfd, err := unix.Open(dirPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", ErrDestination
+	}
+	id, tmp, err := createTemp(dirfd, base)
+	if err != nil {
+		_ = unix.Close(dirfd)
+		return "", err
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]*destination)
+	}
+	s.pending[id] = &destination{
+		backend: backend, dir: os.NewFile(uintptr(dirfd), dirPath),
+		temp: os.NewFile(uintptr(tmp), "download temporary"), tempName: ".nocx-download-" + id, targetBase: base, dirPath: dirPath,
+	}
+	return id, nil
+}
+
+func createTemp(dirfd int, base string) (string, int, error) {
+	var info unix.Stat_t
+	if err := unix.Fstatat(dirfd, base, &info, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return "", -1, ErrNameTaken
+	} else if !errors.Is(err, unix.ENOENT) {
+		return "", -1, ErrDestination
+	}
+	var random [16]byte
+	_, _ = rand.Read(random[:])
+	id := hex.EncodeToString(random[:])
+	temp, err := unix.Openat(dirfd, ".nocx-download-"+id, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return "", -1, ErrDestination
+	}
+	return id, temp, nil
+}
+
+// Drop removes an unused destination. An already running save owns its own
+// cleanup and can be stopped with Cancel.
+func (s *Destinations) Drop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.pending[id]; d != nil {
+		delete(s.pending, id)
+		d.close()
+	}
+}
+
+func (s *Destinations) Cancel(transferID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel := s.active[transferID]; cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Destinations) Close() {
+	s.mu.Lock()
+	s.closed = true
+	for id, d := range s.pending {
+		d.close()
+		delete(s.pending, id)
+	}
+	for _, cancel := range s.active {
+		cancel()
+	}
+	s.mu.Unlock()
+	s.running.Wait()
+}
+
+// Save consumes a destination before it can start a GET. In particular an old
+// destination cannot send its ticket to a newly discovered coordinator.
+func (s *Destinations) Save(backend Backend, id, transferID, ticket string) (Saved, error) {
+	s.mu.Lock()
+	d := s.pending[id]
+	if d == nil {
+		s.mu.Unlock()
+		return Saved{}, ErrDestination
+	}
+	delete(s.pending, id)
+	if !backend.valid() || backend != d.backend {
+		d.close()
+		s.mu.Unlock()
+		return Saved{}, ErrCoordinator
+	}
+	if transferID == "" || s.active[transferID] != nil || !ticketPattern.MatchString(ticket) {
+		d.close()
+		s.mu.Unlock()
+		return Saved{}, ErrTransfer
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if s.active == nil {
+		s.active = make(map[string]context.CancelFunc)
+	}
+	s.active[transferID] = cancel
+	s.running.Add(1)
+	s.mu.Unlock()
+	defer func() {
+		d.close()
+		cancel()
+		s.mu.Lock()
+		delete(s.active, transferID)
+		s.mu.Unlock()
+		s.running.Done()
+	}()
+
+	if err := stream(ctx, d, ticket); err != nil {
+		if ctx.Err() != nil {
+			return Saved{}, ErrCancelled
+		}
+		return Saved{}, err
+	}
+	if err := s.installFile(ctx, d); err != nil {
+		return Saved{}, err
+	}
+	result := Saved{Path: filepath.Join(d.dirPath, d.targetBase)}
+	// Installation is the commit point. A failed directory sync does not
+	// undo the file, and cancellation after this point must not report failure.
+	syncDir := s.syncDir
+	if syncDir == nil {
+		syncDir = (*os.File).Sync
+	}
+	if err := syncDir(d.dir); err != nil {
+		result.Warning = "durability"
+	}
+	return result, nil
+}
+
+func stream(ctx context.Context, d *destination, ticket string) error {
+	u := url.URL{Scheme: "http", Host: d.backend.Address, Path: "/download/" + ticket}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return errors.New("download: the save request could not be built")
+		return ErrTransfer
 	}
+	// One fresh request per ticket. In particular Go's transport cannot retry
+	// on a reused connection, and neither the environment nor Location can
+	// choose a different peer.
+	transport := &http.Transport{DisableKeepAlives: true}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download: %w", withoutURL(err))
+		return ErrTransfer
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		// The status, never the body: a refusal's body is the transport's
-		// words about a ticket, and the person needs neither.
-		return fmt.Errorf("download: the backend answered %s", resp.Status)
+		return ErrTransfer
 	}
-
-	dir := filepath.Dir(target)
-	tmp, err := os.CreateTemp(dir, ".nocx-download-*")
-	if err != nil {
-		return fmt.Errorf("download: no temporary file beside %s: %w", target, err)
+	if _, err := io.Copy(d.temp, resp.Body); err != nil {
+		return ErrTransfer
 	}
-	tmpName := tmp.Name()
-	// Removed on every path, before the rename: a copy that failed leaves
-	// the bytes it did get in this temporary and nowhere else.
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("download: %w", withoutURL(err))
+	if err := d.temp.Sync(); err != nil {
+		return ErrDestination
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("download: the file could not be synced: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("download: the file could not be closed: %w", err)
-	}
-
-	if fi, err := os.Lstat(target); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("download: refusing to replace the symlink at %s", target)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("download: could not inspect %s: %w", target, err)
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return fmt.Errorf("download: could not put the file at %s: %w", target, err)
-	}
-	// The rename is what makes the file visible; the directory entry is
-	// what is left to persist. Without it a crash right after the save can
-	// lose a file the person was told they have.
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("download: could not sync %s: %w", dir, err)
+	if err := d.temp.Close(); err != nil {
+		return ErrDestination
 	}
 	return nil
 }
 
-// FileName reduces the backend's name to the base name the save dialog opens
-// with. It refuses a name that names no file at all rather than opening the
-// dialog with "." or an empty field.
+func (s *Destinations) installFile(ctx context.Context, d *destination) error {
+	// Order cancellation against the no-replace syscall, not against a check
+	// followed later by a syscall. Only one of them wins before installation.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return ErrCancelled
+	}
+	install := s.install
+	if install == nil {
+		install = fsatomic.RenameNoReplaceAt
+	}
+	err := install(d.fd(), d.tempName, d.fd(), d.targetBase)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrNameTaken
+	}
+	if err != nil {
+		return ErrDestination
+	}
+	return nil
+}
+
+// FileName reduces the Files row name to a save dialog suggestion.
 func FileName(name string) (string, error) {
 	base := filepath.Base(strings.TrimSpace(name))
 	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
-		return "", errors.New("download: the backend named no file to save")
+		return "", ErrDestination
 	}
 	return base, nil
-}
-
-// parseFetchURL is the one gate on what may be fetched: the backend's own
-// HTTP surface, and nothing else.
-func parseFetchURL(rawURL string) (*url.URL, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		// The value is deliberately not quoted: this URL carries a ticket.
-		return nil, errors.New("download: the save URL is not an http(s) URL")
-	}
-	return u, nil
-}
-
-// withoutURL folds a request error down to its operation and cause, dropping
-// the URL the client attached. The ticket travels in that URL and must not
-// reach a message a person reads or a log that keeps it.
-func withoutURL(err error) error {
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
-		return fmt.Errorf("%s: %w", uerr.Op, uerr.Err)
-	}
-	return err
-}
-
-// syncDir persists the directory entry the rename created.
-func syncDir(dir string) error {
-	f, err := os.Open(dir) //nolint:gosec // the directory the person chose in the save dialog
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	return f.Sync()
 }

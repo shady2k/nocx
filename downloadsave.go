@@ -1,26 +1,18 @@
-// The two native effects a saved download needs from this window
-// (nocx-9le.8.4, ALX-2710): the platform's save dialog, and the file manager
-// showing where the file went.
+// The window owns local download destinations and file-manager effects (AD-3).
+// The coordinator still authorizes transfers and serves their bytes (ADR-0037).
 //
-// THEY ARE BINDINGS AND NOT COORDINATOR METHODS, and the line is AD-3's. The
-// coordinator answers where the bytes come from and whether a transfer may
-// start; it has no dialog and no file manager, and the save is a fact about
-// the machine the window is running on. The same split as the window geometry
-// relay (ADR-0098): the shell performs an effect only a shell has, and every
-// decision about it was made before the call. What is decided HERE is only
-// what the platform itself enforces — which URL may be fetched, which name
-// the dialog opens with, and that a partial file never lands under the
-// person's name (all of it in internal/downloadsave, where it is tested).
-//
-// The renderer learns one thing from the save: the path, so it can say where
-// the file went and offer to show it. It never handed in a path, and it never
-// touches the bytes.
+// THE TWO DOWNLOAD BINDINGS ANSWER IN OUTCOMES, NOT IN ERRORS. A save that
+// failed — the name is taken, the body stopped, the person cancelled — is not
+// a broken call: it is the answer, and the renderer has to draw it. Handing it
+// back as a Go error would make the renderer read a sentence to learn which
+// case it is, and a sentence is not a contract. So each binding returns the
+// closed set of outcomes below, with catalogue CODES and never prose: the
+// wording lives in the renderer's catalogue, which is the only place that can
+// speak both languages.
 package main
 
 import (
-	"context"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 
@@ -30,59 +22,116 @@ import (
 	"github.com/shady2k/nocx/internal/reveal"
 )
 
-// HostSaveDownload saves one download to a destination the person picks, and
-// returns that absolute path — or "" when they cancel the dialog.
-//
-// The URL is the one `files.download` answered with, resolved against the
-// coordinator's own HTTP origin; the name is the base name the backend
-// measured on the file handle it opened. Both arrive from the renderer, so
-// neither is trusted: the scheme and the name are refused or reduced by
-// internal/downloadsave before anything is fetched or written.
-//
-// The bytes do not pass through the webview: the body is streamed from the
-// coordinator's HTTP route straight to disk, which is the whole reason this
-// is not the browser's anchor click. The transfer's progress still reaches
-// the person the way it always did — files.downloadProgress over the control
-// plane — because it is the same transfer, fetched by a different client.
-func (w *WailsApp) HostSaveDownload(rawURL, name string) (string, error) {
+// A save's outcome, as the window knows it. The outcome is the whole point of
+// the binding: the coordinator can only say whether it sent the bytes
+// (files.downloadDone), and after this call the file either is on the disk at
+// Path or is not there at all.
+const (
+	downloadOutcomeSaved     = "saved"
+	downloadOutcomeCancelled = "cancelled"
+	downloadOutcomeFailed    = "failed"
+)
+
+// DownloadDestination is the window's answer to "where does this one go": the
+// id of a prepared destination, which is emptied by its first use, or the
+// catalogue code naming why there is none. Both empty is a dismissed dialog —
+// a decision, not a failure.
+type DownloadDestination struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// DownloadSaved is the window's answer to "did it land". Path is the absolute
+// file the person chose; Reason is a catalogue code when the outcome is
+// failed; Warning is a catalogue code for a save that happened but whose
+// durability could not be confirmed — still a success, and deliberately not
+// reported as a failure the person should retry.
+type DownloadSaved struct {
+	Outcome string `json:"outcome"`
+	Path    string `json:"path"`
+	Reason  string `json:"reason"`
+	Warning string `json:"warning"`
+}
+
+// HostChooseDownloadDestination asks the person where one download goes and
+// prepares the place BEFORE any ticket is minted: a ticket lives sixty
+// seconds, and a dialog a person is thinking about must not spend it. A
+// dismissed dialog mints nothing at all.
+func (w *WailsApp) HostChooseDownloadDestination(name string) DownloadDestination {
 	app := application.Get()
 	if app == nil {
-		return "", errors.New("no Wails application in this process")
+		return DownloadDestination{Reason: downloadsave.CodeDestination}
 	}
 	suggested, err := downloadsave.FileName(name)
 	if err != nil {
-		return "", err
+		return DownloadDestination{Reason: downloadsave.CodeDestination}
 	}
+	w.saveDialogMu.Lock()
+	defer w.saveDialogMu.Unlock()
+	backend := w.downloadBackend()
 	dialog := app.Dialog.SaveFile().SetFilename(suggested)
-	// The folder a person expects a download in, when it exists. A machine
-	// with no ~/Downloads keeps the panel's own default rather than being
-	// sent somewhere invented.
 	if dir := downloadsDir(); dir != "" {
 		dialog = dialog.SetDirectory(dir)
 	}
 	if w.window != nil {
 		dialog = dialog.AttachToWindow(w.window)
 	}
-	// The dialog is held under the window's capacity-one gate; the stream is
-	// not, because a transfer's length is the file's, not a person's
-	// hesitation.
-	target, err := func() (string, error) {
-		w.saveDialogMu.Lock()
-		defer w.saveDialogMu.Unlock()
-		return dialog.PromptForSingleSelection()
-	}()
+	target, err := dialog.PromptForSingleSelection()
 	if err != nil {
-		// The platform's own words. A dismissed dialog is not this error:
-		// it answers with an empty path below.
-		return "", err
+		return DownloadDestination{Reason: downloadsave.CodeDestination}
 	}
 	if target == "" {
-		return "", nil
+		// The dialog was closed. That is a decision, not a failure: no
+		// ticket is minted and nothing is said, which is the whole reason
+		// the destination is chosen before the mint.
+		return DownloadDestination{}
 	}
-	if err := downloadsave.Save(context.Background(), http.DefaultClient, rawURL, target); err != nil {
-		return "", err
+	if w.downloadBackend() != backend {
+		return DownloadDestination{Reason: downloadsave.CodeCoordinator}
 	}
-	return target, nil
+	id, err := w.downloads.Prepare(target, backend)
+	if err != nil {
+		return DownloadDestination{Reason: downloadsave.ReasonOf(err)}
+	}
+	return DownloadDestination{ID: id}
+}
+
+// HostSaveDownload streams one authorized ticket into the prepared
+// destination and answers what became of it. It never returns an error for a
+// save's own outcome; see this file's header.
+func (w *WailsApp) HostSaveDownload(destinationID, transferID, ticket string) DownloadSaved {
+	saved, err := w.downloads.Save(w.downloadBackend(), destinationID, transferID, ticket)
+	if err != nil {
+		if errors.Is(err, downloadsave.ErrCancelled) {
+			return DownloadSaved{Outcome: downloadOutcomeCancelled}
+		}
+		return DownloadSaved{Outcome: downloadOutcomeFailed, Reason: downloadsave.ReasonOf(err)}
+	}
+	return DownloadSaved{
+		Outcome: downloadOutcomeSaved,
+		Path:    saved.Path,
+		Warning: saved.Warning,
+	}
+}
+
+// HostCancelDownloadSave stops this transfer's local stream and install. The
+// server's transfer is the renderer's own to cancel (files.downloadCancel);
+// this is only the half the coordinator cannot reach.
+func (w *WailsApp) HostCancelDownloadSave(transferID string) {
+	w.downloads.Cancel(transferID)
+}
+
+// HostDropDownloadDestination revokes a destination nobody will use — the mint
+// was refused, or the dialog's place turned out to be unusable. A destination
+// is one-use either way, so this is a cleanup rather than a security boundary.
+func (w *WailsApp) HostDropDownloadDestination(destinationID string) {
+	w.downloads.Drop(destinationID)
+}
+
+func (w *WailsApp) downloadBackend() downloadsave.Backend {
+	w.launchMu.Lock()
+	defer w.launchMu.Unlock()
+	return downloadsave.Backend{Address: w.backendHello.WSAddress}
 }
 
 // HostRevealPath shows a saved file in the platform's file manager — Finder's

@@ -1,7 +1,6 @@
 package downloadsave
 
 import (
-	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -9,208 +8,344 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
-// oneDownload serves body once and refuses every second request, which is
-// what the ticket does: it is spent by the fetch that claims it.
-func oneDownload(t *testing.T, body string) *httptest.Server {
+const ticket = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func serve(t *testing.T, handler http.HandlerFunc) Backend {
 	t.Helper()
-	spent := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if spent {
-			http.Error(w, "gone", http.StatusGone)
-			return
-		}
-		spent = true
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return Backend{Address: strings.TrimPrefix(server.URL, "http://")}
 }
 
-// noTemporariesLeft fails when the directory holds anything besides the
-// names a test expects. A partial file under its own hidden name is the
-// exact residue a failed save must not leave.
-func noTemporariesLeft(t *testing.T, dir string, want ...string) {
+func prepare(t *testing.T, saves *Destinations, backend Backend, target string) string {
+	t.Helper()
+	id, err := saves.Prepare(target, backend)
+	if err != nil || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		t.Fatalf("prepare: id=%q err=%v", id, err)
+	}
+	t.Cleanup(saves.Close)
+	return id
+}
+
+func assertContents(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path) //nolint:gosec // fixture under t.TempDir
+	if err != nil || string(got) != want {
+		t.Fatalf("contents of %s = %q, %v; want %q", path, got, err, want)
+	}
+}
+
+func assertEntries(t *testing.T, dir string, want ...string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
+		t.Fatal(err)
 	}
-	allowed := map[string]bool{}
-	for _, name := range want {
-		allowed[name] = true
+	if len(entries) != len(want) {
+		t.Fatalf("entries = %v, want %v", entries, want)
 	}
-	for _, e := range entries {
-		if !allowed[e.Name()] {
-			t.Fatalf("unexpected leftover %q in %s", e.Name(), dir)
+	for i, name := range want {
+		if entries[i].Name() != name {
+			t.Fatalf("entries = %v, want %v", entries, want)
 		}
 	}
 }
 
-func TestSaveDownloadWritesTheBytesToTheChosenPath(t *testing.T) {
-	srv := oneDownload(t, "the file's bytes")
-	dir := t.TempDir()
-	target := filepath.Join(dir, "big.iso")
-
-	if err := Save(context.Background(), srv.Client(), srv.URL+"/download/abc", target); err != nil {
-		t.Fatalf("save: %v", err)
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	got, err := os.ReadFile(target) //nolint:gosec // a path this test just saved under t.TempDir()
+}
+
+func TestSaveStreamsOnceAndConsumesDestination(t *testing.T) {
+	var requests atomic.Int32
+	body := strings.Repeat("payload", 65536)
+	backend := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/download/"+ticket {
+			t.Error("unexpected request")
+		}
+		_, _ = w.Write([]byte(body))
+	})
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	dir := t.TempDir()
+	target := filepath.Join(dir, "file")
+	var saves Destinations
+	id := prepare(t, &saves, backend, target)
+	saved, err := saves.Save(backend, id, "transfer", ticket)
+	if err != nil || saved != (Saved{Path: target}) {
+		t.Fatalf("save = %+v, %v", saved, err)
+	}
+	assertContents(t, target, body)
+	assertEntries(t, dir, "file")
+	if _, err := saves.Save(backend, id, "transfer", ticket); err == nil {
+		t.Fatal("destination reused")
+	}
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("GETs = %d", n)
+	}
+}
+
+func TestSaveRejectsInvalidTicketAndChangedOrInvalidCoordinator(t *testing.T) {
+	var requests atomic.Int32
+	backend := serve(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+	for _, tc := range []struct {
+		name, ticket string
+		backend      Backend
+	}{
+		{"url", "http://" + backend.Address + "/download/" + ticket, backend},
+		{"uppercase", strings.ToUpper(ticket), backend},
+		{"changed coordinator", ticket, Backend{Address: "127.0.0.1:1"}},
+		{"non loopback", ticket, Backend{Address: "127.0.0.2:80"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "file")
+			var saves Destinations
+			id := prepare(t, &saves, backend, target)
+			if _, err := saves.Save(tc.backend, id, "transfer", tc.ticket); err == nil || strings.Contains(err.Error(), ticket) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertEntries(t, dir)
+		})
+	}
+	var saves Destinations
+	if _, err := saves.Prepare(filepath.Join(t.TempDir(), "file"), Backend{Address: "localhost:80"}); !errors.Is(err, ErrCoordinator) {
+		t.Fatalf("invalid address: %v", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("unexpected GETs: %d", n)
+	}
+}
+
+func TestSaveDoesNotFollowRedirectOrLeakTicket(t *testing.T) {
+	var redirected atomic.Int32
+	var requests atomic.Int32
+	backend := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/redirected" {
+			redirected.Add(1)
+			return
+		}
+		http.Redirect(w, r, "/redirected?secret="+ticket, http.StatusFound)
+	})
+	dir := t.TempDir()
+	var saves Destinations
+	id := prepare(t, &saves, backend, filepath.Join(dir, "file"))
+	if _, err := saves.Save(backend, id, "transfer", ticket); !errors.Is(err, ErrTransfer) || strings.Contains(err.Error(), ticket) {
+		t.Fatalf("redirect: %v", err)
+	}
+	if n := requests.Load(); n != 1 || redirected.Load() != 0 {
+		t.Fatalf("redirect path was fetched, requests=%d", n)
+	}
+	assertEntries(t, dir)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("read the saved file: %v", err)
+		t.Fatal(err)
 	}
-	if string(got) != "the file's bytes" {
-		t.Fatalf("saved bytes = %q", got)
+	dead := Backend{Address: listener.Addr().String()}
+	_ = listener.Close()
+	id = prepare(t, &saves, dead, filepath.Join(dir, "file"))
+	if _, err := saves.Save(dead, id, "transfer", ticket); !errors.Is(err, ErrTransfer) || strings.Contains(err.Error(), ticket) {
+		t.Fatalf("unreachable coordinator: %v", err)
 	}
-	noTemporariesLeft(t, dir, "big.iso")
+	assertEntries(t, dir)
 }
 
-// An ordinary download replaces the file the person confirmed in the save
-// dialog — the dialog already asked, and asking again here would be a second
-// prompt for one decision.
-func TestSaveDownloadReplacesAnExistingFile(t *testing.T) {
-	srv := oneDownload(t, "new")
+func TestInterruptedBodyLeavesExistingFileUntouched(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "report.txt")
-	if err := os.WriteFile(target, []byte("old and longer than the new one"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	if err := Save(context.Background(), srv.Client(), srv.URL+"/download/abc", target); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	got, err := os.ReadFile(target) //nolint:gosec // a path this test just saved under t.TempDir()
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if string(got) != "new" {
-		t.Fatalf("saved bytes = %q, want the whole replacement", got)
-	}
-}
-
-// The app never follows a symlink at the chosen name: rename would replace
-// the LINK's target, which is a write to a path nobody chose.
-func TestSaveDownloadRefusesASymlinkAtTheChosenName(t *testing.T) {
-	srv := oneDownload(t, "payload")
-	dir := t.TempDir()
-	elsewhere := filepath.Join(dir, "elsewhere.txt")
-	if err := os.WriteFile(elsewhere, []byte("untouched"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	link := filepath.Join(dir, "link.txt")
-	if err := os.Symlink(elsewhere, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	err := Save(context.Background(), srv.Client(), srv.URL+"/download/abc", link)
-	if err == nil {
-		t.Fatal("expected the symlink to be refused")
-	}
-	got, readErr := os.ReadFile(elsewhere) //nolint:gosec // a fixture this test just created
-	if readErr != nil {
-		t.Fatalf("read the link target: %v", readErr)
-	}
-	if string(got) != "untouched" {
-		t.Fatalf("the link target was written: %q", got)
-	}
-	if info, statErr := os.Lstat(link); statErr != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("the symlink is gone: %v %v", info, statErr)
-	}
-}
-
-// A body that stops halfway is a failure, and the chosen name keeps nothing:
-// a truncated file under the person's name is worse than no file, because it
-// looks like a file.
-func TestSaveDownloadLeavesNoFileWhenTheBodyStops(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := filepath.Join(dir, "file")
+	backend := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeFile(t, target, "original")
 		w.Header().Set("Content-Length", "1024")
-		_, _ = w.Write([]byte("only the first few bytes"))
-		// Abort the handler mid-body: the connection dies with bytes owed.
+		w.WriteHeader(http.StatusOK)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write([]byte("received before disconnect"))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
 		panic(http.ErrAbortHandler)
-	}))
-	t.Cleanup(srv.Close)
+	})
+	var saves Destinations
+	id := prepare(t, &saves, backend, target)
+	if _, err := saves.Save(backend, id, "transfer", ticket); !errors.Is(err, ErrTransfer) {
+		t.Fatalf("interrupted stream: %v", err)
+	}
+	assertContents(t, target, "original")
+	assertEntries(t, dir, "file")
+}
+
+func TestConcurrentSavesToSameNameInstallExactlyOne(t *testing.T) {
+	backend := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/download/"+ticket {
+			_, _ = w.Write([]byte("first payload"))
+		} else {
+			_, _ = w.Write([]byte("second payload"))
+		}
+	})
 	dir := t.TempDir()
-	target := filepath.Join(dir, "half.iso")
-
-	err := Save(context.Background(), srv.Client(), srv.URL+"/download/abc", target)
-	if err == nil {
-		t.Fatal("expected an interrupted body to fail")
+	target := filepath.Join(dir, "file")
+	var saves Destinations
+	ids := [2]string{prepare(t, &saves, backend, target), prepare(t, &saves, backend, target)}
+	tickets := [2]string{ticket, strings.Repeat("a", 64)}
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() { _, errs[i] = saves.Save(backend, ids[i], ids[i], tickets[i]) })
 	}
-	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a partial file was left at the chosen name: %v", statErr)
+	wg.Wait()
+	switch {
+	case errs[0] == nil && errors.Is(errs[1], ErrNameTaken):
+		assertContents(t, target, "first payload")
+	case errs[1] == nil && errors.Is(errs[0], ErrNameTaken):
+		assertContents(t, target, "second payload")
+	default:
+		t.Fatalf("wanted one successful install and one collision, got %v", errs)
 	}
-	noTemporariesLeft(t, dir)
+	assertEntries(t, dir, "file")
 }
 
-// A refused or spent ticket answers with a status, not a body. Nothing is
-// written and the reason names the status.
-func TestSaveDownloadWritesNothingWhenTheBackendRefuses(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "gone", http.StatusGone)
-	}))
-	t.Cleanup(srv.Close)
+func TestLateCollisionDoesNotReplaceFileOrSymlink(t *testing.T) {
+	for _, name := range []string{"file", "symlink"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "file")
+			other := filepath.Join(dir, "other")
+			backend := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeFile(t, other, "original")
+				if name == "symlink" {
+					if err := os.Symlink(other, target); err != nil {
+						t.Error(err)
+					}
+				} else {
+					writeFile(t, target, "original")
+				}
+				_, _ = w.Write([]byte("whole download"))
+			})
+			var saves Destinations
+			id := prepare(t, &saves, backend, target)
+			if saved, err := saves.Save(backend, id, "transfer", ticket); !errors.Is(err, ErrNameTaken) || saved.Path != "" {
+				t.Fatalf("collision: %+v, %v", saved, err)
+			}
+			assertContents(t, target, "original")
+			assertContents(t, other, "original")
+			if name == "symlink" {
+				if got, err := os.Readlink(target); got != other || err != nil {
+					t.Fatalf("symlink changed: %q %v", got, err)
+				}
+			}
+			assertEntries(t, dir, "file", "other")
+			if _, err := saves.Prepare(target, backend); !errors.Is(err, ErrNameTaken) {
+				t.Fatalf("early collision: %v", err)
+			}
+		})
+	}
+}
+
+func TestSaveInstallsInOpenedDirectoryEvenIfPathIsReplaced(t *testing.T) {
+	backend := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("payload")) })
+	root := t.TempDir()
+	dir := filepath.Join(root, "chosen")
+	moved := filepath.Join(root, "moved")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var saves Destinations
+	id := prepare(t, &saves, backend, filepath.Join(dir, "file"))
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saves.Save(backend, id, "transfer", ticket); err != nil {
+		t.Fatal(err)
+	}
+	assertContents(t, filepath.Join(moved, "file"), "payload")
+	assertEntries(t, moved, "file")
+	assertEntries(t, dir)
+}
+
+func TestFailureAfterWholeBodyAndWarningAfterInstall(t *testing.T) {
+	backend := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("payload")) })
 	dir := t.TempDir()
-	target := filepath.Join(dir, "big.iso")
-
-	err := Save(context.Background(), srv.Client(), srv.URL+"/download/abc", target)
-	if err == nil {
-		t.Fatal("expected a 410 to fail the save")
+	target := filepath.Join(dir, "file")
+	saves := Destinations{install: func(int, string, int, string) error { return errors.New("install failed") }}
+	id := prepare(t, &saves, backend, target)
+	if saved, err := saves.Save(backend, id, "transfer", ticket); !errors.Is(err, ErrDestination) || saved.Path != "" {
+		t.Fatalf("install failure: %+v, %v", saved, err)
 	}
-	if !strings.Contains(err.Error(), "410") {
-		t.Fatalf("error does not name the refusal: %v", err)
+	assertEntries(t, dir)
+	saves.install = nil
+	saves.syncDir = func(*os.File) error { return errors.New("sync failed") }
+	id = prepare(t, &saves, backend, target)
+	if saved, err := saves.Save(backend, id, "transfer", ticket); err != nil || saved != (Saved{Path: target, Warning: "durability"}) {
+		t.Fatalf("sync failure: %+v, %v", saved, err)
 	}
-	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a file was written for a refused transfer: %v", statErr)
-	}
-	noTemporariesLeft(t, dir)
+	assertContents(t, target, "payload")
+	assertEntries(t, dir, "file")
 }
 
-// The ticket is the credential for those bytes and appears in no log line
-// and no message (ADR-0037). An error from the HTTP client carries its URL
-// verbatim, so this is the case that would leak it into a toast and into the
-// window's log.
-func TestSaveDownloadNeverNamesTheTicket(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+func TestCancelClosesTheHTTPStreamAndCleansUp(t *testing.T) {
+	stream := make(chan struct{})
+	disconnected := make(chan struct{})
+	backend := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1024")
+		_, _ = w.Write([]byte("partial"))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		close(stream)
+		<-r.Context().Done()
+		close(disconnected)
+	})
+	dir := t.TempDir()
+	var saves Destinations
+	id := prepare(t, &saves, backend, filepath.Join(dir, "file"))
+	done := make(chan error, 1)
+	go func() { _, err := saves.Save(backend, id, "transfer", ticket); done <- err }()
+	<-stream
+	saves.Cancel("transfer")
+	if err := <-done; !errors.Is(err, ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close() // nothing accepts: the fetch fails before a status
-	ticket := strings.Repeat("c", 64)
-	target := filepath.Join(t.TempDir(), "big.iso")
+	<-disconnected
+	assertEntries(t, dir)
+}
 
-	err = Save(
-		context.Background(),
-		http.DefaultClient,
-		"http://"+addr+"/download/"+ticket,
-		target,
-	)
-	if err == nil {
-		t.Fatal("expected the unreachable fetch to fail")
+func TestPrepareBoundDropAndClose(t *testing.T) {
+	backend := Backend{Address: "[::1]:9000"}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "file")
+	var saves Destinations
+	if _, err := saves.Prepare(filepath.Join(dir, "missing", "file"), backend); !errors.Is(err, ErrDestination) {
+		t.Fatalf("missing directory: %v", err)
 	}
-	if strings.Contains(err.Error(), ticket) {
-		t.Fatalf("the error names the ticket: %v", err)
+	ids := make([]string, 4)
+	for i := range ids {
+		ids[i] = prepare(t, &saves, backend, target)
+	}
+	if _, err := saves.Prepare(target, backend); !errors.Is(err, ErrDestination) {
+		t.Fatalf("destination limit: %v", err)
+	}
+	saves.Drop(ids[0])
+	_ = prepare(t, &saves, backend, target)
+	saves.Close()
+	assertEntries(t, dir)
+	if _, err := saves.Prepare(target, backend); !errors.Is(err, ErrDestination) {
+		t.Fatalf("closed window: %v", err)
 	}
 }
 
-// Only the backend's HTTP surface may be fetched. A renderer is not a source
-// of destinations: file:// would read a local file the person never chose.
-func TestSaveDownloadRefusesANonHTTPScheme(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "etc-passwd")
-
-	err := Save(context.Background(), http.DefaultClient, "file:///etc/passwd", target)
-	if err == nil {
-		t.Fatal("expected a non-http scheme to be refused")
-	}
-	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a file was written for a refused URL: %v", statErr)
-	}
-}
-
-// The name the dialog opens with is the backend's, reduced to a base name.
-// A path is not a name, and "." / ".." name a directory rather than a file.
 func TestDownloadFileNameKeepsABaseName(t *testing.T) {
 	for _, tc := range []struct {
 		name string

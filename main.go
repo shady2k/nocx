@@ -21,6 +21,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/coordinator"
 	"github.com/shady2k/nocx/internal/desktopidentity"
+	"github.com/shady2k/nocx/internal/downloadsave"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/notify/wailsadapter"
@@ -374,10 +375,9 @@ type WailsApp struct {
 	// exercise both binding outcomes without starting a daemon.
 	launchCoordinatorFn func(context.Context, string) (coordinator.Launch, error)
 
-	// launchMu serializes discovery attempts and protects launchFailure. The
-	// renderer normally provides single-flight, but the binding remains safe
-	// when callers arrive concurrently.
-	launchMu sync.Mutex
+	// launchMu serializes discovery and protects launchFailure and backendHello.
+	launchMu     sync.Mutex
+	backendHello coordinator.Hello
 
 	// launchFailure holds a startup failure until the first binding call can
 	// report it to the renderer. A later call retries the launcher.
@@ -396,6 +396,7 @@ type WailsApp struct {
 	// is streamed, so a second save waits for the first answer rather than
 	// for the first download to finish.
 	saveDialogMu sync.Mutex
+	downloads    downloadsave.Destinations
 
 	// shell is the window surface a notice is raised on, and nil until main has
 	// created the window. A nil shell means "nothing can be shown yet": every
@@ -737,6 +738,7 @@ func (w *WailsApp) resolveNotificationPermission(host *wailsadapter.Host) {
 //
 //wails:ignore
 func (w *WailsApp) ServiceShutdown() error {
+	w.downloads.Close()
 	if w.geometry != nil {
 		w.geometry.stop()
 	}
@@ -797,7 +799,11 @@ func (w *WailsApp) ResolveBackend() BackendResolution {
 	if w.attention == nil && w.window != nil {
 		w.startAttention(context.Background())
 	}
-	return backendResolution(launch.Hello)
+	resolution := backendResolution(launch.Hello)
+	if resolution.OK {
+		w.backendHello = launch.Hello
+	}
+	return resolution
 }
 
 func launchFailure(err error) *coordinator.LaunchFailure {

@@ -515,6 +515,8 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"files.download": {
 			[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt"}`),
+			[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":"browser"}`),
+			[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":"native"}`),
 		},
 		"files.downloadCancel": {
 			[]byte(`{"transferId":"0123456789abcdef0123456789abcdef"}`),
@@ -910,6 +912,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		// accepts (or one that accepted a shape the schema forbids) is the
 		// defect these probes exist to catch (codex P2 rounds 2 and 3).
 		probes = append(probes, map[string][][]byte{
+			"files.download": {
+				[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":"other"}`),
+				[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":null}`),
+			},
 			// uistate.set carries the panel's WIDTH and nothing else
 			// (ADR-x7cvh8e1): the old window-wide pair is refused.
 			"agent.newChat": {

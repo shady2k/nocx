@@ -7,5 +7,7 @@ export {
 };
 
 export {
-    BackendResolution
+    BackendResolution,
+    DownloadDestination,
+    DownloadSaved
 } from "./models.js";

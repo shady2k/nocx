@@ -71,16 +71,18 @@ func (f *failingSource) Get(_ context.Context, _ *transfer.Download, _ io.Writer
 	return f.sent, f.err
 }
 
-// TestFilesDownloadProgress_ReachesTheSubscriber is the live half: the
-// frame goes to whoever is attached to the transfer's session NOW.
-func TestFilesDownloadProgress_ReachesTheSubscriber(t *testing.T) {
+// Native saves still report live progress to the current session subscriber.
+func TestFilesDownloadProgress_ReachesTheSubscriberForANativeSave(t *testing.T) {
 	src := newPausingSource()
 	e := newDownloadTestEnvWith(t, downloadFactoryWithSource(src))
+	defer src.release()
 	sid := e.openSession(t, 1)
 	dir := t.TempDir()
 	p := fixture(t, dir, "a.txt", "x")
 	bid := e.openBinding(t, sid, dir, 2)
-	started := callDownload(t, e.conn, downloadParams(bid, p), 3).mustResult(t)
+	params := downloadParams(bid, p)
+	params["save"] = "native"
+	started := callDownload(t, e.conn, params, 3).mustResult(t)
 
 	go func() { _, _ = getDownloadRaw(e.ws, started.Ticket) }()
 	<-src.reported

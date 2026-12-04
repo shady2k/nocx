@@ -349,8 +349,8 @@ func (u *updater) reconcileLocked(ctx context.Context) error {
 		}
 		return nil
 	case currentID.equal(rec.NewBundleID):
-		// A healthy window on a kept compatible coordinator is not a failed
-		// launch. Preserve the rollback copy until the installed pair runs.
+		// Preserve the rollback copy until the installed pair runs. A
+		// verified coordinator that survived takeover holds the update.
 		if rec.HeldByCoordinator != "" {
 			u.log.Info("reconcile: update held by the running coordinator", "heldByVersion", rec.HeldByCoordinator, "toVersion", rec.ToVersion)
 			return nil
@@ -587,6 +587,43 @@ func (u *updater) rollback(ctx context.Context, jp string, rec *journalRecord) e
 // ReportHealthy — §7.5
 // ---------------------------------------------------------------------------
 
+// HoldForCoordinator implements [Updater.HoldForCoordinator]. It records the
+// failed takeover without making a health claim about the window or server.
+func (u *updater) HoldForCoordinator(ctx context.Context, runningVersion string) error {
+	if u.stateDir == "" || runningVersion == "" {
+		return errors.New("hold update: missing state directory or coordinator version")
+	}
+	lk, err := acquireLock(ctx, u.lockPath)
+	if err != nil {
+		return fmt.Errorf("hold update: lock: %w", err)
+	}
+	defer func() { _ = lk.release() }()
+
+	jp := journalPath(u.stateDir)
+	rec, err := readJournal(jp)
+	if err != nil {
+		return fmt.Errorf("hold update: read journal: %w", err)
+	}
+	if rec == nil {
+		return errors.New("hold update: no pending transaction")
+	}
+	if buildErr := u.checkReportingBuild(ctx, rec); buildErr != nil {
+		return fmt.Errorf("hold update: %w", buildErr)
+	}
+	id, err := statBundleID(rec.InstallPath)
+	if err != nil {
+		return fmt.Errorf("hold update: stat install bundle: %w", err)
+	}
+	if id.isZero() || !id.equal(rec.NewBundleID) {
+		return errors.New("hold update: the exchanged bundle is not installed")
+	}
+	u.markCoordinatorHold(rec, runningVersion)
+	if err := writeJournal(jp, rec); err != nil {
+		return fmt.Errorf("hold update: write journal: %w", err)
+	}
+	return nil
+}
+
 // ReportHealthy implements [Updater.ReportHealthy].
 //
 // Finalisation deletes the rollback journal, so everything that decides
@@ -679,32 +716,7 @@ func (u *updater) ReportHealthy(ctx context.Context) error {
 	return nil
 }
 
-// certifyPair requires the reporting window's version AND build identity to
-// match the signed target recorded in the journal. The coordinator must match
-// the version, not the identity: ADR-0104 permits a compatible same-version
-// coordinator to be kept across nightly builds. It never deletes, renames or
-// writes anything — its whole job is to say no before the caller does.
-//
-// TWO halves, and each was its own hole.
-//
-// The UI half: installPath holding newBundleID says the bundle on disk was
-// exchanged, and says nothing whatever about which binary is executing.
-// The process that CALLED Apply is still the old one, still running from
-// the swapped-out inode, and it satisfies that identity check the instant
-// Apply returns — so the pre-restart app could finalise its own update and
-// delete the journal without any new code having run at all.
-//
-// The server half is D4's: with a detached coordinator, the old daemon
-// survives the swap and answers the new window (design §4, ADR-0007's
-// health gate). Version N+1's renderer mounts against version N's backend,
-// reports healthy, and rollback is disarmed for a release whose server has
-// never started.
-//
-// A refusal here is not a failed update. The bundle is installed and the
-// journal survives, so the next launch counts again and reconciliation
-// rolls back on the third — which is exactly what should happen to a
-// version that cannot get its own two halves onto the same build.
-func (u *updater) certifyPair(ctx context.Context, rec *journalRecord) error {
+func (u *updater) checkReportingBuild(ctx context.Context, rec *journalRecord) error {
 	if u.currentVersion != rec.ToVersion {
 		u.log.Warn("report healthy: refused — the reporting build is not the installed version",
 			"reporting", u.currentVersion, "installed", rec.ToVersion)
@@ -721,12 +733,22 @@ func (u *updater) certifyPair(ctx context.Context, rec *journalRecord) error {
 			ErrPairUnverifiable)
 	}
 	if u.currentBuild != rec.ToBuild {
-		log.From(ctx).Warn("report healthy: refused — the reporting identity is not the installed build",
+		log.From(ctx).Warn("the window does not match the installed update build",
 			"reportingCommit", u.currentBuild.Commit, "reportingBuiltAt", u.currentBuild.BuiltAt,
 			"installedCommit", rec.ToBuild.Commit, "installedBuiltAt", rec.ToBuild.BuiltAt)
 		return fmt.Errorf("report healthy: %w: this window reports %s built at %s but the update installed %s built at %s — "+
 			"restart into the installed build; the rollback journal is left intact",
 			ErrPairMismatch, u.currentBuild.Commit, u.currentBuild.BuiltAt, rec.ToBuild.Commit, rec.ToBuild.BuiltAt)
+	}
+	return nil
+}
+
+// certifyPair requires the reporting window and the serving coordinator to
+// match the signed target in the journal. A compatible mixed pair holds the
+// update until takeover succeeds. The caller owns all writes to the journal.
+func (u *updater) certifyPair(ctx context.Context, rec *journalRecord) error {
+	if err := u.checkReportingBuild(ctx, rec); err != nil {
+		return err
 	}
 
 	if u.coordinator == nil {
@@ -746,46 +768,32 @@ func (u *updater) certifyPair(ctx context.Context, rec *journalRecord) error {
 			ErrPairUnverifiable, err)
 	}
 
-	if build.Version != rec.ToVersion {
-		if build.Compatible {
-			// An already attached ADR-0101 pair can still report this
-			// hold; new launches take over across Versions (ADR-0104).
-			// The UI reporting against the older coordinator is
-			// healthy by the act of reporting, and the only thing the
-			// update waits for is the coordinator's turnover. Record the
-			// hold ON the record and reset the launch counter — the
-			// counter exists to catch a build that cannot get healthy
-			// enough to report, and this one just did. Writing the record
-			// is the caller's, like every write here; certification is
-			// still refused, because the new server has not run.
-			rec.HeldByCoordinator = build.Version
-			rec.HeldAt = time.Now()
-			// The report proves this build started and reached its frontend,
-			// so it owns the counter from here (nocx-vh2hr.1.20).
-			rec.LaunchAttempts = 0
-			rec.LaunchAttemptsOwnedBy = u.currentBuild
-			u.log.Info("report healthy: the update is held by a kept coordinator",
-				"coordinator", build.Version, "coordinatorCommit", build.Commit,
-				"installed", rec.ToVersion)
-			return fmt.Errorf(
-				"report healthy: %w: the coordinator answering is nocx %s and this update installed %s — "+
-					"the pair is compatible and the update finishes when the coordinator turns over; "+
-					"restart nocx fully to finish it now, or keep working",
-				ErrPairHeld, build.Version, rec.ToVersion)
-		}
-		u.log.Warn("report healthy: refused — a mixed pair answered",
-			"coordinator", build.Version, "coordinatorCommit", build.Commit,
-			"installed", rec.ToVersion)
-		return fmt.Errorf(
-			"report healthy: %w: the coordinator answering reports %s and this update installed %s — "+
-				"the old backend survived the swap and must be replaced before this version can be "+
-				"certified; the rollback journal is left intact",
-			ErrPairMismatch, build.Version, rec.ToVersion)
+	serving := version.BuildIdentity{Commit: build.Commit, BuiltAt: build.BuiltAt}
+	if !build.Compatible {
+		return fmt.Errorf("report healthy: %w: coordinator %s (%+v) speaks an incompatible protocol; the rollback journal is left intact",
+			ErrPairMismatch, build.Version, serving)
+	}
+	if build.Version != rec.ToVersion || serving != rec.ToBuild {
+		// The installed window is healthy. Keep the rollback copy and reset
+		// its launch counter while the update waits for coordinator turnover.
+		u.markCoordinatorHold(rec, build.Version)
+		log.From(ctx).Info("report healthy: update held by a different coordinator build",
+			"coordinatorVersion", build.Version, "coordinatorCommit", build.Commit, "coordinatorBuiltAt", build.BuiltAt,
+			"installedVersion", rec.ToVersion, "installedCommit", rec.ToBuild.Commit, "installedBuiltAt", rec.ToBuild.BuiltAt)
+		return fmt.Errorf("report healthy: %w: coordinator %s (%+v), installed %s (%+v)",
+			ErrPairHeld, build.Version, serving, rec.ToVersion, rec.ToBuild)
 	}
 
 	u.log.Info("report healthy: pair certified",
 		"version", rec.ToVersion, "coordinatorCommit", build.Commit)
 	return nil
+}
+
+func (u *updater) markCoordinatorHold(rec *journalRecord, runningVersion string) {
+	rec.HeldByCoordinator = runningVersion
+	rec.HeldAt = time.Now()
+	rec.LaunchAttempts = 0
+	rec.LaunchAttemptsOwnedBy = u.currentBuild
 }
 
 // ---------------------------------------------------------------------------

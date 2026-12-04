@@ -97,10 +97,14 @@ function endpointResolution(endpoint: BackendEndpoint): Resolution {
   }
 }
 
-async function freshClient(browser: Browser, resolver: Resolver): Promise<Page> {
+async function freshClient(
+  browser: Browser,
+  resolver: Resolver,
+  update?: Parameters<typeof bindResolvableEndpoint>[2],
+): Promise<Page> {
   const context = await browser.newContext({ baseURL: BASE_URL })
   const page = await context.newPage()
-  await bindResolvableEndpoint(page, resolver)
+  await bindResolvableEndpoint(page, resolver, update)
   await page.goto('/')
   return page
 }
@@ -112,6 +116,17 @@ async function readyForInput(page: Page): Promise<void> {
 
 function overlay(page: Page) {
   return page.locator('.ui-connection-overlay')
+}
+
+function updateState(pending: boolean, held: boolean) {
+  return {
+    Pending: pending,
+    Version: pending ? '0.9.3' : '',
+    HeldByOlderCoordinator: held,
+    Downloading: false,
+    Downloaded: 0,
+    Total: 0,
+  }
 }
 
 async function controlCall<T>(
@@ -249,6 +264,76 @@ test.describe('connection overlay survives backend loss', () => {
     for (const page of pages.splice(0)) await page.context().close()
     for (const proxy of proxies.splice(0)) await proxy.close()
     backend?.stop()
+  })
+
+  test('offers the held update restart before a server connection exists', async ({ browser }) => {
+    let finished = 0
+    let healthy = 0
+    const page = await freshClient(
+      browser,
+      async () => ({
+        ok: false,
+        kind: 'update-restart-required',
+        message: 'The installed update is waiting for the nocx server to restart.',
+        remedy: 'Close nocx, then open it again to finish the update. Open sessions may end.',
+      }),
+      {
+        getState: () => updateState(true, true),
+        reportHealthy: () => {
+          healthy += 1
+        },
+        finish: () => {
+          finished += 1
+        },
+      },
+    )
+    pages.push(page)
+
+    await expect(overlay(page)).toHaveAttribute('data-state', 'blocked')
+    await overlay(page).getByRole('button', { name: 'Close nocx' }).click({ timeout: 5000 })
+    await expect.poll(() => finished).toBe(1)
+    await expect(page.locator('.nocx-tab')).toHaveCount(0)
+    expect(healthy).toBe(0)
+  })
+
+  test('certifies a held update when the installed server reconnects without opening a second pane', async ({
+    browser,
+  }) => {
+    let endpoint: BackendEndpoint | null = await backend.start()
+    let installed = false
+    let held = false
+    const page = await freshClient(
+      browser,
+      async () => (endpoint === null ? NOT_READY_FAILURE : endpointResolution(endpoint)),
+      {
+        getState: () => updateState(!installed || held, held),
+        reportHealthy: () => {
+          held = !installed
+          if (held) throw new Error('a coordinator from another build is still serving')
+        },
+        finish: () => {
+          throw new Error('the installed server has already started')
+        },
+      },
+    )
+    try {
+      const indicator = page.locator('[data-update-indicator]')
+      await expect(indicator).toBeVisible()
+      await expect(page.locator('.nocx-tab')).toHaveCount(1)
+      endpoint = null
+      backend.stop()
+      await expect(overlay(page)).toHaveAttribute('data-state', 'blocked')
+      endpoint = await backend.start()
+      installed = true
+      await overlay(page).getByRole('button', { name: 'Retry' }).click()
+      await expect(overlay(page)).not.toBeVisible()
+      await expect(indicator).toHaveCount(0, { timeout: 5000 })
+      await expect(page.locator('.nocx-tab')).toHaveCount(1)
+    } finally {
+      await page.context().close()
+      backend.stop()
+      await endHelperDaemonsUnder(backend.isolatedHome)
+    }
   })
 
   test('opens without a backend, then becomes usable when one appears', async ({ browser }) => {

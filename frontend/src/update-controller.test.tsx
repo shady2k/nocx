@@ -144,6 +144,20 @@ describe('shared update offer', () => {
     await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(2))
   })
 
+  it('dismisses a held update after the installed server certifies', async () => {
+    const controller = createUpdateController({ finish: vi.fn() })
+    mountIndicator(controller)
+    await controller.restore({
+      getState: () => Promise.resolve({ HeldByOlderCoordinator: true, Version: '2.0.0' }),
+    })
+    expect(screen.getByRole('button', { name: 'Update available' })).toBeTruthy()
+
+    await controller.restore({
+      getState: () => Promise.resolve({ HeldByOlderCoordinator: false, Version: '' }),
+    })
+    expect(screen.queryByRole('button', { name: 'Update available' })).toBeNull()
+  })
+
   it.each(['held-first', 'check-first'])(
     'reads held startup through the startup seam: %s',
     async (order) => {
@@ -157,7 +171,7 @@ describe('shared update offer', () => {
       if (order === 'held-first') controller.showAvailable('2.0.1', NOTES, STABLE)
       fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
       expect(screen.getByRole('status').textContent).toContain('2.0.0 installed')
-      expect(screen.getByRole('status').textContent).toContain('closes open sessions')
+      expect(screen.getByRole('status').textContent).toContain('Open sessions may end')
       expect(screen.getAllByRole('button', { name: 'Close nocx' })).toHaveLength(1)
       expect(screen.queryByRole('button', { name: /^Install/ })).toBeNull()
     },
@@ -198,7 +212,7 @@ describe('shared update offer', () => {
     mountIndicator(controller)
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
     expect(screen.getByRole('status').textContent).toContain('2.0.0 installed')
-    expect(screen.getByRole('status').textContent).toContain('closes open sessions')
+    expect(screen.getByRole('status').textContent).toContain('Open sessions may end')
     expect(screen.queryByRole('button', { name: /^Install/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close nocx' }))
     fireEvent.click(screen.getByRole('button', { name: 'Update available' }))

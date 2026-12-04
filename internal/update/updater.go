@@ -102,21 +102,20 @@ type Updater interface {
 	// launch. Call at startup before Check or Apply.
 	Reconcile(ctx context.Context) error
 
+	// HoldForCoordinator preserves a pending update when a verified old
+	// coordinator could neither be stopped nor serve the installed window.
+	// This is recovery evidence, so it cannot certify the installed pair.
+	HoldForCoordinator(ctx context.Context, runningVersion string) error
+
 	// ReportHealthy signals that the frontend is running correctly.
 	// This is the gate that prevents an auto-rollback after a
 	// successful update. Must only be called after the initial tab's
 	// renderer mounted and its PTY session opened.
 	//
 	// Health is a claim about a PAIR: it finalises only when the UI
-	// making the claim matches the installed version and build identity.
-	// The coordinator must match the version; same-version different-commit
-	// reuse remains allowed (ADR-0104). A report against a protocol-
-	// compatible OLDER coordinator is the accepted held state
-	// retained for already attached ADR-0101 windows (new launches take
-	// over across Versions, ADR-0104): refused as certification, held, and
-	// the rollback stays suspended while reports keep arriving. Anything
-	// else returns an error and leaves the rollback journal intact
-	// (pair.go).
+	// making the claim and its serving coordinator match the installed
+	// version and build identity (ADR-kct3t8h6). A compatible coordinator
+	// from another build holds the update and suspends automatic rollback.
 	ReportHealthy(ctx context.Context) error
 
 	// State reports what is in flight for a window to tell a person
@@ -136,13 +135,9 @@ type UpdateState struct {
 	// Version is the version the pending update installs. "" when not
 	// pending.
 	Version string
-	// HeldByOlderCoordinator: a healthy window has reported against a
-	// protocol-compatible OLDER coordinator kept under ADR-0101. New
-	// launches take over across Versions (ADR-0104). The update finishes
-	// when that coordinator turns over —
-	// a full restart finishes it now — and auto-rollback is suspended
-	// while reports keep arriving. This is the state the update surface
-	// must offer to finish, never force.
+	// HeldByOlderCoordinator reports that a coordinator from another build
+	// survived takeover. Automatic rollback is suspended while the update
+	// waits for the installed coordinator to certify with the window.
 	HeldByOlderCoordinator bool
 	// Downloading is true while an artefact body is arriving, and Downloaded
 	// and Total are its bytes against the signed manifest's size. The notice

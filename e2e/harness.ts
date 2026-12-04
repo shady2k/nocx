@@ -6,6 +6,7 @@ import {
   type TestInfo,
 } from '@playwright/test'
 
+import type { UpdateState } from '../frontend/bindings/github.com/shady2k/nocx/internal/update/models'
 import { BASE_URL } from './base-url'
 import {
   captureSnapshotsForTest,
@@ -1159,19 +1160,37 @@ type ResolvableBackendResolution =
 export async function bindResolvableEndpoint(
   page: Page,
   resolver: () => Promise<ResolvableBackendResolution>,
+  update?: {
+    getState: () => UpdateState
+    reportHealthy: () => void
+    finish: () => void
+  },
 ): Promise<void> {
   await page.exposeFunction('__nocxResolveBackend', resolver)
-  await page.context().addInitScript(() => {
+  if (update) {
+    await page.exposeFunction('__nocxGetUpdateState', update.getState)
+    await page.exposeFunction('__nocxReportHealthy', update.reportHealthy)
+    await page.exposeFunction('__nocxFinishPendingUpdate', update.finish)
+  }
+  await page.context().addInitScript((hasUpdate) => {
     type ResolverWindow = Window & {
       __nocxResolveBackend?: () => Promise<ResolvableBackendResolution>
+      __nocxGetUpdateState: () => Promise<UpdateState>
+      __nocxReportHealthy: () => Promise<void>
+      __nocxFinishPendingUpdate: () => Promise<void>
     }
+    const bridge = window as unknown as ResolverWindow
     const workbenchGo = {
       main: {
         WailsApp: {
-          ResolveBackend: () => (window as ResolverWindow).__nocxResolveBackend!(),
+          ResolveBackend: () => bridge.__nocxResolveBackend!(),
           CheckForUpdate: () => Promise.resolve(null),
-          ReportHealthy: () => Promise.resolve(),
+          ReportHealthy: () => (hasUpdate ? bridge.__nocxReportHealthy() : Promise.resolve()),
           ApplyUpdate: () => Promise.resolve(),
+          ...(hasUpdate && {
+            GetUpdateState: () => bridge.__nocxGetUpdateState(),
+            FinishPendingUpdate: () => bridge.__nocxFinishPendingUpdate(),
+          }),
         },
       },
     }
@@ -1181,7 +1200,7 @@ export async function bindResolvableEndpoint(
       get: () => workbenchGo,
       set: () => undefined,
     })
-  })
+  }, update !== undefined)
 }
 
 /**

@@ -24,7 +24,12 @@ import { createModalHost } from './overlay/modal-host'
 export type ConnectionOverlayState =
   | { kind: 'connecting' }
   | { kind: 'waiting'; nextAttemptInMs: number }
-  | { kind: 'blocked'; message: string; remedy: string }
+  | {
+      kind: 'blocked'
+      message: string
+      remedy: string
+      action?: { label: string; run: () => void; disabled: boolean }
+    }
   | { kind: 'online' }
 
 /**
@@ -108,8 +113,8 @@ function detail(state: ShownState, recovering: boolean, remainingMs: number): st
   }
 }
 
-/** Retry appears where it can act — never during an attempt already in flight. */
-function canRetry(state: ShownState): boolean {
+/** Recovery actions appear only after a connection attempt has failed. */
+function canRecover(state: ShownState): boolean {
   return state.kind === 'waiting' || state.kind === 'blocked'
 }
 
@@ -128,6 +133,10 @@ function ConnectionOverlayView(props: {
     dismissible: () => false,
     onClose: () => undefined,
   })
+  const recoveryAction = () => {
+    const state = props.state()
+    return state.kind === 'blocked' ? state.action : undefined
+  }
 
   return (
     <dialog
@@ -178,10 +187,14 @@ function ConnectionOverlayView(props: {
             nothing. */}
         <div
           class="ui-connection-overlay__action"
-          data-available={canRetry(props.state()) ? 'true' : 'false'}
+          data-available={canRecover(props.state()) ? 'true' : 'false'}
         >
-          <Button onClick={() => props.onRetry()} variant="primary">
-            {props.labels.retry}
+          <Button
+            onClick={() => (recoveryAction()?.run ?? props.onRetry)()}
+            disabled={recoveryAction()?.disabled}
+            variant="primary"
+          >
+            {recoveryAction()?.label ?? props.labels.retry}
           </Button>
         </div>
       </div>

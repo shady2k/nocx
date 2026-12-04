@@ -248,7 +248,7 @@ function main(): void {
   // e2e stand has none, and a warning there is noise (and one e2e spec tripped
   // over exactly that). `currentPlatform()` is the repository's own fact for
   // "is this the packaged app".
-  void updateController.restore({
+  const startupUpdateState = updateController.restore({
     onFailure: (reason) => {
       if (!shouldAnnounceUpdateStateFailure(reason, currentPlatform())) return
       showToast({
@@ -266,11 +266,12 @@ function main(): void {
 
   // The desktop provider re-runs coordinator discovery for each attempt; the
   // renderer owns when to attempt and how often to retry.
-  const dispatcher = new Dispatcher(createDesktopEndpointProvider())
+  const [windowBuild, setWindowBuild] = createSignal<string>()
+  const dispatcher = new Dispatcher(createDesktopEndpointProvider(setWindowBuild))
   // What build this is, for the About page (nocx-8bbp). Constructed here with
   // every other client: the page is registered unconditionally, so the client
   // has to exist for it to have anything to read.
-  const aboutClient = new AboutClient(dispatcher)
+  const aboutClient = new AboutClient(dispatcher, windowBuild)
   const client = new WSClient(dispatcher)
 
   // The connection condition is the only startup surface that depends on the
@@ -304,11 +305,39 @@ function main(): void {
     if (state.kind === 'waiting') {
       setConnectionState({ kind: 'waiting', nextAttemptInMs: state.backoffMs })
     } else if (state.kind === 'blocked') {
-      setConnectionState({
-        kind: 'blocked',
-        message: state.failure.message,
-        remedy: state.failure.remedy,
-      })
+      if (state.failure.kind === 'update-restart-required') {
+        void startupUpdateState.then(() => updateController.restore())
+        setConnectionState({
+          kind: 'blocked',
+          message: t(
+            'update.coordinatorBlocked.message',
+            'The installed update is waiting for the nocx server to restart.',
+          ),
+          remedy: t(
+            'update.coordinatorBlocked.remedy',
+            'Close nocx, then open it again to finish the update. Open sessions may end.',
+          ),
+          action: {
+            get label() {
+              return t('update.closeNocx', 'Close nocx')
+            },
+            run: updateController.finishHeldUpdate,
+            get disabled() {
+              const current = updateController.state()
+              return (
+                current.kind !== 'held' &&
+                !(current.kind === 'error' && current.retry.kind === 'held')
+              )
+            },
+          },
+        })
+      } else {
+        setConnectionState({
+          kind: 'blocked',
+          message: state.failure.message,
+          remedy: state.failure.remedy,
+        })
+      }
     } else {
       setConnectionState({ kind: state.kind })
     }
@@ -2246,20 +2275,26 @@ function main(): void {
       if (generation !== connectionGeneration || !dispatcher.connected) return
       observer.setRevision(initialSettingsRevision)
       if (!sidebar) mountConnectedSidebar()
-      if (initialPaneStarted) return
-      initialPaneStarted = true
-      void tm
-        .openInitialPane({ view: FILES_VIEW_ID, collapsed: false })
-        .then(() => ReportHealthy())
-        .catch((err) => {
-          // NOT A CONSOLE LINE (nocx-vh2hr.1.13). This is the only account of
-          // a window that never reported healthy — the shape of an update that
-          // never finalises — and the webview's console reaches no file. The
-          // window's own log does, and that is the file the proof collects.
-          log.warn('nocx: the first pane did not come up; the update cannot be reported healthy', {
-            error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
-          })
+      try {
+        if (!initialPaneStarted) {
+          initialPaneStarted = true
+          void tm.openInitialPane({ view: FILES_VIEW_ID, collapsed: false })
+        }
+        await tm.initialPaneReady
+        if (generation !== connectionGeneration || !dispatcher.connected) return
+        // A reconnect can be the first time this window reaches the
+        // installed server. Refresh the journal even when health reports a hold.
+        await ReportHealthy().finally(async () => {
+          await startupUpdateState
+          if (generation === connectionGeneration && dispatcher.connected) {
+            await updateController.restore()
+          }
         })
+      } catch (err) {
+        log.warn('nocx: the window could not certify the update', {
+          error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+        })
+      }
     })()
   })
 

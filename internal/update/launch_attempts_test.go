@@ -197,7 +197,7 @@ func TestReconcile_AnOldBuildsSpentLaunchesAreNotTheCandidates(t *testing.T) {
 		CurrentVersion: "0.8.1",
 		InstallPath:    w.installPath,
 		StateDir:       w.stateDir,
-		Coordinator:    &stubProbe{build: CoordinatorBuild{Version: "0.8.1", Commit: installed.Commit}},
+		Coordinator:    &stubProbe{build: matchingCoordinatorBuild("0.8.1", installed)},
 	})
 
 	// Reading the state is not a launch, and a read must leave the record

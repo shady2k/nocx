@@ -30,6 +30,10 @@ type stubProbe struct {
 	calls int
 }
 
+func matchingCoordinatorBuild(v string, stamp version.BuildIdentity) CoordinatorBuild {
+	return CoordinatorBuild{Version: v, Commit: stamp.Commit, BuiltAt: stamp.BuiltAt, Compatible: true}
+}
+
 func (p *stubProbe) AnsweringCoordinator(context.Context) (CoordinatorBuild, error) {
 	p.calls++
 	if p.err != nil {
@@ -306,7 +310,7 @@ func TestStateWithNothingInFlight(t *testing.T) {
 func TestReportHealthy_MatchingPair_Finalises(t *testing.T) {
 	installPath, jp := pendingUpdate(t, "0.1.0", "0.2.0")
 
-	probe := &stubProbe{build: CoordinatorBuild{Version: "0.2.0", Commit: "newsha"}}
+	probe := &stubProbe{build: matchingCoordinatorBuild("0.2.0", version.Identity())}
 	u := NewUpdater(UpdaterConfig{
 		Platform:       newFakePlatform(),
 		Fetcher:        &mockFetcher{},
@@ -443,8 +447,8 @@ func TestReportHealthy_NoTransaction_AsksNothing(t *testing.T) {
 }
 
 // A nightly transaction must be certified by the window it installed, not an
-// older window whose semver happens to match. ADR-0104 still permits that new
-// window to keep the compatible same-version coordinator.
+// older window whose semver happens to match. The coordinator must also
+// attest to the installed build.
 func TestReportHealthy_SameVersionInstalledIdentity(t *testing.T) {
 	oldStamp := version.Identity()
 	t.Cleanup(func() { version.Commit, version.Date = oldStamp.Commit, oldStamp.BuiltAt })
@@ -458,7 +462,7 @@ func TestReportHealthy_SameVersionInstalledIdentity(t *testing.T) {
 		{"older pair refused", older, true},
 		{"installed commit with older build time refused", version.BuildIdentity{Commit: installed.Commit, BuiltAt: older.BuiltAt}, true},
 		{"older commit with installed build time refused", version.BuildIdentity{Commit: older.Commit, BuiltAt: installed.BuiltAt}, true},
-		{"installed window keeps compatible older coordinator", installed, false},
+		{"installed window and coordinator can certify", installed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version.Commit, version.Date = older.Commit, older.BuiltAt
@@ -478,7 +482,7 @@ func TestReportHealthy_SameVersionInstalledIdentity(t *testing.T) {
 			fetch := NewGitHubManifestFetcher(nil)
 			fetch.NightlyBaseURL = relay.URL
 			fetch.SetChannel(ChannelNightly)
-			probe := &stubProbe{build: CoordinatorBuild{Version: "0.8.0", Commit: older.Commit, Compatible: true}}
+			probe := &stubProbe{build: matchingCoordinatorBuild("0.8.0", installed)}
 			ctx, logger := logtest.New(t)
 			cfg := UpdaterConfig{
 				Platform: newFakePlatform(), Fetcher: fetch,
@@ -530,7 +534,7 @@ func TestReportHealthy_SameVersionInstalledIdentity(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("ADR-0104: installed window with kept same-version coordinator must certify: %v", err)
+				t.Fatalf("the matching installed pair must certify: %v", err)
 			}
 			if probe.calls != 1 {
 				t.Fatalf("coordinator calls = %d, want 1", probe.calls)

@@ -259,7 +259,8 @@ package coordinator
 // Version 60 aligns the sessions.live params schema with its null handling.
 // Version 62 adds agent.newChat and chat activity to agent.status.
 // Version 64 requires Tabby import confirmation and exposes coded preview warnings.
-const ProtocolVersion = 65
+// Version 66 carries the coordinator build timestamp on discovery.
+const ProtocolVersion = 66
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be
@@ -280,6 +281,7 @@ type Request struct {
 type ClientIdentity struct {
 	Version  string `json:"version"`
 	Commit   string `json:"commit"`
+	BuiltAt  string `json:"builtAt,omitempty"`
 	Protocol int    `json:"protocol"`
 }
 
@@ -287,6 +289,11 @@ type ClientIdentity struct {
 type Build struct {
 	Version string `json:"version"`
 	Commit  string `json:"commit"`
+	BuiltAt string `json:"builtAt,omitempty"`
+}
+
+func (c ClientIdentity) build() Build {
+	return Build{Version: c.Version, Commit: c.Commit, BuiltAt: c.BuiltAt}
 }
 
 // Hello is the four facts a client needs and cannot get any other way: who

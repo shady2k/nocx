@@ -20,6 +20,7 @@ export interface Endpoint {
 }
 
 export type EndpointFailureKind =
+  | 'update-restart-required'
   | 'profile-unusable'
   | 'server-binary-unusable'
   | 'incompatible-coordinator'

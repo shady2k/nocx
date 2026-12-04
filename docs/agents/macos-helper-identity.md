@@ -58,6 +58,9 @@ immediately after the first restored dial, and after answering the prompt if
 one appears. Time the restored tab from its waiting card to successful login
 after **Allow**. Check that Cancel leaves the tab with Retry and that an
 expired wait points to **System Settings → Privacy & Security → Local Network**.
+[ADR-rmmkybsg](../decisions/rmmkybsg-a-restored-ssh-tab-waits-on-a-direct-lan-dial.md)
+assigns that restored-tab recovery to the renderer, which retries the same
+`open` while the helper answers each dial under AD-4.
 Use a separate test account or a clean macOS VM snapshot to repeat a first
 prompt without changing the daily-use account's recorded permission.
 

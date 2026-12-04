@@ -243,7 +243,17 @@ function trackerExport(at) {
     }
     if (body === null) {
       body = publishedExport(repo, revision)
-      if (body === null) throw failed
+      if (body === null) {
+        // The store's refusal alone misleads in CI: with no store it says
+        // "run connect first", which a read-only clone cannot do, while the
+        // import step before it reported success. What is missing there is
+        // the revision's recording on the published ref, so say that too.
+        throw new Error(
+          `${failed.message}\n` +
+            `refs/tracker/state holds no recording of ${revision} either: that revision was never recorded where this clone can read it (a commit made where no tracker is connected is not recorded). ` +
+            `Record it from a connected checkout: node .githooks/backlog-gate/tracker-sync.mjs record --recipe .githooks/backlog-gate/trackers/br.mjs --revision ${revision}`,
+        )
+      }
     }
   } else {
     // :0 has no code revision recording. The staged gate compares the active

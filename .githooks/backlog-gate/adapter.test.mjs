@@ -541,3 +541,33 @@ test('a revision with no recording is refused, never read from a later state', (
     /no recording for .*: the store never recorded that revision/,
   )
 })
+
+test('a clone with no store names the missing recording, not the missing store (nocx-ce1og)', (t) => {
+  // CI: the store import succeeded and the ref was fetched, but the pull
+  // request's head was committed where no tracker is connected, so the ref
+  // holds no recording of it. "run connect first" would send the reader to a
+  // step that already passed.
+  const fixture = trackerCheckout(t, { published: true })
+  execFileSync(
+    'git',
+    ['-C', fixture.code, 'commit', '--allow-empty', '-qm', 'chore: unrecorded (nocx-a)'],
+    { encoding: 'utf8' },
+  )
+  const unrecorded = execFileSync('git', ['-C', fixture.code, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim()
+  const empty = join(fixture.stateDir)
+  rmSync(empty, { recursive: true, force: true })
+  assert.throws(
+    () => inCheckout(fixture, empty, () => readExport(unrecorded)),
+    (error) => {
+      assert.match(error.message, /there is no store at/)
+      assert.ok(
+        error.message.includes(`refs/tracker/state holds no recording of ${unrecorded}`),
+        error.message,
+      )
+      assert.ok(error.message.includes(`record --recipe`), error.message)
+      return true
+    },
+  )
+})

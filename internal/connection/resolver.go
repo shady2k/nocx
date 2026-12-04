@@ -253,8 +253,13 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 		dest := effectiveDestination(profileDestination(eff, prof.Options.Host), hc)
 		cfg.User, cfg.Port = dest.User, dest.Port
 	}
-	cfg.AuthMode = string(o.Auth)
-	cfg.KeyFile = o.KeyPath
+	// The dial's credential facts come from ONE mapping (resolve.go's
+	// dialCredential), the one the refusal table also reads: what this dial
+	// authenticates with and whether an OpenSSH authentication directive decides
+	// its carrier are the same question, asked before the dial and during it.
+	identity := dialCredential(o)
+	cfg.AuthMode = identity.Mode
+	cfg.KeyFile = identity.KeyFile
 
 	// Authorized endpoint: the profile's Host is resolved through
 	// ~/.ssh/config to get the canonical hostname (not the alias), then
@@ -298,14 +303,14 @@ func (r *Resolver) buildConfigForHost(prof *profile.SSHProfile, visited map[stri
 	if usesVaultCredential(o) {
 		cfg.Secrets = r.secrets
 	}
-	if o.PasswordSecret != "" {
-		cfg.SecretID = credential.SecretID(o.PasswordSecret)
+	if identity.KeySecretID != "" {
+		cfg.KeySecretID = identity.KeySecretID
+	}
+	if identity.PasswordSecretID != "" {
+		cfg.SecretID = identity.PasswordSecretID
 	}
 	if o.KeyPassphraseSecret != "" {
 		cfg.PassphraseSecretID = credential.SecretID(o.KeyPassphraseSecret)
-	}
-	if o.KeySecret != "" {
-		cfg.KeySecretID = credential.SecretID(o.KeySecret)
 	}
 
 	// Transitional principal for session revocation: sessions are matched by

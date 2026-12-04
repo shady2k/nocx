@@ -385,3 +385,144 @@ func TestDestinationWithoutAVaultProfileStillRefusesAnIdentityAgent(t *testing.T
 		t.Fatalf("carrier = %q reason = %q, want plain with %q", answer.Carrier, answer.Reason, PlainReasonIdentityAgent)
 	}
 }
+
+// TestOnlyACredentialTheLadderUsesKeepsTheIdentityAgentRowOff is the edge the
+// first fix got wrong (ALX-2780, round 2): a Vault REFERENCE is not a
+// credential. A profile whose only binding is a key passphrase has no key to
+// unlock, so the dial falls to OpenSSH's own key discovery — the one arm that
+// opens the agent `IdentityAgent none` refuses. The exception has to be read
+// from the arm the dial takes, which is what ssh.DialCredential owns.
+func TestOnlyACredentialTheLadderUsesKeepsTheIdentityAgentRowOff(t *testing.T) {
+	own := filepath.Join(t.TempDir(), "own_ed25519")
+	for _, tc := range []struct {
+		name   string
+		opts   profile.StoredSSHProfileOptions
+		native bool
+	}{
+		{
+			name: "a passphrase with no key to unlock",
+			opts: profile.StoredSSHProfileOptions{KeyPassphraseSecret: "vault-passphrase"},
+		},
+		{
+			name: "a password left behind on a publicKey profile",
+			opts: profile.StoredSSHProfileOptions{
+				PasswordSecret: "vault-password", Auth: auth(profile.AuthPublicKey),
+			},
+		},
+		{
+			name: "a passphrase left behind on a publicKey profile",
+			opts: profile.StoredSSHProfileOptions{
+				KeyPassphraseSecret: "vault-passphrase", Auth: auth(profile.AuthPublicKey),
+			},
+		},
+		{
+			name:   "a stored key",
+			opts:   profile.StoredSSHProfileOptions{KeySecret: "vault-key"},
+			native: true,
+		},
+		{
+			name:   "a key file with a stored passphrase",
+			opts:   profile.StoredSSHProfileOptions{KeyPath: str(own), KeyPassphraseSecret: "vault-passphrase"},
+			native: true,
+		},
+		{
+			name:   "a stored password",
+			opts:   profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"},
+			native: true,
+		},
+		{
+			name:   "the method that asks the person",
+			opts:   profile.StoredSSHProfileOptions{KeyPassphraseSecret: "vault-passphrase", Auth: auth(profile.AuthKeyboardInteractive)},
+			native: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultAuthFixture(t, tc.opts, "")
+			answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
+			if tc.native {
+				if err != nil {
+					t.Fatalf("a saved Vault connection the dial can authenticate was refused: %v", err)
+				}
+				if answer.Carrier != CarrierOurs {
+					t.Fatalf("carrier = %q reason = %q, want ours", answer.Carrier, answer.Reason)
+				}
+				return
+			}
+			// The ladder reaches key discovery, so the agent this configuration
+			// switched off WOULD be consulted: the destination is the system's
+			// ssh, and the sentence says which directive decided that.
+			if err == nil {
+				t.Fatalf("answer = carrier %q reason %q, want a refusal: the dial would open the agent this configuration forbids",
+					answer.Carrier, answer.Reason)
+			}
+			if !strings.Contains(err.Error(), "IdentityAgent") {
+				t.Fatalf("error does not name the directive that decided it: %v", err)
+			}
+		})
+	}
+}
+
+// TestASavedJumpThatMustBeTheSystemsSSHIsRefusedBeforeTheAgentIsOpened is the
+// second regression ALX-2780 reproduced (internal/connection/resolver.go): a
+// saved destination with a Vault password whose saved JUMP is set to the AGENT
+// method. The destination's own row is dropped by its own credential, the route
+// was built without asking the hop's carrier question, and the jump's agent was
+// opened on the way — while the hop's own configuration says `IdentityAgent
+// none`, which is exactly the carrier it refuses. One open has one carrier, so
+// the route is the system's ssh, and the system's ssh cannot be handed the
+// destination's Vault secret.
+func TestASavedJumpThatMustBeTheSystemsSSHIsRefusedBeforeTheAgentIsOpened(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
+	hop := savedProfile(t, f.store, profile.SSHProfile{
+		Base: profile.Base{ID: "hop", Name: "Bastion by agent"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "bastion", Auth: auth(profile.AuthAgent),
+		},
+	})
+	savedProfile(t, f.store, profile.SSHProfile{
+		Base: profile.Base{ID: "saved", Name: "Saved"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "fixture", PasswordSecret: "vault-password", JumpHost: &hop,
+		},
+	})
+
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: "saved"})
+	if err == nil {
+		t.Fatalf("answer = carrier %q, want a refusal: the jump's agent is forbidden and its secret cannot go to the system's ssh", answer.Carrier)
+	}
+	if !strings.Contains(err.Error(), "IdentityAgent") {
+		t.Fatalf("error does not name the directive that decided it: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Bastion by agent") {
+		t.Fatalf("error does not name the jump connection the row belongs to: %v", err)
+	}
+	if strings.Contains(err.Error(), "none") {
+		t.Fatalf("error publishes the directive's value: %v", err)
+	}
+}
+
+// TestASavedJumpWithoutARefusalKeepsTheRouteIsTheCounterweight: the hop's
+// carrier question must not turn a supported saved route into the system's ssh.
+// The hop here owns its credential, which is the state in which the agent row
+// describes a policy our dial never consults.
+func TestASavedJumpWithoutARefusalKeepsTheRouteIsTheCounterweight(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
+	hop := savedProfile(t, f.store, profile.SSHProfile{
+		Base:    profile.Base{ID: "hop", Name: "Bastion"},
+		Options: profile.StoredSSHProfileOptions{Host: "bastion", PasswordSecret: "hop-password"},
+	})
+	savedProfile(t, f.store, profile.SSHProfile{
+		Base: profile.Base{ID: "saved", Name: "Saved"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "fixture", PasswordSecret: "vault-password", JumpHost: &hop,
+		},
+	})
+
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: "saved"})
+	if err != nil {
+		t.Fatalf("a supported saved jump route was refused: %v", err)
+	}
+	if answer.Carrier != CarrierOurs || answer.Config == nil || answer.Config.JumpConfig == nil {
+		t.Fatalf("answer = %+v, want ours through the saved bastion", answer)
+	}
+}

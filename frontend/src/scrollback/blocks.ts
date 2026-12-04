@@ -871,6 +871,20 @@ export function settleBlockOutcome(
   kind: BlockKind,
   durationMs: number | null,
   outcome: BlockOutcome,
+  /** Keep the block's FIXED one-line running frame (ADR-3kqrem7v) and settle
+   *  only what it SAYS: the spinner, the in-progress word and the signal
+   *  controls leave, the outcome's own chips take their place.
+   *
+   *  This is the LOGICAL freeze's form (ALX-2804). The block still waits for
+   *  the backend's `block.closed` there, and until it comes the live region
+   *  is still this block's body while the terminal's own fit is reserved
+   *  against that 32px header (`controller.runningHeaderHeightPx`). Turning
+   *  it into the two-line settled frame at that moment would move every row
+   *  below it, unheld, at the completion — the jump `_freezeCard` holds a
+   *  reader through — and would do it while the geometry around the grid
+   *  still assumes 32px. So the frame stays and the claim goes.
+   */
+  keepRunningFrame = false,
 ): void {
   const header = block.querySelector<HTMLElement>(':scope > .cmd-header')
   const right = header?.querySelector<HTMLElement>(':scope > .cmd-header-right')
@@ -880,8 +894,10 @@ export function settleBlockOutcome(
   // alone (spec 2026-09-15 §1.7). Idempotent, like the rest of this
   // function: a second settle restates `false` rather than needing to
   // check whether it was already set.
-  setHeaderInProgress(header, false)
-  setCommandBlockFrameVariant(header, undefined)
+  if (!keepRunningFrame) {
+    setHeaderInProgress(header, false)
+    setCommandBlockFrameVariant(header, undefined)
+  }
   for (const stale of right.querySelectorAll(
     // `.ui-meta__sep` is the standalone separator this function places
     // between the word and the duration (spec 2026-09-15 §4) — a second
@@ -3444,7 +3460,15 @@ export class BlockManager {
     // both controls dead while the far shell was back at its prompt. The one
     // owner of a settled header draws it, exactly as the visual freeze will:
     // same status, same code, same duration, no second vocabulary.
-    settleBlockOutcome(rec.el, 'command', rec.durationMs, { status, exitCode })
+    settleBlockOutcome(
+      rec.el,
+      'command',
+      rec.durationMs,
+      { status, exitCode },
+      // The block is still the live body's owner and its 32px frame is what
+      // the pane's fit is reserved against — see the parameter's own note.
+      true,
+    )
     // THE HOLD OUTLIVES THE LOGICAL FREEZE (nocx-4y82c.1.1). The card is
     // still the running presentation and the live grid is still under it until
     // the VISUAL freeze moves the region out, so an outstanding artifact

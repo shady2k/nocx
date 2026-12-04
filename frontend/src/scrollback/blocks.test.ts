@@ -2328,14 +2328,15 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     expect(manager.freezeFromAttempt(attempt(), 4)).toBeNull()
     expect(manager.runningBlock).toBeNull()
 
-    // The one owner of a settled header drew it: no spinner, no in-progress
-    // word, none of the running signal controls, and the outcome the
-    // completion carried.
+    // The one owner of a settled header drew the outcome — no spinner, no
+    // in-progress word, none of the running signal controls — and KEPT the
+    // fixed one-line running frame, which is what the pane's terminal fit is
+    // reserved against while the live region is still this block's body.
     expect(rec.el.querySelector('.ui-spinner')).toBeNull()
     expect(rec.el.querySelector('[data-control="stop"]')).toBeNull()
     expect(rec.el.querySelector('[data-control="interrupt"]')).toBeNull()
     const header = rec.el.querySelector<HTMLElement>(':scope > .cmd-header')!
-    expect(header.hasAttribute('data-variant')).toBe(false)
+    expect(header.dataset.variant).toBe('running')
     const right = header.querySelector<HTMLElement>(':scope > .cmd-header-right')!
     expect(right.textContent).not.toContain('Running')
     // The outcome the completion carried, drawn by the one owner of a
@@ -2343,10 +2344,14 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     expect(rec.el.dataset.outcome).toBe('success')
     expect(right.querySelector('.ui-command-block-frame__success')).not.toBeNull()
     // The block itself still waits for its seal — the boundary is the
-    // backend's — and closes on block.closed as before.
+    // backend's — and closes on block.closed as before, into the two-line
+    // settled frame the visual freeze holds the reader through.
     expect(rec.el.classList.contains('cmd-block-running')).toBe(true)
     manager.blockClosed('att-1')
     expect(rec.el.classList.contains('cmd-block-running')).toBe(false)
+    expect(
+      rec.el.querySelector<HTMLElement>(':scope > .cmd-header')!.dataset.variant,
+    ).toBeUndefined()
   })
 
   it('a block displaced by the next start loses the controls that can never act again (ALX-2804)', () => {

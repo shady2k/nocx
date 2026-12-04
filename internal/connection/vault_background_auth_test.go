@@ -242,6 +242,25 @@ func TestQuickConnectToASavedVaultProfileUsesItOverBackgroundDirectives(t *testi
 	}
 }
 
+// TestAgentMethodStillRefusesAnIdentityAgent is the boundary of the same rule:
+// a profile that asks for the AGENT is a connection whose dial opens the agent,
+// so a configuration that refuses or relocates one still decides the carrier.
+// The stored secret such a profile may also carry is the ladder's later rung,
+// not the credential this dial presents.
+func TestAgentMethodStillRefusesAnIdentityAgent(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{
+		PasswordSecret: "vault-password",
+		Auth:           auth(profile.AuthAgent),
+	}, "")
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
+	if err == nil {
+		t.Fatalf("answer = %+v, want a refusal naming the directive", answer)
+	}
+	if !strings.Contains(err.Error(), "IdentityAgent") {
+		t.Fatalf("error does not name the directive that decided it: %v", err)
+	}
+}
+
 // TestDestinationWithoutAVaultProfileStillRefusesAnIdentityAgent is the
 // counterweight: the row is dropped for a connection that OWNS its credential,
 // never for one that has to discover it. A host with no saved connection behind

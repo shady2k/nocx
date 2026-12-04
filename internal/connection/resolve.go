@@ -906,7 +906,13 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOption
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
 	}
-	ownCredential := usesVaultCredential(opts)
+	// A profile set to the AGENT method asks for the agent and nothing else, so a
+	// configuration that refuses or relocates one is a refusal our dial cannot
+	// satisfy even when the profile also carries a stored secret the ladder would
+	// reach only after the agent. Every other method that owns a credential — a
+	// stored password, a stored key, a key file with a stored passphrase — takes
+	// the agent out of the dial entirely.
+	ownCredential := usesVaultCredential(opts) && opts.Auth != profile.AuthAgent
 	reason := plainRefusal(hc, hc.IdentityFiles, ownCredential)
 	if reason == PlainReasonSecurityKey && (profileUsesNonSecurityKeyAuth(opts) || hasNonSecurityKeyIdentity(hc.IdentityFiles)) {
 		// OpenSSH fills in its built-in identity defaults (including id_*_sk)

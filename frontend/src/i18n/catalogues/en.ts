@@ -305,6 +305,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'opening.connecting': 'Connecting to {host}.',
   'opening.to': 'to {host}',
   'opening.waiting': 'Waiting for the remote shell.',
+  'opening.localNetwork': 'Waiting for macOS Local Network access',
+  'opening.localNetworkHint':
+    'If macOS asks for access, choose Allow. This tab will try again automatically.',
   'operations.waiting.operation.outcome': 'Checking what happened',
   'operations.waiting.panes.close': 'Changing the pane layout',
   'operations.waiting.panes.create': 'Changing the pane layout',
@@ -2276,6 +2279,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'kit.secretChip.unresolved': 'a masked secret — pick a live value to run this command',
   'pane.failedToStart': 'Terminal failed to start:\n\n{error}',
   'pane.startFailedTitle': 'This terminal did not start',
+  'pane.localNetworkPaused': 'SSH reconnect paused',
+  'pane.localNetworkResume': 'Retry when you are ready to reconnect.',
+  'pane.localNetworkUnreachable':
+    'Check that the host is online and that nocx has access in System Settings → Privacy & Security → Local Network.',
   'pane.editConnection': 'Edit connection',
   'pane.retry': 'Retry',
   'block.receipt.connected': 'Connected to {destination}',

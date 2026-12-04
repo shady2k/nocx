@@ -595,7 +595,7 @@ OS_PKG_DIRS := cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app intern
                internal/helper/endpoint internal/helper/fishchannel \
                internal/helper/session internal/lifecyclechannel \
                internal/loginshell internal/nativeports internal/procwatch \
-               internal/pty internal/reveal internal/ssh/mux \
+               internal/pty internal/reveal internal/ssh internal/ssh/mux \
                internal/storage internal/update internal/vault/system \
                internal/peerpin internal/monoclock internal/emulator/ghostty/ghosttytest \
                internal/harness internal/harness/harnesstest internal/wakesource internal/helper/notices

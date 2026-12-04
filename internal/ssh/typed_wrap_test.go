@@ -284,7 +284,13 @@ func TestTypedWrap_RefusesWhenTheOracleCannotAnswer(t *testing.T) {
 // wrapper that creates it — ssh does not, and a missing directory is one of
 // the two ways to lose the user's connection outright.
 func TestTypedWrap_CreatesTheSocketDirectoryItself(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "nx")
+	parent, err := os.MkdirTemp(filepath.Dir(DefaultControlRoot()), "nx")
+	if err != nil {
+		t.Fatalf("create a short socket parent: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+
+	root := filepath.Join(parent, "mux")
 	res := &typedOracle{wrappedPath: filepath.Join(root, "m-abc")}
 	w := NewTypedWrapper(log.NewSlogAdapter(nil), res, root)
 	if _, _, ok := w.Wrap(context.Background(), typedInv()); !ok {

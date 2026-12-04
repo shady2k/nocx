@@ -255,6 +255,7 @@ was left alone.
 | tj4hr433 | 2026-12-03 | [Tabby credentials follow the profile publication](tj4hr433-tabby-credentials-follow-the-profile-publication.md) | Proposed (ALX-2562, nocx-o2ubr) |
 | h2r2thr7 | 2026-12-03 | [pi's readiness is the RPC catalogue it already answered](h2r2thr7-pi-readiness-is-the-rpc-catalogue-it-already-answered.md) | Accepted (ALX-2605, `nocx-js5iq`; supersedes the `pi auth check` acceptance in `nocx-sv2jb`) |
 | kct3t8h6 | 2026-12-04 | [A stamped build change takes over the coordinator](kct3t8h6-a-stamped-build-change-takes-over-the-coordinator.md) | Accepted (`nocx-tco`) |
+| rmmkybsg | 2026-12-04 | [A restored SSH tab waits on a direct LAN dial](rmmkybsg-a-restored-ssh-tab-waits-on-a-direct-lan-dial.md) | Proposed (nocx-iy5py, ALX-2650) |
 
 ## Adding one
 

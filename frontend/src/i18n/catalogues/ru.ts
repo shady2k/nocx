@@ -2570,6 +2570,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'opening.connecting': 'Подключаемся к {host}.',
   'opening.to': 'в {host}',
   'opening.waiting': 'Ждём удалённую оболочку.',
+  'opening.localNetwork': 'Ждём доступ к локальной сети macOS',
+  'opening.localNetworkHint':
+    'Если macOS запросит доступ, нажмите «Разрешить». Вкладка повторит подключение автоматически.',
   'operations.waiting.operation.outcome': 'Проверяем, что произошло',
   'operations.waiting.panes.close': 'Меняем раскладку панелей',
   'operations.waiting.panes.create': 'Меняем раскладку панелей',
@@ -2834,6 +2837,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'editor.model.newChat': 'Новый чат',
   'editor.model.settings': 'Настройки ассистента…',
   'pane.startFailedTitle': 'Этот терминал не запустился',
+  'pane.localNetworkPaused': 'Переподключение по SSH приостановлено',
+  'pane.localNetworkResume': 'Нажмите «Повторить», когда будете готовы подключиться.',
+  'pane.localNetworkUnreachable':
+    'Проверьте, что хост в сети и у nocx есть доступ в меню «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».',
   'pane.editConnection': 'Изменить подключение',
   'pane.retry': 'Повторить',
   'block.receipt.connected': 'Подключено к {destination}',

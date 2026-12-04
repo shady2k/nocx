@@ -108,15 +108,13 @@ func (g *helperGate) hold(op string, params json.RawMessage) *gateArm {
 	}
 	a.taken = true
 	g.mu.Unlock()
-	a.entered <- sessionIDNamedBy(op, params)
+	a.entered <- helperTargetNamedBy(op, params)
 	<-a.release
 	return a
 }
 
-// sessionIDNamedBy is the session an operation's OWN params name. It is read
-// from the wire shape rather than inferred from what the row expected, so a
-// row can prove the helper saw the session it is asking about.
-func sessionIDNamedBy(op string, params json.RawMessage) string {
+// helperTargetNamedBy reads the operation's target from its own wire params.
+func helperTargetNamedBy(op string, params json.RawMessage) string {
 	switch op {
 	case proto.OpAttach:
 		var p proto.AttachParams
@@ -127,6 +125,11 @@ func sessionIDNamedBy(op string, params json.RawMessage) string {
 		var p proto.CloseSessionParams
 		if json.Unmarshal(params, &p) == nil {
 			return p.Session.Session
+		}
+	case proto.OpReleaseConnection:
+		var p proto.ReleaseConnectionParams
+		if json.Unmarshal(params, &p) == nil {
+			return p.PaneID
 		}
 	}
 	return ""
@@ -174,7 +177,7 @@ const farHelperConnection = "connection-under-test"
 // fakeSSHService answers the ssh operations the coordinator's pre-selection
 // binding asks for. The session under test is still the real session service;
 // this only names the connection a pane rides.
-type fakeSSHService struct{}
+type fakeSSHService struct{ gate *helperGate }
 
 func (fakeSSHService) Name() string { return proto.ServiceSSH }
 
@@ -197,7 +200,7 @@ func (fakeSSHService) ParamsSchema(op string) *helperhost.Schema {
 	}
 }
 
-func (fakeSSHService) Call(_ context.Context, op string, _ json.RawMessage) (any, error) {
+func (s fakeSSHService) Call(_ context.Context, op string, params json.RawMessage) (any, error) {
 	switch op {
 	case proto.OpConnection:
 		return proto.ConnectionResult{ConnectionID: farHelperConnection}, nil
@@ -206,7 +209,12 @@ func (fakeSSHService) Call(_ context.Context, op string, _ json.RawMessage) (any
 	case proto.OpReconnect:
 		return proto.ReconnectResult{}, nil
 	case proto.OpReleaseConnection:
-		return proto.ReleaseConnectionResult{}, nil
+		if s.gate != nil {
+			if held := s.gate.hold(op, params); held != nil {
+				held.answeredOnce.Do(func() { close(held.answered) })
+			}
+		}
+		return proto.ReleaseConnectionResult{Released: true}, nil
 	default:
 		return nil, fmt.Errorf("fake ssh service: unknown op %q", op)
 	}
@@ -288,7 +296,7 @@ func newHelperOpenStand(t *testing.T, host string, remote bool, farMode hostmode
 		})
 		svc := &gateService{Service: base, gate: gate}
 		t.Cleanup(base.Close)
-		client := dialHelper(t, svc)
+		client := dialHelper(t, svc, gate)
 		return base, client
 	}
 
@@ -304,7 +312,7 @@ func newHelperOpenStand(t *testing.T, host string, remote bool, farMode hostmode
 	if host == hostOnFarHelper {
 		probeSvc = stand.farSvc
 	}
-	stand.probe = dialHelper(t, probeSvc)
+	stand.probe = dialHelper(t, probeSvc, nil)
 
 	app, err := newTestApp(t)
 	if err != nil {
@@ -408,11 +416,11 @@ type dialableService interface {
 
 // dialHelper opens one real helper connection over a socket pair, with the
 // real hello handshake and the real session service behind it.
-func dialHelper(t *testing.T, svc dialableService) *helperclient.Client {
+func dialHelper(t *testing.T, svc dialableService, gate *helperGate) *helperclient.Client {
 	t.Helper()
 	server, client := net.Pipe()
 	h := helperhost.New(server, server, syntheticArtifactHash, "instance-1", discardLogger(t))
-	h.Register(fakeSSHService{})
+	h.Register(fakeSSHService{gate: gate})
 	h.Register(svc)
 	release := svc.Bind(h)
 	served := make(chan error, 1)

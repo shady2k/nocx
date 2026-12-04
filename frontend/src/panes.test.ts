@@ -3696,6 +3696,100 @@ describe('a restored pane and the session the backend still holds', () => {
   })
 })
 
+describe('a restored SSH tab waiting for macOS Local Network access', () => {
+  const refusal = new RpcError('Check Local Network in System Settings.', -32016, {
+    reason: 'local-network-unreachable',
+  })
+
+  async function restore(client: ClientFake) {
+    const chain = makeLayoutStore()
+    await chain.backend.createTab({
+      id: 'ssh-tab',
+      workspaceId: 'workspace:default',
+      firstPane: {
+        id: 'ssh-pane',
+        cwd: '',
+        kind: 'ssh',
+        endpoint: 'ssh://nas.home.arpa:22',
+        ...noRoute,
+        sizeShare: 1,
+      },
+    })
+    return mountPaneManager(client, undefined, undefined, undefined, chain)
+  }
+
+  async function restoreSavedProfile(client: ClientFake) {
+    const chain = makeLayoutStore()
+    await chain.backend.createTab({
+      id: 'ssh-tab',
+      workspaceId: 'workspace:default',
+      firstPane: {
+        id: 'ssh-pane',
+        cwd: '',
+        kind: 'ssh',
+        endpoint: 'dev@nas.home.arpa:22',
+        profileId: 'nas',
+        sshHost: 'nas.home.arpa',
+        sshPort: 22,
+        sshUser: 'dev',
+        sizeShare: 1,
+      },
+    })
+    return mountPaneManager(client, undefined, undefined, undefined, chain, undefined, [
+      {
+        id: 'nas',
+        type: 'ssh',
+        name: 'NAS',
+        options: { host: 'nas.home.arpa', user: 'dev', port: 22 },
+      },
+    ])
+  }
+
+  function openCalls(client: ClientFake) {
+    return client.dispatcher.call.mock.calls.filter(([method]) => method === 'open')
+  }
+
+  beforeEach(() => vi.mocked(showToast).mockClear())
+
+  it('keeps the tab waiting without a failure toast and connects on its next attempt', async () => {
+    const client = makeClient()
+    const session = makeSession()
+    client.openSSHSession.mockRejectedValueOnce(refusal).mockResolvedValueOnce(session)
+    const { panes } = await restoreSavedProfile(client)
+    await vi.waitFor(() => {
+      expect(panes.textContent).toContain('Waiting for macOS Local Network access')
+    })
+    expect(panes.textContent).not.toContain('Check Local Network in System Settings.')
+    expect(showToast).not.toHaveBeenCalled()
+    expect(openCalls(client)[0]?.[1]).toMatchObject({ profileId: 'nas', restore: true })
+    await vi.waitFor(() => expect(openCalls(client)).toHaveLength(2), { timeout: 3_000 })
+    await vi.waitFor(() => expect(session.onScreenFrame).toHaveBeenCalled())
+    expect(panes.querySelector('[data-testid="pane-opening"]')).toBeNull()
+    expect(showToast).not.toHaveBeenCalled()
+  })
+
+  it('cancels between attempts and leaves a manual retry in the original tab', async () => {
+    const client = makeClient()
+    client.openSSHSessionByHost.mockRejectedValueOnce(refusal)
+    const { panes, bar } = await restore(client)
+    await vi.waitFor(() =>
+      expect(panes.querySelector('[data-testid="pane-opening"] button')).not.toBeNull(),
+    )
+    expect(openCalls(client)[0]?.[1]).toMatchObject({ host: 'nas.home.arpa', restore: true })
+    vi.useFakeTimers()
+    try {
+      panes.querySelector<HTMLButtonElement>('[data-testid="pane-opening"] button')?.click()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(openCalls(client)).toHaveLength(1)
+      expect(bar.querySelectorAll('[role="tab"]')).toHaveLength(1)
+      expect(panes.textContent).toContain('Retry')
+      expect(showToast).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 // ── nocx-ui8q6.3: a worker's tab appears while the person is looking ──────
 //
 // This is the seam a person actually reaches: workers.spawn mints a tab on

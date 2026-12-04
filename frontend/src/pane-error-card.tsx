@@ -14,15 +14,9 @@
  * the terminal's own content (a restored scrollback's past) sits under it
  * instead of being replaced by it (nocx-mb3x2's rule, kept).
  *
- * WHAT THE ACTIONS ARE, AND WHY THERE ARE TWO. The reason is always the
- * backend's sentence and this module never re-words it or classifies it — it
- * carries the message verbatim, because a surface that paraphrases a refusal
- * is a second author of a fact it did not establish. What it can honestly add
- * are the two moves a person has: open the saved connection's editor (whose
- * credential or options are the usual cause, and which is only offered when
- * this pane WAS opened from a saved connection) and try again. Retry is
- * primary: it is the action that brings the terminal back, and it is offered
- * for every failure including the ones the editor cannot fix.
+ * The pane supplies the message and actions. Retry brings the terminal back
+ * after a failure or a paused reconnect. A pane opened from a saved connection
+ * can also offer its editor.
  *
  * The card does not decide when it is up. The pane owns that — it shows this
  * when its own start failed and takes it away when a retry binds — and the
@@ -46,11 +40,12 @@ interface PaneErrorCardActions {
 interface PaneErrorCardState {
   message: string
   actions: PaneErrorCardActions
+  paused: boolean
 }
 
 export interface PaneErrorCardHandle {
   /** State the failure, or restate it when a retry failed the same way. */
-  show(message: string, actions: PaneErrorCardActions): void
+  show(message: string, actions: PaneErrorCardActions, paused?: boolean): void
   /** The failure is over — a retry bound a session, or the pane is going. */
   hide(): void
   dispose(): void
@@ -79,8 +74,12 @@ export function mountPaneErrorCard(target: HTMLElement): PaneErrorCardHandle {
         {(current) => (
           <StatusCard
             band
-            tone="danger"
-            title={t('pane.startFailedTitle', 'This terminal did not start')}
+            tone={current.paused ? 'neutral' : 'danger'}
+            title={
+              current.paused
+                ? t('pane.localNetworkPaused', 'SSH reconnect paused')
+                : t('pane.startFailedTitle', 'This terminal did not start')
+            }
             description={current.message}
             action={
               <>
@@ -102,9 +101,9 @@ export function mountPaneErrorCard(target: HTMLElement): PaneErrorCardHandle {
   )
 
   return {
-    show(message, actions) {
+    show(message, actions, paused = false) {
       host.hidden = false
-      setState({ message, actions })
+      setState({ message, actions, paused })
     },
     hide() {
       setState(null)

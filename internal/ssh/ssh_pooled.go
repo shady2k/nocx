@@ -407,6 +407,9 @@ func (rc *RealClient) AcquirePooled(ctx context.Context, spec PooledSpec) (*Pool
 			wrap: spec.WrapConn,
 		}, spec.HopAcquire)
 		if err != nil {
+			if len(spec.Route) == 0 {
+				err = classifyLocalNetworkDial(ctx, err, localPrivacyRoute)
+			}
 			return nil, err
 		}
 		conn.fingerprint = fingerprint
@@ -511,6 +514,12 @@ func (rc *RealClient) dialRoute(ctx context.Context, route []PooledHop, last rou
 			upstream, err = rc.acquireHop(ctx, route)
 		}
 		if err != nil {
+			// A supervisor can acquire the first hop as a direct destination.
+			// Its LAN evidence applies to the hop, not to this routed open.
+			var local *localNetworkDialError
+			if errors.As(err, &local) {
+				return nil, local.Unwrap()
+			}
 			return nil, err
 		}
 	}

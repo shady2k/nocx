@@ -49,8 +49,9 @@ export class ConnectionClient {
     profileId: string,
     anchor: OpenAnchor = {},
     watch?: OpenWatch,
+    signal?: AbortSignal,
   ): Promise<SessionHandle> {
-    return this.open(size, { profileId }, anchor, watch)
+    return this.open(size, { profileId }, anchor, watch, signal)
   }
 
   /** Open an SSH session by host or alias, resolved through ~/.ssh/config.
@@ -74,12 +75,14 @@ export class ConnectionClient {
     port?: number,
     anchor: OpenAnchor = {},
     watch?: OpenWatch,
+    signal?: AbortSignal,
   ): Promise<SessionHandle> {
     return this.open(
       size,
       { host, ...(user === undefined ? {} : { user }), ...(port === undefined ? {} : { port }) },
       anchor,
       watch,
+      signal,
     )
   }
 

@@ -196,6 +196,28 @@ export class CommandLedger {
     return bindTo(rec)
   }
 
+  /** Close a record whose submission was refused BEFORE any byte was written:
+   *  no command ran, and no attempt will ever arrive to carry its status.
+   *
+   *  NOT `orphan`, and the difference is the whole reason this exists (review
+   *  finding 3 of 66de4d10a). An orphaned record IS the command the next
+   *  unattributed attempt belongs to — its fail-open submit wrote the bytes,
+   *  so the shell's own start follows them. A WITHDRAWN record is a record of
+   *  nothing: binding a later shell-originated attempt to it put the person's
+   *  command in history, and in the tab's title, under the agent's text and
+   *  author. It is not `abandonPending` either: that takes the single unbound
+   *  running record, which may be somebody else's submission still in flight.
+   *  Unknown, never successful, and it persists nothing (only a completed
+   *  record does). Returns the withdrawn record, or null when it is not one. */
+  withdraw(id: number): CommandRecord | null {
+    const rec = this.resolveID(id)
+    if (rec === undefined || rec.status !== 'running') return null
+    rec.status = 'unknown'
+    rec.exitCode = null
+    rec.endedAt = this._now()
+    return rec
+  }
+
   /** Declare that no attempt will ever carry this record's token.
    *
    *  The submit path is fail-open by design (ADR-0024 §5, terminal-content):

@@ -2728,7 +2728,7 @@ func classifyAskFailure(err error, _ string) (content.TerminationReason, string)
 	// direction.
 	var leaseErr *assistant.RunLeaseError
 	if errors.As(err, &leaseErr) {
-		return leaseErr.Reason, assistant.RunLeaseSentence(leaseErr.Reason, leaseErr.SubmissionExpired)
+		return leaseErr.Reason, assistant.RunLeaseOutcomeSentence(leaseErr)
 	}
 	// The broker reports a renderer death directly when its disconnect
 	// lifecycle wins the race with the ask context's cancellation. It is the

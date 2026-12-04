@@ -79,6 +79,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
@@ -270,6 +271,17 @@ type runLease struct {
 	// itself, and this is that one function. Installed by the parked-run
 	// registry at park, cleared when a continuation takes the run back.
 	parkedEnd func(reason content.TerminationReason) foregroundOutcome
+	// pinnedAttempt is the lifecycle attempt this run was bound to, captured
+	// BEFORE the broker's request→attempt bridge is torn down (run_park.go's
+	// finishParkedRunDetailed). The bridge is what names the exact execution
+	// a Stop addresses, and the parked ending unregisters it in the same
+	// breath as it withdraws the request — so without this pin the ladder
+	// would ask the broker afterwards, learn nothing, and answer
+	// "nothing-running" over a command that is still running
+	// (ALX-2833/ALX-2836). It is never cleared: the attempt is this run's for
+	// its whole life, and a later attempt in the same lane is somebody
+	// else's.
+	pinnedAttempt lifecycle.AttemptID
 }
 
 // errRunParked is supervise's answer when the quiet bound asked the model
@@ -283,6 +295,37 @@ func (l *runLease) setParkedEnd(end func(reason content.TerminationReason) foreg
 	l.mu.Lock()
 	l.parkedEnd = end
 	l.mu.Unlock()
+}
+
+// pinAttempt captures the lifecycle attempt this run is bound to. Called by
+// the parked ending while the broker's bridge is still installed, so the stop
+// ladder keeps its addressee after the bridge is gone.
+func (l *runLease) pinAttempt(attempt lifecycle.AttemptID) {
+	if attempt == "" {
+		return
+	}
+	l.mu.Lock()
+	l.pinnedAttempt = attempt
+	l.mu.Unlock()
+}
+
+// boundAttempt names the ONE execution this run may be signalled through: the
+// pinned attempt when the bridge is already gone, otherwise the broker's live
+// binding for this exact lease. It is the lease's own answer to "which
+// command is this?" and it never falls back to the session's projection — a
+// later command in the same lane is a different command (nocx-uvac6.11).
+func (l *runLease) boundAttempt(b *Broker) (lifecycle.AttemptID, bool) {
+	l.mu.Lock()
+	pinned := l.pinnedAttempt
+	l.mu.Unlock()
+	if pinned != "" {
+		return pinned, true
+	}
+	if b == nil {
+		return "", false
+	}
+	attempt, ok := b.runAttemptForLease(l)
+	return lifecycle.AttemptID(attempt), ok
 }
 
 // takeBack moves a parked lease back under a caller that is waiting again:
@@ -793,7 +836,8 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 	if !named {
 		return outcome
 	}
-	return stopProcessGroup(l.log, l.sid, l.sess, pgid, l.cfg.SignalGrace)
+	stopped, _ := stopProcessGroup(l.log, l.sid, l.sess, pgid, l.cfg.SignalGrace)
+	return stopped
 }
 
 // effectiveRunLease returns the bounds THIS run is supervised under: the

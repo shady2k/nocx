@@ -5235,6 +5235,18 @@ export class TerminalContent extends BasePaneContent {
             if (!this.scrollback) return
             this.scrollback.abandonUnbound(this.currentScreenCursorRow())
           },
+          parkBlock: (attempt) => {
+            // The editor is back while the attempt is still open: the block
+            // stops claiming to run and claims no outcome either — the
+            // attempt is the authority for how it ends, and nobody has
+            // reported one (ALX-2804).
+            this.scrollback?.blockManager.parkBlock(attempt.id)
+          },
+          unparkBlock: (attempt) => {
+            // The attempt's running fact came again after the editor had:
+            // the same block, never a second one (ALX-2804).
+            this.scrollback?.blockManager.unparkBlock(attempt.id)
+          },
         },
         (rec, attempt) => {
           this.bindHistoryAttempt(attempt.id, rec.id)

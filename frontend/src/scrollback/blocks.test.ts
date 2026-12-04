@@ -2311,6 +2311,10 @@ describe("the block's close: the completion and the backend's block.closed (nocx
   })
   const closedOnScreen = (id: string) =>
     !manager.blockForAttempt(id)!.el.classList.contains('cmd-block-running')
+  /** What a header PRESENTS. `[hidden]` is `display: none` (base.css), so a
+   *  hidden signal is one the person can neither see nor use — a parked
+   *  block keeps the node and drops the claim (ALX-2804). */
+  const presented = (node: Element | null): boolean => node !== null && !node.hasAttribute('hidden')
 
   it('a block whose completion landed stops presenting as running while its block.closed is missing (ALX-2804)', () => {
     // The far shell of an ssh zsh session returned its prompt and the
@@ -2354,6 +2358,131 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     ).toBeUndefined()
   })
 
+  it('a block whose editor came back without a completion stops claiming to run, and says it has no result (ALX-2804)', () => {
+    // `prompt_ready -> running(att-1, open) -> prompt_ready`, with no
+    // completion and no block.closed. The kernel keeps the attempt open so a
+    // delayed start can still attach to it, and this is the state a remote
+    // zsh leaves behind when its completion never arrives. Neither claim the
+    // running header makes is true here: the command is not known to be
+    // executing, and it is not known to have finished.
+    const rec = manager.startBlock('for d in a b; do echo $d; done', '~', 0)
+    manager.bindAttempt('att-1')
+    const header = rec.el.querySelector<HTMLElement>(':scope > .cmd-header')!
+    const right = header.querySelector<HTMLElement>(':scope > .cmd-header-right')!
+    expect(presented(rec.el.querySelector('.ui-spinner'))).toBe(true)
+    // The keyboard is on Stop — the guarantee the parked dress must keep.
+    const stop = rec.el.querySelector<HTMLElement>('[data-control="stop"]')!
+    stop.focus()
+    expect(document.activeElement).toBe(stop)
+
+    manager.parkBlock('att-1')
+
+    // The attempt is still the authority, so its status must not move — and
+    // nothing may claim an outcome the backend never reported.
+    expect(rec.status).toBe('running')
+    expect(rec.exitCode).toBeNull()
+    expect(rec.durationMs).toBeNull()
+    expect(rec.el.dataset.outcome).toBeUndefined()
+    // The claim leaves: spinner, word, and the controls that can only answer
+    // for the block that owns the running slot. The nodes stay — a control
+    // the keyboard is standing on is the same one on the way back — and are
+    // hidden, which base.css makes `display: none`.
+    expect(presented(rec.el.querySelector('.ui-spinner'))).toBe(false)
+    expect(presented(rec.el.querySelector('[data-control="stop"]'))).toBe(false)
+    expect(presented(rec.el.querySelector('[data-control="interrupt"]'))).toBe(false)
+    expect(presented(right.querySelector('.ui-meta[data-tone="accent"]'))).toBe(false)
+    // And the silence is spoken: no result, in the header's own muted
+    // register, not as a success (a settled success says nothing at all).
+    const chip = right.querySelector('.cmd-header-no-result')
+    expect(chip?.textContent).toBe('no result')
+    expect(presented(chip)).toBe(true)
+    // The FRAME stays — the pane's terminal fit is reserved against this
+    // 32px one-line header while the live region is still this block's body
+    // (ADR-3kqrem7v) — and so does the boundary the seal owns.
+    expect(header.dataset.variant).toBe('running')
+    expect(rec.el.classList.contains('cmd-block-running')).toBe(true)
+
+    // The delayed start: the same block, never a second one — and the
+    // keyboard the person left on Stop comes back with it. A browser blurs a
+    // control it hides, so the node the dress kept is re-focused: having the
+    // command run again must not revoke the person's choice.
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(document.activeElement).not.toBe(stop)
+    manager.unparkBlock('att-1')
+    expect(document.activeElement).toBe(stop)
+    expect(manager.blocks).toHaveLength(1)
+    expect(manager.runningBlock).toBe(rec)
+    expect(presented(rec.el.querySelector('.ui-spinner'))).toBe(true)
+    expect(presented(right.querySelector('.ui-meta[data-tone="accent"]'))).toBe(true)
+    expect(right.querySelector('.cmd-header-no-result')).toBeNull()
+    expect(presented(rec.el.querySelector('[data-control="stop"]'))).toBe(true)
+    expect(presented(rec.el.querySelector('[data-control="interrupt"]'))).toBe(true)
+  })
+
+  it('a parked block keeps no figure of its own, and its delayed start resumes the one ticker (ALX-2804)', () => {
+    // The duration and its separator belong to the ticker, not to the parked
+    // node set: parked and unparked must leave exactly one figure, measured
+    // from the original start, or the header would show two.
+    vi.useFakeTimers()
+    let clock = 1000
+    const host = document.createElement('div')
+    const live = document.createElement('div')
+    host.appendChild(live)
+    document.body.appendChild(host)
+    // `isActive` answers for the block that owns the slot, so the fixture's
+    // callback needs the manager it is being built for.
+    const seated: { current: BlockManager | null } = { current: null }
+    const local = new BlockManager(host, live, {
+      now: () => clock,
+      snapshotStore: freshStore(),
+      runningActions: {
+        stop: vi.fn(),
+        interrupt: vi.fn(),
+        isActive: (el): boolean => seated.current?.runningBlock?.el === el,
+      },
+    })
+    seated.current = local
+    try {
+      const rec = local.startBlock('brew install sing-box', '~', 0)
+      local.bindAttempt('att-1')
+      clock = 4600
+      vi.advanceTimersByTime(200)
+      const right = rec.el.querySelector<HTMLElement>(':scope > .cmd-header > .cmd-header-right')!
+      expect(right.querySelectorAll('.ui-meta[data-column="duration"]')).toHaveLength(1)
+      expect(right.textContent).toContain('3.6s')
+
+      local.parkBlock('att-1')
+      expect(right.querySelectorAll('.ui-meta[data-column="duration"]')).toHaveLength(0)
+      expect(right.querySelectorAll('.ui-meta__sep')).toHaveLength(0)
+
+      clock = 9000
+      local.unparkBlock('att-1')
+      vi.advanceTimersByTime(200)
+      expect(right.querySelectorAll('.ui-meta[data-column="duration"]')).toHaveLength(1)
+      expect(right.querySelectorAll('.ui-meta__sep')).toHaveLength(1)
+      // Still the command's own start, not the moment it was unparked.
+      expect(right.textContent).toContain('8.0s')
+    } finally {
+      local.dispose()
+      host.remove()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a parked block that later settles never gets its running signals back (ALX-2804)', () => {
+    const rec = manager.startBlock('make', '~', 0)
+    manager.bindAttempt('att-1')
+    manager.parkBlock('att-1')
+    expect(manager.freezeFromAttempt(attempt(), 1)).toBeNull()
+    expect(rec.status).toBe('success')
+    expect(rec.el.querySelector('.cmd-header-no-result')).toBeNull()
+    // A running fact for the settled attempt is refused by the kernel; the
+    // block's own bookkeeping drops it too, so the controls cannot return.
+    manager.unparkBlock('att-1')
+    expect(rec.el.querySelector('[data-control="stop"]')).toBeNull()
+    expect(rec.el.querySelector('.ui-spinner')).toBeNull()
+  })
+
   it('a block displaced by the next start loses the controls that can never act again (ALX-2804)', () => {
     // The attempt stays the authority — its own fact still decides how the
     // command ended, so the record stays `running` here (ADR-0024 §5, the
@@ -2367,8 +2496,16 @@ describe("the block's close: the completion and the backend's block.closed (nocx
 
     expect(manager.runningBlock).toBe(second)
     expect(first.status).toBe('running')
-    expect(first.el.querySelector('[data-control="stop"]')).toBeNull()
-    expect(first.el.querySelector('[data-control="interrupt"]')).toBeNull()
+    // The displaced block is PARKED, not settled: it keeps the command, its
+    // rows and the status only its own fact may settle, and loses the claim
+    // — spinner, word and controls, not just the two buttons (ALX-2804).
+    expect(presented(first.el.querySelector('[data-control="stop"]'))).toBe(false)
+    expect(presented(first.el.querySelector('[data-control="interrupt"]'))).toBe(false)
+    expect(presented(first.el.querySelector('.ui-spinner'))).toBe(false)
+    expect(presented(first.el.querySelector('.cmd-header .ui-meta[data-tone="accent"]'))).toBe(
+      false,
+    )
+    expect(presented(first.el.querySelector('.cmd-header-no-result'))).toBe(true)
     // The block that owns the slot keeps both.
     expect(second.el.querySelector('[data-control="stop"]')).not.toBeNull()
     expect(second.el.querySelector('[data-control="interrupt"]')).not.toBeNull()

@@ -59,6 +59,18 @@ export interface BlockProjectionPort {
    *  status: the process is still alive and reports its own at the local D
    *  (nocx-95kt). */
   enterBlock(): void
+  /** The pane's editor is ready again while this attempt stays OPEN: the
+   *  kernel refuses to settle an attempt nobody reported the outcome of, so
+   *  the block must stop presenting as running WITHOUT claiming one
+   *  (ALX-2804). The record keeps its `running` status — the attempt is
+   *  still the authority for how it ends — while the header drops the
+   *  spinner, the in-progress word and the signal controls, which answer
+   *  only for the block that owns the running slot. */
+  parkBlock(attempt: ExecutionAttempt): void
+  /** The attempt's `running` fact arrived again after its editor had already
+   *  come back — the delayed start the kernel kept the open attempt for. The
+   *  SAME block returns to its running dress; nothing opens a second one. */
+  unparkBlock(attempt: ExecutionAttempt): void
 }
 
 /** Notifies the transport that an app-owned attempt reached its authenticated
@@ -124,6 +136,12 @@ export class LifecycleProjections {
   /** Attempt ids already terminal-processed (completed or abandoned) —
    *  an attempt's exit status is applied exactly once. */
   private readonly _done = new Set<string>()
+  /** Attempt ids whose block this projection PARKED: the pane's editor came
+   *  back while the attempt stayed open, so the block stopped presenting as
+   *  running (ALX-2804). Bookkeeping of what was told to the port, like
+   *  `_bound` — the parked state itself belongs to the block, and the fact
+   *  that produced it to the kernel. */
+  private readonly _parked = new Set<string>()
   /** The kernel's ended-domain count as of the last pump. A change means a
    *  domain ended since — the moment an unbound submit became unfinishable. */
   private _endedSeen = 0
@@ -186,6 +204,7 @@ export class LifecycleProjections {
     this.blocks.settleWithoutBackend()
     this._bound.clear()
     this._done.clear()
+    this._parked.clear()
     this._endedSeen = 0
     this._depthSeen = 0
   }
@@ -240,10 +259,29 @@ export class LifecycleProjections {
     const depth = this.kernel.domainStack.length
     if (depth >= 2 && depth > this._depthSeen) this.blocks.enterBlock()
     this._depthSeen = depth
+    // A READY EDITOR OVER AN OPEN ATTEMPT IS NOT A RUNNING COMMAND
+    // (ALX-2804). The kernel keeps that attempt open on purpose, so a
+    // delayed authenticated start can still attach to it
+    // (`pendingAttemptId`), and the pane has already taken the editor back —
+    // so the block it is bound to must stop claiming to run, without an
+    // outcome nobody reported. Idempotent on the block's side, so every
+    // later pump in this state parks nothing twice.
+    if (state.kind === 'prompt_ready' && state.pendingAttemptId !== null) {
+      const pending = this.kernel.attempt(state.pendingAttemptId)
+      if (pending !== undefined && this._bound.has(pending.id) && !this._parked.has(pending.id)) {
+        this._parked.add(pending.id)
+        this.blocks.parkBlock(pending)
+      }
+    }
     if (state.kind !== 'running') return
     const attempt = state.attempt
     if (attempt.state === 'open') {
-      if (this._bound.has(attempt.id)) return
+      if (this._bound.has(attempt.id)) {
+        // The delayed start of an attempt whose editor had already come back:
+        // the SAME block puts its running dress on again (ALX-2804).
+        if (this._parked.delete(attempt.id)) this.blocks.unparkBlock(attempt)
+        return
+      }
       this._bound.add(attempt.id)
       const rec = this.ledger.bindAttempt(attempt)
       if (rec === null) {
@@ -258,9 +296,11 @@ export class LifecycleProjections {
       return
     }
 
-    // Terminal: completed or unknown. Process exactly once.
+    // Terminal: completed or unknown. Process exactly once. A parked block is
+    // settled by this, so it must never be unparked afterwards (ALX-2804).
     if (this._done.has(attempt.id)) return
     this._done.add(attempt.id)
+    this._parked.delete(attempt.id)
 
     const rec = this.ledger.complete(attempt)
     if (attempt.state === 'completed') {
@@ -281,6 +321,7 @@ export class LifecycleProjections {
       const attempt = this.kernel.attempt(id)
       if (attempt === undefined || attempt.state !== 'unknown') continue
       this._done.add(id)
+      this._parked.delete(id)
       this.ledger.complete(attempt)
       this.blocks.abandonBlock(attempt)
     }

@@ -702,6 +702,27 @@ export interface BlockRecord {
    *  completion fact (contracts/lifecycle.changed.schema.json's `attempt`)
    *  states only `exitCode`, never a cause. */
   status: 'running' | 'success' | 'failure' | 'cancelled' | 'entered' | 'unknown'
+  /** The running signals a PARKED block suppressed, and which of them the
+   *  person's keyboard was on — put back by `unparkBlock` (ALX-2804).
+   *
+   *  A parked block is one whose command is still UNRESOLVED: the pane's
+   *  editor is back at its prompt while the attempt it is bound to stays
+   *  open, so the block may neither claim to run nor carry an outcome. The
+   *  signals that make the claim — the kit spinner, the `Running` word and
+   *  the controls that answer only for the seated block — are HIDDEN rather
+   *  than removed (`[hidden]` is `display: none`, base.css): a control the
+   *  person's keyboard is standing on stays the same node, so the delayed
+   *  start puts the same one back and never a rebuilt twin. The duration and
+   *  its separator are the TICKER's and are removed, because `_startTicker`
+   *  builds them again from the original start (a restored node would leave
+   *  two figures).
+   *
+   *  Undefined for every block that is not parked, which is every block
+   *  until the kernel says its editor is ready while its attempt is open. */
+  parkedSignals?: {
+    readonly nodes: readonly HTMLElement[]
+    readonly focused: HTMLElement | null
+  }
   /** Whether THIS block's running command was sent a stop request through
    *  nocx (nocx-9bpeq.19) — the Stop button or the ⋮ menu's Stop item,
    *  never Ctrl+C's plain interrupt. Recorded by terminal-content.ts's
@@ -823,6 +844,17 @@ function div(className: string, ...children: (string | HTMLElement)[]): HTMLElem
     }
   }
   return el
+}
+
+/** Whether focus is on nobody at all — no control, no editable surface. The
+ *  test a restored running control has to pass before it may take the
+ *  keyboard back: a person who focused something else meanwhile keeps it. */
+function isNobodyFocused(el: HTMLElement): boolean {
+  const active = el.ownerDocument.activeElement
+  if (active === null) return true
+  if (active === el.ownerDocument.body) return true
+  if (active === el.ownerDocument.documentElement) return true
+  return active === el
 }
 
 // ── Duration ───────────────────────────────────────────────────────────────
@@ -2746,6 +2778,113 @@ export class BlockManager {
     }
   }
 
+  /** THE RUNNING DRESS LEAVES AND NO OUTCOME TAKES ITS PLACE (ALX-2804).
+   *
+   *  The pane's editor is back at its prompt (`prompt_ready`) while the
+   *  attempt this block is bound to stays OPEN: the kernel keeps it open on
+   *  purpose, so a delayed authenticated start can still attach to it
+   *  (lifecycle/state.ts's `pendingAttemptId`), and that is the state a
+   *  remote shell leaves behind when its completion never reaches us. Both
+   *  claims the running header makes are false here — the command is not
+   *  known to be still executing, and it is not known to have finished — so
+   *  this settles NEITHER: an exit code, a status or a duration would be
+   *  invented, and the ledger never writes one for an attempt that did not
+   *  complete. What leaves is the claim: the kit spinner, the `Running` word
+   *  and its ticking figure, and the two signal controls, which answer only
+   *  for the block that owns the running slot. What takes their place is one
+   *  muted chip saying there is no result, so the silence cannot read as a
+   *  successful command (a settled success is silent by design).
+   *
+   *  The FRAME stays (`data-variant="running"`, ADR-3kqrem7v) and so does
+   *  `cmd-block-running`: both say whose body the live region is and how tall
+   *  the header is — the pane's terminal fit is reserved against that 32px
+   *  while the region is still this block's — not that the command is
+   *  executing. Growing it here would move every row below, unheld.
+   *
+   *  Idempotent, like every other settle path: a second `prompt_ready` while
+   *  the attempt stays open parks nothing twice. `unparkBlock` is its other
+   *  half, on the same record and the same element.
+   */
+  parkBlock(attemptId: string): void {
+    const rec = this.blockForAttempt(attemptId)
+    if (rec === null) return
+    this._parkRecord(rec)
+  }
+
+  /** The unparkable half: the attempt's `running` fact arrived again after the
+   *  editor had already come back — the delayed start the kernel kept the
+   *  attempt open for. THE SAME BLOCK returns to its running dress: same
+   *  record, same element, so nothing opens a second block and nothing is
+   *  rebound. The duration comes back through `_startTicker`, the one owner of
+   *  that figure, from the original start time.
+   */
+  unparkBlock(attemptId: string): void {
+    const rec = this.blockForAttempt(attemptId)
+    const parked = rec?.parkedSignals
+    if (rec === null || parked === undefined) return
+    rec.parkedSignals = undefined
+    // A settled block has an outcome now; its running signals must not
+    // return over it. Only the bookkeeping is dropped in that case.
+    if (rec.status !== 'running') return
+    const right = this._headerRight(rec)
+    if (right === null) return
+    right.querySelector(':scope > .cmd-header-no-result')?.remove()
+    for (const node of parked.nodes) node.removeAttribute('hidden')
+    // THE KEYBOARD GOES BACK WHERE IT WAS (the guarantee this dress exists
+    // under: availability never revokes a choice the person made). Only onto
+    // nobody: a person who focused something else meanwhile keeps it.
+    const focused = parked.focused
+    if (focused !== null && focused.isConnected && isNobodyFocused(focused)) focused.focus()
+    if (this._runningBlock === rec) this._startTicker(rec.el)
+  }
+
+  /** `parkBlock`'s body, for a record already in hand — `startBlock` parks the
+   *  block it is displacing, which may have no attempt of its own. */
+  private _parkRecord(rec: BlockRecord): void {
+    if (rec.status !== 'running' || rec.parkedSignals !== undefined) return
+    const right = this._headerRight(rec)
+    if (right === null) return
+    if (this._runningBlock === rec) this._stopTicker()
+    const doc = right.ownerDocument
+    const hidden: HTMLElement[] = []
+    let focused: HTMLElement | null = null
+    for (const node of [...right.children]) {
+      // THE DURATION AND ITS SEPARATOR STAY WITH THE TICKER: the resumed one
+      // builds them again from the original start, so keeping them here would
+      // leave two figures beside it.
+      if (node.matches('.ui-meta[data-column="duration"], .ui-meta__sep')) {
+        node.remove()
+        continue
+      }
+      if (
+        !node.classList.contains('ui-spinner') &&
+        !node.hasAttribute('data-control') &&
+        // The running word — the only other Meta a running header holds.
+        !node.matches('.ui-meta')
+      ) {
+        continue
+      }
+      if (node === doc.activeElement) focused = node as HTMLElement
+      node.setAttribute('hidden', '')
+      hidden.push(node as HTMLElement)
+    }
+    const chip = createMeta([t('scrollback.noResult', 'no result')], {
+      tone: 'dim',
+      size: 'terminal',
+    })
+    chip.classList.add('cmd-header-no-result')
+    placeHeaderChip(right, chip)
+    rec.parkedSignals = { nodes: hidden, focused }
+  }
+
+  /** The header's right-hand group, whether the block holds its header or the
+   *  controller has seated it in the alternate seat for a full-screen program
+   *  (`rec.header`). */
+  private _headerRight(rec: BlockRecord): HTMLElement | null {
+    const header = rec.header ?? rec.el.querySelector<HTMLElement>(':scope > .cmd-header')
+    return header?.querySelector<HTMLElement>(':scope > .cmd-header-right') ?? null
+  }
+
   /** Attach a backend screen anchor, parking it if lifecycle binding has not
    *  arrived yet.
    *
@@ -3186,21 +3325,15 @@ export class BlockManager {
       this._reclaimSeatedHeader?.()
       this._stopTicker()
       this._clearCommandIndicator()
-      // BUT ITS CONTROLS CAN NEVER ACT AGAIN (ALX-2804). `Interrupt` and
-      // `Stop` answer through `RunningBlockActions.isActive`, and that
-      // answers for the block that owns the slot — which, from the line
-      // below, is never this one again. Left in place they were a promise
-      // nothing could keep: a person pressed them and the click was dropped
-      // in silence, which reads as a broken button. The ⋮ menu's own Stop is
-      // the other door to the same handler and refuses on the same condition;
-      // this removes the door that is drawn in the header, and keeps the
-      // block's status and rows exactly as the backend's facts will settle
-      // them.
-      for (const control of this._runningBlock.el.querySelectorAll(
-        '[data-control="interrupt"], [data-control="stop"]',
-      )) {
-        control.remove()
-      }
+      // AND IT STOPS CLAIMING TO RUN (ALX-2804). The seat is what
+      // `RunningBlockActions.isActive` answers for, so `Interrupt`, `Stop`
+      // and the spinner were a promise nothing could keep from the line
+      // below on: a person pressed the controls and the click was dropped in
+      // silence. Parked here, the displaced block keeps its command, its
+      // rows and its status — which only its own fact may settle — and loses
+      // the claim, so one pane never presents two commands as running (the
+      // owner's invariant, ALX-2804).
+      this._parkRecord(this._runningBlock)
     }
 
     const id = this._nextId++
@@ -3448,6 +3581,11 @@ export class BlockManager {
         : blockMs
     rec.exitCode = exitCode
     rec.status = status
+    // A PARKED BLOCK IS SETTLED BY THIS, and the signals it held must never
+    // come back: `settleBlockOutcome` below draws the outcome in their place,
+    // so the parked nodes are dropped rather than left for a `running` fact
+    // that can no longer describe this command (ALX-2804).
+    rec.parkedSignals = undefined
     // THE RUNNING DRESS COMES OFF HERE, not at the block.closed that fixes
     // the boundary (ALX-2804). These are two questions with two owners: the
     // STATUS is settled by the authenticated event, the ROWS by the

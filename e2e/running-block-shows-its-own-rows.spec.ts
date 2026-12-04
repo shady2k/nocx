@@ -10,6 +10,7 @@
  * screen shows the same.
  */
 
+import { writeFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { test, expect, promptReady, clickIntoEditor } from './harness'
 
@@ -23,8 +24,8 @@ async function visibleLiveRows(page: Page): Promise<string[]> {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     const g = document.querySelector<HTMLElement>('.pane.active .terminal-live-grid')
     if (!g) return []
-    let top = -Infinity
-    let bottom = Infinity
+    let top = 0
+    let bottom = window.innerHeight
     for (let n: HTMLElement | null = g.parentElement; n; n = n.parentElement) {
       if (getComputedStyle(n).overflowY !== 'visible') {
         const r = n.getBoundingClientRect()
@@ -47,20 +48,21 @@ async function run(page: Page, command: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-test.describe('a running block', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/')
-    await promptReady(page)
-    await run(page, 'seq 1 100')
-    await expect(page.locator('.pane.active .cmd-block').last()).toContainText('100', {
-      timeout: 15_000,
-    })
-    await promptReady(page)
+async function fillPreviousBlock(page: Page): Promise<void> {
+  await page.goto('/')
+  await promptReady(page)
+  await run(page, 'seq 1 100')
+  await expect(page.locator('.pane.active .cmd-block').last()).toContainText('100', {
+    timeout: 15_000,
   })
+  await promptReady(page)
+}
 
+test.describe('a running block', () => {
   test('that printed a line and waits shows that line and none of the previous output', async ({
     page,
   }) => {
+    await fillPreviousBlock(page)
     await run(page, "printf 'OWN-LINE\\n'; read x")
     await expect(page.locator('.pane.active .terminal-live-grid')).toContainText('OWN-LINE', {
       timeout: 15_000,
@@ -76,7 +78,80 @@ test.describe('a running block', () => {
     await page.keyboard.press('Enter')
   })
 
+  test('reveals the inline TUI prompt when its anchor arrives after the redraw was painted', async ({
+    page,
+  }, info) => {
+    let entryToHold: string | null = null
+    let held: { revision: number; deliver: () => void } | undefined
+    await page.routeWebSocket('**/session*', (socket) => {
+      const server = socket.connectToServer()
+      server.onMessage((message) => {
+        if (typeof message === 'string' && entryToHold !== null) {
+          const { method, params } = JSON.parse(message)
+          if (
+            method === 'block.outputStart' &&
+            params.entryId === entryToHold &&
+            params.bufferKind === 'normal'
+          ) {
+            held = { revision: params.screenRevision, deliver: () => socket.send(message) }
+            entryToHold = null
+            return
+          }
+        }
+        socket.send(message)
+      })
+    })
+    await fillPreviousBlock(page)
+    // Like omp, stay on the primary screen. Pause between startup output and
+    // the redraw so the scroll and the clear reach the painter separately.
+    const script = info.outputPath('inline.sh')
+    writeFileSync(
+      script,
+      [
+        'stty -echo',
+        'trap "stty echo" EXIT',
+        'seq 1 8',
+        'echo startup-ready',
+        'read -rsn1',
+        'printf "\\033[2J\\033[Hredraw"',
+        'read -rsn1',
+        'printf "\\033[2;1Hinline> "',
+        'read -r reply',
+        'printf "\\r\\naccepted:%s" "$reply"',
+        'read -rsn1',
+      ].join('\n'),
+    )
+    await run(page, `bash "${script}"`)
+    const expectRow = (row: string) =>
+      expect.poll(() => visibleLiveRows(page), { timeout: 15_000 }).toContain(row)
+    await expectRow('startup-ready')
+    const startupRevision = await page.evaluate(() => window.__nocxPaneScreen?.()?.revision ?? -1)
+    entryToHold = await page
+      .locator('.pane.active .cmd-block-running')
+      .getAttribute('data-entry-id')
+    expect(entryToHold).toBeTruthy()
+    await page.keyboard.press('Space')
+    await expect.poll(() => held?.revision).toBeGreaterThan(startupRevision)
+    await page.keyboard.press('Space')
+    // The second write has painted the prompt, even if its row is clipped.
+    // Release the real anchor only once its own revision is in the past.
+    const grid = page.locator('.pane.active .terminal-live-grid')
+    await expect(grid.locator('.term-grid-row').filter({ hasText: 'inline>' })).toHaveCount(1)
+    await expect
+      .poll(() => page.evaluate(() => window.__nocxPaneScreen?.()?.revision ?? -1))
+      .toBeGreaterThan(held!.revision)
+    expect(await visibleLiveRows(page)).not.toContain('inline>')
+    held!.deliver()
+    await expectRow('inline>')
+    await page.keyboard.type('hello')
+    await page.keyboard.press('Enter')
+    await expectRow('accepted:hello')
+    await page.keyboard.press('q')
+    await promptReady(page)
+  })
+
   test('that has printed nothing yet shows none of the previous output', async ({ page }) => {
+    await fillPreviousBlock(page)
     await run(page, 'sleep 30')
     // Read at the first frame that painted the command's own echo: that is
     // the moment the block opens, before any output anchor can have landed.
@@ -94,6 +169,7 @@ test.describe('a running block', () => {
   test('that waits keeps its own line and none of the previous output after the pane gets shorter', async ({
     page,
   }) => {
+    await fillPreviousBlock(page)
     await run(page, "printf 'OWN-LINE\\n'; read x")
     await expect
       .poll(async () => visibleLiveRows(page), { timeout: 15_000 })

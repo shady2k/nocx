@@ -188,4 +188,31 @@ describe('CommandLedger (severed)', () => {
     ledger.complete(attempt({ command: 'make sk-live-1234' }))
     expect(rec.command).toBe('make {{secret:ci}}')
   })
+
+  // A REFUSED SUBMISSION IS NOT A COMMAND (review finding 3 of 66de4d10a). The
+  // record it opened must stop being "running" — otherwise the tab names a
+  // command that never ran — and it must NOT be orphaned, because an orphan is
+  // exactly what the next unattributed attempt binds to (the fail-open case,
+  // where the bytes really did go out).
+  it('withdraw closes a record whose bytes never left, and no later attempt claims it', () => {
+    const rec = ledger.open('du -xsh /home /var', '/', '', 'agent')
+    expect(ledger.withdraw(rec.id)).toBe(rec)
+    expect(rec.status).toBe('unknown')
+    expect(rec.exitCode).toBeNull()
+    expect(rec.endedAt).toBe(500)
+    expect(ledger.records().filter((r) => r.status === 'running')).toEqual([])
+    // A shell-originated start carries no token; it must not bind to the
+    // withdrawn record, or the person's command lands in history under the
+    // agent's text and author.
+    expect(ledger.bindAttempt({ id: 'att-shell' })).toBeNull()
+    expect(ledger.complete(attempt({ id: 'att-shell' }))).toBeNull()
+  })
+
+  it('withdraw is idempotent and refuses an id that is not running', () => {
+    const rec = ledger.open('make', '/', '', 'shell')
+    ledger.complete(attempt({ exitCode: 0 }))
+    expect(ledger.withdraw(rec.id)).toBeNull()
+    expect(rec.status).toBe('success')
+    expect(ledger.withdraw(999)).toBeNull()
+  })
 })

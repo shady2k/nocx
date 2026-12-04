@@ -299,6 +299,21 @@ func (p sessionProtectedForeground) Attempt() (lifecycle.AttemptID, bool) {
 	return target.Attempt, true
 }
 
+// Pinned answers whether this Stop can name the ONE execution it is for. The
+// run lease can always name one (the attempt its run was bound to, captured
+// before the broker bridge went), and the wire's manual Stop cannot: it stops
+// whatever is running, which is a question the kernel's foreground group is
+// the only answer to. The policy in foreground_signal.go uses this to decide
+// whether the kernel's group may still be signalled at all (review finding 1
+// of 66de4d10a) and whether a delivered ladder must be confirmed by that
+// attempt's own end (finding 2).
+func (p sessionProtectedForeground) Pinned() (lifecycle.AttemptID, bool) {
+	if p.exactAttempt == nil {
+		return "", false
+	}
+	return p.exactAttempt()
+}
+
 // StopTarget is resolve's Stop-shaped entry point: it answers the started
 // attempt when there is one, and otherwise the attempt the shell has not begun
 // — ARMING THE HOLD for it, unless this caller may not hold (see mayHold).
@@ -451,6 +466,18 @@ func (s *WSServer) attemptIsOpenAndStarted(attempt lifecycle.AttemptID) bool {
 	return ok && current.State == lifecycle.AttemptOpen && current.Started
 }
 
+// LeftOpen is Ended without the wait: one read of the backend's lifecycle
+// model, answering whether the attempt is still `open`. The core branch asks
+// it around the process-group ladder, because "nothing is running" there only
+// confirms a stop over an execution the model has actually seen leave `open`.
+func (p sessionProtectedForeground) LeftOpen(attempt lifecycle.AttemptID) bool {
+	if p.s.lifecyclePub == nil {
+		return false
+	}
+	current, ok := p.s.lifecyclePub.Attempt(attempt)
+	return !ok || current.State != lifecycle.AttemptOpen
+}
+
 // Ended reports whether that exact attempt has left `open`, waiting at most
 // the two cooperative graces the process-group ladder itself waits (after
 // INT and after TERM). It polls the backend-owned lifecycle read model and
@@ -469,12 +496,8 @@ func (p sessionProtectedForeground) Ended(attempt lifecycle.AttemptID, grace tim
 	defer timer.Stop()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	ended := func() bool {
-		current, ok := p.s.lifecyclePub.Attempt(attempt)
-		return !ok || current.State != lifecycle.AttemptOpen
-	}
 	for {
-		if ended() {
+		if p.LeftOpen(attempt) {
 			return true
 		}
 		select {
@@ -482,7 +505,7 @@ func (p sessionProtectedForeground) Ended(attempt lifecycle.AttemptID, grace tim
 			return false
 		case <-ticker.C:
 		case <-timer.C:
-			return ended()
+			return p.LeftOpen(attempt)
 		}
 	}
 }

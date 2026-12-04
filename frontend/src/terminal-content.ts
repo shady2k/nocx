@@ -5,11 +5,14 @@
 
 import type { IntegrationMethod } from './host-key-dialog'
 import { LifecycleClient } from './lifecycle/client'
+import type { LifecycleSubmitAttemptParams } from './lifecycle/client'
+import type { LifecycleSubmitAttempt } from './generated/lifecycle.submitAttempt'
 import {
   LifecycleKernel,
   shouldShowEditor,
   freezeBlock as kernelFreezeBlock,
   type ExecutionAttempt,
+  type LifecycleState,
 } from './lifecycle/state'
 import { LifecycleProjections } from './lifecycle/projections'
 import type { UnattributedCommand } from './lifecycle/projections'
@@ -810,6 +813,43 @@ interface HeldWindow {
   /** True once a Ctrl-C arrived in the window: the submission is not to be
    *  written, and nothing held for it is delivered. */
   cancelled: boolean
+}
+
+/** What an AGENT submission needs before any byte reaches the pty
+ *  (ALX-2836): a ready prompt and an accepted lifecycle attempt, or an answer
+ *  that says why not. A person's Enter keeps its fail-open contract, so this
+ *  is passed only by submitAgentCommand — the one path whose caller can be
+ *  told "no" in words. */
+interface AgentSubmitAdmission {
+  /** Called exactly once, when the submission is refused and nothing was
+   *  written: neither the paste nor the Enter. */
+  readonly refused: (reason: string) => void
+}
+
+/** Why an AGENT submission may not be typed into this lane, or null when it
+ *  may (ALX-2836). A person's Enter has no such gate: its fail-open contract
+ *  is stated at every early return in submitShellCommand.
+ *
+ *  `native` is NOT a refusal, and that distinction is load-bearing (review
+ *  finding 5 of 66de4d10a). Without shell integration nothing here can say a
+ *  command owns the terminal, and the backend deliberately permits a run there
+ *  — "The command still runs" (ws_run.go) — so refusing would take the agent's
+ *  only working lane away from every Plain SSH pane, and the reason would be a
+ *  guess dressed as a fact. Every other state knows something: `running` is
+ *  the reported incident, `lost` has no session to write to, and
+ *  `desynchronized` is the kernel saying it cannot tell. */
+function agentLaneRefusal(state: LifecycleState): string | null {
+  switch (state.kind) {
+    case 'prompt_ready':
+    case 'native':
+      return null
+    case 'running':
+      return 'run: the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session'
+    case 'lost':
+      return 'run: the connection to this session was lost, so the command was not sent'
+    case 'desynchronized':
+      return 'run: nocx cannot tell whether this shell is at a prompt, so the command was not sent'
+  }
 }
 
 /**
@@ -12347,6 +12387,12 @@ export class TerminalContent extends BasePaneContent {
      *  is in flight. The write gate is checked after that round trip and
      *  immediately before the bytes are handed to the renderer. */
     beforeWrite?: () => boolean
+    /** ADMISSION, FOR THE AGENT LANE ONLY (ALX-2836). A person's Enter is
+     *  fail-open on purpose — a control plane that is busy must not swallow
+     *  what they typed — but an assistant's command is a decision that can be
+     *  refused and told why: the shell must be at a ready prompt AND the
+     *  lifecycle must accept the attempt, or NOT ONE BYTE goes out. */
+    admission?: AgentSubmitAdmission
     /** Fired exactly once, when the submission has RESOLVED: the bytes are on
      *  the pane's intent queue, or the write was withdrawn. Every path that
      *  ends without writing fires it too — the held queue's next line waits on
@@ -12523,6 +12569,27 @@ export class TerminalContent extends BasePaneContent {
       write()
       return { ledgerId: null, submitId: null }
     }
+    const st = this.lifecycle.state
+    // ADMISSION IS DECIDED BEFORE ANYTHING NAMES THIS COMMAND (review finding
+    // 3 of 66de4d10a). The record used to be opened and the tab's title
+    // recomposed before the lane was asked whether it could take a command at
+    // all — so a refused agent command stayed the tab's "running" command
+    // (`runningCommandTitle` reads the latest running record) and a later
+    // shell-originated start could bind itself to it, putting the person's
+    // command in history under the agent's text and author. Nothing exists to
+    // withdraw if nothing was opened: this return is the whole refusal.
+    if (opts.admission !== undefined) {
+      const reason = agentLaneRefusal(st)
+      if (reason !== null) {
+        log.warn('nocx: an agent command was refused before any byte was written', {
+          pane: this.pane.paneId,
+          reason,
+        })
+        settle()
+        opts.admission.refused(reason)
+        return { ledgerId: null, submitId: null }
+      }
+    }
     // SEVERED (ADR-0024): the ssh attempt binding (expected passport id,
     // tagged A→B entry, local-D completion) and the environment-entry
     // heuristic (docker, su, …) are deleted with the marker cycle — nothing
@@ -12557,7 +12624,55 @@ export class TerminalContent extends BasePaneContent {
     // through the projections' bindBlock, one row below the cursor line
     // for the shell's echo (nocx-4yhi) — the geometry rule the old
     // submit-time open carried, now cut on the runtime's word.
-    const st = this.lifecycle.state
+    // THE ATTEMPT IS A DECLARATION, NOT A HOPE (ALX-2836). One closure builds
+    // its params and one opens it, so the person's Enter and the agent's
+    // command declare exactly the same thing — the attempt's identity, the
+    // ledger author and the correlation token are written once — and the only
+    // difference between them is what a REFUSAL means (see openAttempt's two
+    // outcomes below).
+    const attemptParams: LifecycleSubmitAttemptParams | null =
+      st.kind === 'prompt_ready'
+        ? {
+            domain: st.domain.id,
+            command: recordLine,
+            cwd: submitCwd,
+            host: this._host,
+            // The submitting target's own author, in the ledger's words — the
+            // same mapping history-client.ts makes, because both calls write
+            // one column (design §3.1, nocx-iadtt).
+            source: author === 'agent' ? 'assistant' : 'user',
+            ...(submitId ? { submitId } : {}),
+            ...(opts.requestId ? { requestId: opts.requestId } : {}),
+          }
+        : null
+    const openAttempt = (): Promise<LifecycleSubmitAttempt> => {
+      if (attemptParams === null) {
+        return Promise.reject(new Error('the shell is not at a ready prompt'))
+      }
+      return new LifecycleClient(this.client.dispatcher).submitAttempt(attemptParams)
+    }
+    /** Refuse an AGENT submission before any byte was written, and WITHDRAW
+     *  the record it had already opened: the command never reached the pty,
+     *  so no attempt will ever carry its status and no later start belongs to
+     *  it. `orphan` is the wrong word here — it says the next unattributed
+     *  attempt IS this command, which is true only where the bytes went out
+     *  (review finding 3 of 66de4d10a). The title is recomposed because
+     *  `runningCommandTitle` reads the latest running record, and a refused
+     *  command was named by the tab until this ran. A person's path never
+     *  reaches here — its fail-open contract is deliberate and is stated at
+     *  each early return. */
+    const refuseSubmission = (reason: string): void => {
+      if (ledgerId !== null && this.ledger?.withdraw(ledgerId) !== null) {
+        this.pushTitle()
+      }
+      log.warn('nocx: an agent command was refused before any byte was written', {
+        pane: this.pane.paneId,
+        ledgerId,
+        reason,
+      })
+      settle()
+      opts.admission?.refused(reason)
+    }
     if (st.kind !== 'prompt_ready') {
       // No live domain: nothing to attach the app-owned text to. The
       // shell's own start (if any) opens a shell-originated attempt and
@@ -12576,50 +12691,51 @@ export class TerminalContent extends BasePaneContent {
       write()
       return { ledgerId, submitId }
     }
-    // ADR-0024 decision 5: the app-owned attempt opens BEFORE the bytes
-    // that can cause the shell's own start are written to the pty; the
-    // later authenticated start attaches to it and replaces nothing.
-    // Fail-open: a refused attempt (the domain lost its prompt mid-typing)
-    void new LifecycleClient(this.client.dispatcher)
-      .submitAttempt({
-        domain: st.domain.id,
-        command: recordLine,
-        cwd: submitCwd,
-        host: this._host,
-        // The submitting target's own author, in the ledger's words — the
-        // same mapping history-client.ts makes, because both calls write
-        // one column (design §3.1, nocx-iadtt).
-        source: author === 'agent' ? 'assistant' : 'user',
-        ...(submitId ? { submitId } : {}),
-        ...(opts.requestId ? { requestId: opts.requestId } : {}),
-      })
-      .then(
-        (attempt) => {
-          // The attempt belongs to the bind this command was typed for (review
-          // round 6). A session replaced during the round trip must not have
-          // its new attempt bound to the old session's ledger record; the
-          // write below is fenced separately, so the bytes stay put either way.
-          if (ledgerId !== null && this._bind === bind && this._bindIsCurrent(origin)) {
-            this.bindHistoryAttempt(attempt.id, ledgerId)
-          }
-          write()
-        },
-        (err: unknown) => {
-          // STILL fail-open — the bytes go out either way, and swallowing a
-          // command because the control plane was busy is the worse failure.
-          // What changes is that it stops being invisible: this rejection and
-          // a success took the same silent path, so a refused submit and a
-          // healthy one were indistinguishable from every surface, while the
-          // record left behind could never be bound by token.
-          if (ledgerId !== null) this.ledger?.orphan(ledgerId)
-          log.warn('nocx: the lifecycle attempt was refused; the command runs unattributed', {
-            pane: this.pane.paneId,
-            ledgerId,
-            error: err instanceof Error ? err.message : String(err),
-          })
-          write()
-        },
-      )
+    // ADR-0024 decision 5: the app-owned attempt opens BEFORE the bytes that
+    // can cause the shell's own start are written to the pty; the later
+    // authenticated start attaches to it and replaces nothing. Its round trip
+    // deliberately overlaps the geometry wait below — serialising the two
+    // would put a second round trip in front of every command's bytes.
+    //
+    // WHO PAYS FOR A REFUSED ATTEMPT DIFFERS BY CALLER. A person's Enter stays
+    // fail-open (the bytes go out and the command is merely unattributed): a
+    // busy control plane must not swallow what they typed. An AGENT's command
+    // is an answer to the model, so a refusal is answered — no bytes at all —
+    // and the run says why (ALX-2836).
+    void openAttempt().then(
+      (attempt) => {
+        // The attempt belongs to the bind this command was typed for (review
+        // round 6). A session replaced during the round trip must not have
+        // its new attempt bound to the old session's ledger record; the
+        // write below is fenced separately, so the bytes stay put either way.
+        if (ledgerId !== null && this._bind === bind && this._bindIsCurrent(origin)) {
+          this.bindHistoryAttempt(attempt.id, ledgerId)
+        }
+        write()
+      },
+      (err: unknown) => {
+        if (opts.admission) {
+          refuseSubmission(
+            'run: the shell did not accept this command — ' +
+              (err instanceof Error ? err.message : String(err)),
+          )
+          return
+        }
+        // STILL fail-open — the bytes go out either way, and swallowing a
+        // command because the control plane was busy is the worse failure.
+        // What changes is that it stops being invisible: this rejection and
+        // a success took the same silent path, so a refused submit and a
+        // healthy one were indistinguishable from every surface, while the
+        // record left behind could never be bound by token.
+        if (ledgerId !== null) this.ledger?.orphan(ledgerId)
+        log.warn('nocx: the lifecycle attempt was refused; the command runs unattributed', {
+          pane: this.pane.paneId,
+          ledgerId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        write()
+      },
+    )
     return { ledgerId, submitId }
   }
 
@@ -12733,6 +12849,7 @@ export class TerminalContent extends BasePaneContent {
     let openedLedgerId: number | null = null
     let writeStarted = false
     let cancellationHandled = false
+    let refused: string | null = null
     const cleanupCancelled = (): void => {
       // The waiter is still parked: the transfer to agentRuns happens at
       // the authenticated start, which cannot precede the write, and a
@@ -12748,12 +12865,23 @@ export class TerminalContent extends BasePaneContent {
       cleanupCancelled()
       reject(new Error('submission expired before execution'))
     }
+    // THE LANE'S ANSWER, NOT A SILENT SWALLOW (ALX-2836). A refused submission
+    // never reaches the pty, so the run is answered with the sentence the
+    // backend's run resolver turns into the model's tool result. Refusal can
+    // land synchronously (no ready prompt) or after the attempt's round trip;
+    // both end here, and the maps are cleaned only when they were filled.
+    const refuse = (reason: string): void => {
+      refused = reason
+      cleanupCancelled()
+      reject(new Error(reason))
+    }
     const { ledgerId, submitId } = this.submitShellCommand({
       doc: command,
       recordLine: command,
       author: 'agent',
       requestId,
       takeKeys: false,
+      admission: { refused: refuse },
       beforeWrite: () => {
         if (signal?.aborted) {
           cancel()
@@ -12769,6 +12897,12 @@ export class TerminalContent extends BasePaneContent {
     })
     openedSubmitId = submitId
     openedLedgerId = ledgerId
+    if (refused !== null) {
+      // Refused before the maps above existed: the promise is already
+      // rejected, and there is no waiter or slot to leave behind.
+      cleanupCancelled()
+      return promise
+    }
     if (ledgerId === null || submitId === null) {
       reject(
         new Error('run: the submission could not open a record — the agent lane is not usable'),

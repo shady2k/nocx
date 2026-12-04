@@ -10594,6 +10594,130 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('an agent command is refused before a single byte when a previous command still owns the lane (ALX-2836)', async () => {
+    // THE REPORTED SHAPE: the assistant answers "stop" to a running command
+    // and submits the next one anyway. The lane is integrated and a command
+    // still owns the terminal, so a previous command may still be running —
+    // and the run tool's whole contract is that the command reaches the pty
+    // or the model is told why not. Neither the paste nor the Enter may be
+    // written, and nothing may name the refused command: no ledger record, no
+    // tab title, no attempt (review finding 3 of 66de4d10a).
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const session = sessionOf(content)
+    const handler = factHandler(client)
+    const ledger = (content as unknown as { ledger: CommandLedger }).ledger
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-sudo-du',
+          state: 'open',
+          origin: 'shell',
+          command: 'sudo du -xh --max-depth=1 /',
+        },
+      })
+      const pending = content.submitAgentCommand('du -xsh /home /var')
+      await expect(pending).rejects.toThrow(/previous command still owns/)
+      // Neither the paste nor the Enter reached the pty. (Other intents —
+      // focus, visibility — are not this command's and are not asserted
+      // against here.)
+      expect(
+        session.intent.mock.calls.filter((call) => call[0] === 'paste' || call[0] === 'key'),
+      ).toEqual([])
+      // Nothing was opened for a command that never went anywhere: a record
+      // left `running` here is what made the tab name the refused command and
+      // let a later shell-originated start bind itself to it.
+      expect(ledger.records()).toHaveLength(0)
+      // The attempt is a declaration the renderer may only make at a live
+      // prompt: it was never asked for, because nothing was going to run.
+      expect(
+        client.dispatcher.call.mock.calls.some((call) => call[0] === 'lifecycle.submitAttempt'),
+      ).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('an agent command in a pane with no shell integration is still written (ALX-2836)', async () => {
+    // `native` is NOT "busy" (review finding 5 of 66de4d10a). Without shell
+    // integration nocx cannot know whether a command owns the terminal, and
+    // the backend deliberately permits a run there — refusing would take the
+    // agent's only working lane away from every Plain SSH pane, on a guess.
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const session = sessionOf(content)
+    const ledger = (content as unknown as { ledger: CommandLedger }).ledger
+    try {
+      content.setVisible(true)
+      void content.submitAgentCommand('uname -a')
+      await vi.waitFor(() =>
+        expect(session.intent.mock.calls.slice(-2)).toEqual([
+          ['paste', 'uname -a'],
+          ['key', 'enter'],
+        ]),
+      )
+      expect(ledger.records()).toHaveLength(1)
+      expect(ledger.records()[0].status).toBe('running')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('an agent command the lifecycle refuses is answered and its record withdrawn, not orphaned (ALX-2836)', async () => {
+    // A stale prompt_ready and a refused submitAttempt: the composer believes
+    // the shell is ready and the kernel knows a command is still open. The
+    // person's Enter stays fail-open; the agent's command is answered — and
+    // the record it had already opened is WITHDRAWN, because no attempt will
+    // ever carry it and the next unattributed start belongs to somebody else
+    // (review finding 3 of 66de4d10a).
+    const client = makeClient()
+    const previous = client.dispatcher.call.getMockImplementation()
+    client.dispatcher.call.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'lifecycle.submitAttempt') {
+        return Promise.reject(new Error('no prompt is ready'))
+      }
+      return previous
+        ? previous(method, params)
+        : Promise.reject(new Error('no store wired (fake)'))
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const session = sessionOf(content)
+    const handler = factHandler(client)
+    const ledger = (content as unknown as { ledger: CommandLedger }).ledger
+    try {
+      content.setVisible(true)
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      const pending = content.submitAgentCommand('du -xsh /home /var')
+      await expect(pending).rejects.toThrow(/did not accept/)
+      expect(
+        session.intent.mock.calls.filter((call) => call[0] === 'paste' || call[0] === 'key'),
+      ).toEqual([])
+      expect(ledger.records()).toHaveLength(1)
+      expect(ledger.records()[0].status).toBe('unknown')
+      expect(ledger.records()[0].exitCode).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
   it.each([false, true])(
     "fetches a frozen block's stored rows and reports the real output with hidden pane %s (nocx-2v80t.3.19)",
     async (hidden) => {

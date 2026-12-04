@@ -1579,9 +1579,26 @@ func NoAnswerResult(tool string, limit time.Duration) string {
 // as a result, so the model can explain the real outcome and continue rather
 // than receiving a framework error with no call result.
 func leaseResult(tool string, leaseErr *RunLeaseError) string {
-	sentence := RunLeaseSentence(leaseErr.Reason, leaseErr.SubmissionExpired)
+	sentence := RunLeaseOutcomeSentence(leaseErr)
 	if leaseErr.SubmissionExpired {
 		return "NOT RUN: nocx did not run your call to " + tool + ": " + sentence + ". Do not treat this as a command result or retry it without explaining why."
+	}
+	if leaseErr.StopAlreadyEnded {
+		// THE COMMAND HAD ALREADY FINISHED (review finding 1 of 66de4d10a). The
+		// stop arrived after the call ended on its own, so nothing was
+		// signalled — and saying "nocx ended your call" would tell the model a
+		// stop did what the command did itself. Its output is already in its
+		// block; the sentence points there instead of inviting a retry.
+		return "ALREADY ENDED: nocx did not signal your call to " + tool + ": " + sentence +
+			". Its output is in its block. Do not treat this as a command that is still running and do not retry it."
+	}
+	if leaseErr.StopUnconfirmed {
+		// A STOP THAT WAS NOT SHOWN TO HAVE WORKED IS NOT AN END (ALX-2836).
+		// The next command is refused until the shell reports a ready prompt,
+		// so the model is told to wait, look or reconnect instead of writing
+		// over a command that may still own the terminal.
+		return "NOT STOPPED: nocx did not confirm that your stop ended your call to " + tool + ": " + sentence +
+			". Do not assume it ended and do not run another command in that session until it finishes; its block still shows it running. If it does not finish, say so in words or ask the person to stop it."
 	}
 	return "TERMINATED: nocx ended your call to " + tool + ": " + sentence + ". Do not treat this as a command result or retry it without explaining why."
 }

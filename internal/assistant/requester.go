@@ -344,6 +344,28 @@ type RunLeaseError struct {
 	Err               error
 	EntryID           string
 	SubmissionExpired bool
+	// StopTargetKnown is whether the ending named the execution the run
+	// owned (its lifecycle attempt) before it withdrew the request. A stop
+	// that named nothing proves nothing: the outcome it was forced to answer
+	// is a refusal to act, not a fact about the command.
+	StopTargetKnown bool
+	// StopUnconfirmed says the model's decision to stop was carried out as a
+	// decision and NOT as a demonstrated end: the signal was unavailable, the
+	// attempt outlived it, or there was no addressee at all. The command may
+	// still be running, so the run may not be described as ended.
+	StopUnconfirmed bool
+	// StopOutcome is the wire's word for what the signal did (the
+	// session.signal vocabulary: delivered, nothing-running, unsupported,
+	// unreconciled, held). Carried so the sentence can say WHY it was not
+	// confirmed instead of hedging.
+	StopOutcome string
+	// StopAlreadyEnded says the execution this run owned had ALREADY left
+	// `open` when the ending ran, so nothing was signalled and nothing needed
+	// to be: the command finished before the model's stop reached it, and its
+	// output is in its block. It is a confirmed end with its own honest
+	// sentence, never "nocx ended your call" over a command that had ended
+	// itself (review finding 1 of 66de4d10a).
+	StopAlreadyEnded bool
 }
 
 func (e *RunLeaseError) Error() string {
@@ -372,6 +394,46 @@ func RunLeaseSentence(reason content.TerminationReason, submissionExpired bool) 
 		return "the command was terminalized: its output exceeded the budget, and was bounded rather than truncated"
 	default:
 		return "the command was terminalized by its lease"
+	}
+}
+
+// RunLeaseOutcomeSentence is the ONE sentence a lease error is described by,
+// in the model's words and in the block's. RunLeaseSentence names the bound;
+// this adds the one case where the bound's decision was made and its effect
+// was not shown — a stop that could not be confirmed (ALX-2836).
+func RunLeaseOutcomeSentence(e *RunLeaseError) string {
+	if e == nil {
+		return ""
+	}
+	if e.StopAlreadyEnded {
+		return "it had already finished before the stop reached it, so nothing was signalled and there was nothing to stop"
+	}
+	if e.StopUnconfirmed {
+		return RunStopUnconfirmedSentence(e.StopOutcome)
+	}
+	return RunLeaseSentence(e.Reason, e.SubmissionExpired)
+}
+
+// RunStopUnconfirmedSentence names a stop that was decided and not shown. The
+// outcome is the session.signal vocabulary, and each word means something
+// different to a reader: unavailable because there is nothing here to signal,
+// held because the shell has not begun the command, unproven over a command
+// that may well still be running, or answered by nothing at all because the
+// run never named the execution it was stopping.
+func RunStopUnconfirmedSentence(outcome string) string {
+	switch outcome {
+	case "unsupported":
+		return "this session has no local process group nocx can signal, so the stop was not delivered and the command may still be running"
+	case "held":
+		return "the stop is waiting for a command the shell has not started yet, so nothing has been signalled and the command may still be running"
+	case "unreconciled":
+		return "the stop was sent and its effect could not be confirmed, so the command may still be running"
+	default:
+		// NOT "nothing was signalled": the ladder may well have signalled a
+		// group, because a run that named no execution leaves the kernel's
+		// foreground group as the only addressee there is. What is missing is
+		// the proof that the command this run owned received it.
+		return "the stop did not name the command it was meant to end, so nocx cannot say the stop reached it and the command may still be running"
 	}
 }
 

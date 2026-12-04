@@ -258,15 +258,34 @@ type fakeProtected struct {
 	// endedAlready: the attempt left open before anything was written — the
 	// command finished on its own while the Stop was on its way.
 	endedAlready bool
-	writes       int
-	asked        int
-	held         int
-	waitedFor    lifecycle.AttemptID
+	// endsAfterGroupSignal: the attempt leaves open once the process group
+	// ladder has run. It is the core branch's counterpart of `ends` (which
+	// counts the terminal interrupt's byte, the protected branch's write), so a
+	// stop that ends the execution it named can be told apart from one whose
+	// group took the ladder while the command lives on (review finding 2 of
+	// 66de4d10a).
+	endsAfterGroupSignal bool
+	// pinned: this caller can name the execution it is stopping — the run
+	// lease with its pinned attempt, never the wire's manual Stop.
+	pinned    bool
+	writes    int
+	asked     int
+	held      int
+	waitedFor lifecycle.AttemptID
 }
 
 func (f *fakeProtected) Attempt() (lifecycle.AttemptID, bool) {
 	f.asked++
-	if f.attempt == "" || f.pending {
+	if f.attempt == "" || f.pending || f.endedAlready {
+		return "", false
+	}
+	return f.attempt, true
+}
+
+// Pinned models the lease-vs-wire difference: only a caller that pinned an
+// attempt can be held to it.
+func (f *fakeProtected) Pinned() (lifecycle.AttemptID, bool) {
+	if !f.pinned || f.attempt == "" {
 		return "", false
 	}
 	return f.attempt, true
@@ -278,7 +297,7 @@ func (f *fakeProtected) Attempt() (lifecycle.AttemptID, bool) {
 // whether a Stop pressed in the window survives).
 func (f *fakeProtected) StopTarget() (foregroundTarget, bool) {
 	f.asked++
-	if f.attempt == "" {
+	if f.attempt == "" || f.endedAlready {
 		return foregroundTarget{}, false
 	}
 	if !f.pending {
@@ -305,7 +324,11 @@ func (f *fakeProtected) Interrupt(lifecycle.AttemptID) interruptResult {
 
 func (f *fakeProtected) Ended(a lifecycle.AttemptID, _ time.Duration) bool {
 	f.waitedFor = a
-	return f.endedAlready || (f.ends && f.writes > 0)
+	return f.LeftOpen(a)
+}
+
+func (f *fakeProtected) LeftOpen(_ lifecycle.AttemptID) bool {
+	return f.endedAlready || f.endsAfterGroupSignal || (f.ends && f.writes > 0)
 }
 
 // TestForegroundSignal_TheKernelAnswerChoosesTheMechanism is the policy in

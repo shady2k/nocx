@@ -962,9 +962,6 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		}
 	} else if cfg.Kind == session.KindRemote {
 		res, err = o.openSSH(ctx, spawn, cfg, claim, generation)
-		if isLocalNetworkDialRefusal(err) {
-			err = localNetworkOpenRefusal(ctx)
-		}
 	} else {
 		// The shell, the argv and the environment are all the daemon's: D3
 		// refuses any op whose params carry a free-form []string, and the helper
@@ -1341,7 +1338,7 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 // forking a second far shell (proto.SSHSpawnParams' comment on the field). That
 // is why the key is a parameter rather than minted below, and why the empty
 // string is not passed: an open with no claim is an open owed no promise.
-func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg session.Config, claim, helperGeneration string) (hostedSpawnResult, error) {
+func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg session.Config, claim, helperGeneration string) (_ hostedSpawnResult, err error) {
 	if cfg.Remote == nil {
 		// Unreachable from the wire — resolveRemote builds this before Kind is
 		// set to Remote — and named rather than panicked on, because the two
@@ -1356,6 +1353,12 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	if err != nil {
 		return hostedSpawnResult{}, err
 	}
+	defer func() {
+		if isLocalNetworkDialRefusal(err) {
+			releaseProvisionalSSHBinding(ctx, binding, cfg.PaneID)
+			err = localNetworkOpenRefusal(ctx)
+		}
+	}()
 	connectionID, bindingGeneration := binding.connectionID, binding.generation
 	// THE GENERATION THE LAUNCH NAMES HAS TO BE ON THE FAR SIDE BEFORE THE
 	// LAUNCH IS ASKED FOR (nocx-50w7p.21).
@@ -2922,19 +2925,15 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		return h.local.OpenHosted(context.WithValue(ctx, sshIntegrationRefusalKey{}, err), cfg, claim)
 	}
 	if selected {
-		// A consent refusal created no shell. Its probe-only connection must
-		// not outlive the open while the person decides; the answered retry
-		// obtains its own hold. Other shell failures keep the pane's hold for
-		// retry, as they did before selection began binding early.
+		// Consent and Local Network waits own their next open. Release this
+		// attempt's provisional hold so the helper does not dial in parallel.
 		var ask *transport.ErrHelperConsentNeeded
-		if binding.client != nil && errors.As(err, &ask) {
-			scope := catalog.BeginInternal(context.WithoutCancel(ctx), catalog.OpInternalSshRelease)
-			defer scope.Complete()
-			releaseCtx, cancel := context.WithDeadline(catalog.WithScope(context.WithoutCancel(ctx), scope), scope.Deadline())
-			defer cancel()
-			if releaseErr := binding.client.ReleaseConnection(releaseCtx, cfg.PaneID); releaseErr != nil {
-				log.From(ctx).Warn("consent refusal could not release its provisional connection", "pane", cfg.PaneID, "error", releaseErr)
-			}
+		waitForLocalNetwork := isLocalNetworkDialRefusal(err)
+		if waitForLocalNetwork || errors.As(err, &ask) {
+			releaseProvisionalSSHBinding(ctx, binding, cfg.PaneID)
+		}
+		if waitForLocalNetwork {
+			return opened, true, localNetworkOpenRefusal(ctx)
 		}
 		if err == nil && opened.Session != nil && binding.connectionID != "" {
 			h.local.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(opened.Session.ID()), string(opened.Session.Identity().InstanceID), binding.generation)
@@ -2945,6 +2944,20 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		ctx = context.WithValue(ctx, sshIntegrationModeFingerprintKey{}, hold.modeFingerprint)
 	}
 	return h.local.OpenHosted(ctx, cfg, claim)
+}
+
+func releaseProvisionalSSHBinding(ctx context.Context, binding sshPaneBinding, paneID string) {
+	if binding.client == nil {
+		return
+	}
+	detached := context.WithoutCancel(ctx)
+	scope := catalog.BeginInternal(detached, catalog.OpInternalSshRelease)
+	defer scope.Complete()
+	releaseCtx, cancel := context.WithDeadline(catalog.WithScope(detached, scope), scope.Deadline())
+	defer cancel()
+	if err := binding.client.ReleaseConnection(releaseCtx, paneID); err != nil {
+		log.From(ctx).Warn("SSH open could not release its provisional connection", "pane", paneID, "error", err)
+	}
 }
 
 var _ transport.HelperSessionOpener = (*hostedOpeners)(nil)

@@ -53,9 +53,28 @@ func TestClassifyLocalNetworkDialUsesAttemptedTCPAddress(t *testing.T) {
 				}
 				return tc.local
 			})
-			if checked != tc.check || errors.Is(got, ErrLocalNetworkUnreachable) != tc.marked || !errors.Is(got, dialErr) {
+			if checked != tc.check || IsLocalNetworkUnreachable(got) != tc.marked || !errors.Is(got, dialErr) {
 				t.Fatalf("route checked = %v, error = %v; want checked = %v and local marker = %v", checked, got, tc.check, tc.marked)
 			}
 		})
+	}
+}
+
+func TestJumpDialDoesNotInheritTheBastionsLocalNetworkRefusal(t *testing.T) {
+	ctx := context.Background()
+	tcpErr := &net.OpError{
+		Op: "dial", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 2), Port: 22},
+		Err:  os.NewSyscallError("connect", syscall.EHOSTUNREACH),
+	}
+	hopRefusal := classifyLocalNetworkDial(ctx, tcpErr, func(netip.Addr) bool { return true })
+	var client RealClient
+	_, err := client.dialRoute(ctx, []PooledHop{{Host: "bastion.home.arpa"}}, routeHop{}, func(
+		context.Context, PooledHop, []PooledHop,
+	) (*PooledConn, error) {
+		return nil, hopRefusal
+	})
+	if IsLocalNetworkUnreachable(err) || !errors.Is(err, tcpErr) {
+		t.Fatalf("got %v, want the ordinary jump dial error", err)
 	}
 }

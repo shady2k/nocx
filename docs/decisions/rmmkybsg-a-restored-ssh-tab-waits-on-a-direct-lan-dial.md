@@ -24,8 +24,10 @@ established, the original failure stands.
 
 The existing helper refusal keeps code `unreachable`. Its optional
 diagnostic details can identify the specific direct LAN failure. The
-coordinator stops that open at the first such refusal and gives the renderer a
-typed `open` error under AD-1. Keeping the helper's existing refusal and
+coordinator stops that open at the first such refusal and releases this
+attempt's provisional hold before giving the renderer a typed `open` error
+under AD-1. This lets the renderer own the next attempt for that tab.
+Keeping the helper's existing refusal and
 handshake version allows the coordinator to continue adopting live sessions
 from an older generation.
 

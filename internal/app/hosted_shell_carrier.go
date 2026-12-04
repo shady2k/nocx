@@ -693,7 +693,7 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// A direct TCP attempt has already failed. Let the wait schedule own
 		// the next dial instead of trying the local opener in this same open.
 		if isLocalNetworkDialRefusal(err) {
-			return transport.HostedSessionOpen{}, hold, true, localNetworkOpenRefusal(ctx)
+			return transport.HostedSessionOpen{}, hold, true, err
 		}
 		var jumpKey *jumpHostKeyError
 		if errors.As(err, &jumpKey) {

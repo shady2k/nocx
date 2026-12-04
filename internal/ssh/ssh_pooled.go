@@ -514,6 +514,12 @@ func (rc *RealClient) dialRoute(ctx context.Context, route []PooledHop, last rou
 			upstream, err = rc.acquireHop(ctx, route)
 		}
 		if err != nil {
+			// A supervisor can acquire the first hop as a direct destination.
+			// Its LAN evidence applies to the hop, not to this routed open.
+			var local *localNetworkDialError
+			if errors.As(err, &local) {
+				return nil, local.Unwrap()
+			}
 			return nil, err
 		}
 	}

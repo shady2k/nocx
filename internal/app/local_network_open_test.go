@@ -30,7 +30,23 @@ func TestLocalNetworkOpenRefusalOverTheWireConformsToContract(t *testing.T) {
 			conn, paneID := seedPane(t, stand.app)
 			spec := stand.openSpec(paneID)
 			spec.Host = "nas.home.arpa"
+			var release *gateArm
+			if tc.waits {
+				release = stand.localGate.arm(proto.OpReleaseConnection)
+				defer release.releaseNow()
+			}
 			writeOpenOverWS(t, conn, spec, 3)
+			if release != nil {
+				select {
+				case releasedPane := <-release.entered:
+					if releasedPane != paneID {
+						t.Fatalf("released the hold for %q, want %q", releasedPane, paneID)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the failed open left its provisional helper hold in place")
+				}
+				release.releaseNow()
+			}
 			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 				t.Fatal(err)
 			}

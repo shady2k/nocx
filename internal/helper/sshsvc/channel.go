@@ -800,7 +800,7 @@ func classifyDialRefusal(err error) (*proto.Refusal, bool) {
 	if errors.As(err, &refusal) {
 		return refusal, true
 	}
-	if errors.Is(err, ssh.ErrLocalNetworkUnreachable) {
+	if ssh.IsLocalNetworkUnreachable(err) {
 		details, _ := json.Marshal(proto.SSHUnreachableDetails{DirectLocalNetwork: true})
 		return &proto.Refusal{Code: string(proto.ProbeUnreachable), Message: fmt.Sprint(err), Details: details}, true
 	}

@@ -5,16 +5,22 @@ package ssh
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"syscall"
 )
 
-// ErrLocalNetworkUnreachable identifies an EHOSTUNREACH from a direct TCP dial
-// with a LAN route on macOS 15 or later. It carries no permission verdict.
-var ErrLocalNetworkUnreachable = errors.New("local-network-unreachable")
+type localNetworkDialError struct{ error }
+
+func (e *localNetworkDialError) Unwrap() error { return e.error }
+
+// IsLocalNetworkUnreachable identifies an EHOSTUNREACH from a direct TCP dial
+// with a LAN route on macOS 15 or later.
+func IsLocalNetworkUnreachable(err error) bool {
+	var local *localNetworkDialError
+	return errors.As(err, &local)
+}
 
 func classifyLocalNetworkDial(ctx context.Context, err error, onLocalNetwork func(netip.Addr) bool) error {
 	if ctx.Err() != nil || !errors.Is(err, syscall.EHOSTUNREACH) {
@@ -41,5 +47,5 @@ func classifyLocalNetworkDial(ctx context.Context, err error, onLocalNetwork fun
 	if ctx.Err() != nil {
 		return err
 	}
-	return fmt.Errorf("%w: %w", ErrLocalNetworkUnreachable, err)
+	return &localNetworkDialError{error: err}
 }

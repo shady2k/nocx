@@ -486,6 +486,31 @@ describe('CellFit measurement handoff', () => {
 // It is read where padY already reads it, and published beside it.
 
 describe('CellFit publishes the row pitch', () => {
+  it('remeasures the same inline run without mutating it between paints', () => {
+    const el = containerWith(8)
+    el.style.setProperty('--term-cell-height', '24px')
+    const fit = createCellFit(() => el)
+    try {
+      fit.begin()
+      const witness = el.querySelector<HTMLElement>('.cell-fit-witness')!
+      const run = witness.firstElementChild as HTMLElement
+      expect(run?.textContent).toBe('M')
+      const changes = new MutationObserver(() => {})
+      changes.observe(witness, { subtree: true, childList: true, characterData: true })
+      vi.spyOn(run, 'getBoundingClientRect')
+        .mockReturnValueOnce({ height: 12 } as DOMRect)
+        .mockReturnValueOnce({ height: 18 } as DOMRect)
+      fit.begin()
+      expect(fit.geometry()?.padY).toBe(6)
+      fit.begin()
+      expect(fit.geometry()?.padY).toBe(3)
+      expect(changes.takeRecords()).toHaveLength(0)
+      changes.disconnect()
+    } finally {
+      fit.dispose()
+    }
+  })
+
   it('carries --term-cell-height as pitch in the row context', () => {
     const el = containerWith(8)
     el.style.setProperty('--term-cell-height', '20px')

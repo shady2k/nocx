@@ -26345,9 +26345,14 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       // events (nocx-1ebrs.26): the pane supplies the row pitch, so anything
       // smaller would accumulate instead of reporting. This frame's cell
       // height is 16px.
+      const rowRect = vi.spyOn(
+        surface.querySelector<HTMLElement>('.term-grid-row')!,
+        'getBoundingClientRect',
+      )
       surface.dispatchEvent(
         new WheelEvent('wheel', { bubbles: true, clientX: 26, clientY: 44, deltaY: -16 }),
       )
+      expect(rowRect).not.toHaveBeenCalled()
 
       await vi.waitFor(() => expect(session.intent).toHaveBeenCalledTimes(3))
       expect(session.intent.mock.calls).toEqual([

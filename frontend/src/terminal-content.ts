@@ -7287,11 +7287,18 @@ export class TerminalContent extends BasePaneContent {
     // A restored full-screen pane's first frame can lack pixel metrics
     // (nocx-1ebrs.42). Retain the painter's row boxes for that fallback;
     // row width is the last resort after the shared font probe.
-    const firstRow = this._painterSurface?.querySelector<HTMLElement>('.term-grid-row')
-    const rowHeight = firstRow?.getBoundingClientRect().height
-    const rowWidth = firstRow?.getBoundingClientRect().width
     const acceptedCellWidth = geometry?.cellWidthPx ?? 0
     const acceptedCellHeight = geometry?.cellHeightPx ?? 0
+    // Reading a row box can flush pending layout. Only the fallback needs
+    // it; a committed grid already knows both dimensions at wheel time.
+    const rowRect =
+      acceptedCellWidth <= 0 || acceptedCellHeight <= 0
+        ? this._painterSurface
+            ?.querySelector<HTMLElement>('.term-grid-row')
+            ?.getBoundingClientRect()
+        : undefined
+    const rowWidth = rowRect?.width
+    const rowHeight = rowRect?.height
     const measurementHost = this.scrollback?.scrollbackInner
     // The accepted frame remains the source metric. If the local display
     // scale changed since a matching report produced it, convert its device

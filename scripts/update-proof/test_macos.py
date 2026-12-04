@@ -48,10 +48,11 @@ class StepTests(unittest.TestCase):
                          "start (the updater logged nothing)")
 
     def test_the_pair_check_is_named_from_the_apps_own_lines(self):
-        output = 'level=WARN msg="report healthy: refused — a mixed pair answered" coordinator=0.8.0'
-        self.assertEqual(proof.step_reached(output), "pair check (mixed pair)")
-        certified = 'level=INFO msg="report healthy: pair certified" version=0.8.1'
-        self.assertEqual(proof.step_reached(certified), "pair check")
+        held = ('level=INFO msg="report healthy: update held by a different coordinator build" '
+                'coordinatorVersion=0.9.3 installedVersion=0.9.3')
+        self.assertEqual(proof.step_reached(held), "pair check (held)")
+        certified = 'level=INFO msg="report healthy: pair certified" version=0.9.3'
+        self.assertEqual(proof.step_reached(held + "\n" + certified), "pair check")
 
     def test_every_step_fragment_is_the_updaters_own_vocabulary(self):
         # One owner: the strings the driver classifies live in internal/update

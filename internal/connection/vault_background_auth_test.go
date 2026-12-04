@@ -39,12 +39,26 @@ type vaultAuthFixture struct {
 	profile  string
 	config   string
 	home     string
+	store    *stubProfileStore
+	sshBin   string
 }
 
-// newVaultAuthFixture prepares the home and the config; options is appended to
-// the fixture host's own block, so a test states the directives it is about
-// without repeating the scaffolding.
+// ownerBackgroundBlock is the `Host *` block the owner's Mac carries: an agent
+// switched off and a security key named, in the same answer as everything else
+// the configuration says.
+const ownerBackgroundBlock = "Host *\n  IdentityAgent none\n  IdentityFile ~/.ssh/id_ed25519_sk\n"
+
+// newVaultAuthFixture prepares the home and the config over the owner's own
+// background block; options is appended to the fixture host's own block, so a
+// test states the directives it is about without repeating the scaffolding.
 func newVaultAuthFixture(t *testing.T, opts profile.StoredSSHProfileOptions, options string) vaultAuthFixture {
+	t.Helper()
+	return newVaultAuthFixtureOver(t, opts, ownerBackgroundBlock, options)
+}
+
+// newVaultAuthFixtureOver is the same fixture over another `Host *` block, for a
+// test whose question is which directives share one oracle answer.
+func newVaultAuthFixtureOver(t *testing.T, opts profile.StoredSSHProfileOptions, background, options string) vaultAuthFixture {
 	t.Helper()
 	sshBin, err := exec.LookPath("ssh")
 	if err != nil {
@@ -65,9 +79,9 @@ func newVaultAuthFixture(t *testing.T, opts profile.StoredSSHProfileOptions, opt
 	}
 	config := filepath.Join(home, "config")
 	body := "Host fixture\n  HostName 127.0.0.1\n  User fixture-user\n  Port 2222\n" +
-		// The background block the owner's machine carries, in the same output
-		// as whatever the test adds — the simultaneity is the defect.
-		"Host *\n  IdentityAgent none\n  IdentityFile ~/.ssh/id_ed25519_sk\n" + options
+		// The background block the test is about, in the same output as
+		// whatever the test adds — the simultaneity is the defect.
+		background + options
 	if writeErr := os.WriteFile(config, []byte(body), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -83,7 +97,18 @@ func newVaultAuthFixture(t *testing.T, opts profile.StoredSSHProfileOptions, opt
 		profile: id,
 		config:  config,
 		home:    home,
+		store:   store,
+		sshBin:  sshBin,
 	}
+}
+
+// resolverOverSSH is the same fixture over another ssh binary, which the typed
+// door needs: it asks `ssh -G` with exactly the options the line carries, so
+// OpenSSH would read the machine's own configuration unless the binary pins one
+// with `-F` (the seam TestDefaultOpenSSHSecurityKeyDoesNotForcePlainSSH uses).
+func (f vaultAuthFixture) resolverOverSSH(binary string) *Resolver {
+	return NewResolver(f.store, f.store, newStubSecretStore(),
+		WithConfigResolver(ssh.NewSSHConfigResolver(log.NewSlogAdapter(nil), f.config, binary)))
 }
 
 func (f vaultAuthFixture) oracleConfig(t *testing.T) *ssh.HostConfig {
@@ -240,6 +265,87 @@ func TestQuickConnectToASavedVaultProfileUsesItOverBackgroundDirectives(t *testi
 	if answer.Carrier != CarrierOurs || answer.Config == nil || string(answer.Config.SecretID) != "vault-password" {
 		t.Fatalf("answer = %+v, want ours with the profile's secret", answer)
 	}
+}
+
+// TestATypedLineKeepsItsOwnAuthenticationDirectives is the other edge of the
+// same rule. A typed line is the person's own command: when it names an agent
+// with `-o IdentityAgent`, or the configuration it runs under names a security
+// key, THAT is how this line signs. A saved connection that happens to match
+// the destination supplies a credential for a line with no authentication of
+// its own; it does not take the line over and authenticate it a way the person
+// did not ask for. The baseline is the refusal table read without any profile:
+// both directives keep the original line on the system's ssh, which runs it
+// exactly as typed.
+func TestATypedLineKeepsItsOwnAuthenticationDirectives(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		background string
+		options    []string
+		reason     PlainReason
+		// agent is the value the typed line named, and what the oracle was
+		// therefore asked about: a `ssh -G` without the option answers `none`.
+		agent string
+	}{
+		{
+			name:       "an agent named with -o over the machine's Host * block",
+			background: ownerBackgroundBlock,
+			options:    []string{"-oIdentityAgent=/run/user/1000/agent.sock"},
+			reason:     PlainReasonIdentityAgent,
+			agent:      "/run/user/1000/agent.sock",
+		},
+		{
+			name:       "a security key the configuration names explicitly",
+			background: "Host *\n  IdentityFile ~/.ssh/id_ed25519_sk\n",
+			reason:     PlainReasonSecurityKey,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultAuthFixtureOver(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, tc.background, "")
+			answer, err := f.resolverOverSSH(pinnedConfigSSH(t, f)).ResolveConnection(t.Context(), Request{Typed: &TypedPlan{
+				Destination: Destination{Host: "fixture"},
+				Options:     tc.options,
+			}})
+			if err != nil {
+				t.Fatalf("a typed line was refused: %v", err)
+			}
+			if answer.Carrier != CarrierPlain || answer.Reason != tc.reason || answer.Config != nil {
+				t.Fatalf("carrier = %q reason = %q config = %+v, want the original line on the system's ssh with %q",
+					answer.Carrier, answer.Reason, answer.Config, tc.reason)
+			}
+			if answer.HostConfig == nil {
+				t.Fatal("no oracle answer for the typed line")
+			}
+			if tc.agent != "" && answer.HostConfig.IdentityAgent != tc.agent {
+				t.Fatalf("identityagent = %q, want the agent the typed line named %q", answer.HostConfig.IdentityAgent, tc.agent)
+			}
+			if tc.reason == PlainReasonSecurityKey && !securityKeyIdentity(answer.HostConfig.IdentityFiles) {
+				t.Fatalf("identityfiles = %v, want the security key the configuration names", answer.HostConfig.IdentityFiles)
+			}
+			// The saved connection's secret must not be bound to a line that runs
+			// on the system's ssh: that carrier cannot be handed one.
+			if answer.Plain == nil || answer.Plain.Alias != "fixture" {
+				t.Fatalf("plain launch = %+v, want the typed destination", answer.Plain)
+			}
+			if answer.Plain.IdentityFile != "" {
+				t.Fatalf("identityfile = %q, want none substituted", answer.Plain.IdentityFile)
+			}
+		})
+	}
+}
+
+// pinnedConfigSSH writes an ssh that runs the fixture's own OpenSSH with -F on
+// the fixture's file. The typed door deliberately asks `ssh -G` with no -F, and
+// OpenSSH resolves its user configuration from the passwd home rather than
+// $HOME, so this is the only way the question the product really asks is asked
+// about a configuration the test wrote.
+func pinnedConfigSSH(t *testing.T, f vaultAuthFixture) string {
+	t.Helper()
+	binary := filepath.Join(f.home, "ssh-pinned-config")
+	//nolint:gosec // The wrapper is executable only by the test user.
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec "+f.sshBin+" -F "+f.config+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
 }
 
 // TestAgentMethodStillRefusesAnIdentityAgent is the boundary of the same rule:

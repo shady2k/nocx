@@ -255,16 +255,24 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 		}
 	}
 	reason := r.plainReason(hc, profile.SSHProfileOptions{})
-	if len(matched) == 1 && (reason == "" || reason == PlainReasonSecurityKey || reason == PlainReasonIdentityAgent) {
+	// The table is asked again WITH the matched connection's own credential,
+	// because that credential decides whether an authentication directive is a
+	// policy or a refusal: a stored Vault secret keeps the destination for our
+	// transport, and a connection without one is refused exactly as it was.
+	//
+	// A TYPED line is not refined that way. The person's own command asked for
+	// the directive it carries — `-o IdentityAgent=` on the line, or the
+	// IdentityFile their configuration names — and a saved connection behind the
+	// destination must not authenticate it some other way. The security-key row
+	// stays refinable, because that one asks whether the file is OpenSSH's own
+	// default and the profile's method is part of the answer.
+	refinable := reason == "" || reason == PlainReasonSecurityKey ||
+		(reason == PlainReasonIdentityAgent && !r.open.typed)
+	if len(matched) == 1 && refinable {
 		prof, err := r.findProfile(matched[0])
 		if err != nil {
 			return Answer{}, err
 		}
-		// The table is asked again WITH the matched connection's own
-		// credential, because that credential decides whether an
-		// authentication directive is a policy or a refusal: a stored Vault
-		// secret keeps the destination for our transport (plainReason), and
-		// a connection without one is refused exactly as it was.
 		eff, err := r.effective(prof)
 		if err != nil {
 			return Answer{}, err
@@ -897,11 +905,15 @@ func profileUsesNonSecurityKeyAuth(opts profile.SSHProfileOptions) bool {
 }
 
 // plainReason is the refusal table asked with the credential this connection
-// already knows it has. A profile that owns its identity in the Vault is never
-// sent to the system's ssh over what the machine's configuration would sign
-// with (plainRefusal's ownCredential); for a connection whose credential is
-// discovered instead, the rows stay and are refined by the identity-file rules
-// below.
+// already knows it has — and only on a door where nocx chose that credential. A
+// profile that owns its identity in the Vault is never sent to the system's ssh
+// over what the machine's configuration would sign with (plainRefusal's
+// ownCredential); for a connection whose credential is discovered instead, the
+// rows stay and are refined by the identity-file rules below.
+//
+// A TYPED line is the person's own command, so it never asks this question with
+// a saved connection's credential: what its arguments and the configuration say
+// is what the person asked for.
 func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOptions) PlainReason {
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
@@ -912,7 +924,7 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOption
 	// reach only after the agent. Every other method that owns a credential — a
 	// stored password, a stored key, a key file with a stored passphrase — takes
 	// the agent out of the dial entirely.
-	ownCredential := usesVaultCredential(opts) && opts.Auth != profile.AuthAgent
+	ownCredential := !r.open.typed && usesVaultCredential(opts) && opts.Auth != profile.AuthAgent
 	reason := plainRefusal(hc, hc.IdentityFiles, ownCredential)
 	if reason == PlainReasonSecurityKey && (profileUsesNonSecurityKeyAuth(opts) || hasNonSecurityKeyIdentity(hc.IdentityFiles)) {
 		// OpenSSH fills in its built-in identity defaults (including id_*_sk)

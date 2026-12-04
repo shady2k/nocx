@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/log"
@@ -64,6 +65,7 @@ const (
 	PlainReasonPKCS11Provider  = hostconn.PlainReasonPKCS11Provider
 	PlainReasonIdentityAgent   = hostconn.PlainReasonIdentityAgent
 	PlainReasonSecurityKey     = hostconn.PlainReasonSecurityKey
+	PlainReasonUserRequested   = hostconn.PlainReasonUserRequested
 )
 
 // ErrNoDestination is returned when a request names none, or more than one, of
@@ -254,39 +256,50 @@ func (r *Resolver) answerForDestination(dest Destination, oracle oracleAnswer, m
 		}
 	}
 	reason := r.plainReason(hc, profile.SSHProfileOptions{})
-	if len(matched) == 1 && (reason == "" || reason == PlainReasonSecurityKey) {
+	// The table is asked again WITH the matched connection's own credential,
+	// because that credential decides whether an authentication directive is a
+	// policy or a refusal: a stored Vault secret keeps the destination for our
+	// transport, and a connection without one is refused exactly as it was.
+	//
+	// A TYPED line is not refined that way. The person's own command asked for
+	// the directive it carries — `-o IdentityAgent=` on the line, or the
+	// IdentityFile their configuration names — and a saved connection behind the
+	// destination must not authenticate it some other way. The security-key row
+	// stays refinable, because that one asks whether the file is OpenSSH's own
+	// default and the profile's method is part of the answer.
+	refinable := reason == "" || reason == PlainReasonSecurityKey ||
+		(reason == PlainReasonIdentityAgent && !r.open.typed)
+	if len(matched) == 1 && refinable {
 		prof, err := r.findProfile(matched[0])
 		if err != nil {
 			return Answer{}, err
 		}
-		if reason == PlainReasonSecurityKey {
-			eff, err := r.effective(prof)
-			if err != nil {
-				return Answer{}, err
-			}
-			reason = r.plainReason(hc, eff.ResolvedOptions)
+		eff, err := r.effective(prof)
+		if err != nil {
+			return Answer{}, err
 		}
+		reason = r.plainReason(hc, eff.ResolvedOptions)
 		// The saved connection supplies its credentials and the oracle
 		// snapshot belongs to the name the person opened.
 		return r.answerForSaved(&prof, hc, dest, false, reason)
 	}
 	if reason != "" {
-		answer, err := r.plainAnswer(dest, hc, reason, nil)
+		answer, err := r.plainAnswer(dest, hc, refusal{reason: reason}, nil)
 		return answer.withAmbiguity(matched), err
 	}
 	if r.open.typed && matchProfiles {
-		reason := PlainReasonNoSavedProfile
+		ref := refusal{reason: PlainReasonNoSavedProfile}
 		if len(matched) > 1 {
-			reason = PlainReasonAmbiguousProfiles
+			ref.reason = PlainReasonAmbiguousProfiles
 		}
 		// A jump that cannot use our saved route remains the more specific
 		// explanation, even when there is no saved destination.
 		if route, err := r.routeJumpFor(hc); err != nil {
 			return Answer{}, err
-		} else if route.reason != "" {
-			reason = route.reason
+		} else if route.refusal.reason != "" {
+			ref = route.refusal
 		}
-		answer, err := r.plainAnswer(dest, hc, reason, nil)
+		answer, err := r.plainAnswer(dest, hc, ref, nil)
 		return answer.withAmbiguity(matched), err
 	}
 	answer, err := r.answerForAdHoc(hc, dest, resolved)
@@ -302,14 +315,14 @@ func (r *Resolver) resolveTyped(ctx context.Context, plan TypedPlan) (Answer, er
 	}
 	argv, identity, explicitJump, supported := typedOracleArgs(plan)
 	if !supported {
-		return r.plainAnswer(dest, &ssh.HostConfig{}, PlainReasonTypedOption, nil)
+		return r.plainAnswer(dest, &ssh.HostConfig{}, refusal{reason: PlainReasonTypedOption}, nil)
 	}
 	oracle, err := r.oracleArgv(ctx, argv)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
 		}
-		return r.plainAnswer(dest, oracle.config, PlainReasonTypedConfig, nil)
+		return r.plainAnswer(dest, oracle.config, refusal{reason: PlainReasonTypedConfig}, nil)
 	}
 	r.open.explicitJump = explicitJump
 	answer, err := r.answerForDestination(dest, oracle, identity == "")
@@ -424,7 +437,7 @@ func (r *Resolver) answerForSaved(prof *profile.SSHProfile, hc *ssh.HostConfig, 
 		if !ownsRoute {
 			prof = nil
 		}
-		return r.plainAnswer(dest, hc, reason, prof)
+		return r.plainAnswer(dest, hc, refusal{reason: reason}, prof)
 	}
 	resolveJump := r.routeJumpFor
 	if ownsRoute || r.open.typed {
@@ -434,11 +447,16 @@ func (r *Resolver) answerForSaved(prof *profile.SSHProfile, hc *ssh.HostConfig, 
 	if err != nil {
 		return Answer{}, err
 	}
-	if route.reason != "" {
-		if !ownsRoute {
+	if route.refusal.reason != "" {
+		// A route refusal that belongs to a HOP keeps the saved credentials in
+		// the answer: this open is still the saved connection's, and when its
+		// secret lives in the Vault the sentence must say that the system's ssh
+		// cannot carry it. A refusal of the DESTINATION's own drops them — the
+		// system's ssh runs the name the person opened, with its own identity.
+		if !ownsRoute && route.refusal.hop == "" {
 			prof = nil
 		}
-		return r.plainAnswer(dest, hc, route.reason, prof)
+		return r.plainAnswer(dest, hc, route.refusal, prof)
 	}
 
 	cfg, err := r.buildConfigForHost(prof, map[string]bool{prof.ID: true}, hc, &route.profileID)
@@ -462,8 +480,8 @@ func (r *Resolver) answerForAdHoc(hc *ssh.HostConfig, dest, resolved Destination
 	if err != nil {
 		return Answer{}, err
 	}
-	if route.reason != "" {
-		return r.plainAnswer(dest, hc, route.reason, nil)
+	if route.refusal.reason != "" {
+		return r.plainAnswer(dest, hc, route.refusal, nil)
 	}
 	cfg := &ssh.ConnectConfig{
 		User: resolved.User,
@@ -484,11 +502,37 @@ func (r *Resolver) answerForAdHoc(hc *ssh.HostConfig, dest, resolved Destination
 	}, nil
 }
 
-// jumpRoute is what a destination's route resolved to: either a single saved
-// connection the chain names, or the reason the chain is not ours to run.
+// jumpRoute is what a destination's route resolved to: either the saved
+// connection the chain names, or the refusal that makes the chain the system's
+// ssh to run.
 type jumpRoute struct {
 	profileID string
-	reason    PlainReason
+	refusal   refusal
+}
+
+// refusal is a carrier decision: the row of the table that decided it, and —
+// when the row belongs to a saved JUMP rather than to the destination — that
+// hop's own OpenSSH answer and name. The sentence a person reads has to name
+// the directive of the configuration that set it (`ProxyCommand` on a jump is
+// not the destination's), and naming it from the wrong answer would name a
+// directive this host never carries.
+type refusal struct {
+	reason PlainReason
+	// config is the answer the row was read from; nil means the
+	// destination's own answer, which the caller already has.
+	config *ssh.HostConfig
+	// hop is the saved jump connection the row belongs to, empty when the row
+	// is the destination's.
+	hop string
+}
+
+// configOr is the answer this row was read from, falling back to the
+// destination's own when the refusal is not a hop's.
+func (ref refusal) configOr(fallback *ssh.HostConfig) *ssh.HostConfig {
+	if ref.config != nil {
+		return ref.config
+	}
+	return fallback
 }
 
 // routeJump decides a saved connection's route. A profile that names its own
@@ -504,9 +548,69 @@ func (r *Resolver) routeJump(prof *profile.SSHProfile, hc *ssh.HostConfig) (jump
 		return jumpRoute{}, err
 	}
 	if eff.ResolvedOptions.JumpHost != "" {
-		return jumpRoute{profileID: eff.ResolvedOptions.JumpHost}, nil
+		return r.savedRoute(eff.ResolvedOptions.JumpHost)
 	}
 	return r.routeJumpFor(hc)
+}
+
+// savedRoute answers whether a saved hop — and every hop behind it — is ours
+// to dial, BEFORE the route is built. One open has one carrier: our dial cannot
+// hand a hop to the system's ssh and keep the rest, so a single hop the
+// refusal table sends to the system's ssh makes the whole route the system's
+// ssh, with that hop's own answer as the reason.
+func (r *Resolver) savedRoute(profileID string) (jumpRoute, error) {
+	ref, err := r.savedRouteRefusal(profileID)
+	if err != nil {
+		return jumpRoute{}, err
+	}
+	return jumpRoute{profileID: profileID, refusal: ref}, nil
+}
+
+// savedRouteRefusal asks the refusal table of each saved hop in the order the
+// dial opens them, with THAT hop's effective options and its own OpenSSH
+// answer. It opens nothing: an agent is reached by a dial, and this question is
+// asked before there is one.
+//
+// A hop's own credential is what decides whether an authentication directive is
+// a policy or a refusal, exactly as it does for a saved connection opened
+// directly — a jump whose profile binds its key in the Vault keeps the agent
+// row off, and a jump set to the AGENT method keeps it on. A cycle is left to
+// the route builder, which reports it with the chain it walked.
+func (r *Resolver) savedRouteRefusal(profileID string) (refusal, error) {
+	visited := map[string]bool{}
+	for profileID != "" {
+		if visited[profileID] {
+			return refusal{}, nil
+		}
+		visited[profileID] = true
+		prof, err := r.findProfile(profileID)
+		if err != nil {
+			return refusal{}, fmt.Errorf("jump host %s: %w", profileID, err)
+		}
+		eff, err := r.effective(prof)
+		if err != nil {
+			return refusal{}, fmt.Errorf("jump host %s: %w", profileID, err)
+		}
+		opts := eff.ResolvedOptions
+		oracle, err := r.oracleConfig(r.open.ctx, profileDestination(eff, prof.Options.Host), presentedIdentity(opts))
+		if err != nil {
+			return refusal{}, err
+		}
+		if reason := r.plainReason(oracle.config, opts); reason != "" {
+			return refusal{reason: reason, config: oracle.config, hop: savedHopName(prof)}, nil
+		}
+		profileID = opts.JumpHost
+	}
+	return refusal{}, nil
+}
+
+// savedHopName is how a jump connection is named in a sentence: the name the
+// person gave it, and its host when it has none.
+func savedHopName(prof profile.SSHProfile) string {
+	if prof.Name != "" {
+		return prof.Name
+	}
+	return prof.Options.Host
 }
 
 // routeJumpFor resolves the oracle's rendered ProxyJump chain against the
@@ -520,12 +624,12 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 	}
 	hops := proxyJumpHops(hc.ProxyJump)
 	if len(hops) != 1 {
-		return jumpRoute{reason: PlainReasonProxyJump}, nil
+		return jumpRoute{refusal: refusal{reason: PlainReasonProxyJump}}, nil
 	}
 	hop := hops[0]
 	oracle, err := r.oracleConfig(r.open.ctx, hop, "")
 	if err != nil {
-		return jumpRoute{reason: PlainReasonProxyJump}, nil
+		return jumpRoute{refusal: refusal{reason: PlainReasonProxyJump}}, nil
 	}
 	matched, err := r.matchSaved(hop, oracle, true)
 	if err != nil {
@@ -533,9 +637,9 @@ func (r *Resolver) routeJumpFor(hc *ssh.HostConfig) (jumpRoute, error) {
 	}
 	switch len(matched) {
 	case 1:
-		return jumpRoute{profileID: matched[0]}, nil
+		return r.savedRoute(matched[0])
 	default:
-		return jumpRoute{reason: PlainReasonProxyJump}, nil
+		return jumpRoute{refusal: refusal{reason: PlainReasonProxyJump}}, nil
 	}
 }
 
@@ -609,7 +713,28 @@ func (r *Resolver) matchesOpenSSHDefaults(candidate, dest, resolved Destination,
 // plainRefusal is the closed table of §5.7, in one place, asked of one oracle
 // answer. It answers the FIRST reason in a fixed order, so the same
 // destination always reports the same reason.
-func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
+//
+// ownCredential says this connection authenticates with a credential the SAVED
+// PROFILE holds, and it is why the two AUTHENTICATION rows are not asked at
+// all. `IdentityAgent` and an identity file whose key is a security key
+// describe how the machine's OpenSSH would sign — an agent socket, a FIDO key
+// that needs a touch — and neither is read by a dial whose one credential is a
+// stored secret: resolveCredential takes the stored key or the stored password
+// before any discovery arm, so the agent is never opened and no identity file
+// is offered. A destination is therefore not sent to the system's ssh over a
+// policy nothing in our own dial consults.
+//
+// It is the LADDER's answer, never "a Vault reference exists": a profile that
+// binds only a passphrase has a reference and no credential, so its dial falls
+// to key discovery and the agent IS consulted. The arm is read through
+// ssh.DialCredential — the table resolveCredential switches on — so the two
+// cannot disagree about what such a profile does.
+//
+// The TRANSPORT rows stay, and they decide whether our dial can reach the host
+// at all: a program instead of a socket, a certificate that is part of how a
+// key is presented, a token provider that signs, a forward. None of them is
+// about which credential signs, so a stored secret answers none of them.
+func plainRefusal(hc *ssh.HostConfig, identities []string, ownCredential bool) PlainReason {
 	if hc.ProxyCommand != "" {
 		return PlainReasonProxyCommand
 	}
@@ -619,11 +744,13 @@ func plainRefusal(hc *ssh.HostConfig, identities []string) PlainReason {
 	if hc.PKCS11Provider != "" {
 		return PlainReasonPKCS11Provider
 	}
-	if hc.IdentityAgent != "" {
-		return PlainReasonIdentityAgent
-	}
-	if securityKeyIdentity(identities) {
-		return PlainReasonSecurityKey
+	if !ownCredential {
+		if hc.IdentityAgent != "" {
+			return PlainReasonIdentityAgent
+		}
+		if securityKeyIdentity(identities) {
+			return PlainReasonSecurityKey
+		}
 	}
 	if len(hc.LocalForwards) > 0 || len(hc.RemoteForwards) > 0 || len(hc.DynamicForwards) > 0 || hc.ForwardX11 {
 		return PlainReasonTypedOption
@@ -680,6 +807,66 @@ func identityFileExists(identity string) bool {
 	}
 	info, err := os.Stat(identity)
 	return err == nil && !info.IsDir()
+}
+
+// systemSSHReason names, for the person reading the refusal, WHY the
+// destination is the system's ssh and not ours. The answer is only ever
+// produced for a saved connection whose credential lives in the Vault, which
+// the system's ssh cannot be handed — so the sentence has to carry the one
+// fact that decides it, and not just the fact that something did.
+//
+// hop names the saved JUMP the row belongs to, and is empty when the row is the
+// destination's own: a jump's `ProxyCommand` is not this host's, and a person
+// told otherwise would go and look at the wrong block. hc is the answer the row
+// was read from — the hop's for a hop.
+//
+// ONLY A DIRECTIVE'S NAME TRAVELS. A value can be a socket path, a program with
+// its arguments, or a file path, and this string is rendered on a pane and
+// collected in diagnostics: the name is the whole of what a person needs to
+// change, and the value is the whole of what must not be published.
+func systemSSHReason(hc *ssh.HostConfig, reason PlainReason, hop string) string {
+	if reason == hostconn.PlainReasonUserRequested {
+		return "this connection was opened with Open Plain, which runs the system's ssh"
+	}
+	directive := plainDirective(hc, reason)
+	if hop != "" {
+		return fmt.Sprintf("OpenSSH's configuration sets %s for the jump connection %s, which nocx's own transport does not implement", directive, hop)
+	}
+	return fmt.Sprintf("OpenSSH's configuration sets %s for this host, which nocx's own transport does not implement", directive)
+}
+
+// plainDirective names the OpenSSH directive behind a refusal. One row covers
+// the four forwarding requests — the oracle resolves a typed -L/-R/-D and a
+// configuration's own directive into the same answer — so that row reads the
+// host configuration to name the one this host asked for.
+func plainDirective(hc *ssh.HostConfig, reason PlainReason) string {
+	switch reason {
+	case PlainReasonProxyCommand:
+		return "ProxyCommand"
+	case PlainReasonProxyJump:
+		return "ProxyJump"
+	case PlainReasonCertificateFile:
+		return "CertificateFile"
+	case PlainReasonPKCS11Provider:
+		return "PKCS11Provider"
+	case PlainReasonIdentityAgent:
+		return "IdentityAgent"
+	case PlainReasonSecurityKey:
+		return "IdentityFile, whose key is a security key"
+	case PlainReasonTypedOption:
+		switch {
+		case len(hc.LocalForwards) > 0:
+			return "LocalForward"
+		case len(hc.RemoteForwards) > 0:
+			return "RemoteForward"
+		case len(hc.DynamicForwards) > 0:
+			return "DynamicForward"
+		case hc.ForwardX11:
+			return "ForwardX11"
+		}
+		return "an option"
+	}
+	return string(reason)
 }
 
 type oracleQuery struct {
@@ -786,6 +973,21 @@ func usesVaultCredential(opts profile.SSHProfileOptions) bool {
 	return opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != ""
 }
 
+// dialCredential is the profile's chosen method and bound secrets in the four
+// facts the dial's ladder is decided from. One mapping, so "what will this dial
+// authenticate with" is asked about the same fields the dial is built from:
+// buildConfigForHost assigns cfg through it and plainReason reads the ladder's
+// arm from it. A passphrase alone is not a credential here — the ladder reaches
+// it only with a key that owns it.
+func dialCredential(opts profile.SSHProfileOptions) ssh.DialCredential {
+	return ssh.DialCredential{
+		Mode:             string(opts.Auth),
+		KeySecretID:      credential.SecretID(opts.KeySecret),
+		KeyFile:          opts.KeyPath,
+		PasswordSecretID: credential.SecretID(opts.PasswordSecret),
+	}
+}
+
 // presentedIdentity answers which key file the connection will actually
 // offer, for the OpenSSH configuration question. A key path left behind by an
 // earlier method is not a credential of a profile that has since chosen
@@ -824,11 +1026,29 @@ func profileUsesNonSecurityKeyAuth(opts profile.SSHProfileOptions) bool {
 	}
 }
 
+// plainReason is the refusal table asked with the credential this connection
+// already knows it has — and only on a door where nocx chose that credential. A
+// profile that owns its identity in the Vault is never sent to the system's ssh
+// over what the machine's configuration would sign with (plainRefusal's
+// ownCredential); for a connection whose credential is discovered instead, the
+// rows stay and are refined by the identity-file rules below.
+//
+// A TYPED line is the person's own command, so it never asks this question with
+// a saved connection's credential: what its arguments and the configuration say
+// is what the person asked for.
 func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOptions) PlainReason {
 	if r.open.forcePlain {
 		return hostconn.PlainReasonUserRequested
 	}
-	reason := plainRefusal(hc, hc.IdentityFiles)
+	// A profile set to the AGENT method asks for the agent and nothing else, so a
+	// configuration that refuses or relocates one is a refusal our dial cannot
+	// satisfy even when the profile also carries a stored secret the ladder would
+	// reach only after the agent. Every other method that OWNS a credential — a
+	// stored password, a stored key, a key file with a stored passphrase — takes
+	// the agent out of the dial entirely, and the ladder decides which of those
+	// is the case (ssh.DialCredential.OwnsIdentity).
+	ownCredential := !r.open.typed && usesVaultCredential(opts) && dialCredential(opts).OwnsIdentity()
+	reason := plainRefusal(hc, hc.IdentityFiles, ownCredential)
 	if reason == PlainReasonSecurityKey && (profileUsesNonSecurityKeyAuth(opts) || hasNonSecurityKeyIdentity(hc.IdentityFiles)) {
 		// OpenSSH fills in its built-in identity defaults (including id_*_sk)
 		// whenever no IdentityFile applies. When the profile declares its own
@@ -837,7 +1057,7 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOption
 		// full list for identities-only and the native authentication ladder
 		// downstream.
 		if configured, err := hc.ConfiguredIdentityFiles(r.open.ctx); err == nil {
-			reason = plainRefusal(hc, configured)
+			reason = plainRefusal(hc, configured, ownCredential)
 		}
 	}
 	if reason == "" && r.open.typed && hc.RemoteCommand != "" {
@@ -846,9 +1066,9 @@ func (r *Resolver) plainReason(hc *ssh.HostConfig, opts profile.SSHProfileOption
 	return reason
 }
 
-func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason PlainReason, prof *profile.SSHProfile) (Answer, error) {
+func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, ref refusal, prof *profile.SSHProfile) (Answer, error) {
 	launch := &proto.PlainSSHLaunch{Alias: dest.Host, User: dest.User, Port: dest.Port}
-	answer := Answer{Carrier: CarrierPlain, Host: dest.Host, Reason: reason, HostConfig: hc, Plain: launch}
+	answer := Answer{Carrier: CarrierPlain, Host: dest.Host, Reason: ref.reason, HostConfig: hc, Plain: launch}
 	if r.open.typed && !r.open.forcePlain {
 		// The original shell runs the original line. Its plain verdict needs
 		// no profile credentials and the helper must never launch it.
@@ -863,7 +1083,7 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 		}
 		opts := eff.ResolvedOptions
 		if usesVaultCredential(opts) {
-			return Answer{}, errors.New("system SSH cannot use the connection's vault credential; configure its identity in OpenSSH")
+			return Answer{}, fmt.Errorf("system SSH cannot use the connection's vault credential: %s; configure its identity in OpenSSH", systemSSHReason(ref.configOr(hc), ref.reason, ref.hop))
 		}
 		// The system's ssh is launched with the identity the profile presents.
 		// A key path the chosen method filtered out is not that identity — the
@@ -899,6 +1119,10 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, reason Plai
 		opts := eff.ResolvedOptions
 		if usesVaultCredential(opts) || opts.KeyPath != "" ||
 			(opts.Auth != "" && opts.Auth != "auto") {
+			if ref.hop != "" && ref.hop == savedHopName(hop) {
+				return Answer{}, fmt.Errorf("system SSH cannot carry the jump connection %s: %s", ref.hop,
+					systemSSHReason(ref.configOr(hc), ref.reason, ref.hop))
+			}
 			return Answer{}, errors.New("system SSH cannot carry the profile jump credential; configure the route and identity in OpenSSH")
 		}
 		destination := profileDestination(eff, hop.Options.Host)

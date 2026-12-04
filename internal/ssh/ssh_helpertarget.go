@@ -314,6 +314,90 @@ func (rc *RealClient) resolveDialEndpoint(
 	return endpoint, nil
 }
 
+// credentialArm is which rung of the stored-credential ladder a dial takes.
+//
+// The ladder is a closed table read in ONE order, and two questions are asked
+// of it: the dial asks which credential to build, and the transport decision
+// asks whether this connection signs with a credential its profile owns —
+// because only then is an OpenSSH authentication directive a policy rather
+// than a refusal (internal/connection's plainRefusal). Two copies of this order
+// would disagree exactly where it matters: a profile that binds only a KEY
+// PASSPHRASE and no key has a Vault reference and no credential the ladder
+// uses, so it falls to key discovery — which opens the agent a configuration's
+// `IdentityAgent none` forbids. One table, asked twice.
+type credentialArm int
+
+const (
+	// credentialArmStoredKey: the profile's own key, held in the vault.
+	credentialArmStoredKey credentialArm = iota
+	// credentialArmKeyFile: the profile's own key FILE, whose passphrase may
+	// also come from the vault.
+	credentialArmKeyFile
+	// credentialArmAgent: the running agent and nothing else.
+	credentialArmAgent
+	// credentialArmPassword: the profile's own stored password.
+	credentialArmPassword
+	// credentialArmKeyboardInteractive: the method that answers the server's
+	// keyboard-interactive questions.
+	credentialArmKeyboardInteractive
+	// credentialArmDiscovery: OpenSSH's own key discovery, then the prompt.
+	credentialArmDiscovery
+	// credentialArmPrompt: password mode with nothing stored — the person is
+	// asked.
+	credentialArmPrompt
+)
+
+// credentialArmFor reads the ladder's order. Its inputs are the four facts a
+// profile supplies, already mapped onto the dial's own fields, so the caller
+// cannot ask about anything the dial would decide differently.
+func credentialArmFor(mode string, keySecret credential.SecretID, keyFile string, passwordSecret credential.SecretID) credentialArm {
+	passwordCapable := mode == "" || mode == "password"
+	keyCapable := mode == "" || mode == "publicKey"
+	switch {
+	case keyCapable && keySecret != "":
+		return credentialArmStoredKey
+	case keyCapable && keyFile != "":
+		return credentialArmKeyFile
+	case mode == "agent":
+		return credentialArmAgent
+	case passwordSecret != "" && passwordCapable:
+		return credentialArmPassword
+	case mode == "keyboardInteractive":
+		return credentialArmKeyboardInteractive
+	case keyCapable:
+		return credentialArmDiscovery
+	}
+	return credentialArmPrompt
+}
+
+// DialCredential is a profile's chosen authentication method and bound secrets
+// in the four facts the ladder is decided from. It exists so the transport
+// decision and the dial read the SAME order: internal/connection builds it from
+// the profile it is about to dial, and OwnsIdentity answers the one question
+// that decision needs.
+type DialCredential struct {
+	Mode             string
+	KeySecretID      credential.SecretID
+	KeyFile          string
+	PasswordSecretID credential.SecretID
+}
+
+// OwnsIdentity reports whether a dial with these facts signs with a credential
+// the profile itself holds — a stored key, a key file, a stored password, or an
+// answer from the person — before it can reach the agent or key discovery.
+//
+// Only then does an OpenSSH authentication directive describe how the
+// machine's ssh would sign rather than what this dial must do: a connection
+// whose ladder ends in the agent or in discovery DOES consult those, and a
+// configuration that refuses an agent still decides its carrier.
+func (d DialCredential) OwnsIdentity() bool {
+	switch credentialArmFor(d.Mode, d.KeySecretID, d.KeyFile, d.PasswordSecretID) {
+	case credentialArmAgent, credentialArmDiscovery:
+		return false
+	}
+	return true
+}
+
 // resolveCredential fills in WHAT this endpoint authenticates with.
 //
 // # The order, and why it is the profile's before the ladder's
@@ -360,10 +444,9 @@ func (rc *RealClient) resolveDialEndpoint(
 func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedConfig, cfg *ConnectConfig, endpoint *DialEndpoint) error {
 	mode := cfg.AuthMode
 	passwordCapable := mode == "" || mode == "password"
-	keyCapable := mode == "" || mode == "publicKey"
 
-	switch {
-	case keyCapable && cfg.KeySecretID != "":
+	switch credentialArmFor(mode, cfg.KeySecretID, cfg.KeyFile, cfg.SecretID) {
+	case credentialArmStoredKey:
 		// The signer is built here for its PUBLIC half only — the private
 		// half never leaves the call, and the read is stanced so a sealed
 		// vault raises the unlock a person answers (ADR-0032) rather than
@@ -380,7 +463,7 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 		}}
 		return nil
 
-	case keyCapable && cfg.KeyFile != "":
+	case credentialArmKeyFile:
 		// An inline key FILE: what the profile named. The bytes are read and
 		// parsed HERE — parse and sign, never hand over — and the passphrase,
 		// when the profile binds one, is read from the same store it has always
@@ -399,10 +482,10 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 		}}
 		return nil
 
-	case mode == "agent":
+	case credentialArmAgent:
 		return rc.resolveAgentCredential(resolved, endpoint)
 
-	case cfg.SecretID != "" && passwordCapable:
+	case credentialArmPassword:
 		// "" is the auto ladder, which offers the stored password as a
 		// PASSWORD method. The keyboard-interactive bucket is NOT folded in
 		// here even though it presents the same secret: it is a different ssh
@@ -412,10 +495,10 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 		endpoint.Credential = VaultRef(cfg.SecretID)
 		return nil
 
-	case mode == "keyboardInteractive":
+	case credentialArmKeyboardInteractive:
 		return rc.resolveInteractiveCredential(resolved, cfg, endpoint)
 
-	case keyCapable:
+	case credentialArmDiscovery:
 		// NOTHING declared, and the mode permits a key: OpenSSH's own
 		// discovery, in OpenSSH's own order.
 		if keys := rc.discoveredKeys(ctx, resolved, cfg); len(keys) > 0 {
@@ -445,14 +528,16 @@ func (rc *RealClient) resolveCredential(ctx context.Context, resolved *resolvedC
 			return nil
 		}
 
-	case passwordCapable && cfg.PasswordRequester != nil:
+	case credentialArmPrompt:
 		// The prompt rung — the ladder's last password-capable rung, and the
 		// one a person answers. Wired only when the connection carries a
 		// requester: a probe takes that wiring off (ssh.WithoutPasswordPrompt),
 		// so a probe of such a profile declines here instead of raising a
 		// dialog nobody asked for.
-		endpoint.Auth = DialAuthInteractive
-		return nil
+		if cfg.PasswordRequester != nil {
+			endpoint.Auth = DialAuthInteractive
+			return nil
+		}
 	}
 
 	// Everything else: a mode that filters out what the profile has, or a

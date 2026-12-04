@@ -13991,6 +13991,13 @@
           "x-nocx-errorSchema": {
             "$ref": "https://nocx.local/contracts/open.typedPlain.schema.json"
           }
+        },
+        {
+          "code": -32016,
+          "message": "The host could not be reached on the local network",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/open.localNetwork.schema.json"
+          }
         }
       ],
       "x-nocx-agent-disposition": "operation-owned",
@@ -26416,6 +26423,9 @@
     },
     {
       "$ref": "https://nocx.local/contracts/open.helperConsent.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/open.localNetwork.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/open.schema.json"

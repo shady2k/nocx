@@ -690,6 +690,11 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		hold.modeFingerprint = fingerprint
 	}
 	if err != nil {
+		// A direct TCP attempt has already failed. Let the wait schedule own
+		// the next dial instead of trying the local opener in this same open.
+		if isLocalNetworkDialRefusal(err) {
+			return transport.HostedSessionOpen{}, hold, true, localNetworkOpenRefusal(ctx)
+		}
 		var jumpKey *jumpHostKeyError
 		if errors.As(err, &jumpKey) {
 			return transport.HostedSessionOpen{}, hold, true, err

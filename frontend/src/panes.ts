@@ -3916,7 +3916,7 @@ export class PaneManager {
     const content = pane.content
     if (!(content instanceof TerminalContent)) return
     if (await content.ready) return
-    if (!this.panes.includes(pane)) return
+    if (content.restoredOpenCancelled || !this.panes.includes(pane)) return
     this.reportNotReconnected(endpoint)
   }
 

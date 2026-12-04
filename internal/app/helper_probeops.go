@@ -435,6 +435,9 @@ func translateProbeRefusal(host string, err error) error {
 			Host: host, Reason: refusal.Message,
 		})
 	case string(proto.ProbeUnreachable):
+		if isLocalNetworkDialRefusal(err) {
+			return fmt.Errorf("ssh: probe lease for %s: %w", host, err)
+		}
 		// A host that did not answer: genuinely transient, so this stays a
 		// plain failure with its sentence preserved — the coordinator's own
 		// dial path reports it as the network error underneath, and a caller

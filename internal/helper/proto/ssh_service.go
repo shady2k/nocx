@@ -399,6 +399,13 @@ type ProbeParams struct {
 // (internal/helper/sshsvc).
 type ProbeOutcome string
 
+// SSHUnreachableDetails is optional diagnostic evidence on a pooled dial's
+// existing "unreachable" refusal. DirectLocalNetwork means that a direct LAN
+// TCP dial returned EHOSTUNREACH on macOS 15 or later.
+type SSHUnreachableDetails struct {
+	DirectLocalNetwork bool `json:"directLocalNetwork"`
+}
+
 const (
 	// ProbeAccepted means the host key was accepted AND an authentication
 	// method succeeded.

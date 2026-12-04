@@ -27,3 +27,46 @@ pane. Record shell continuity, helper generation, signature and responsible
 path before and after. Apple ssh is an exemption control, not the pass probe.
 Helpers already launched by pre-fix builds cannot acquire this new spawn
 attribute retroactively; keep that bootstrap separate from acceptance.
+
+## Compare the processes that macOS attributes the two dials to
+
+Use two identified signed nightly artifacts on the same macOS version and user
+account. Record each app build and commit, the local helper generation and PID
+serving the newly restored tab, and the app's architecture. Open nocx from
+Finder as in ordinary use. Save a LAN SSH tab using an ordinary DNS name that
+resolves to a host on the same Ethernet or Wi-Fi network.
+
+For each build, capture the helper that performs the dial while it is still
+running. Use the helper startup or open diagnostic to select its PID when
+multiple generations are running. Capture `launchctl procinfo` for that PID
+and record both its executable path and the responsible path. Use those
+actual paths for signing and UUID inspection. Record the helper itself and,
+if responsibility points elsewhere, inspect that executable separately.
+
+```sh
+ps -p "$helper_pid" -o pid=,comm=
+sudo launchctl procinfo "$helper_pid"
+codesign --display --verbose=4 --requirements - "$responsible_executable" 2>&1
+dwarfdump --uuid "$responsible_executable"
+```
+
+Repeat the last two commands with the helper's executable if the responsible
+path differs. Keep the designated requirement, CDHash for the running
+architecture, Mach-O UUID, and the exact path from each build together.
+Record the displayed Local Network entry and its state before the update,
+immediately after the first restored dial, and after answering the prompt if
+one appears. Time the restored tab from its waiting card to successful login
+after **Allow**. Check that Cancel leaves the tab with Retry and that an
+expired wait points to **System Settings → Privacy & Security → Local Network**.
+Use a separate test account or a clean macOS VM snapshot to repeat a first
+prompt without changing the daily-use account's recorded permission.
+
+Apple documents signature-based program identity and use of the executable UUID
+in [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Build-time-considerations).
+It recommends an Apple-issued signing identity for reliable tracking.
+[TN3178](https://developer.apple.com/documentation/technotes/tn3178-checking-for-and-resolving-build-uuid-problems)
+describes how UUIDs may be derived from the built code. A stable designated
+requirement alongside a different CDHash or UUID is an observation to correlate
+with the prompt. The exact reset trigger for nocx's self-signed artifacts
+remains open. The two-artifact result is needed before
+attributing a repeated prompt to a particular field or proposing a signing change.

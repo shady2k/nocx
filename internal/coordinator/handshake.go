@@ -261,7 +261,8 @@ package coordinator
 // Version 64 requires Tabby import confirmation and exposes coded preview warnings.
 // Version 66 carries the coordinator build timestamp on discovery.
 // Version 67 adds the files.download save reporting hint for native saves.
-const ProtocolVersion = 67
+// Version 68 carries the local-network refusal for restored SSH tabs.
+const ProtocolVersion = 68
 
 // RequestHello is the one request this socket answers today. Naming it
 // rather than serving whatever arrives is what lets an unknown request be

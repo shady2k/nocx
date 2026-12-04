@@ -20,10 +20,9 @@
 // and nothing else. A card that drew "0 B of 15.3 MB" from silence would
 // report a transfer nobody had started.
 //
-// Cancel is not a second cancel: it is the call's own withdrawal
-// (`rpc.cancel` for the id the dispatcher announced), so the tab closes, the
-// renderer's call settles and the backend stops at its next chunk boundary —
-// the same path the Operations row's Cancel takes.
+// For a slow call, Cancel withdraws its request through the dispatcher.
+// When a restored SSH tab waits for Local Network access, Cancel ends the
+// whole wait and withdraws the current request if one is in flight.
 //
 // It takes the pane's surface while the pane has no grid to show, which is
 // exactly the interval it exists for; the first frame retires it.
@@ -43,6 +42,8 @@ export interface OpeningCardState {
   host: string
   /** What the backend reported about the work inside the call, when it has. */
   progress?: { done: number; total: number }
+  /** Explanation while waiting for macOS Local Network access. */
+  localNetworkHint?: string
   /** Withdraw the open. */
   onCancel: () => void
 }
@@ -86,9 +87,9 @@ export function mountOpeningCard(
   const dispose = render(
     () => (
       <StatusCard
-        tone="neutral"
+        tone={state().localNetworkHint === undefined ? 'neutral' : 'warning'}
         title={state().title}
-        description={description(state())}
+        description={state().localNetworkHint ?? description(state())}
         action={
           <Button variant="default" onClick={() => state().onCancel()}>
             {t('opening.cancel', 'Cancel')}

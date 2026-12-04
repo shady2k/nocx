@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/open.localNetwork.schema.json",
+  "title": "OpenLocalNetwork",
+  "description": "A direct SSH TCP dial on macOS 15 or later found the LAN host unreachable. The system permission state is unknown.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message", "data"],
+  "properties": {
+    "code": { "const": -32016 },
+    "message": { "type": "string" },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": { "const": "local-network-unreachable" }
+      }
+    }
+  }
+}

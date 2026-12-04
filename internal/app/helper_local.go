@@ -962,6 +962,9 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		}
 	} else if cfg.Kind == session.KindRemote {
 		res, err = o.openSSH(ctx, spawn, cfg, claim, generation)
+		if isLocalNetworkDialRefusal(err) {
+			err = localNetworkOpenRefusal(ctx)
+		}
 	} else {
 		// The shell, the argv and the environment are all the daemon's: D3
 		// refuses any op whose params carry a free-form []string, and the helper
@@ -1451,7 +1454,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		}
 		if herr != nil {
 			var khErr *ssh.ErrKnownHostsParse
-			if errors.As(herr, &khErr) {
+			if isLocalNetworkDialRefusal(herr) || errors.As(herr, &khErr) {
 				return hostedSpawnResult{}, herr
 			}
 			// A DEFINITIVE REJECTION IS THE ANSWER, NOT A SETBACK
@@ -1503,7 +1506,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	endPublish(perr)
 	if perr != nil {
 		var khErr *ssh.ErrKnownHostsParse
-		if errors.As(perr, &khErr) {
+		if isLocalNetworkDialRefusal(perr) || errors.As(perr, &khErr) {
 			return hostedSpawnResult{}, perr
 		}
 		if hostKeyPinMismatch(perr) {

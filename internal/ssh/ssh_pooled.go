@@ -407,6 +407,9 @@ func (rc *RealClient) AcquirePooled(ctx context.Context, spec PooledSpec) (*Pool
 			wrap: spec.WrapConn,
 		}, spec.HopAcquire)
 		if err != nil {
+			if len(spec.Route) == 0 {
+				err = classifyLocalNetworkDial(ctx, err, localPrivacyRoute)
+			}
 			return nil, err
 		}
 		conn.fingerprint = fingerprint

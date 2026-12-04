@@ -800,6 +800,10 @@ func classifyDialRefusal(err error) (*proto.Refusal, bool) {
 	if errors.As(err, &refusal) {
 		return refusal, true
 	}
+	if errors.Is(err, ssh.ErrLocalNetworkUnreachable) {
+		details, _ := json.Marshal(proto.SSHUnreachableDetails{DirectLocalNetwork: true})
+		return &proto.Refusal{Code: string(proto.ProbeUnreachable), Message: fmt.Sprint(err), Details: details}, true
+	}
 	var knownHosts *ssh.ErrKnownHostsParse
 	if errors.As(err, &knownHosts) {
 		var details json.RawMessage

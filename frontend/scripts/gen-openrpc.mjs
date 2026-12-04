@@ -79,6 +79,11 @@ function methodEntry(name, resultFiles, operation, mutating) {
       message: 'The local shell should run this SSH command',
       'x-nocx-errorSchema': ref('open.typedPlain.schema.json'),
     })
+    entry.errors.push({
+      code: -32016,
+      message: 'The host could not be reached on the local network',
+      'x-nocx-errorSchema': ref('open.localNetwork.schema.json'),
+    })
   }
   if (name === 'ledger.artifact') {
     entry.errors.push({

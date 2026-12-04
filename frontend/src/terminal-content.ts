@@ -95,6 +95,11 @@ import {
   type SessionInventoryOfferHandle,
 } from './session-inventory-offer'
 import { mountOpeningCard, type OpeningCardHandle, type OpeningCardState } from './opening-card'
+import {
+  isLocalNetworkUnreachable,
+  LocalNetworkWaitCancelled,
+  retryLocalNetworkOpen,
+} from './local-network-wait'
 import { mountPaneErrorCard, type PaneErrorCardHandle } from './pane-error-card'
 import type { WakeObservation } from './wake-report'
 import { connectionWarning, type ConnectionCondition } from './connection-condition'
@@ -2032,7 +2037,11 @@ export class TerminalContent extends BasePaneContent {
    *  own — cancelled, or abandoned by the bind — and the pane must come back
    *  to the refusal it had rather than to a blank pane with no way forward
    *  (nocx-61bl1). */
-  private _startFailure: string | null = null
+  private _startFailure: { error: unknown } | null = null
+
+  get restoredOpenCancelled(): boolean {
+    return this._startFailure?.error instanceof LocalNetworkWaitCancelled
+  }
   /** The post-bind wiring has run (nocx-61bl1). One guard for one step, so a
    *  retry that binds cannot install the document's listeners a second time. */
   private _mountCompleted = false
@@ -3716,7 +3725,7 @@ export class TerminalContent extends BasePaneContent {
    * resolves false (no layout store, or a create the backend refused) and
    * the open goes out exactly as it did before this bead, unanchored.
    */
-  private async openRequestedSession(): Promise<SessionHandle> {
+  private async openRequestedSession(signal: AbortSignal): Promise<SessionHandle> {
     const adopted = await this.adoptLiveSession()
     if (adopted !== null) return adopted
     // THE STARTING DIRECTORY, when this pane was born with one (a duplicate:
@@ -3724,8 +3733,11 @@ export class TerminalContent extends BasePaneContent {
     // command typed into the new shell, because a `cd` nobody typed would be
     // a line in the person's history and a block they never ran.
     const startCwd = this.pane.startCwd
+    const ssh = this.sshOpts
     const anchor: OpenAnchor = {
-      ...((await this.pane.registered) ? { paneId: this.pane.paneId } : {}),
+      ...((await this.pane.registered)
+        ? { paneId: this.pane.paneId, ...(ssh?.restore ? { restore: true } : {}) }
+        : {}),
       ...(startCwd ? { cwd: startCwd } : {}),
     }
     // AD-1: the shell must start in the measured grid, before it can print.
@@ -3740,33 +3752,58 @@ export class TerminalContent extends BasePaneContent {
     // where the call is made, and retired when it settles.
     this._beginOpeningStatement()
     try {
-      if (!this.sshOpts) {
+      if (ssh === undefined) {
         return await this.client.openSession(this._reportedSize(), anchor, this._watchOpeningCall)
       }
-      if (this.sshOpts.profileId) {
-        return await this._connectionClient.openProfile(
-          this._reportedSize(),
-          this.sshOpts.profileId,
-          anchor,
-          this._watchOpeningCall,
-        )
+      const open = (attemptSignal?: AbortSignal) =>
+        ssh.profileId
+          ? this._connectionClient.openProfile(
+              this._reportedSize(),
+              ssh.profileId,
+              anchor,
+              this._watchOpeningCall,
+              attemptSignal,
+            )
+          : this._connectionClient.openByHost(
+              // Absence lets the alias's Port directive answer. An explicit
+              // 22 is a choice that outranks it (nocx-u0yy1).
+              this._reportedSize(),
+              ssh.host,
+              ssh.user,
+              ssh.port,
+              anchor,
+              this._watchOpeningCall,
+              attemptSignal,
+            )
+      try {
+        return await open()
+      } catch (err) {
+        if (!anchor.restore || !isLocalNetworkUnreachable(err) || this._paneTarget === null) {
+          throw err
+        }
+        this._endOpeningStatement()
+        const target = this._paneTarget
+        return await retryLocalNetworkOpen(
+          err,
+          signal,
+          (attemptSignal) => {
+            this._connectionStore.beginOpen()
+            return open(attemptSignal)
+          },
+          (onCancel) => {
+            this._setConnectionHeadCovered(true)
+            this._openingCard = mountOpeningCard(target, {
+              title: t('opening.localNetwork', 'Waiting for macOS Local Network access'),
+              host: this._openingDestination(),
+              localNetworkHint: t(
+                'opening.localNetworkHint',
+                'If macOS asks for access, choose Allow. This tab will try again automatically.',
+              ),
+              onCancel,
+            })
+          },
+        ).finally(() => this._setConnectionHeadCovered(false))
       }
-      return await this._connectionClient.openByHost(
-        this._reportedSize(),
-        this.sshOpts.host,
-        this.sshOpts.user,
-        // THE PORT THE PANE APPLIES AT, and it is exactly what the pane was
-        // opened with (nocx-u0yy1): `undefined` when nobody named one and the
-        // number when the person did, 22 included. Absence is what lets the
-        // destination's own configuration answer (an alias's Port directive,
-        // or ssh's 22); an explicit 22 is a choice that outranks it, exactly
-        // as ssh's -p does. The two are different facts and this layer does
-        // not decide which one was meant — the parser and the endpoint kept
-        // them apart (ALX-999/ALX-1005).
-        this.sshOpts.port,
-        { ...anchor, ...(anchor.paneId && this.sshOpts.restore ? { restore: true } : {}) },
-        this._watchOpeningCall,
-      )
     } finally {
       this._endOpeningStatement()
     }
@@ -3907,7 +3944,7 @@ export class TerminalContent extends BasePaneContent {
 
   private async openSessionWithHostKeyRecovery(
     signal: AbortSignal,
-    open: () => Promise<SessionHandle> = () => this.openRequestedSession(),
+    open: () => Promise<SessionHandle> = () => this.openRequestedSession(signal),
   ): Promise<SessionHandle> {
     for (;;) {
       try {
@@ -5636,7 +5673,9 @@ export class TerminalContent extends BasePaneContent {
         return
       }
       this._showStartError(err)
-      log.error('nocx: terminal content failed', { error: String(err) })
+      if (!this.restoredOpenCancelled) {
+        log.error('nocx: terminal content failed', { error: String(err) })
+      }
     }
   }
 
@@ -5969,20 +6008,32 @@ export class TerminalContent extends BasePaneContent {
       this._readyResolve(false)
       return
     }
-    const message = err instanceof Error ? err.message : String(err)
-    this._startFailure = message
+    this._startFailure = { error: err }
+    let message = err instanceof Error ? err.message : String(err)
+    if (this.restoredOpenCancelled) {
+      message = t('pane.localNetworkResume', 'Retry when you are ready to reconnect.')
+    } else if (isLocalNetworkUnreachable(err)) {
+      message = t(
+        'pane.localNetworkUnreachable',
+        'Check that the host is online and that nocx has access in System Settings → Privacy & Security → Local Network.',
+      )
+    }
     if (this._paneErrorCard === null) this._paneErrorCard = mountPaneErrorCard(this._paneTarget)
     const profileId = this.sshOpts?.profileId ?? ''
     const openSettings = this.hooks.onOpenHostSettings
-    this._paneErrorCard.show(message, {
-      // Only a pane opened from a saved connection has a record whose
-      // credentials or options can be edited; an ad-hoc host has none, and
-      // a button that opened an empty editor would be a lie.
-      ...(profileId !== '' && openSettings !== undefined
-        ? { editConnection: () => openSettings(profileId) }
-        : {}),
-      retry: () => void this.retryStart(),
-    })
+    this._paneErrorCard.show(
+      message,
+      {
+        // Only a pane opened from a saved connection has a record whose
+        // credentials or options can be edited; an ad-hoc host has none, and
+        // a button that opened an empty editor would be a lie.
+        ...(profileId !== '' && openSettings !== undefined
+          ? { editConnection: () => openSettings(profileId) }
+          : {}),
+        retry: () => void this.retryStart(),
+      },
+      this.restoredOpenCancelled,
+    )
     this._setConnectionHeadCovered(true)
     this._readyResolve(false)
   }
@@ -6031,7 +6082,9 @@ export class TerminalContent extends BasePaneContent {
         return
       }
       this._showStartError(err)
-      log.error('nocx: the terminal retry failed', { error: String(err) })
+      if (!this.restoredOpenCancelled) {
+        log.error('nocx: the terminal retry failed', { error: String(err) })
+      }
     } finally {
       this._retryingStart = false
     }
@@ -6050,7 +6103,7 @@ export class TerminalContent extends BasePaneContent {
    *  that produced no new refusal has no new sentence to say. */
   private _restoreStartError(): void {
     if (this._startFailure === null) return
-    this._showStartError(this._startFailure)
+    this._showStartError(this._startFailure.error)
   }
 
   /** Whether a refusal is the vault being locked: that one is answered with

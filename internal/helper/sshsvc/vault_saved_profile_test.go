@@ -205,12 +205,11 @@ func (s *vaultStore) DeleteGroup(id string) error { return nil }
 // and a live agent socket the configuration switches off. Every accept on that
 // socket is a connection a dial must not make, so the count is the assertion.
 type savedVaultStand struct {
-	fixture     *fixture
-	resolver    *connection.Resolver
-	store       *vaultStore
-	config      string
-	agentDials  *atomic.Int64
-	destination string
+	fixture    *fixture
+	resolver   *connection.Resolver
+	store      *vaultStore
+	config     string
+	agentDials *atomic.Int64
 }
 
 func newSavedVaultStand(t *testing.T, profiles []profile.SSHProfile) *savedVaultStand {

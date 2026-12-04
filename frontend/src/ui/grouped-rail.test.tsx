@@ -161,3 +161,18 @@ describe('GroupedRail', () => {
     expect(nav.getAttribute('aria-label')).toBe('Settings sections')
   })
 })
+
+describe('GroupedRail — long labels (nocx-r9adx)', () => {
+  it('every row asks its Button to wrap rather than cut the name', () => {
+    // The rail is a fixed column and its rows are page NAMES. In Russian at
+    // the default 1024×768 window «Доступ к инструментам» was 5px wider than
+    // the row and lost its tail; English fitted and hid the defect.
+    subject({
+      items: [item({ id: 'agent-access', title: 'Доступ к инструментам' })],
+    })
+    const row = document.querySelector(
+      '.ui-grouped-nav__item[data-item="agent-access"] .ui-button',
+    )!
+    expect(row.getAttribute('data-wrap')).toBe('true')
+  })
+})

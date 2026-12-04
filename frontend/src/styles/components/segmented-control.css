@@ -19,9 +19,17 @@
 /* A segment is a column: glyph over label. The label WRAPS rather than
    ellipsizing — an option truncated to "Passwo…" is an option the user has to
    guess at, and guessing about an authentication method is the wrong place to
-   save a few pixels. Wrapping costs height, which the row has to spare. */
+   save a few pixels. Wrapping costs height, which the row has to spare.
+
+   The segment takes its CONTENT as its basis and grows from there. Equal shares
+   (`1 1 0`) are the tidier look and were the rule until a translated label was
+   two words long: at the 1024×768 window Russian's `Интерактивная
+   аутентификация` had 74px of an equal share while its longest word needs 97,
+   so it broke inside both words (nocx-r9adx). Sizing to content gives each
+   option the room its own label needs, and `flex-grow` still shares out spare
+   width, so a row of short labels stays close to even. */
 .ui-segmented-control__option {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   appearance: none;
   background: none;
@@ -55,7 +63,11 @@
 
 .ui-segmented-control__label {
   min-width: 0;
-  overflow-wrap: anywhere;
+  /* `break-word`, not `anywhere`: a word is broken only when it cannot fit on a
+     line of its own, and the flex algorithm is not handed permission to shrink
+     the label below its longest word. Words stay whole; only a label wider than
+     the whole control falls back to breaking (nocx-r9adx). */
+  overflow-wrap: break-word;
 }
 
 .ui-segmented-control__option:hover:not(:disabled) {

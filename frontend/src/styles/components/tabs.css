@@ -47,9 +47,17 @@
 }
 
 .ui-tabs[data-orientation='vertical'] .ui-tabs__list {
-  /* Wide enough for a two-word section name without wrapping, narrow enough
-     that the panel keeps the width that actually holds the form. */
-  width: 9.5rem;
+  /* Sized to the labels it holds, and only then to the comfortable floor: the
+     9.5rem was wide enough for a two-word section name in English and put the
+     panel first, which is the right order until a label is wider than the rail.
+     Russian's `Аутентификация` is one word 113px wide inside a 120px content
+     box, so it was cut mid-word at the 1024×768 window (nocx-r9adx) — and a
+     single word cannot wrap out of that, only overflow it. `max-content` lets
+     the rail take the width its longest name needs and keeps the panel the
+     rest; a rail of short names measures exactly the 9.5rem it did before,
+     because `min-width` still holds the floor. */
+  width: max-content;
+  min-width: 9.5rem;
   border-right: 1px solid var(--color-divider);
   /* Only on the divider side: the rail's rows start at the container's content
      edge, aligned with whatever titles it. The left inset tried earlier was

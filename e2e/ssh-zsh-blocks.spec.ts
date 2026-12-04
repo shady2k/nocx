@@ -146,9 +146,18 @@ async function runBlock(page: Page, lines: string[]): Promise<void> {
   }
 }
 
-/** The block whose header carries this text. */
+/** The block whose header carries this text — running or settled. */
 function blockFor(page: Page, text: string) {
   return page.locator('.pane.active .cmd-block', { hasText: text })
+}
+
+/** The same block once it holds only its own rows. While a command runs, the
+ *  block carrying the live grid also holds the rows above it (the renderer
+ *  paints the pane's grid inline until the block seals), so a claim about a
+ *  block's own output reads the settled one. Every caller here waits for the
+ *  seal as a state, never for a duration. */
+function settledBlockFor(page: Page, text: string) {
+  return page.locator('.pane.active .cmd-block:not(.cmd-block-running)', { hasText: text })
 }
 
 test('zsh over SSH: a multiline loop leaves no block claiming to run', async ({ page }) => {
@@ -160,7 +169,7 @@ test('zsh over SSH: a multiline loop leaves no block claiming to run', async ({ 
     // THE FAR SHELL IS ZSH, stated by zsh itself: `$0` is the shell's own name
     // for the program the product started, so this cannot pass over bash.
     await runLine(page, 'echo shell=$0')
-    const first = blockFor(page, 'echo shell=$0')
+    const first = settledBlockFor(page, 'echo shell=$0')
     await expect(first).toBeVisible({ timeout: 30_000 })
     await expect(first).toContainText('shell=zsh', { timeout: 30_000 })
 
@@ -169,7 +178,7 @@ test('zsh over SSH: a multiline loop leaves no block claiming to run', async ({ 
 
     // THE OWNER'S COMMAND: several lines, a loop body, output on every pass.
     await runBlock(page, ['for d in alpha beta gamma; do', '  echo "dir:$d"', 'done'])
-    const loop = blockFor(page, 'for d in alpha beta gamma')
+    const loop = settledBlockFor(page, 'for d in alpha beta gamma')
     await expect(loop).toBeVisible({ timeout: 30_000 })
     await expect(loop).toContainText('dir:alpha', { timeout: 30_000 })
     await expect(loop).toContainText('dir:beta')
@@ -185,7 +194,7 @@ test('zsh over SSH: a multiline loop leaves no block claiming to run', async ({ 
     // A following command gets its OWN block: the old one is not where new
     // input lands (the second half of the report).
     await runLine(page, 'echo after-the-loop-ok')
-    const after = blockFor(page, 'echo after-the-loop-ok')
+    const after = settledBlockFor(page, 'echo after-the-loop-ok')
     await expect(after).toBeVisible({ timeout: 30_000 })
     await expect(after).toContainText('after-the-loop-ok', { timeout: 30_000 })
     await expect(page.locator(RUNNING_SPINNER)).toHaveCount(0, { timeout: 30_000 })

@@ -12624,6 +12624,64 @@ describe('two attempts and the live region stay separate while running (nocx-m87
     }
   })
 
+  it('waits for the replacement session to paint a revision the old session already painted', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const first = sessionOf(content)
+      first.fireScreenFrame(screenFrame(3, ['old screen']))
+      await flushDisplayFrame()
+      expect(tab.pane.querySelector('.terminal-live-grid')?.textContent).toContain('old screen')
+
+      const onExit = first.onExit.mock.calls[0][0] as (exit: {
+        sessionId: string
+        cause: 'interrupted'
+      }) => void
+      onExit({ sessionId: first.sessionId, cause: 'interrupted' })
+      publishLost(client, content)
+      await expect(content.pressReconnect()).resolves.toBe(true)
+      await vi.waitFor(() => expect(sessionOf(content).sessionId).not.toBe(first.sessionId))
+      const replacement = sessionOf(content)
+      const lane = { sessionId: replacement.sessionId, lane: 'lane-2', domain: 'd2', epoch: 1 }
+      client._fireNotification('lifecycle.changed', { ...lane, lifecycle: 'prompt_ready' })
+      client._fireNotification('lifecycle.changed', {
+        ...lane,
+        lifecycle: 'running',
+        attempt: { id: 'att-rebound', state: 'open', origin: 'shell', command: 'top' },
+      })
+      const scrollback = scrollbackFor(content)
+      Object.defineProperty(scrollback.scrollbackArea, 'clientHeight', {
+        value: 2000,
+        configurable: true,
+      })
+      replacement.fireScreenFrame(screenFrame(3, ['prompt', 'command', 'new output']))
+      const grid = scrollback.terminalLiveInner
+      const beforePaint = grid.style.transform
+      client._fireBlockOutputStart({
+        entryId: 'att-rebound',
+        row: 2,
+        fromRow: 0,
+        screenRevision: 2,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: SCREEN_COLS,
+        rows: SCREEN_ROWS,
+      })
+      expect(scrollback.blockManager.runningBlock?.outputAnchorOffset).toBe(2)
+      expect(grid.style.transform).toBe(beforePaint)
+      await flushDisplayFrame()
+      expect(grid.textContent).toContain('new output')
+      expect(grid.style.transform).toBe('translateY(-32px)')
+    } finally {
+      teardown()
+    }
+  })
+
   it.each([2, 3])('places a revision 2 anchor after painting revision %i', async (revision) => {
     // THE SHRINK'S OWN RACE. A resize publishes its frame and the refreshed
     // anchor in that order, and the window accepts the frame first: while the

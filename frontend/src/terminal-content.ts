@@ -6341,6 +6341,10 @@ export class TerminalContent extends BasePaneContent {
     // pane no longer shows, and a paint of it would be measured against a row
     // space the new session does not share (see the stored-rows hold below).
     this._pendingPaint = null
+    // Both coordinates belong to the old session. A replacement can reach
+    // the same revision before its first frame has painted.
+    this._lastPaintedRevision = undefined
+    this._lastPaintedBaseRow = undefined
     this._releaseHiddenFrames()
     if (this._paintFrameHandle !== 0) {
       cancelAnimationFrame(this._paintFrameHandle)

@@ -57,7 +57,7 @@ STEPS = (
     ("update apply: verify extracted", "bundle seal (codesign/lipo)"),
     ("update apply: rename staged", "bundle swap (renameatx_np)"),
     ("update apply: exchange", "bundle swap (renameatx_np)"),
-    ("report healthy: refused — a mixed pair answered", "pair check (mixed pair)"),
+    ("report healthy: update held by a different coordinator build", "pair check (held)"),
     ("report healthy: refused — the coordinator could not be identified", "pair check (probe)"),
     ("report healthy: refused — the reporting build is not the installed version", "pair check (version)"),
     ("report healthy: pair certified", "pair check"),

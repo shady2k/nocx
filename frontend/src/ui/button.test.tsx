@@ -317,3 +317,49 @@ describe('Button — height follows data-size, for every variant (nocx-9bpeq.21 
     }
   })
 })
+
+describe('Button wrap (nocx-r9adx)', () => {
+  // The counterpart of `truncate`: a row whose label is a NAME grows a line
+  // rather than losing the end of it. Russian at 1024×768 put
+  // «Доступ к инструментам» 5px past the settings rail's edge and cut
+  // «Аутентификация» inside the connection editor's rail.
+  it('asks for a wrapping label only when asked', () => {
+    const { container } = render(() => (
+      <>
+        <Button variant="ghost" wrap onClick={vi.fn<(event: MouseEvent) => void>()}>
+          Доступ к инструментам
+        </Button>
+        <Button variant="ghost" onClick={vi.fn<(event: MouseEvent) => void>()}>
+          Short
+        </Button>
+      </>
+    ))
+    const [wrapping, plain] = [...container.querySelectorAll('button')]
+    expect(wrapping.dataset.wrap).toBe('true')
+    expect(plain.hasAttribute('data-wrap')).toBe(false)
+  })
+
+  it('the stylesheet wraps between words and keeps a single line at the row height', () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '..', 'styles/components/button.css'),
+      'utf8',
+    )
+    const base = /\.ui-button\[data-wrap='true'\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    // A word is the smallest thing that may sit on a line: `nowrap` cut the
+    // name, and `anywhere` would break «инструментам» across two lines.
+    expect(base).toMatch(/white-space:\s*normal/)
+    expect(base).toMatch(/overflow-wrap:\s*break-word/)
+    expect(base).toMatch(/text-align:\s*start/)
+
+    const ghost =
+      /\.ui-button\[data-variant='ghost'\]\[data-wrap='true'\]:not\(\[data-size\]\)\s*\{([^}]*)\}/.exec(
+        css,
+      )?.[1] ?? ''
+    // Auto height WITH the token as a floor: a rail of short labels measures
+    // exactly what it did before, and only a label that wrapped grows.
+    expect(ghost).toMatch(/height:\s*auto/)
+    expect(ghost).toMatch(/min-height:\s*var\(--control-height-md\)/)
+    expect(ghost).toMatch(/padding-top:\s*var\(--space-1\)/)
+    expect(ghost).toMatch(/padding-bottom:\s*var\(--space-1\)/)
+  })
+})

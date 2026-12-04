@@ -102,6 +102,7 @@ func (h *capturingHandler) all() []string {
 const (
 	testVersion = "9.9.9"
 	testCommit  = "cafebabe"
+	testBuiltAt = "2026-12-03T20:07:00Z"
 	testAddr    = "127.0.0.1:54321"
 	//nolint:gosec // a fixture string the test compares against, not a credential
 	testToken = "test-token-Q3JyYnh1bg"
@@ -111,7 +112,7 @@ func newConfig(t *testing.T, dir string) coordinator.Config {
 	t.Helper()
 	return coordinator.Config{
 		Dir:     dir,
-		Build:   coordinator.Build{Version: testVersion, Commit: testCommit},
+		Build:   coordinator.Build{Version: testVersion, Commit: testCommit, BuiltAt: testBuiltAt},
 		Backend: fakeBackend{addr: testAddr, token: testToken},
 		Peers:   coordinator.SystemPeerCredentials{},
 		Owner:   coordinator.SystemPathOwner{},
@@ -196,6 +197,9 @@ func TestHelloCarriesBuildProtocolAddressAndToken(t *testing.T) {
 	}
 	if resp.Hello.Build.Commit != testCommit {
 		t.Errorf("build commit = %q, want %q", resp.Hello.Build.Commit, testCommit)
+	}
+	if resp.Hello.Build.BuiltAt != testBuiltAt {
+		t.Errorf("build timestamp = %q, want %q", resp.Hello.Build.BuiltAt, testBuiltAt)
 	}
 	if resp.Hello.Protocol != coordinator.ProtocolVersion {
 		t.Errorf("protocol = %d, want %d", resp.Hello.Protocol, coordinator.ProtocolVersion)

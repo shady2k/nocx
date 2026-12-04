@@ -19,10 +19,29 @@
 /* A segment is a column: glyph over label. The label WRAPS rather than
    ellipsizing — an option truncated to "Passwo…" is an option the user has to
    guess at, and guessing about an authentication method is the wrong place to
-   save a few pixels. Wrapping costs height, which the row has to spare. */
+   save a few pixels. Wrapping costs height, which the row has to spare.
+
+   The segment takes its CONTENT as its basis and grows from there. Equal shares
+   (`1 1 0`) are the tidier look and were the rule until a translated label was
+   two words long: at the 1024×768 window Russian's `Интерактивная
+   аутентификация` had 74px of an equal share while its longest word needs 97,
+   so it broke inside both words (nocx-r9adx). Sizing to content gives each
+   option the room its own label needs, and `flex-grow` still shares out spare
+   width, so a row of short labels stays close to even.
+
+   The floor is the LABEL'S OWN LONGEST WORD plus this segment's padding — not
+   zero. `min-width: 0` let a shortage squeeze a segment below its label, and a
+   label that does not fit is centred anyway, so it spilled over the padding on
+   both sides and its pixels landed in the neighbour's box: at the smallest
+   window the app opens (640×480) a click on the right edge of «Пароль» chose
+   «Открытый ключ», because 3.3px of the password label sat over the public-key
+   segment (nocx-r9adx's review). `min-content` is the word the label cannot
+   break plus the padding that separates two labels, so the text can never
+   reach past the segment that owns it, and `break-word` remains the last
+   resort for a word wider than the control itself. */
 .ui-segmented-control__option {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: min-content;
   appearance: none;
   background: none;
   border: none;
@@ -55,7 +74,11 @@
 
 .ui-segmented-control__label {
   min-width: 0;
-  overflow-wrap: anywhere;
+  /* `break-word`, not `anywhere`: a word is broken only when it cannot fit on a
+     line of its own, and the flex algorithm is not handed permission to shrink
+     the label below its longest word. Words stay whole; only a label wider than
+     the whole control falls back to breaking (nocx-r9adx). */
+  overflow-wrap: break-word;
 }
 
 .ui-segmented-control__option:hover:not(:disabled) {

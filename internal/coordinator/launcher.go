@@ -11,17 +11,18 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // The launcher: find the coordinator, raise one when there is none, take
-// over across Version changes, and refuse incompatible same-Version peers.
+// over across release build changes, and replace wire-incompatible peers.
 //
 // It is the client-side counterpart of [Server] and it lives in the same
 // package for the reason the client does — one owner for one protocol. What
 // it adds over the client is the three decisions the protocol itself does
 // not make: whether to spawn, how long to wait, and whether a running
 // daemon is one this build can use. Protocol mismatch replaces loudly;
-// Version change takes over without ending helper sessions (ADR-0104).
+// A release build change takes over without ending helper sessions.
 
 const (
 	// DefaultReadyTimeout bounds the wait for a spawned daemon to answer
@@ -98,8 +99,11 @@ type LauncherConfig struct {
 	// Dir is the runtime directory — see [RuntimeDir]. Must be absolute.
 	Dir string
 	// Self is this build's identity. Protocol and Version must match a
-	// reused coordinator (ADR-0104). Commit differences keep nightly reuse.
+	// reused coordinator (ADR-0104). Stamped nightly builds must match too.
 	Self ClientIdentity
+	// HoldOnStopFailure lets a pending update wait for a verified coordinator
+	// that could not stop. Only a compatible coordinator can serve the window.
+	HoldOnStopFailure bool
 	// Client asks the discovery socket who is serving it.
 	Client Discoverer
 	// Spawner raises a daemon when none is.
@@ -130,9 +134,11 @@ type Launch struct {
 	// replacement path, which carries NoticeSessionsLost. It does not
 	// describe a Version takeover.
 	Replaced bool
-	// TakenOver reports a Version change with compatible wire protocol.
+	// TakenOver reports a coordinator restart for a different build.
 	// Only the coordinator stopped; helper sessions were not ended.
 	TakenOver bool
+	// Held reports that takeover failed and the same compatible server survived.
+	Held bool
 }
 
 // Launcher finds or raises the coordinator for one runtime directory.
@@ -191,15 +197,15 @@ func NewLauncher(cfg LauncherConfig) (*Launcher, error) {
 //
 // Three outcomes, in the order they are tried: a compatible daemon is
 // already running and is used as it is; nothing is running and one is
-// raised; a wire-incompatible one is replaced loudly. A different Version
-// takes over silently while helper sessions survive (ADR-0104).
+// raised; a wire-incompatible one is replaced loudly. A different build
+// takes over silently while helper sessions survive.
 func (l *Launcher) Launch(ctx context.Context) (Launch, error) {
 	sighting, err := l.cfg.Client.Hello(ctx)
 	switch {
 	case err == nil:
-		// Version must precede Protocol: a compatibility bump accompanying an
-		// upgrade must not claim helper sessions were lost (ADR-0104).
-		if sighting.Hello.Build.Version != l.cfg.Self.Version {
+		// Build must precede Protocol. A compatibility bump shipped with an
+		// update still uses the session-preserving takeover.
+		if !l.cfg.Self.MatchesBuild(sighting.Hello.Build) {
 			return l.takeover(ctx, sighting)
 		}
 		if incompat := incompatibilityWith(l.cfg.Self.Protocol, sighting.Hello); incompat != "" {
@@ -231,18 +237,21 @@ func (l *Launcher) Launch(ctx context.Context) (Launch, error) {
 	}
 }
 
-// incompatibility returns why the running daemon cannot be used, or "".
-//
-// Protocol and Version must match; Commit is deliberately absent so nightly
-// restarts keep their coordinator (ADR-0104). The wire-only predicate remains
-// separate because the updater must describe an already attached pair, even
-// when an older window attached it under the previous reuse policy.
+// MatchesBuild is the launcher's build predicate, also used when finishing
+// a held update. Unstamped development windows still match by version.
+func (c ClientIdentity) MatchesBuild(running Build) bool {
+	if running.Version != c.Version {
+		return false
+	}
+	return c.Version == "dev" || version.BuildNumberOf(c.BuiltAt) == "" || running == c.build()
+}
+
 func (l *Launcher) incompatibility(h Hello) string {
 	if why := incompatibilityWith(l.cfg.Self.Protocol, h); why != "" {
 		return why
 	}
-	if h.Build.Version != l.cfg.Self.Version {
-		return fmt.Sprintf("it runs version %q and this build runs %q", h.Build.Version, l.cfg.Self.Version)
+	if !l.cfg.Self.MatchesBuild(h.Build) {
+		return fmt.Sprintf("it runs %+v and this window runs %+v", h.Build, l.cfg.Self.build())
 	}
 	return ""
 }
@@ -273,7 +282,7 @@ func (l *Launcher) replace(ctx context.Context, sighting Sighting, why string) (
 			why),
 		Running:          sighting.Hello.Build,
 		RunningProtocol:  sighting.Hello.Protocol,
-		Expected:         Build{Version: l.cfg.Self.Version, Commit: l.cfg.Self.Commit},
+		Expected:         l.cfg.Self.build(),
 		ExpectedProtocol: l.cfg.Self.Protocol,
 	}
 	l.cfg.Announcer.Announce(notice)
@@ -287,14 +296,18 @@ func (l *Launcher) replace(ctx context.Context, sighting Sighting, why string) (
 	return l.restart(ctx, sighting, false)
 }
 
-// takeover changes the coordinator version, not the helper session lifetime.
+// takeover replaces the coordinator and preserves the helper session lifetime.
 // The current helper generation receives new panes; persisted bindings retain
 // their old generation for readoption. No session-loss notice belongs here.
 func (l *Launcher) takeover(ctx context.Context, sighting Sighting) (Launch, error) {
-	log.From(ctx).Info("coordinator: taking over from a different version",
+	log.From(ctx).Info("coordinator: taking over from a different build",
 		"pid", sighting.PID,
 		"runningVersion", sighting.Hello.Build.Version,
+		"runningCommit", sighting.Hello.Build.Commit,
+		"runningBuiltAt", sighting.Hello.Build.BuiltAt,
 		"expectedVersion", l.cfg.Self.Version,
+		"expectedCommit", l.cfg.Self.Commit,
+		"expectedBuiltAt", l.cfg.Self.BuiltAt,
 		"protocol", sighting.Hello.Protocol,
 	)
 	return l.restart(ctx, sighting, true)
@@ -304,6 +317,28 @@ func (l *Launcher) takeover(ctx context.Context, sighting Sighting) (Launch, err
 // single discovery socket/lock; helper daemons are not targets of this call.
 func (l *Launcher) restart(ctx context.Context, sighting Sighting, takeover bool) (Launch, error) {
 	if err := l.cfg.Stopper.Stop(ctx, sighting); err != nil {
+		if takeover && l.cfg.HoldOnStopFailure {
+			// Prove that the same peer is still serving after Stop failed.
+			// Returning its old address after it exited would strand the window.
+			live, verifyErr := l.cfg.Client.Hello(ctx)
+			if verifyErr == nil && l.incompatibility(live.Hello) == "" {
+				return Launch{Hello: live.Hello}, nil
+			}
+			if verifyErr == nil && live == sighting {
+				log.From(ctx).Warn("coordinator: takeover held by the running build", "error", err)
+				if incompatibilityWith(l.cfg.Self.Protocol, live.Hello) != "" {
+					failure := NewLaunchFailure(
+						FailureUpdateRestartRequired,
+						"The installed update is waiting for the nocx server to restart.",
+						"Close nocx, then open it again to finish the update. Open sessions may end.",
+						err,
+					)
+					failure.BlockingBuild = &live.Hello.Build
+					return Launch{}, failure
+				}
+				return Launch{Hello: live.Hello, Held: true}, nil
+			}
+		}
 		return Launch{}, NewLaunchFailure(
 			FailureIncompatible,
 			fmt.Sprintf("The coordinator at %s could not be stopped for restart.", l.socket),
@@ -315,7 +350,7 @@ func (l *Launcher) restart(ctx context.Context, sighting Sighting, takeover bool
 	if err != nil {
 		return Launch{}, err
 	}
-	// Verify both Version and Protocol, including a race won by another
+	// Verify build and protocol, including a race won by another
 	// launcher. A matching protocol must not leave new panes on old code.
 	if incompat := l.incompatibility(hello); incompat != "" {
 		return Launch{}, NewLaunchFailure(

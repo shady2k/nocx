@@ -214,6 +214,40 @@
   padding-bottom: 0;
 }
 
+/* ── Wrap — a row label that may take a second line (nocx-r9adx) ─────────
+   The rail's labels are names a person reads to choose a page, so a row that
+   is too narrow must grow rather than lose the end of the name: `nowrap` here
+   cut "Доступ к инструментам" and "Распознавание экрана" at the rail's edge in
+   Russian at 1024×768, while English fitted and hid the defect.
+
+   Both decisions are the variant's, not the caller's. `white-space: normal`
+   lets the label break BETWEEN words; `overflow-wrap: break-word` is the
+   fallback for a single word wider than the row (a long translated word has
+   nowhere else to go), and it differs from `anywhere` precisely here: it does
+   not let the flex algorithm shrink the row below a word, so words stay whole
+   whenever the row can hold them.
+
+   The row keeps the ghost height TOKEN as a floor instead of its fixed height:
+   a one-line label still measures 32px, exactly as before, and only a label
+   that actually wrapped makes the row taller. `text-align: start` because the
+   wrapped second line must line up with the first — the ghost register is a
+   left-aligned row, and centring each line would make a two-line label look
+   like two captions. */
+.ui-button[data-wrap='true'] {
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: start;
+}
+
+/* Physical longhands, at this specificity because the ghost rule above sets
+   `padding-top`/`padding-bottom` and `height` by name. */
+.ui-button[data-variant='ghost'][data-wrap='true']:not([data-size]) {
+  height: auto;
+  min-height: var(--control-height-md);
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-1);
+}
+
 .ui-button[data-variant='ghost']:hover {
   background: var(--color-surface-hover);
   color: var(--color-text);

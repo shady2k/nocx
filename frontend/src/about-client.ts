@@ -22,7 +22,10 @@ export type { AppAbout, AppDiagnostics }
  *  answered with a fabricated default would render six rows of nothing that
  *  look exactly like a build with no identity. */
 export class AboutClient {
-  constructor(private dispatcher: Dispatcher) {}
+  constructor(
+    private dispatcher: Dispatcher,
+    readonly windowBuild?: () => string | undefined,
+  ) {}
 
   load(): Promise<AppAbout> {
     return this.dispatcher.call<AppAbout>('app.about', {})

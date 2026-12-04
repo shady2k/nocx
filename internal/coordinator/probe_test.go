@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/coordinator"
@@ -188,10 +189,10 @@ func restartedWindow(installPath, version string, probe update.CoordinatorProbe)
 
 // attachedTo is a probe filled the way main.go fills it: from the Launch
 // the launcher returned, and from nothing else.
-func attachedTo(version, commit string) *coordinator.LaunchProbe {
+func attachedTo(v string, build version.BuildIdentity) *coordinator.LaunchProbe {
 	p := coordinator.NewLaunchProbe()
 	p.Attach(coordinator.Launch{Hello: coordinator.Hello{
-		Build:     coordinator.Build{Version: version, Commit: commit},
+		Build:     coordinator.Build{Version: v, Commit: build.Commit, BuiltAt: build.BuiltAt},
 		Protocol:  coordinator.ProtocolVersion,
 		WSAddress: "127.0.0.1:0",
 	}})
@@ -240,7 +241,7 @@ func TestReportHealthy_MixedPair_CannotCertify(t *testing.T) {
 func TestReportHealthy_MatchingPair_Certifies(t *testing.T) {
 	installPath := applyPendingUpdate(t, "0.1.0", "0.2.0")
 
-	w := restartedWindow(installPath, "0.2.0", attachedTo("0.2.0", "newsha"))
+	w := restartedWindow(installPath, "0.2.0", attachedTo("0.2.0", version.Identity()))
 
 	if err := w.ReportHealthy(context.Background()); err != nil {
 		t.Fatalf("a window and coordinator both at 0.2.0 must certify: %v", err)
@@ -250,16 +251,44 @@ func TestReportHealthy_MatchingPair_Certifies(t *testing.T) {
 	}
 }
 
-// ADR-0104 permits a same-version different-commit coordinator to keep
-// serving. The window must match the signed installed identity, but the
-// LaunchProbe's older compatible coordinator need not share that identity.
-func TestReportHealthy_SameVersionDifferentCommit_Certifies(t *testing.T) {
-	installPath := applyPendingUpdate(t, "0.1.0", "0.2.0")
+func TestReportHealthy_SameVersionDifferentBuild_Holds(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		edit func(*version.BuildIdentity)
+	}{
+		{"different commit", func(b *version.BuildIdentity) { b.Commit = strings.Repeat("a", 40) }},
+		{"same commit rebuilt", func(b *version.BuildIdentity) { b.BuiltAt = "2026-08-27T10:00:00Z" }},
+		{"missing timestamp", func(b *version.BuildIdentity) { b.BuiltAt = "" }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			installPath := applyPendingUpdate(t, "0.1.0", "0.2.0")
+			build := version.Identity()
+			scenario.edit(&build)
+			probe := attachedTo("0.2.0", build)
+			w := restartedWindow(installPath, "0.2.0", probe)
 
-	w := restartedWindow(installPath, "0.2.0", attachedTo("0.2.0", "a-different-sha"))
-
-	if err := w.ReportHealthy(context.Background()); err != nil {
-		t.Fatalf("the installed window must certify with a kept same-version coordinator: %v", err)
+			if err := w.ReportHealthy(context.Background()); !errors.Is(err, update.ErrPairHeld) {
+				t.Fatalf("the installed window must hold with a kept same-version coordinator: %v", err)
+			}
+			assertJournalKept(t, installPath)
+			if state := w.State(context.Background()); !state.Pending || !state.HeldByOlderCoordinator {
+				t.Fatalf("the mismatch must be actionable: %+v", state)
+			}
+			probe.Attach(coordinator.Launch{Hello: coordinator.Hello{
+				Build:     coordinator.Build{Version: "0.2.0", Commit: version.Commit, BuiltAt: version.Date},
+				Protocol:  coordinator.ProtocolVersion,
+				WSAddress: "127.0.0.1:4321",
+			}})
+			if err := w.ReportHealthy(t.Context()); err != nil {
+				t.Fatalf("the same window must certify when it reaches the installed coordinator: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(installPath), "state", journalName)); !os.IsNotExist(err) {
+				t.Fatalf("the certified journal must be removed: %v", err)
+			}
+			if state := w.State(t.Context()); state.Pending || state.HeldByOlderCoordinator {
+				t.Fatalf("a certified update still offers recovery: %+v", state)
+			}
+		})
 	}
 }
 

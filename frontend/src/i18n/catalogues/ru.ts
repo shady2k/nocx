@@ -2209,6 +2209,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'about.copyDiagnostics': 'Копировать диагностику',
   'about.copyFailedHead': 'Не удалось скопировать:',
   'about.checkFailedHead': 'проверка обновления не удалась:',
+  'about.windowBuild': 'Сборка окна',
+  'about.serverBuild': 'Сборка сервера',
+  'about.buildMismatchTitle': 'Сборки окна и сервера различаются',
+  'about.buildMismatch': 'Перезапустите сервер, чтобы завершить обновление.',
   'about.facts.version': 'Версия',
   'about.facts.build': 'Сборка',
   'about.facts.commit': 'Коммит',
@@ -2304,6 +2308,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'update.later': 'Позже',
   'update.restartNow': 'Перезапустить',
   'update.closeNocx': 'Закрыть nocx',
+  'update.coordinatorBlocked.message': 'Для завершения обновления нужно перезапустить сервер nocx.',
+  'update.coordinatorBlocked.remedy':
+    'Закройте nocx и откройте его снова. Открытые сеансы могут завершиться.',
   'update.finishingHead': 'Завершение обновления nocx до',
   'update.confirm.sessionsWillEnd':
     'Открытые сеансы терминала завершатся при перезапуске nocx для применения обновления.',
@@ -2314,7 +2321,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'update.installedRestart.head': 'nocx',
   'update.installedRestart.tail': 'установлен — перезапустите для применения',
   'update.installedClose.head': 'nocx',
-  'update.installedClose.tail': 'установлен — закройте nocx и откройте снова для завершения',
+  'update.installedClose.tail':
+    'установлен. Закройте nocx и откройте снова, чтобы перезапустить сервер. Открытые сеансы могут завершиться.',
   'update.details.copy': 'Копировать сведения',
   'update.details.copied': 'Сведения об обновлении скопированы',
   'update.details.copyFailed': 'Не удалось скопировать сведения об обновлении: {error}',

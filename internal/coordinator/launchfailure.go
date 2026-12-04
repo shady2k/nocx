@@ -9,10 +9,11 @@ import (
 type FailureKind string
 
 const (
-	FailureProfileUnusable      FailureKind = "profile-unusable"
-	FailureServerBinaryUnusable FailureKind = "server-binary-unusable"
-	FailureIncompatible         FailureKind = "incompatible-coordinator"
-	FailureNotReady             FailureKind = "not-ready"
+	FailureProfileUnusable       FailureKind = "profile-unusable"
+	FailureServerBinaryUnusable  FailureKind = "server-binary-unusable"
+	FailureIncompatible          FailureKind = "incompatible-coordinator"
+	FailureNotReady              FailureKind = "not-ready"
+	FailureUpdateRestartRequired FailureKind = "update-restart-required"
 )
 
 // LaunchFailure is what a person is told, not what a log records.
@@ -25,6 +26,9 @@ type LaunchFailure struct {
 	Message string
 	Remedy  string
 	Cause   error
+	// BlockingBuild is the verified discovery identity of a server that could
+	// not stop and cannot serve this window. It carries no connection details.
+	BlockingBuild *Build
 }
 
 // NewLaunchFailure constructs a classified launch failure. Callers at the

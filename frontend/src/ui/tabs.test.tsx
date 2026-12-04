@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, afterEach } from 'vitest'
 import { createSignal } from 'solid-js'
 import { render, screen, cleanup, fireEvent } from '@solidjs/testing-library'
@@ -236,5 +238,22 @@ describe('Tabs', () => {
       // tab is exactly the reactive label that used to cause the rebuild.
       expect(screen.getByText('A 2')).toBeTruthy()
     })
+  })
+})
+
+describe('Tabs — the vertical rail takes the width its names need (nocx-r9adx)', () => {
+  it('sizes to the longest label, and never below the comfortable floor', () => {
+    // A rail of short names measured 9.5rem and still does. Russian's
+    // `Аутентификация` is ONE word 113px wide inside that rail's 120px content
+    // box, so it was cut mid-word at the 1024×768 window; a word cannot wrap
+    // out of that, only be given the room.
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '..', 'styles/components/tabs.css'),
+      'utf8',
+    )
+    const rail =
+      /\.ui-tabs\[data-orientation='vertical'\] \.ui-tabs__list\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(rail).toMatch(/width:\s*max-content/)
+    expect(rail).toMatch(/min-width:\s*9\.5rem/)
   })
 })

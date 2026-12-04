@@ -19,6 +19,11 @@ export class BackendResolution {
     "message": string;
     "remedy": string;
 
+    /**
+     * WindowBuild is present when this window is served by a different build.
+     */
+    "windowBuild"?: string;
+
     /** Creates a new BackendResolution instance. */
     constructor($$source: Partial<BackendResolution> = {}) {
         if (!("ok" in $$source)) {

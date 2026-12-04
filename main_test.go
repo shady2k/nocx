@@ -171,6 +171,22 @@ func TestResolveBackendReportsSuccessAndFailure(t *testing.T) {
 		}
 	})
 
+	t.Run("held update reports the window build", func(t *testing.T) {
+		w := &WailsApp{
+			launchCoordinatorFn: func(context.Context, string) (coordinator.Launch, error) {
+				return coordinator.Launch{Held: true, Hello: coordinator.Hello{
+					WSAddress: "127.0.0.1:4321", WSToken: "capability-token",
+				}}, nil
+			},
+		}
+		got := w.ResolveBackend()
+		info := version.Info()
+		if !got.OK || !strings.Contains(got.WindowBuild, info.Commit) ||
+			!strings.Contains(got.WindowBuild, info.Build) || !strings.Contains(got.WindowBuild, info.Date) {
+			t.Fatalf("held launch did not expose its window build: %#v", got)
+		}
+	})
+
 	t.Run("failure", func(t *testing.T) {
 		cause := errors.New("server could not start")
 		failure := coordinator.NewLaunchFailure(
@@ -282,6 +298,41 @@ func TestResolveBackendReturnsHeldStartupFailureBeforeRetry(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("retry launched %d times, want 1", attempts)
+	}
+}
+
+func TestResolveBackendOffersUpdateRestartOnlyAfterTheHoldIsSaved(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kind coordinator.FailureKind
+	}{
+		{"saved", nil, coordinator.FailureUpdateRestartRequired},
+		{"write refused", errors.New("journal is read-only"), coordinator.FailureIncompatible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := coordinator.NewLaunchFailure(coordinator.FailureUpdateRestartRequired,
+				"The installed update is waiting for the nocx server to restart.", "Close nocx.", errors.New("stop refused"))
+			failure.BlockingBuild = &coordinator.Build{Version: "0.9.3", Commit: "before"}
+			probe := coordinator.NewLaunchProbe()
+			w := &WailsApp{
+				logger: logtest.Slog(t), probe: probe,
+				updater: &stubUpdater{state: update.UpdateState{Pending: true}, err: tc.err},
+				launchCoordinatorFn: func(context.Context, string) (coordinator.Launch, error) {
+					return coordinator.Launch{}, failure
+				},
+			}
+			resolution := w.ResolveBackend()
+			if resolution.OK || resolution.Token != "" || resolution.Kind != string(tc.kind) {
+				t.Fatalf("ResolveBackend() = %+v; want %s without a backend address", resolution, tc.kind)
+			}
+			if _, err := probe.AnsweringCoordinator(t.Context()); err == nil {
+				t.Fatal("the incompatible coordinator became eligible for health certification")
+			}
+			if state := w.GetUpdateState(); state.HeldByOlderCoordinator != (tc.err == nil) {
+				t.Fatalf("the recovery action and the durable hold must agree: %+v", state)
+			}
+		})
 	}
 }
 
@@ -961,8 +1012,15 @@ type stubUpdater struct {
 func (s *stubUpdater) Check(context.Context) (*update.UpdateInfo, error) { return nil, nil }
 func (s *stubUpdater) Apply(context.Context, *update.UpdateInfo) error   { return nil }
 func (s *stubUpdater) Reconcile(context.Context) error                   { return s.err }
-func (s *stubUpdater) ReportHealthy(context.Context) error               { return nil }
-func (s *stubUpdater) State(context.Context) update.UpdateState          { return s.state }
+func (s *stubUpdater) HoldForCoordinator(context.Context, string) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.state.HeldByOlderCoordinator = true
+	return nil
+}
+func (s *stubUpdater) ReportHealthy(context.Context) error      { return nil }
+func (s *stubUpdater) State(context.Context) update.UpdateState { return s.state }
 
 type offerBindingUpdater struct {
 	stubUpdater

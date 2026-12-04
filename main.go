@@ -355,6 +355,8 @@ type BackendResolution struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
 	Remedy  string `json:"remedy"`
+	// WindowBuild is present when this window is served by a different build.
+	WindowBuild string `json:"windowBuild,omitempty"`
 }
 
 // WailsApp is the bound service (v3) the frontend reaches over the Wails
@@ -750,10 +752,28 @@ func (w *WailsApp) ServiceShutdown() error {
 
 // runLaunch keeps ServiceStartup and ResolveBackend on one launcher path.
 func (w *WailsApp) runLaunch(ctx context.Context, execPath string) (coordinator.Launch, error) {
+	launchCoordinator := w.launchCoordinator
 	if w.launchCoordinatorFn != nil {
-		return w.launchCoordinatorFn(ctx, execPath)
+		launchCoordinator = w.launchCoordinatorFn
 	}
-	return w.launchCoordinator(ctx, execPath)
+	launch, err := launchCoordinator(ctx, execPath)
+	failure, ok := coordinator.AsLaunchFailure(err)
+	if !ok || failure.BlockingBuild == nil {
+		return launch, err
+	}
+	if w.updater != nil {
+		holdErr := w.updater.HoldForCoordinator(ctx, failure.BlockingBuild.Version)
+		if holdErr == nil {
+			return launch, err
+		}
+		err = errors.Join(err, holdErr)
+	}
+	return coordinator.Launch{}, coordinator.NewLaunchFailure(
+		coordinator.FailureIncompatible,
+		"The running nocx server could not be stopped and cannot serve this window.",
+		"Stop the other or older nocx coordinator, then retry.",
+		err,
+	)
 }
 
 // ResolveBackend runs one discovery attempt. A startup failure is reported
@@ -802,6 +822,10 @@ func (w *WailsApp) ResolveBackend() BackendResolution {
 	resolution := backendResolution(launch.Hello)
 	if resolution.OK {
 		w.backendHello = launch.Hello
+		if launch.Held {
+			info := version.Info()
+			resolution.WindowBuild = fmt.Sprintf("%s · %s · %s (%s)", info.Version, info.Build, info.Commit, info.Date)
+		}
 	}
 	return resolution
 }
@@ -921,11 +945,7 @@ func (w *WailsApp) launchCoordinator(ctx context.Context, execPath string) (coor
 	}
 
 	dir := coordinator.RuntimeDir(paths)
-	self := coordinator.ClientIdentity{
-		Version:  version.Version,
-		Commit:   version.Commit,
-		Protocol: coordinator.ProtocolVersion,
-	}
+	self := currentCoordinatorIdentity()
 	client, err := coordinator.NewClient(coordinator.ClientConfig{
 		Socket: coordinator.SocketPathIn(dir),
 		Self:   self,
@@ -936,9 +956,10 @@ func (w *WailsApp) launchCoordinator(ctx context.Context, execPath string) (coor
 		return coordinator.Launch{}, err
 	}
 	launcher, err := coordinator.NewLauncher(coordinator.LauncherConfig{
-		Dir:    dir,
-		Self:   self,
-		Client: client,
+		Dir:               dir,
+		Self:              self,
+		Client:            client,
+		HoldOnStopFailure: w.GetUpdateState().Pending,
 		Spawner: coordinator.NewExecSpawner(coordinator.ExecSpawnerConfig{
 			Path:   serverPath,
 			Logger: w.logger,
@@ -951,6 +972,13 @@ func (w *WailsApp) launchCoordinator(ctx context.Context, execPath string) (coor
 		return coordinator.Launch{}, err
 	}
 	return launcher.Launch(ctx)
+}
+
+func currentCoordinatorIdentity() coordinator.ClientIdentity {
+	return coordinator.ClientIdentity{
+		Version: version.Version, Commit: version.Commit, BuiltAt: version.Date,
+		Protocol: coordinator.ProtocolVersion,
+	}
 }
 
 // noticeRecorder is the launcher's [coordinator.Announcer]: it collects what
@@ -1396,11 +1424,11 @@ func logUpdateFailure(lg log.Logger, stage string, err error) {
 }
 
 // ReportHealthy signals that the frontend is running correctly.
-// Called once the initial tab's renderer mounted and its PTY session
-// opened (§7.5). Only then does the updater finalise a pending update.
+// Called after the initial terminal is ready and on subsequent connections,
+// so a replacement coordinator can certify a previously held update (§7.5).
 //
 // It certifies a PAIR: the updater asks the launch probe which coordinator
-// answered this window, and finalises only when that backend is the version
+// answered this window, and finalises only when that backend is the build
 // this update installed (D4). A mixed pair — the old daemon surviving the
 // bundle swap — is refused here and the rollback journal is left intact.
 func (w *WailsApp) ReportHealthy() error {
@@ -1416,9 +1444,8 @@ func (w *WailsApp) ReportHealthy() error {
 
 // GetUpdateState returns what a person can be told about an update in
 // flight: nothing (the ordinary launch), a pending restart, or the held
-// state ADR-0101 defines — a protocol-compatible OLDER coordinator is
-// still serving a healthy window, the update waits for it to turn over,
-// and the surface offers to finish it with a full restart, never a force.
+// state in which the update waits for a coordinator to turn over. The window
+// offers to finish it with a full restart, even if it cannot connect yet.
 //
 // A READ DOES NOT SETTLE AND DOES NOT COUNT (nocx-vh2hr.1.19). This used to
 // reconcile first, and Reconcile charges the pending transaction one launch
@@ -1440,8 +1467,8 @@ func (w *WailsApp) GetUpdateState() update.UpdateState {
 // the button says — and quits, so the next start raises the new build's
 // coordinator and the health report certifies the pair.
 //
-// It REFUSES unless the updater holds exactly the ADR-0101 state: a
-// pending transaction held by an older compatible coordinator. A pending
+// It REFUSES unless the updater holds a pending transaction because the
+// previous coordinator survived takeover. A pending
 // update nothing is holding needs an ordinary restart, not a killer; and
 // an update in any other state has its own remedy. The refusal is the
 // never-force half of the decision — the only path to a stop is a person
@@ -1481,8 +1508,8 @@ func (w *WailsApp) FinishPendingUpdate() error {
 }
 
 // stopKeptCoordinator stops the older coordinator a held update is waiting
-// on — and nothing else. A sighting that already answers THIS build's
-// version has turned over on its own (a stop, a reboot): stopping it would
+// on — and nothing else. A sighting that already answers with this window's
+// build has turned over on its own (a stop, a reboot): stopping it would
 // end fresh sessions for nothing, and the next ordinary start certifies
 // the update without this window doing anything. No coordinator at all is
 // the same case one step further on.
@@ -1494,11 +1521,7 @@ func (w *WailsApp) stopKeptCoordinator(ctx context.Context) (bool, error) {
 	dir := coordinator.RuntimeDir(paths)
 	client, err := coordinator.NewClient(coordinator.ClientConfig{
 		Socket: coordinator.SocketPathIn(dir),
-		Self: coordinator.ClientIdentity{
-			Version:  version.Version,
-			Commit:   version.Commit,
-			Protocol: coordinator.ProtocolVersion,
-		},
+		Self:   currentCoordinatorIdentity(),
 		Dialer: coordinator.SystemDialer{},
 		Logger: w.logger,
 	})
@@ -1512,7 +1535,7 @@ func (w *WailsApp) stopKeptCoordinator(ctx context.Context) (bool, error) {
 	case err != nil:
 		return false, fmt.Errorf("asking the discovery socket who is serving: %w", err)
 	}
-	if sighting.Hello.Build.Version == version.Version {
+	if currentCoordinatorIdentity().MatchesBuild(sighting.Hello.Build) {
 		w.logger.Info("the held update's coordinator has already turned over; nothing to stop",
 			"pid", sighting.PID, "version", sighting.Hello.Build.Version)
 		return false, nil

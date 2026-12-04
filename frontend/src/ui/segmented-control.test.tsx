@@ -12,6 +12,8 @@
 // intention as the whole of it, or offer it live, and ship a control that
 // does nothing.
 import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createSignal } from 'solid-js'
 
@@ -121,5 +123,31 @@ describe('a single disabled segment', () => {
       ...document.querySelectorAll<HTMLButtonElement>('.ui-segmented-control__option'),
     ]
     expect(segments.every((s) => s.disabled)).toBe(true)
+  })
+})
+
+describe('SegmentedControl — translated labels (nocx-r9adx)', () => {
+  // The control's premise is few, short options, and a translation is not
+  // obliged to be short: at the 1024×768 window Russian's «Интерактивная
+  // аутентификация» had a 74px equal share while its longest word needs 97, so
+  // it broke inside both words. The options are sized to their content, and a
+  // word is broken only when it cannot fit on a line of its own.
+  it('sizes an option to its label and breaks a word only as a last resort', () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '..', 'styles/components/segmented-control.css'),
+      'utf8',
+    )
+    const option = /\.ui-segmented-control__option\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(option).toMatch(/flex:\s*1 1 auto/)
+    // Not `min-width: 0`: a segment that may shrink below its own longest word
+    // centres that label over its padding and the neighbour's box takes the
+    // pixels — at 640×480 a click on «Пароль»'s right edge chose «Открытый
+    // ключ» (the review of nocx-r9adx). `min-content` is the floor that keeps
+    // a label inside the segment that owns it.
+    expect(option).toMatch(/min-width:\s*min-content/)
+    expect(option).not.toMatch(/min-width:\s*0\b/)
+    const label = /\.ui-segmented-control__label\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(label).toMatch(/overflow-wrap:\s*break-word/)
+    expect(label).not.toMatch(/overflow-wrap:\s*anywhere/)
   })
 })

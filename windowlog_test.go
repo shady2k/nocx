@@ -128,6 +128,7 @@ func (f failingApplyUpdater) Check(context.Context) (*update.UpdateInfo, error) 
 func (f failingApplyUpdater) Apply(context.Context, *update.UpdateInfo) error   { return f.err }
 func (f failingApplyUpdater) Reconcile(context.Context) error                   { return nil }
 func (f failingApplyUpdater) ReportHealthy(context.Context) error               { return nil }
+func (f failingApplyUpdater) HoldForCoordinator(context.Context, string) error  { return nil }
 func (f failingApplyUpdater) State(context.Context) update.UpdateState          { return update.UpdateState{} }
 
 // THE TOAST'S CAUSE REACHES THE FILE (nocx-vh2hr.1.6, nocx-vh2hr.1.12).

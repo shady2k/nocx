@@ -86,6 +86,20 @@ export interface ButtonProps {
    */
   truncate?: boolean
   /**
+   * The label WRAPS to a second line instead of being cut at the row's edge,
+   * and the row grows to hold it (nocx-r9adx). The counterpart of `truncate`:
+   * there the row owns the width and the label yields to it; here the label is
+   * a name a person reads to choose a page, so losing it is worse than a taller
+   * row.
+   *
+   * A row whose label wraps neither breaks inside a word (a translated label is
+   * still words, and `Авто`/`Аутентификация` are words whatever the column
+   * width) nor ellipsises: a navigation row is a name, and "Доступ к инструм…"
+   * is a name nobody can finish. The single-line height stays the ghost row's
+   * own token, so a rail of short labels is unchanged.
+   */
+  wrap?: boolean
+  /**
    * The composer's hint register: the terminal's mono face at sm, dim until
    * hovered (owner review, 2026-09-15) — so the context row's controls read
    * like the key hints under the draft.
@@ -124,6 +138,7 @@ export function Button(props: ButtonAttrs) {
     'selected',
     'tabIndex',
     'truncate',
+    'wrap',
     'mono',
   ] as const
   const [local, rest] = splitProps(props, knownKeys)
@@ -134,6 +149,7 @@ export function Button(props: ButtonAttrs) {
       data-secondary={local.secondary !== undefined ? 'true' : undefined}
       {...(local.size && local.size !== 'md' ? { 'data-size': local.size } : {})}
       data-truncate={local.truncate === true ? 'true' : undefined}
+      data-wrap={local.wrap === true ? 'true' : undefined}
       data-mono={local.mono === true ? 'true' : undefined}
       type={local.type ?? 'button'}
       disabled={local.disabled === true}

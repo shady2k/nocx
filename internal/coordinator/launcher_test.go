@@ -1,11 +1,14 @@
 package coordinator_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +18,8 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/coordinator"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/update"
 )
 
 // --- the child daemon --------------------------------------------------
@@ -410,8 +415,8 @@ func TestASpawnThatDiesBeforeAnsweringReportsItsExit(t *testing.T) {
 
 // --- 4 & 5. an incompatible coordinator is refused, replaced, and said ---
 
-// Same-Version/different-Commit reuse is unchanged for nightlies (ADR-0104).
-func TestACommitDifferenceAloneKeepsTheRunningCoordinator(t *testing.T) {
+// Unstamped windows keep a compatible coordinator at the same version.
+func TestAnUnstampedWindowKeepsTheRunningCoordinator(t *testing.T) {
 	for name, running := range map[string]coordinator.Build{
 		"a newer commit of the same version": {Version: testVersion, Commit: "0123456789abcdef"},
 	} {
@@ -469,12 +474,7 @@ func TestACommitDifferenceAloneKeepsTheRunningCoordinator(t *testing.T) {
 	}
 }
 
-// TestACommitOnlyUpdateKeepsTheLiveSessionAcrossARestart is the leaf's
-// reuse acceptance, on real discovery processes: a window restarts onto a
-// newer commit and must land on the SAME coordinator, same address and token.
-// Live helper-session survival across a Version takeover is asserted separately
-// through App.Shutdown and startup/readoption, not this discovery-only fixture.
-func TestACommitOnlyUpdateKeepsTheLiveSessionAcrossARestart(t *testing.T) {
+func TestUnstampedWindowsReuseTheRealCoordinatorAcrossARestart(t *testing.T) {
 	dir := shortDir(t)
 	spawner := realSpawner(t, dir)
 
@@ -597,6 +597,76 @@ func TestAVersionChangeTakesOverWithoutASessionsLostNotice(t *testing.T) {
 	}
 }
 
+func TestSameVersionBuildChangeTakesOverOrKeepsTheVerifiedSurvivor(t *testing.T) {
+	self := selfIdentity()
+	self.BuiltAt = "2026-12-03T20:07:00Z"
+	for _, tc := range []struct {
+		name                                                string
+		oldCommit, oldDate                                  string
+		stopFails, samePeer, incompatible, staleReplacement bool
+	}{
+		{name: "commit", oldCommit: "older", oldDate: self.BuiltAt},
+		{name: "build time", oldCommit: self.Commit, oldDate: "2026-12-03T08:56:00Z"},
+		{name: "legacy peer", oldCommit: self.Commit, incompatible: true},
+		{name: "held", oldCommit: "older", stopFails: true, samePeer: true},
+		{name: "peer gone", oldCommit: "older", stopFails: true},
+		{name: "peer incompatible", oldCommit: "older", stopFails: true, samePeer: true, incompatible: true},
+		{name: "replacement still stale", oldCommit: "older", staleReplacement: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := coordinator.Sighting{PID: 777, Hello: coordinator.Hello{
+				Build:    coordinator.Build{Version: self.Version, Commit: tc.oldCommit, BuiltAt: tc.oldDate},
+				Protocol: self.Protocol, WSAddress: testAddr, WSToken: testToken,
+			}}
+			if tc.incompatible {
+				old.Hello.Protocol--
+			}
+			fresh := old
+			fresh.PID++
+			fresh.Hello.Protocol = self.Protocol
+			if !tc.staleReplacement {
+				fresh.Hello.Build = coordinator.Build{Version: self.Version, Commit: self.Commit, BuiltAt: self.BuiltAt}
+			}
+			afterStop := reply{err: coordinator.ErrNoCoordinator}
+			if tc.samePeer {
+				afterStop = reply{sighting: old}
+			}
+			stopper := &recordingStopper{}
+			if tc.stopFails {
+				stopper.err = errors.New("stop refused")
+			}
+			announcer := &recordingAnnouncer{}
+			spawner := &countingSpawner{}
+			launcher := newLauncher(t, coordinator.LauncherConfig{
+				Dir: shortDir(t), Self: self, Stopper: stopper, Spawner: spawner,
+				Announcer: announcer, HoldOnStopFailure: true,
+				Client: &scriptedDiscoverer{replies: []reply{{sighting: old}, afterStop, {sighting: fresh}}},
+			})
+			result, err := launcher.Launch(t.Context())
+			switch {
+			case tc.stopFails && tc.samePeer && !tc.incompatible:
+				if err != nil || !result.Held || result.Hello != old.Hello {
+					t.Fatalf("the surviving compatible peer should hold the update: %+v, %v", result, err)
+				}
+			case tc.stopFails || tc.staleReplacement:
+				if err == nil {
+					t.Fatalf("accepted an unverified or incompatible coordinator: %+v", result)
+				}
+			default:
+				if err != nil || !result.TakenOver || result.Hello != fresh.Hello {
+					t.Fatalf("expected takeover to the installed build: %+v, %v", result, err)
+				}
+			}
+			if stopper.count() != 1 || len(announcer.all()) != 0 {
+				t.Fatalf("takeover stopped %d coordinators and announced %+v", stopper.count(), announcer.all())
+			}
+			if tc.stopFails && spawner.spawns() != 0 {
+				t.Fatal("spawned beside a coordinator whose stop failed")
+			}
+		})
+	}
+}
+
 func TestAVersionTakeoverFailureDoesNotAnnounceSessionLoss(t *testing.T) {
 	for _, failure := range []string{"stop", "spawn", "wrong version", "wrong protocol"} {
 		t.Run(failure, func(t *testing.T) {
@@ -638,6 +708,93 @@ func TestAVersionTakeoverFailureDoesNotAnnounceSessionLoss(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateCanRecoverFromAProtocol65CoordinatorThatCannotStop(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	installPath := applyPendingUpdate(t, "0.9.2", "0.9.3")
+	probe := coordinator.NewLaunchProbe()
+	updater := restartedWindow(installPath, "0.9.3", probe)
+	if err := updater.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dir := shortDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := coordinator.SocketPathIn(dir)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The protocol 65 response from the previous release's discovery encoder
+	// has no builtAt. Send it over the real socket so peer identification and
+	// the new client's decoder both take the production path.
+	const response = `{"hello":{"build":{"version":"0.9.3","commit":"before"},"protocol":65,"wsAddress":"127.0.0.1:12345","wsToken":"test-token"}}` + "\n"
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		for {
+			conn, acceptErr := listener.AcceptUnix()
+			if acceptErr != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_, _ = io.WriteString(conn, response)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-served
+	})
+	stopper := &recordingStopper{err: syscall.EPERM}
+	spawner := &countingSpawner{}
+	announcer := &recordingAnnouncer{}
+	launcher := newLauncher(t, coordinator.LauncherConfig{
+		Dir: dir, Client: newRealClient(t, dir), Stopper: stopper, Spawner: spawner,
+		Announcer: announcer, HoldOnStopFailure: true,
+		Self: coordinator.ClientIdentity{
+			Version: "0.9.3", Commit: "after", BuiltAt: "2026-12-04T02:00:00Z", Protocol: 66,
+		},
+	})
+	launch, err := launcher.Launch(ctx)
+	failure, ok := coordinator.AsLaunchFailure(err)
+	if !ok || failure.Kind != coordinator.FailureUpdateRestartRequired || !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("launch error = %v, want restart recovery with the stop refusal", err)
+	}
+	if launch != (coordinator.Launch{}) || spawner.spawns() != 0 || len(announcer.all()) != 0 || stopper.count() != 1 {
+		t.Fatal("the incompatible coordinator must stay outside the window, with no second daemon or session-loss notice")
+	}
+	if failure.BlockingBuild == nil || *failure.BlockingBuild != (coordinator.Build{Version: "0.9.3", Commit: "before"}) {
+		t.Fatalf("blocking identity = %+v, want the protocol 65 daemon's build", failure.BlockingBuild)
+	}
+	if holdErr := updater.HoldForCoordinator(ctx, failure.BlockingBuild.Version); holdErr != nil {
+		t.Fatal(holdErr)
+	}
+	for range 5 {
+		if reconcileErr := updater.Reconcile(ctx); reconcileErr != nil {
+			t.Fatal(reconcileErr)
+		}
+		if state := updater.State(ctx); !state.Pending || !state.HeldByOlderCoordinator {
+			t.Fatalf("a blocked launch spent its rollback protection: %+v", state)
+		}
+	}
+	journal := filepath.Join(filepath.Dir(installPath), "state", journalName)
+	data, err := os.ReadFile(journal) //nolint:gosec // test install in t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		LaunchAttempts *int `json:"launchAttempts"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil || record.LaunchAttempts == nil || *record.LaunchAttempts != 0 {
+		t.Fatalf("the held journal must spend zero attempts, got %s, %v", data, err)
+	}
+	if err := updater.ReportHealthy(ctx); !errors.Is(err, update.ErrPairUnverifiable) {
+		t.Fatalf("a blocked launch cannot make a health claim: %v", err)
+	}
+	assertJournalKept(t, installPath)
 }
 
 func TestAProtocolVersionMismatchIsRefusedReplacedAndSurfaced(t *testing.T) {

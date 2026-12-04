@@ -81,6 +81,7 @@ func (p *LaunchProbe) AnsweringCoordinator(context.Context) (update.CoordinatorB
 	return update.CoordinatorBuild{
 		Version:    p.build.Version,
 		Commit:     p.build.Commit,
+		BuiltAt:    p.build.BuiltAt,
 		Compatible: compatible,
 	}, nil
 }

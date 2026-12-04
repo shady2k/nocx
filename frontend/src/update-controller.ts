@@ -101,6 +101,7 @@ export interface UpdateController {
   /** Announce an available update from a verified offer. */
   showAvailable: (version: string, notesUrl: string, offer: UpdateOffer) => void
   showOffer: () => void
+  finishHeldUpdate: () => void
   apply: () => Promise<void>
   showHeldByCoordinator: (version: string) => void
   restore: (deps?: {
@@ -300,14 +301,15 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
       .then(restartWindow)
       .catch((error: unknown) => fail(error, current, 'restart'))
   }
-  const finish = (): void => {
+  const finishHeldUpdate = (): void => {
     const current = state()
-    if (current.kind !== 'held') return
-    setState({ kind: 'finishing', version: current.version })
+    const held = current.kind === 'error' ? current.retry : current
+    if (held.kind !== 'held') return
+    setState({ kind: 'finishing', version: held.version })
     showOffer()
     void Promise.resolve()
       .then(finishUpdate)
-      .catch((error: unknown) => fail(error, current, 'finish'))
+      .catch((error: unknown) => fail(error, held, 'finish'))
   }
   const showOffer = (installLabel = 'Install'): void => {
     const before = state()
@@ -382,10 +384,14 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
             ` ${current.version} ` +
             t(
               'update.installedClose.tail',
-              'installed — close nocx and open it again to finish (this closes open sessions)',
+              'installed — close nocx and open it again to restart the server. Open sessions may end.',
             ),
           actions: [
-            { label: t('update.closeNocx', 'Close nocx'), variant: 'primary', onClick: finish },
+            {
+              label: t('update.closeNocx', 'Close nocx'),
+              variant: 'primary',
+              onClick: finishHeldUpdate,
+            },
           ],
         })
         return
@@ -488,6 +494,7 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
   return {
     state,
     showOffer,
+    finishHeldUpdate,
     apply,
     showAvailable: (version, notesUrl, offer) => {
       const current = state()
@@ -516,8 +523,18 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
       const getState = deps.getState ?? (() => GetUpdateState())
       try {
         const restored = await getState()
-        if (!restored.HeldByOlderCoordinator) return
-        showHeldByCoordinator(restored.Version)
+        const current = state()
+        if (current.kind === 'finishing') return
+        if (restored.HeldByOlderCoordinator) {
+          showHeldByCoordinator(restored.Version)
+        } else if (
+          current.kind === 'held' ||
+          (current.kind === 'error' && current.retry.kind === 'held')
+        ) {
+          setState({ kind: 'hidden' })
+          if (toastId !== null) dismissToast(toastId)
+          toastId = null
+        }
       } catch (error) {
         // The log keeps the cause; the PERSON gets the fact. A failed read
         // leaves the indicator hidden, which reads as "no update" from a

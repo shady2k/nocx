@@ -371,7 +371,7 @@ func (r *paneShellReattacher) paneGeneration(paneID string) uint64 {
 	if r == nil || r.opener == nil {
 		return 0
 	}
-	return r.opener.PaneGeneration(paneID)
+	return r.opener.PaneLifetime(paneID)
 }
 
 func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.OpenSpec, ref *transport.PaneShellRef, prepared session.Config) (transport.PaneShellReattach, bool, error) {

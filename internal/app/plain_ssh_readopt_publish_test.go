@@ -116,6 +116,7 @@ func TestARestoredPlainShellIsNotBoundOverAPaneANewerOpenTook(t *testing.T) {
 	// A NEW OPEN BOUND THE PANE WHILE THE OLD READOPT WAS STILL RUNNING, and
 	// the late attempt arrives holding the capture it took before that open.
 	opener.paneConnections().Bind("pane-1", "conn-new")
+	taken := opener.paneConnections().PaneLifetime("pane-1")
 	before := sink.count()
 	if err := opener.readoptPlainSession(t.Context(), session.Config{PaneID: "pane-1"},
 		"session-1", "instance-1", content.SessionRoute{Host: "vm-agents"}, 0); err == nil {
@@ -124,7 +125,8 @@ func TestARestoredPlainShellIsNotBoundOverAPaneANewerOpenTook(t *testing.T) {
 	if sink.count() != before {
 		t.Fatalf("a refused recovery published %d observations", sink.count()-before)
 	}
-	if got := opener.paneConnections().PaneGeneration("pane-1"); got == live.Generation {
-		t.Fatalf("the newer open's generation was replaced: %d", got)
+	if got := opener.paneConnections().PaneLifetime("pane-1"); got != taken {
+		t.Fatalf("the newer open's binding was replaced: lifetime %d, want %d", got, taken)
 	}
+	_ = live
 }

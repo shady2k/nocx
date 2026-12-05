@@ -59,9 +59,14 @@ durable route may or may not say why. So:
   unconfirmed shell uses `unverified:<sessionId>` and is never pooled, because
   nothing may ride a connection nobody described.
 - **Every write a re-adoption makes is fenced by a capture taken before it does
-  any work** — the pane's binding generation, checked by the driver under its
-  own lock, together with the session the pane already shows. A pane a newer
-  open has bound is not the late attempt's, and its refusal publishes nothing.
+  any work** — the token of the pane's binding _episode_, checked by the driver
+  under its own lock, together with the session the pane already shows and the
+  backend incarnation that minted it. A pane a newer open has bound is not the
+  late attempt's, and its refusal publishes nothing. The token is not the
+  generation, and that is the whole of its point: a pane an open bound and then
+  closed is _absent_, which a generation reads as zero — the same answer as a
+  pane nobody has ever touched. So the token outlives the binding, and a closed
+  pane is not a cold start.
 
 The renderer keeps no second model: it draws the four branches the contract now
 admits, and a live shell takes input in `unknown` as it does in `connected` —

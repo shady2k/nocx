@@ -622,13 +622,14 @@ func (o *localHelperOpener) paneConnections() *panedriver.Driver {
 	return o.paneConns
 }
 
-// PaneGeneration is the pane's binding generation as it stands, or zero when the
-// pane has none. A re-adoption captures it BEFORE its asynchronous work and
-// every write it makes is fenced against it (nocx-btsii), which is what keeps a
-// late result from replacing the shell a newer open is showing.
-func (o *localHelperOpener) PaneGeneration(paneID string) uint64 {
+// PaneLifetime is the token of the pane's binding episode as it stands, or zero
+// when this pane id has never been bound. A re-adoption captures it BEFORE its
+// asynchronous work and every write it makes is fenced against it
+// (nocx-btsii) — including a pane that was bound and closed again, which a
+// generation-based capture could not tell from one nobody touched.
+func (o *localHelperOpener) PaneLifetime(paneID string) uint64 {
 	if driver := o.paneConnections(); driver != nil {
-		return driver.PaneGeneration(paneID)
+		return driver.PaneLifetime(paneID)
 	}
 	return 0
 }
@@ -686,7 +687,8 @@ type (
 )
 
 // readoptFenceKey carries what a re-adoption captured BEFORE it did any work:
-// the pane's binding generation, and the session it is taking back (nocx-btsii).
+// the pane's binding lifetime token, and the session it is taking back
+// (nocx-btsii).
 //
 // IT EXISTS BECAUSE THE BIND IS NOT THE ONLY WRITE. Naming a helper connection
 // and binding the pane happen inside one function shared with an ordinary open
@@ -698,8 +700,8 @@ type (
 type readoptFenceKey struct{}
 
 type readoptFence struct {
-	generation uint64
-	sessionID  string
+	lifetime  uint64
+	sessionID string
 }
 
 // errPaneMovedOn is the fence's refusal: another open bound this pane while the
@@ -708,8 +710,8 @@ type readoptFence struct {
 // published — which is why callers do not report it as one.
 var errPaneMovedOn = errors.New("the pane was bound to another shell while this recovery ran")
 
-func withReadoptFence(ctx context.Context, generation uint64, sessionID string) context.Context {
-	return context.WithValue(ctx, readoptFenceKey{}, readoptFence{generation: generation, sessionID: sessionID})
+func withReadoptFence(ctx context.Context, lifetime uint64, sessionID string) context.Context {
+	return context.WithValue(ctx, readoptFenceKey{}, readoptFence{lifetime: lifetime, sessionID: sessionID})
 }
 
 // openSSHTargetKey carries the destination ONE open attempt resolved, so the
@@ -2834,7 +2836,7 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 		// A RE-ADOPTION BINDS UNDER ITS FENCE (nocx-btsii); an open binds
 		// unconditionally, because an open IS the new owner of the pane.
 		if fence, ok := ctx.Value(readoptFenceKey{}).(readoptFence); ok {
-			generation, accepted := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.generation)
+			generation, accepted := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.lifetime)
 			if !accepted {
 				// THE CONNECTION THIS ATTEMPT NAMED HAS NO PANE (nocx-btsii).
 				// The helper was already asked to name it, so a refusal that

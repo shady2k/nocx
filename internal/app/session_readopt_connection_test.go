@@ -95,7 +95,11 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				second := newIntegratedCoordinator(t, provider)
 				adopter := &stubAdopter{}
 				pass := readoptFixture(t, second.coordinator, routesFor(binding), adopter)
-				driver := panedriver.New("replacement", farHelperTestLogger(t))
+				// THE DRIVER NAMES THE BACKEND THAT OWNS IT, exactly as the
+				// composition root builds it (app.go: `sess.InstanceID()`), so
+				// the identity a re-adoption carries is the one this coordinator
+				// minted (AD-7; the instance fence of nocx-btsii).
+				driver := panedriver.New(string(second.sess.InstanceID()), farHelperTestLogger(t))
 				snapshots := &helperAxisSnapshots{}
 				driver.SetPublisher(snapshots.add)
 				connectionSvc := &readoptConnectionService{driver: driver, fail: fail}
@@ -182,8 +186,9 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 						return got.SessionID == binding.SessionID && got.Transport.State == "connected" && got.Helper.State == panedriver.HelperServing
 					})
 					got := snapshots.last()
-					if got.InstanceID != "replacement" {
-						t.Fatalf("instance = %q, want the replacement coordinator", got.InstanceID)
+					if got.InstanceID != string(second.sess.InstanceID()) {
+						t.Fatalf("instance = %q, want the replacement coordinator %q",
+							got.InstanceID, second.sess.InstanceID())
 					}
 					selected := selectGit(sess)
 					if selected.Factory == nil {

@@ -234,6 +234,20 @@ type Driver struct {
 	// action replaces shells after the connection supervisor restores transport.
 	action         func(context.Context, string, uint64) error
 	nextGeneration uint64
+	// lifetimes names the BINDING EPISODE of each pane id this coordinator has
+	// ever bound, and nextLifetime mints the next token. It is what a
+	// re-adoption is fenced against (nocx-btsii): a generation alone cannot
+	// answer "was this pane bound while I was working?", because a pane that
+	// was bound and closed again is absent exactly as a pane nobody has ever
+	// touched — the review's race, and the reason a late adoption of a shell
+	// from a durable row must be refused even though the pane looks empty.
+	//
+	// AN ENTRY OUTLIVES ITS BINDING, deliberately. Forgetting one on Unbind
+	// would restore exactly the ambiguity this map exists to remove; the cost
+	// is one uint64 per pane id this process opened, and a coordinator restart
+	// starts the map again.
+	lifetimes    map[string]uint64
+	nextLifetime uint64
 
 	// helpers is the far helper axis, and helperStop ends the subscription it
 	// installed. The axis belongs to the connection, so one source serves every
@@ -641,28 +655,26 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 // adoption describing a connection the pane no longer rides. Both checks are
 // under the driver's lock with the write they guard.
 //
-// captured is the generation PaneGeneration answered before the readopt did any
-// work; zero means the pane had no binding then, and a pane that has one now
-// belongs to somebody else. A re-adoption of the SAME shell is allowed: the
-// pane is already showing this session, and republishing it is how a repeated
-// recovery keeps its identity instead of renumbering it.
+// captured is the lifetime PaneLifetime answered before the readopt did any
+// work. A pane that has been bound since — even one bound and closed again,
+// which answers zero the way a pane nobody touched does — belongs to somebody
+// else, and only a pane that already shows THIS session may be republished: the
+// pane is already showing it, and republishing is how a repeated recovery keeps
+// its identity instead of renumbering it.
 func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured uint64) (uint64, bool) {
 	if d == nil || paneID == "" || connectionID == "" || sessionID == "" {
 		return 0, false
 	}
 	d.mu.Lock()
-	b := d.panes[paneID]
-	if b == nil {
-		if captured != 0 {
-			d.mu.Unlock()
-			return 0, false
-		}
-	} else if b.sessionID != sessionID || b.generation != captured {
-		// A PANE AN OPEN HAS BOUND AND NOT YET ADOPTED A SHELL IS THE OPEN'S
-		// (b.sessionID is empty): it is being opened right now, and a re-adoption
-		// of a durable row would take the pane away from the shell that open is
-		// about to show. Only the pane that already shows THIS session is the
-		// re-adoption's to republish.
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return 0, false
+	}
+	// A PANE AN OPEN HAS BOUND AND NOT YET ADOPTED A SHELL IS THE OPEN'S
+	// (b.sessionID is empty): it is being opened right now, and a re-adoption
+	// of a durable row would take the pane away from the shell that open is
+	// about to show.
+	if b := d.panes[paneID]; b != nil && b.sessionID != sessionID {
 		d.mu.Unlock()
 		return 0, false
 	}
@@ -672,27 +684,41 @@ func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured 
 	return generation, true
 }
 
-// PaneGeneration answers the generation of the pane's current binding, or zero
-// when it has none. A re-adoption captures it before it does any work and every
-// write it makes is checked against it (RebindReadopt, AdoptPlainSession,
-// MarkTransportUnverified), which is what keeps a result that arrives late from
-// replacing a shell somebody is already using.
-func (d *Driver) PaneGeneration(paneID string) uint64 {
+// PaneLifetime answers the token of the pane's current binding episode, or zero
+// when this pane id has never been bound since this coordinator started.
+//
+// A RE-ADOPTION CAPTURES IT BEFORE IT DOES ANY WORK, and every write it makes
+// answers for that token (RebindReadopt, AdoptPlainSession,
+// MarkTransportUnverified). Zero is a real answer — "nothing has ever occupied
+// this pane" — and it is why the token cannot be the generation: a pane that an
+// open bound and then closed answers zero again, so a late result would look
+// exactly like a cold start and would publish a shell nobody asked for.
+func (d *Driver) PaneLifetime(paneID string) uint64 {
 	if d == nil || paneID == "" {
 		return 0
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if b := d.panes[paneID]; b != nil {
-		return b.generation
+	return d.lifetimes[paneID]
+}
+
+// nextLifetimeLocked mints the token of one binding episode and records it
+// against the pane id, under the caller's lock. Every write that gives a pane a
+// binding goes through it, so two episodes of one pane id never share a token.
+func (d *Driver) nextLifetimeLocked(paneID string) uint64 {
+	d.nextLifetime++
+	if d.lifetimes == nil {
+		d.lifetimes = make(map[string]uint64)
 	}
-	return 0
+	d.lifetimes[paneID] = d.nextLifetime
+	return d.nextLifetime
 }
 
 // bindLocked is Bind's body, under the caller's lock: it answers the generation
 // and the observation the caller must publish once it has let the lock go. A
 // publisher takes this same mutex, so emitting from here would deadlock.
 func (d *Driver) bindLocked(paneID, connectionID string) (uint64, Snapshot) {
+	d.nextLifetimeLocked(paneID)
 	b := d.panes[paneID]
 	if b != nil && b.connectionID != connectionID {
 		if old := d.conns[b.connectionID]; old != nil {
@@ -808,18 +834,27 @@ func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason 
 		return false
 	}
 	d.mu.Lock()
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return false
+	}
 	b := d.panes[paneID]
+	if b != nil && b.sessionID != sessionID {
+		// A pane an open has bound and not yet shown a shell is that open's,
+		// and so is a pane showing a different shell.
+		d.mu.Unlock()
+		return false
+	}
+	if instanceID != "" && d.instance != "" && instanceID != d.instance {
+		// ONE DRIVER IS ONE BACKEND INCARNATION (AD-7): an identity minted by
+		// another one is not this pane's shell, whatever the pane looks like.
+		d.mu.Unlock()
+		return false
+	}
 	if b == nil {
-		if captured != 0 {
-			d.mu.Unlock()
-			return false
-		}
 		b = &binding{paneID: paneID}
 		b.ctx, b.cancel = context.WithCancel(context.Background())
 		d.panes[paneID] = b
-	} else if b.sessionID != sessionID || b.generation != captured {
-		d.mu.Unlock()
-		return false
 	}
 	c := d.rebindProcessLocked(b, canonicalPlainConnectionID(sessionID),
 		Transport{State: "plain", Reason: reason},
@@ -848,23 +883,25 @@ func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason 
 // AN AUTHORITATIVE FACT WINS. If this pane already shows this session and the
 // driver holds an observation of it that is not this one, nothing is published.
 // A pane showing a DIFFERENT session is not this attempt's, and neither is a
-// pane a newer open has bound (captured generation).
+// pane a newer open has bound (the captured lifetime).
 func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, captured uint64) bool {
 	if d == nil || paneID == "" || sessionID == "" {
 		return false
 	}
 	d.mu.Lock()
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return false
+	}
+	if instanceID != "" && d.instance != "" && instanceID != d.instance {
+		// ONE DRIVER IS ONE BACKEND INCARNATION (AD-7): an identity minted by
+		// another one is not this pane's shell, whatever the pane looks like.
+		d.mu.Unlock()
+		return false
+	}
 	b := d.panes[paneID]
-	if b == nil {
-		if captured != 0 {
-			d.mu.Unlock()
-			return false
-		}
-		b = &binding{paneID: paneID}
-		b.ctx, b.cancel = context.WithCancel(context.Background())
-		d.panes[paneID] = b
-	} else {
-		if b.sessionID != sessionID || b.generation != captured {
+	if b != nil {
+		if b.sessionID != sessionID {
 			d.mu.Unlock()
 			return false
 		}
@@ -872,6 +909,10 @@ func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, c
 			d.mu.Unlock()
 			return false
 		}
+	} else {
+		b = &binding{paneID: paneID}
+		b.ctx, b.cancel = context.WithCancel(context.Background())
+		d.panes[paneID] = b
 	}
 	c := d.rebindProcessLocked(b, unverifiedConnectionID(sessionID),
 		Transport{State: "unknown"},
@@ -895,6 +936,7 @@ func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, c
 // the first of them moved. The caller owns the fence and the session's name:
 // this only performs the rebind.
 func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport Transport, helper Helper) *connection {
+	d.nextLifetimeLocked(b.paneID)
 	if old := d.conns[b.connectionID]; old != nil {
 		delete(old.panes, b.paneID)
 		if len(old.panes) == 0 {

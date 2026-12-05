@@ -1340,8 +1340,8 @@ func (rp *readoptPass) paneGeneration(paneID string) uint64 {
 	if rp == nil || rp.local == nil || paneID == "" {
 		return 0
 	}
-	if driver, ok := rp.local.(interface{ PaneGeneration(string) uint64 }); ok {
-		return driver.PaneGeneration(paneID)
+	if driver, ok := rp.local.(interface{ PaneLifetime(string) uint64 }); ok {
+		return driver.PaneLifetime(paneID)
 	}
 	return 0
 }

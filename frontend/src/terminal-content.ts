@@ -2442,7 +2442,10 @@ export class TerminalContent extends BasePaneContent {
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
-    if (state === 'connected' || state === 'plain') this._inputRefusalAnnounced = false
+    // `unknown` is a live shell whose transport nobody confirmed (nocx-btsii),
+    // so it is as usable as the other two: the process exists and takes input.
+    if (state === 'connected' || state === 'plain' || state === 'unknown')
+      this._inputRefusalAnnounced = false
     this._connectionMark?.set(observation, this._connectionCondition)
     // THE CARD'S OTHER END (nocx-ygfkq): the observation that says `plain` may
     // arrive after the integration fact raised the card — the RPC and
@@ -2705,7 +2708,11 @@ export class TerminalContent extends BasePaneContent {
     const verdictSettled = this._typedSSH
       ? this._typedSSHInputReady()
       : !this._bind.awaitsIntegration || this.lifecycle.state.kind === 'prompt_ready'
-    if ((state === 'connected' || state === 'plain') && intended && verdictSettled) {
+    if (
+      (state === 'connected' || state === 'plain' || state === 'unknown') &&
+      intended &&
+      verdictSettled
+    ) {
       const held = this._heldTypeAhead
       this._heldTypeAhead = []
       this._releaseTypeAhead(held)
@@ -2779,6 +2786,12 @@ export class TerminalContent extends BasePaneContent {
       return this.session === null || this._typedSSH !== null ? 'hold' : 'send'
     }
     switch (state) {
+      // A LIVE SHELL WHOSE TRANSPORT NOBODY CONFIRMED (nocx-btsii) TAKES INPUT,
+      // with the three states a working connection has. The process exists —
+      // the daemon kept it and this pane is attached to it — and what is
+      // missing is a fact about what carries it, not the shell. Holding here
+      // would freeze a pane somebody is using.
+      case 'unknown':
       case 'connected':
       case 'plain':
       case 'stalled':

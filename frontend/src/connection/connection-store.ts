@@ -87,6 +87,10 @@ const SHOWN = ['none', 'integrated', 'plain'] as const
 const CANDIDATE = ['trying', 'ready', 'failed', 'none'] as const
 const HELPER_DECIDED_REASONS = [
   'plain-ssh',
+  // A LIVE SHELL WHOSE TRANSPORT NOBODY CONFIRMED (nocx-btsii): the helper is
+  // not reachable from a connection this backend cannot name, and no action
+  // can change that from here.
+  'transport-unverified',
   'consent-pending',
   'consent-denied',
   'unsupported-platform',
@@ -170,6 +174,21 @@ export function parsePaneConnection(value: unknown): PaneConnection | null {
     if (
       helper.state !== 'unavailable' ||
       helper.reason !== 'plain-ssh' ||
+      value.quality !== undefined ||
+      value.reconnect !== undefined ||
+      value.shellFailure !== undefined
+    )
+      return null
+  }
+  // THE SAME RELATION FOR A SHELL NOBODY CONFIRMED (nocx-btsii): the helper's
+  // axis says the transport is unverified and offers nothing, because an
+  // action would be a claim about a connection this observation does not
+  // describe.
+  if (transport.state === 'unknown') {
+    const helper = value.helper as PaneConnection['helper']
+    if (
+      helper.state !== 'unavailable' ||
+      helper.reason !== 'transport-unverified' ||
       value.quality !== undefined ||
       value.reconnect !== undefined ||
       value.shellFailure !== undefined
@@ -329,7 +348,19 @@ function parseTransport(value: unknown): boolean {
     case 'ended':
       return allowedFor(['cause']) && isEnum(value.cause, ENDED_CAUSES)
     case 'plain':
-      return allowedFor(['reason']) && isEnum(value.reason, PLAIN_REASONS)
+      // THE REASON IS OPTIONAL. A pane restored from a row written before the
+      // cause was recorded reports the process and no cause (nocx-btsii), and
+      // dropping that notification would draw nothing over a shell that is
+      // signed in and drawing — the defect this field's absence must not
+      // recreate.
+      return (
+        allowedFor(['reason']) &&
+        (value.reason === undefined || isEnum(value.reason, PLAIN_REASONS))
+      )
+    case 'unknown':
+      // A LIVE SHELL WHOSE TRANSPORT NOBODY CONFIRMED: no stage, no cause, no
+      // measurement and no offer, because there is no dial to describe.
+      return allowedFor([])
     default:
       return false
   }

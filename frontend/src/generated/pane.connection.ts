@@ -52,6 +52,7 @@ export type PaneConnection = {
           | 'exec-forbidden'
           | 'version-mismatch'
           | 'plain-ssh'
+          | 'transport-unverified'
           | 'connection'
         action: 'none'
       }
@@ -173,7 +174,7 @@ export type PaneConnection = {
       }
     | {
         state: 'plain'
-        reason:
+        reason?:
           | 'typed-option'
           | 'proxy-command'
           | 'proxy-jump-unresolvable'
@@ -182,6 +183,10 @@ export type PaneConnection = {
           | 'identity-agent'
           | 'sk-identity-file'
           | 'user-requested'
+        stateMs: number
+      }
+    | {
+        state: 'unknown'
         stateMs: number
       }
   /**

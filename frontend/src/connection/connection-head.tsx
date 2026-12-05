@@ -227,8 +227,12 @@ function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
 }
 
 export function plainReason(
+  // THE CAUSE IS REQUIRED HERE AND OPTIONAL ON THE WIRE (nocx-btsii): a
+  // restored shell may record none, and the caller states that absence as its
+  // own sentence rather than handing this fold an `undefined` it would have to
+  // invent words for.
   reason:
-    | Extract<PaneConnection['transport'], { state: 'plain' }>['reason']
+    | NonNullable<Extract<PaneConnection['transport'], { state: 'plain' }>['reason']>
     | OpenTypedPlain['data']['reason'],
 ): string {
   switch (reason) {
@@ -276,6 +280,13 @@ function factsFor(
   if (observation === null) {
     // NOTHING TOLD, NOTHING CLAIMED (ADR-ba6xet1b): no stage and no clock
     // until the backend publishes its first observation.
+    //
+    // AND IT MEANS A DIAL IS EXPECTED, which is why the shell's own existence
+    // is not a reason to hide it (nocx-btsii). A pane with a session may be
+    // waiting for its first typed-`ssh` answer over a shell that is already
+    // there — the case this line exists for — and the backend's answer is what
+    // takes the line away: a restored shell publishes `plain` (with or
+    // without its recorded cause) or `unknown`, never nothing.
     return {
       state: 'starting',
       text: t('connection.connecting', 'Connecting'),
@@ -407,9 +418,27 @@ function factsFor(
         offer,
       }
     case 'plain':
+      // A CAUSE NOBODY RECORDED IS STATED AS ITS ABSENCE (nocx-btsii): the
+      // process is what the backend proved, and inventing a cause over it
+      // would describe how this pane reached the host with a fact the backend
+      // never sent.
       return {
         state: 'plain',
-        text: `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
+        text:
+          transport.reason === undefined
+            ? t('connection.plain', 'Plain SSH')
+            : `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
+        tone: 'muted',
+        busy: false,
+        offer,
+      }
+    case 'unknown':
+      // A SHELL THAT EXISTS, AND A TRANSPORT NOBODY CONFIRMED (nocx-btsii).
+      // Not `Connecting` (no dial is running) and not `Connected` (nothing
+      // proved a connection), so the line says the one thing that is true.
+      return {
+        state: 'unknown',
+        text: t('connection.transportUnverified', 'SSH state not confirmed'),
         tone: 'muted',
         busy: false,
         offer,
@@ -558,7 +587,11 @@ export function mountConnectionHead(
         : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
     )
     const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
-    return base.state === 'plain' ? base : withAxis(base, axis)
+    // TWO FACTS THAT ALREADY NAME THE HELPER'S ABSENCE (nocx-btsii). A plain
+    // shell and a shell whose transport nobody confirmed both have a helper
+    // that cannot serve them, and the line beside the reason would say the
+    // same thing in the helper's words. One surface per fact.
+    return base.state === 'plain' || base.state === 'unknown' ? base : withAxis(base, axis)
   }
 
   const unsubscribe = deps.store.onChange(() => {

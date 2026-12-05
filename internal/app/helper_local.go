@@ -622,6 +622,30 @@ func (o *localHelperOpener) paneConnections() *panedriver.Driver {
 	return o.paneConns
 }
 
+// PaneLifetime is the token of the pane's binding episode as it stands, or zero
+// when this pane id has never been bound. A re-adoption captures it BEFORE its
+// asynchronous work and every write it makes is fenced against it
+// (nocx-btsii) — including a pane that was bound and closed again, which a
+// generation-based capture could not tell from one nobody touched.
+func (o *localHelperOpener) PaneLifetime(paneID string) uint64 {
+	if driver := o.paneConnections(); driver != nil {
+		return driver.PaneLifetime(paneID)
+	}
+	return 0
+}
+
+// markTransportUnverified publishes that a re-adopted shell is alive while this
+// backend could not confirm what carries it (nocx-btsii). It is the fact that
+// takes a spinner away from a shell nobody is dialling; the driver refuses it
+// where an authoritative observation of the same session already exists.
+func (o *localHelperOpener) markTransportUnverified(paneID string, sess session.Session, captured uint64) bool {
+	driver := o.paneConnections()
+	if driver == nil || paneID == "" || sess == nil {
+		return false
+	}
+	return driver.MarkTransportUnverified(paneID, string(sess.ID()), string(sess.Identity().InstanceID), captured)
+}
+
 // resolveTarget is the read side of the setter above, under the same lock, so a
 // caller never holds a nil interface it just checked.
 func (o *localHelperOpener) resolveTarget(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.DialTarget, error) {
@@ -661,6 +685,34 @@ type (
 		generation uint64
 	}
 )
+
+// readoptFenceKey carries what a re-adoption captured BEFORE it did any work:
+// the pane's binding lifetime token, and the session it is taking back
+// (nocx-btsii).
+//
+// IT EXISTS BECAUSE THE BIND IS NOT THE ONLY WRITE. Naming a helper connection
+// and binding the pane happen inside one function shared with an ordinary open
+// (bindSSHConnection), so the fence has to be a fact about THIS attempt rather
+// than a flag on the open — the same shape openSSHTarget and plainSSHBinding
+// already have. The driver checks it under its own lock with the write it
+// guards, so a new open that took the pane while this attempt was in flight wins
+// and the late attempt changes nothing.
+type readoptFenceKey struct{}
+
+type readoptFence struct {
+	lifetime  uint64
+	sessionID string
+}
+
+// errPaneMovedOn is the fence's refusal: another open bound this pane while the
+// recovery was running, so the shell coming back is not this attempt's to name.
+// It is not a failure of the recovery — nothing is left to do and nothing may be
+// published — which is why callers do not report it as one.
+var errPaneMovedOn = errors.New("the pane was bound to another shell while this recovery ran")
+
+func withReadoptFence(ctx context.Context, lifetime uint64, sessionID string) context.Context {
+	return context.WithValue(ctx, readoptFenceKey{}, readoptFence{lifetime: lifetime, sessionID: sessionID})
+}
 
 // openSSHTargetKey carries the destination ONE open attempt resolved, so the
 // steps of that attempt do not ask ~/.ssh/config the same question again
@@ -2781,7 +2833,22 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 		o.recordConfirmedConnection(id, target, fp)
 	}}
 	if driver := o.paneConnections(); driver != nil {
-		binding.generation = driver.Bind(cfg.PaneID, id)
+		// A RE-ADOPTION BINDS UNDER ITS FENCE (nocx-btsii); an open binds
+		// unconditionally, because an open IS the new owner of the pane.
+		if fence, ok := ctx.Value(readoptFenceKey{}).(readoptFence); ok {
+			generation, accepted := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.lifetime)
+			if !accepted {
+				// THE CONNECTION THIS ATTEMPT NAMED HAS NO PANE (nocx-btsii).
+				// The helper was already asked to name it, so a refusal that
+				// simply returned would leave a provisional hold nobody rides —
+				// the same hold the consent path releases when its open stops.
+				releaseProvisionalSSHBinding(ctx, sshPaneBinding{client: client, connectionID: id}, cfg.PaneID)
+				return sshPaneBinding{}, errPaneMovedOn
+			}
+			binding.generation = generation
+		} else {
+			binding.generation = driver.Bind(cfg.PaneID, id)
+		}
 		if cfg.ProfileMatchAmbiguous {
 			driver.NoteAmbiguousProfileMatch(cfg.PaneID, binding.generation)
 		}

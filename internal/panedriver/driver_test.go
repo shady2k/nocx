@@ -1218,3 +1218,246 @@ func TestSelectPlainPublishesBeforeAndAfterAdoptionAndFencesTheOldBinding(t *tes
 		t.Fatalf("adopted process: %+v", got)
 	}
 }
+
+// TestAdoptPlainSessionNamesTheProcessAndKeepsItsIdentity is the restart half of
+// SelectPlain (nocx-btsii).
+//
+// TWO RESTORED PLAIN TABS ARE TWO PROCESSES, and each one's connection is its
+// own daemon session. A generation-based id handed both of them the same
+// `plain:0`, so the second overwrote the first's reason and pane list and a
+// later bind of the second deleted a connection the first still rode. And a
+// recovery that runs again must not renumber the pane's process out from under
+// the panels and the renderer that already know the id.
+//
+// THE REASON IS OPTIONAL and never invented: a row written before the cause was
+// recorded answers empty, and then the fact says `Plain SSH` with no cause
+// because the daemon's launch record proves the process, not the why.
+func TestAdoptPlainSessionNamesTheProcessAndKeepsItsIdentity(t *testing.T) {
+	d, out := newDriver(t)
+	if !d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonIdentityAgent, 0) {
+		t.Fatal("the re-adopted system SSH process was refused")
+	}
+	a := out.last()
+	if a.ConnectionID != "plain:session-a" || a.SessionID != "session-a" || a.PaneID != "pane-1" {
+		t.Fatalf("re-adopted process named %+v", a)
+	}
+	if a.Transport.State != "plain" || a.Transport.Reason != hostconn.PlainReasonIdentityAgent ||
+		a.Quality != nil || a.Reconnect != nil || a.ShellFailure != nil ||
+		a.Helper.State != panedriver.HelperUnavailable || a.Helper.Reason != "plain-ssh" ||
+		a.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("re-adopted process claimed more than the process: %+v", a)
+	}
+
+	// THE SAME FACT TWICE IS ONE OBSERVATION WITH A NEWER EPOCH, never a second
+	// connection under a new name.
+	captured := d.PaneLifetime("pane-1")
+	if !d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonIdentityAgent, captured) {
+		t.Fatal("the second adoption was refused")
+	}
+	again := out.last()
+	if again.ConnectionID != "plain:session-a" || again.ConnectionEpoch <= a.ConnectionEpoch {
+		t.Fatalf("second adoption = %+v, want a newer epoch of the same plain connection", again)
+	}
+
+	// A SECOND PANE'S PROCESS IS ANOTHER CONNECTION, and neither disturbs the
+	// other.
+	if !d.AdoptPlainSession("pane-2", "session-b", "instance-1", "", 0) {
+		t.Fatal("the second restored plain process was refused")
+	}
+	b := out.last()
+	if b.ConnectionID != "plain:session-b" || b.ConnectionID == again.ConnectionID {
+		t.Fatalf("two plain processes share a connection id: %+v", b)
+	}
+	if b.Transport.State != "plain" || b.Transport.Reason != "" {
+		t.Fatalf("an unrecorded cause must publish plain without one: %+v", b.Transport)
+	}
+	d.PaneClosed("pane-2")
+	// THE FIRST PANE'S CONNECTION SURVIVED the second pane's departure: a shared
+	// id is what made this fail before.
+	if !d.AdoptPlainSession("pane-1", "session-a", "instance-1", "", d.PaneLifetime("pane-1")) {
+		t.Fatal("the first pane's process was lost when the second left")
+	}
+	if got := out.last(); got.ConnectionID != "plain:session-a" {
+		t.Fatalf("the first pane's process = %+v", got)
+	}
+}
+
+// TestALateAdoptionCannotReplaceTheShellAPaneAlreadyShows is item 3 of the
+// review (nocx-btsii): a re-adoption of the OLD session that finishes after a
+// new open adopted the pane must change nothing — not the binding, not the
+// cache, not the epoch a renderer replays.
+func TestALateAdoptionCannotReplaceTheShellAPaneAlreadyShows(t *testing.T) {
+	d, out := newDriver(t)
+
+	// WHAT THE READOPT CAPTURED: nothing bound yet.
+	captured := d.PaneLifetime("pane-1")
+
+	// THE NEW OPEN WINS THE PANE AND ADOPTS ITS SHELL.
+	if !d.AdoptPlainSession("pane-1", "session-b", "instance-1", hostconn.PlainReasonTypedOption, captured) {
+		t.Fatal("the new open's adoption was refused")
+	}
+	live := out.last()
+
+	// THE OLD ATTEMPT FINISHES NOW, still holding the capture from before.
+	if d.AdoptPlainSession("pane-1", "session-a", "instance-1", "", captured) {
+		t.Fatal("a late adoption replaced the shell the pane already shows")
+	}
+	if got := out.last(); got.ConnectionID != live.ConnectionID || got.SessionID != "session-b" ||
+		got.ConnectionEpoch != live.ConnectionEpoch || got.Transport.Reason != live.Transport.Reason {
+		t.Fatalf("a refused adoption still published: %+v", got)
+	}
+
+	// AND A PANE A NEWER OPEN HAS BOUND IS NOT THE READOPT'S EITHER, even when
+	// the generation the capture saw is still the pane's: an open that has
+	// bound the pane and not yet shown a shell is in the middle of showing one,
+	// and a durable row's re-adoption would take the pane away from it.
+	bound := d.PaneLifetime("pane-1")
+	d.Bind("pane-1", "conn-a")
+	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-b", bound); ok {
+		t.Fatal("a readopt bound over an open that had taken the pane")
+	}
+	if d.AdoptPlainSession("pane-1", "session-b", "instance-1", "", bound) {
+		t.Fatal("a readopt adopted over an open that had taken the pane")
+	}
+	if d.MarkTransportUnverified("pane-1", "session-b", "instance-1", bound) {
+		t.Fatal("an unverified note took a pane an open had bound")
+	}
+}
+
+// TestATransportNobodyCouldConfirmIsPublishedRatherThanNothing is the second
+// half of the review's blocker (nocx-btsii): a live ordinary SSH shell whose
+// rebind failed keeps its process and gets an honest observation — `unknown`,
+// with the helper axis unavailable for a reason nobody can press — instead of an
+// empty one that leaves the head claiming a dial forever.
+//
+// AN AUTHORITATIVE FACT WINS: the same pane already described as plain is not
+// overwritten by a later unverified note.
+func TestATransportNobodyCouldConfirmIsPublishedRatherThanNothing(t *testing.T) {
+	d, out := newDriver(t)
+	if !d.MarkTransportUnverified("pane-1", "session-a", "instance-1", 0) {
+		t.Fatal("a live shell with an unconfirmed transport was not published")
+	}
+	got := out.last()
+	if got.ConnectionID != "unverified:session-a" || got.SessionID != "session-a" || got.PaneID != "pane-1" {
+		t.Fatalf("unconfirmed shell named %+v", got)
+	}
+	if got.Transport.State != "unknown" || got.Quality != nil || got.Reconnect != nil ||
+		got.ShellFailure != nil || got.Attempt.Shown != panedriver.ShownNone {
+		t.Fatalf("unconfirmed shell claimed more than the shell: %+v", got)
+	}
+	if got.Helper.State != panedriver.HelperUnavailable || got.Helper.Reason != "transport-unverified" ||
+		got.Helper.Action != panedriver.HelperActionNone {
+		t.Fatalf("unconfirmed shell's helper axis = %+v", got.Helper)
+	}
+
+	// THE OWNER HAS SINCE ANSWERED for this same pane and session: the note
+	// cannot pull it back to unknown.
+	if !d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonTypedOption, d.PaneLifetime("pane-1")) {
+		t.Fatal("the authoritative plain fact was refused")
+	}
+	authoritative := out.last()
+	if d.MarkTransportUnverified("pane-1", "session-a", "instance-1", d.PaneLifetime("pane-1")) {
+		t.Fatal("an unverified note overwrote the authoritative fact")
+	}
+	if got := out.last(); got.Transport.State != "plain" || got.ConnectionID != "plain:session-a" ||
+		got.ConnectionEpoch != authoritative.ConnectionEpoch {
+		t.Fatalf("an authoritative fact was overwritten by an unverified note: %+v", got)
+	}
+}
+
+// TestALateAdoptionCannotTakeAPaneBoundAndClosedSinceTheCapture is the race the
+// review named (nocx-btsii, item 3 of the contract): the capture answered "this
+// pane has never been bound", a new open then bound it, the pane was closed
+// again, and the late result arrives.
+//
+// A GENERATION CANNOT ANSWER THIS. Unbind removes the pane, so after the open
+// the pane is ABSENT — exactly the state a cold start is, and exactly what the
+// capture recorded. A capture that only said "generation zero" therefore let a
+// durable row's shell be published onto a pane whose binding belonged to an open
+// the person had already closed, with the epoch and the session id of a shell
+// nothing was showing. The capture is the binding's LIFETIME token, which
+// outlives the binding and is minted by every write that gives the pane one.
+func TestALateAdoptionCannotTakeAPaneBoundAndClosedSinceTheCapture(t *testing.T) {
+	d, out := newDriver(t)
+
+	// NOTHING HAS EVER OCCUPIED THIS PANE, and the readopt captures that.
+	captured := d.PaneLifetime("pane-1")
+	if captured != 0 {
+		t.Fatalf("a pane nobody bound has lifetime %d", captured)
+	}
+
+	// A NEW OPEN TAKES THE PANE AND THE PANE GOES AWAY AGAIN.
+	d.Bind("pane-1", "conn-a")
+	d.PaneClosed("pane-1")
+	if d.PaneLifetime("pane-1") == captured {
+		t.Fatal("a pane that was bound and closed still looks untouched")
+	}
+	before := len(out.all())
+
+	// THE LATE RESULT, holding the capture from before the open.
+	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-a", captured); ok {
+		t.Fatal("a readopt bound a shell into a pane an open had taken and closed")
+	}
+	if d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonTypedOption, captured) {
+		t.Fatal("a plain adoption took a pane an open had taken and closed")
+	}
+	if d.MarkTransportUnverified("pane-1", "session-a", "instance-1", captured) {
+		t.Fatal("an unverified note described a pane an open had taken and closed")
+	}
+	if after := len(out.all()); after != before {
+		t.Fatalf("a refused late result published %d observations", after-before)
+	}
+	if id, ok := d.ConnectionID("pane-1"); ok {
+		t.Fatalf("a refused late result bound the pane to %q", id)
+	}
+
+	// THE TWO WRITES THAT MUST STILL WORK. A cold start on a pane nothing has
+	// ever touched is this fence's ordinary case, and a re-adoption of the
+	// shell the pane already shows must keep republishing it.
+	if !d.AdoptPlainSession("pane-2", "session-b", "instance-1", hostconn.PlainReasonIdentityAgent, d.PaneLifetime("pane-2")) {
+		t.Fatal("a cold start on a pane nobody had bound was refused")
+	}
+	if !d.AdoptPlainSession("pane-2", "session-b", "instance-1", hostconn.PlainReasonIdentityAgent, d.PaneLifetime("pane-2")) {
+		t.Fatal("republishing the shell the pane already shows was refused")
+	}
+
+	// AND A PANE THE RENDERER RE-OPENS UNDER THE SAME ID IS A NEW EPISODE: the
+	// open binds it, selects the plain route, and its own adoption is the one
+	// that lands — with its own canonical id.
+	reopened := d.Bind("pane-1", "conn-c")
+	if !d.SelectPlain("pane-1", reopened, hostconn.PlainReasonTypedOption) {
+		t.Fatal("the re-opened pane refused system SSH")
+	}
+	id, selected, ok := d.PlainBinding("pane-1", reopened)
+	if !ok {
+		t.Fatal("the re-opened pane has no plain binding")
+	}
+	d.AdoptSession("pane-1", id, "session-c", "instance-1", selected)
+	if got := out.last(); got.ConnectionID != "plain:session-c" || got.SessionID != "session-c" {
+		t.Fatalf("the re-opened pane's adoption = %+v", got)
+	}
+}
+
+// TestAForeignInstanceCannotAdoptThisCoordinatorsPane is the identity half of the
+// fence where the boundary carries it (AD-7): one driver is one backend
+// incarnation, so an identity minted by another one is not this pane's shell,
+// however the pane looks.
+func TestAForeignInstanceCannotAdoptThisCoordinatorsPane(t *testing.T) {
+	d, out := newDriver(t)
+	if d.AdoptPlainSession("pane-1", "session-a", "instance-2", hostconn.PlainReasonTypedOption, 0) {
+		t.Fatal("an identity from another backend instance was adopted")
+	}
+	if len(out.all()) != 0 {
+		t.Fatalf("a refused adoption published %d observations", len(out.all()))
+	}
+	if !d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonTypedOption, 0) {
+		t.Fatal("the current instance's own shell was refused")
+	}
+	// A LATE NOTE FROM THE OLD INCARNATION may not pull a confirmed fact back.
+	if d.MarkTransportUnverified("pane-1", "session-a", "instance-2", d.PaneLifetime("pane-1")) {
+		t.Fatal("an unverified note from another backend instance was published")
+	}
+	if got := out.last(); got.Transport.State != "plain" || got.InstanceID != "instance-1" {
+		t.Fatalf("the confirmed fact was overwritten: %+v", got)
+	}
+}

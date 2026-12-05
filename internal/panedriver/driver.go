@@ -234,6 +234,20 @@ type Driver struct {
 	// action replaces shells after the connection supervisor restores transport.
 	action         func(context.Context, string, uint64) error
 	nextGeneration uint64
+	// lifetimes names the BINDING EPISODE of each pane id this coordinator has
+	// ever bound, and nextLifetime mints the next token. It is what a
+	// re-adoption is fenced against (nocx-btsii): a generation alone cannot
+	// answer "was this pane bound while I was working?", because a pane that
+	// was bound and closed again is absent exactly as a pane nobody has ever
+	// touched — the review's race, and the reason a late adoption of a shell
+	// from a durable row must be refused even though the pane looks empty.
+	//
+	// AN ENTRY OUTLIVES ITS BINDING, deliberately. Forgetting one on Unbind
+	// would restore exactly the ambiguity this map exists to remove; the cost
+	// is one uint64 per pane id this process opened, and a coordinator restart
+	// starts the map again.
+	lifetimes    map[string]uint64
+	nextLifetime uint64
 
 	// helpers is the far helper axis, and helperStop ends the subscription it
 	// installed. The axis belongs to the connection, so one source serves every
@@ -624,6 +638,87 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 		return 0
 	}
 	d.mu.Lock()
+	generation, snap := d.bindLocked(paneID, connectionID)
+	d.mu.Unlock()
+	d.emit(snap)
+	return generation
+}
+
+// RebindReadopt is Bind for a shell this coordinator is taking BACK across a
+// restart or a transport loss (nocx-btsii).
+//
+// IT IS THE SAME BIND WITH ONE QUESTION IN FRONT OF IT: is this pane still the
+// one the capture named? A re-adoption is asynchronous — an inventory, an
+// attach, a dial — and a new open can bind the pane while it runs. That open is
+// somebody's live shell, so a late readopt that reached Bind unconditionally
+// would move the pane, mint a newer generation and leave the open's own
+// adoption describing a connection the pane no longer rides. Both checks are
+// under the driver's lock with the write they guard.
+//
+// captured is the lifetime PaneLifetime answered before the readopt did any
+// work. A pane that has been bound since — even one bound and closed again,
+// which answers zero the way a pane nobody touched does — belongs to somebody
+// else, and only a pane that already shows THIS session may be republished: the
+// pane is already showing it, and republishing is how a repeated recovery keeps
+// its identity instead of renumbering it.
+func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured uint64) (uint64, bool) {
+	if d == nil || paneID == "" || connectionID == "" || sessionID == "" {
+		return 0, false
+	}
+	d.mu.Lock()
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return 0, false
+	}
+	// A PANE AN OPEN HAS BOUND AND NOT YET ADOPTED A SHELL IS THE OPEN'S
+	// (b.sessionID is empty): it is being opened right now, and a re-adoption
+	// of a durable row would take the pane away from the shell that open is
+	// about to show.
+	if b := d.panes[paneID]; b != nil && b.sessionID != sessionID {
+		d.mu.Unlock()
+		return 0, false
+	}
+	generation, snap := d.bindLocked(paneID, connectionID)
+	d.mu.Unlock()
+	d.emit(snap)
+	return generation, true
+}
+
+// PaneLifetime answers the token of the pane's current binding episode, or zero
+// when this pane id has never been bound since this coordinator started.
+//
+// A RE-ADOPTION CAPTURES IT BEFORE IT DOES ANY WORK, and every write it makes
+// answers for that token (RebindReadopt, AdoptPlainSession,
+// MarkTransportUnverified). Zero is a real answer — "nothing has ever occupied
+// this pane" — and it is why the token cannot be the generation: a pane that an
+// open bound and then closed answers zero again, so a late result would look
+// exactly like a cold start and would publish a shell nobody asked for.
+func (d *Driver) PaneLifetime(paneID string) uint64 {
+	if d == nil || paneID == "" {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lifetimes[paneID]
+}
+
+// nextLifetimeLocked mints the token of one binding episode and records it
+// against the pane id, under the caller's lock. Every write that gives a pane a
+// binding goes through it, so two episodes of one pane id never share a token.
+func (d *Driver) nextLifetimeLocked(paneID string) uint64 {
+	d.nextLifetime++
+	if d.lifetimes == nil {
+		d.lifetimes = make(map[string]uint64)
+	}
+	d.lifetimes[paneID] = d.nextLifetime
+	return d.nextLifetime
+}
+
+// bindLocked is Bind's body, under the caller's lock: it answers the generation
+// and the observation the caller must publish once it has let the lock go. A
+// publisher takes this same mutex, so emitting from here would deadlock.
+func (d *Driver) bindLocked(paneID, connectionID string) (uint64, Snapshot) {
+	d.nextLifetimeLocked(paneID)
 	b := d.panes[paneID]
 	if b != nil && b.connectionID != connectionID {
 		if old := d.conns[b.connectionID]; old != nil {
@@ -689,10 +784,7 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 	if c.transport.State == "" {
 		c.transport = Transport{State: proto.ConnectionOpening, Stage: "resolve"}
 	}
-	snap := d.snapshotLocked(paneID, b, c)
-	d.mu.Unlock()
-	d.emit(snap)
-	return generation
+	return generation, d.snapshotLocked(paneID, b, c)
 }
 
 // SelectPlain moves the current open to its own process connection. A new
@@ -710,8 +802,143 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 			return false
 		}
 	}
+	c := d.rebindProcessLocked(b, plainConnectionID(generation),
+		Transport{State: "plain", Reason: reason},
+		Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone})
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+// AdoptPlainSession publishes the process fact of a pane whose shell is the
+// person's own ssh, for a coordinator that re-adopted that shell across a
+// restart (nocx-btsii).
+//
+// THE COLD START IS WHY IT EXISTS. An ordinary open runs an order that selects
+// the plain route (SelectPlain), so the pane has a generation the selection is
+// fenced against. A restart has no order: the session's process was forked by a
+// coordinator that is gone, and the surviving shell is the whole of what is
+// known. Without this call that pane's connection is never observed at all, and
+// its head claims a dial forever over a process that is signed in and drawing.
+//
+// THE REASON IS OPTIONAL AND NEVER INVENTED. `plain` states why the system's ssh
+// owns the pane, and a row written before that cause was recorded answers empty.
+// Empty publishes `Plain SSH` and no cause: the daemon's launch record proves
+// the process, not the why. A shell the pane is ALREADY showing is republished
+// under the same canonical id; a different live shell on that pane is refused,
+// and so is any adoption whose captured generation is no longer the pane's — a
+// newer open took it while this attempt was in flight.
+func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason hostconn.PlainReason, captured uint64) bool {
+	if d == nil || paneID == "" || sessionID == "" {
+		return false
+	}
+	d.mu.Lock()
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return false
+	}
+	b := d.panes[paneID]
+	if b != nil && b.sessionID != sessionID {
+		// A pane an open has bound and not yet shown a shell is that open's,
+		// and so is a pane showing a different shell.
+		d.mu.Unlock()
+		return false
+	}
+	if instanceID != "" && d.instance != "" && instanceID != d.instance {
+		// ONE DRIVER IS ONE BACKEND INCARNATION (AD-7): an identity minted by
+		// another one is not this pane's shell, whatever the pane looks like.
+		d.mu.Unlock()
+		return false
+	}
+	if b == nil {
+		b = &binding{paneID: paneID}
+		b.ctx, b.cancel = context.WithCancel(context.Background())
+		d.panes[paneID] = b
+	}
+	c := d.rebindProcessLocked(b, canonicalPlainConnectionID(sessionID),
+		Transport{State: "plain", Reason: reason},
+		Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone})
+	b.sessionID = sessionID
+	if instanceID != "" && d.instance == "" {
+		d.instance = instanceID
+	}
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+// MarkTransportUnverified publishes that this pane's shell is ALIVE and that
+// this backend has no authoritative fact about what carries it (nocx-btsii).
+//
+// IT IS THE FACT THAT REPLACES A SPINNER. An ordinary SSH pane is re-adopted
+// with its shell intact and its rebind refused — the destination no longer
+// resolves, the helper will not name the connection — and publishing nothing
+// leaves the head claiming a dial over a shell that is signed in and drawing.
+// `unknown` says exactly what is known (a shell exists) and what is not (its
+// transport), which is the truth a person can act on; `connected` would be an
+// invented success and `ended` an invented loss.
+//
+// AN AUTHORITATIVE FACT WINS. If this pane already shows this session and the
+// driver holds an observation of it that is not this one, nothing is published.
+// A pane showing a DIFFERENT session is not this attempt's, and neither is a
+// pane a newer open has bound (the captured lifetime).
+func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, captured uint64) bool {
+	if d == nil || paneID == "" || sessionID == "" {
+		return false
+	}
+	d.mu.Lock()
+	if d.lifetimes[paneID] != captured {
+		d.mu.Unlock()
+		return false
+	}
+	if instanceID != "" && d.instance != "" && instanceID != d.instance {
+		// ONE DRIVER IS ONE BACKEND INCARNATION (AD-7): an identity minted by
+		// another one is not this pane's shell, whatever the pane looks like.
+		d.mu.Unlock()
+		return false
+	}
+	b := d.panes[paneID]
+	if b != nil {
+		if b.sessionID != sessionID {
+			d.mu.Unlock()
+			return false
+		}
+		if c := d.conns[b.connectionID]; c != nil && c.transport.State != "" && c.transport.State != "unknown" {
+			d.mu.Unlock()
+			return false
+		}
+	} else {
+		b = &binding{paneID: paneID}
+		b.ctx, b.cancel = context.WithCancel(context.Background())
+		d.panes[paneID] = b
+	}
+	c := d.rebindProcessLocked(b, unverifiedConnectionID(sessionID),
+		Transport{State: "unknown"},
+		Helper{State: HelperUnavailable, Reason: "transport-unverified", Action: HelperActionNone})
+	b.sessionID = sessionID
+	if instanceID != "" && d.instance == "" {
+		d.instance = instanceID
+	}
+	snap := d.snapshotLocked(paneID, b, c)
+	d.mu.Unlock()
+	d.emit(snap)
+	return true
+}
+
+// rebindProcessLocked moves one pane onto the connection its own process is,
+// and answers the connection it is now bound to.
+//
+// ONE BODY, THREE CALLERS — an open's selection, a restart's adoption, and the
+// fact that a shell is alive while its transport is not confirmed — because
+// those are the same change to one binding, and three copies would agree until
+// the first of them moved. The caller owns the fence and the session's name:
+// this only performs the rebind.
+func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport Transport, helper Helper) *connection {
+	d.nextLifetimeLocked(b.paneID)
 	if old := d.conns[b.connectionID]; old != nil {
-		delete(old.panes, paneID)
+		delete(old.panes, b.paneID)
 		if len(old.panes) == 0 {
 			delete(d.conns, b.connectionID)
 		}
@@ -721,7 +948,7 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 		b.orderCancel = nil
 	}
 	d.stopRetryLocked(b)
-	b.connectionID = plainConnectionID(generation)
+	b.connectionID = connectionID
 	d.nextGeneration++
 	b.generation = d.nextGeneration
 	b.sessionID = ""
@@ -732,19 +959,41 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
 	b.profileMatchAmbiguous = false
 	c := &connection{
-		transport: Transport{State: "plain", Reason: reason},
-		helper:    Helper{State: HelperUnavailable, Reason: "plain-ssh", Action: HelperActionNone},
-		panes:     map[string]struct{}{paneID: {}},
+		transport: transport,
+		helper:    helper,
+		panes:     map[string]struct{}{b.paneID: {}},
 	}
-	d.conns[b.connectionID] = c
-	snap := d.snapshotLocked(paneID, b, c)
-	d.mu.Unlock()
-	d.emit(snap)
-	return true
+	d.conns[connectionID] = c
+	return c
 }
 
+// plainConnectionID names a plain selection while it is still the OPEN's, and
+// it exists for one interval: from SelectPlain to the adoption that names the
+// shell. Every open has its own generation, so two panes selecting plain at the
+// same moment never share it. The canonical id is the process's own, and
+// adoption is what makes it stand.
 func plainConnectionID(replaced uint64) string {
 	return fmt.Sprintf("plain:%d", replaced)
+}
+
+// canonicalPlainConnectionID names one system ssh PROCESS: the session the
+// daemon forked it as and nothing else (nocx-btsii).
+//
+// IT IS THE SESSION ID AND NOT THE GENERATION, because two restored plain tabs
+// are two processes: a generation-based id handed both of them `plain:0`, the
+// second overwrote the first's entry — reason, helper axis, pane list — and a
+// later bind of the second deleted a connection the first still rode. It is also
+// what survives a takeover: a re-adoption of the same shell keeps the same id, so
+// the panels and the renderer that already know it are not renumbered under a
+// republished fact.
+func canonicalPlainConnectionID(sessionID string) string {
+	return "plain:" + sessionID
+}
+
+// unverifiedConnectionID names a live shell whose transport this backend cannot
+// confirm. It is never pooled: nothing may ride a connection nobody described.
+func unverifiedConnectionID(sessionID string) string {
+	return "unverified:" + sessionID
 }
 
 // NoteAmbiguousProfileMatch records a notice on the generation that resolved it.
@@ -946,9 +1195,33 @@ func (d *Driver) AdoptSession(paneID, connectionID, sessionID, instanceID string
 		d.mu.Unlock()
 		return
 	}
+	// A PLAIN CONNECTION TAKES ITS PROCESS'S NAME AT ADOPTION (nocx-btsii).
+	// The open's provisional id answered "which selection is this" for the
+	// interval before the shell existed; from here the pane's connection IS
+	// the daemon's session, so the id is the one a takeover, a second tab and
+	// a repeated recovery all agree about.
+	if c.transport.State == "plain" {
+		d.renameLocked(b, canonicalPlainConnectionID(sessionID))
+	}
 	snap := d.snapshotLocked(paneID, b, c)
 	d.mu.Unlock()
 	d.emit(snap)
+}
+
+// renameLocked moves one pane's binding to another id for the SAME connection,
+// under the caller's lock. Nothing else about the binding moves: the
+// observation, the panes riding it and the epoch counter belong to the
+// connection, and only its name is the pane's to change.
+func (d *Driver) renameLocked(b *binding, connectionID string) {
+	if b.connectionID == connectionID {
+		return
+	}
+	c := d.conns[b.connectionID]
+	delete(d.conns, b.connectionID)
+	b.connectionID = connectionID
+	if c != nil {
+		d.conns[connectionID] = c
+	}
 }
 
 // ShellFailed records the pane-local refusal without changing connection truth.

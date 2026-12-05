@@ -523,8 +523,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.busy': 'Connecting',
   'connection.reconnect': 'Reconnect',
   'connection.plain': 'Plain SSH',
+  'connection.transportUnverified': 'SSH state not confirmed',
   'connection.openPlain': 'Open with plain ssh',
   'helper.plainSSH': 'System SSH does not use the nocx helper.',
+  'helper.transportUnverified':
+    'nocx could not confirm what carries this shell, so the helper is not reachable from it.',
   'connection.plain.typedOption': 'SSH forwarding or an option requires OpenSSH',
   'connection.plain.proxyCommand': 'The host uses ProxyCommand',
   'connection.plain.proxyJump': 'The jump route is configured in OpenSSH',

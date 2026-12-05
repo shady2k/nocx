@@ -483,6 +483,38 @@ func testReadoptPlainSSHAndRestore(t *testing.T, proxyOnly bool) {
 	if attached.Error != nil {
 		t.Fatalf("attach after readopt: %+v", attached.Error)
 	}
+	// THE PANE'S CONNECTION FACT SURVIVES THE COORDINATOR (nocx-btsii). The
+	// shell is the person's own ssh process, which the daemon kept and this
+	// coordinator re-adopted — so the pane above it has ONE observation to
+	// draw, and the reason it says is the one the durable route recorded. A
+	// coordinator that publishes nothing here leaves the head claiming a dial
+	// over a shell that is signed in and drawing.
+	replayed := waitForNotification(t, reconnected, "pane.connection")
+	var observation struct {
+		PaneID       string `json:"paneId"`
+		SessionID    string `json:"sessionId"`
+		ConnectionID string `json:"connectionId"`
+		Transport    struct {
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"transport"`
+		Helper struct {
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"helper"`
+	}
+	if err := json.Unmarshal(replayed, &observation); err != nil {
+		t.Fatalf("replayed pane.connection = %s, %v", replayed, err)
+	}
+	if observation.PaneID != paneID || observation.SessionID != string(sid) || observation.ConnectionID == "" {
+		t.Fatalf("replayed pane.connection = %+v, want pane %q session %q", observation, paneID, sid)
+	}
+	if observation.Transport.State != "plain" || observation.Transport.Reason != opened.Config.PlainSSHReason {
+		t.Fatalf("replayed transport = %+v, want the recorded plain reason %q", observation.Transport, opened.Config.PlainSSHReason)
+	}
+	if observation.Helper.State != "unavailable" || observation.Helper.Reason != "plain-ssh" {
+		t.Fatalf("replayed helper axis = %+v, want plain-ssh unavailable", observation.Helper)
+	}
 	if _, err := adopted.Write([]byte("exit 255\n")); err != nil {
 		t.Fatal(err)
 	}

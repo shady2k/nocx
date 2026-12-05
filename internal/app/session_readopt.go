@@ -40,6 +40,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -978,6 +979,13 @@ func (rp *readoptPass) readopt(
 	entry client.SessionEntry,
 ) (transport.HostedSessionOpen, error) {
 	sid := session.ID(p.SessionID)
+	// THE PANE'S BINDING, AS IT STANDS BEFORE THIS READOPT DOES ANYTHING
+	// (nocx-btsii). Everything below is asynchronous — an inventory, an attach,
+	// a dial, a helper's answer — and a new open can take the pane while it
+	// runs. Captured here rather than at the write, because the generation at
+	// the write is the one this attempt produced, and the question is whether
+	// the pane is still the one it found.
+	restoredFrom := rp.paneGeneration(cfg.PaneID)
 	// adopted names the interval this function has to be able to undo: it opens
 	// when Adopt puts the session in the registry and closes either when the
 	// transport half returns nil — the session is now the transport's to tear
@@ -1243,6 +1251,59 @@ func (rp *readoptPass) readopt(
 			}
 		}
 	}
+	// THE PANE'S CONNECTION FACT IS RESTORED ON BOTH SSH ARMS (nocx-btsii),
+	// and the DAEMON'S LAUNCH RECORD decides which arm this is: a plain launch
+	// is the person's own ssh process, which this coordinator never dialled and
+	// whose destination is never re-dialled here, while our own transport is
+	// re-bound through the same resolution an open uses. A shell that comes back
+	// but publishes nothing leaves the head above it claiming a dial for as long
+	// as the tab lives.
+	//
+	// THE FENCE IS THE CAPTURE ABOVE, checked by the driver under its own lock
+	// with the write it guards: a pane a newer open has bound is not this
+	// attempt's, and a late result may not replace the shell somebody is using.
+	if err == nil && adopted && adoptedSession != nil && (cfg.AdoptedPlainSSH || cfg.Remote != nil) {
+		switch {
+		case cfg.AdoptedPlainSSH:
+			if binder, ok := rp.local.(interface {
+				readoptPlainSession(context.Context, session.Config, string, string, content.SessionRoute, uint64) error
+			}); ok {
+				var route content.SessionRoute
+				if p.Route != nil {
+					route = *p.Route
+				}
+				if bindErr := binder.readoptPlainSession(ctx, cfg,
+					string(adoptedSession.ID()), string(adoptedSession.Identity().InstanceID),
+					route, restoredFrom); bindErr != nil && !errors.Is(bindErr, errPaneMovedOn) {
+					nocxlog.From(ctx).Warn("re-adopted system ssh pane could not publish its connection; the shell remains available",
+						"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
+					rp.markTransportUnverified(cfg.PaneID, adoptedSession, restoredFrom)
+				}
+			}
+		default:
+			if binder, ok := rp.local.(interface {
+				readoptSSHConnection(context.Context, session.Config, session.Session, uint64, func(ssh.DialTarget, uint64)) error
+			}); ok {
+				var onBound func(ssh.DialTarget, uint64)
+				if recorder, ok := rp.adopter.(interface {
+					NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64)
+				}); ok {
+					onBound = func(target ssh.DialTarget, generation uint64) {
+						recorder.NoteReadoptedPaneSSH(cfg.PaneID, target, generation)
+					}
+				}
+				if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession, restoredFrom, onBound); bindErr != nil && !errors.Is(bindErr, errPaneMovedOn) {
+					nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
+						"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
+					// NO AUTHORITATIVE FACT COULD BE RESTORED, so the honest
+					// one is published instead: the shell is alive and its
+					// transport is not confirmed. The driver refuses this where
+					// the pane already holds a newer fact.
+					rp.markTransportUnverified(cfg.PaneID, adoptedSession, restoredFrom)
+				}
+			}
+		}
+	}
 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
 		// Inventory alone says only that the helper still holds the session.
 		// The stale notice is cleared after the retained lifecycle window has
@@ -1272,16 +1333,43 @@ func (rp *readoptPass) readopt(
 	return taken, err
 }
 
+// paneGeneration is the pane's binding generation before this readopt does any
+// work, or zero when the pane has none. A route that cannot answer has no pane
+// driver at all, and then there is no capture to fence against.
+func (rp *readoptPass) paneGeneration(paneID string) uint64 {
+	if rp == nil || rp.local == nil || paneID == "" {
+		return 0
+	}
+	if driver, ok := rp.local.(interface{ PaneLifetime(string) uint64 }); ok {
+		return driver.PaneLifetime(paneID)
+	}
+	return 0
+}
+
+// markTransportUnverified publishes that a re-adopted shell is alive while this
+// backend could not restore an authoritative fact about its transport.
+func (rp *readoptPass) markTransportUnverified(paneID string, sess session.Session, captured uint64) {
+	if rp == nil || rp.local == nil || paneID == "" || sess == nil {
+		return
+	}
+	if driver, ok := rp.local.(interface {
+		markTransportUnverified(string, session.Session, uint64) bool
+	}); ok {
+		driver.markTransportUnverified(paneID, sess, captured)
+	}
+}
+
 // readoptSSHConnection restores the same pane binding as an ordinary open.
 // Binding is deliberately after adoption: a failure to name the connection
 // may refuse panels, but must never cost the shell that survived the restart.
-func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, onBound func(ssh.DialTarget, uint64)) error {
+func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, captured uint64, onBound func(ssh.DialTarget, uint64)) error {
 	if cfg.PaneID == "" || o.paneConnections() == nil {
 		return nil
 	}
 	if cfg.Remote == nil {
 		return errors.New("re-adopted ssh pane carries no destination")
 	}
+	ctx = withReadoptFence(ctx, captured, string(sess.ID()))
 	target, err := o.resolvePaneTarget(ctx, cfg)
 	if err != nil {
 		return err
@@ -1298,6 +1386,38 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 		onBound(target, binding.generation)
 	}
 	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
+	return nil
+}
+
+// readoptPlainSession republishes the process fact of a pane whose shell is the
+// person's own ssh, taken back across a restart (nocx-btsii).
+//
+// IT IS THE READOPT HALF OF SelectPlain. The open path selects the plain route
+// under the order's generation; here there is no order, only a process the
+// daemon kept. The cause travels with the durable route because it is the only
+// place that recorded it — this coordinator never resolved the destination —
+// and a row that recorded none leaves the cause out rather than inventing one.
+//
+// A REFUSAL IS THE FENCE'S (errPaneMovedOn): another open bound this pane while
+// the recovery ran, so nothing here is this attempt's to say.
+func (o *localHelperOpener) readoptPlainSession(_ context.Context, cfg session.Config, sessionID, instanceID string, route content.SessionRoute, captured uint64) error {
+	driver := o.paneConnections()
+	if driver == nil || cfg.PaneID == "" {
+		return nil
+	}
+	if sessionID == "" {
+		return errors.New("re-adopted system ssh pane names no session")
+	}
+	// THE REASON IS WHAT THE DURABLE ROUTE RECORDED, and an empty one is a
+	// real answer: a row written before the cause was recorded says nobody
+	// recorded why. `plain` admits that absence — the daemon's launch record
+	// proves the process — so the fact is still published and the head stops
+	// claiming a dial. A coordinator may not refuse to say what it knows
+	// because it does not know everything.
+	if !driver.AdoptPlainSession(cfg.PaneID, sessionID, instanceID,
+		hostconn.PlainReason(route.PlainReason), captured) {
+		return errPaneMovedOn
+	}
 	return nil
 }
 

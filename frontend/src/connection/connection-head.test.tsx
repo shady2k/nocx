@@ -110,6 +110,41 @@ describe('the connection head', () => {
     ).toBeNull()
   })
 
+  it('says a restored plain shell exists, with no cause and no spinner (nocx-btsii)', () => {
+    // A RECORDED ROW WRITTEN BEFORE THE CAUSE WAS. The daemon's launch record
+    // proves the process, nothing proves why it is the system's ssh, and the
+    // head must draw the process rather than a dial that is not running. A
+    // dangling separator is how a missing cause would look if it were pasted
+    // in anyway.
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        transport: { state: 'plain', stateMs: 0 },
+      }),
+    )
+    expect(line()).toBe('Plain SSH')
+    expect(target.querySelector('.ui-spinner')).toBeNull()
+  })
+
+  it('says the transport of a live shell is not confirmed, and spins nothing (nocx-btsii)', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        sessionId: 'session-1',
+        helper: { state: 'unavailable', reason: 'transport-unverified', action: 'none' },
+        transport: { state: 'unknown', stateMs: 0 },
+      }),
+    )
+    expect(line()).toBe('SSH state not confirmed')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+    ).toBe('unknown')
+    expect(target.querySelector('.ui-spinner')).toBeNull()
+  })
+
   it('names the stage and ticks the clock locally', () => {
     mount()
     wire.deliver(

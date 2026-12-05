@@ -386,6 +386,17 @@ type SessionRoute struct {
 	// ProfileID is the saved connection this route came from, or empty for a
 	// route resolved from the request itself (a typed host).
 	ProfileID string
+	// PlainReason is why this destination resolved to the system's ssh rather
+	// than to our transport (hostconn.PlainReason's closed set), and empty for
+	// every open our transport carried.
+	//
+	// IT IS A CONNECTION FACT, so it belongs with the route that produced it
+	// rather than in a surface's memory: the pane's `plain` observation states
+	// this reason, and a coordinator that re-adopts the system ssh process
+	// after a restart has no other way to learn it (nocx-btsii). A row written
+	// before this field existed answers empty, and empty is "nobody recorded
+	// why" — a reason is never inferred from the process being alive.
+	PlainReason string
 }
 
 // Session is a restore key, never a recall filter (ADR-0019 §5): it names

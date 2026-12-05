@@ -265,7 +265,10 @@ import "context"
 // Version 67 adds the files.download save reporting hint for native saves.
 // Version 68 carries the local-network refusal for restored SSH tabs.
 // Version 69 adds native window drops to discovery.
-const ProtocolVersion = 69
+// Version 70 lets pane.connection's plain transport carry no reason, adds the
+// unknown transport (a live shell whose transport this backend cannot confirm)
+// and the transport-unverified helper axis.
+const ProtocolVersion = 70
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

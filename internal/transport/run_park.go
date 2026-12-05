@@ -45,7 +45,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 )
 
@@ -105,21 +104,16 @@ func (s *WSServer) parkRun(sid session.ID, requestID string, kind RequestKind, l
 	// The closure holds the LEASE, not a registry key, so an ending never
 	// depends on a lookup that a concurrent continuation may already have
 	// consumed. A ceiling that fires in the instant a "keep waiting" is
-	// taking the run back still withdraws the request and still kills the
-	// command; the continuation then finds the lease already fired and says
+	// taking the run back still withdraws the request and checks whether the
+	// command completed; the continuation then finds the lease already fired and says
 	// so, which is the only outcome either party can honestly report.
 	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
 		return s.finishParkedRun(requestID, lease, reason)
 	})
 }
 
-// finishParkedRun is the ONE ending of a parked run: withdraw the broker
-// request (so a late resolution cannot report the run completed), close the
-// attempt bridge, disarm the lease and run the established INT → TERM → KILL
-// ladder against the execution's own process group.
-//
-// It takes the lease rather than looking one up, so it is correct whether or
-// not the registry still holds the run.
+// finishParkedRun withdraws a parked request, disarms the lease and reports
+// whether its original attempt is known to have completed.
 func (s *WSServer) finishParkedRun(requestID string, lease *runLease, reason content.TerminationReason) foregroundOutcome {
 	_, outcome := s.finishParkedRunDetailed(requestID, lease, reason)
 	return outcome
@@ -128,99 +122,23 @@ func (s *WSServer) finishParkedRun(requestID string, lease *runLease, reason con
 func (s *WSServer) finishParkedRunDetailed(requestID string, lease *runLease, reason content.TerminationReason) (*assistant.RunLeaseError, foregroundOutcome) {
 	s.parkedRuns.remove(requestID)
 	lease.setParkedEnd(nil)
-	leaseErr := &assistant.RunLeaseError{Reason: reason, Err: context.Canceled}
-	// THE ADDRESSEE IS CAPTURED BEFORE THE BRIDGE GOES (ALX-2833, ALX-2836).
-	// unregisterRunLease below deletes the request→attempt binding, and that
-	// binding is the ONLY thing that names the exact execution a Stop may
-	// signal. Asking for it afterwards — which is what this function used to
-	// do by leaving the question to the ladder — answered "no attempt", the
-	// protected-group branch then had no target, and a Stop over an ssh pane
-	// reported `nothing-running` while the command kept running. The pin
-	// lives on the lease, so it survives both the withdrawal and the
-	// unregistration, and a later command in the same lane can never be
-	// signalled by it (runLease.boundAttempt).
-	if attempt, ok := s.broker.runAttemptForLease(lease); ok {
-		leaseErr.EntryID = attempt
-		lease.pinAttempt(lifecycle.AttemptID(attempt))
-	}
+	// The broker pinned this ID when it authorized the attempt binding.
+	// Capture the verdict before handing the error to the broker waiter.
+	leaseErr, outcome := lease.stopError(reason, context.Canceled)
 	s.broker.withdrawParked(requestID, leaseErr)
 	s.broker.unregisterRunLease(lease)
 	lease.disarm()
-	return leaseErr, lease.escalate()
+	return leaseErr, outcome
 }
 
-// endParkedRun terminalizes a parked run: the broker request is withdrawn
-// (the renderer is told to cancel), the lease is disarmed, and the
-// established INT → TERM → KILL ladder runs against the execution's own
-// process group. It is the ONE ending for every reason a parked run can have
-// one — the wall-clock ceiling firing, the model answering "stop", the
-// person cancelling the turn — so those three cannot drift into three
-// policies.
-//
-// The withdrawal precedes the escalation for the reason supervise's does: a
-// late resolution must not win the race and report the run completed.
-func (s *WSServer) endParkedRun(requestID string, reason content.TerminationReason) (*assistant.RunLeaseError, foregroundOutcome, bool) {
+// endParkedRun takes the parked handle for an explicit Stop.
+func (s *WSServer) endParkedRun(requestID string, reason content.TerminationReason) (*assistant.RunLeaseError, bool) {
 	p, ok := s.parkedRuns.take(requestID)
 	if !ok {
-		return nil, foregroundNothingRunning, false
+		return nil, false
 	}
-	// A COMMAND THAT ENDED BEFORE THE STOP IS ITS OWN OUTCOME (review finding
-	// 1 of 66de4d10a). The parked run can be asked to stop after its command
-	// finished on its own — the resolution is still buffered, the run still
-	// waits — and then there is nothing to signal and nothing to stop. The
-	// same read the ladder's pinned guard makes, taken here while the
-	// request→attempt bridge still names the execution, so the tool result can
-	// say the call had already ended instead of claiming nocx terminated it.
-	executionGone := func() bool {
-		if p.lease.protected == nil {
-			return false
-		}
-		attempt, pinned := p.lease.protected.Pinned()
-		return pinned && p.lease.protected.LeftOpen(attempt)
-	}
-	endedBefore := executionGone()
-	leaseErr, outcome := s.finishParkedRunDetailed(requestID, p.lease, reason)
-	// Read again after the ladder: a command that ended DURING the stop is
-	// just as finished as one that ended before it, and the answer below is
-	// about the execution, not about the instant the question was first asked.
-	alreadyEnded := endedBefore || executionGone()
-	// WHETHER THE LADDER HAD AN ADDRESSEE AT ALL is a fact about the run, not
-	// about the signal: a stop that never named the execution proves nothing
-	// about it, whatever outcome the ladder was forced to answer. Recorded
-	// here, where the capture happens, so the answer cannot be reconstructed
-	// from an outcome that already lost it.
-	leaseErr.StopTargetKnown = leaseErr.EntryID != ""
-	leaseErr.StopAlreadyEnded = alreadyEnded && outcome == foregroundNothingRunning
-	return leaseErr, outcome, true
-}
-
-// stopConfirmed is the ONE reading of what an ending's outcome proves about
-// the execution the run owned (ALX-2836).
-//
-// Delivered: the ladder reached the execution's group AND — for the run
-// lease, which pins its attempt — that attempt left `open` (the core branch's
-// confirmation) or the interrupt ended it (the protected branch's).
-//
-// Nothing running is a confirmed end ONLY WHEN THE EXECUTION IS KNOWN TO HAVE
-// LEFT `open` (alreadyEnded). Without that, "nothing is running" is the answer
-// to a question asked over an empty stage — or over a command the shell has
-// not begun, whose bytes are still on their way — and the defect this rule
-// exists for is a false success over a command that is about to run or still
-// does (review findings 1 and 2 of 66de4d10a). A caller that named nothing is
-// never confirmed: it proved nothing about the execution it was asked to stop.
-// Unsupported, unreconciled and held are their own honest refusals.
-func stopConfirmed(outcome foregroundOutcome, targetKnown, alreadyEnded bool) bool {
-	if !targetKnown {
-		return false
-	}
-	switch outcome {
-	case foregroundDelivered:
-		return true
-	case foregroundNothingRunning:
-		return alreadyEnded
-	default:
-		return false
-	}
+	leaseErr, _ := s.finishParkedRunDetailed(requestID, p.lease, reason)
+	return leaseErr, true
 }
 
 // resumeParkedRun is the "keep waiting" half of session.wait: the lease's

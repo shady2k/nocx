@@ -95,28 +95,13 @@ const (
 	// the shell-group guard prevented direct signalling and the safe terminal
 	// interrupt could not prove that exact attempt ended.
 	foregroundUnreconciled foregroundOutcome = "unreconciled"
-	// foregroundHeld means the Stop was ACCEPTED and not yet delivered: the
-	// attempt it addresses is open and the shell has not authenticated its
-	// start, so the interrupt is held for that attempt and goes in the moment
-	// the start arrives (nocx-zas0d). It is deliberately not delivered — a
-	// byte written now lands while bash is still consuming the line, which is
-	// the window bash resumes a line's SUFFIX in (nocx-xn63t.6.11). Nothing
-	// has been signalled when this is the outcome, and nothing ever will be if
-	// that attempt closes without starting.
+	// foregroundHeld means the gesture was accepted for the pending attempt.
+	// The queued settlement reports what happened when the attempt starts or closes.
 	foregroundHeld foregroundOutcome = "held"
 )
 
-// protectedForeground is what this package cannot answer for itself over a
-// protected group: whether a program is in there, and how to reach it
-// without kill(2). The caller that holds the lifecycle projection and the
-// session's input queue supplies it (ws_signal.go); a caller that holds
-// neither passes nil and gets the honest refusal, which is what the run
-// lease does — it has no authenticated attempt to name, and inventing one
-// would be exactly the guess AD-6 forbids.
-//
-// The request's context is captured by the implementation rather than passed
-// through here, because it belongs to one request and this policy is shared
-// by callers that have no request at all.
+// protectedForeground provides lifecycle observations and terminal input for
+// a person's immediate gesture over a group that cannot be signalled directly.
 type protectedForeground interface {
 	// Attempt names the single authenticated, STARTED execution the backend
 	// projects for this session, or reports that there is not exactly one.
@@ -132,9 +117,7 @@ type protectedForeground interface {
 	// IN THAT SECOND CASE THE READ ARMS THE HOLD, and that is why the question
 	// is one call rather than two (nocx-zas0d): a read that merely reported
 	// "not started" would leave the window between itself and the record open,
-	// and a start landing there is a Stop nobody would ever deliver. The caller
-	// that holds no obligation to leave — the run lease — passes no answer for
-	// it and gets the started attempt or nothing, exactly as before.
+	// and a start landing there is a Stop nobody would ever deliver.
 	StopTarget() (foregroundTarget, bool)
 	// Interrupt puts the terminal's own interrupt byte on the session's
 	// ordinary input path for THAT attempt, and reports what happened to it.
@@ -146,26 +129,8 @@ type protectedForeground interface {
 	// most the cooperative bound. It observes the backend's own lifecycle
 	// read model; it never reads the terminal.
 	Ended(attempt lifecycle.AttemptID, grace time.Duration) bool
-	// LeftOpen reports, without waiting, whether that exact attempt is no
-	// longer `open` in the backend's lifecycle read model. It is Ended's
-	// single read, given its own name because one caller must ask it BEFORE
-	// and AFTER the ladder: nothing-running is a confirmed end only over an
-	// execution that is known to have left `open`, and "the projection named
-	// nothing" cannot tell a closed attempt from one the shell has not begun.
+	// LeftOpen is the instantaneous observation used during manual handover.
 	LeftOpen(attempt lifecycle.AttemptID) bool
-	// Pinned names the ONE execution this caller's Stop is addressed to, when
-	// the caller can name it: the run lease pins the attempt its run owns
-	// before the broker bridge goes (ALX-2836). ok=false is a caller that
-	// stops "whatever is running" — the wire's manual Stop — and for it the
-	// kernel's foreground group is the only addressee there is, so nothing
-	// below may refuse it on an attempt's account.
-	//
-	// THIS IS WHAT STOPS A LATER COMMAND BEING SIGNALLED. The kernel answers
-	// "who is in front", and a parked run whose own command ended can still
-	// be asked to stop while a person's `top` holds the terminal: without this
-	// question the ladder would walk onto `top` and report the assistant's
-	// command stopped (review finding 1 of 66de4d10a).
-	Pinned() (lifecycle.AttemptID, bool)
 }
 
 // foregroundTarget is which attempt a protected-group interrupt reaches, as
@@ -195,12 +160,6 @@ const (
 	// queue refused it, the session is closed, the channel failed, or the
 	// channel never answered within the cooperative grace.
 	interruptRefused
-	// interruptQueued: the byte is ON the queue and its verdict will arrive
-	// through the caller's settle callback, not through this call. It is the
-	// only honest answer for a caller that must not wait — "I have handed it
-	// over" — and the policy treats it as the held case, because that is what
-	// it is: accepted, not yet delivered.
-	interruptQueued
 )
 
 // foregroundReach is what one SignalForeground call actually established,
@@ -283,26 +242,17 @@ func interruptForeground(lg log.Logger, sid session.ID, sess runLeaseSession, fb
 	}
 }
 
-// stopForeground keeps Stop's promise, and WHICH promise it can keep is
-// decided by the kernel's answer about foreground topology — never by a
-// caller's preference. This is where nocx-uvac6.11 and nocx-7l4ex.10 meet.
-//
-// Over an INDEPENDENT group it runs the ladder INT → TERM → KILL against ONE
-// process group, NAMED ONCE before the first signal, and returns only when
-// that group is gone, the KILL is sent, or there was nothing to signal.
-// Over a PROTECTED group there is no ladder at all — every rung would reach
-// the launcher shell — so it writes the terminal's interrupt once and waits
-// for that exact authenticated attempt to leave `open`, saying
-// `unreconciled` when it cannot. Runs on the caller's goroutine and spawns
-// nothing (ADR-0026).
-//
-// IT CLASSIFIES THE ERROR ITSELF RATHER THAN GOING THROUGH foregroundJob,
-// and that is load-bearing rather than a refactor. ErrProtectedForeground
-// WRAPS ErrNoForeground, so a plain errors.Is(err, ErrNoForeground) is true
-// for BOTH and would fold the protected case into "nothing is running" —
-// the exact lie the incident was reported as (nocx-7l4ex.12), leaving the
-// protected branch unreachable with the compiler silent about it. Specific
-// before general, and the order is the correctness.
+// stopAddressedAttempt handles a Stop for a specific server-owned attempt.
+// Its lifecycle can prove completion. The session's foreground and input
+// queue cannot bind delivery to that attempt, so this path only reads evidence.
+func stopAddressedAttempt(attempt lifecycle.AttemptID, completed func(lifecycle.AttemptID) bool) foregroundOutcome {
+	if attempt != "" && completed != nil && completed(attempt) {
+		return foregroundNothingRunning
+	}
+	return foregroundUnreconciled
+}
+
+// stopForeground handles a person's immediate Stop of the current foreground.
 func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace time.Duration, fb protectedForeground) foregroundOutcome {
 	// A COMMAND THE SHELL HAS NOT STARTED IS HELD, WHATEVER THE KERNEL NAMES
 	// IN FRONT (nocx-zg3k3.14.16, measured in CI).
@@ -319,10 +269,7 @@ func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace t
 	//
 	// The projection is the authority on the person's OWN command (ADR-0024
 	// §5), so it is asked first: an attempt it names as open and NOT started is
-	// not interruptible yet, and the gesture is held for that attempt's start
-	// exactly as it is over the shell's own group. A caller that may not hold —
-	// the run lease, whose cancellation is about the present moment — gets no
-	// unstarted target here and falls through to the kernel as before.
+	// not interruptible yet, and the gesture is held for that attempt.
 	if fb != nil {
 		if target, ok := fb.StopTarget(); ok && !target.Started {
 			lg.Info("foreground signal: stop held for a command the shell has not started",
@@ -333,26 +280,6 @@ func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace t
 	pgid, err := sess.ForegroundJob()
 	switch classifyForeground(err) {
 	case reachDelivered:
-		// A RUN THAT NAMED ITS EXECUTION IS NOT STOPPED THROUGH SOMEBODY
-		// ELSE'S GROUP (review finding 1 of 66de4d10a). The kernel answers
-		// "who is in front", which is the right question only while the
-		// run's own command still owns the terminal: a parked run whose
-		// command ended by itself — its resolution still buffered, the run
-		// still waiting — can be asked to stop while a person's `top` runs in
-		// that pane. Walking the ladder onto `top` would stop a command the
-		// model never started and report its own as ended. So when this
-		// caller pins an attempt and the projection no longer names it as a
-		// started execution, the honest answer is that the run's command is
-		// gone and NOTHING is signalled.
-		if fb != nil {
-			if _, pinned := fb.Pinned(); pinned {
-				if _, started := fb.Attempt(); !started {
-					lg.Info("foreground signal: the run's own execution is not a started one; nothing in front is signalled",
-						"session_id", string(sid), "pgid", pgid)
-					return foregroundNothingRunning
-				}
-			}
-		}
 		// THIS BRANCH USED TO BE SILENT ON SUCCESS, and that is why the failure
 		// it produced could not be diagnosed: the per-test failure context
 		// filters the backend log by trace, and for the Stop's trace it held 49
@@ -363,15 +290,6 @@ func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace t
 		outcome, proven := stopProcessGroup(lg, sid, sess, pgid, grace)
 		lg.Info("foreground signal: stop over the foreground job settled",
 			"session_id", string(sid), "pgid", pgid, "outcome", string(outcome), "group_proven_gone", proven)
-		// A CALLER THAT NAMED ITS EXECUTION MUST HEAR THAT EXECUTION'S END, not
-		// the kernel's acceptance of a signal (confirmPinnedLadderStop); a
-		// caller that names nothing — the wire's manual Stop — keeps the
-		// ladder's own answer, because there is nothing else to ask.
-		if fb != nil {
-			if attempt, pinned := fb.Pinned(); pinned {
-				return confirmPinnedLadderStop(lg, sid, fb, attempt, outcome, proven, grace)
-			}
-		}
 		return outcome
 	case reachProtected, reachGone:
 		// NOTHING MAY BE SIGNALLED DIRECTLY, and the two kernel answers that
@@ -434,15 +352,6 @@ func stopForeground(lg log.Logger, sid session.ID, sess runLeaseSession, grace t
 // is the shell that must then be interrupted, through the terminal.
 func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession, shellInFront bool, conv protectedForeground, grace time.Duration) foregroundOutcome {
 	if conv == nil {
-		// A caller holding no lifecycle projection at all (the run lease whose
-		// session carries none). Nothing can say what is in the group, and the
-		// honest answer there is the prompt's — the same refusal
-		// protectedAttempt gives the interrupt path. The run lease reads its
-		// own ending through stopConfirmed, which refuses to call a stop
-		// confirmed unless the ending NAMED an execution (review finding 7 of
-		// 66de4d10a is about that word, not about this answer: the sentence
-		// for an unnamed stop may no longer claim "nothing was signalled",
-		// because the core branch may have signalled the group in front).
 		return foregroundNothingRunning
 	}
 	// THE COMMAND THE SHELL HAS NOT BEGUN NEVER REACHES HERE: stopForeground
@@ -458,30 +367,8 @@ func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession
 		case handoverJob:
 			lg.Info("foreground signal: the started command became the foreground job; stopping its group",
 				"session_id", string(sid), "attempt", string(attempt), "pgid", pgid)
-			// THE GROUP THE SHELL HANDS OVER BELONGS TO THE ATTEMPT ONLY WHILE
-			// THAT ATTEMPT IS A STARTED ONE (ALX-2885). awaitJobHandover names
-			// a group the moment the kernel shows one, and the command that
-			// start was reported for can end in that same poll: the group in
-			// front is then whatever the person started next, and signalling it
-			// would stop a command nobody asked to stop — the walk-on the
-			// direct branch refuses before its ladder.
-			pinnedAttempt, pinned := conv.Pinned()
-			if pinned {
-				if _, started := conv.Attempt(); !started {
-					lg.Info("foreground signal: the command ended before its job's group could be signalled",
-						"session_id", string(sid), "attempt", string(pinnedAttempt))
-					return foregroundNothingRunning
-				}
-			}
-			// AND A GROUP THAT MERELY TOOK THE LADDER IS NOT A STOP OF THE
-			// ATTEMPT: the ladder's word is confirmed against the execution the
-			// caller named, exactly as the direct branch does (ALX-2885). A
-			// caller that names no execution — the manual Stop — keeps it.
-			outcome, proven := stopProcessGroup(lg, sid, sess, pgid, grace)
-			if !pinned {
-				return outcome
-			}
-			return confirmPinnedLadderStop(lg, sid, conv, pinnedAttempt, outcome, proven, grace)
+			outcome, _ := stopProcessGroup(lg, sid, sess, pgid, grace)
+			return outcome
 		case handoverEnded:
 			lg.Info("foreground signal: the command ended before it could be stopped",
 				"session_id", string(sid), "attempt", string(attempt))
@@ -502,11 +389,6 @@ func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession
 		lg.Warn("foreground signal: the session refused the terminal interrupt",
 			"session_id", string(sid), "attempt", string(attempt))
 		return foregroundUnreconciled
-	case interruptQueued:
-		// The byte is queued and the caller's own settlement owns the verdict
-		// from here: there is nothing to wait for on this lane, and waiting
-		// would be the timeout this shape exists to avoid.
-		return foregroundHeld
 	}
 	if conv.Ended(attempt, grace) {
 		lg.Info("foreground signal: the terminal interrupt ended the command",
@@ -514,40 +396,6 @@ func stopByTerminalInterrupt(lg log.Logger, sid session.ID, sess runLeaseSession
 		return foregroundDelivered
 	}
 	lg.Warn("foreground signal: the attempt stayed open after the terminal interrupt",
-		"session_id", string(sid), "attempt", string(attempt))
-	return foregroundUnreconciled
-}
-
-// confirmPinnedLadderStop turns the process-group ladder's own word into
-// Stop's answer for a caller that NAMED the execution it is stopping.
-//
-// A KILL THE KERNEL ACCEPTED IS NOT PROOF THAT THE WHOLE GROUP DIED (review
-// finding 2 of 66de4d10a). kill(-pgid) reports success when it reached AT LEAST
-// one process in the group, so over `sudo du | sort | head` it can kill the
-// person's `sort` and `head` while the root `du` runs on — and `delivered`
-// there is exactly the word that let the model start the next command into a
-// busy terminal. When the group's death was PROVEN (the probe answered gone, or
-// a later rung found no group at all) the execution is gone with it and there
-// is nothing left to ask. Otherwise the caller must hear that execution's own
-// end, through the same read the protected path uses; a caller that names
-// nothing (the wire's manual Stop) never reaches here, because there is nothing
-// else to ask.
-//
-// IT IS ONE CHECK FOR EVERY LADDER (ALX-2885), and that is the point: the
-// direct branch had it inline, so the HANDOVER branch — a started command the
-// shell was still handing the terminal to, stopped through its job's group —
-// returned the ladder's word and answered `delivered` over an attempt that was
-// still open. Both branches ask this now, and a later one must ask it too.
-func confirmPinnedLadderStop(lg log.Logger, sid session.ID, conv protectedForeground, attempt lifecycle.AttemptID, outcome foregroundOutcome, proven bool, grace time.Duration) foregroundOutcome {
-	if outcome != foregroundDelivered || proven {
-		return outcome
-	}
-	if conv.Ended(attempt, grace) {
-		lg.Info("foreground signal: the stop's execution has left the lifecycle",
-			"session_id", string(sid), "attempt", string(attempt))
-		return outcome
-	}
-	lg.Warn("foreground signal: the group took the ladder but the attempt is still open",
 		"session_id", string(sid), "attempt", string(attempt))
 	return foregroundUnreconciled
 }
@@ -623,33 +471,6 @@ func protectedAttempt(lg log.Logger, sid session.ID, fb protectedForeground) (li
 	return attempt, true
 }
 
-// foregroundJob names the group a stop is about to address, or reports why
-// there is none. Separate from the ladder because a caller can need the NAME
-// earlier than the signals: withdrawing an assistant request can let its
-// command exit, and after that "what is in front" is somebody else's
-// (nocx-uvac6.11).
-func foregroundJob(lg log.Logger, sid session.ID, sess runLeaseSession) (int, foregroundOutcome, bool) {
-	pgid, err := sess.ForegroundJob()
-	switch classifyForeground(err) {
-	case reachDelivered:
-		return pgid, foregroundDelivered, true
-	case reachProtected, reachGone:
-		// A protected group is "not named" here, and that is honest rather
-		// than a fold: this seam hands back a pgid to signal, and a
-		// protected group has none that may be signalled. It is NOT a claim
-		// that nothing runs — a caller holding a lifecycle projection can
-		// still reach in, which is why stopForeground classifies the error
-		// itself instead of coming through here. The one caller that does
-		// (run_lease's cancelExecution) holds no projection, and the
-		// prompt's answer is what a nil fallback already gave it.
-		return 0, foregroundNothingRunning, false
-	default:
-		lg.Warn("foreground signal: could not name the foreground job",
-			"session_id", string(sid), "error", err)
-		return 0, foregroundNothingRunning, false
-	}
-}
-
 // stopProcessGroup runs the ladder against ONE group, named by an earlier
 // foregroundJob. Everything the package comment says about a stop's addressee
 // is enforced here: this function never asks what is in front.
@@ -700,16 +521,7 @@ func stopProcessGroup(lg log.Logger, sid session.ID, sess runLeaseSession, pgid 
 			"session_id", string(sid), "signal", int(sig), "pgid", pgid)
 	}
 	if delivered {
-		// A rung the kernel ACCEPTED is this ladder's own word, and it stays
-		// its word for the caller that names nothing (the wire's manual Stop).
-		// Being sure the whole GROUP died is a different question — kill(-pgid)
-		// succeeds when it reaches one member, so `sudo du | sort | head` can
-		// lose `sort` while root's `du` lives on — and it is answered where it
-		// can be answered: the run lease pins its attempt, and stopForeground
-		// confirms `delivered` against that attempt's own end (review finding 2
-		// of 66de4d10a). Deciding it here instead would re-decide the manual
-		// Stop's vocabulary, which PR #958 (ALX-2804) is changing in the same
-		// file; that agreement is not this commit's to make.
+		// An accepted rung is the manual Stop's delivery verdict.
 		return foregroundDelivered, false
 	}
 	// Every rung failed and none of them was the guard: something is there

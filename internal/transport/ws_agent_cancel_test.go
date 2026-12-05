@@ -34,7 +34,7 @@ func TestAgentCancel_DTOConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "agent.cancel.schema.json")
 	validateJSON(t, schema, mustMarshal(agentCancelResponse{
 		RunID: 7, State: string(content.RunCancelled), Cancelled: true,
-		Error:         "no local process group to signal — the execution keeps running",
+		Error:         "nocx could not confirm the command stopped, so it may still be running",
 		DroppedDeltas: 2,
 		UnarmedBounds: []string{"the inactivity bound is not active because shell integration is unavailable"},
 	}), "agent.cancel DTO")
@@ -115,7 +115,7 @@ func TestAgentCancel_StopsStreamingRunAndKeepsReceivedProse(t *testing.T) {
 	}
 }
 
-func TestAgentCancel_UnsupportedOwnedRunStillClosesWithPresentation(t *testing.T) {
+func TestAgentCancel_UnconfirmedStopStillClosesWithPresentation(t *testing.T) {
 	h := newAskHarness(t, cancelStreamScript())
 	sid := openLocalSession(t, h.conn)
 	res, errObj := askOverWire(t, h.conn, map[string]any{
@@ -134,7 +134,6 @@ func TestAgentCancel_UnsupportedOwnedRunStillClosesWithPresentation(t *testing.T
 		t.Fatal("agent run has no lease degradation context")
 	}
 	rc.leaseDegradation.Add(assistant.RunLeaseBoundInactivity)
-	lease.sess = nil
 	lease.cancel = func(error) {} // armed RequestRun: the renderer execution exists
 	if !rc.control.attachRunLease(lease) {
 		h.ws.pendingRunsMu.Unlock()
@@ -152,7 +151,7 @@ func TestAgentCancel_UnsupportedOwnedRunStillClosesWithPresentation(t *testing.T
 	if err := json.Unmarshal(resp, &env); err != nil {
 		t.Fatalf("decode agent.cancel: %v\nraw: %s", err, resp)
 	}
-	warning := "no local process group to signal — the execution keeps running"
+	warning := "nocx could not confirm the command stopped, so it may still be running"
 	if env.Error != nil || env.Result.Error != warning || env.Result.DroppedDeltas != 2 {
 		t.Fatalf("agent.cancel = %+v, want warning and two dropped deltas", env)
 	}
@@ -281,11 +280,9 @@ func tapCancelCall(t *testing.T, conn *websocket.Conn, tap *socketTap, id int, r
 	return nil, state
 }
 
-// TestAgentCancel_StopsAssistantRunChildBeforeResponse proves the backend's
-// exact ownership contract: agent.cancel stops the child started by this
-// turn's RequestRun lease before the reserved response, while the paired
-// streaming test proves arrived prose survives the same terminal close.
-func TestAgentCancel_StopsAssistantRunChildBeforeResponse(t *testing.T) {
+// Cancelling an assistant answer leaves a command without a bound Stop
+// target alive and reports the command's outcome as unconfirmed.
+func TestAgentCancel_ReportsUnconfirmedStopWhileCommandRemainsLive(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:   time.Minute,
 		Inactivity:  time.Minute,
@@ -317,10 +314,11 @@ func TestAgentCancel_StopsAssistantRunChildBeforeResponse(t *testing.T) {
 	if env.Error != nil || !env.Result.Cancelled || env.Result.State != string(content.RunCancelled) {
 		t.Fatalf("agent.cancel = %s, want cancelled result", raw)
 	}
-	// The reserved response is written only after the synchronous stop ladder.
-	// There is no cleanup signal after this assertion: the PID must already be
-	// gone as part of agent.cancel itself.
-	waitChildDead(t, pid)
+	waitChildAlive(t, pid)
+	expectWarning := "nocx could not confirm the command stopped, so it may still be running"
+	if env.Result.Error != expectWarning {
+		t.Fatalf("agent.cancel error = %q, want %q", env.Result.Error, expectWarning)
+	}
 	if state.State == "" {
 		stateRaw := tapNotify(t, tap, "agent.runState", time.Second)
 		if err := json.Unmarshal(stateRaw, &state); err != nil {
@@ -330,8 +328,8 @@ func TestAgentCancel_StopsAssistantRunChildBeforeResponse(t *testing.T) {
 	if state.RunID != res.RunID || state.State != string(content.RunCancelled) {
 		t.Fatalf("runState = %+v, want cancelled run %d", state, res.RunID)
 	}
-	if state.Error != "" {
-		t.Fatalf("ordinary cancelled runState error = %q, want empty", state.Error)
+	if state.Error != expectWarning {
+		t.Fatalf("cancelled runState error = %q, want %q", state.Error, expectWarning)
 	}
 }
 

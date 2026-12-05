@@ -135,9 +135,9 @@ func TestRunLease_AQuietCommandIsAskedAboutAndThenCompletes(t *testing.T) {
 	tapDataFor(t, tap, sid, "still-alive", 15*time.Second)
 }
 
-// The other answer. "stop" ends the execution, and the run reports the STOP —
-// not a timeout, which is not what happened.
-func TestRunLease_TheModelAnsweringStopEndsTheCommandAndTheRunSaysSo(t *testing.T) {
+// The model can ask to stop waiting. The tool reports the unconfirmed Stop
+// and the original command keeps running.
+func TestRunLease_TheModelAnsweringStopGetsUnconfirmedOutcome(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:   60 * time.Second,
 		Inactivity:  700 * time.Millisecond,
@@ -156,15 +156,13 @@ func TestRunLease_TheModelAnsweringStopEndsTheCommandAndTheRunSaysSo(t *testing.
 	pid := readPidFile(t, pidFile)
 	waitChildAlive(t, pid)
 
-	// The model was asked and answered stop: the command dies.
-	waitChildDead(t, pid)
-
 	if _, sentence := waitForRunState(t, tap, "completed"); sentence != "" {
 		t.Fatalf("the run carries a run-level error %q; a stop the model chose is a tool outcome, not a failed run", sentence)
 	}
-	if result := h.agent.toolResult(); !strings.Contains(result, "answered stop") {
-		t.Fatalf("model was not told of its stop: %s", result)
+	if result := h.agent.toolResult(); !strings.Contains(result, "NOT STOPPED:") {
+		t.Fatalf("model was not told the stop was unconfirmed: %s", result)
 	}
+	waitChildAlive(t, pid)
 
 	// THE LEDGER REPORTS THE STOP, AND BLAMES NO BOUND. That is the owner's
 	// criterion for this path, and it is stated here as what it is rather

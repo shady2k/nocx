@@ -324,47 +324,19 @@ func plural(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + pluralWord(n, one, many)
 }
 
-// RunLeaseError is the terminal failure of a run whose lease bound fired
-// (ADR-0020 decision 2). When SubmissionExpired is false, the execution was
-// terminalized by its wall-clock deadline (TermTimeout), its inactivity
-// deadline (TermInactivity) or its output budget (TermOutputBudget), after
-// cancellation escalated INT → TERM → KILL against the execution's process
-// group. When SubmissionExpired is true, the bound fired before the broker
-// delivered the run request, so no execution existed to terminalize and no
-// escalation is attempted. The transport's RequestRun returns this once any
-// required escalation has completed; EntryID carries the renderer-minted
-// lifecycle/ledger entry when submission reached that point, so the assistant
-// can preserve the command→turn cause edge even on abandonment. The policy
-// middleware records Reason on the attempt when one exists, and the run driver
-// turns it into the failure sentence the block shows. Err is the underlying
-// broker terminalization (usually context.Canceled — the request was cancelled
-// so a late resolution could not win the race and report the run completed).
+// RunLeaseError reports why a run wait ended and the verdict of any Stop
+// for its execution. EntryID identifies the backend's original attempt when
+// the broker authorized that binding.
 type RunLeaseError struct {
 	Reason            content.TerminationReason
 	Err               error
 	EntryID           string
 	SubmissionExpired bool
-	// StopTargetKnown is whether the ending named the execution the run
-	// owned (its lifecycle attempt) before it withdrew the request. A stop
-	// that named nothing proves nothing: the outcome it was forced to answer
-	// is a refusal to act, not a fact about the command.
-	StopTargetKnown bool
-	// StopUnconfirmed says the model's decision to stop was carried out as a
-	// decision and NOT as a demonstrated end: the signal was unavailable, the
-	// attempt outlived it, or there was no addressee at all. The command may
-	// still be running, so the run may not be described as ended.
+	// StopUnconfirmed reports that the original attempt may still be running.
 	StopUnconfirmed bool
-	// StopOutcome is the wire's word for what the signal did (the
-	// session.signal vocabulary: delivered, nothing-running, unsupported,
-	// unreconciled, held). Carried so the sentence can say WHY it was not
-	// confirmed instead of hedging.
+	// StopOutcome carries the Stop policy's outcome for presentation.
 	StopOutcome string
-	// StopAlreadyEnded says the execution this run owned had ALREADY left
-	// `open` when the ending ran, so nothing was signalled and nothing needed
-	// to be: the command finished before the model's stop reached it, and its
-	// output is in its block. It is a confirmed end with its own honest
-	// sentence, never "nocx ended your call" over a command that had ended
-	// itself (review finding 1 of 66de4d10a).
+	// StopAlreadyEnded records exact completion before any Stop delivery.
 	StopAlreadyEnded bool
 }
 
@@ -406,10 +378,18 @@ func RunLeaseOutcomeSentence(e *RunLeaseError) string {
 		return ""
 	}
 	if e.StopAlreadyEnded {
-		return "it had already finished before the stop reached it, so nothing was signalled and there was nothing to stop"
+		return "the original command had already finished"
 	}
 	if e.StopUnconfirmed {
-		return RunStopUnconfirmedSentence(e.StopOutcome)
+		sentence := RunStopUnconfirmedSentence(e.StopOutcome)
+		switch e.Reason {
+		case content.TermTimeout:
+			return "the command reached its wall-clock deadline and " + sentence
+		case content.TermOutputBudget:
+			return "the command's output exceeded the budget and " + sentence
+		default:
+			return sentence
+		}
 	}
 	return RunLeaseSentence(e.Reason, e.SubmissionExpired)
 }
@@ -427,12 +407,8 @@ func RunStopUnconfirmedSentence(outcome string) string {
 	case "held":
 		return "the stop is waiting for a command the shell has not started yet, so nothing has been signalled and the command may still be running"
 	case "unreconciled":
-		return "the stop was sent and its effect could not be confirmed, so the command may still be running"
+		return "nocx could not confirm the command stopped, so it may still be running"
 	default:
-		// NOT "nothing was signalled": the ladder may well have signalled a
-		// group, because a run that named no execution leaves the kernel's
-		// foreground group as the only addressee there is. What is missing is
-		// the proof that the command this run owned received it.
 		return "the stop did not name the command it was meant to end, so nocx cannot say the stop reached it and the command may still be running"
 	}
 }

@@ -899,12 +899,8 @@ func TestRunLease_BoundBeforeBrokerDeliveryNamesExpiredSubmissionInRunState(t *t
 	}
 }
 
-// ── criterion 1 (wall-clock) + criterion 2 (a child, not only the shell) ──
-
-// A command that never finishes is terminalized by its wall-clock deadline;
-// the LEDGER says the wall-clock ended it; and the cancellation reached the
-// execution's child (the pid the command wrote is gone), not only the shell.
-func TestRunLease_WallClockTerminalizesAndTheLedgerNamesIt(t *testing.T) {
+// The wall-clock bound ends the tool call and the command remains live.
+func TestRunLease_WallClockReportsUnconfirmedStopAndTheLedgerNamesTheBound(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:   1500 * time.Millisecond,
 		Inactivity:  30 * time.Second, // cannot explain the outcome
@@ -926,8 +922,7 @@ func TestRunLease_WallClockTerminalizesAndTheLedgerNamesIt(t *testing.T) {
 	pid := readPidFile(t, pidFile)
 	waitChildAlive(t, pid) // the child exists and runs: there is something to cancel
 
-	// The lease fires (wall-clock), kills the execution, and returns a
-	// product-authored tool result so the model can explain the outcome.
+	// The lease returns the Stop verdict as a product-authored tool result.
 	runID, sentence := waitForRunState(t, tap, "completed")
 	if runID != res.RunID {
 		t.Fatalf("runState runId = %d, want %d", runID, res.RunID)
@@ -935,26 +930,21 @@ func TestRunLease_WallClockTerminalizesAndTheLedgerNamesIt(t *testing.T) {
 	if sentence != "" {
 		t.Fatalf("completed runState carries an error: %q", sentence)
 	}
-	if !strings.Contains(h.agent.toolResult(), "wall-clock deadline") {
+	if !strings.Contains(h.agent.toolResult(), "NOT STOPPED:") || !strings.Contains(h.agent.toolResult(), "wall-clock deadline") {
 		t.Fatalf("model request after lease = %v, want the wall-clock tool result", h.agent.toolResult())
 	}
 
-	// Criterion 2: the cancellation reached the CHILD — the pid the command
-	// wrote is dead. A signal aimed only at the shell would have left it.
-	waitChildDead(t, pid)
+	waitChildAlive(t, pid)
 
-	// Criterion 1, the ledger half: the run tool's execution says the
-	// wall-clock bound ended it — the inactivity bound cannot explain it.
 	reason := terminationReasonOfRun(t, h)
 	if reason == nil || *reason != content.TermTimeout {
 		t.Fatalf("ledger termination = %v, want timeout — the ledger must say which deadline ended the run", reason)
 	}
 }
 
-// A dropped renderer connection abandons its own live command. The lease owns
-// that process until the request returns, so transport loss runs the same
-// INT -> TERM -> KILL ladder rather than leaving an orphan for reconnect.
-func TestRunLease_ConnectionLossKillsCommandAndRecordsTransportGone(t *testing.T) {
+// A dropped renderer connection leaves the terminal command and records the
+// reason the tool call ended.
+func TestRunLease_ConnectionLossLeavesCommandAndRecordsTransportGone(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:   30 * time.Second,
 		Inactivity:  30 * time.Second,
@@ -978,7 +968,6 @@ func TestRunLease_ConnectionLossKillsCommandAndRecordsTransportGone(t *testing.T
 
 	// The renderer disappears while this request owns the live command.
 	_ = h.conn.Close()
-	waitChildDead(t, pid)
 
 	var entry *content.LedgerEntry
 	var entryErr error
@@ -1004,6 +993,7 @@ func TestRunLease_ConnectionLossKillsCommandAndRecordsTransportGone(t *testing.T
 	if !strings.Contains(entry.Executions[0].Payload, "connection was lost") {
 		t.Fatalf("question payload = %q, want the transport-loss sentence", entry.Executions[0].Payload)
 	}
+	waitChildAlive(t, pid)
 }
 
 // ── criterion 1 (inactivity) ───────────────────────────────────────────────
@@ -1127,81 +1117,10 @@ func TestRunLease_ShortCommandRunsUntouched(t *testing.T) {
 	tapDataFor(t, tap, sid, "still-alive", 15*time.Second)
 }
 
-// A process that IGNORES INT dies only when the escalation reaches TERM:
-// the death of the child proves the lease escalated past the ignored
-// signal — a lease that only sent INT would have left it alive.
-func TestRunLease_EscalationReachesTermForAnIntIgnoringProcess(t *testing.T) {
-	h := newRunLeaseHarness(t, RunLeaseConfig{
-		WallClock:   1500 * time.Millisecond,
-		SignalGrace: 300 * time.Millisecond,
-	})
-	sid := h.openSession(t)
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	cmd := "sh -c 'echo $$ > " + pidFile + "; trap \"\" INT; sleep 100 & wait'"
-	res := h.askRunsTool(sid, cmd)
-	tap := newSocketTap(h.conn)
-
-	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
-	requestID, wantSid, _ := decodeRunRequest(t, raw)
-	if wantSid != sid {
-		t.Fatalf("runRequest session = %q, want %q", wantSid, sid)
-	}
-	h.submitLeaseCommand(t, tap, sid, cmd, requestID)
-	pid := readPidFile(t, pidFile)
-	waitChildAlive(t, pid)
-
-	runID, sentence := waitForRunState(t, tap, "completed")
-	if runID != res.RunID {
-		t.Fatalf("runState runId = %d, want %d", runID, res.RunID)
-	}
-	if sentence != "" {
-		t.Fatalf("completed runState carries an error: %q", sentence)
-	}
-	// SIGINT alone could not have ended this child (it ignores INT): its
-	// death is the proof the escalation reached TERM.
-	waitChildDead(t, pid)
-}
-
-// A process that ignores BOTH INT and TERM dies only on KILL: the death of
-// the child proves the escalation ran the whole INT → TERM → KILL ladder.
-func TestRunLease_EscalationReachesKillForAnIntAndTermIgnoringProcess(t *testing.T) {
-	h := newRunLeaseHarness(t, RunLeaseConfig{
-		WallClock:   1500 * time.Millisecond,
-		SignalGrace: 300 * time.Millisecond,
-	})
-	sid := h.openSession(t)
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	cmd := "sh -c 'echo $$ > " + pidFile + "; trap \"\" INT TERM; sleep 100 & wait'"
-	res := h.askRunsTool(sid, cmd)
-	tap := newSocketTap(h.conn)
-
-	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
-	requestID, wantSid, _ := decodeRunRequest(t, raw)
-	if wantSid != sid {
-		t.Fatalf("runRequest session = %q, want %q", wantSid, sid)
-	}
-	h.submitLeaseCommand(t, tap, sid, cmd, requestID)
-	pid := readPidFile(t, pidFile)
-	waitChildAlive(t, pid)
-
-	runID, sentence := waitForRunState(t, tap, "completed")
-	if runID != res.RunID {
-		t.Fatalf("runState runId = %d, want %d", runID, res.RunID)
-	}
-	if sentence != "" {
-		t.Fatalf("completed runState carries an error: %q", sentence)
-	}
-	// Neither INT nor TERM could have ended this child: only KILL remains,
-	// and KILL cannot be ignored.
-	waitChildDead(t, pid)
-}
-
 // ── criterion 4: the output budget ─────────────────────────────────────────
 
-// An execution that floods output is terminalized by the budget, and the
-// block says it was BOUNDED — a silent truncation is the defect, the
-// visible bound is the feature.
-func TestRunLease_OutputBudgetBoundsAndTheBlockNamesIt(t *testing.T) {
+// The output limit ends the tool call and names its unconfirmed Stop.
+func TestRunLease_OutputBudgetReportsUnconfirmedStopAndTheLedgerNamesTheBound(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:    60 * time.Second, // cannot explain the outcome
 		OutputBudget: 512,
@@ -1235,12 +1154,6 @@ func TestRunLease_OutputBudgetBoundsAndTheBlockNamesIt(t *testing.T) {
 	h.submitLeaseCommand(t, tap, sid, cmd, requestID)
 	pid := readPidFile(t, pidFile)
 
-	// No waitChildAlive here on purpose: the command's own output IS the
-	// thing being bounded, and under -race the budget can fire — and the
-	// escalation kill the child — before the test's next assertion runs.
-	// The observable is the runState; the child's death is asserted after
-	// it, below.
-
 	runID, sentence := waitForRunState(t, tap, "completed")
 	if runID != res.RunID {
 		t.Fatalf("runState runId = %d, want %d", runID, res.RunID)
@@ -1248,10 +1161,10 @@ func TestRunLease_OutputBudgetBoundsAndTheBlockNamesIt(t *testing.T) {
 	if sentence != "" {
 		t.Fatalf("completed runState carries an error: %q", sentence)
 	}
-	if !strings.Contains(h.agent.toolResult(), "output exceeded the budget") {
+	if !strings.Contains(h.agent.toolResult(), "NOT STOPPED:") || !strings.Contains(h.agent.toolResult(), "output exceeded the budget") {
 		t.Fatalf("model request after lease = %v, want the output-budget tool result", h.agent.toolResult())
 	}
-	waitChildDead(t, pid)
+	waitChildAlive(t, pid)
 
 	reason := terminationReasonOfRun(t, h)
 	if reason == nil || *reason != content.TermOutputBudget {

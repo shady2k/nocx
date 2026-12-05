@@ -23,7 +23,7 @@ func TestLeaseResult_AnUnconfirmedStopNeverClaimsTheCommandEnded(t *testing.T) {
 		want    string
 	}{
 		{"unsupported", "no local process group"},
-		{"unreconciled", "could not be confirmed"},
+		{"unreconciled", "could not confirm the command stopped"},
 		{"held", "has not started yet"},
 		// A stop that named no execution may still have signalled a group —
 		// the kernel's foreground one — so the sentence must not say nothing
@@ -41,7 +41,7 @@ func TestLeaseResult_AnUnconfirmedStopNeverClaimsTheCommandEnded(t *testing.T) {
 			if !strings.Contains(sentence, tc.want) {
 				t.Fatalf("sentence %q does not explain the outcome %q", sentence, tc.outcome)
 			}
-			if strings.Contains(sentence, "ended") {
+			if strings.Contains(sentence, "ended") || strings.Contains(sentence, "was sent") {
 				t.Fatalf("sentence %q claims the command was ended", sentence)
 			}
 			result := leaseResult("session.wait", leaseErr)

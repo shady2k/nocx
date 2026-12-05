@@ -298,13 +298,13 @@ func (c *agentRunControl) cancelRunLeases(reason content.TerminationReason) bool
 		leases = append(leases, lease)
 	}
 	c.mu.Unlock()
-	unsupported := false
+	unconfirmed := false
 	for _, lease := range leases {
-		if lease.cancelExecution(reason) == foregroundUnsupported {
-			unsupported = true
+		if lease.cancelExecution(reason) == foregroundUnreconciled {
+			unconfirmed = true
 		}
 	}
-	return unsupported
+	return unconfirmed
 }
 
 func (c *agentRunControl) recordDroppedDelta() {
@@ -1887,12 +1887,10 @@ func (h agentHandlers) handleCancel(ctx context.Context, req jsonrpcRequest) {
 	reason := content.TermUserKilled
 	sentence := "the person stopped this answer"
 	hasDetails := false
-	// Stop only RequestRun executions registered by this assistant turn. The
-	// synchronous ladder completes before provider cancellation, durable
-	// terminalization and the reserved response; user/summoned commands have
-	// no registration and are never signalled here.
+	// End only this turn's broker requests and report whether any of their
+	// commands could still be running.
 	if rc.control.cancelRunLeases(reason) {
-		sentence = "no local process group to signal — the execution keeps running"
+		sentence = assistant.RunStopUnconfirmedSentence(string(foregroundUnreconciled))
 		hasDetails = true
 	}
 	rc.control.cancelContext(reason)

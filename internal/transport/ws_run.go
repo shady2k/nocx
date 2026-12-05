@@ -31,7 +31,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/transport/control"
 )
@@ -291,21 +290,6 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 	}
 
 	lease := s.newRunLease(sid, cfg)
-	if sess, ok := lease.sess.(session.Session); ok {
-		lease.protected = sessionProtectedForeground{
-			ctx:  ctx,
-			s:    s,
-			sid:  sid,
-			sess: sess,
-			exactAttempt: func() (lifecycle.AttemptID, bool) {
-				// THE LEASE ANSWERS, NOT THE BROKER (ALX-2836): the parked
-				// ending tears the request→attempt bridge down before it runs
-				// the ladder, so the lease's pinned attempt is the only naming
-				// that survives the withdrawal.
-				return lease.boundAttempt(s.broker)
-			},
-		}
-	}
 	kind.BeforeDeliver = func(requestID string) {
 		s.broker.registerRunLease(requestID, lease)
 	}
@@ -472,20 +456,9 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 	}
 	switch decision {
 	case assistant.RunStop:
-		leaseErr, outcome, ok := s.endParkedRun(runID, content.TermAgentDeclined)
+		leaseErr, ok := s.endParkedRun(runID, content.TermAgentDeclined)
 		if !ok {
 			return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
-		}
-		// A STOP IS NOT AN OUTCOME, IT IS A DECISION (ALX-2836). The model's
-		// choice ends nocx's interest in this run, and the ladder runs; but
-		// "ended" is only true when the execution this run owned was ended
-		// or was already gone. An unreconciled write, an unavailable signal
-		// or a stop that never named an execution at all leaves the command
-		// running, and reporting it as ended is the sentence the model then
-		// acts on by starting the next command into a busy terminal.
-		if !stopConfirmed(outcome, leaseErr.StopTargetKnown, leaseErr.StopAlreadyEnded) {
-			leaseErr.StopUnconfirmed = true
-			leaseErr.StopOutcome = string(outcome)
 		}
 		return nil, fmt.Errorf("run: %w", leaseErr)
 	case assistant.RunKeepWaiting:

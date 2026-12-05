@@ -370,23 +370,6 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 	return withLeaseBounds(body, cfg, asked, clamped), nil
 }
 
-// expiredParkVerdict is what a continuation reads when the park it names ended
-// while nobody was waiting on it: the ceiling expired during the model's
-// decision, or a turn cancellation took the wait away. The verdict is computed
-// HERE, by the same Stop policy every other ending uses, so the answer follows
-// the authenticated facts as they stand when the model asks: an attempt that
-// has since completed reads as already ended, while one that is still open — or
-// whose lifecycle nocx lost — reads as not stopped. Neither sentence claims a
-// delivery, because no signal was ever sent.
-func (s *WSServer) expiredParkVerdict(runID string) (*assistant.RunLeaseError, bool) {
-	e, ok := s.parkedRuns.takeExpired(runID)
-	if !ok {
-		return nil, false
-	}
-	leaseErr, _ := e.lease.stopError(e.reason, context.Canceled)
-	return leaseErr, true
-}
-
 // clampedFrom is what a call ASKED for when the ask was above the person's
 // ceiling, and zero otherwise. One expression, so "was it clamped" and "from
 // what" can never disagree.
@@ -452,38 +435,41 @@ func withLeaseBounds(body json.RawMessage, cfg RunLeaseConfig, asked time.Durati
 // ends it through the one parked-run ending, and the run reports the stop
 // (content.TermAgentDeclined) rather than a timeout, because a timeout is
 // not what happened. A run id whose park ended before the answer arrived
-// answers with that ending's verdict instead (expiredParkVerdict), because the
-// model is asking about a command that may still be running.
+// answers with that ending's verdict instead, because the model is asking
+// about a command that may still be running.
 func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision assistant.RunDecision) (json.RawMessage, error) {
 	if s.broker == nil {
 		return nil, errors.New("run: no renderer request broker is wired")
 	}
-	// THE ANSWER STILL OWED TO A PARK THAT ENDED UNDER THE MODEL'S FEET. The
-	// ceiling can fire while the model is deciding, and then the park is gone
-	// from the live registry before the answer arrives. Both decisions about
-	// that run id end the same way — there is nothing left to stop and nothing
-	// left to wait on — so both read the verdict here, never "nothing was
-	// waiting, so the command must be over".
-	if leaseErr, ok := s.expiredParkVerdict(runID); ok {
-		return nil, leaseErr
-	}
 	switch decision {
-	case assistant.RunStop:
-		leaseErr, ok := s.endParkedRun(runID, content.TermAgentDeclined)
-		if !ok {
-			return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
-		}
-		return nil, fmt.Errorf("run: %w", leaseErr)
-	case assistant.RunKeepWaiting:
+	case assistant.RunStop, assistant.RunKeepWaiting:
 	default:
 		return nil, fmt.Errorf("run: %q is not a decision about a waiting command", string(decision))
 	}
-
-	asked := assistant.RunQuietBoundFromContext(ctx)
-	p, cfg, clamped, parkC, ok := s.resumeParkedRun(runID, asked)
+	// ONE ANSWER, read in ONE step: the live park, or the ending recorded for
+	// it when the ceiling fired while the model was still deciding. Either way
+	// the verdict is the Stop policy's answer about the lease's original
+	// attempt, computed as the authenticated facts stand when the model asks —
+	// an attempt that has since completed reads as already ended, while one
+	// still open, or whose lifecycle nocx lost, reads as not stopped. Neither
+	// sentence claims a delivery, because no signal was ever sent. Reading the
+	// live set and the ended set separately is what let an answer arriving in
+	// the instant between them answer "nothing is waiting here", which the
+	// kernel repeats as "the command finished or was stopped" (ALX-2920).
+	p, expired, ok := s.parkedRuns.takeAnswer(runID)
 	if !ok {
 		return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
 	}
+	if expired != nil {
+		leaseErr, _ := expired.lease.stopError(expired.reason, context.Canceled)
+		return nil, leaseErr
+	}
+	if decision == assistant.RunStop {
+		return nil, fmt.Errorf("run: %w", s.endParkedRun(p, content.TermAgentDeclined))
+	}
+
+	asked := assistant.RunQuietBoundFromContext(ctx)
+	cfg, clamped, parkC := s.resumeParkedRun(p, asked)
 	var body json.RawMessage
 	err := p.lease.superviseResume(ctx, func(ctx context.Context) error {
 		return s.broker.ResumeParked(ctx, runID, &body, parkC)

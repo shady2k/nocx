@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/assistant"
@@ -232,5 +235,200 @@ func TestSessionSignal_ManualStopStillUsesForeground(t *testing.T) {
 	}
 	if reads, signals := s.recorder.foregroundReads.Load(), s.recorder.foregroundSignals.Load(); reads != 1 || signals != 1 {
 		t.Fatalf("manual Stop made %d foreground reads and %d signals, want one of each", reads, signals)
+	}
+}
+
+// THE ENDING AND THE ANSWER MUST NEVER MISS EACH OTHER (review finding of
+// ALX-2920). The ceiling can fire while the model is still deciding: the park
+// leaves the live set and its ending is recorded for the answer still owed.
+// Written as two steps, an answer arriving between them read neither and
+// answered "nothing is waiting here" — which the kernel repeats to the model as
+// "the command finished or was stopped", a claim about a command that may still
+// run.
+//
+// THE INTERLEAVING IS FORCED, NOT SLEPT FOR. The ending's own verdict
+// computation (the lease's authenticated-completion check) is held open until
+// the answer has read the registry — the exact instant the two-step version was
+// wrong in. There it is ErrRunNotWaiting.
+func TestRequestRunWait_AnswerRacingTheExpiryStillReportsNotStopped(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+			ws, lease, requestID := newParkedStop(t, s, original)
+			inVerdict := make(chan struct{})
+			releaseVerdict := make(chan struct{})
+			var verdicts atomic.Int32
+			completed := lease.attemptCompleted
+			lease.attemptCompleted = func(attempt lifecycle.AttemptID) bool {
+				if verdicts.Add(1) == 1 {
+					close(inVerdict)
+					<-releaseVerdict
+				}
+				return completed(attempt)
+			}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseVerdict) }) }
+			defer release()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				lease.fire(content.TermTimeout)
+			}()
+			<-inVerdict
+
+			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			leaseErr := leaseErrorOf(t, err)
+			s.recorder.assertNoStopDelivery(t)
+			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
+				!leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("%s during the ending = %+v, want an unconfirmed Stop for %q", decision, *leaseErr, original)
+			}
+			sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
+			if !strings.Contains(sentence, "may still be running") || strings.Contains(sentence, "was sent") {
+				t.Fatalf("the answer claims delivery or omits the uncertainty: %q", sentence)
+			}
+			release()
+			<-ended
+		})
+	}
+}
+
+// THE TURN THAT OWNS THE PARK IS THE ONLY PARTY THAT CAN STILL ANSWER IT
+// (review finding of ALX-2920). An ending is kept for the model's next
+// session.wait; when the turn closes instead — the model answers its question
+// and never calls again, or calls only after the ceiling already fired — nobody
+// can ask, and the record would retain the lease for the life of the server.
+func TestParkedRun_TurnEndReleasesTheAnswerItOwes(t *testing.T) {
+	for _, state := range []string{"parked", "expired"} {
+		t.Run(state, func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+			ws, lease, requestID := newParkedStop(t, s, original)
+			control := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
+			if !control.attachRunLease(lease) {
+				t.Fatal("the turn refused its own run lease")
+			}
+			if state == "expired" {
+				lease.fire(content.TermTimeout)
+			}
+
+			h := newGapHandlers(&fakeAgentService{}, nil, nil)
+			h.parked = &ws.parkedRuns
+			rc := gapRunContext()
+			rc.control = control
+			h.terminalize(t.Context(), rc, content.RunCompleted, content.TermCompleted, "", &gapResponder{})
+
+			if runs, expired := len(ws.parkedRuns.runs), len(ws.parkedRuns.expired); runs != 0 || expired != 0 {
+				t.Fatalf("the closed turn kept %d live and %d ended parks", runs, expired)
+			}
+			// A bound that fires after the turn is gone still bounds the
+			// command — it withdraws the request and escalates — and keeps no
+			// verdict for a question nobody can ask.
+			lease.fire(content.TermTimeout)
+			if runs, expired := len(ws.parkedRuns.runs), len(ws.parkedRuns.expired); runs != 0 || expired != 0 {
+				t.Fatalf("a bound after the turn closed kept %d live and %d ended parks", runs, expired)
+			}
+			s.recorder.assertNoStopDelivery(t)
+			// The honest answer is that nocx is not waiting on that id — not a
+			// verdict about the command.
+			if _, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop); !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("an answer after the turn closed = %v, want the honest no-wait answer", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
+	}
+}
+
+// ONE ANSWER, AND ONE TAKER (review finding of ALX-2920). Two continuations —
+// a repeated tool call, or a retry racing the first — must not both read the
+// same ending, and neither may be told the command ended.
+func TestRequestRunWait_ConcurrentAnswersConsumeTheEndingOnce(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	lease.fire(content.TermTimeout)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+			results <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	verdicts, refusals := 0, 0
+	for err := range results {
+		var leaseErr *assistant.RunLeaseError
+		switch {
+		case errors.As(err, &leaseErr):
+			if leaseErr.StopAlreadyEnded || !leaseErr.StopUnconfirmed ||
+				leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("concurrent answer = %+v, want an unconfirmed Stop", *leaseErr)
+			}
+			verdicts++
+		case errors.Is(err, assistant.ErrRunNotWaiting):
+			refusals++
+		default:
+			t.Fatalf("concurrent answer = %v, want a verdict or the honest no-wait answer", err)
+		}
+	}
+	if verdicts != 1 || refusals != 1 {
+		t.Fatalf("answers = %d verdicts and %d refusals, want exactly one of each", verdicts, refusals)
+	}
+	s.recorder.assertNoStopDelivery(t)
+}
+
+// THE TURN CLOSING AND A BOUND FIRING SETTLE IN EITHER ORDER AND BOTH END WITH
+// NOTHING KEPT (review finding of ALX-2920). The ending's decision and the
+// turn's release take different locks if either reads the other's state
+// outside its own, and the losing order leaves an ending behind a turn nobody
+// can ask from. Both orders are run, and the assertion is the same in each:
+// the registry holds nothing for that lease.
+func TestParkedRun_TurnCloseRacingABoundKeepsNothing(t *testing.T) {
+	for i := range 50 {
+		registry := &parkedRunRegistry{}
+		lease := &runLease{}
+		requestID := "run-" + strconv.Itoa(i)
+		registry.put(&parkedRun{requestID: requestID, lease: lease})
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			registry.end(requestID, lease, content.TermTimeout, true)
+		}()
+		go func() {
+			defer wg.Done()
+			registry.releaseLease(lease)
+		}()
+		wg.Wait()
+
+		if runs, expired := len(registry.runs), len(registry.expired); runs != 0 || expired != 0 {
+			t.Fatalf("iteration %d kept %d live and %d ended parks after the turn closed", i, runs, expired)
+		}
 	}
 }

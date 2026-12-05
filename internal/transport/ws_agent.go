@@ -291,6 +291,29 @@ func (c *agentRunControl) detachRunLease(lease *runLease) {
 	c.mu.Unlock()
 }
 
+// releaseParks gives back every park this turn owns: the live handles and the
+// endings they still owe an answer to. A turn that closes — answered,
+// cancelled, failed — cannot ask about the run ids it was given, so an ending
+// kept for its answer would retain that lease for the life of the server while
+// nobody can read it (review finding of ALX-2920). The lease's own wall clock
+// stays armed: the command is still bounded, and the bound still withdraws the
+// request and escalates — what it no longer does is keep a verdict no one can
+// ask for.
+func (c *agentRunControl) releaseParks(registry *parkedRunRegistry) {
+	if registry == nil {
+		return
+	}
+	c.mu.Lock()
+	leases := make([]*runLease, 0, len(c.runLeases))
+	for lease := range c.runLeases {
+		leases = append(leases, lease)
+	}
+	c.mu.Unlock()
+	for _, lease := range leases {
+		registry.releaseLease(lease)
+	}
+}
+
 func (c *agentRunControl) cancelRunLeases(reason content.TerminationReason) bool {
 	c.mu.Lock()
 	leases := make([]*runLease, 0, len(c.runLeases))
@@ -766,6 +789,10 @@ type agentHandlers struct {
 	// today, and why the honest refusal is the product's own outcome rather
 	// than a stub.
 	expansions assistant.ExpansionSource
+	// parked is the server's registry of parked runs. The turn that holds a
+	// park is the only party that can still answer it, so closing the turn
+	// releases every park it owns (run_park.go, review finding of ALX-2920).
+	parked *parkedRunRegistry
 	// workerStore is the worker record a coordinator run may start workers in and ask
 	// about (nocx-dkawo.8). Nil until the composition root wires one, which
 	// is what an unopened content store leaves.
@@ -2611,6 +2638,10 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 		cancelled = c
 		defer releaseTerminal()
 		dropped = rc.control.droppedDeltaCount()
+		// THE TURN THAT CLOSES CANNOT ANSWER A PARK. Every path that closes a
+		// run funnels through here, so this is the one place the parks it still
+		// holds are given back.
+		rc.control.releaseParks(h.parked)
 	}
 	if cancelled {
 		if rc.control.cancelDone != nil {

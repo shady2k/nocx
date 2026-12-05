@@ -190,9 +190,13 @@ type runLease struct {
 	accountingStarted bool
 	firedReason       content.TerminationReason
 	done              bool
-	suspended         bool
-	cancelStarted     bool
-	cancelReason      content.TerminationReason
+	// turnEnded says the turn that owns this run has closed. A park that ends
+	// afterwards owes nobody an answer — the model holding the run id is gone
+	// — so its ending is not kept (run_park.go's finishParkedRunDetailed).
+	turnEnded     bool
+	suspended     bool
+	cancelStarted bool
+	cancelReason  content.TerminationReason
 	// parked is set by the quiet bound and never cleared: it is a fact about
 	// THIS wait, and a resumed wait is a new one. renewals counts how many
 	// times the model answered "keep waiting" on this execution — carried on
@@ -241,6 +245,20 @@ func (l *runLease) boundFired() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.firedReason != ""
+}
+
+// endTurn records that the turn which owns this run has closed, so a park that
+// ends from here on is not kept for an answer nobody can give.
+func (l *runLease) endTurn() {
+	l.mu.Lock()
+	l.turnEnded = true
+	l.mu.Unlock()
+}
+
+func (l *runLease) turnIsOver() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.turnEnded
 }
 
 // takeBack moves a parked lease back under a caller that is waiting again:

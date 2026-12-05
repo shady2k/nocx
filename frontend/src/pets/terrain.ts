@@ -13,9 +13,20 @@
 //     animal's body occupies the space ABOVE it — which belongs to the
 //     previous block, or to nothing at all when the edge is near the top of
 //     the viewport. Without this rule the pet walks off the top of the screen
-//     and the user never sees it again.
+//     and the user never sees it again. And the space above holds the
+//     previous block's last rows, so a ledge is only ground where the body
+//     covers NOTHING DRAWN: `covered` carries the text already painted in
+//     that space, and the usable span is the part of the ledge beside it
+//     (nocx-2aa9o — the animal painted over an assistant block's
+//     `N input · N output · N from cache` footer).
 //   * A ledge needs WIDTH. A two-pixel sliver is a place to stand, not a
 //     place to walk, and a pet that turns round every frame reads as broken.
+
+/** A horizontal span, in viewport coordinates. */
+export interface Span {
+  readonly x0: number
+  readonly x1: number
+}
 
 /** A rectangle offered as possible ground, in viewport coordinates. */
 export interface LedgeCandidate {
@@ -26,6 +37,15 @@ export interface LedgeCandidate {
   readonly right: number
   /** The edge that can be stood on. */
   readonly top: number
+  /** What is DRAWN in the space the body would occupy above `top`.
+   *
+   *  A ledge is not a place to stand where something is already painted: the
+   *  animal is a sprite over a terminal, not a decoration the person may
+   *  lose a line of output to. The caller measures this (it is the one that
+   *  owns the DOM) and this module decides what it means, which is the same
+   *  split every other rule here makes (AD-8). Absent means nothing is
+   *  drawn there. */
+  readonly covered?: readonly Span[]
 }
 
 /** A surface the pet may stand on, in viewport coordinates. */
@@ -86,12 +106,53 @@ export function constrainLedgeToViewport(
 }
 
 /**
+ * The widest span of a surface the animal can stand on without covering what
+ * is drawn above it.
+ *
+ * The body is centred on the standing position and is `petWidth` wide, so a
+ * drawn span at `x0..x1` pushes usable ground to the left of `x0` and to the
+ * right of `x1` by half a body plus `clearance`. Of the spans left over, the
+ * widest wins: one ledge per element keeps its identity stable across a
+ * re-measure, and a walking animal has one place per block rather than two it
+ * could teleport between. Null means every part of the surface is under
+ * something drawn.
+ */
+export function clearSpan(
+  surface: Ledge,
+  covered: readonly Span[],
+  clearance: number,
+): Ledge | null {
+  if (covered.length === 0) return surface
+  const blocked = covered
+    .map((s) => ({ x0: s.x0 - clearance, x1: s.x1 + clearance }))
+    .filter((s) => s.x1 > surface.x0 && s.x0 < surface.x1)
+    .sort((a, b) => a.x0 - b.x0)
+  let best: Span | null = null
+  let cursor = surface.x0
+  const gaps: Span[] = []
+  for (const span of blocked) {
+    gaps.push({ x0: cursor, x1: Math.min(span.x0, surface.x1) })
+    cursor = Math.max(cursor, span.x1)
+    if (cursor >= surface.x1) break
+  }
+  if (cursor < surface.x1) gaps.push({ x0: cursor, x1: surface.x1 })
+  for (const gap of gaps) {
+    if (gap.x1 <= gap.x0) continue
+    if (best === null || gap.x1 - gap.x0 > best.x1 - best.x0) best = gap
+  }
+  if (best === null) return null
+  return { ...surface, x0: best.x0, x1: best.x1 }
+}
+
+/**
  * Turn candidate rectangles into the ledges a pet of this size can use.
  *
  * Returned top-to-bottom, so a caller picking "the ledge below y" can scan
  * forwards and stop at the first hit. Existing block and chip geometry is
- * inset by `inset`; the only additional operation is intersection with the
- * pane's body-safe interval.
+ * inset by `inset`, intersected with the pane's body-safe interval, and
+ * trimmed to the part the body can stand on without covering what is drawn
+ * above it — the last of which is `clearSpan`'s rule, applied here so every
+ * caller gets it whether or not it knows about the last sweep.
  */
 export function deriveTerrain(candidates: readonly LedgeCandidate[], opts: TerrainOpts): Ledge[] {
   const out: Ledge[] = []
@@ -103,10 +164,16 @@ export function deriveTerrain(candidates: readonly LedgeCandidate[], opts: Terra
       x1: c.right - opts.inset,
       y,
     }
-    const ledge = constrainLedgeToViewport(surface, opts.petWidth, opts.viewport.width)
+    const visible = constrainLedgeToViewport(surface, opts.petWidth, opts.viewport.width)
     // Off the top, or below the floor: not reachable at all.
-    if (!isLedgeUsable(ledge, opts.petHeight, opts.viewport.height, opts.minWidth)) continue
-    out.push(ledge)
+    if (!isLedgeUsable(visible, opts.petHeight, opts.viewport.height)) continue
+    // The part of the edge whose body space is clear, if any is. `opts.inset`
+    // is the same gap the animal already keeps from the ends of a ledge, used
+    // here as the gap it keeps from a drawn word.
+    const clear = clearSpan(visible, c.covered ?? [], opts.petWidth / 2 + opts.inset)
+    if (clear === null) continue
+    if (!isLedgeUsable(clear, opts.petHeight, opts.viewport.height, opts.minWidth)) continue
+    out.push(clear)
   }
   out.sort((a, b) => a.y - b.y)
   return out

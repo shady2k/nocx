@@ -17,7 +17,7 @@
  */
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -614,21 +614,30 @@ test.describe('long transcript scroll budget', () => {
 
   test('captures backend and helper goroutine stacks before teardown', async ({ page }) => {
     const endpoint = await backend.start()
-    // A pane, so a helper daemon serves this home: the backend's stacks can
-    // only show it waiting on the helper (nocx-uo8pf).
     await bindEndpoint(page, endpoint)
     await page.goto('/')
     await appReadyForInput(page)
     const readyLogLine = 'msg="nocx-server ready"'
-    const preSignalLog = backend.logTail(40_000)
-    expect(preSignalLog).toContain(readyLogLine)
-
-    await backend.captureGoroutineDump()
+    // Browser startup can push this line out of the bounded diagnostic tail.
+    expect(backend.logTail(Infinity)).toContain(readyLogLine)
+    // Wait for a real helper-backed session to open before signaling the daemon.
+    const wire = await openControlPlane(endpoint.port, endpoint.token)
+    try {
+      await wire.call('open', { kind: 'local', cols: 80, rows: 24 })
+      const staleReport =
+        'nocx-helper crash pid=1 generation=stale\nSIGQUIT: quit\ngoroutine 1 [running]:\n'
+      writeFileSync(backend.helperCrashLogFile, staleReport, { mode: 0o600 })
+      await backend.captureGoroutineDump()
+    } finally {
+      wire.close()
+    }
     expect(backend.goroutineDump).toContain('goroutine ')
     expect(backend.helperGoroutineDump).toContain('SIGQUIT: quit')
     expect(backend.helperGoroutineDump).toContain('goroutine ')
-    expect(backend.logTail(40_000)).toContain(readyLogLine)
-    expect(backend.logTail()).not.toContain('SIGQUIT: quit')
+    expect(backend.helperGoroutineDump).not.toContain('generation=stale')
+    const routineLog = backend.logTail(Infinity)
+    expect(routineLog).toContain(readyLogLine)
+    expect(routineLog).not.toContain('SIGQUIT: quit')
 
     const dump = [
       'SIGQUIT: quit',
@@ -639,9 +648,11 @@ test.describe('long transcript scroll budget', () => {
     expect(preservedLogFile).not.toBe('')
     const preservedLog = readFileSync(preservedLogFile, 'utf8')
     expect(preservedLog).toContain(backend.goroutineDump)
-    expect(readFileSync(backend.preservedHelperLogFile, 'utf8')).toContain(
-      backend.helperGoroutineDump,
-    )
+    const preservedHelperLog = readFileSync(backend.preservedHelperLogFile, 'utf8')
+    expect(preservedHelperLog).toContain('helper log file')
+    expect(preservedHelperLog).not.toContain('SIGQUIT: quit')
+    const preservedHelperCrashLog = backend.preservedHelperCrashLogFile
+    expect(readFileSync(preservedHelperCrashLog, 'utf8')).toEqual(backend.helperGoroutineDump)
 
     const section = formatGoroutineDumpSection(backend.logFile, dump, preservedLogFile)
     expect(section).toContain(`${MAX_GOROUTINE_DUMP_LINES} shown, 1 dropped`)
@@ -649,6 +660,15 @@ test.describe('long transcript scroll budget', () => {
     expect(section).not.toContain(`frame-${MAX_GOROUTINE_DUMP_LINES - 1}`)
     expect(section).toContain(
       `full dump is retained in the preserved backend log artifact: ${preservedLogFile}`,
+    )
+    const helperSection = formatGoroutineDumpSection(
+      'helper daemon',
+      `${backend.helperGoroutineDump.split('\n', 1)[0]}\n${dump}`,
+      preservedHelperCrashLog,
+      'helper',
+    )
+    expect(helperSection).toContain(
+      `full dump is retained in the preserved helper crash report artifact: ${preservedHelperCrashLog}`,
     )
   })
 

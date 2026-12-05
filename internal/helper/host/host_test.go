@@ -553,6 +553,83 @@ func TestEveryRequestLogsItsCorr(t *testing.T) {
 	}
 }
 
+func TestRoutineSessionRequestsUseDebugAndRefusalsStayAtWarn(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		t.Run(level.String(), func(t *testing.T) {
+			var logs bytes.Buffer
+			inR, inW := io.Pipe()
+			outR, outW := io.Pipe()
+			t.Cleanup(func() {
+				_ = inW.Close()
+				_ = outR.Close()
+			})
+			h := host.New(inR, outW, "hash", "inst",
+				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level})))
+			h.Register(answeringService(proto.ServiceSession, proto.OpAck, proto.OpSessions))
+			done := make(chan error, 1)
+			go func() { done <- h.Serve(t.Context()) }()
+			writeFrame(t, inW, proto.TypeHello, mustJSON(proto.Hello{Version: proto.Version, Nonce: "n"}))
+			readSentinel(t, outR)
+			out := startReader(t, outR)
+			if got := readFrame(t, out); got.ty != proto.TypeHelloOK {
+				t.Fatalf("want HelloOK, got %v", got.ty)
+			}
+
+			_, trace := nocxlog.StartSpan(t.Context())
+			ops := []string{proto.OpAck, proto.OpIntent, proto.OpSessions}
+			var id uint64
+			for _, op := range ops {
+				id++
+				req := proto.Request{
+					ID: id, Service: proto.ServiceSession, Op: op,
+					Corr: "corr-" + op, Traceparent: trace.Traceparent(),
+				}
+				writeFrame(t, inW, proto.TypeRequest, mustJSON(req))
+				resp := readResponse(t, out)
+				if resp.ID != req.ID || (resp.Error != nil) != (op == proto.OpIntent) {
+					t.Fatalf("%s: unexpected response %+v", op, resp)
+				}
+			}
+			_ = inW.Close()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+
+			entries := make(map[string]string)
+			var refusal string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				for _, op := range ops {
+					if strings.Contains(line, "msg=request ") && strings.Contains(line, "corr=corr-"+op) {
+						entries[op] = line
+					}
+				}
+				if strings.Contains(line, `msg="helper refused the request"`) {
+					refusal = line
+				}
+			}
+			for _, op := range ops {
+				want := "level=DEBUG"
+				if op == proto.OpSessions {
+					want = "level=INFO"
+				} else if level == slog.LevelInfo {
+					if entries[op] != "" {
+						t.Fatalf("%s appeared at INFO: %s", op, entries[op])
+					}
+					continue
+				}
+				if line := entries[op]; !strings.Contains(line, want) || !strings.Contains(line, "trace_id="+trace.TraceID) {
+					t.Fatalf("%s entry at %s is missing its level or trace: %q", op, level, line)
+				}
+			}
+			for _, want := range []string{"level=WARN", "corr=corr-intent", "trace_id=" + trace.TraceID} {
+				if !strings.Contains(refusal, want) {
+					t.Fatalf("refusal at %s is missing %q: %q", level, want, refusal)
+				}
+			}
+		})
+	}
+}
+
 // TestNoOperationAcceptsArgv is D3 with teeth. An operation whose params carry
 // a list of strings destined for a command line turns this helper into a
 // remote shell, and the closed set of named operations into a fiction. orca

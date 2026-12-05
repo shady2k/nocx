@@ -662,14 +662,16 @@ func (h *Host) request(reqCtx context.Context, entry *pendingRequest, req proto.
 	// observes.
 	reqCtx = nocxlog.ContinueTrace(reqCtx, req.Traceparent)
 	reqCtx, _ = nocxlog.StartSpan(reqCtx)
-	// The entry stays at INFO and keeps its message and its corr: D26 is a
-	// contract about what both sides of the hop write down, and a per-request
-	// line demoted to debug is a contract kept only when somebody remembered
-	// to turn debug on. What the span adds is the exchange around it and an
-	// outcome underneath.
-	lg := nocxlog.NewSlogAdapter(h.log).WithContext(reqCtx).
+	reqCtx = nocxlog.WithLogger(reqCtx, nocxlog.NewSlogAdapter(h.log))
+	lg := nocxlog.From(reqCtx).
 		With("id", req.ID, "corr", req.Corr, "op", req.Service+"."+req.Op)
-	lg.Info("request", "id", req.ID, "service", req.Service, "op", req.Op, "corr", req.Corr) // D26
+	// The session's hot path records routine input and acknowledgments when
+	// debug logging is enabled. D26 keeps correlation on entries and refusals.
+	writeEntry := lg.Info
+	if req.Service == proto.ServiceSession && (req.Op == proto.OpAck || req.Op == proto.OpIntent) {
+		writeEntry = lg.Debug
+	}
+	writeEntry("request", "service", req.Service)
 	started := time.Now()
 	end := func(err error) {
 		ms := time.Since(started).Milliseconds()
@@ -745,7 +747,7 @@ func (h *Host) request(reqCtx context.Context, entry *pendingRequest, req proto.
 		// a request (nocx-n14oo.9): the corr and the trace are what pair this
 		// with the caller's side of a delivery that failed.
 		nocxlog.From(reqCtx).Warn("helper: an answer could not be written; its caller was told nothing",
-			"op", req.Service+"."+req.Op, "id", req.ID)
+			"op", req.Service+"."+req.Op, "id", req.ID, "corr", req.Corr)
 		delivery.Withdrawn = true
 	}
 	// AFTER the write, and that is the whole of this hook's contract

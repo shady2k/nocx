@@ -42,11 +42,13 @@ import {
 } from './pack'
 import {
   DEFAULT_TERRAIN,
+  clearSpan,
   constrainLedgeToViewport,
   deriveTerrain,
   isLedgeUsable,
   type Ledge,
   type LedgeCandidate,
+  type Span,
 } from './terrain'
 import { onPetsSettingsChanged, petHeight, petPack, petsEnabled } from './setting'
 
@@ -96,10 +98,7 @@ export const DEFAULT_LEDGES: readonly LedgeSource[] = [
   { selector: '.pane.active .cmd-block .ui-prompt-context', edge: 'top' },
 ]
 
-/** The active pane's composer, if one is on screen — read only to keep the
- *  synthetic floor below (`_measure`) OUT of it, never added to a ledge
- *  list itself. Spec 2026-09-15 §6/§7: the composer is never a ledge. */
-const COMPOSER_SELECTOR = '.pane.active .nocx-editor'
+const ACTIVE_PANE_SELECTOR = '.pane.active'
 
 export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): PetTiming {
   const clipTiming = (name: string) => {
@@ -134,6 +133,187 @@ export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): Pet
     activity: activity as PetTiming['activity'],
     strides,
   }
+}
+
+/** A rectangle in viewport coordinates. */
+interface Box {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+const UNBOUNDED: Box = {
+  left: -Infinity,
+  right: Infinity,
+  top: -Infinity,
+  bottom: Infinity,
+}
+
+/** The box a text node is actually painted inside: the intersection of every
+ *  ancestor that clips its overflow.
+ *
+ *  A row can be clipped by the box that holds it — a Meta in a narrow panel
+ *  ends at x 153 while the glyph run its `Range` reports reaches x 246. That
+ *  part is not on the screen, so it is not something the animal can cover, and
+ *  leaving it in the account pushes the animal off ground a person can see
+ *  (nocx-2aa9o review). Memoised per element for the call: a sweep measures a
+ *  handful of rows, each climbing the same few ancestors. */
+function clipChain(el: Element | null, cache: Map<Element, Box>): Box {
+  if (el === null) return UNBOUNDED
+  const known = cache.get(el)
+  if (known !== undefined) return known
+  const outer = clipChain(el.parentElement, cache)
+  const style = getComputedStyle(el)
+  let box = outer
+  if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+    const r = el.getBoundingClientRect()
+    box = {
+      left: style.overflowX === 'visible' ? outer.left : Math.max(outer.left, r.left),
+      right: style.overflowX === 'visible' ? outer.right : Math.min(outer.right, r.right),
+      top: style.overflowY === 'visible' ? outer.top : Math.max(outer.top, r.top),
+      bottom: style.overflowY === 'visible' ? outer.bottom : Math.min(outer.bottom, r.bottom),
+    }
+  }
+  cache.set(el, box)
+  return box
+}
+
+/** One measurement in flight: the band the animal's body would occupy above a
+ *  ledge, the host origin every rectangle is expressed against, the spans
+ *  found so far, and the clip boxes already worked out for this pass.
+ *
+ *  The band answers exactly one question: may the animal stand here without
+ *  painting over a word? Only TEXT counts. A rule, a tint or a block's own
+ *  padding is furniture the animal may stand on, and the empty half of a
+ *  block's edge is precisely where it belongs.
+ *
+ *  Measured by RANGE, not by element boxes: a block's rows are `display: block`
+ *  and span the full width, so their rectangles say "covered" all the way
+ *  across a pane whose last line is four characters long — and a rule written
+ *  on those boxes would take the entire transcript away from the animal
+ *  (nocx-2aa9o). */
+interface InkScan {
+  readonly band: { readonly top: number; readonly bottom: number }
+  readonly origin: { readonly x: number; readonly y: number }
+  readonly spans: Span[]
+  readonly clips: Map<Element, Box>
+}
+
+function measureText(node: Text, scan: InkScan): void {
+  if ((node.textContent ?? '').trim() === '') return
+  const parent = node.parentElement
+  if (parent === null || isInvisible(parent)) return
+  const clip = clipChain(parent, scan.clips)
+  const range = document.createRange()
+  range.selectNodeContents(node)
+  for (const r of range.getClientRects()) {
+    if (r.width === 0 || r.height === 0) continue
+    const left = Math.max(r.left, clip.left)
+    const right = Math.min(r.right, clip.right)
+    const top = Math.max(r.top, clip.top)
+    const bottom = Math.min(r.bottom, clip.bottom)
+    if (right <= left || bottom <= top) continue
+    if (bottom - scan.origin.y <= scan.band.top) continue
+    if (top - scan.origin.y >= scan.band.bottom) continue
+    scan.spans.push({ x0: left - scan.origin.x, x1: right - scan.origin.x })
+  }
+}
+
+function isInvisible(el: Element): boolean {
+  const { visibility } = getComputedStyle(el)
+  return visibility === 'hidden' || visibility === 'collapse'
+}
+
+function intersectsBand(rect: DOMRect, scan: InkScan): boolean {
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom - scan.origin.y > scan.band.top &&
+    rect.top - scan.origin.y < scan.band.bottom
+  )
+}
+
+// The scrollback controller inserts elements into a vertical flow stack.
+// The cell metric probe is absolute, and the unused live history box can be
+// display:none. Neither participates in the ordering of the visible entries.
+function flowBox(el: Element): DOMRect | null {
+  if (el.classList.contains('cell-metric-probe')) return null
+  const rect = el.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0 ? rect : null
+}
+
+function inkInStack(stack: Element, scan: InkScan): void {
+  if (stack.matches('.inner-fullscreen-mode:not(.inner-unstructured)')) {
+    // This layout hides the frozen blocks and exposes the running view.
+    for (const row of stack.querySelectorAll(
+      ':scope > .terminal-live-container, :scope > .cmd-header[data-variant="running"]',
+    )) {
+      if (intersectsBand(row.getBoundingClientRect(), scan)) inkInRows(row, scan)
+    }
+    return
+  }
+
+  const rows = stack.children
+  let lo = 0
+  let hi = rows.length
+  const bandTop = scan.band.top + scan.origin.y
+  const bandBottom = scan.band.bottom + scan.origin.y
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    let probe = mid
+    let rect = flowBox(rows[probe])
+    while (rect === null && ++probe < hi) rect = flowBox(rows[probe])
+    if (rect === null || rect.bottom > bandTop) hi = mid
+    else lo = probe + 1
+  }
+  for (let i = lo; i < rows.length; i++) {
+    const rect = flowBox(rows[i])
+    if (rect === null) continue
+    if (rect.top >= bandBottom) break
+    inkInRows(rows[i], scan)
+  }
+}
+
+function inkInRows(el: Element, scan: InkScan): void {
+  if (el.matches('.pane:not(.active)')) return
+  // Only the transcript stack has both a large child list and a guaranteed
+  // vertical order. Its direct children are elements created by the renderer.
+  if (el.classList.contains('scrollback-inner')) {
+    inkInStack(el, scan)
+    return
+  }
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) measureText(node as Text, scan)
+    if (node instanceof Element && intersectsBand(node.getBoundingClientRect(), scan)) {
+      inkInRows(node, scan)
+    }
+  }
+}
+
+/** Walk through the content before a ledge, up to the active pane boundary.
+ *  Within the scrollback stack, preceding entries above the band can be
+ *  skipped together. Siblings elsewhere may be positioned independently. */
+function inkAbove(el: Element, band: InkScan['band'], origin: InkScan['origin']): Span[] {
+  const scan: InkScan = { band, origin, spans: [], clips: new Map() }
+  const pane = el.closest(ACTIVE_PANE_SELECTOR)
+  for (let node: Element | null = el; node !== null && node !== pane; node = node.parentElement) {
+    const inStack = node.parentElement?.classList.contains('scrollback-inner') ?? false
+    for (let sib = node.previousElementSibling; sib !== null; sib = sib.previousElementSibling) {
+      const rect = inStack ? flowBox(sib) : sib.getBoundingClientRect()
+      if (rect === null) continue
+      if (inStack && rect.bottom - origin.y <= band.top) break
+      if (intersectsBand(rect, scan)) inkInRows(sib, scan)
+    }
+  }
+  return scan.spans
+}
+
+/** What `el` drew inside the band, such as the tab strip above its shelf. */
+function inkInside(el: Element, band: InkScan['band'], origin: InkScan['origin']): Span[] {
+  const scan: InkScan = { band, origin, spans: [], clips: new Map() }
+  inkInRows(el, scan)
+  return scan.spans
 }
 
 export interface PetOverlayOpts {
@@ -193,7 +373,7 @@ export class PetOverlay {
   private _loadToken = 0
   private _pet: Pet
   private _terrain: Ledge[] = []
-  private _floor: Ledge = { id: 'floor', x0: 0, x1: 0, y: 0 }
+  private _floor: Ledge | null = null
   private _clip = ''
   private _doing = ''
   private _behaviorGeneration = 0
@@ -221,7 +401,13 @@ export class PetOverlay {
    *  on its own each frame. One getBoundingClientRect is nothing; sweeping
    *  every block and chip of a long scrollback sixty times a second is the
    *  layout thrash this module is arranged to avoid. */
-  private _standingOn: { id: string; el: HTMLElement; source: LedgeSource } | null = null
+  private _standingOn: {
+    id: string
+    el: HTMLElement
+    source: LedgeSource
+    /** What is drawn in the body space above this edge, from the last sweep. */
+    covered: readonly Span[]
+  } | null = null
   private _stale = true
   private _viewport = { width: 0, height: 0 }
   private _disposed = false
@@ -334,8 +520,10 @@ export class PetOverlay {
       // about to be replaced — and the animal arrived knowing nothing about
       // the build it was supposed to be watching.
       const heard = this._pet
+      const floor = this._floor
+      const x = floor === null ? this._viewport.width / 2 : (floor.x0 + floor.x1) / 2
       this._pet = {
-        ...newPet((this._floor.x0 + this._floor.x1) / 2, -this._height),
+        ...newPet(x, -this._height),
         mood: heard.mood,
         moodHold: heard.moodHold,
         attending: heard.attending,
@@ -563,11 +751,14 @@ export class PetOverlay {
     this._hostLeft = host.left
     this._hostTop = host.top
     const candidates: LedgeCandidate[] = []
+    /** The shelf the animal may fall back to when the sill has no room: the
+     *  tab strip, whose own usable span the sweep works out below. */
+    let stripId: string | null = null
     this._standingOn = null
     for (const source of this._opts.ledges ?? DEFAULT_LEDGES) {
       for (const el of this._ledgesOf(source)) {
         const r = el.getBoundingClientRect()
-        if (r.width === 0 && r.height === 0) continue
+        if ((r.width === 0 && r.height === 0) || isInvisible(el)) continue
         // Minted here rather than read off the element: the pet needs an
         // identity that is stable across a re-measure and unique within the
         // window, and neither blocks nor tabs carry one.
@@ -578,13 +769,24 @@ export class PetOverlay {
         // teleported onto it instead of falling. An identity that is reused
         // is worse than no identity at all.
         const id = `l:${(el.dataset.petLedge ??= String(++this._nextLedgeId))}`
-        if (id === this._pet.ledgeId) this._standingOn = { id, el, source }
-        candidates.push({
+        const edge = (source.edge === 'top' ? r.top : r.bottom) - host.top
+        const band = { top: edge - this._height, bottom: edge }
+        const origin = { x: host.left, y: host.top }
+        const candidate: LedgeCandidate = {
           id,
           left: r.left - host.left,
           right: r.right - host.left,
-          top: (source.edge === 'top' ? r.top : r.bottom) - host.top,
-        })
+          top: edge,
+          // The body occupies the space ABOVE the edge; a ledge is stood
+          // UNDER by the tab strip, whose own rows are then what is above.
+          covered:
+            source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin),
+        }
+        if (source.edge === 'bottom') stripId = id
+        if (id === this._pet.ledgeId) {
+          this._standingOn = { id, el, source, covered: candidate.covered ?? [] }
+        }
+        candidates.push(candidate)
       }
     }
     const viewport = { width: host.width, height: host.height }
@@ -608,20 +810,47 @@ export class PetOverlay {
     // its own edge — `DEFAULT_TERRAIN.inset` is the same clearance a real
     // ledge already keeps from its ends, used here as the gap from the
     // composer's hairline.
-    const composer = this._blocks.querySelector<HTMLElement>(COMPOSER_SELECTOR)
-    let floorY = host.height
+    const pane = this._blocks.matches(ACTIVE_PANE_SELECTOR)
+      ? this._blocks
+      : this._blocks.querySelector(ACTIVE_PANE_SELECTOR)
+    const composer = pane?.querySelector('.nocx-editor')
+    let floorCandidateY = host.height
     if (composer) {
       const r = composer.getBoundingClientRect()
       if (r.width > 0 && r.height > 0) {
-        floorY = Math.min(floorY, r.top - host.top - DEFAULT_TERRAIN.inset)
+        floorCandidateY = Math.min(floorCandidateY, r.top - host.top - DEFAULT_TERRAIN.inset)
       }
     }
-    this._floor = {
-      id: 'floor',
+    const floorY = Math.max(0, floorCandidateY)
+    // The floor is ground too, so it carries the same promise: the animal
+    // stands where its body covers nothing the terminal drew. What is over the
+    // sill is the TRANSCRIPT — the row this bug is about sits in that band,
+    // one scroller above the composer — so the band is read from what is
+    // painted before the sill's own surface, never from the composer's own
+    // content (nocx-2aa9o review).
+    const sill: Ledge = {
+      id: FLOOR_ID,
       x0: 8 + halfBody,
       x1: Math.max(8 + halfBody, host.width - 8 - halfBody),
-      y: Math.max(0, floorY),
+      y: floorY,
     }
+    const origin = { x: host.left, y: host.top }
+    const sillBand = { top: sill.y - this._height, bottom: sill.y }
+    // The active transcript is the source of the ink above the composer.
+    // Window-level siblings (such as toasts) have their own layout and layer.
+    const covered = inkInside(pane ?? this._blocks, sillBand, origin)
+    const clear = clearSpan(sill, covered, halfBody + DEFAULT_TERRAIN.inset)
+    const shelf = this._terrain.find((ledge) => ledge.id === stripId)
+    const fallback = shelf ?? this._terrain.filter((ledge) => ledge.y <= sill.y).pop()
+    this._floor =
+      clear !== null && isLedgeUsable(clear, this._height, viewport.height)
+        ? clear
+        : fallback
+          ? { ...fallback, id: FLOOR_ID }
+          : null
+    // If every surface is occupied, keep the transcript readable until a
+    // resize or scroll opens up enough room for the pet again.
+    this._world.hidden = this._floor === null
     this._stale = false
   }
 
@@ -635,7 +864,7 @@ export class PetOverlay {
     }
     const r = held.el.getBoundingClientRect()
     const y = (held.source.edge === 'top' ? r.top : r.bottom) - this._hostTop
-    const surface = constrainLedgeToViewport(
+    const visible = constrainLedgeToViewport(
       {
         id: held.id,
         x0: r.left - this._hostLeft + DEFAULT_TERRAIN.inset,
@@ -645,13 +874,17 @@ export class PetOverlay {
       this._width,
       this._viewport.width,
     )
-    if (!isLedgeUsable(surface, this._height, this._viewport.height, DEFAULT_TERRAIN.minWidth)) {
+    const clear = clearSpan(visible, held.covered, this._width / 2 + DEFAULT_TERRAIN.inset)
+    if (
+      clear === null ||
+      !isLedgeUsable(clear, this._height, this._viewport.height, DEFAULT_TERRAIN.minWidth)
+    ) {
       this._terrain = this._terrain.filter((l) => l.id !== held.id)
       this._standingOn = null
       this._stale = true
       return
     }
-    this._terrain = this._terrain.map((l) => (l.id === held.id ? surface : l))
+    this._terrain = this._terrain.map((l) => (l.id === held.id ? clear : l))
   }
 
   // ── the clock ────────────────────────────────────────────────────────────
@@ -674,6 +907,11 @@ export class PetOverlay {
         this._lastSweep = t
         this._measure()
       }
+      const floor = this._floor
+      if (floor === null) {
+        this._handle = this._raf(frame)
+        return
+      }
       this._updateMetrics()
       // The selection is a fact about the DOM, so the pure step cannot ask for
       // it; the overlay reads it here rather than on every pointermove, which
@@ -687,7 +925,7 @@ export class PetOverlay {
         this._pet,
         {
           terrain: this._terrain,
-          floor: this._floor,
+          floor,
           petHeight: this._height,
           petScale: this._scale,
           timing: this._timing,

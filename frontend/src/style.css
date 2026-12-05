@@ -135,6 +135,7 @@
 /* ── App body row: strip | panes | sidebar | activity bar ─────────────── */
 
 #body {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
@@ -185,6 +186,14 @@
 #sidebar > .ui-sidebar-view {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+#sidebar[data-inspector-overlay] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--activity-bar-width);
+  max-inline-size: calc(100% - var(--activity-bar-width));
+  z-index: 2;
 }
 
 #sidebar.collapsed {

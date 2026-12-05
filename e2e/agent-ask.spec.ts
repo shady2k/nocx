@@ -404,6 +404,19 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
     await expect(answerBlock).toHaveAttribute('data-outcome', 'success', {
       timeout: 15_000,
     })
+    const step = answerBlock.locator('[data-block-kind="tool"][data-tool="session.read"]')
+    await expect(step).toHaveAttribute('data-tool-outcome', 'success')
+    const detail = page.locator('#sidebar')
+    const trigger = step.getByRole('button', { name: /session\.read/ })
+    await trigger.click()
+    await expect(detail.getByRole('heading', { name: /session\.read/ })).toBeVisible()
+    await expect(detail.locator('.ui-code-block').last()).toContainText(markerA)
+    await page.setViewportSize({ width: 440, height: 800 })
+    await expect(detail).toHaveAttribute('data-inspector-overlay', '')
+    await expect(detail.locator('.ui-code-block').last()).toContainText(markerA)
+    await trigger.press('Escape')
+    await expect(detail.getByRole('heading', { name: /session\.read/ })).toHaveCount(0)
+    await expect(trigger).toBeFocused()
     // Answer-block identity: the question's block is the agent's answer
     // block (header = question, [data-answer-body] output, success outcome),
     // not a shell command block — its body carries no shell error. The

@@ -20,6 +20,13 @@ import type { Dispatcher } from './dispatcher'
 import type { AgentRunRequest } from './generated/agent.runRequest'
 import type { AgentRunResolved } from './generated/agent.runResolved'
 
+/** The Ask action a run request belongs to (contracts/agent.runRequest): the
+ *  three ids the backend's recorded attempt carries. It addresses the STEP a
+ *  command's block may be seated in — never the request itself, which the
+ *  broker's requestId addresses, and never execution, which the sessionId
+ *  addresses. */
+export type RunRequestOrigin = NonNullable<AgentRunRequest['origin']>
+
 /** The renderer-side clamp on one run resolution's output text (the Go
  *  transport's maxRunOutputWindowChars is the same bound, stated on its
  *  side of the wire): the model reads this much output per command, and the
@@ -60,6 +67,9 @@ export interface RunCommandContent {
     command: string,
     requestId: string,
     signal?: AbortSignal,
+    /** The Ask action that asked, as the wire stated it; null for a request
+     *  genuinely bound to no Ask action. */
+    origin?: RunRequestOrigin | null,
   ): Promise<AgentRunCompletion>
 }
 
@@ -81,7 +91,7 @@ export function mountRunCommandHandler(
   })
   const unsubscribeRequest = dispatcher.subscribe('agent.runRequest', (params) => {
     const p = params as AgentRunRequest
-    if (!p || !p.requestId || !p.sessionId || !p.command) return
+    if (!p || !p.requestId || !p.sessionId || !p.command || active.has(p.requestId)) return
     const controller = new AbortController()
     active.set(p.requestId, controller)
     void answerRun(dispatcher, findContent, p, controller, cancelled, active)
@@ -118,7 +128,12 @@ async function answerRun(
       }
       return
     }
-    const run = await content.submitAgentCommand(p.command, p.requestId, controller.signal)
+    const run = await content.submitAgentCommand(
+      p.command,
+      p.requestId,
+      controller.signal,
+      p.origin,
+    )
     if (isCancelled()) return
     resolve(dispatcher, {
       requestId: p.requestId,

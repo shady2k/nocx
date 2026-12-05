@@ -283,7 +283,7 @@ func TestAgentAsk_MissingGrantedItemTerminalizesWithReason(t *testing.T) {
 		t.Fatalf("ask: %+v", errObj)
 	}
 
-	readNotification(t, h.conn, "agent.runToolCall", 15*time.Second)
+	readToolCallPhase(t, h.conn, "started", 15*time.Second)
 	raw := readNotification(t, h.conn, "agent.runState", 15*time.Second)
 	var state struct {
 		State string `json:"state"`

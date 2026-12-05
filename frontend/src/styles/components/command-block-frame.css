@@ -89,7 +89,18 @@
 }
 
 .cmd-block[data-block-kind='tool'] .cmd-header {
-  padding-bottom: 2px;
+  padding-block: 2px;
+  align-items: center;
+}
+
+.cmd-block[data-block-kind='tool'] .cmd-header-meta {
+  display: none;
+}
+
+.cmd-block[data-block-kind='tool'] :is(.cmd-step-title, .cmd-header > .cmd-header-text) {
+  grid-column: 1;
+  grid-row: 1;
+  min-inline-size: 0;
 }
 
 .cmd-block[data-block-kind='tool'] .cmd-header-text {
@@ -112,6 +123,23 @@
   gap: var(--space-2);
   min-width: 0;
   line-height: var(--terminal-ui-line-height);
+}
+
+.cmd-tool-preview {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-tool-preview::before {
+  content: '→ ';
+}
+
+.cmd-tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .cmd-header[data-header-progress] .cmd-header-right {

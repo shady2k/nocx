@@ -344,7 +344,7 @@ func TestLifecycleLedger_RunningBlockReadKeepsAttemptIDThroughCompletion(t *test
 	promptID := submitted.ID
 	// A tool notification proves the subprocess received and parsed the prompt.
 
-	firstCall := readNotification(t, h.conn, "agent.runToolCall", 10*time.Second)
+	firstCall := readToolCallPhase(t, h.conn, "started", 10*time.Second)
 	var first struct {
 		Tool string `json:"tool"`
 		Args struct {
@@ -378,7 +378,7 @@ func TestLifecycleLedger_RunningBlockReadKeepsAttemptIDThroughCompletion(t *test
 	recordRowsBody(t, h.db, submitted.ID, "artifact-block-read", "finished block output")
 	h.release()
 
-	secondCall := readNotification(t, h.conn, "agent.runToolCall", 10*time.Second)
+	secondCall := readToolCallPhase(t, h.conn, "started", 10*time.Second)
 	var second struct {
 		Tool string `json:"tool"`
 		Args struct {
@@ -393,7 +393,7 @@ func TestLifecycleLedger_RunningBlockReadKeepsAttemptIDThroughCompletion(t *test
 		t.Fatalf("second session.read = %+v, want no model session id and the same prompt id %q", second, promptID)
 	}
 
-	thirdCall := readNotification(t, h.conn, "agent.runToolCall", 10*time.Second)
+	thirdCall := readToolCallPhase(t, h.conn, "started", 10*time.Second)
 	var third struct {
 		Tool string `json:"tool"`
 		Args struct {

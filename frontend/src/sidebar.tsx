@@ -55,6 +55,9 @@ import {
 } from './sidebar-width'
 import { createAppVisibility, type AppVisibility } from './app-visible'
 import { t, tPlural } from './i18n/locale-model'
+import type { StepInspection } from './scrollback/step-inspection'
+import { StepInspector } from './step-inspector'
+import { hasOpenOverlays } from './ui/overlay/stack'
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -213,6 +216,8 @@ export interface SidebarPersistence {
 /** Handle returned by mountSidebar. */
 export interface SidebarHandle {
   destroy(): void
+  inspectStep(this: void, step: StepInspection): void
+  clearInspection(removed?: readonly HTMLElement[]): void
   /** Reveal-or-focus a view from outside the sidebar (keybinding): expands
    *  the panel on the view when it is hidden, focuses the view's
    *  activity-bar button when it is already on screen. */
@@ -259,6 +264,8 @@ function applyablePanel(
 }
 
 interface PanelRootProps {
+  inspection: () => StepInspection | null
+  closeInspection: () => boolean
   state: AppState
   views: readonly SidebarViewDescriptor[]
   getActivePortsPaneId: () => string | null
@@ -287,7 +294,7 @@ function PanelRoot(props: PanelRootProps) {
   })
 
   return (
-    <Show when={activeDesc()}>
+    <Show when={activeDesc() || props.inspection()}>
       {/* The handle is the flex row's LEADING slot (see #sidebar in
           style.css): a real flex item, never an overlay, so it can neither
           cover the view's scrollbar nor be covered by it. First in the DOM
@@ -308,13 +315,25 @@ function PanelRoot(props: PanelRootProps) {
           onDragStateChange={(dragging) => props.resize!.setDragging(dragging)}
         />
       </Show>
-      <ActiveView
-        desc={activeDesc()!}
-        appVisible={props.appVisibility.visible}
-        collapsed={() => props.state.sidebar.collapsed}
-        getActivePortsPaneId={props.getActivePortsPaneId}
-        getActiveOrigin={props.getActiveOrigin}
-      />
+      <Show
+        when={props.inspection()}
+        keyed
+        fallback={
+          <Show when={activeDesc()}>
+            {(desc) => (
+              <ActiveView
+                desc={desc()}
+                appVisible={props.appVisibility.visible}
+                collapsed={() => props.state.sidebar.collapsed}
+                getActivePortsPaneId={props.getActivePortsPaneId}
+                getActiveOrigin={props.getActiveOrigin}
+              />
+            )}
+          </Show>
+        }
+      >
+        {(step) => <StepInspector step={step} close={props.closeInspection} />}
+      </Show>
     </Show>
   )
 }
@@ -368,6 +387,8 @@ function ActiveView(props: {
 // ── Activity bar component ─────────────────────────────────────────────────
 
 interface SidebarSolidProps {
+  inspection: () => StepInspection | null
+  closeInspection: (restoreFocus?: boolean) => boolean
   bar: HTMLElement
   panel: HTMLElement
   views: readonly SidebarViewDescriptor[]
@@ -396,7 +417,9 @@ function SidebarSolid(props: SidebarSolidProps) {
 
   // Panel is effectively collapsed when the store says collapsed or there is
   // no matching view descriptor (e.g. zero views registered or an orphan id).
-  const effectivelyCollapsed = createMemo(() => props.state.sidebar.collapsed || !activeDesc())
+  const effectivelyCollapsed = createMemo(
+    () => !props.inspection() && (props.state.sidebar.collapsed || !activeDesc()),
+  )
 
   // ── Which button gets tabindex="0"? ──────────────────────────────────
   // Active view's button when one is active; otherwise the first button in
@@ -435,11 +458,33 @@ function SidebarSolid(props: SidebarSolidProps) {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'b') {
         e.preventDefault()
-        togglePanel()
+        if (!props.closeInspection(true)) togglePanel()
+        return
       }
     }
+    const escapeInspector = (e: KeyboardEvent): void => {
+      const step = props.inspection()
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        !step ||
+        !(e.target instanceof Node)
+      )
+        return
+      if (!props.panel.contains(e.target) && !step.trigger.contains(e.target)) return
+      if (hasOpenOverlays() || document.querySelector('dialog[open], .ui-context-menu')) return
+      e.preventDefault()
+      props.closeInspection(true)
+    }
     document.addEventListener('keydown', handler)
-    onCleanup(() => document.removeEventListener('keydown', handler))
+    // The terminal also handles Escape on document. Claim an inspector
+    // gesture before that listener can spend it on stopping a live turn.
+    document.addEventListener('keydown', escapeInspector, true)
+    onCleanup(() => {
+      document.removeEventListener('keydown', handler)
+      document.removeEventListener('keydown', escapeInspector, true)
+    })
   })
 
   // ── The panel follows the TAB that is in front (nocx-ouru5.1.18) ─────
@@ -538,6 +583,10 @@ function SidebarSolid(props: SidebarSolidProps) {
   // ── View click handler ─────────────────────────────────────────────────
   const handleViewClick = (view: SidebarViewDescriptor) => {
     props.focusReturn.anchor = view.id
+    if (props.closeInspection()) {
+      props.storeActions.setPanel(view.id, false)
+      return
+    }
     const { collapsed } = props.state.sidebar
     if (collapsed) {
       // ONE CHANGE, ONE WRITE. Showing a view and expanding the rail is one
@@ -727,6 +776,52 @@ export function mountSidebar(
   const activeOrigin = getActiveOrigin ?? (() => null)
 
   const [state, storeActions] = createAppStore()
+  const [inspection, setInspection] = createSignal<StepInspection | null>(null)
+  const showInspection = (next: StepInspection | null): void => {
+    const source = next ?? untrack(inspection)
+    const change = (): void => {
+      untrack(inspection)?.trigger.setAttribute('aria-expanded', 'false')
+      setInspection(next)
+      next?.trigger.setAttribute('aria-expanded', 'true')
+      updateInspectorLayout()
+    }
+    if (source?.trigger.isConnected && source.holdReaderPlace) source.holdReaderPlace(change)
+    else change()
+  }
+  const closeInspection = (restoreFocus = false): boolean => {
+    const step = inspection()
+    if (!step) return false
+    showInspection(null)
+    if (restoreFocus && step.trigger.isConnected) step.trigger.focus({ preventScroll: true })
+    return true
+  }
+  const clearInspection = (removed?: readonly HTMLElement[]): void => {
+    const step = inspection()
+    if (!step) return
+    if (
+      !removed ||
+      removed.some((element) => element.contains(step.owner) || element.contains(step.trigger))
+    ) {
+      closeInspection()
+    }
+  }
+  const inspectStep = (step: StepInspection): void => {
+    if (inspection()?.trigger === step.trigger) return
+    showInspection(step)
+  }
+
+  const updateInspectorLayout = (): void => {
+    const available = panel.parentElement?.clientWidth ?? 0
+    const minimum = (resize?.width ?? panel.offsetWidth) + bar.offsetWidth + SIDEBAR_WIDTH_MIN
+    panel.toggleAttribute(
+      'data-inspector-overlay',
+      untrack(inspection) !== null && available > 0 && available < minimum,
+    )
+  }
+  const layoutObserver =
+    typeof ResizeObserver === 'function' ? new ResizeObserver(updateInspectorLayout) : null
+  if (layoutObserver && panel.parentElement) layoutObserver.observe(panel.parentElement)
+  const unsubscribeWidth = resize?.subscribe(() => updateInspectorLayout())
 
   // ── The state the panel starts in ────────────────────────────────────
   // A shell with no persistence (dev-web, a test) starts expanded on the
@@ -765,6 +860,8 @@ export function mountSidebar(
         storeActions={storeActions}
         panelState={panelState}
         focusReturn={focusReturn}
+        inspection={inspection}
+        closeInspection={closeInspection}
       />
     ),
     bar,
@@ -778,6 +875,8 @@ export function mountSidebar(
         appVisibility={appVisibility}
         getActiveOrigin={activeOrigin}
         resize={resize}
+        inspection={inspection}
+        closeInspection={() => closeInspection(true)}
       />
     ),
     panel,
@@ -789,6 +888,10 @@ export function mountSidebar(
    *  view that is not registered would orphan the panel. */
   const revealView = (viewId: string): void => {
     if (!views.some((v) => v.id === viewId)) return
+    if (closeInspection()) {
+      storeActions.setPanel(viewId, false)
+      return
+    }
     const { collapsed, activeViewId } = state.sidebar
     if (activeViewId === viewId && !collapsed) {
       const btn = bar.querySelector<HTMLElement>(`button[data-view="${viewId}"]`)
@@ -805,6 +908,7 @@ export function mountSidebar(
    *  with no panel at all. Applied, never written: this is the tab's state
    *  arriving, and the persist effect above is for what the person does. */
   const showPanel = (next: SidebarPanel | null): void => {
+    closeInspection()
     const panel = applyablePanel(next, views, firstViewId)
     // A tab switch is not a click: whatever a previous icon click asked the
     // keyboard to return to, this collapse must not take the keyboard away
@@ -816,11 +920,16 @@ export function mountSidebar(
 
   return {
     destroy() {
+      closeInspection()
+      layoutObserver?.disconnect()
+      unsubscribeWidth?.()
       appVisibility.destroy()
       destroyBar()
       destroyPanel()
     },
     revealView,
     showPanel,
+    inspectStep,
+    clearInspection,
   }
 }

@@ -163,6 +163,13 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: 'observe',
         resource: { kind: 'path', id: '/repo/a.txt' },
         opensBlock: false,
+        summary: {
+          outcome: 'success',
+          startedAt: null,
+          durationMs: null,
+          preview: 'saved',
+          truncated: null,
+        },
       },
       // The prose between the calls is a `text` child in the tree; the
       // store holds it and the restore seats it by its own body.
@@ -176,6 +183,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'act-1',
@@ -187,6 +195,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: 'mutate-destructive',
         resource: null,
         opensBlock: true,
+        summary: null,
       },
       {
         entryId: 'cmd-1',
@@ -198,6 +207,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'txt-2',
@@ -209,6 +219,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
     ]
     const restored = draw(
@@ -262,6 +273,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
           effect: null,
           resource: null,
           opensBlock: false,
+          summary: null,
         },
       ],
       // The command's own body: a VT grid, which restoredBlock renders as
@@ -315,6 +327,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
       effect: null,
       resource: null,
       opensBlock: false,
+      summary: null,
     })
     // THE PAGE COMES THROUGH THE REAL MAPPING, and that is the whole
     // difference between this test and a test of its own fixture. `block()`
@@ -397,6 +410,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'say-1',
@@ -408,6 +422,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'txt-2',
@@ -419,6 +434,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
     ]
     const restored = draw(

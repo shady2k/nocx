@@ -21,6 +21,7 @@ import {
 } from './blocks'
 import { createAnswerBody } from './answer-body'
 import type { CommandAuthor } from '../command-ledger'
+import type { AgentToolSummary } from '../generated/ledger.get'
 import type { CommandSnapshotStore } from '../command-snapshot'
 import { attrsToStyle, type TerminalSnapshot } from './serializer'
 import { runsFromSGR } from './sgr-read'
@@ -230,6 +231,7 @@ export interface RestoredCause {
   effect?: string | null
   resource?: { kind: string; id: string } | null
   opensBlock?: boolean
+  summary?: AgentToolSummary | null
 }
 
 /**

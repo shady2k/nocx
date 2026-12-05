@@ -92,7 +92,7 @@ func TestAssistantToolsSpawnThreeWorkersReadTheirHoldingsAndCloseThem(t *testing
 		AttemptLedger: w.db.Ledger(),
 		KnownMaterial: noKnownMaterial{},
 		Workers:       workerRecordForTools{w.record}, WorkerEnvironment: env,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

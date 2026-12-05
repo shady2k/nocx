@@ -13,6 +13,8 @@ import {
 } from './sidebar'
 import { createSidebarWidthController } from './sidebar-width'
 import type { Component } from 'solid-js'
+import { stepTrigger } from './scrollback/step-inspection'
+import type { ToolResult } from './restore-client'
 
 // VS Code-style shell sidebar: zones for views (top) and actions (bottom).
 // Views toggle the panel and switch content; actions never touch the panel.
@@ -911,5 +913,87 @@ describe('the filter slot', () => {
     const { bar, panel } = mount()
     mountSidebar(bar, panel, TWO_VIEWS, [])
     expect(panel.querySelector('.ui-sidebar-view__actions')).toBeNull()
+  })
+})
+
+describe('step inspector in the existing panel', () => {
+  it.each([null, { view: 'alpha', collapsed: true }, { view: 'beta', collapsed: false }])(
+    'closes on the first Ctrl+B and restores %j',
+    (ordinary) => {
+      const { bar, panel } = mount()
+      const save = vi.fn()
+      const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [], { panel: ordinary, save })
+      const owner = document.body.appendChild(document.createElement('div'))
+      const trigger = stepTrigger(
+        { kind: 'thinking', title: 'Step A', owner, facts: () => ({ body: 'full thinking' }) },
+        sidebar.inspectStep,
+      )
+      owner.appendChild(trigger)
+      try {
+        trigger.click()
+        expect(panelTitle(panel)).toBe('Step A')
+        expect(panel.classList.contains('collapsed')).toBe(false)
+        pressToggleKey()
+        expect(panelTitle(panel)).not.toBe('Step A')
+        expect(panel.classList.contains('collapsed')).toBe(ordinary?.collapsed ?? true)
+        expect(document.activeElement).toBe(trigger)
+        expect(save).not.toHaveBeenCalled()
+        pressToggleKey()
+        expect(save).toHaveBeenCalledTimes(1)
+      } finally {
+        sidebar.destroy()
+        owner.remove()
+        panel.remove()
+        bar.remove()
+      }
+    },
+  )
+
+  it('keeps the newly selected step when the previous read finishes and reveals the remembered view', async () => {
+    const { bar, panel } = mount()
+    const save = vi.fn()
+    const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [], {
+      panel: { view: 'alpha', collapsed: false },
+      save,
+    })
+    const owner = document.body.appendChild(document.createElement('div'))
+    let resolveA!: (result: ToolResult) => void
+    const pending = new Promise<ToolResult>((resolve) => {
+      resolveA = resolve
+    })
+    const firstRead = vi.fn(() => pending)
+    const first = stepTrigger(
+      { kind: 'tool', title: 'Step A', owner, facts: () => ({}), read: firstRead },
+      sidebar.inspectStep,
+    )
+    const second = stepTrigger(
+      { kind: 'thinking', title: 'Step B', owner, facts: () => ({ body: 'second body' }) },
+      sidebar.inspectStep,
+    )
+    owner.append(first, second)
+    try {
+      first.click()
+      await vi.waitFor(() => expect(firstRead).toHaveBeenCalledOnce())
+      second.click()
+      resolveA({ kind: 'text', body: 'first body', truncated: null })
+      await pending
+      expect(panelTitle(panel)).toBe('Step B')
+      expect(panel.textContent).toContain('second body')
+      expect(panel.textContent).not.toContain('first body')
+      expect(save).not.toHaveBeenCalled()
+      viewBtn(bar, 'alpha').click()
+      expect(panelTitle(panel)).toBe('Alpha')
+      expect(panel.classList.contains('collapsed')).toBe(false)
+      expect(save).not.toHaveBeenCalled()
+      first.click()
+      sidebar.revealView('beta')
+      expect(panelTitle(panel)).toBe('Beta')
+      expect(save).toHaveBeenCalledExactlyOnceWith({ view: 'beta', collapsed: false })
+    } finally {
+      sidebar.destroy()
+      owner.remove()
+      panel.remove()
+      bar.remove()
+    }
   })
 })

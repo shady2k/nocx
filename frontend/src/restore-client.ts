@@ -267,42 +267,28 @@ export async function blocksForPane(client: WSClient, paneId: string): Promise<R
     .reverse()
 }
 
-/**
- * ONE entry's artifact of a given media type, or null when there is none.
- *
- * Two round trips, always the same two: `ledger.get` for the entry (which
- * lists its artifacts) and `ledger.artifact` for the bytes. The media type is
- * the ONLY thing that varies between the two callers below, which is exactly
- * why they share this and do not each own a fetch: a second path would agree
- * with this one until the day the artifact list changed shape.
- *
- * NULL IS TWO DIFFERENT FACTS: retention evicted the artifact, or the store
- * could not be reached. They are collapsed here on purpose — every caller
- * has to say the same thing for both ("this is not here"), and a caller that
- * could tell them apart would still have nothing different to do. The one
- * read for which that is NOT true — a live block's stored rows, where
- * "nothing is kept" and "it could not be read" are different sentences —
- * does not come through here (`blockRowsForEntry` below).
- */
-interface FetchedArtifact {
-  readonly metadata: LedgerGet['artifacts'][number]
-  readonly body: string
-}
+type ArtifactMetadata = LedgerGet['artifacts'][number]
 
+/** The shared metadata/body read. The caller chooses the relevant artifact
+ * and how its surface presents a failed read. */
 async function readArtifact(
   client: WSClient,
   entryId: string,
-  mediaType: string,
-): Promise<FetchedArtifact | null> {
-  try {
-    const entry = await client.call<LedgerGet>('ledger.get', { id: entryId })
-    const metadata = entry.artifacts.find((a) => a.mediaType === mediaType)
-    if (!metadata) return null
-    const artifact = await client.call<LedgerArtifact>('ledger.artifact', { id: metadata.id })
-    return { metadata, body: artifact.body }
-  } catch {
-    return null
-  }
+  select: (artifacts: ArtifactMetadata[]) => ArtifactMetadata | undefined,
+): Promise<{ metadata: ArtifactMetadata; artifact: LedgerArtifact | null } | null> {
+  const entry = await client.call<LedgerGet>('ledger.get', { id: entryId })
+  const metadata = select(entry.artifacts)
+  if (!metadata) return null
+  const payload = metadata.payload
+  if (
+    payload &&
+    'evicted' in payload &&
+    typeof payload.evicted === 'object' &&
+    payload.evicted !== null
+  )
+    return { metadata, artifact: null }
+  const artifact = await client.call<LedgerArtifact>('ledger.artifact', { id: metadata.id })
+  return { metadata, artifact }
 }
 
 async function artifactBody(
@@ -310,7 +296,14 @@ async function artifactBody(
   entryId: string,
   mediaType: string,
 ): Promise<string | null> {
-  return (await readArtifact(client, entryId, mediaType))?.body ?? null
+  try {
+    const result = await readArtifact(client, entryId, (artifacts) =>
+      artifacts.find((artifact) => artifact.mediaType === mediaType),
+    )
+    return result?.artifact?.body ?? null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -483,26 +476,56 @@ async function readRowsFromMetadata(
  * Null is rendered as "the output is not here", never as an empty block that
  * reads as a command which printed nothing.
  */
-/**
- * WHAT ONE TOOL CALL RETURNED, from the action entry the call was recorded
- * under (nocx-hp8p2.13).
- *
- * agent.runToolCall carries the arguments and deliberately not the result,
- * naming actionEntryId as "the handle a later 'show me what it returned'
- * reaches through, rather than a second copy of the bytes". This is that
- * reach, and it is the SAME two round trips a block's own body takes — one
- * fetch, one owner, whatever kind of entry is being read.
- *
- * The body is text/plain because an action's body is text the tool produced,
- * never terminal cells. Null is "the record does not have it", which
- * collapses retention, eviction and an unreachable store for the reason
- * stated above artifactBody.
- */
-export async function toolResultForEntry(
-  client: WSClient,
-  actionEntryId: string,
-): Promise<string | null> {
-  return artifactBody(client, actionEntryId, 'text/plain')
+export type ToolResult =
+  | { kind: 'unavailable'; truncated: ArtifactMetadata['truncated'] }
+  | { kind: 'unreadable' }
+  | { kind: 'text'; body: string; truncated: ArtifactMetadata['truncated'] }
+
+const toolReads = new WeakMap<WSClient, Map<string, Promise<ToolResult>>>()
+
+/** A TOOL body is a retained capture. Share simultaneous reads and let a
+ * later open ask the ledger again, since settlement and retention can change
+ * what is available. */
+export function toolResultForEntry(client: WSClient, actionEntryId: string): Promise<ToolResult> {
+  let reads = toolReads.get(client)
+  if (!reads) {
+    reads = new Map()
+    toolReads.set(client, reads)
+  }
+  const current = reads.get(actionEntryId)
+  if (current) return current
+  const read = readArtifact(client, actionEntryId, (artifacts) =>
+    artifacts
+      .slice()
+      .reverse()
+      .find(
+        (artifact) =>
+          artifact.mediaType === 'text/plain' && artifact.captureMethod === 'raw-output',
+      ),
+  ).then(
+    (result): ToolResult => {
+      if (!result?.artifact) {
+        return { kind: 'unavailable', truncated: result?.metadata.truncated ?? null }
+      }
+      const { metadata, artifact } = result
+      if (
+        artifact.id !== metadata.id ||
+        artifact.mediaType !== metadata.mediaType ||
+        (metadata.byteLen > 0 && artifact.body === '' && !artifact.truncated)
+      ) {
+        return { kind: 'unreadable' }
+      }
+      return {
+        kind: 'text',
+        body: artifact.body,
+        truncated: artifact.truncated ?? metadata.truncated,
+      }
+    },
+    (): ToolResult => ({ kind: 'unreadable' }),
+  )
+  const inflight = read.finally(() => reads.delete(actionEntryId))
+  reads.set(actionEntryId, inflight)
+  return inflight
 }
 
 export async function bodyForBlock(client: WSClient, entryId: string): Promise<string | null> {

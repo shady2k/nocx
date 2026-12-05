@@ -456,7 +456,16 @@ type effectKernel struct {
 	// section on.
 	//
 	// Nil is "nobody is listening", which is every non-transport caller.
-	onCall     func(ToolCall) error
+	onCall func(ToolCall) error
+	// onSettled is the CLOSING half of the same seam (ALX-2838): the call's
+	// attempt has been closed and its outcome recorded, and a reader may now
+	// ask the ledger what it says. It carries the identity and nothing else —
+	// the outcome, the interval and the preview are the ROW's recorded facts,
+	// read from the store rather than remembered here, so a live step and a
+	// restored one are one answer (the defect this feature exists to remove).
+	//
+	// Nil is "nobody is listening", exactly as for onCall.
+	onSettled  func(ToolSettled) error
 	runSeams   toolSeams
 	validators map[string]*jsonschema.Schema
 	// results is the compiled result schema per tool — what the executor
@@ -519,7 +528,7 @@ type PaneAccessBinder func(runID, sessionID string) (paneAccess any, sessionRead
 // logger may be nil for the same callers — the only thing it reports is a
 // relation that could not be written, which is a degrade the reader already
 // handles.
-func newEffectKernel(logger log.Logger, grant content.Grant, registry agenttools.Registry, ledger AttemptLedger, approvals *ApprovalStore, known KnownMaterial, runID, sessionID string, attempt int, turnEntryID string, requester RendererRequester, attached Attachments, onCall func(ToolCall) error, seams ...toolSeams) (*effectKernel, error) {
+func newEffectKernel(logger log.Logger, grant content.Grant, registry agenttools.Registry, ledger AttemptLedger, approvals *ApprovalStore, known KnownMaterial, runID, sessionID string, attempt int, turnEntryID string, requester RendererRequester, attached Attachments, onCall func(ToolCall) error, onSettled func(ToolSettled) error, seams ...toolSeams) (*effectKernel, error) {
 	if known == nil {
 		return nil, errors.New("agent run: no egress vault comparison wired — a run that may execute tools must screen its results against known vault material (design §7.1)")
 	}
@@ -567,6 +576,7 @@ func newEffectKernel(logger log.Logger, grant content.Grant, registry agenttools
 		validators: make(map[string]*jsonschema.Schema, len(registry.All())),
 		results:    make(map[string]*jsonschema.Schema, len(registry.All())),
 		onCall:     onCall,
+		onSettled:  onSettled,
 		runSeams:   runSeams,
 		questioner: runSeams.questioner,
 		order:      newTurnOrder(),
@@ -659,6 +669,13 @@ type kernelCall struct {
 	// refuse or ask, so the kernel records the failure here and reports it as
 	// the run's failure instead of answering the call with the refusal.
 	egressGateErr error
+	// opensBlock is the tool declaration's fact, recorded at the announcement
+	// so the closing event knows what the OPENING one said: a call whose work
+	// became a block of its own is drawn as that block, and it has no TOOL row
+	// to settle (ADR-0040, ALX-2838).
+	opensBlock bool
+	announced  bool
+	summary    *content.ActionSummary
 }
 
 // authorityChain is the kernel's composition for one call: one policy point,
@@ -703,6 +720,7 @@ func (k *effectKernel) authorityChain(state *kernelCall) AuthorityChain {
 			if err := k.announce(call, state); err != nil {
 				return "", err
 			}
+			ctx = WithRunOrigin(ctx, RunOrigin{RunID: k.runID, TurnEntryID: k.turnEntryID, ActionEntryID: state.entryID})
 			return k.run(decl, ctx, capability, raw)
 		},
 	}
@@ -738,6 +756,25 @@ func (k *effectKernel) mintGrantAfterAnswer() (content.Grant, bool) {
 	return k.currentGrant(), true
 }
 
+// settle raises the closing event of one TOOL step (ALX-2838).
+//
+// The summary is the receipt returned by the final attempt's committed
+// close. An intermediate close while approval is pending has no receipt.
+// A call that opened a block settles on that block's own lifecycle.
+//
+// A FAILED EMIT FAILS NOTHING. The call has already happened and its record is
+// written; a socket that could not carry the closing frame leaves the row
+// spinning until the run ends, which is exactly the gap the repair read fills.
+func (k *effectKernel) settle(state *kernelCall) {
+	if k.onSettled == nil || state.entryID == "" || state.summary == nil {
+		return
+	}
+	if err := k.onSettled(ToolSettled{ActionEntryID: state.entryID, Summary: *state.summary}); err != nil {
+		k.warn("agent tool: the settled step could not be announced — the row is repaired when the turn ends",
+			"entry", state.entryID, "error", err)
+	}
+}
+
 // announce is the visible tool call: the one place that holds the
 // declaration the gate decided with, the resolved resources derived from the
 // validated arguments and the ledger entry the attempt was recorded under.
@@ -749,7 +786,8 @@ func (k *effectKernel) announce(call Call, state *kernelCall) error {
 	}
 	decl := call.Declaration()
 	resources, _ := call.Resources()
-	return k.onCall(ToolCall{
+	state.opensBlock = decl.OpensBlock
+	err := k.onCall(ToolCall{
 		Tool:         decl.Name,
 		CallID:       call.CallID(),
 		AgentCallKey: call.agentCallKey,
@@ -759,6 +797,8 @@ func (k *effectKernel) announce(call Call, state *kernelCall) error {
 		Resource:     matchedResource(resources),
 		OpensBlock:   decl.OpensBlock,
 	})
+	state.announced = err == nil
+	return err
 }
 
 // kernelPolicy is the kernel's one policy point: command classification is a
@@ -1052,7 +1092,7 @@ func (a kernelAttempts) Open(ctx context.Context, call Call) error {
 // The tool's retained result stays on the stack; no capability is rebuilt.
 func (a kernelAttempts) Continue(ctx context.Context, call Call) error {
 	k := a.state.kernel
-	if err := k.closeAttempt(ctx, a.state.execID, content.TermInterrupted, content.EntryInterrupted); err != nil {
+	if err := k.finishAttempt(ctx, a.state.execID, content.TermInterrupted, content.EntryInterrupted, nil); err != nil {
 		return err
 	}
 	a.state.execID = 0
@@ -1833,7 +1873,7 @@ func (m *effectKernel) noteCause(ctx context.Context, causedEntryID string) {
 // closeAttempt records the outcome on the attempt — the closing event of the
 // interval "the attempt exists from before the effect until the outcome or a
 // terminal reason is recorded".
-func (m *effectKernel) closeAttempt(ctx context.Context, execID int64, reason content.TerminationReason, status content.EntryStatus) error {
+func (m *effectKernel) finishAttempt(ctx context.Context, execID int64, reason content.TerminationReason, status content.EntryStatus, summary *content.ActionSummary) error {
 	if m.ledger == nil || execID == 0 {
 		return nil
 	}
@@ -1850,7 +1890,23 @@ func (m *effectKernel) closeAttempt(ctx context.Context, execID int64, reason co
 		EndedAt:           time.Now().UnixMilli(),
 		TerminationReason: reason,
 		Status:            status,
+		Summary:           summary,
 	})
+}
+
+// close commits the final attempt. A started TOOL receives its committed
+// receipt from the same write that closes it. Intermediate approval attempts
+// close through finishAttempt directly and never produce a receipt.
+func (s *kernelCall) close(ctx context.Context, reason content.TerminationReason, status content.EntryStatus) error {
+	var summary *content.ActionSummary
+	if s.announced && !s.opensBlock && s.kernel.onSettled != nil {
+		summary = &content.ActionSummary{Outcome: content.EntryUnknown}
+	}
+	err := s.kernel.finishAttempt(ctx, s.execID, reason, status, summary)
+	if err == nil {
+		s.summary = summary
+	}
+	return err
 }
 
 // closeFailedAttempt closes the attempt of a call that did not succeed, and it
@@ -1858,11 +1914,11 @@ func (m *effectKernel) closeAttempt(ctx context.Context, execID int64, reason co
 // tool did not break — the person stopped the answer, or took back the answer
 // the call ran under — and "failed" would say it did. What a stop is, and the
 // reason it records, is stoppedEnding's answer and nobody else's.
-func (m *effectKernel) closeFailedAttempt(ctx context.Context, execID int64, reason content.TerminationReason, cause error) error {
+func (s *kernelCall) closeFailedAttempt(ctx context.Context, reason content.TerminationReason, cause error) error {
 	if ended, status, stopped := stoppedEnding(ctx, cause); stopped {
-		return m.closeAttempt(ctx, execID, ended, status)
+		return s.close(ctx, ended, status)
 	}
-	return m.closeAttempt(ctx, execID, reason, content.EntryFailure)
+	return s.close(ctx, reason, content.EntryFailure)
 }
 
 // terminationReasonOf maps a tool call's terminal error to the reason the
@@ -2019,6 +2075,9 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 	}
 	request.Grant = k.currentGrant()
 	state := &kernelCall{kernel: k}
+	// Publish at most once, after the final attempt has committed. Terminal
+	// repair handles a missing receipt when the final close could not commit.
+	defer k.settle(state)
 	chain := k.authorityChain(state)
 	// The kernel retains the slot through outcome recording, beyond run.
 	pipeline, pipelineErr := NewPipeline(k.dispatcher, chain)
@@ -2033,7 +2092,7 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 		// screen recorded it and the kernel reports it.
 		if state.egressGateErr != nil {
 			if state.execID != 0 {
-				_ = k.closeAttempt(ctx, state.execID, content.TermFailed, content.EntryFailure)
+				_ = state.close(ctx, content.TermFailed, content.EntryFailure)
 			}
 			var refusal *PipelineRefusal
 			tool := name
@@ -2060,12 +2119,12 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 		var screenDeclined *ScreenDeclinedError
 		if errors.As(dispatchErr, &screenDeclined) {
 			if state.execID != 0 {
-				_ = k.closeAttempt(ctx, state.execID, content.TermAgentDeclined, content.EntryInterrupted)
+				_ = state.close(ctx, content.TermAgentDeclined, content.EntryInterrupted)
 			}
 			return modelResult{}, dispatchErr
 		}
 		if state.execID != 0 {
-			_ = k.closeFailedAttempt(ctx, state.execID, content.TermFailed, dispatchErr)
+			_ = state.closeFailedAttempt(ctx, content.TermFailed, dispatchErr)
 		}
 		if errors.Is(dispatchErr, ErrInvalidResult) && outcome.prepared != nil {
 			decl := outcome.prepared.decl
@@ -2114,7 +2173,7 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 	// TermAgentDeclined names the agent's own no, which this is not, and
 	// content owns that vocabulary.
 	if reason, detail := capabilityRefusal(runErr); reason != "" {
-		_ = k.closeAttempt(ctx, state.execID, content.TermFailed, content.EntryFailure)
+		_ = state.close(ctx, content.TermFailed, content.EntryFailure)
 		return modelResult{text: refusalResult(decl.Name, reason, "", detail), kind: modelNocxMessage}, nil
 	}
 
@@ -2155,7 +2214,7 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 	// select the user-killed reason. The result remains model-visible so the
 	// model is told not to retry it.
 	if runErr == nil && runResultStopped(decl.Name, out) {
-		if err := k.closeAttempt(ctx, state.execID, content.TermUserKilled, content.EntryInterrupted); err != nil {
+		if err := state.close(ctx, content.TermUserKilled, content.EntryInterrupted); err != nil {
 			return modelResult{}, fmt.Errorf("agent tool %q: record stopped outcome: %w", decl.Name, err)
 		}
 		return modelResult{text: out, kind: modelToolOutput}, nil
@@ -2183,7 +2242,7 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 		// termination reason and no change to the executions CHECK set.
 		var stillRunning *RunStillRunningError
 		if errors.As(runErr, &stillRunning) {
-			_ = k.closeAttempt(ctx, state.execID, content.TermCompleted, content.EntrySuccess)
+			_ = state.close(ctx, content.TermCompleted, content.EntrySuccess)
 			return modelResult{
 				text: RunStillRunningSentence(decl.Name, stillRunning),
 				kind: modelNocxMessage,
@@ -2194,18 +2253,18 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 		// answer. The call did nothing and changed nothing, so it is a
 		// result the model reads — never a failed run.
 		if errors.Is(runErr, ErrRunNotWaiting) {
-			_ = k.closeAttempt(ctx, state.execID, content.TermFailed, content.EntryFailure)
+			_ = state.close(ctx, content.TermFailed, content.EntryFailure)
 			return modelResult{text: runNotWaitingResult(decl.Name), kind: modelNocxMessage}, nil
 		}
 		var leaseErr *RunLeaseError
 		if errors.As(runErr, &leaseErr) {
-			_ = k.closeAttempt(ctx, state.execID, leaseErr.Reason, content.EntryFailure)
+			_ = state.close(ctx, leaseErr.Reason, content.EntryFailure)
 			if leaseErr.SubmissionExpired {
 				return modelResult{}, leaseErr
 			}
 			return modelResult{text: leaseResult(decl.Name, leaseErr), kind: modelToolOutput}, nil
 		}
-		_ = k.closeFailedAttempt(ctx, state.execID, terminationReasonOf(runErr), runErr)
+		_ = state.closeFailedAttempt(ctx, terminationReasonOf(runErr), runErr)
 		// A CALL THAT CHANGED NOTHING IS A RESULT, NOT THE END OF THE TURN
 		// (nocx-y0h3h). Two arms above already draw this line for the two
 		// cases session.run happens to produce; the line itself is not about
@@ -2224,7 +2283,7 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 		return modelResult{}, &ToolFailedError{Tool: decl.Name, Err: runErr}
 	}
 
-	if err := k.closeAttempt(ctx, state.execID, content.TermCompleted, content.EntrySuccess); err != nil {
+	if err := state.close(ctx, content.TermCompleted, content.EntrySuccess); err != nil {
 		return modelResult{}, fmt.Errorf("agent tool %q: record outcome: %w", decl.Name, err)
 	}
 	// The RESULT, unframed. Marking a result as untrusted data for a model to

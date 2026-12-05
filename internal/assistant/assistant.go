@@ -18,6 +18,13 @@ import (
 // Client owns process-lifetime tool state.
 type Client interface{ Discard(runID string) }
 
+// ToolSettled carries the ledger receipt from the write that closed a TOOL.
+// A call that opened a command block has no TOOL row (ADR-0040).
+type ToolSettled struct {
+	ActionEntryID string
+	Summary       content.ActionSummary
+}
+
 // ToolCall announces a validated tool invocation without its result.
 type ToolCall struct {
 	// Tool is the declared tool name, e.g. "files.read".

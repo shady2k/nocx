@@ -3,6 +3,8 @@
 
 // @vitest-environment jsdom
 
+import type { StepInspection } from './step-inspection'
+import type { ToolResultSource } from './blocks'
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -2782,7 +2784,8 @@ function clickMenuItem(blockEl: HTMLElement, label: string): void {
 function newManager(
   sessionName?: (id: string) => string | null,
   answerText?: (entryId: string) => Promise<string | null>,
-  toolResult?: (actionEntryId: string) => Promise<string | null>,
+  toolResult?: ToolResultSource,
+  inspectStep?: (step: StepInspection) => void,
 ) {
   const inner = document.createElement('div')
   // Attached to the document, like the real scrollback: the settings
@@ -2798,6 +2801,7 @@ function newManager(
     sessionName,
     answerText,
     toolResult,
+    inspectStep,
   })
   return { inner, liveContainer, manager }
 }
@@ -3005,6 +3009,27 @@ describe('BlockManager.addAnswerBlock', () => {
 
     expect(Array.from(h.el.querySelectorAll('.term-line')).map((row) => row.textContent)).toEqual([
       'short',
+    ])
+  })
+
+  it('keeps each Thinking fragment beside the step that followed it', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.reasoning('\n  ')
+    h.reasoning('\nloading ')
+    h.reasoning('the file\n\n')
+    h.toolCall({ callId: 'read', tool: 'files.read', effect: 'observe', opensBlock: false })
+    h.reasoning('\nnew thought\n')
+    h.reasoning('\nsecond paragraph\n\n')
+    h.append('answer', 'prose')
+    h.reasoning('\n \n')
+    h.close('success')
+
+    expect(flowOf(h)).toEqual([
+      'thinking:loading the file',
+      'call:files.read',
+      'thinking:new thought\n\nsecond paragraph',
+      'text:answer',
     ])
   })
 
@@ -3363,8 +3388,18 @@ describe('the working stand-in (nocx-vnirv.1)', () => {
   it('a run call’s command block lands ABOVE the stand-in, which keeps the tail', () => {
     const { inner, manager } = newManager()
     const h = manager.addAnswerBlock('q', '/')
-    h.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock('make', '/repo', 0, 'agent')
+    h.el.dataset.entryId = 'turn-1'
+    h.toolCall({
+      callId: 'c1',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-1',
+    })
+    const rec = manager.startBlock('make', '/repo', 0, 'agent')
+    // The authenticated start proves the block is this action's, and only
+    // then does it take the step's seat (ALX-2838).
+    manager.seatActionBlock(rec, 'turn-1', 'act-1')
     const children = h.el.querySelector(':scope > .cmd-children')!
     // The stand-in marks where the answer will continue: after the block
     // the call opened, never pushed aside by it.
@@ -4770,87 +4805,28 @@ describe('the block grant menu action', () => {
   })
 })
 
-// nocx-hp8p2.13. A tool call announced itself and then said nothing about
-// its outcome: the arguments were in the header and "what came back" was
-// nowhere on screen. agent.runToolCall names actionEntryId as the handle a
-// later "show me what it returned" reaches through, and this is the reach.
-describe('a tool call expands to what was sent and what came back (nocx-hp8p2.13)', () => {
-  const call = (over: Record<string, unknown> = {}) => ({
-    callId: 'call_1',
-    tool: 'session.read',
-    args: { id: 'att-cf87' },
-    effect: 'observe' as const,
-    opensBlock: false,
-    actionEntryId: 'act-1',
-    ...over,
-  })
-
-  const disclosureOf = (h: { el: HTMLElement }) =>
-    h.el.querySelector<HTMLDetailsElement>('.ui-disclosure[data-kind="tool-result"]')
-
-  it('is closed until a person opens it, and reads the record only then', async () => {
-    const read = vi.fn().mockResolvedValue('{"text":"load 1.00"}')
-    const { manager } = newManager(undefined, undefined, read)
-    const h = manager.addAnswerBlock('what is on screen?', '/')
-    h.toolCall(call())
-
-    const note = disclosureOf(h)
-    expect(note).not.toBeNull()
-    expect(note!.open).toBe(false)
+describe('tool step inspection', () => {
+  it('opens the selected action reader only on demand', async () => {
+    const read = vi.fn().mockResolvedValue({ kind: 'text', body: 'saved output', truncated: null })
+    const inspect = vi.fn<(step: StepInspection) => void>()
+    const { manager } = newManager(undefined, undefined, read, inspect)
+    const turn = manager.addAnswerBlock('question', '/')
+    turn.toolCall({
+      tool: 'files.read',
+      callId: 'call_1',
+      actionEntryId: 'act-1',
+      args: { path: 'file.txt' },
+      effect: 'observe',
+      opensBlock: false,
+    })
     expect(read).not.toHaveBeenCalled()
-
-    note!.open = true
-    note!.dispatchEvent(new Event('toggle'))
+    turn.el.querySelector<HTMLButtonElement>('button[aria-controls="sidebar"]')!.click()
+    const [step] = inspect.mock.calls[0]
+    expect(step.facts().payload).toContain('file.txt')
+    expect(read).not.toHaveBeenCalled()
+    expect(await step.read?.()).toMatchObject({ body: 'saved output' })
+    expect(read).toHaveBeenCalledOnce()
     expect(read).toHaveBeenCalledWith('act-1')
-    await vi.waitFor(() =>
-      expect(note!.querySelector('.ui-disclosure__body')?.textContent).toContain('load 1.00'),
-    )
-    // Both halves: what the model asked for and what the tool answered.
-    const body = note!.querySelector('.ui-disclosure__body')?.textContent ?? ''
-    expect(body).toContain('att-cf87')
-    expect(body).toContain('Sent')
-    expect(body).toContain('Returned')
-  })
-
-  it('reads the record once, however often it is opened and shut', async () => {
-    const read = vi.fn().mockResolvedValue('{"text":"once"}')
-    const { manager } = newManager(undefined, undefined, read)
-    const h = manager.addAnswerBlock('q', '/')
-    h.toolCall(call())
-    const note = disclosureOf(h)!
-    for (const open of [true, false, true]) {
-      note.open = open
-      note.dispatchEvent(new Event('toggle'))
-    }
-    await vi.waitFor(() =>
-      expect(note.querySelector('.ui-disclosure__body')?.textContent).toContain('once'),
-    )
-    expect(read).toHaveBeenCalledTimes(1)
-  })
-
-  it('says the result is not in the record rather than showing an empty box', async () => {
-    // Retention off, an evicted body, a store that cannot be reached: one
-    // sentence, because a person has the same thing to do about all three.
-    const { manager } = newManager(undefined, undefined, vi.fn().mockResolvedValue(null))
-    const h = manager.addAnswerBlock('q', '/')
-    h.toolCall(call())
-    const note = disclosureOf(h)!
-    note.open = true
-    note.dispatchEvent(new Event('toggle'))
-    await vi.waitFor(() =>
-      expect(note.querySelector('.ui-disclosure__body')?.textContent).toContain(
-        'not in the record',
-      ),
-    )
-  })
-
-  it('draws no expansion at all where nothing can read the record', () => {
-    // A bare-bones embedding has no socket. An offer that leads nowhere is
-    // worse than no offer: it says a result is one click away when it is not.
-    const { manager } = newManager()
-    const h = manager.addAnswerBlock('q', '/')
-    h.toolCall(call())
-    expect(disclosureOf(h)).toBeNull()
   })
 })
 

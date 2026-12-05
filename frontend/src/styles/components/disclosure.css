@@ -33,6 +33,11 @@
   overflow-wrap: break-word;
 }
 
+.ui-disclosure[data-kind='reasoning'] .ui-disclosure__body {
+  padding-left: 0;
+  border-left: 0;
+}
+
 /* A TOOL RESULT IS BOUNDED ON SCREEN, NOT CUT (nocx-hp8p2.13). The store
    already bounds what is kept — a tool's declared result window, 64 KiB —
    so the question here is only how much of it a person's answer is allowed

@@ -27,7 +27,7 @@ func TestRunTools_AdmissionBindsCompleteContextAndFreshAuthority(t *testing.T) {
 	p := AskParams{Grant: &grant, KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), RunID: "run-bound", SessionID: "pane-bound", AutomaticSessionItems: []string{"frozen"}, MarkedSessionWindows: []MarkedSessionWindow{{ItemID: "marked", Start: 2, Count: 3}}, FreshGrant: func() *content.Grant { calls++; fresh := grant; fresh.ExpiresAt = int64(100 + calls); return &fresh }, PaneAccessBinder: func(run, paneID string) (any, any, any, any, session.Identity) {
 		return pane, pane, pane, pane, session.Identity{InstanceID: "bound-instance", Epoch: 7}
 	}}
-	tools, err := BindRunTools(context.Background(), cl, p, nil)
+	tools, err := BindRunTools(context.Background(), cl, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRunTools_FrozenAttachmentReadsKeepTheirMarkedWindow(t *testing.T) {
 	}
 	capture := &recordingRequester{body: liveFrameBodyRows(11)}
 	p := AskParams{Grant: &grant, FreshGrant: func() *content.Grant { return &grant }, KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), AttemptLedger: &fakeLedger{}, RunID: "run-1", SessionID: "pane-a", Attempt: 1, ScreenCapture: capture, AutomaticSessionItems: []string{"att-shell"}, MarkedSessionWindows: []MarkedSessionWindow{{ItemID: "att-shell", Start: 3, Count: 2}}}
-	tools, err := BindRunTools(context.Background(), cl, p, nil)
+	tools, err := BindRunTools(context.Background(), cl, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestRunTools_PolicyRefusalIsATypedEndpointRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := AskParams{Grant: &grant, FreshGrant: func() *content.Grant { return &grant }, KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), AttemptLedger: &fakeLedger{}, RunID: "run-1", SessionID: "pane-a", Attempt: 1}
-	tools, err := BindRunTools(context.Background(), cl, p, nil)
+	tools, err := BindRunTools(context.Background(), cl, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestRunTools_DispatchUsesApprovalAndEgress(t *testing.T) {
 	p.Attempt = 1
 	mints := 0
 	p.FreshGrant = func() *content.Grant { mints++; return &grant }
-	tools, err := BindRunTools(context.Background(), cl, p, nil)
+	tools, err := BindRunTools(context.Background(), cl, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestRunTools_CancelledAdmissionDoesNotMintAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	mints := 0
-	tools, err := BindRunTools(context.Background(), cl, AskParams{Grant: &grant, KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), FreshGrant: func() *content.Grant { mints++; return &grant }}, nil)
+	tools, err := BindRunTools(context.Background(), cl, AskParams{Grant: &grant, KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), FreshGrant: func() *content.Grant { mints++; return &grant }}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestRunTools_RunOutcomesPreserveEndpointSemantics(t *testing.T) {
 				KnownMaterial: &fakeKnownMaterial{}, Files: newLocalFileSource(t), AttemptLedger: &fakeLedger{},
 				RunID: "run-1", SessionID: "pane-a", Attempt: 1,
 				Requester: &recordingRunner{err: tc.requestErr, body: tc.body},
-			}, nil)
+			}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

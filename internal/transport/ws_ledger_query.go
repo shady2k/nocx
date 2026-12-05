@@ -217,6 +217,12 @@ type ledgerCausedWire struct {
 	Effect     *string             `json:"effect"`
 	Resource   *content.GrantScope `json:"resource"`
 	OpensBlock bool                `json:"opensBlock"`
+	// Summary is the recorded account of a TOOL child, and null for every
+	// other kind (ALX-2838). It is the very object agent.runToolCall's
+	// `settled` phase carries, read for the whole turn in a constant number
+	// of statements: a restored step says what the live one said, because
+	// both are the ledger's answer rather than two processes' recollections.
+	Summary *agentToolSummaryWire `json:"summary"`
 }
 
 // ledgerCausedWireOf maps one resolved cause to the wire. The empty effect —
@@ -236,6 +242,10 @@ func ledgerCausedWireOf(c content.CausedEntry) ledgerCausedWire {
 	if c.Effect != "" {
 		effect := string(c.Effect)
 		w.Effect = &effect
+	}
+	if c.Summary != nil {
+		summary := agentToolSummaryWireOf(*c.Summary)
+		w.Summary = &summary
 	}
 	return w
 }
@@ -401,6 +411,9 @@ func (h ledgerReadHandlers) handleGet(ctx context.Context, req jsonrpcRequest) {
 		// facts itself — the hole was exactly the seam neither crossed.
 		artifacts := []ledgerArtifactWire{}
 		for _, a := range row.Artifacts {
+			if row.Kind == content.EntryAction && isToolResultArtifact(a) {
+				continue // TOOL output only belongs to an execution.
+			}
 			wire, err := ledgerArtifactWireOf(a)
 			if err != nil {
 				return err
@@ -410,8 +423,17 @@ func (h ledgerReadHandlers) handleGet(ctx context.Context, req jsonrpcRequest) {
 		// An execution's artifacts attach to the run, and the run's id rides
 		// each one, so a caller that cares which attempt produced what still
 		// can tell.
+		var actionAttempt int
+		if row.Kind == content.EntryAction {
+			for _, ex := range row.Executions {
+				actionAttempt = max(actionAttempt, ex.Attempt)
+			}
+		}
 		for _, ex := range row.Executions {
 			for _, a := range ex.Artifacts {
+				if row.Kind == content.EntryAction && isToolResultArtifact(a) && ex.Attempt != actionAttempt {
+					continue
+				}
 				wire, err := ledgerArtifactWireOf(a)
 				if err != nil {
 					return err
@@ -461,6 +483,10 @@ func (h ledgerReadHandlers) handleGet(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(out))
+}
+
+func isToolResultArtifact(a content.Artifact) bool {
+	return a.MediaType == content.MediaText && a.CaptureMethod == content.CaptureRawOutput
 }
 
 // ledgerArtifactParams is the request: one artifact id, and optionally the

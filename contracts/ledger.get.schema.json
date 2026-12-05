@@ -17,7 +17,7 @@
       }
     },
     "artifacts": {
-      "description": "The metadata of every artifact of every execution of this entry, in execution order. Never null: no capture is [].",
+      "description": "Artifact metadata for this entry, in execution order. An action exposes captured tool output only from its latest attempt, the same attempt described by its step summary. Never null: no capture is [].",
       "type": "array",
       "items": {
         "$ref": "#/$defs/artifact"
@@ -86,7 +86,8 @@
         "args",
         "effect",
         "resource",
-        "opensBlock"
+        "opensBlock",
+        "summary"
       ],
       "properties": {
         "entryId": {
@@ -144,6 +145,10 @@
               "type": "null"
             }
           ]
+        },
+        "summary": {
+          "description": "The recorded account of this child when it is a TOOL step, and null for every other kind: a command a turn ran is a block with its own exit status and timing, and a call that OPENED a block has no TOOL row because the block is its account. It is the SAME object agent.runToolCall's `settled` phase carries (agent.toolSummary.schema.json), read here for the whole turn in a constant number of statements — the restored step says exactly what the live one said, which is the point, and a reader that recomputed it would be the second answer this feature exists to remove.",
+          "oneOf": [{ "$ref": "agent.toolSummary.schema.json" }, { "type": "null" }]
         },
         "resource": {
           "description": "What the call named, as the backend derived it at the moment it decided about the call — never re-derived by a reader. Null when the tool names no resource in its parameters at all, and null for a non-action entry.",

@@ -258,6 +258,7 @@ was left alone.
 | kct3t8h6 | 2026-12-04 | [A stamped build change takes over the coordinator](kct3t8h6-a-stamped-build-change-takes-over-the-coordinator.md) | Accepted (`nocx-tco`) |
 | rmmkybsg | 2026-12-04 | [A restored SSH tab waits on a direct LAN dial](rmmkybsg-a-restored-ssh-tab-waits-on-a-direct-lan-dial.md) | Proposed (nocx-iy5py, ALX-2650) |
 | 31s960fj | 2026-12-05 | [A re-adopted shell publishes what is known, and never a guess](31s960fj-a-readopted-shell-publishes-what-is-known-and-never-a-guess.md) | Accepted (ALX-2897, ALX-2882, `nocx-btsii`; protocol 69 → 70; reads ADR-ba6xet1b, changes nothing about its ownership) |
+| 8rqfq7r7 | 2026-12-05 | [Every Darwin helper a release ships is signed](8rqfq7r7-every-darwin-helper-a-release-ships-is-signed.md) | Proposed (ALX-2936; the release stages and publishes only signed darwin helpers) |
 
 ## Adding one
 

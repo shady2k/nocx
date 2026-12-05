@@ -167,7 +167,7 @@ jobs:
       # Named rather than covered by a bare `-run 'Test'` so that a check
       # added to this package is a decision about THIS job.
       - name: Verify helper build output is stable, bounded and licensed
-        run: go test -v -tags helperacceptance ./internal/helper/deploy/artifacts -run 'TestMakeHelpersIsIdempotent|TestHelperArtifactsStayBelowSizeCeiling|TestHelperArtifactsCarryThePinnedThirdPartyNotices' -count=1
+        run: go test -v -tags helperacceptance ./internal/helper/deploy/artifacts -run 'TestMakeHelpersIsIdempotent|TestHelperArtifactsCarryNoPerCommitVcsStamp|TestHelperArtifactsStayBelowSizeCeiling|TestHelperArtifactsCarryThePinnedThirdPartyNotices' -count=1
 
       # The COMPRESSED artefacts, exactly as `make helpers` leaves them:
       # //go:embed all:bin takes the .gz files, so these are what the
@@ -192,18 +192,22 @@ jobs:
           path: internal/helper/deploy/artifacts/bin/local/*.gz
           retention-days: 7
 
-      - name: Stage the helper binaries for publication
+      - name: Hash the deployable helpers the signing job signs
         run: |
           set -euo pipefail
-          # PUBLISHED UNCOMPRESSED, deliberately. `make helpers` gzips, and
-          # gzip stamps the source file's mtime into its header, so the .gz
-          # bytes differ between two runs even when the binary inside is
-          # identical. The DECOMPRESSED bytes are what
-          # internal/helper/deploy/install.go hashes to key the install
-          # directory, so publishing those makes "the same bytes the ssh
-          # path would have sent" a checkable claim: a hand-installed
-          # helper lands in the same directory name, and no
-          # reinstall-on-hash-mismatch follows.
+          # WHAT THIS FILE IS: the bytes this job built, uncompressed, as the
+          # signing job's own input check reads them. The .gz differs between
+          # two runs on its header's mtime, so the DECOMPRESSED bytes are the
+          # only spelling in which "these are the bytes you signed" can be
+          # asked at all (internal/helper/deploy/install.go hashes the same
+          # ones to key a generation).
+          #
+          # NOTHING IS STAGED FOR PUBLICATION HERE ANY MORE (ALX-2936). The
+          # published bytes on Darwin are SIGNED bytes, and signing happens on
+          # the macOS runner, so the job that stages dist/nocx-helper-* is the
+          # signing job below. Before that, `helper-binaries` was uploaded from
+          # here and its darwin files left this workflow as ad-hoc binaries
+          # whose Local Network identity macOS could not carry across builds.
           #
           # The loop takes the platforms from the artifacts on disk rather
           # than from a list written here, so the matrix can grow (it goes
@@ -212,33 +216,30 @@ jobs:
           # shasum -a 256, not sha256sum: macOS has no sha256sum, Linux has
           # both, and one spelling that works in either job is worth more
           # than the shorter one.
-          mkdir -p dist
           : > helper-hashes.txt
           for gz in internal/helper/deploy/artifacts/bin/nocx-helper-*.gz; do
             name="$(basename "$gz" .gz)"          # nocx-helper-<goos>-<goarch>
             plat="${name#nocx-helper-}"
-            out="dist/nocx-helper-${VERSION}-${plat}"
+            out="$RUNNER_TEMP/nocx-helper-${plat}"
             gunzip -c "$gz" > "$out"
-            chmod +x "$out"
             printf '%s %s\n' "$plat" "$(shasum -a 256 "$out" | awk '{print $1}')" >> helper-hashes.txt
           done
           sort -o helper-hashes.txt helper-hashes.txt
           cat helper-hashes.txt
 
-      # THE LOCAL VARIANTS ARE NOT PUBLISHED, so there is no dist/ copy of them
-      # and no manifest entry — but the build jobs' embeddings are still held
-      # against this job, because it is the one origin for every helper byte a
-      # release embeds and a variant rebuilt in a build job is one this workflow
-      # cannot account for. Uncompressed and hashed the same way as the
-      # published ones above, for the reason stated there: a .gz differs
+      # THE LOCAL VARIANTS ARE NOT PUBLISHED, so there is no published copy of
+      # them and no manifest entry — but the build jobs' embeddings are still
+      # held against this job, because it is the one origin for every helper
+      # byte a release embeds and a variant rebuilt in a build job is one this
+      # workflow cannot account for. Uncompressed and hashed the same way as the
+      # deployable ones above, for the reason stated there: a .gz differs
       # between two runs on its header's mtime, and the decompressed bytes are
       # what install.go keys a generation by.
       #
-      # It writes into a directory of its own and never into dist/: that
-      # directory is what the build jobs upload, and `helper-binaries` is
-      # published from `dist/nocx-helper-*` — a local variant landing there
-      # would offer a hand-installable copy of the ssh-linked helper, which is
-      # the one thing the second directory exists to keep off a remote host.
+      # It writes into a directory of its own and never into the published set:
+      # a local variant there would offer a hand-installable copy of the
+      # ssh-linked helper, which is the one thing the second directory exists to
+      # keep off a remote host.
       - name: Hash the local helpers the build jobs must have embedded
         run: |
           set -euo pipefail
@@ -255,25 +256,16 @@ jobs:
           sort -o helper-local-hashes.txt helper-local-hashes.txt
           cat helper-local-hashes.txt
 
-      # The published binaries, for `publish`, and for `sign` to size in
-      # the manifest. They come from this job and from nowhere else: no
-      # build job stages a helper under dist/ any more, so one file name
-      # cannot arrive twice in one download directory and let step
-      # ordering decide which bytes users get.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: helper-binaries
-          path: dist/nocx-helper-*
-          retention-days: 7
-
-      # The hashes of those same bytes — what the manifest publishes as each
-      # helper's sha256, and what the signing job checks its input against
-      # before it signs the darwin local variants (nocx-vh2hr.1.7). The local
-      # variants' hashes travel in this one artifact rather than a second one:
-      # they are read by the same step, in the same directory, one file apart,
-      # and a separate artifact would be a second download for a check that
-      # never looks at them alone. What the BUILD JOBS must embed is the
-      # signed file the signing job publishes, not these unsigned lines.
+      # WHAT THIS ARTIFACT IS NOW (ALX-2936): the signing job's INPUT EVIDENCE,
+      # not what anybody embeds or publishes. The darwin helpers are signed on
+      # the macOS runner, so the bytes a user downloads carry dev.nocx.helper;
+      # these are the bytes that job checks before its signature changes them,
+      # and that check is the whole chain of custody. What the BUILD JOBS embed,
+      # and what the manifest publishes, is the signed file that job produces.
+      #
+      # Both directories travel here rather than in two artifacts: one step reads
+      # them one file apart, and a second download for a check that never looks
+      # at them alone is a second place to be wrong.
       - uses: actions/upload-artifact@v7
         with:
           name: helper-hashes
@@ -282,28 +274,46 @@ jobs:
             helper-local-hashes.txt
           retention-days: 7
 
-  # THE LOCAL DARWIN HELPERS CARRY A STABLE CODE IDENTITY (nocx-vh2hr.1.7).
+  # EVERY DARWIN HELPER A RELEASE CARRIES IS SIGNED, IN ONE JOB
+  # (nocx-vh2hr.1.7, ALX-2936).
   #
   # Signing alone does not change responsible code. Owner procinfo evidence
   # (2026-11-12) retained the replaced app path even after reparenting to PID 1.
-  # ADR-qy0pf1va now disclaims the helper spawn; the helper owns its responsible
-  # path and carries its own embedded Local Network usage description. Keep
-  # the app certificate and fixed dev.nocx.helper identifier across builds.
+  # ADR-qy0pf1va disclaims the helper spawn, so the helper owns its responsible
+  # path and carries its own embedded Local Network usage description. A stable
+  # identifier (dev.nocx.helper) and the app's certificate are what give it a
+  # designated requirement that does not move between builds.
+  #
+  # WHAT THE AUDIT OF 2026-12-05 FOUND (ALX-2936). Only the LOCAL darwin helpers
+  # were signed. The two DEPLOYABLE darwin helpers — the files published as
+  # nocx-helper-<version>-darwin-amd64/arm64 and embedded for a remote host —
+  # left this workflow ad-hoc: `Signature=adhoc`, `Identifier=a.out`,
+  # `Info.plist=not bound`. Two of the helper generations still serving panes
+  # on mac-mini were exactly those published bytes, and a pane can only hold the
+  # Local Network grant of the code identity that serves it. So a darwin helper
+  # this product ships may not be an unsigned one: the deployable pair is signed
+  # here with the same identifier, certificate and embedded Info.plist, and both
+  # the app's embed and the published assets carry the signed bytes.
   #
   # SIGNING HAS TO HAPPEN ON macOS, and the helpers' one origin is the Linux
   # `helpers` job, so this job is the transformation between them: it takes the
-  # bytes that job produced, checks they are those bytes, signs the two darwin
-  # local variants, and republishes the whole local directory plus the hashes
-  # of the SIGNED bytes. Both build jobs embed this artifact, and `sign` holds
-  # their embeddings against the signed hashes — the chain of custody is
-  # helpers job -> this job's input check -> signed bytes, stated rather than
-  # assumed. The deployable (remote) helpers are untouched: they run on hosts
-  # this product does not own, and LNP is not their question.
-  sign-local-helpers:
+  # bytes that job produced, checks each one against that job's own unsigned
+  # hash BEFORE the signature changes it, signs all four darwin helpers (two
+  # deployable, two local), verifies each one's identity through
+  # cmd/check-helper-signature, and republishes both directories plus the hashes
+  # of the SIGNED bytes. Both build jobs embed these artifacts, `sign` holds
+  # their embeddings against the signed hashes, and `publish` uploads the dist/
+  # copies staged here — chain of custody: helpers job -> this job's input check
+  # -> signed bytes, in both directories, stated rather than assumed.
+  sign-darwin-helpers:
     needs: [validate, helpers]
     runs-on: macos-15
     permissions:
       contents: read
+    env:
+      # The published file carries the release version, so the staging step
+      # below needs it; the job this replaces never staged a published binary.
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -323,16 +333,22 @@ jobs:
           node-version: '24'
 
       # A LINUX-ONLY RUN HAS NO macOS SECRETS BY DESIGN (the dispatch input
-      # exists to iterate Linux without them). This job still runs, because
-      # build-linux needs the artifact it publishes, but it passes the local
-      # helpers through unsigned: the Linux app never executes a darwin helper,
-      # and `sign` — the job that would compare its hashes — is skipped on that
-      # path too.
+      # exists to iterate Linux without them). This job still runs, because the
+      # build jobs embed its artifacts and `publish` downloads its binaries: it
+      # passes every helper through unsigned. The Linux app never executes a
+      # darwin helper, a linux-only run never publishes (the job below skips
+      # it), and `sign` — which would compare these hashes — is skipped too.
       - uses: ./.github/actions/macos-signing-identity
         if: ${{ !inputs.linux-only }}
         with:
           p12: ${{ secrets.MACOS_SIGNING_P12 }}
           password: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+
+      - name: Download the deployable helpers the helpers job built
+        uses: actions/download-artifact@v8
+        with:
+          name: helper-artifacts
+          path: internal/helper/deploy/artifacts/bin
 
       - name: Download the local helpers the helpers job built
         uses: actions/download-artifact@v8
@@ -346,59 +362,123 @@ jobs:
           name: helper-hashes
           path: hashes/unsigned
 
-      - name: Sign the darwin local helpers with the app's identity
+      # BOTH DIRECTORIES, ONE RULE. The loop is over the two artifact
+      # directories rather than over a list of files, so a variant added to
+      # either one is signed by having been built, not by somebody remembering
+      # to add a line here.
+      - name: Sign the darwin helpers with the app's identity
         if: ${{ !inputs.linux-only }}
         run: |
           set -euo pipefail
           [ -n "${SIGN_IDENTITY:-}" ] || { echo "::error::SIGN_IDENTITY is empty"; exit 1; }
-          for arch in amd64 arm64; do
-            gz="internal/helper/deploy/artifacts/bin/local/nocx-helper-darwin-$arch.gz"
-            [ -s "$gz" ] || { echo "::error::$gz is missing; the helpers job built no local darwin/$arch helper"; exit 1; }
-            # THE PLATFORM KEY IS THE WRITER'S, not a second spelling derived
-            # here: the hash files key a line `<goos>-<goarch>`, taken from the
-            # artifact name. `darwin/$arch` matched no line and stopped every
-            # nightly from 2026-11-02 before it signed (nocx-vh2hr.1.18).
-            plat="$(node scripts/helper-hashes.mjs platform "$gz")"
-            bin="$RUNNER_TEMP/nocx-helper-darwin-$arch"
-            gunzip -c "$gz" > "$bin"
-            # THE CHAIN OF CUSTODY, asserted before the bytes change: what
-            # this signs is what the helpers job built, not a rebuild here.
-            want="$(node scripts/helper-hashes.mjs lookup hashes/unsigned/helper-local-hashes.txt "$plat")"
-            [ -n "$want" ] || { echo "::error::the helpers job published no unsigned hash for $plat"; exit 1; }
-            got="$(shasum -a 256 "$bin" | awk '{print $1}')"
-            [ "$got" = "$want" ] || { echo "::error::$plat is not the helpers job's bytes: $got != $want"; exit 1; }
-            chmod +x "$bin"
-            # -i is the whole point (ADR-0052: a bare Mach-O takes its
-            # identifier from its file name). A fixed identifier plus the
-            # app's certificate gives the helper a designated requirement
-            # that is the same in every build, so a Local Network grant
-            # recorded for it survives the next update.
-            codesign --force --sign "$SIGN_IDENTITY" -i dev.nocx.helper "$bin"
-            # The gate: identifier, authority, and never ad-hoc. Unit-tested
-            # in internal/helper/signing; a shell grep would have none.
-            go run ./cmd/check-helper-signature -identifier dev.nocx.helper \
-              -authority "nocx Project Code Signing" "$bin"
-            gzip -9 -c "$bin" > "$gz"
-            rm -f "$bin"
+          for dir in deploy local; do
+            if [ "$dir" = local ]; then
+              subdir="/local"
+              hashes="hashes/unsigned/helper-local-hashes.txt"
+            else
+              subdir=""
+              hashes="hashes/unsigned/helper-hashes.txt"
+            fi
+            for arch in amd64 arm64; do
+              gz="internal/helper/deploy/artifacts/bin${subdir}/nocx-helper-darwin-$arch.gz"
+              [ -s "$gz" ] || { echo "::error::$gz is missing; the helpers job built no $dir darwin/$arch helper"; exit 1; }
+              # THE PLATFORM KEY IS THE WRITER'S, not a second spelling derived
+              # here: the hash files key a line `<goos>-<goarch>`, taken from the
+              # artifact name. `darwin/$arch` matched no line and stopped every
+              # nightly from 2026-11-02 before it signed (nocx-vh2hr.1.18).
+              plat="$(node scripts/helper-hashes.mjs platform "$gz")"
+              bin="$RUNNER_TEMP/nocx-helper-$dir-darwin-$arch"
+              gunzip -c "$gz" > "$bin"
+              # THE CHAIN OF CUSTODY, asserted before the bytes change: what
+              # this signs is what the helpers job built, not a rebuild here.
+              want="$(node scripts/helper-hashes.mjs lookup "$hashes" "$plat")"
+              [ -n "$want" ] || { echo "::error::the helpers job published no unsigned hash for $dir $plat"; exit 1; }
+              got="$(shasum -a 256 "$bin" | awk '{print $1}')"
+              [ "$got" = "$want" ] || { echo "::error::$dir $plat is not the helpers job's bytes: $got != $want"; exit 1; }
+              chmod +x "$bin"
+              # -i is the whole point (ADR-0052: a bare Mach-O takes its
+              # identifier from its file name). A fixed identifier plus the
+              # app's certificate gives the helper a designated requirement
+              # that is the same in every build, so a Local Network grant
+              # recorded for it survives the next update.
+              codesign --force --sign "$SIGN_IDENTITY" -i dev.nocx.helper "$bin"
+              # The gate: identifier, a bound Info.plist, this authority, and
+              # never ad-hoc. Unit-tested in internal/helper/signing; a shell
+              # grep would have none.
+              go run ./cmd/check-helper-signature -identifier dev.nocx.helper \
+                -authority "nocx Project Code Signing" "$bin"
+              gzip -9 -c "$bin" > "$gz"
+              rm -f "$bin"
+            done
           done
 
-      # The hashes of the bytes the BUILD JOBS will embed. The darwin lines
-      # moved when the helpers were signed; the linux line did not. `sign`
-      # compares both build jobs' embedded-local-hashes.txt against this file,
-      # replacing the unsigned local file in that comparison.
-      - name: Hash the local helpers the build jobs must embed
+      # The hashes of the bytes the BUILD JOBS will embed and `publish` will
+      # upload. The darwin lines moved when the helpers were signed; the linux
+      # lines did not. `sign` compares both build jobs' embedded hashes against
+      # these files, replacing the unsigned ones in that comparison.
+      - name: Hash the signed helpers the build jobs must embed
         run: |
           set -euo pipefail
-          : > helper-local-hashes-signed.txt
-          for gz in internal/helper/deploy/artifacts/bin/local/nocx-helper-*.gz; do
-            name="$(basename "$gz" .gz)"
-            plat="${name#nocx-helper-}"
-            out="$RUNNER_TEMP/nocx-helper-${plat}"
-            gunzip -c "$gz" > "$out"
-            printf '%s %s\n' "$plat" "$(shasum -a 256 "$out" | awk '{print $1}')" >> helper-local-hashes-signed.txt
+          for dir in deploy local; do
+            if [ "$dir" = local ]; then
+              subdir="/local"
+              out="helper-local-hashes-signed.txt"
+            else
+              subdir=""
+              out="helper-hashes-signed.txt"
+            fi
+            : > "$out"
+            for gz in internal/helper/deploy/artifacts/bin${subdir}/nocx-helper-*.gz; do
+              name="$(basename "$gz" .gz)"
+              plat="${name#nocx-helper-}"
+              bin="$RUNNER_TEMP/nocx-helper-${plat}"
+              gunzip -c "$gz" > "$bin"
+              printf '%s %s\n' "$plat" "$(shasum -a 256 "$bin" | awk '{print $1}')" >> "$out"
+              rm -f "$bin"
+            done
+            sort -o "$out" "$out"
+            cat "$out"
           done
-          sort -o helper-local-hashes-signed.txt helper-local-hashes-signed.txt
-          cat helper-local-hashes-signed.txt
+
+      # THE PUBLISHED BINARIES, STAGED FROM THE SIGNED BYTES AND FROM NOWHERE
+      # ELSE. Uncompressed, deliberately: gzip stamps the source file's mtime
+      # into its header, so the .gz differs between two runs even when the
+      # binary inside is identical, while the DECOMPRESSED bytes are what
+      # internal/helper/deploy/install.go hashes to key the install directory.
+      # Publishing those makes "the same bytes the ssh path would have sent" a
+      # checkable claim: a hand-installed helper lands in the same directory
+      # name, and no reinstall-on-hash-mismatch follows.
+      #
+      # The deployable directory only: a local variant here would offer a
+      # hand-installable copy of the ssh-linked helper, which is the one thing
+      # bin/local exists to keep off a remote host.
+      - name: Stage the signed helper binaries for publication
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for gz in internal/helper/deploy/artifacts/bin/nocx-helper-*.gz; do
+            name="$(basename "$gz" .gz)"          # nocx-helper-<goos>-<goarch>
+            plat="${name#nocx-helper-}"
+            out="dist/nocx-helper-${VERSION}-${plat}"
+            gunzip -c "$gz" > "$out"
+            chmod +x "$out"
+            printf '%s %s\n' "$(basename "$out")" "$(shasum -a 256 "$out" | awk '{print $1}')"
+          done
+          # One entry per darwin slice, which is the same set the manifest will
+          # publish: a darwin helper missing here is a release with an absent
+          # downloadable helper, and one present but unsigned is the defect
+          # ALX-2936 exists for — that check is the signing step above, which
+          # ran on every darwin file before this stage was reached.
+          for arch in amd64 arm64; do
+            [ -s "dist/nocx-helper-${VERSION}-darwin-${arch}" ] || {
+              echo "::error::dist holds no darwin/${arch} helper"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: helper-artifacts-signed
+          path: internal/helper/deploy/artifacts/bin/*.gz
+          retention-days: 7
 
       - uses: actions/upload-artifact@v7
         with:
@@ -406,10 +486,22 @@ jobs:
           path: internal/helper/deploy/artifacts/bin/local/nocx-helper-*.gz
           retention-days: 7
 
+      # The published binaries, for `publish`, and for `sign` to size in the
+      # manifest. No build job stages a helper under dist/ any more, so one file
+      # name cannot arrive twice in one download directory and let step ordering
+      # decide which bytes users get.
       - uses: actions/upload-artifact@v7
         with:
-          name: helper-local-signed-hashes
-          path: helper-local-hashes-signed.txt
+          name: helper-binaries
+          path: dist/nocx-helper-*
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: helper-signed-hashes
+          path: |
+            helper-hashes-signed.txt
+            helper-local-hashes-signed.txt
           retention-days: 7
 
   # Named for its platform, like build-linux. It was `build` back when macOS was
@@ -418,7 +510,7 @@ jobs:
   # `build-linux` read as "the build" and hid which platform had failed.
   build-macos:
     if: ${{ !inputs.linux-only }}
-    needs: [validate, helpers, sign-local-helpers]
+    needs: [validate, helpers, sign-darwin-helpers]
     runs-on: macos-15
     env:
       VERSION: ${{ needs.validate.outputs.version }}
@@ -526,7 +618,7 @@ jobs:
         run: npm ci && npm run build
         working-directory: frontend
 
-      # The code-signing identity: one import, shared with sign-local-helpers
+      # The code-signing identity: one import, shared with sign-darwin-helpers
       # (nocx-vh2hr.1.7). The guard that refuses an empty secret is in the
       # action, so neither job can drift into an ad-hoc fallback.
       - uses: ./.github/actions/macos-signing-identity
@@ -545,10 +637,18 @@ jobs:
       # They are DOWNLOADED rather than built here since nocx-6de7c — see
       # the `helpers` job for why two `make helpers` runs are not two
       # copies of one binary.
-      - name: Download the helpers the `helpers` job built
+      #
+      # THE SIGNED ONES (ALX-2936): the darwin files come from
+      # sign-darwin-helpers, which checked them against the helpers job's
+      # unsigned hashes and signed them with dev.nocx.helper. A build job that
+      # embedded the helpers job's output directly would ship ad-hoc darwin
+      # helpers inside the app — the bytes that lost the Local Network grant on
+      # mac-mini — and `sign` refuses that, because it diffs this job's
+      # embedding against the SIGNED hashes.
+      - name: Download the signed helpers the signing job produced
         uses: actions/download-artifact@v8
         with:
-          name: helper-artifacts
+          name: helper-artifacts-signed
           path: internal/helper/deploy/artifacts/bin
 
       # AND THE LOCAL VARIANT, into the second directory //go:embed reads. It
@@ -1076,7 +1176,7 @@ jobs:
   # ubuntu-22.04 provides glibc 2.35, the baseline the support envelope
   # promises (see ADR-0007 and the Linux section in README.md).
   build-linux:
-    needs: [validate, helpers, sign-local-helpers]
+    needs: [validate, helpers, sign-darwin-helpers]
     runs-on: ubuntu-22.04
     env:
       VERSION: ${{ needs.validate.outputs.version }}
@@ -1139,10 +1239,18 @@ jobs:
       # They are DOWNLOADED rather than built here since nocx-6de7c — see
       # the `helpers` job for why two `make helpers` runs are not two
       # copies of one binary.
-      - name: Download the helpers the `helpers` job built
+      #
+      # THE SIGNED ONES (ALX-2936): the darwin files come from
+      # sign-darwin-helpers, which checked them against the helpers job's
+      # unsigned hashes and signed them with dev.nocx.helper. A build job that
+      # embedded the helpers job's output directly would ship ad-hoc darwin
+      # helpers inside the app — the bytes that lost the Local Network grant on
+      # mac-mini — and `sign` refuses that, because it diffs this job's
+      # embedding against the SIGNED hashes.
+      - name: Download the signed helpers the signing job produced
         uses: actions/download-artifact@v8
         with:
-          name: helper-artifacts
+          name: helper-artifacts-signed
           path: internal/helper/deploy/artifacts/bin
 
       # AND THE LOCAL VARIANT, into the second directory //go:embed reads. It
@@ -1345,7 +1453,7 @@ jobs:
   # behind it in the job below. This job keeps the workflow's read-only default.
   sign:
     if: ${{ !inputs.linux-only }}
-    needs: [validate, helpers, sign-local-helpers, build-macos, build-linux]
+    needs: [validate, helpers, sign-darwin-helpers, build-macos, build-linux]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.validate.outputs.version }}
@@ -1378,25 +1486,21 @@ jobs:
           name: linux-amd64
           path: dist
 
-      # The published helper binaries, from their one origin. `sign` needs
-      # them for their size in the manifest; `publish` uploads them.
+      # The published helper binaries — SIGNED on Darwin — staged by the one job
+      # that signs. `sign` needs them for their size in the manifest;
+      # `publish` uploads them.
       - uses: actions/download-artifact@v8
         with:
           name: helper-binaries
           path: dist
 
+      # THE SIGNED HASHES, FOR BOTH DIRECTORIES, from the one job that signed
+      # them. The helpers job's own hashes are that job's input evidence — what
+      # it checked the signature against — and are not what any build job
+      # embedded (nocx-vh2hr.1.7, ALX-2936).
       - uses: actions/download-artifact@v8
         with:
-          name: helper-hashes
-          path: hashes/published
-
-      # The local variants' SIGNED hashes, from the job that signed them. The
-      # `helper-hashes` file above still carries the pre-signature local
-      # hashes; it is that job's input evidence, not what the build jobs
-      # embedded (nocx-vh2hr.1.7).
-      - uses: actions/download-artifact@v8
-        with:
-          name: helper-local-signed-hashes
+          name: helper-signed-hashes
           path: hashes/signed
 
       - uses: actions/download-artifact@v8
@@ -1427,27 +1531,26 @@ jobs:
           # would notice an app carrying a helper this workflow cannot account
           # for. It is the same claim — one origin, and each build job's account
           # of what it embedded is held against it.
+          # BOTH FILES ARE THE SIGNED ONES NOW (ALX-2936). The deployable
+          # directory used to be compared against the helpers job's own hashes
+          # because those were the bytes published; the darwin half of it is
+          # signed now, so the published bytes and the embedded bytes are both
+          # the signing job's output. The helpers job's hash file stays its own
+          # input evidence — what the signature was verified against — and is
+          # deliberately not what this comparison reads.
           for sfx in '' '-local'; do
-            if [ "$sfx" = "-local" ]; then
-              # THE SIGNED FILE. The signing job checked its input against
-              # the helpers job's unsigned hash before it changed the bytes;
-              # what the build jobs must embed is the signed result.
-              want="hashes/signed/helper-local-hashes-signed.txt"
-              [ -s "$want" ] || { echo "::error::the signing job published no helper-local-hashes-signed.txt"; exit 1; }
-            else
-              want="hashes/published/helper${sfx}-hashes.txt"
-              [ -s "$want" ] || { echo "::error::the helpers job published no helper${sfx}-hashes.txt"; exit 1; }
-            fi
+            want="hashes/signed/helper${sfx}-hashes-signed.txt"
+            [ -s "$want" ] || { echo "::error::the signing job published no helper${sfx}-hashes-signed.txt"; exit 1; }
             for job in macos linux; do
               got="hashes/$job/embedded${sfx}-hashes.txt"
               [ -s "$got" ] || { echo "::error::build-$job uploaded no embedded${sfx}-hashes.txt"; exit 1; }
               if ! diff -u "$want" "$got"; then
-                echo "::error::build-$job embedded helper${sfx} bytes that are not the ones the helpers job produced"
+                echo "::error::build-$job embedded helper${sfx} bytes that are not the signed ones the signing job produced"
                 exit 1
               fi
             done
           done
-          echo "both build jobs embedded the bytes the helpers job produced, in both directories"
+          echo "both build jobs embedded the signed helper bytes, in both directories"
 
       - name: Generate manifest.json
         run: |
@@ -1468,12 +1571,12 @@ jobs:
           linux_url="https://github.com/shady2k/nocx/releases/download/${RELEASE_TAG}/${linux_base}.AppImage"
 
           # ── helpers ──────────────────────────────────────────────────
-          # Read from hashes/published, because THE HELPERS JOB'S BINARIES
-          # ARE THE ONES PUBLISHED, and they are the only ones that exist:
-          # neither build job stages a helper under dist/, so
-          # dist/nocx-helper-* here came from `helper-binaries` and from
-          # nowhere else. The step above has already proved both build jobs
-          # embedded exactly these bytes.
+          # Read from hashes/signed, because THE SIGNING JOB'S BINARIES ARE
+          # THE ONES PUBLISHED (ALX-2936), and they are the only ones that
+          # exist: neither build job stages a helper under dist/, so
+          # dist/nocx-helper-* here came from `helper-binaries`, which the
+          # signing job staged from the bytes it signed. The step above has
+          # already proved both build jobs embedded exactly these bytes.
           #
           # sha256 here is the content hash install.go keys the install
           # directory by (D7), so a hand-installed helper and an
@@ -1489,7 +1592,7 @@ jobs:
                 --arg url "https://github.com/shady2k/nocx/releases/download/${RELEASE_TAG}/nocx-helper-${VERSION}-${plat}" \
                 --arg sha "$sha" --argjson size "$(stat -c%s "$f")" \
                 '{os: $os, arch: $arch, url: $url, sha256: $sha, size: $size}'
-            done < hashes/published/helper-hashes.txt | jq -s .
+            done < hashes/signed/helper-hashes-signed.txt | jq -s .
           )"
 
           released="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

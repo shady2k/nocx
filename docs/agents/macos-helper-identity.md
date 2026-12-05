@@ -1,10 +1,33 @@
-# The local helper's macOS code identity
+# The Darwin helper's macOS code identity
 
-The local Darwin helpers are signed with the app's certificate and fixed
-`dev.nocx.helper` identifier in `sign-local-helpers` in
-`.github/workflows/release-build.yml` (PR #695). The job checks the unsigned
-input hash, signs, verifies identity and republishes hashes of signed bytes.
-Both app builds embed those exact artifacts. Remote helpers are unchanged.
+**Every Darwin helper a release carries is signed** with the app's certificate
+and the fixed `dev.nocx.helper` identifier: the two the app embeds for this
+machine (`bin/local/*.gz`) and the two it publishes for remote hosts as
+`nocx-helper-<version>-darwin-amd64/arm64`. `sign-darwin-helpers` in
+`.github/workflows/release-build.yml` does it in one job, for both directories:
+it checks each binary against the `helpers` job's own unsigned hash, signs,
+verifies the identity through `cmd/check-helper-signature` (identifier, a bound
+`Info.plist`, this authority, never ad-hoc), and republishes the signed bytes
+plus their hashes. Both build jobs embed those, `sign` holds their embeddings
+against the signed hashes, and `publish` uploads the same bytes.
+
+Until 2026-12-05 only the local pair was signed and the published pair left the
+workflow ad-hoc (`Signature=adhoc`, `Identifier=a.out`, `Info.plist=not
+bound`); two generations still serving panes on mac-mini were exactly those
+published bytes, so a pane can be served by helper code whose Local Network
+identity macOS has nowhere to keep. There is no longer such an artifact on a
+release's asset list, and `scripts/workflow-wiring.test.mjs` fails if the job
+that stages the published helpers stops being the job that signs.
+
+**The helper's bytes no longer carry the build's commit.** `make helpers` and
+`make helper-local` build with `-buildvcs=false` (Makefile), so the same helper
+source yields the same binary and the same CDHash; a nightly that changed no
+helper code ships the same helper instead of a new generation. Measured
+2026-12-05 between `v0.9.3-nightly.202612042130` and `.202612050245`: identical
+`__text`, different SHA-256 and CDHash, from the VCS stamp alone.
+`TestHelperArtifactsCarryNoPerCommitVcsStamp` and the byte-level
+`TestMakeHelpersIsIdempotent` (both `-tags helperacceptance`, run by the
+release's `helpers` job) keep that true.
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable

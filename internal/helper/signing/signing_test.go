@@ -8,6 +8,12 @@ import (
 // The output below is the shape `codesign -d --verbose=4` prints for a signed
 // Mach-O on macOS 15. The keys this package does not read are kept on purpose:
 // the parser must ignore what it does not own.
+//
+// `Info.plist entries=3` is what the real signed helper prints and is not a
+// copied constant: the helper embeds CFBundleIdentifier, CFBundleName and
+// NSLocalNetworkUsageDescription in __TEXT,__info_plist, and codesign binds the
+// section, which is how the 2026-12-05 audit on mac-mini read the correctly
+// signed generation (ALX-2936).
 const signedHelper = `Executable=/Users/runner/nocx-helper
 Identifier=dev.nocx.helper
 Format=Mach-O thin (arm64)
@@ -15,7 +21,7 @@ CodeDirectory v=20400 size=12345 flags=0x0(none) hashes=385+3 location=embedded
 Signature size=8972
 Authority=nocx Project Code Signing
 Signed Time=Nov  2, 2026 at 10:13:00
-Info.plist=not bound
+Info.plist entries=3
 TeamIdentifier=not set
 Sealed Resources=none
 Internal requirements count=1 size=188
@@ -45,6 +51,9 @@ func TestParse_ReadsIdentityAuthorityAndAdhoc(t *testing.T) {
 	if len(signed.Authority) != 1 || signed.Authority[0] != "nocx Project Code Signing" {
 		t.Fatalf("Authority = %v", signed.Authority)
 	}
+	if signed.InfoPlist != 3 {
+		t.Fatalf("InfoPlist = %d, want the three entries codesign bound", signed.InfoPlist)
+	}
 
 	adhoc := Parse(adhocHelper)
 	if !adhoc.Adhoc {
@@ -55,6 +64,9 @@ func TestParse_ReadsIdentityAuthorityAndAdhoc(t *testing.T) {
 	}
 	if len(adhoc.Authority) != 0 {
 		t.Fatalf("ad-hoc Authority = %v, want none", adhoc.Authority)
+	}
+	if adhoc.InfoPlist != 0 {
+		t.Fatalf("Info.plist=not bound parsed as %d entries", adhoc.InfoPlist)
 	}
 }
 
@@ -102,6 +114,21 @@ func TestCheck_RefusesAnUnsignedExecutable(t *testing.T) {
 	// identifier, no authority, no signature is not the stable identity.
 	if err := Check(Report{}, HelperIdentifier, Authority); err == nil {
 		t.Fatal("an empty report was accepted")
+	}
+}
+
+func TestCheck_RefusesSignedBytesWithNoBoundInfoPlist(t *testing.T) {
+	// The certificate and the identifier are right and the plist is not bound:
+	// the state a helper built without identity_darwin.go, or a signature made
+	// before the plist was linked in, arrives at. macOS gets a signed program
+	// with no Local Network usage description of its own (ALX-2936).
+	output := strings.Replace(signedHelper, "Info.plist entries=3", "Info.plist=not bound", 1)
+	err := Check(Parse(output), HelperIdentifier, Authority)
+	if err == nil {
+		t.Fatal("a signature with no bound Info.plist was accepted")
+	}
+	if !strings.Contains(err.Error(), "Info.plist") {
+		t.Fatalf("the refusal does not name the plist: %v", err)
 	}
 }
 

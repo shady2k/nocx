@@ -242,6 +242,21 @@ vt-helper-size:
 # the pinned Zig cc, stripped, gzip -9, and the static-linkage claim CHECKED on
 # each Linux artifact rather than assumed.
 #
+# -buildvcs=false IS ABOUT THE HELPER'S macOS IDENTITY, NOT ABOUT TIDINESS
+# (nocx-vh2hr.1.7's successor, ALX-2936). Go's VCS stamp writes the commit,
+# the commit time and the dirty flag into the binary, so the same helper source
+# built from two different commits is two different files. On Darwin that is
+# not a metadata detail: the helper's Local Network grant is keyed to its code
+# identity, so every nightly that touched anything at all produced a helper
+# whose CDHash and LC_UUID had changed although not one instruction of the
+# helper had — measured 2026-12-05 between v0.9.3-nightly.202612042130 and
+# .202612050245: identical __text, different SHA-256 and CDHash. With the
+# stamp removed the bytes are a function of the source and the pinned
+# toolchain alone, and a nightly that changed no helper code ships the same
+# helper. Nothing reads the stamp: the version the helper reports comes from
+# internal/version's linker flags, not from debug.BuildInfo's VCS settings,
+# and TestHelperArtifactsCarryNoPerCommitVcsStamp holds that (source_test.go).
+#
 # $(1) targets, <goos>/<goarch>, whitespace-separated
 # $(2) output directory
 # $(3) extra build tags: empty, or a whitespace-free list
@@ -253,7 +268,7 @@ for t in $(1); do \
   tags="$(strip $(3))"; if [ "$$os" = linux ]; then tags="$${tags:+$$tags,}vtmusl"; fi; \
   tagflag=""; [ -n "$$tags" ] && tagflag="-tags $$tags"; \
   CGO_ENABLED=1 GOOS=$$os GOARCH=$$arch CC="$$cc" \
-    $(GO) build -trimpath -ldflags="-s -w -linkmode=external" $$tagflag \
+    $(GO) build -trimpath -buildvcs=false -ldflags="-s -w -linkmode=external" $$tagflag \
     -o $(2)/nocx-helper-$$os-$$arch ./cmd/nocx-helper || exit 1; \
   case "$$os" in \
     linux) $(GO) run ./cmd/vtfetch inspect --require-static \

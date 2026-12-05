@@ -3,7 +3,7 @@
 // The helper hash files have one format — `<goos>-<goarch> <sha256>` — written
 // by three release jobs and read by a fourth. The reader spelled the platform
 // `darwin/<arch>`, which matches no line, so every scheduled nightly from
-// 2026-11-02 stopped in sign-local-helpers before it signed anything
+// 2026-11-02 stopped in the signing job before it signed anything
 // (nocx-vh2hr.1.18). That logic lives only in YAML on the release path, so
 // this test runs the YAML's own writer and reader against one fixture and
 // fails while they disagree.
@@ -113,7 +113,7 @@ test('every writer produces the one file the signing lookup reads', () => {
     ],
     [
       'signing job',
-      stepRun('Hash the local helpers the build jobs must embed'),
+      stepRun('Hash the signed helpers the build jobs must embed'),
       'helper-local-hashes-signed.txt',
     ],
     [
@@ -149,7 +149,10 @@ test('every writer produces the one file the signing lookup reads', () => {
 // running them is what would have caught `darwin/<arch>`: the writer's key is
 // `darwin-<arch>`, and a reader that derives its own spelling stops here.
 test('the signing step looks up the writer platform key and finds the hash', () => {
-  const signing = stepRun("Sign the darwin local helpers with the app's identity")
+  // The step signs BOTH artifact directories (deploy, then local), so the
+  // variables it reads are the ones its own loop sets. The local directory is
+  // the one asserted here, against the local hash file the helpers job wrote.
+  const signing = stepRun("Sign the darwin helpers with the app's identity")
   const assignment = (name) => {
     const line = signing
       .split('\n')
@@ -179,6 +182,9 @@ test('the signing step looks up the writer platform key and finds the hash', () 
     const script = [
       'set -euo pipefail',
       `arch=${arch}`,
+      'dir=local',
+      'subdir=/local',
+      'hashes=hashes/unsigned/helper-local-hashes.txt',
       `gz=internal/helper/deploy/artifacts/bin/local/nocx-helper-darwin-${arch}.gz`,
       plat,
       want,

@@ -1,12 +1,13 @@
 // Command check-helper-signature refuses a Mach-O whose code identity is not
 // the stable one this product ships (nocx-vh2hr.1.7).
 //
-// The release build signs the two darwin local helpers with the app's
+// The release build signs the two darwin local helpers — and, since ALX-2936,
+// the two darwin helpers it publishes for remote hosts — with the app's
 // certificate and the fixed identifier dev.nocx.helper, then runs this command
-// on each signed binary before it is recompressed into the embed. It exists as
-// a command rather than a shell grep because the rule it enforces — identifier,
-// authority, and "never ad-hoc" — has a unit test (internal/helper/signing),
-// and a regex in a workflow has none.
+// on each signed binary before it is repackaged. It exists as a command rather
+// than a shell grep because the rule it enforces — identifier, a bound
+// Info.plist, authority, and "never ad-hoc" — has a unit test
+// (internal/helper/signing), and a regex in a workflow has none.
 //
 // macOS only in practice: codesign is the tool it reads. It builds on every
 // platform, which is what lets the check itself be tested here.
@@ -52,8 +53,8 @@ func main() {
 	if err := signing.Check(report, *identifier, *authority); err != nil {
 		fail("%s: %v", path, err)
 	}
-	_, _ = fmt.Printf("%s: Identifier=%s Authority=%s\n",
-		path, report.Identifier, strings.Join(report.Authority, ", "))
+	_, _ = fmt.Printf("%s: Identifier=%s Authority=%s Info.plist entries=%d\n",
+		path, report.Identifier, strings.Join(report.Authority, ", "), report.InfoPlist)
 }
 
 func fail(format string, args ...any) {

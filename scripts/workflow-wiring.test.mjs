@@ -389,3 +389,103 @@ test('changed e2e repeats follow the ordinary run on every chromium leg outside 
   assert.match(step, /run: node scripts\/repeat-changed-specs.mjs/)
   assert.doesNotMatch(step, /ci-run-logged|quarantine/)
 })
+
+// ── The Darwin helper a release ships is signed, in both directories ────────
+//
+// Measured 2026-12-05 (ALX-2936): only the LOCAL darwin helpers were signed,
+// and the two published `nocx-helper-*-darwin-*` files left the workflow ad-hoc
+// (`Signature=adhoc`, `Identifier=a.out`, `Info.plist=not bound`). Two helper
+// generations still serving panes on mac-mini were exactly those published
+// bytes, so those panes had no Local Network identity macOS could keep across a
+// nightly. Nothing in the workflow said the two directories were one rule; the
+// job signed `bin/local` and called the deployable pair "not their question".
+//
+// These tests read the job boundaries out of the file, because the failure was
+// a JOB boundary: which job stages `helper-binaries`, and which artifact the
+// build jobs download, are the two facts that decide whether an unsigned darwin
+// helper can reach a user.
+const releaseBuild = () => readFileSync(join(WORKFLOWS, 'release-build.yml'), 'utf8')
+
+// jobBlocks splits a workflow into `{ name: body }` by its two-space job keys.
+function jobBlocks(text) {
+  const blocks = {}
+  let name = null
+  for (const line of text.split('\n')) {
+    const key = /^ {2}([a-z][a-z-]*):$/.exec(line)
+    if (key) {
+      name = key[1]
+      blocks[name] = []
+      continue
+    }
+    if (name) blocks[name].push(line)
+  }
+  for (const key of Object.keys(blocks)) blocks[key] = blocks[key].join('\n')
+  return blocks
+}
+
+test('the published helper binaries are staged by the job that signs them', () => {
+  const jobs = jobBlocks(releaseBuild())
+  const uploads = /- uses: actions\/upload-artifact@v\d+\n {8}with:\n {10}name: helper-binaries\n/
+  const staging = Object.entries(jobs).filter(([, body]) => uploads.test(body))
+  assert.deepEqual(
+    staging.map(([name]) => name),
+    ['sign-darwin-helpers'],
+    'helper-binaries must come from the job that signs: an unsigned darwin helper reaching publish is the defect ALX-2936 records',
+  )
+  assert.match(
+    jobs['sign-darwin-helpers'],
+    /codesign --force --sign "\$SIGN_IDENTITY" -i dev\.nocx\.helper "\$bin"/,
+    'the job that publishes the helpers no longer signs them',
+  )
+})
+
+test('the signing job signs both helper directories, not only the local one', () => {
+  const job = jobBlocks(releaseBuild())['sign-darwin-helpers']
+  assert.match(
+    job,
+    /for dir in deploy local; do/,
+    'the signing loop does not cover both directories',
+  )
+  assert.match(job, /bin\$\{subdir\}\/nocx-helper-darwin-\$arch\.gz/)
+  // The chain of custody of the deployable directory: the helpers job's own
+  // hash must be checked before the signature changes those bytes.
+  assert.match(job, /hashes="hashes\/unsigned\/helper-hashes\.txt"/)
+  assert.match(job, /hashes="hashes\/unsigned\/helper-local-hashes\.txt"/)
+  assert.match(job, /go run \.\/cmd\/check-helper-signature/)
+})
+
+test('both build jobs embed the signed helper artifacts', () => {
+  const jobs = jobBlocks(releaseBuild())
+  for (const name of ['build-macos', 'build-linux']) {
+    assert.match(
+      jobs[name],
+      /name: helper-artifacts-signed/,
+      `${name} does not embed the signed deployable helpers`,
+    )
+    assert.doesNotMatch(
+      jobs[name],
+      /name: helper-artifacts\n/,
+      `${name} still downloads the unsigned deployable helpers`,
+    )
+  }
+  assert.match(
+    jobs['sign'],
+    /hashes\/signed\/helper\$\{sfx\}-hashes-signed\.txt/,
+    'sign compares the embedded helpers against something other than the signed hashes',
+  )
+})
+
+test('the helper build carries no per-commit VCS stamp', () => {
+  const makefile = readFileSync(join(ROOT, 'Makefile'), 'utf8')
+  const definition = makefile.slice(makefile.indexOf('define build_helper_artifacts'))
+  const line = definition
+    .split('endef')[0]
+    .split('\n')
+    .find((l) => l.includes('$(GO) build'))
+  assert.ok(line, 'build_helper_artifacts no longer builds with $(GO) build')
+  assert.match(
+    line,
+    /-buildvcs=false/,
+    "the helper build re-acquired Go's VCS stamp: every commit would then be a new darwin code identity",
+  )
+})

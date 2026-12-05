@@ -4,6 +4,9 @@ package artifacts
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"debug/buildinfo"
+	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
@@ -157,10 +160,15 @@ func sortedNames(m map[string]string) []string {
 // see the dated paragraph below.
 const maxHelperBytes int64 = 24 * 1024 * 1024
 
+// TestMakeHelpersIsIdempotent compares the DECOMPRESSED BYTES, not their
+// length. Size was the first spelling of this check and it is weaker than the
+// property that matters: a helper whose bytes moved without its source moving
+// is a new code identity on Darwin, and a file that changed inside a fixed
+// length is exactly the case a size comparison calls reproducible (ALX-2936).
 func TestMakeHelpersIsIdempotent(t *testing.T) {
-	first := artifactSizes(t)
+	first := artifactDigests(t)
 	runMakeHelpers(t)
-	second := artifactSizes(t)
+	second := artifactDigests(t)
 
 	for name, before := range first {
 		after, still := second[name]
@@ -168,12 +176,106 @@ func TestMakeHelpersIsIdempotent(t *testing.T) {
 			t.Fatalf("%s disappeared across a rebuild: the two targets a release runs must produce the same set of artifacts twice", name)
 		}
 		if before != after {
-			t.Fatalf("the helper build is not idempotent for %s: first decompressed size %d, second %d", name, before, after)
+			t.Fatalf("the helper build is not reproducible for %s: first decompressed sha256 %s, second %s — the same source must produce the same bytes, because on Darwin these bytes are the helper's code identity", name, before, after)
 		}
 	}
 	if len(second) != len(first) {
 		t.Fatalf("a rebuild changed the artifact set: %d artifacts before, %d after", len(first), len(second))
 	}
+}
+
+// TestHelperArtifactsCarryNoPerCommitVcsStamp asserts the OTHER half of
+// reproducibility, and the one a rebuild in the same working tree cannot see:
+// Go's VCS stamp carries the commit id, its time and the dirty flag, so two
+// artefacts built from the same source at two commits would differ while the
+// idempotence test above still passed, because both of its builds share one
+// worktree state.
+//
+// Measured 2026-12-05 (ALX-2936) between v0.9.3-nightly.202612042130 and
+// .202612050245: the signed local darwin helper's __text was identical and its
+// SHA-256, CDHash and LC_UUID were not, which is a new Local Network identity
+// per nightly for an unchanged program. -buildvcs=false is the fix (Makefile);
+// this is the gate that keeps a future edit from putting the stamp back.
+func TestHelperArtifactsCarryNoPerCommitVcsStamp(t *testing.T) {
+	paths := helperArtifactPaths(t)
+	for _, name := range sortedNames(paths) {
+		bin := decompressedArtifact(t, name, paths[name])
+		info, err := buildinfo.ReadFile(bin)
+		if err != nil {
+			t.Fatalf("read Go build info from %s: %v", name, err)
+		}
+		var stamps []string
+		for _, setting := range info.Settings {
+			if strings.HasPrefix(setting.Key, "vcs.") {
+				stamps = append(stamps, setting.Key+"="+setting.Value)
+			}
+		}
+		if len(stamps) > 0 {
+			t.Fatalf("%s carries the build's VCS stamp (%s): the helper's bytes must depend on its source, not on the commit that built it, or every nightly is a new Darwin code identity",
+				name, strings.Join(stamps, ", "))
+		}
+	}
+}
+
+// decompressedArtifact writes one artefact's binary out and answers its path.
+// The caller's temp directory owns the file, so a failing test leaves nothing
+// behind in the build output.
+func decompressedArtifact(t *testing.T, name, gz string) string {
+	t.Helper()
+	file, err := os.Open(gz)
+	if err != nil {
+		t.Fatalf("open helper artifact %s: %v", name, err)
+	}
+	defer func() { _ = file.Close() }()
+	zr, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("open gzip helper artifact %s: %v", name, err)
+	}
+	defer func() { _ = zr.Close() }()
+	out := filepath.Join(t.TempDir(), strings.ReplaceAll(name, "/", "-"))
+	binary, err := os.Create(out) //nolint:gosec // a path this test builds under its own temp directory
+	if err != nil {
+		t.Fatalf("create %s: %v", out, err)
+	}
+	if _, err := io.Copy(binary, zr); err != nil {
+		_ = binary.Close()
+		t.Fatalf("read helper artifact %s: %v", name, err)
+	}
+	if err := binary.Close(); err != nil {
+		t.Fatalf("close %s: %v", out, err)
+	}
+	return out
+}
+
+// artifactDigests is artifactSizes with the question made sharper: one
+// sha256 per decompressed artefact, keyed the same way.
+func artifactDigests(t *testing.T) map[string]string {
+	t.Helper()
+	paths := helperArtifactPaths(t)
+	digests := make(map[string]string, len(paths))
+	for _, name := range sortedNames(paths) {
+		file, err := os.Open(paths[name])
+		if err != nil {
+			t.Fatalf("open helper artifact %s: %v", name, err)
+		}
+		zr, err := gzip.NewReader(file)
+		if err != nil {
+			_ = file.Close()
+			t.Fatalf("open gzip helper artifact %s: %v", name, err)
+		}
+		hash := sha256.New()
+		_, err = io.Copy(hash, zr)
+		closeErr := zr.Close()
+		fileErr := file.Close()
+		if err != nil {
+			t.Fatalf("read helper artifact %s: %v", name, err)
+		}
+		if closeErr != nil || fileErr != nil {
+			t.Fatalf("close helper artifact %s: gzip=%v file=%v", name, closeErr, fileErr)
+		}
+		digests[name] = hex.EncodeToString(hash.Sum(nil))
+	}
+	return digests
 }
 
 func TestHelperArtifactsStayBelowSizeCeiling(t *testing.T) {

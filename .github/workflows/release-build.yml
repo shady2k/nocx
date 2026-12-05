@@ -32,6 +32,12 @@ on:
         required: false
         type: boolean
         default: true
+      darwin-helper-store:
+        type: boolean
+        default: false
+      initialize-darwin-helper-store:
+        type: boolean
+        default: false
     # The dated tag this build publishes under. `validate` computes it from the
     # build's own instant; the caller names it in the proof and in the
     # publication instead of deriving a second one.
@@ -310,7 +316,6 @@ jobs:
     runs-on: macos-15
     permissions:
       contents: read
-      actions: read
     env:
       # The published file carries the release version, so the staging step
       # below needs it; the job this replaces never staged a published binary.
@@ -364,46 +369,24 @@ jobs:
           path: hashes/unsigned
 
       # Both variants take the same verification and packaging path on a hit
-      # or miss. Only a trusted main Nightly produces cross-run records.
+      # or miss. The persistent store is read here and written only by Nightly.
       - name: Verify and sign or restore the Darwin helpers
-        id: darwin-helpers
         if: ${{ !inputs.linux-only }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RECORD_DARWIN_HELPERS: ${{ github.workflow == 'Nightly' && github.ref == 'refs/heads/main' }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_SHA: ${{ inputs.sha || github.sha }}
+          DARWIN_HELPER_STORE: ${{ inputs.darwin-helper-store }}
+          INIT_DARWIN_HELPER_STORE: ${{ inputs.initialize-darwin-helper-store }}
         run: node scripts/darwin-helper-reuse.mjs
 
       - uses: actions/upload-artifact@v7
-        if: ${{ steps.darwin-helpers.outputs.deploy-amd64 != '' }}
+        if: ${{ inputs.darwin-helper-store && !inputs.linux-only }}
         with:
-          name: ${{ steps.darwin-helpers.outputs.deploy-amd64 }}
-          path: darwin-helper-reuse/deploy/darwin-amd64/
+          name: darwin-helper-store-candidate
+          path: darwin-helper-store/
           if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ steps.darwin-helpers.outputs.deploy-arm64 != '' }}
-        with:
-          name: ${{ steps.darwin-helpers.outputs.deploy-arm64 }}
-          path: darwin-helper-reuse/deploy/darwin-arm64/
-          if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ steps.darwin-helpers.outputs.local-amd64 != '' }}
-        with:
-          name: ${{ steps.darwin-helpers.outputs.local-amd64 }}
-          path: darwin-helper-reuse/local/darwin-amd64/
-          if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ steps.darwin-helpers.outputs.local-arm64 != '' }}
-        with:
-          name: ${{ steps.darwin-helpers.outputs.local-arm64 }}
-          path: darwin-helper-reuse/local/darwin-arm64/
-          if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
       # The hashes of the bytes the BUILD JOBS will embed and `publish` will
       # upload. The darwin lines moved when the helpers were signed; the linux
@@ -1638,6 +1621,16 @@ jobs:
       - name: Verify the signature against the keyring the release ships
         run: go run ./cmd/manifest-sign -verify -in dist/manifest.json -sig dist/manifest.json.sig
 
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.darwin-helper-store }}
+        with:
+          name: darwin-helper-store-candidate
+          path: helper-store
+
+      - name: Include the Darwin helper index in the signed Nightly inventory
+        if: ${{ inputs.darwin-helper-store }}
+        run: cp helper-store/darwin-helper-index.json dist/
+
       - name: Bind every public byte to the candidate and workflow run
         env:
           RUN_ID: ${{ github.run_id }}
@@ -1670,4 +1663,5 @@ jobs:
             dist/manifest.json.sig
             dist/nightly.json
             dist/nightly.json.sig
+            dist/darwin-helper-index.json
           retention-days: 7

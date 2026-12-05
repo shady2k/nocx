@@ -61,13 +61,14 @@ and Mach-O UUID. Signing can change the full SHA-256 even for identical
 pre-signing bytes. The
 2026-12-05 audit found different CMS signing times alongside the same designated
 requirement in the two released local helper variants it compared. Generation
-paths still use the full signed-file SHA-256. The signing job restores the
-original signed bytes from a successful Nightly run on this repository's
-`main` when the unsigned SHA-256, helper variant, platform and certificate
-match. The same verifier checks fresh and restored helpers. A missed lookup
-signs with the current certificate, and a corrupt matching record stops
-packaging. The 30-day Actions retention and the two-build proof are described
-in [the helper identity runbook](../agents/macos-helper-identity.md).
+paths still use the full signed-file SHA-256. The signing job reads the
+cumulative index bound to the newest dated Nightly's signed inventory on
+`main`. When the unsigned SHA-256, helper variant, platform and certificate
+match, it restores the exact bytes from a content-addressed service prerelease
+outside Nightly cleanup. The same verifier checks fresh and restored helpers.
+A previously unseen key signs with the current certificate. A known key
+without its verified bytes stops packaging. Nightly publication alone appends
+to the store. See [initialization, recovery and the retention proof](../agents/macos-helper-identity.md).
 
 ## Consequences and proof
 

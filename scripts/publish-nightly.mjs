@@ -620,6 +620,7 @@ export async function publish(
   const plan = decide(input)
   if (!plan.published) return plan
   const notes = plan.notes
+  await input.beforeDated?.()
   // Dated copy first. If it fails, the existing moving nightly stays untouched.
   await run([
     'release',

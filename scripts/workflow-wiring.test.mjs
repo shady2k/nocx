@@ -444,25 +444,24 @@ test('the signing job signs both helper directories, not only the local one', ()
   const script = readFileSync(join(ROOT, 'scripts/darwin-helper-reuse.mjs'), 'utf8')
   assert.match(script, /const variants = \['deploy', 'local'\]/)
   assert.match(script, /'helper-local-hashes\.txt' : 'helper-hashes\.txt'/)
-  assert.match(script, /expected: lookupHash\(hashes, platform\)/)
+  assert.match(script, /const expected = lookupHash\(hashes, platform\)/)
   assert.match(
     script,
     /command\('codesign', \['--force', '--sign', certificate, '-i', 'dev\.nocx\.helper', bin\]\)/,
   )
   assert.match(script, /command\(verifier, \['-certificate-sha1', certificate, bin\]\)/)
-  for (const variant of ['deploy', 'local']) {
-    for (const arch of ['amd64', 'arm64']) {
-      assert.ok(job.includes('steps.darwin-helpers.outputs.' + variant + '-' + arch))
-      assert.ok(job.includes('path: darwin-helper-reuse/' + variant + '/darwin-' + arch + '/'))
-    }
-  }
-  assert.match(
-    job,
-    /RECORD_DARWIN_HELPERS: .*github\.workflow == 'Nightly' && github\.ref == 'refs\/heads\/main'/,
+  assert.match(job, /permissions:\n {6}contents: read\n {4}env:/)
+  assert.doesNotMatch(job, /actions: (read|write)/)
+  assert.match(job, /name: darwin-helper-store-candidate/)
+  const nightly = jobBlocks(readFileSync(join(WORKFLOWS, 'nightly.yml'), 'utf8'))
+  assert.match(nightly.build, /darwin-helper-store: true/)
+  assert.match(nightly.publish, /permissions:\n {6}contents: write/)
+  assert.match(nightly.publish, /input\.beforeDated = \(\) =>/)
+  assert.match(nightly.publish, /stageHelperStore\(store, previous,/)
+  const signer = jobBlocks(releaseBuild()).sign
+  assert.ok(
+    signer.indexOf('Include the Darwin helper index') < signer.indexOf('Sign candidate provenance'),
   )
-  assert.match(job, /permissions:\n {6}contents: read\n {6}actions: read/)
-  const nightlyBuild = jobBlocks(readFileSync(join(WORKFLOWS, 'nightly.yml'), 'utf8')).build
-  assert.match(nightlyBuild, /permissions:\n {6}contents: read\n {6}actions: read/)
 })
 
 test('both build jobs embed the signed helper artifacts', () => {

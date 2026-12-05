@@ -43,18 +43,34 @@ signing can also change the full SHA-256 even when the designated requirement
 and unsigned SHA-256 match. The full SHA-256 names the generation. See
 [Apple TN3161](https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates/).
 
-For each of the four helpers, a successful Nightly run on `main` leaves a GitHub
-Actions artifact with the signed bytes and their provenance. The lookup uses
-the verified unsigned SHA-256, variant, Darwin platform and the imported
-certificate fingerprint. The signing job accepts sources only from completed,
-successful Nightly runs on this repository's `main`. It verifies the archive
-digest, the provenance, the signed SHA-256, the Mach-O architecture, and the
-signature and plist before using an exact hit. A corrupt matching archive fails
-the job. A key without a retained source is signed with the current certificate.
-The reuse artifacts are refreshed by successful Nightly builds, with a 30-day
-retention window. After expiry, an identical input can be signed afresh. These
-records stay in Actions. The published manifest still carries the signed
-deployable hashes.
+The newest published dated Nightly carries a cumulative
+`darwin-helper-index.json`. Its signed `nightly.json` inventory attests the index
+and the producing commit. For each unsigned SHA-256, variant, Darwin platform
+and certificate fingerprint, the index records the exact signed SHA-256 and
+size. The read-only signing job validates the dated tag and commit on `main`,
+checks the authenticated index, and reads known bytes from the
+`darwin-helper-store` service prerelease. It then verifies the restored hash,
+architecture, certificate, signature and plist.
+
+Nightly's existing publication job writes the service prerelease. It checks
+that the signed candidate index extends the previous index, uploads new
+content-addressed blobs and verifies their downloaded bytes. It writes the
+inventory checkpoint before publishing the dated Nightly. The dated release
+commits the index, including when the moving alias or its proof later fails.
+The service release and its blobs are outside dated Nightly cleanup. Actions
+artifacts transfer candidates within a run. The application update manifest
+still carries the signed deployable hashes.
+
+Initialize once through a full Nightly dispatch on `main` with
+`initialize-darwin-helper-store=true`. First inspect the signed retained
+Nightlies and confirm that neither the service tag nor any index has ever been
+published. A dry run rehearses this check without creating a release. A
+missing blob for a known key, a surviving service tag without its release,
+or a service checkpoint unmatched by the newest dated Nightly halts the build.
+Such a state requires recovery from the original signed inventory and exact
+blobs. Keep the first completed run and its dated tag in the release record
+outside these assets. If both the service history and dated history disappear,
+that record distinguishes total loss from first initialization.
 
 To prove reuse, run two sequential Nightly dry runs from the same `main` SHA
 with both platforms enabled. Let the first succeed before dispatching the
@@ -69,7 +85,31 @@ node scripts/darwin-helper-reuse.mjs compare \
 ```
 
 The comparison rejects a missing variant or architecture, different unsigned
-bytes or certificate, and any change in the signed hash.
+bytes or certificate, and any change in the signed hash. For the retention
+proof, use an isolated release fixture and the real macOS signing and
+verification commands. Capture all four signed hashes from the decompressed
+embedded helpers and the two staged deployable files for input A. Remove the
+cross-run Actions artifacts. Publish a fixture index for B and prune A's dated
+release. On A again, require the original four signed hashes and zero
+signing calls. A single new key must cause one signing call. Deleting or
+tampering with a known record or blob must stop the run before publication.
+
+The native retention test exercises that sequence with a local release
+fixture. Prepare two sets of real Darwin helper archives for an ephemeral macOS
+runner. Each set uses the release layout, with the deployable archives at
+its root and the local archives in `local/`. B must change the unsigned
+`darwin-amd64` deployable helper. Import a disposable code-signing certificate
+with the project's signing authority name into that runner and set
+`SIGN_IDENTITY` to its leaf fingerprint. Run:
+
+```bash
+NOCX_DARWIN_FIXTURE_A="$fixtures_a" NOCX_DARWIN_FIXTURE_B="$fixtures_b" \
+  node --test --test-name-pattern='native retention' scripts/darwin-helper-reuse.test.mjs
+```
+
+This run prints the four actual signed SHA-256 values. Its release and pruning
+operations are isolated fixtures. Pair the result with the release workflow's
+embedding and publication hash checks before accepting a Nightly.
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable

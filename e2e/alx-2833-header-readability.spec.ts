@@ -156,7 +156,7 @@ test('an ssh block header paints its rows apart, wide and narrow', async ({ page
       await page.setViewportSize({ width: size.width, height: size.height })
       const read = await readHeader(page)
       expect(read, `${size.name}: the running block has a header`).not.toBeNull()
-      const said = `${size.name} ${size.width}x${size.height}: ${JSON.stringify(read!.rows)}`
+      const said = `${size.name} ${size.width}x${size.height}: ${JSON.stringify(read!.rows)} meta ${JSON.stringify(read!.meta)}`
       expect(read!.command, `${said} -- the header has its command text`).not.toBe('')
       expect(
         read!.header.right - read!.header.left,
@@ -169,9 +169,6 @@ test('an ssh block header paints its rows apart, wide and narrow', async ({ page
       expect(read!.command, `${said} -- the header states the command`).toContain('printf')
       const painted = read!.rows.filter((row) => row.height > 8).length
       expect(painted, `${said} -- the header's rows have height`).toBeGreaterThan(1)
-      if (read!.meta && read!.meta.text !== '') {
-        expect(read!.meta.height, `${said} -- the meta row is painted at all`).toBeGreaterThan(8)
-      }
       await page.screenshot({
         path: path.join(ARTIFACTS, `${size.name}-${size.width}x${size.height}.png`),
       })

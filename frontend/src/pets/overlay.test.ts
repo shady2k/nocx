@@ -897,7 +897,7 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
     ScreenWatch.current = null
   })
 
-  it('reads the same number of rectangles over 1, 50 or 500 blocks above the screen', async () => {
+  it('only visits a bounded number of transcript children above the screen', async () => {
     // A sweep that measured every block cost more with every block the
     // transcript held — 1,500 rectangles at 500 blocks, 34 ms in WebKit, a
     // dropped frame every sixth frame of a scroll. Only a ledge on the screen
@@ -905,9 +905,14 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
     const readsPerSweep: number[] = []
     for (const above of [1, 50, 500]) {
       const s = stand([])
+      const stack = document.createElement('div')
+      stack.className = 'scrollback-inner'
+      stack.getBoundingClientRect = () => rect(0, -10_000 - above * 50, 600, 340)
+      s.blocks.appendChild(stack)
       const reads = { n: 0 }
       const counted = (top: number): HTMLElement => {
         const b = addBlock(s, top)
+        stack.appendChild(b)
         const own = b.getBoundingClientRect.bind(b)
         b.getBoundingClientRect = () => {
           reads.n++
@@ -915,7 +920,7 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
         }
         return b
       }
-      for (let i = 0; i < above; i++) counted(-10_000 - i * 50)
+      for (let i = above; i > 0; i--) counted(-10_000 - i * 50)
       const onScreen = [counted(150), counted(300)]
       const pet = overlayOn(s)
       await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
@@ -943,41 +948,60 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
     expect(readsPerSweep[2]).toBeLessThan(readsPerSweep[0] + 12)
   })
 
-  it('reads no more rectangles with 1, 50 or 500 blocks BELOW the screen', async () => {
-    // The first version of this walk started at the END of the surface and
-    // walked backwards, so scrolling up put the history below the band in its
-    // way: measured in Chromium, 10, 100 and 500 rectangles for 10, 100 and
-    // 500 blocks below the ground being measured (nocx-2aa9o review). The
-    // walk reads what is painted BEFORE the ledge now, so what comes after it
-    // costs nothing.
-    const readsPerSweep: number[] = []
+  it('only visits a bounded number of transcript children below the sill', async () => {
     for (const below of [1, 50, 500]) {
       const s = stand([])
-      const reads = { n: 0 }
-      const counted = (top: number): HTMLElement => {
-        const b = addBlock(s, top)
-        const own = b.getBoundingClientRect.bind(b)
-        b.getBoundingClientRect = () => {
-          reads.n++
-          return own()
+      const stack = document.createElement('div')
+      stack.className = 'scrollback-inner'
+      stack.getBoundingClientRect = () => rect(0, 100, 600, 1000 + below * 50)
+      s.blocks.appendChild(stack)
+      const visible = addBlock(s, 310)
+      stack.appendChild(visible)
+      const reads = vi.fn()
+      for (let i = 0; i < below; i++) {
+        const block = addBlock(s, 1000 + i * 50)
+        const bounds = block.getBoundingClientRect.bind(block)
+        block.getBoundingClientRect = () => {
+          reads()
+          return bounds()
         }
-        return b
+        stack.appendChild(block)
       }
-      const ground = counted(150)
-      for (let i = 0; i < below; i++) counted(1000 + i * 50)
+      const childNodes = stack.childNodes
+      const visits = vi.fn()
+      Object.defineProperty(stack, 'childNodes', {
+        get() {
+          return new Proxy(childNodes, {
+            get(nodes, key): unknown {
+              if (key === Symbol.iterator) {
+                return function* () {
+                  for (const node of nodes) {
+                    visits()
+                    yield node
+                  }
+                }
+              }
+              return Reflect.get(nodes, key)
+            },
+          })
+        },
+      })
+      const composer = document.createElement('div')
+      composer.className = 'nocx-editor'
+      composer.getBoundingClientRect = () => rect(0, 360, 600, 400)
+      s.blocks.appendChild(composer)
+
       const pet = overlayOn(s)
       await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
-      ScreenWatch.current?.show([ground])
+      reads.mockClear()
+      visits.mockClear()
       pet.invalidate()
-      reads.n = 0
       s.pump(0.2)
-      readsPerSweep.push(reads.n)
+      // Count both rectangle reads and nodes the loop merely walked over.
+      expect(reads.mock.calls.length + visits.mock.calls.length).toBeLessThan(16)
+      pet.dispose()
       s.host.remove()
     }
-    expect(readsPerSweep[0]).toBeGreaterThan(0)
-    // A search over the flow, never a scan of it: log2(500) is nine, and the
-    // history below the ground must not be read at all.
-    for (const reads of readsPerSweep) expect(reads).toBeLessThan(readsPerSweep[0] + 12)
   })
 
   it('a block that arrives on the screen becomes ground, and one that leaves is let go', async () => {
@@ -1004,7 +1028,7 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
 
 describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => {
   beforeEach(() => {
-    document.body.innerHTML = ''
+    document.body.innerHTML = '<style>* { overflow-x: visible; overflow-y: visible; }</style>'
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -1022,17 +1046,21 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
    *  the way the shipped layout does: the sill is the composer's own top edge
    *  minus the gap the terrain keeps from it. */
   async function paneWithRow(
-    row: { readonly right: number; readonly clip: boolean },
-    rng = () => 0.99,
+    row: {
+      readonly right: number
+      readonly clip: boolean
+      readonly shelf?: number
+      readonly perch?: boolean
+    },
+    height = 34,
   ): Promise<{ s: Stand; bodyLeft: () => number }> {
     const s = stand([])
     const block = document.createElement('div')
-    block.className = 'cmd-block'
-    block.getBoundingClientRect = () => rect(0, 300, 600, 360)
+    block.getBoundingClientRect = () => rect(0, 300, 600, 390)
     const line = document.createElement('div')
     line.textContent = '1097 input · 39 output · 10240 from cache'
     line.getBoundingClientRect = () => rect(0, 366, row.right, 382)
-    if (row.clip) line.style.overflow = 'hidden'
+    if (row.clip) line.style.overflowX = 'hidden'
     block.appendChild(line)
     s.blocks.appendChild(block)
     const composer = document.createElement('div')
@@ -1040,7 +1068,17 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
     composer.getBoundingClientRect = () => rect(0, 400, 600, 500)
     s.blocks.appendChild(composer)
     textAt({ left: 0, top: 366, right: row.clip ? 600 : row.right, bottom: 382 })
-    const pet = overlayOn(s, rng)
+    if (row.shelf !== undefined) {
+      const strip = document.createElement('div')
+      strip.className = 'tabbar'
+      strip.getBoundingClientRect = () => rect(0, 0, 600, row.shelf!)
+      s.blocks.prepend(strip)
+    }
+    if (row.perch) {
+      const perch = addBlock(s, 300)
+      perch.getBoundingClientRect = () => rect(420, 300, 590, 340)
+    }
+    const pet = overlayOn(s, () => 0.99, settingsStub(true, height))
     await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
     pet.invalidate()
     s.pump(0.2)
@@ -1062,18 +1100,54 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
     const beside = trimmed.bodyLeft()
     expect(beside).toBeGreaterThan(300)
     trimmed.s.host.remove()
+  })
 
-    vi.restoreAllMocks()
-    document.body.innerHTML = ''
+  it('uses a clear block edge when the sill is occupied and the shelf is too short', async () => {
+    const { s } = await paneWithRow({ right: 600, clip: false, shelf: 44, perch: true }, 96)
+    s.pump(3)
+    const world = s.host.querySelector<HTMLElement>('.pet-world')!
+    const top = Number(/translate\([-\d.]+px, ([-\d.]+)px\)/.exec(world.style.transform)![1])
+    expect(world.hidden).toBe(false)
+    expect(top + 96).toBeCloseTo(300, 0)
+  })
 
-    // The same row across the whole sill: there is nowhere on the sill to
-    // stand, so the ground handed to the animal is not the occupied span.
-    const full = await paneWithRow({ right: 600, clip: false })
-    const overFull = full.bodyLeft()
-    expect(overFull).toBeLessThan(beside)
-    // With no tab strip in this stand the whole sill is the last resort — the
-    // point is only that the trimmed sill is never silently widened back.
-    expect(overFull).toBeGreaterThan(0)
+  it('keeps the occupied sill clear until there is room to draw again', async () => {
+    const { s } = await paneWithRow({ right: 600, clip: false, shelf: 44 }, 96)
+    const world = s.host.querySelector<HTMLElement>('.pet-world')!
+    expect(world.hidden).toBe(true)
+
+    // Supply a clear, tall enough ledge on the next layout sweep.
+    addBlock(s, 300)
+    await vi.waitFor(() => {
+      s.pump(0.2)
+      expect(world.hidden).toBe(false)
+    })
+  })
+
+  it('ignores hidden text in the band over an active block', async () => {
+    const s = stand([300])
+    const line = document.createElement('div')
+    line.style.visibility = 'hidden'
+    line.textContent = 'A long line in an inactive pane'
+    const hiddenBox = () => rect(0, 280, 600, 295)
+    line.getBoundingClientRect = hiddenBox
+    const hiddenPane = document.createElement('div')
+    hiddenPane.className = 'pane'
+    hiddenPane.style.visibility = 'hidden'
+    hiddenPane.getBoundingClientRect = hiddenBox
+    hiddenPane.appendChild(line)
+    s.host.prepend(hiddenPane)
+    const hiddenRow = line.cloneNode(true) as HTMLElement
+    hiddenRow.getBoundingClientRect = hiddenBox
+    s.blocks.prepend(hiddenRow)
+    textAt({ left: 0, top: 280, right: 600, bottom: 295 })
+
+    overlayOn(s)
+    await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+    s.pump(3)
+    const world = s.host.querySelector<HTMLElement>('.pet-world')!
+    const top = Number(/translate\([-\d.]+px, ([-\d.]+)px\)/.exec(world.style.transform)![1])
+    expect(top + 34).toBeCloseTo(300, 0)
   })
 
   it('ignores text its own box clips away', async () => {

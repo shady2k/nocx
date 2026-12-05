@@ -85,13 +85,12 @@ A ledge with no such part is not ground at all.
 The measurement is text INK, by `Range`, not element boxes: a block's rows are
 `display: block` and span the full width, so their rectangles say "covered" all the way
 across a pane whose last line is four characters long, and a rule written on those boxes
-would take the whole transcript away from the animal. The walk reads the rows in the band
-only, from the end of the tree backwards, because the sweep that feeds it runs while the
-pane scrolls.
+would take the whole transcript away from the animal. A sweep reads visible text from
+the active pane and searches its vertical scrollback stack for entries in the band.
 
-The synthetic floor above the composer carries the same promise. Where a transcript's
-rows fill the width there is no clear part at all, and then the animal keeps the floor it
-had: somewhere to be beats a promise nobody can keep.
+The synthetic floor above the composer carries the same promise. If the band is fully
+occupied, the pet uses the tab shelf or a clear block edge. If no ledge fits, the pet
+stays hidden until the layout offers room again.
 
 **A ledge needs width.** 56px AFTER the inset, so an element narrower than 72px is not
 ground at all — which excludes most single chips and keeps the wide ones. A sliver is a

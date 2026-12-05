@@ -70,10 +70,12 @@ jobs:
       - name: Set the macOS runner login shell for e2e
         run: sudo chsh -s /bin/zsh "$USER"
 
-      - name: Install dependencies and both browsers
+      - name: Install dependencies, pi and both browsers
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           (cd frontend && npm ci --prefer-offline --no-audit --no-fund)
+          npm install --global --no-audit --no-fund @earendil-works/pi-coding-agent@1.5.2
+          pi --version
           npx playwright install chromium webkit
 
       # Stop of an already-running ssh command (nocx-qwbyz / PR #959), the

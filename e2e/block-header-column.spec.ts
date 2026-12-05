@@ -462,7 +462,7 @@ agentTest.describe('a running command nested in a turn', () => {
   agentTest.beforeAll(async () => {
     fake = new FakeOpenAI()
     await fake.start()
-    const root = mkdtempSync(path.join(tmpdir(), 'nocx-header-column-turn-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'nh-'))
     backend = new VaultBackend(readStand().server, { root })
     endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
   })
@@ -472,130 +472,141 @@ agentTest.describe('a running command nested in a turn', () => {
     await fake?.stop()
   })
 
-  agentTest('puts its header on the column its own output is on', async ({ page }) => {
-    agentTest.setTimeout(240_000)
-    // A repeat uses fresh turn text, so earlier blocks cannot satisfy it.
-    const run = ++agentRun
-    const confirm = `${AGENT_CONFIRM} ${run}`
-    const question = `${AGENT_QUESTION} ${run}`
-    const asks = recordAskSessions(page)
-    await page.setViewportSize({ width: 1280, height: 800 })
-    await bindEndpoint(page, endpoint)
-    await page.goto('/')
-    await expect(page.locator(AGENT_TITLE).first()).not.toHaveText('', { timeout: 15_000 })
-    await appReadyForInput(page)
-    await ensureAssistantVault(page, endpoint, `vault-pass-${agentNonce}`)
-    await page.locator(AGENT_TITLE).first().click()
-    await configureAssistant(page)
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 900, height: 640 },
+  ]) {
+    agentTest(
+      `puts its header on the column its own output is on at ${viewport.width}x${viewport.height}`,
+      async ({ page }) => {
+        agentTest.setTimeout(240_000)
+        // A repeat uses fresh turn text, so earlier blocks cannot satisfy it.
+        const run = ++agentRun
+        const confirm = `${AGENT_CONFIRM} ${run}`
+        const question = `${AGENT_QUESTION} ${run}`
+        const asks = recordAskSessions(page)
+        await page.setViewportSize(viewport)
+        await bindEndpoint(page, endpoint)
+        await page.goto('/')
+        await expect(page.locator(AGENT_TITLE).first()).not.toHaveText('', { timeout: 15_000 })
+        await appReadyForInput(page)
+        await ensureAssistantVault(page, endpoint, `vault-pass-${agentNonce}`)
+        await page.locator(AGENT_TITLE).first().click()
+        await configureAssistant(page)
 
-    // The confirming turn settles the session; the real turn's run call then
-    // executes in it, exactly as agent-turn.spec.ts drives it.
-    fake.setScript({ chunks: ['Yes, I am here.'] })
-    await askFromPrompt(page, confirm)
-    await completed(page, confirm)
-    await expect.poll(() => asks.length, { timeout: 15_000 }).toBeGreaterThan(0)
+        // The confirming turn settles the session; the real turn's run call then
+        // executes in it, exactly as agent-turn.spec.ts drives it.
+        fake.setScript({ chunks: ['Yes, I am here.'] })
+        await askFromPrompt(page, confirm)
+        await completed(page, confirm)
+        await expect.poll(() => asks.length, { timeout: 15_000 }).toBeGreaterThan(0)
 
-    fake.setScript({
-      chunks: [],
-      toolCalls: [{ name: 'session.run', id: 'call_run', arguments: { command: NESTED_COMMAND } }],
-    })
-    fake.setScript({ chunks: ['The disk reads fine.'] })
-    await askFromPrompt(page, question)
+        fake.setScript({
+          chunks: [],
+          toolCalls: [
+            { name: 'session.run', id: 'call_run', arguments: { command: NESTED_COMMAND } },
+          ],
+        })
+        fake.setScript({ chunks: ['The disk reads fine.'] })
+        await askFromPrompt(page, question)
 
-    // THE RUNNING SEAT: the run child is the running block, and its command has
-    // printed the marked row into the live region.
-    await expect
-      .poll(async () => (await nestedColumns(page, true, question))?.rowText ?? '', {
-        timeout: 60_000,
-      })
-      .toBe(NESTED_ROW)
-    const running = await nestedColumns(page, true, question)
-    expect(running, 'the turn has a running command block').not.toBeNull()
+        // THE RUNNING SEAT: the run child is the running block, and its command has
+        // printed the marked row into the live region.
+        await expect
+          .poll(async () => (await nestedColumns(page, true, question))?.rowText ?? '', {
+            timeout: 60_000,
+          })
+          .toBe(NESTED_ROW)
+        const running = await nestedColumns(page, true, question)
+        expect(running, 'the turn has a running command block').not.toBeNull()
 
-    // THE COMMAND IS OVER: the block freezes with the rows it printed.
-    await page.keyboard.press('Control+C')
-    await expect
-      .poll(async () => (await nestedColumns(page, false, question))?.rowText ?? '', {
-        timeout: 60_000,
-      })
-      .toBe(NESTED_ROW)
-    const frozen = await nestedColumns(page, false, question)
-    expect(frozen, 'the turn has a frozen command block with the same row').not.toBeNull()
+        // THE COMMAND IS OVER: the block freezes with the rows it printed.
+        await page.keyboard.press('Control+C')
+        await expect
+          .poll(async () => (await nestedColumns(page, false, question))?.rowText ?? '', {
+            timeout: 60_000,
+          })
+          .toBe(NESTED_ROW)
+        const frozen = await nestedColumns(page, false, question)
+        expect(frozen, 'the turn has a frozen command block with the same row').not.toBeNull()
 
-    const said = `nested: running ${JSON.stringify(running)}, frozen ${JSON.stringify(frozen)}`
+        const said = `nested: running ${JSON.stringify(running)}, frozen ${JSON.stringify(frozen)}`
 
-    // THE RUNNING SEAT'S CONTENT PAYS THE GUTTER. The controller widens the
-    // block to the pane so the active rectangle spans it (ADR-3kqrem7v's
-    // placement); that widening cancels the turn's insets, so the content of
-    // each part pays the gutter itself, and that content is exactly the column
-    // the grid is fitted into.
-    expect(
-      Math.abs(running!.headerContentLeft - (running!.paneLeft + running!.gutter)),
-      `${said} -- the running header's content starts on the transcript's gutter`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      running!.paneRight - running!.headerContentRight,
-      `${said} -- and it stops short of the pane's right edge`,
-    ).toBeGreaterThanOrEqual(running!.gutter - TOLERANCE)
-    expect(
-      Math.abs(running!.chevron - running!.headerContentLeft),
-      `${said} -- the chevron is the first thing in the header's content`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      Math.abs(running!.chevron - running!.output),
-      `${said} -- the running chevron and its own output are one column`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    // The active rectangle still spans the pane, and the grid is drawn inside
-    // its content — the column, not the pane's edge.
-    expect(
-      running!.liveBoxLeft,
-      `${said} -- the live region's box starts at the pane`,
-    ).not.toBeNull()
-    expect(
-      Math.abs(running!.liveBoxLeft! - running!.paneLeft),
-      `${said} -- the live region's box still spans the pane`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      Math.abs(running!.liveBoxWidth! - running!.areaWidth),
-      `${said} -- and its width is the scroller's`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      Math.abs(running!.liveContentLeft! - running!.chevron),
-      `${said} -- the grid's column is the header's column`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      running!.paneRight - running!.liveContentRight!,
-      `${said} -- and the grid stops short of the pane's right edge`,
-    ).toBeGreaterThanOrEqual(running!.gutter - TOLERANCE)
+        // THE RUNNING SEAT'S CONTENT PAYS THE GUTTER. The controller widens the
+        // block to the pane so the active rectangle spans it (ADR-3kqrem7v's
+        // placement); that widening cancels the turn's insets, so the content of
+        // each part pays the gutter itself, and that content is exactly the column
+        // the grid is fitted into.
+        expect(
+          Math.abs(running!.headerContentLeft - (running!.paneLeft + running!.gutter)),
+          `${said} -- the running header's content starts on the transcript's gutter`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          running!.paneRight - running!.headerContentRight,
+          `${said} -- and it stops short of the pane's right edge`,
+        ).toBeGreaterThanOrEqual(running!.gutter - TOLERANCE)
+        expect(
+          Math.abs(running!.chevron - running!.headerContentLeft),
+          `${said} -- the chevron is the first thing in the header's content`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          Math.abs(running!.chevron - running!.output),
+          `${said} -- the running chevron and its own output are one column`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        // The active rectangle still spans the pane, and the grid is drawn inside
+        // its content — the column, not the pane's edge.
+        expect(
+          running!.liveBoxLeft,
+          `${said} -- the live region's box starts at the pane`,
+        ).not.toBeNull()
+        expect(
+          Math.abs(running!.liveBoxLeft! - running!.paneLeft),
+          `${said} -- the live region's box still spans the pane`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          Math.abs(running!.liveBoxWidth! - running!.areaWidth),
+          `${said} -- and its width is the scroller's`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          Math.abs(running!.liveContentLeft! - running!.chevron),
+          `${said} -- the grid's column is the header's column`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          running!.paneRight - running!.liveContentRight!,
+          `${said} -- and the grid stops short of the pane's right edge`,
+        ).toBeGreaterThanOrEqual(running!.gutter - TOLERANCE)
 
-    // THE FROZEN CARD KEEPS THE TURN'S INDENT — the turn indents its children —
-    // and is one column there too, with both edges clear of the pane.
-    expect(
-      frozen!.blockContentLeft - frozen!.paneLeft,
-      `${said} -- the frozen card keeps an inset from the pane's left edge`,
-    ).toBeGreaterThanOrEqual(frozen!.gutter - TOLERANCE)
-    expect(
-      frozen!.paneRight - frozen!.headerContentRight,
-      `${said} -- and stops short of the pane's right edge`,
-    ).toBeGreaterThanOrEqual(frozen!.gutter - TOLERANCE)
-    expect(
-      Math.abs(frozen!.chevron - frozen!.output),
-      `${said} -- the frozen chevron and its own output are one column`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-    expect(
-      Math.abs(frozen!.chevron - frozen!.blockContentLeft),
-      `${said} -- the frozen chevron is the first thing in the card's column`,
-    ).toBeLessThanOrEqual(TOLERANCE)
+        // THE FROZEN CARD KEEPS THE TURN'S INDENT — the turn indents its children —
+        // and is one column there too, with both edges clear of the pane.
+        expect(
+          frozen!.blockContentLeft - frozen!.paneLeft,
+          `${said} -- the frozen card keeps an inset from the pane's left edge`,
+        ).toBeGreaterThanOrEqual(frozen!.gutter - TOLERANCE)
+        expect(
+          frozen!.paneRight - frozen!.headerContentRight,
+          `${said} -- and stops short of the pane's right edge`,
+        ).toBeGreaterThanOrEqual(frozen!.gutter - TOLERANCE)
+        expect(
+          Math.abs(frozen!.chevron - frozen!.output),
+          `${said} -- the frozen chevron and its own output are one column`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+        expect(
+          Math.abs(frozen!.chevron - frozen!.blockContentLeft),
+          `${said} -- the frozen chevron is the first thing in the card's column`,
+        ).toBeLessThanOrEqual(TOLERANCE)
 
-    // The command text follows the chevron by the same advance in both seats.
-    const runningAdvance = running!.command - running!.chevron
-    const frozenAdvance = frozen!.command - frozen!.chevron
-    expect(frozenAdvance, `${said} -- the frozen command text follows its chevron`).toBeGreaterThan(
-      0,
+        // The command text follows the chevron by the same advance in both seats.
+        const runningAdvance = running!.command - running!.chevron
+        const frozenAdvance = frozen!.command - frozen!.chevron
+        expect(
+          frozenAdvance,
+          `${said} -- the frozen command text follows its chevron`,
+        ).toBeGreaterThan(0)
+        expect(
+          Math.abs(runningAdvance - frozenAdvance),
+          `${said} -- the running command text follows its chevron the same way`,
+        ).toBeLessThanOrEqual(TOLERANCE)
+      },
     )
-    expect(
-      Math.abs(runningAdvance - frozenAdvance),
-      `${said} -- the running command text follows its chevron the same way`,
-    ).toBeLessThanOrEqual(TOLERANCE)
-  })
+  }
 })

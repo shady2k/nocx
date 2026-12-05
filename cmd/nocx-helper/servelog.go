@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 
 	nocxlog "github.com/shady2k/nocx/internal/log"
 )
@@ -50,19 +49,21 @@ func ServeLogPath(home string) string {
 // serves, and says so on the stderr it may or may not have — refusing to open a
 // pane because a log file could not be created would be the diagnostic costing
 // more than the thing it diagnoses.
-func openServeLog(home string, generation string) (*slog.Logger, *os.File) {
-	opts := &slog.HandlerOptions{Level: nocxlog.DefaultLevel(), AddSource: true}
+func openServeLog(home string, generation string) (*slog.Logger, *nocxlog.File) {
+	level, invalidLevel := nocxlog.ConfiguredLevel(os.Getenv(nocxlog.LevelEnvVar))
+	opts := nocxlog.HandlerOptions(level)
 	stderrOnly := slog.New(slog.NewTextHandler(os.Stderr, opts)).With("generation", generation)
+	ctx := nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(stderrOnly))
+	stderrLog := nocxlog.From(ctx)
 
 	path := ServeLogPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		stderrOnly.Warn("helper log file unavailable; logging to stderr only", "path", path, "err", err)
+		stderrLog.Warn("helper log file unavailable; logging to stderr only", "path", path, "err", err)
 		return stderrOnly, nil
 	}
-	// #nosec G304 — the path is the account's home plus a fixed name.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	file, err := openBoundedServeLog(path)
 	if err != nil {
-		stderrOnly.Warn("helper log file unavailable; logging to stderr only", "path", path, "err", err)
+		stderrLog.Warn("helper log file unavailable; logging to stderr only", "path", path, "err", err)
 		return stderrOnly, nil
 	}
 	// Stderr AND the file: the bridge's stderr is a real destination and the
@@ -71,20 +72,11 @@ func openServeLog(home string, generation string) (*slog.Logger, *os.File) {
 	lg := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, file), opts)).With("generation", generation)
 	// The log names itself first, so a running daemon can say where its file
 	// is by reading its own first line — the same promise the backend's makes.
-	lg.Info("helper log file", "path", path)
+	ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(lg))
+	startup := nocxlog.From(ctx)
+	startup.Info("helper log file", "path", path, "crash_path", crashLogPath(home))
+	if invalidLevel != "" {
+		startup.Warn("unrecognized helper log level", "value", invalidLevel, "level", level)
+	}
 	return lg, file
-}
-
-// keepCrashOutput hands the daemon's log file to the runtime as well
-// (nocx-uo8pf). The runtime writes a panic, a fatal error and the goroutine
-// dump SIGQUIT asks for to fd 2 alone — /dev/null for the daemon — so a helper
-// that stopped answering was a process whose stacks nobody could ever read.
-// A nil file (no log could be opened) leaves the runtime as it was.
-func keepCrashOutput(ctx context.Context, file *os.File) {
-	if file == nil {
-		return
-	}
-	if err := debug.SetCrashOutput(file, debug.CrashOptions{}); err != nil {
-		nocxlog.From(ctx).Warn("helper crash output stays on stderr only", "err", err)
-	}
 }

@@ -85,7 +85,7 @@ func DefaultRunLeaseConfig() RunLeaseConfig { return defaultRunLease }
 // bug and the quiet bound is not dead code — it is exactly the fix the
 // reported case needed (a healthy `df` against a stuck mount was being
 // killed after two minutes of normal silence), and it becomes load-bearing
-// again the moment somebody raises "Stop an assistant's command after" above
+// again the moment somebody raises "Stop waiting for an assistant's command after" above
 // "Ask about a silent command after", which is what those two settings are
 // for. The ordering is the person's to choose; nothing here enforces one.
 var defaultRunLease = RunLeaseConfig{
@@ -231,6 +231,16 @@ func (l *runLease) boundAttempt() lifecycle.AttemptID {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.pinnedAttempt
+}
+
+// boundFired reports whether one of the lease's own bounds ended this run. It
+// is the fact that separates a wait which ended under the model's feet — an
+// answer the model still owes about the id it was given — from a turn the
+// person cancelled, after which no model is left to ask.
+func (l *runLease) boundFired() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.firedReason != ""
 }
 
 // takeBack moves a parked lease back under a caller that is waiting again:

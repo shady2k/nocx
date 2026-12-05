@@ -1604,9 +1604,17 @@ func leaseResult(tool string, leaseErr *RunLeaseError) string {
 }
 
 // runNotWaitingResult is the model-visible answer for a continuation that
-// named a run which is no longer waiting. It follows leaseResult's contract:
-// the sentence is the CALL'S RESULT, so the model reads what happened and
-// carries on, instead of the whole turn dying over a race it could not win.
+// named a run id nothing is waiting on any more. It follows leaseResult's
+// contract: the sentence is the CALL'S RESULT, so the model reads what
+// happened and carries on, instead of the whole turn dying over a race it
+// could not win.
+//
+// IT DOES NOT SAY THE COMMAND ENDED (review finding 1 of ALX-2919). The
+// absence of a wait is a fact about nocx, not about the program: a wait can
+// expire under a command that then keeps running, and nothing was signalled.
+// Saying "it finished on its own, or it was already stopped" was a claim the
+// backend cannot make from that fact — the model would repeat it to the person
+// as though the command were gone.
 // failureChangedNothing answers the one question that decides whether a
 // failed call ends the run: could it have left anything behind? It is read
 // off the DECLARATION rather than off a list of tool names, so a new tool
@@ -1656,8 +1664,8 @@ func toolFailedResult(tool string, err error) string {
 
 func runNotWaitingResult(tool string) string {
 	return "NOT WAITING: nocx did not run your call to " + tool +
-		": that command is no longer waiting to be answered about — it finished on its own, or it was already stopped. " +
-		"Nothing was changed by this call. Do not answer about it again; if you need to know how it ended, read the session."
+		": nocx is no longer waiting on the command that run id named, and that is not a statement about whether the command is still running or how it ended. " +
+		"Nothing was changed by this call. Do not answer about it again; if you need to know whether it is running or how it ended, read the session."
 }
 
 // ── the attempt ───────────────────────────────────────────────────────────
@@ -2186,9 +2194,10 @@ func (k *effectKernel) invokeInvocation(request ToolInvocation, callID string) (
 			}, nil
 		}
 		// A CONTINUATION THAT ARRIVED TOO LATE is the model losing a race
-		// nocx started: the command finished between the question and the
-		// answer. The call did nothing and changed nothing, so it is a
-		// result the model reads — never a failed run.
+		// nocx started. The call did nothing and changed nothing, so it is a
+		// result the model reads — never a failed run. The sentence is
+		// deliberately silent about the command's fate: no wait means no
+		// answer, not a completion (review finding 1 of ALX-2919).
 		if errors.Is(runErr, ErrRunNotWaiting) {
 			_ = k.closeAttempt(ctx, state.execID, content.TermFailed, content.EntryFailure)
 			return modelResult{text: runNotWaitingResult(decl.Name), kind: modelNocxMessage}, nil

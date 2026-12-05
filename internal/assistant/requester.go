@@ -158,9 +158,16 @@ const (
 	RunStop RunDecision = "stop"
 )
 
-// ErrRunNotWaiting is the answer to a continuation that names a run which is
-// no longer waiting: it finished on its own, it was already stopped, or the
-// id was never real.
+// ErrRunNotWaiting is the answer to a continuation that names a run id nothing
+// in the backend is waiting on any more: the run was answered by an ending
+// nobody was waiting for, the id was never real, or its park was already read.
+//
+// IT SAYS NOTHING ABOUT THE COMMAND, AND THAT IS THE POINT (review finding 1 of
+// ALX-2919). "Nothing is waiting here" and "the command ended" are different
+// facts: a wait that expired says nothing to the program it was waiting on, so
+// the program may still be running. The sentence this value carries is read by
+// the model, so it may not claim a completion — or a delivery — that nothing
+// established.
 //
 // IT IS AN ANSWER AND NOT A FAILED RUN, and the distinction is the whole
 // reason it is a named value. A command can finish in the moment between
@@ -169,7 +176,7 @@ const (
 // would punish the model for answering a question we asked. The kernel turns
 // this into a sentence the model reads and carries on from, the way it
 // already does for a refusal and for a lease bound.
-var ErrRunNotWaiting = errors.New("no command is waiting under that run id — it has already finished or been stopped")
+var ErrRunNotWaiting = errors.New("no command is waiting under that run id — nocx is no longer waiting on it, which says nothing about whether the command is still running")
 
 // RunWaiter is the continuation seam of the run lease's quiet bound
 // (ADR-0020 decision 2, nocx-6dzxq). It is deliberately SEPARATE from

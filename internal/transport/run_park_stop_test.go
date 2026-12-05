@@ -111,6 +111,76 @@ func TestRequestRunWait_StopWithoutBoundTargetNeverReadsForeground(t *testing.T)
 	}
 }
 
+// THE CEILING CAN FIRE WHILE THE MODEL IS STILL DECIDING (review finding 1 of
+// ALX-2919). The park is then gone from the live registry before the answer
+// arrives, and that answer used to be "nothing is waiting here" — which the
+// kernel repeated to the model as "the command finished or was stopped". The
+// WAIT is what expired; nothing signalled the command, which may still be
+// running. So both decisions about that run id carry the verdict of the same
+// Stop policy every other ending uses: NOT STOPPED while the original attempt
+// is open, or unknown, or missing.
+func TestRequestRunWait_AfterTheParkExpiredReportsNotStopped(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+			ws, lease, requestID := newParkedStop(t, s, original)
+			// The person's ceiling expires before the model answers.
+			lease.fire(content.TermTimeout)
+
+			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			leaseErr := leaseErrorOf(t, err)
+			s.recorder.assertNoStopDelivery(t)
+			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
+				!leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("%s after the park expired = %+v, want an unconfirmed Stop for %q", decision, *leaseErr, original)
+			}
+			sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
+			if !strings.Contains(sentence, "may still be running") || strings.Contains(sentence, "was sent") {
+				t.Fatalf("the answer claims delivery or omits the uncertainty: %q", sentence)
+			}
+			// READ ONCE. A second answer about the same id has no verdict left
+			// to carry, and says so without inventing an outcome.
+			if _, err := ws.RequestRunWait(t.Context(), requestID, decision); !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("the second answer = %v, want the honest no-wait answer", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
+	}
+}
+
+// AND THE SAME ANSWER FOLLOWS THE AUTHENTICATED FACTS AS THEY STAND WHEN THE
+// MODEL ASKS. A command that finished after the wait expired, authenticated by
+// the lifecycle for that exact attempt, reads as already ended — no delivery
+// was made and none is claimed.
+func TestRequestRunWait_AfterTheParkExpiredReportsExactCompletion(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	lease.fire(content.TermTimeout)
+	s.ingest(t, lifecycleCompleteEvt(s.shellIDFor(1), 0, lifecycleFence(0x41)))
+
+	_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+	leaseErr := leaseErrorOf(t, err)
+	s.recorder.assertNoStopDelivery(t)
+	if !leaseErr.StopAlreadyEnded || leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundNothingRunning) {
+		t.Fatalf("answer = %+v, want the exact completion without a delivery", *leaseErr)
+	}
+	if leaseErr.EntryID != string(original) {
+		t.Fatalf("answer names %q, want %q", leaseErr.EntryID, original)
+	}
+}
+
 func TestRunLease_EndingsDoNotReadUnboundForeground(t *testing.T) {
 	s := newHeldStopStand(t)
 	s.establish(t)

@@ -383,4 +383,14 @@ func TestRunNotWaitingResult_SaysNothingHappenedAndNotToRepeatIt(t *testing.T) {
 			t.Fatalf("the sentence does not say %q:\n%s", want, got)
 		}
 	}
+	// THE ABSENCE OF A WAIT IS NOT A COMPLETION (review finding 1 of
+	// ALX-2919). A wait can expire under a command that keeps running, and
+	// nothing was signalled; a sentence that says the command finished or was
+	// stopped is a claim the backend cannot make, and the model repeats it to
+	// the person as fact.
+	for _, forbidden := range []string{"finished on its own", "was already stopped", "has ended", "is gone"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("the sentence claims the command's fate with %q:\n%s", forbidden, got)
+		}
+	}
 }

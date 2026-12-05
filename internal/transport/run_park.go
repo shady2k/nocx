@@ -67,6 +67,24 @@ type parkedRun struct {
 type parkedRunRegistry struct {
 	mu   sync.Mutex
 	runs map[string]*parkedRun
+	// expired keeps the ending of a park that ended while nobody was waiting
+	// on it. Without it the model's answer about that SAME run id would read
+	// as "nothing is waiting here", which says the command is gone — a claim
+	// about a command that may still be running (review finding 1 of ALX-2919).
+	expired map[string]*expiredParkedRun
+}
+
+// expiredParkedRun is a park's ending, kept for the answer that still owes it.
+//
+// It holds the LEASE and the bound that ended the waiting, never a verdict: the
+// verdict is the Stop policy's answer about the lease's original attempt, and
+// asking that policy again when the answer arrives is what lets a command the
+// lifecycle has authenticated as finished in the meantime read as ended. An
+// attempt still open, or one nocx has lost sight of, stays unconfirmed — a
+// recorded verdict could not tell those two apart from a completed one.
+type expiredParkedRun struct {
+	lease  *runLease
+	reason content.TerminationReason
 }
 
 func (r *parkedRunRegistry) put(p *parkedRun) {
@@ -92,6 +110,27 @@ func (r *parkedRunRegistry) remove(requestID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.runs, requestID)
+}
+
+// retainExpired records how a park ended under a model that had not answered
+// yet. One entry per run id, and the answer takes it.
+func (r *parkedRunRegistry) retainExpired(requestID string, lease *runLease, reason content.TerminationReason) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.expired == nil {
+		r.expired = make(map[string]*expiredParkedRun)
+	}
+	r.expired[requestID] = &expiredParkedRun{lease: lease, reason: reason}
+}
+
+func (r *parkedRunRegistry) takeExpired(requestID string) (*expiredParkedRun, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.expired[requestID]
+	if ok {
+		delete(r.expired, requestID)
+	}
+	return e, ok
 }
 
 // parkRun records a run whose quiet bound asked the model, and installs the
@@ -128,6 +167,17 @@ func (s *WSServer) finishParkedRunDetailed(requestID string, lease *runLease, re
 	s.broker.withdrawParked(requestID, leaseErr)
 	s.broker.unregisterRunLease(lease)
 	lease.disarm()
+	// A BOUND THAT FIRED ENDS A WAIT THE MODEL STILL OWES AN ANSWER TO. The
+	// run is gone from the live registry and the broker has forgotten the
+	// request, so without this the model's next session.wait on the id it was
+	// given is answered "nothing is waiting here" — and that reads as "the
+	// command ended", which may be false: the wait ended, nothing told the
+	// command to. A turn cancellation is the other ending that reaches here,
+	// and it keeps nothing: the turn's cancellation already ended the model's
+	// run, so there is nobody left to answer.
+	if lease.boundFired() {
+		s.parkedRuns.retainExpired(requestID, lease, reason)
+	}
 	return leaseErr, outcome
 }
 

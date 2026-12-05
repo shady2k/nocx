@@ -3,14 +3,12 @@
 package artifacts
 
 import (
-	"compress/gzip"
-	"crypto/sha256"
+	"bytes"
 	"debug/buildinfo"
-	"encoding/hex"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -192,15 +190,14 @@ func TestMakeHelpersIsIdempotent(t *testing.T) {
 // worktree state.
 //
 // Measured 2026-12-05 (ALX-2936) between v0.9.3-nightly.202612042130 and
-// .202612050245: the signed local darwin helper's __text was identical and its
-// SHA-256, CDHash and LC_UUID were not, which is a new Local Network identity
-// per nightly for an unchanged program. -buildvcs=false is the fix (Makefile);
-// this is the gate that keeps a future edit from putting the stamp back.
+// .202612050245: the signed local Darwin helper's __text was identical while
+// SHA-256, CDHash and LC_UUID changed. This check keeps per-commit metadata out
+// of the pre-signing binaries.
 func TestHelperArtifactsCarryNoPerCommitVcsStamp(t *testing.T) {
 	paths := helperArtifactPaths(t)
 	for _, name := range sortedNames(paths) {
-		bin := decompressedArtifact(t, name, paths[name])
-		info, err := buildinfo.ReadFile(bin)
+		bin := decompressHelperArtifact(t, paths[name])
+		info, err := buildinfo.Read(bytes.NewReader(bin))
 		if err != nil {
 			t.Fatalf("read Go build info from %s: %v", name, err)
 		}
@@ -211,69 +208,18 @@ func TestHelperArtifactsCarryNoPerCommitVcsStamp(t *testing.T) {
 			}
 		}
 		if len(stamps) > 0 {
-			t.Fatalf("%s carries the build's VCS stamp (%s): the helper's bytes must depend on its source, not on the commit that built it, or every nightly is a new Darwin code identity",
+			t.Fatalf("%s carries the build's VCS stamp (%s): build the helper with -buildvcs=false",
 				name, strings.Join(stamps, ", "))
 		}
 	}
 }
 
-// decompressedArtifact writes one artefact's binary out and answers its path.
-// The caller's temp directory owns the file, so a failing test leaves nothing
-// behind in the build output.
-func decompressedArtifact(t *testing.T, name, gz string) string {
-	t.Helper()
-	file, err := os.Open(gz)
-	if err != nil {
-		t.Fatalf("open helper artifact %s: %v", name, err)
-	}
-	defer func() { _ = file.Close() }()
-	zr, err := gzip.NewReader(file)
-	if err != nil {
-		t.Fatalf("open gzip helper artifact %s: %v", name, err)
-	}
-	defer func() { _ = zr.Close() }()
-	out := filepath.Join(t.TempDir(), strings.ReplaceAll(name, "/", "-"))
-	binary, err := os.Create(out) //nolint:gosec // a path this test builds under its own temp directory
-	if err != nil {
-		t.Fatalf("create %s: %v", out, err)
-	}
-	if _, err := io.Copy(binary, zr); err != nil {
-		_ = binary.Close()
-		t.Fatalf("read helper artifact %s: %v", name, err)
-	}
-	if err := binary.Close(); err != nil {
-		t.Fatalf("close %s: %v", out, err)
-	}
-	return out
-}
-
-// artifactDigests is artifactSizes with the question made sharper: one
-// sha256 per decompressed artefact, keyed the same way.
 func artifactDigests(t *testing.T) map[string]string {
 	t.Helper()
 	paths := helperArtifactPaths(t)
 	digests := make(map[string]string, len(paths))
 	for _, name := range sortedNames(paths) {
-		file, err := os.Open(paths[name])
-		if err != nil {
-			t.Fatalf("open helper artifact %s: %v", name, err)
-		}
-		zr, err := gzip.NewReader(file)
-		if err != nil {
-			_ = file.Close()
-			t.Fatalf("open gzip helper artifact %s: %v", name, err)
-		}
-		hash := sha256.New()
-		_, err = io.Copy(hash, zr)
-		closeErr := zr.Close()
-		fileErr := file.Close()
-		if err != nil {
-			t.Fatalf("read helper artifact %s: %v", name, err)
-		}
-		if closeErr != nil || fileErr != nil {
-			t.Fatalf("close helper artifact %s: gzip=%v file=%v", name, closeErr, fileErr)
-		}
-		digests[name] = hex.EncodeToString(hash.Sum(nil))
+		digests[name] = hashBytes(decompressHelperArtifact(t, paths[name]))
 	}
 	return digests
 }
@@ -311,6 +257,8 @@ func TestHelperArtifactsStayBelowSizeCeiling(t *testing.T) {
 	}
 }
 
+var helperArtifactFilename = regexp.MustCompile(`^nocx-helper-([a-z0-9]+)-([a-z0-9]+)\.gz$`)
+
 func runMakeHelpers(t *testing.T) {
 	t.Helper()
 	root := moduleRoot(t)
@@ -323,14 +271,13 @@ func runMakeHelpers(t *testing.T) {
 	// tree holds.
 	targets := make([]string, 0, 4)
 	for _, name := range localHelperArtifactNames(t, root) {
-		plat := strings.TrimSuffix(strings.TrimPrefix(name, "nocx-helper-"), ".gz")
-		goos, goarch, parsed := strings.Cut(plat, "-")
-		if !parsed || goos == "" || goarch == "" {
+		platform := helperArtifactFilename.FindStringSubmatch(name)
+		if platform == nil {
 			t.Fatalf("local artifact %s is not named nocx-helper-<goos>-<goarch>.gz", name)
 		}
-		targets = append(targets, goos+"/"+goarch)
+		targets = append(targets, platform[1]+"/"+platform[2])
 	}
-	cmd := exec.Command("make", "helpers", "helper-local", "HELPER_LOCAL_TARGETS="+strings.Join(targets, " "))
+	cmd := exec.Command("make", "helpers", "helper-local", "HELPER_LOCAL_TARGETS="+strings.Join(targets, " ")) // #nosec G204 -- fixed make targets and validated platform names
 	cmd.Dir = root
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -341,28 +288,9 @@ func runMakeHelpers(t *testing.T) {
 func artifactSizes(t *testing.T) map[string]int64 {
 	t.Helper()
 	paths := helperArtifactPaths(t)
-	names := sortedNames(paths)
-	sizes := make(map[string]int64, len(names))
-	for _, name := range names {
-		file, err := os.Open(paths[name])
-		if err != nil {
-			t.Fatalf("open helper artifact %s: %v", name, err)
-		}
-		zr, err := gzip.NewReader(file)
-		if err != nil {
-			_ = file.Close()
-			t.Fatalf("open gzip helper artifact %s: %v", name, err)
-		}
-		size, err := io.Copy(io.Discard, zr)
-		closeErr := zr.Close()
-		fileErr := file.Close()
-		if err != nil {
-			t.Fatalf("read helper artifact %s: %v", name, err)
-		}
-		if closeErr != nil || fileErr != nil {
-			t.Fatalf("close helper artifact %s: gzip=%v file=%v", name, closeErr, fileErr)
-		}
-		sizes[name] = size
+	sizes := make(map[string]int64, len(paths))
+	for _, name := range sortedNames(paths) {
+		sizes[name] = int64(len(decompressHelperArtifact(t, paths[name])))
 	}
 	return sizes
 }

@@ -606,7 +606,7 @@ ci-full: ci-os-split ci-local-ssh-split ci ci-mac ci-backend ci-linux ci-fronten
 # descriptor's dev:ino, which only a unix kernel numbers — identity_unix.go,
 # and identity_other.go answering emptiness rather than an identity. ci-os-split
 # noticed it, as it noticed internal/git above.
-OS_PKG_DIRS := cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
+OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
                internal/coordinator internal/desktopdialog internal/desktopidentity \
                internal/filesystem/local internal/filesystem/hostsvc internal/fsatomic \
                internal/git \
@@ -955,6 +955,8 @@ GOOS_RE := (aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|netbs
 # In the OS set although no build line names a GOOS. The derivation cannot
 # supply a reason, so each one is stated here:
 #
+#   cmd/check-helper-signature verifies Mach-O fixtures with Apple's codesign
+#                              in its Darwin-only regression test.
 #   internal/pty      portable source (creack/pty) whose BEHAVIOUR is the
 #                     platform's — it hangs on a macOS workstation while green
 #                     on the runner (nocx-58gq).
@@ -971,7 +973,7 @@ GOOS_RE := (aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|netbs
 # Mac, so TestBashScript_ParsesUnderBash32 and the channel-exec bash32 leg
 # measure the same shell on either side. Keeping the package on macos-latest
 # would buy the OS around the shell, not the shell.
-OS_EXEMPT := internal/pty internal/storage
+OS_EXEMPT := cmd/check-helper-signature internal/pty internal/storage
 
 # The workflow asks for the split rather than carrying a copy of it. ci.yml's
 # ci-backend and ci-linux jobs need the same two package sets these targets

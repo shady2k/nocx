@@ -11,6 +11,10 @@ verifies the identity through `cmd/check-helper-signature` (identifier, a bound
 plus their hashes. Both build jobs embed those, `sign` holds their embeddings
 against the signed hashes, and `publish` uploads the same bytes.
 
+[ADR-8rqfq7r7](../decisions/8rqfq7r7-every-darwin-helper-a-release-ships-is-signed.md)
+records the shared signing policy and explains why helpers with the same
+signing identity can still have different generation hashes.
+
 Until 2026-12-05 only the local pair was signed and the published pair left the
 workflow ad-hoc (`Signature=adhoc`, `Identifier=a.out`, `Info.plist=not
 bound`); two generations still serving panes on mac-mini were exactly those

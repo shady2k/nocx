@@ -355,30 +355,15 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 		if requestID != "" {
 			s.broker.withdrawParked(requestID, err)
 		}
-		// The two branches below cannot both match, and saying so is the point
-		// of this comment. RunLeaseError is minted in exactly one place, under
-		// `reason != ""` (run_lease.go); the pre-execution case requires
-		// firedReason == "". So the order is NOT load-bearing and nothing here
-		// guards against one swallowing the other. Pre-execution is written
-		// first only because it returns, so a reader asking "what happens when
-		// nothing started" meets it before an enrichment that cannot apply.
+		// The lease retains any accepted attempt after broker withdrawal.
 		cancelledBeforeExecution := errors.Is(err, context.Canceled) ||
 			errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, ErrRequestTimedOut)
 		lease.mu.Lock()
 		firedReason := lease.firedReason
 		lease.mu.Unlock()
-		if cancelledBeforeExecution && firedReason == "" {
-			_, started := s.broker.runAttemptForLease(lease)
-			if !started {
-				return nil, fmt.Errorf("run: %w", errRunSubmissionExpired)
-			}
-		}
-		var leaseErr *assistant.RunLeaseError
-		if errors.As(err, &leaseErr) {
-			if attempt, ok := s.broker.runAttemptForLease(lease); ok {
-				leaseErr.EntryID = attempt
-			}
+		if cancelledBeforeExecution && firedReason == "" && lease.boundAttempt() == "" {
+			return nil, fmt.Errorf("run: %w", errRunSubmissionExpired)
 		}
 		return nil, fmt.Errorf("run: %w", err)
 	}
@@ -489,12 +474,6 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 		// Same race as in RequestRun: a park recorded in the instant a bound
 		// fired leaves a pending request nobody would withdraw.
 		s.broker.withdrawParked(runID, err)
-		var leaseErr *assistant.RunLeaseError
-		if errors.As(err, &leaseErr) {
-			if attempt, ok := s.broker.runAttemptForLease(p.lease); ok {
-				leaseErr.EntryID = attempt
-			}
-		}
 		s.broker.unregisterRunLease(p.lease)
 		return nil, fmt.Errorf("run: %w", err)
 	}

@@ -784,7 +784,7 @@ type Grant struct {
 // staleness permanent for as long as the turn ran.
 //
 // An hour is that turn's outer edge with room to spare — six back-to-back
-// commands at the default "Stop an assistant's command after" of ten minutes
+// commands at the default "Stop waiting for an assistant's command after" of ten minutes
 // (settings.AgentRunWallClockMinutes) — and a turn still going after it has
 // stopped being a turn. The consequence is stated rather than hidden: a
 // person who raises that setting toward its 240-minute ceiling can have one

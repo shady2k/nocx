@@ -1,448 +1,539 @@
 package transport
 
-// THE STOP A MODEL ASKED FOR IS ONLY AN END IF THE COMMAND REALLY ENDED
-// (ALX-2833, ALX-2836).
-//
-// The reported case: an assistant ran `sudo du …` over ssh, the quiet bound
-// asked it, it answered stop, and the block kept saying Running — the next
-// command was then typed into the same terminal. Three facts made that
-// possible, and all three are pinned here:
-//
-//  1. the parked ending tore the request→attempt bridge down BEFORE the stop
-//     ladder asked which execution it was stopping, so the ladder had no
-//     addressee and the protected-group path answered `nothing-running`
-//     without writing a byte;
-//  2. `session.wait` reported the decision as an outcome — "the command was
-//     ended" — whatever the signal had actually done; and
-//  3. the lease's pinned attempt was remembered but not ENFORCED: the core
-//     branch signalled whatever the kernel named in front, and a ladder the
-//     kernel accepted was taken as proof the whole group died.
-//
-// The tests drive the parked ending itself, the way run_lease_park_test.go
-// drives the supervisor: the broker is real (its request→attempt bridge is
-// the subject), the session and the lifecycle projection are the fakes
-// ws_signal_test.go already provides, and what is proven is the identity the
-// ladder is handed and the one rule that reads its outcome.
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/lifecycle"
-	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/pty"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
 )
 
-// parkedStopStand is a real broker with one parked run request, its lease
-// registered and its lifecycle attempt bound exactly as RequestRun binds it.
-type parkedStopStand struct {
-	broker  *Broker
-	ws      *WSServer
-	request string
-	lease   *runLease
-	// addressee is the production expression ws_run.go installs as the
-	// lease's exactAttempt: the lease answers, not the broker (ALX-2836).
-	addressee func() (lifecycle.AttemptID, bool)
-}
-
-func newParkedStopStand(t *testing.T, sess runLeaseSession, attempt string, protected protectedForeground) *parkedStopStand {
+// Park a real broker request for a known lifecycle attempt, on the same
+// session that supplies the foreground spy.
+func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) (*WSServer, *runLease, string) {
 	t.Helper()
 	conn := &runAttemptTestConn{name: "renderer"}
 	broker := NewBroker(
 		func() []Conn { return []Conn{conn} },
 		func(Conn, string, json.RawMessage) error { return nil },
 	)
+	_, logger := logtest.New(t)
+	ws := &WSServer{broker: broker, lifecyclePub: s.pub, registry: s.ws.registry, log: logger}
+	lease := ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
 	kind := RequestKind{
 		NotifyMethod:  "test.runRequest",
 		ResolveMethod: "test.runResolved",
 		NoClientErr:   errors.New("no renderer"),
-		Resolve:       func(json.RawMessage) (json.RawMessage, error) { return json.RawMessage(`{}`), nil },
+		Resolve:       func(json.RawMessage) (json.RawMessage, error) { return json.RawMessage("{}"), nil },
 	}
 	park := make(chan struct{})
 	close(park)
 	var body json.RawMessage
-	requestID, err := broker.RequestParkable(context.Background(), kind,
-		map[string]string{"sessionId": "sid-unit", "command": "sudo du -xh --max-depth=1 /"}, &body, park)
+	requestID, err := broker.RequestParkable(t.Context(), kind,
+		map[string]string{"sessionId": s.sid}, &body, park)
 	if !errors.Is(err, ErrRequestParked) {
-		t.Fatalf("the quiet bound's park under test: RequestParkable = %v, want ErrRequestParked", err)
-	}
-	lease := &runLease{
-		log:                 log.NewSlogAdapter(nil),
-		sid:                 session.ID("sid-unit"),
-		sess:                sess,
-		protected:           protected,
-		cfg:                 RunLeaseConfig{SignalGrace: 20 * time.Millisecond},
-		submissionDelivered: true,
+		t.Fatalf("RequestParkable = %v, want ErrRequestParked", err)
 	}
 	broker.registerRunLease(requestID, lease)
-	if attempt != "" && !broker.bindRunAttempt(requestID, attempt, conn) {
+	if attempt != "" && !broker.bindRunAttempt(requestID, string(attempt), conn) {
 		t.Fatal("the run request refused its own attempt binding")
 	}
-	ws := &WSServer{broker: broker}
 	ws.parkRun(lease.sid, requestID, kind, lease)
-	return &parkedStopStand{
-		broker:  broker,
-		ws:      ws,
-		request: requestID,
-		lease:   lease,
-		addressee: func() (lifecycle.AttemptID, bool) {
-			return lease.boundAttempt(broker)
-		},
-	}
+	return ws, lease, requestID
 }
 
-// THE ADDRESSEE SURVIVES THE WITHDRAWAL. The parked ending unregisters the
-// request→attempt bridge (it must: the bridge is what a LIVE run owns), so
-// the stop ladder has to be handed the attempt BEFORE that happens. Without
-// the pin this answers "no attempt", which is the `nothing-running` lie the
-// incident was reported as.
-func TestParkedStop_KeepsTheAttemptItIsStoppingAfterTheBridgeIsGone(t *testing.T) {
-	stand := newParkedStopStand(t, nil, "att-original", nil)
+func TestRequestRunWait_StopWithoutBoundTargetNeverReadsForeground(t *testing.T) {
+	for _, state := range []string{"started", "unstarted", "unknown", "missing", "unbound", "different attempt completed", "original completed"} {
+		t.Run(state, func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			if state != "unstarted" && state != "different attempt completed" {
+				s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+			}
+			bound := original
+			switch state {
+			case "unknown":
+				if err := s.pub.TransportLost("T"); err != nil {
+					t.Fatalf("lose lifecycle transport: %v", err)
+				}
+				projection, ok := s.pub.Attempt(original)
+				if !ok || projection.State != lifecycle.AttemptUnknown {
+					t.Fatalf("transport loss left original at %v, found=%v, want Unknown", projection.State, ok)
+				}
+			case "different attempt completed":
+				s.ingest(t, lifecyclePromptEvt())
+				s.ingest(t, lifecyclePromptEvt())
+				s.submit(t, 6, "true")
+				s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(2)), "true"))
+				s.ingest(t, lifecycleCompleteEvt(s.shellIDFor(2), 0, lifecycleFence(0x42)))
+			case "missing":
+				bound = "missing-attempt"
+			case "unbound":
+				bound = ""
+			case "original completed":
+				s.ingest(t, lifecycleCompleteEvt(s.shellIDFor(1), 0, lifecycleFence(0x41)))
+			}
 
-	if attempt, ok := stand.addressee(); !ok || attempt != "att-original" {
-		t.Fatalf("before the ending the run names %q (ok=%v), want att-original", attempt, ok)
-	}
-	leaseErr, _, ok := stand.ws.endParkedRun(stand.request, content.TermAgentDeclined)
-	if !ok {
-		t.Fatal("endParkedRun did not find the parked run")
-	}
-	if attempt, ok := stand.addressee(); !ok || attempt != "att-original" {
-		t.Fatalf("after the ending the run names %q (ok=%v), want the SAME attempt — the ladder "+
-			"was handed a question it could no longer answer, which is how a stop over ssh "+
-			"reported nothing-running over a running command", attempt, ok)
-	}
-	if leaseErr.EntryID != "att-original" {
-		t.Fatalf("the lease error names entry %q, want att-original", leaseErr.EntryID)
-	}
-	if !leaseErr.StopTargetKnown {
-		t.Fatal("the ending did not record that it named the execution it was stopping")
-	}
-	// The bridge itself is gone — that is correct, and it is why the pin is
-	// needed rather than an unregistration that forgot to happen.
-	if _, ok := stand.broker.runAttemptForLease(stand.lease); ok {
-		t.Fatal("the request→attempt bridge outlived the parked run")
-	}
-}
-
-// THE ONE RULE. A signal that was never addressed, or never shown to land,
-// is not an end — whatever word the ladder was forced to answer.
-func TestStopConfirmed_OnlyAnAddressedAndDeliveredStopCounts(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		outcome foregroundOutcome
-		target  bool
-		ended   bool
-		want    bool
-	}{
-		{"delivered to the execution's group", foregroundDelivered, true, false, true},
-		{"already ended before the ladder", foregroundNothingRunning, true, true, true},
-		{"nothing-running over an execution still open", foregroundNothingRunning, true, false, false},
-		{"nothing-running with no addressee", foregroundNothingRunning, false, true, false},
-		{"delivered with no addressee", foregroundDelivered, false, false, false},
-		{"the session has no group to signal", foregroundUnsupported, true, true, false},
-		{"the interrupt was written and not confirmed", foregroundUnreconciled, true, true, false},
-		{"the interrupt is held for an attempt", foregroundHeld, true, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := stopConfirmed(tc.outcome, tc.target, tc.ended); got != tc.want {
-				t.Fatalf("stopConfirmed(%s, targetKnown=%v, alreadyEnded=%v) = %v, want %v",
-					tc.outcome, tc.target, tc.ended, got, tc.want)
+			ws, lease, requestID := newParkedStop(t, s, bound)
+			_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+			leaseErr := leaseErrorOf(t, err)
+			s.recorder.assertNoStopDelivery(t)
+			if leaseErr.EntryID != string(bound) || lease.boundAttempt() != bound {
+				t.Fatalf("lease error names %q and lease names %q, want %q", leaseErr.EntryID, lease.boundAttempt(), bound)
+			}
+			if _, ok := ws.broker.runAttemptForLease(lease); ok {
+				t.Fatal("the broker bridge outlived the parked run")
+			}
+			alreadyEnded := state == "original completed"
+			if alreadyEnded {
+				if !leaseErr.StopAlreadyEnded || leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundNothingRunning) {
+					t.Fatalf("Stop = %+v, want exact completion without delivery", *leaseErr)
+				}
+				return
+			}
+			if leaseErr.StopAlreadyEnded || !leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("Stop = %+v, want unreconciled", *leaseErr)
+			}
+			sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
+			if !strings.Contains(sentence, "may still be running") || strings.Contains(sentence, "was sent") {
+				t.Fatalf("Stop sentence claims delivery or omits uncertainty: %q", sentence)
 			}
 		})
 	}
 }
 
-// A CONTINUATION THAT ASKED FOR STOP IS TOLD WHAT THE SIGNAL DID. With no
-// local process group there is nothing to signal, and the run may not claim
-// the command was ended: the model reads a sentence that says so instead of
-// "TERMINATED".
-func TestRequestRunWait_StopItCouldNotDeliverIsReportedAsUnconfirmed(t *testing.T) {
-	stand := newParkedStopStand(t, nil, "att-original", nil)
+// THE CEILING CAN FIRE WHILE THE MODEL IS STILL DECIDING (review finding 1 of
+// ALX-2919). The park is then gone from the live registry before the answer
+// arrives, and that answer used to be "nothing is waiting here" — which the
+// kernel repeated to the model as "the command finished or was stopped". The
+// WAIT is what expired; nothing signalled the command, which may still be
+// running. So both decisions about that run id carry the verdict of the same
+// Stop policy every other ending uses: NOT STOPPED while the original attempt
+// is open, or unknown, or missing.
+func TestRequestRunWait_AfterTheParkExpiredReportsNotStopped(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
-	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("an unavailable signal was reported as a confirmed stop — the model then starts the next command into a busy terminal")
-	}
-	if leaseErr.StopOutcome != string(foregroundUnsupported) {
-		t.Fatalf("stop outcome = %q, want %q", leaseErr.StopOutcome, foregroundUnsupported)
-	}
-	sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
-	if !strings.Contains(sentence, "may still be running") {
-		t.Fatalf("the sentence does not say the command may still be running: %q", sentence)
-	}
-	if strings.Contains(sentence, "ended") {
-		t.Fatalf("the sentence still claims the command was ended: %q", sentence)
+			ws, lease, requestID := newParkedStop(t, s, original)
+			// The person's ceiling expires before the model answers.
+			lease.fire(content.TermTimeout)
+
+			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			leaseErr := leaseErrorOf(t, err)
+			s.recorder.assertNoStopDelivery(t)
+			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
+				!leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("%s after the park expired = %+v, want an unconfirmed Stop for %q", decision, *leaseErr, original)
+			}
+			sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
+			if !strings.Contains(sentence, "may still be running") || strings.Contains(sentence, "was sent") {
+				t.Fatalf("the answer claims delivery or omits the uncertainty: %q", sentence)
+			}
+			// READ ONCE. A second answer about the same id has no verdict left
+			// to carry, and says so without inventing an outcome.
+			if _, err := ws.RequestRunWait(t.Context(), requestID, decision); !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("the second answer = %v, want the honest no-wait answer", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
 	}
 }
 
-// THE OTHER SIDE OF THE SAME RULE: when the ladder reaches a real process
-// group and it goes, the stop is a stop — the established outcome, the
-// established sentence, and no unconfirmed flag. This is the Helper shape
-// (an independent group), with the lease's attempt pinned as RequestRun pins
-// it and the attempt's own end confirming what the group's death began
-// (review finding 2 of 66de4d10a).
-func TestRequestRunWait_StopThatReachedTheGroupIsAStop(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGINT}
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true, endsAfterGroupSignal: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
+// AND THE SAME ANSWER FOLLOWS THE AUTHENTICATED FACTS AS THEY STAND WHEN THE
+// MODEL ASKS. A command that finished after the wait expired, authenticated by
+// the lifecycle for that exact attempt, reads as already ended — no delivery
+// was made and none is claimed.
+func TestRequestRunWait_AfterTheParkExpiredReportsExactCompletion(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError naming the stop", err)
+	ws, lease, requestID := newParkedStop(t, s, original)
+	lease.fire(content.TermTimeout)
+	s.ingest(t, lifecycleCompleteEvt(s.shellIDFor(1), 0, lifecycleFence(0x41)))
+
+	_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+	leaseErr := leaseErrorOf(t, err)
+	s.recorder.assertNoStopDelivery(t)
+	if !leaseErr.StopAlreadyEnded || leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundNothingRunning) {
+		t.Fatalf("answer = %+v, want the exact completion without a delivery", *leaseErr)
 	}
-	if leaseErr.StopUnconfirmed {
-		t.Fatalf("a stop the ladder delivered is reported unconfirmed (outcome %q)", leaseErr.StopOutcome)
-	}
-	if leaseErr.StopAlreadyEnded {
-		t.Fatal("a stop answered at the execution's own group was reported as having found the command already ended")
-	}
-	if leaseErr.Reason != content.TermAgentDeclined {
-		t.Fatalf("stop reason = %q, want %q", leaseErr.Reason, content.TermAgentDeclined)
-	}
-	if len(sess.got()) == 0 {
-		t.Fatal("no signal reached the execution's process group")
-	}
-	// The group's death was PROVEN here, so nothing further had to be asked:
-	// a proven-dead group is its own confirmation, and waiting on the
-	// attempt's lifecycle would only add a grace to every ordinary stop.
-	if protected.waitedFor != "" {
-		t.Fatalf("the stop asked for %q's end although the group was proven gone", protected.waitedFor)
+	if leaseErr.EntryID != string(original) {
+		t.Fatalf("answer names %q, want %q", leaseErr.EntryID, original)
 	}
 }
 
-// A GROUP THAT TOOK THE LADDER IS NOT THE COMMAND'S END (review finding 2 of
-// 66de4d10a). This is the `sudo du | sort | head` shape: the kernel accepts a
-// signal to the group — it reached the person's own `sort` — while the root
-// `du` lives on, so nothing proves the group gone and the attempt never leaves
-// `open`. The model must read "not stopped", not "terminated".
-func TestRequestRunWait_ALadderTheProbeCouldNotProveIsNotAStop(t *testing.T) {
-	sess := &fakeLeaseSession{} // every rung accepted, the probe always finds the group alive
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
+func TestRunLease_EndingsDoNotReadUnboundForeground(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
-	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("a delivered signal over a still-open attempt was reported as a confirmed stop")
-	}
-	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
-		t.Fatalf("stop outcome = %q, want %q", leaseErr.StopOutcome, foregroundUnreconciled)
+	for _, end := range []string{"timeout", "resumed timeout", "turn cancellation"} {
+		t.Run(end, func(t *testing.T) {
+			lease := s.ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
+			lease.pinAttempt(original)
+			lease.submissionDelivered = true
+			run := lease.supervise
+			if end == "resumed timeout" {
+				run = lease.superviseResume
+			}
+			err := run(t.Context(), func(ctx context.Context) error {
+				if end == "turn cancellation" {
+					if outcome := lease.cancelExecution(content.TermUserKilled); outcome != foregroundUnreconciled {
+						t.Fatalf("cancel = %q, want unreconciled", outcome)
+					}
+				} else {
+					lease.fire(content.TermTimeout)
+				}
+				return ctx.Err()
+			})
+			s.recorder.assertNoStopDelivery(t)
+			if end == "turn cancellation" {
+				if reason, ok := assistant.TurnEndedReason(err); !ok || reason != content.TermUserKilled {
+					t.Fatalf("caller got %v, want the user cancellation cause", err)
+				}
+			} else {
+				leaseErr := leaseErrorOf(t, err)
+				if leaseErr.EntryID != string(original) || !leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+					t.Fatalf("lease ending = %+v, want timeout with unreconciled Stop for %q", *leaseErr, original)
+				}
+			}
+		})
 	}
 }
 
-// THE EPERM SHAPE OF THE OWNER'S INCIDENT (review finding 2 of 66de4d10a).
-// `sudo du … | sort | head` puts a root process in the execution's group: INT
-// reaches the person's own `sort` and is ACCEPTED, a probe cannot ask whether
-// the group is gone, and TERM and KILL come back EPERM because root's `du`
-// outlives them. The ladder's own word here is `delivered`, and only the
-// attempt's end may turn that into a stop — it does not end, so the model is
-// told the command may still be running.
-func TestRequestRunWait_EPERMAfterTheInterruptIsNotAStop(t *testing.T) {
-	sess := &deniedGroupSession{pgid: 5150, allow: map[syscall.Signal]bool{syscall.SIGINT: true}}
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
-
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
+func TestSessionSignal_ManualStopStillUsesForeground(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	if got := s.stop(t, 5); got != string(foregroundDelivered) {
+		t.Fatalf("manual Stop = %q, want delivered", got)
 	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("a stop whose TERM and KILL were refused was reported as confirmed because INT was accepted")
-	}
-	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
-		t.Fatalf("stop outcome = %q, want %q", leaseErr.StopOutcome, foregroundUnreconciled)
-	}
-	if protected.waitedFor != "att-original" {
-		t.Fatalf("the confirmation asked about %q, want the run's own attempt", protected.waitedFor)
+	if reads, signals := s.recorder.foregroundReads.Load(), s.recorder.foregroundSignals.Load(); reads != 1 || signals != 1 {
+		t.Fatalf("manual Stop made %d foreground reads and %d signals, want one of each", reads, signals)
 	}
 }
 
-// A STOP WHOSE SIGNALS THE SESSION REFUSES IS NOT A STOP. Nothing was proven
-// dead and the command may still own the terminal; the run says so.
-func TestRequestRunWait_ALadderTheGroupRefusesIsNotAStop(t *testing.T) {
-	sess := &deniedGroupSession{pgid: 5150}
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true, endsAfterGroupSignal: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
+// THE ENDING AND THE ANSWER MUST NEVER MISS EACH OTHER (review finding of
+// ALX-2920). The ceiling can fire while the model is still deciding: the park
+// leaves the live set and its ending is recorded for the answer still owed.
+// Written as two steps, an answer arriving between them read neither and
+// answered "nothing is waiting here" — which the kernel repeats to the model as
+// "the command finished or was stopped", a claim about a command that may still
+// run.
+//
+// THE INTERLEAVING IS FORCED, NOT SLEPT FOR. The ending's own verdict
+// computation (the lease's authenticated-completion check) is held open until
+// the answer has read the registry — the exact instant the two-step version was
+// wrong in. There it is ErrRunNotWaiting.
+func TestRequestRunWait_AnswerRacingTheExpiryStillReportsNotStopped(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
-	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("every rung was refused, and the stop was reported as confirmed")
-	}
-	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
-		t.Fatalf("stop outcome = %q, want %q", leaseErr.StopOutcome, foregroundUnreconciled)
-	}
-	if len(sess.got()) == 0 {
-		t.Fatal("the test did not reach the ladder: no signal was attempted")
+			ws, lease, requestID := newParkedStop(t, s, original)
+			inVerdict := make(chan struct{})
+			releaseVerdict := make(chan struct{})
+			var verdicts atomic.Int32
+			completed := lease.attemptCompleted
+			lease.attemptCompleted = func(attempt lifecycle.AttemptID) bool {
+				if verdicts.Add(1) == 1 {
+					close(inVerdict)
+					<-releaseVerdict
+				}
+				return completed(attempt)
+			}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseVerdict) }) }
+			defer release()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				lease.fire(content.TermTimeout)
+			}()
+			<-inVerdict
+
+			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			leaseErr := leaseErrorOf(t, err)
+			s.recorder.assertNoStopDelivery(t)
+			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
+				!leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("%s during the ending = %+v, want an unconfirmed Stop for %q", decision, *leaseErr, original)
+			}
+			sentence := assistant.RunLeaseOutcomeSentence(leaseErr)
+			if !strings.Contains(sentence, "may still be running") || strings.Contains(sentence, "was sent") {
+				t.Fatalf("the answer claims delivery or omits the uncertainty: %q", sentence)
+			}
+			release()
+			<-ended
+		})
 	}
 }
 
-// A STOP NEVER WALKS ONTO THE COMMAND THAT CAME AFTER (review finding 1 of
-// 66de4d10a). The parked run's own command ended by itself — its response
-// still buffered, the run still waiting — and a person's `top` now holds the
-// terminal. The pinned attempt is what says "this run's execution is gone";
-// the kernel's foreground group is somebody else's, and signalling it would
-// stop a command the model never started.
-func TestRequestRunWait_AStopNeverSignalsTheCommandThatCameAfter(t *testing.T) {
-	const personGroup = 4200
-	sess := newHandoffSession(personGroup)
-	protected := &fakeProtected{attempt: "att-original", pinned: true, endedAlready: true, accept: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
+// THE TURN THAT OWNS THE PARK IS THE ONLY PARTY THAT CAN STILL ANSWER IT
+// (review finding of ALX-2920). An ending is kept for the model's next
+// session.wait; when the turn closes instead — the model answers its question
+// and never calls again, or calls only after the ceiling already fired — nobody
+// can ask, and the record would retain the lease for the life of the server.
+func TestParkedRun_TurnEndReleasesTheAnswerItOwes(t *testing.T) {
+	for _, state := range []string{"parked", "expired"} {
+		t.Run(state, func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
-	}
-	if got := sess.signalsTo(personGroup); len(got) != 0 {
-		t.Fatalf("a command the person started after the run's own ended was signalled: %v", got)
-	}
-	if len(sess.got) != 0 {
-		t.Fatalf("signals went to a group the run does not own: %v", sess.got)
-	}
-	// The run's command really had ended, so the stop is a CONFIRMED end — but
-	// it is the command's own end, not nocx terminating it.
-	if leaseErr.StopUnconfirmed {
-		t.Fatal("the run's command had already ended, and the stop was reported as unconfirmed")
-	}
-	if !leaseErr.StopAlreadyEnded {
-		t.Fatal("a stop that found its command already finished was reported as nocx ending it")
-	}
-	if sentence := assistant.RunLeaseOutcomeSentence(leaseErr); !strings.Contains(sentence, "already finished") {
-		t.Fatalf("the sentence does not say the command had already finished: %q", sentence)
+			ws, lease, requestID := newParkedStop(t, s, original)
+			control := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
+			if !control.attachRunLease(lease) {
+				t.Fatal("the turn refused its own run lease")
+			}
+			if state == "expired" {
+				lease.fire(content.TermTimeout)
+			}
+
+			// The registry is handed over by hand HERE on purpose: this test is
+			// about what releaseParks does with one. Whether the product ever
+			// hands one over is a different question, and it is the one
+			// TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler asks.
+			h := newGapHandlers(&fakeAgentService{}, nil, nil)
+			h.parked = &ws.parkedRuns
+			rc := gapRunContext()
+			rc.control = control
+			h.terminalize(t.Context(), rc, content.RunCompleted, content.TermCompleted, "", &gapResponder{})
+
+			if runs, expired := len(ws.parkedRuns.runs), len(ws.parkedRuns.expired); runs != 0 || expired != 0 {
+				t.Fatalf("the closed turn kept %d live and %d ended parks", runs, expired)
+			}
+			// A bound that fires after the turn is gone still bounds the
+			// command — it withdraws the request and escalates — and keeps no
+			// verdict for a question nobody can ask.
+			lease.fire(content.TermTimeout)
+			if runs, expired := len(ws.parkedRuns.runs), len(ws.parkedRuns.expired); runs != 0 || expired != 0 {
+				t.Fatalf("a bound after the turn closed kept %d live and %d ended parks", runs, expired)
+			}
+			s.recorder.assertNoStopDelivery(t)
+			// The honest answer is that nocx is not waiting on that id — not a
+			// verdict about the command.
+			if _, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop); !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("an answer after the turn closed = %v, want the honest no-wait answer", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
 	}
 }
 
-// THE COMMAND THE SHELL HAS NOT BEGUN IS NOT AN END EITHER. The attempt is
-// open and unstarted — its bytes may still be on their way — so "nothing is
-// running in front" says nothing about the execution, and the model must not
-// be told the stop ended a command that has not begun.
-func TestRequestRunWait_AnUnstartedCommandIsNotAStop(t *testing.T) {
-	const personGroup = 4300
-	sess := newHandoffSession(personGroup)
-	protected := &fakeProtected{attempt: "att-on-its-way", pinned: true, pending: true, accept: true}
-	stand := newParkedStopStand(t, sess, "att-on-its-way", protected)
+// ONE ANSWER, AND ONE TAKER (review finding of ALX-2920). Two continuations —
+// a repeated tool call, or a retry racing the first — must not both read the
+// same ending, and neither may be told the command ended.
+func TestRequestRunWait_ConcurrentAnswersConsumeTheEndingOnce(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
+	ws, lease, requestID := newParkedStop(t, s, original)
+	lease.fire(content.TermTimeout)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+			results <- err
+		}()
 	}
-	if len(sess.got) != 0 {
-		t.Fatalf("a group the run does not own was signalled: %v", sess.got)
+	close(start)
+	wg.Wait()
+	close(results)
+
+	verdicts, refusals := 0, 0
+	for err := range results {
+		var leaseErr *assistant.RunLeaseError
+		switch {
+		case errors.As(err, &leaseErr):
+			if leaseErr.StopAlreadyEnded || !leaseErr.StopUnconfirmed ||
+				leaseErr.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("concurrent answer = %+v, want an unconfirmed Stop", *leaseErr)
+			}
+			verdicts++
+		case errors.Is(err, assistant.ErrRunNotWaiting):
+			refusals++
+		default:
+			t.Fatalf("concurrent answer = %v, want a verdict or the honest no-wait answer", err)
+		}
 	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("a stop that found its command not yet started was reported as a confirmed end")
+	if verdicts != 1 || refusals != 1 {
+		t.Fatalf("answers = %d verdicts and %d refusals, want exactly one of each", verdicts, refusals)
 	}
-	if leaseErr.StopAlreadyEnded {
-		t.Fatal("a command still on its way to the pty was reported as already ended")
+	s.recorder.assertNoStopDelivery(t)
+}
+
+// THE PARK RELEASE IS ONLY REAL IF THE HANDLER THE SERVER BUILDS CARRIES THE
+// REGISTRY (review finding of ALX-2920). The test above proves the release
+// runs when a handler is handed a registry BY HAND — and that hand-off is
+// exactly what hid the defect: the registration's own constructor never passed
+// one, so in the product `agentHandlers.parked` was nil and releaseParks
+// returned at its first line. buildFor is the ONE place a handler is assembled
+// (the agent lane and the revocation path's agentTerminalizer both go through
+// it), so this test asks that constructor and parks on the same server's
+// registry, with no field filled in beside it.
+func TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler(t *testing.T) {
+	h := newAskHarness(t, answeringScript())
+	handler := h.ws.agentTerminalizer(&gapResponder{})
+	if handler.parked != &h.ws.parkedRuns {
+		t.Fatalf("the handler built by the registration carries parked=%p, want the server's own registry %p",
+			handler.parked, &h.ws.parkedRuns)
+	}
+
+	sid := session.ID("park-release-session")
+	kind := RequestKind{
+		NotifyMethod:  "test.runRequest",
+		ResolveMethod: "test.runResolved",
+		NoClientErr:   errors.New("no renderer"),
+		Resolve:       func(json.RawMessage) (json.RawMessage, error) { return json.RawMessage("{}"), nil },
+	}
+	// One park still waiting for its answer, and one whose bound already fired
+	// and left an ending the model still owes an answer to. A closing turn owes
+	// neither, and neither may outlive it.
+	liveLease := h.ws.newRunLease(sid, RunLeaseConfig{})
+	expiredLease := h.ws.newRunLease(sid, RunLeaseConfig{})
+	h.ws.parkRun(sid, "run-still-waiting", kind, liveLease)
+	h.ws.parkRun(sid, "run-ended-while-away", kind, expiredLease)
+	if _, ok := h.ws.parkedRuns.runs["run-still-waiting"]; !ok {
+		t.Fatal("the park still waiting for its answer was not recorded; the release below would prove nothing")
+	}
+	expiredLease.fire(content.TermTimeout)
+	if ending, ok := h.ws.parkedRuns.expired["run-ended-while-away"]; !ok || ending.lease != expiredLease {
+		t.Fatalf("the fired bound kept no ending for its own lease: %+v, present=%v", ending, ok)
+	}
+
+	control := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
+	for _, lease := range []*runLease{liveLease, expiredLease} {
+		if !control.attachRunLease(lease) {
+			t.Fatal("the turn refused its own run lease")
+		}
+	}
+	rc := gapRunContext()
+	rc.control = control
+	handler.terminalize(t.Context(), rc, content.RunCompleted, content.TermCompleted, "", &gapResponder{})
+
+	if runs, expired := len(h.ws.parkedRuns.runs), len(h.ws.parkedRuns.expired); runs != 0 || expired != 0 {
+		t.Fatalf("the closed turn kept %d live and %d ended parks", runs, expired)
+	}
+	// A bound that fires after the turn is gone still bounds the command — it
+	// withdraws the request — but keeps no verdict for a question nobody can
+	// ask.
+	liveLease.fire(content.TermTimeout)
+	if runs, expired := len(h.ws.parkedRuns.runs), len(h.ws.parkedRuns.expired); runs != 0 || expired != 0 {
+		t.Fatalf("a bound after the turn closed kept %d live and %d ended parks", runs, expired)
 	}
 }
 
-// A SCRIPT SSH STOP REACHES THE PINNED ATTEMPT AND IS CONFIRMED BY ITS END
-// (review finding 4 of 66de4d10a). The protected branch had no test that
-// executed it at all: the stand built a lease without a projection, so
-// `exactAttempt → Interrupt → Ended` never ran. Here the kernel cannot see a
-// local group, the lifecycle names the run's attempt, and the interrupt's
-// write and the attempt's end are what decide the answer.
-func TestRequestRunWait_ScriptSSHStopReachesThePinnedAttempt(t *testing.T) {
-	sess := &fakeForegroundSession{err: pty.ErrProtectedForeground}
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true, ends: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
+// THE TURN CLOSING AND A BOUND FIRING SETTLE IN EITHER ORDER AND BOTH END WITH
+// NOTHING KEPT (review finding of ALX-2920). The ending's decision and the
+// turn's release take different locks if either reads the other's state
+// outside its own, and the losing order leaves an ending behind a turn nobody
+// can ask from. Both orders are run, and the assertion is the same in each:
+// the registry holds nothing for that lease.
+func TestParkedRun_TurnCloseRacingABoundKeepsNothing(t *testing.T) {
+	for i := range 50 {
+		registry := &parkedRunRegistry{}
+		lease := &runLease{}
+		requestID := "run-" + strconv.Itoa(i)
+		registry.put(&parkedRun{requestID: requestID, lease: lease})
 
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
-	}
-	if protected.writes != 1 {
-		t.Fatalf("terminal interrupts written = %d, want exactly 1 — the stop never reached the pinned attempt", protected.writes)
-	}
-	if protected.waitedFor != "att-original" {
-		t.Fatalf("the end was awaited for %q, want the run's own attempt att-original", protected.waitedFor)
-	}
-	if leaseErr.StopUnconfirmed {
-		t.Fatalf("the interrupt ended the pinned attempt, and the stop was reported unconfirmed (%q)", leaseErr.StopOutcome)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			registry.end(requestID, lease, content.TermTimeout, true)
+		}()
+		go func() {
+			defer wg.Done()
+			registry.releaseLease(lease)
+		}()
+		wg.Wait()
+
+		if runs, expired := len(registry.runs), len(registry.expired); runs != 0 || expired != 0 {
+			t.Fatalf("iteration %d kept %d live and %d ended parks after the turn closed", i, runs, expired)
+		}
 	}
 }
 
-// THE SAME PATH, WITH A SIGNAL THAT IS IGNORED. The interrupt was written and
-// the attempt stayed open, so the command may still be running and the model
-// must not be told it was stopped.
-func TestRequestRunWait_ScriptSSHStopThatIsIgnoredIsNotAStop(t *testing.T) {
-	sess := &fakeForegroundSession{err: pty.ErrProtectedForeground}
-	protected := &fakeProtected{attempt: "att-original", pinned: true, accept: true}
-	stand := newParkedStopStand(t, sess, "att-original", protected)
-
-	_, err := stand.ws.RequestRunWait(context.Background(), stand.request, assistant.RunStop)
-	var leaseErr *assistant.RunLeaseError
-	if !errors.As(err, &leaseErr) {
-		t.Fatalf("RequestRunWait(stop) = %v, want a RunLeaseError", err)
+// An answer that owns the live park must not leave a second answer when the
+// already-captured timeout callback subsequently publishes its ending.
+func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+			ws, lease, id := newParkedStop(t, s, original)
+			p, expired, ok := ws.parkedRuns.takeAnswer(id)
+			if !ok || p == nil || expired != nil {
+				t.Fatal("first answer did not take the live park")
+			}
+			// Models the callback captured before takeBack, after the answer owns p.
+			lease.fire(content.TermTimeout)
+			var first error
+			if decision == assistant.RunStop {
+				first = ws.endParkedRun(p, content.TermAgentDeclined)
+			} else {
+				first = p.lease.superviseResume(t.Context(), func(context.Context) error {
+					t.Fatal("an expired lease resumed its broker request")
+					return nil
+				})
+			}
+			verdict := leaseErrorOf(t, first)
+			if verdict.StopAlreadyEnded || !verdict.StopUnconfirmed || verdict.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("first answer = %+v, want unconfirmed outcome", *verdict)
+			}
+			_, err := ws.RequestRunWait(t.Context(), id, decision)
+			if !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("second answer = %v, want ErrRunNotWaiting", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
 	}
-	if !leaseErr.StopUnconfirmed {
-		t.Fatal("an ignored interrupt over a still-open attempt was reported as a confirmed stop")
-	}
-	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
-		t.Fatalf("stop outcome = %q, want %q", leaseErr.StopOutcome, foregroundUnreconciled)
-	}
-}
-
-// deniedGroupSession is a session whose foreground group exists and whose
-// every signal is refused — the shape `sudo du` inside an execution gives the
-// ladder. Signal 0 is refused too: a probe that cannot answer must never be
-// read as "the group is gone" (nocx-01um8).
-type deniedGroupSession struct {
-	pgid int
-	// allow names the signals this session ACCEPTS; every other one comes back
-	// EPERM, and so does the existence probe — the group is alive and beyond
-	// nocx's reach, which is what `sudo` inside an execution produces.
-	allow map[syscall.Signal]bool
-	mu    sync.Mutex
-	sent  []syscall.Signal
-}
-
-func (d *deniedGroupSession) ForegroundJob() (int, error) { return d.pgid, nil }
-
-func (d *deniedGroupSession) SignalForeground(sig syscall.Signal) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.sent = append(d.sent, sig)
-	if sig == 0 {
-		return syscall.EPERM
-	}
-	if d.allow[sig] {
-		return nil
-	}
-	return syscall.EPERM
-}
-
-func (d *deniedGroupSession) SignalProcessGroup(_ int, sig syscall.Signal) error {
-	return d.SignalForeground(sig)
-}
-
-func (d *deniedGroupSession) got() []syscall.Signal {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]syscall.Signal(nil), d.sent...)
 }

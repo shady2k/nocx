@@ -1,74 +1,14 @@
 package transport
 
-// The run lease (ADR-0020 decision 2): every execution runs under a
-// wall-clock deadline (bounded ceiling), a separate inactivity deadline —
-// silence is a different failure from slowness, and a single timeout cannot
-// tell them apart — an output budget, and cancellation that escalates
-// INT → TERM → KILL against the execution's OWN process group, so
-// cancellation reaches the command's children rather than only the shell.
+// The run lease (ADR-0020 decision 2) bounds the broker wait by wall time
+// and output volume. Inactivity parks the request and asks the model whether
+// to keep waiting. A continuation reuses the same request and wall deadline.
+// A lane that enters awaiting takeover suspends the bounds.
 //
-// THE ESCALATION LADDER FOR A QUIET COMMAND HAS EXACTLY TWO RUNGS, and only
-// the first of them is built here (nocx-6dzxq):
-//
-//	the quiet bound is reached  ->  NOCX ASKS THE MODEL
-//	                            ->  the model, at its own discretion, may
-//	                                ask the person
-//
-// The second rung is NOT built here because it already exists: the model can
-// answer the turn in words, or propose a call that raises an ordinary
-// approval. A path from this file to a human would be a second owner for
-// "how a person is asked about a run" (AD-8) and would wake somebody for the
-// exact question the model was handed so that they would not be woken. If
-// you came here looking for the missing human path: it is missing on
-// purpose. Do not add one.
-//
-// AND THIS IS NOT decision 3's awaiting-takeover, however similar the two
-// look from a distance. There, a program has activated the alternate screen
-// or blocked on stdin: it WANTS INPUT, only a person can supply it, and the
-// lease SUSPENDS so an interactive program is not killed for being
-// interactive. Here nobody wants input at all — a command is merely quiet,
-// and what is wanted is a JUDGEMENT about whether the silence is expected.
-// The model has the command and the task in front of it and is the party
-// that can make that judgement, so the model is who is asked. Same lease,
-// different answerer, different reason; neither is a special case of the
-// other.
-//
-// The quiet bound therefore does NOT terminalize. It PARKS: the broker
-// request stays armed, the renderer is never told to cancel, the command
-// keeps running, and the tool call returns to the model with the question
-// and the handle to continue with (ws_run.go's RequestRunWait). The wall
-// clock is the only bound that still kills, and it keeps running across
-// every renewal — see the ceiling note on defaultRunLease.
-//
-// The lease lives in the backend even though the command it bounds was
-// submitted by the renderer (design §2.2): signals, deadlines and teardown
-// are things the product does on a person's behalf — a human does not send
-// SIGTERM with the keyboard either — and the split is the one this bead
-// must not re-litigate. The one fact the backend cannot own is the
-// alternate screen (AD-6), so interactivity travels up from the renderer
-// and the awaiting-takeover transition is decided here, in Go, from it; a
-// lane that enters awaiting-takeover suspends the lease — killing an
-// interactive program is exactly what decision 3 refuses to do.
-//
-// The lease observes three facts it owns: the wall clock, the session's
-// output (through the session's replay ring — bytes counted, never sniffed,
-// AD-6), and the lane's transition (laneState). When a bound fires it
-// cancels the broker request FIRST — a late resolution (the block froze
-// because the kill worked) must not win the race and report the run
-// completed, or the ledger could not say which bound ended it — then
-// escalates the signals, and returns a RunLeaseError whose Reason the
-// attempt ledger records.
-//
-// Goroutine discipline (ADR-0026 enforcement): the lease spawns NOTHING.
-// The broker request runs inline on the caller's goroutine — the ask
-// stream's task, admission-backed and shutdown-accounted — and its own
-// select already waits on the resolution, the kind's timeout and ctx.Done.
-// The lease's bounds are triggers that CANCEL that context from goroutines
-// the control plane already owns: runtime-managed timers (time.AfterFunc —
-// the same class as the broker's own time.NewTimer), the session pump's
-// ring hook, and a lane-state callback fired by the reporting read-loop
-// handler. Terminalization and the escalation run synchronously on the
-// caller's goroutine after the request returns.
+// When a bound fires, the request is withdrawn and the Stop verdict reports
+// what the authenticated lifecycle says about the original attempt. The
+// broker request runs inline. Timers and existing transport observers cancel
+// its context (ADR-0026).
 
 import (
 	"context"
@@ -80,7 +20,6 @@ import (
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/lifecycle"
-	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
 )
@@ -108,9 +47,8 @@ type RunLeaseConfig struct {
 	// terminal output. When it fires the run is terminalized with a reason
 	// the block names — bounded visibly, never truncated silently.
 	OutputBudget int64
-	// SignalGrace is how long the escalation waits after each signal for
-	// the execution to cooperate before escalating. Zero means the default
-	// (defaultRunSignalGrace).
+	// SignalGrace bounds each cooperative wait in the manual Stop policy.
+	// Zero uses defaultRunSignalGrace.
 	SignalGrace time.Duration
 }
 
@@ -147,7 +85,7 @@ func DefaultRunLeaseConfig() RunLeaseConfig { return defaultRunLease }
 // bug and the quiet bound is not dead code — it is exactly the fix the
 // reported case needed (a healthy `df` against a stuck mount was being
 // killed after two minutes of normal silence), and it becomes load-bearing
-// again the moment somebody raises "Stop an assistant's command after" above
+// again the moment somebody raises "Stop waiting for an assistant's command after" above
 // "Ask about a silent command after", which is what those two settings are
 // for. The ordering is the person's to choose; nothing here enforces one.
 var defaultRunLease = RunLeaseConfig{
@@ -222,13 +160,11 @@ type runLeaseSession interface {
 // (disarm before the read), so a callback can never be mid-flight when the
 // caller decides. State read by observers is guarded by mu.
 type runLease struct {
-	log       log.Logger
-	sid       session.ID
-	sess      runLeaseSession // nil → no local process group to signal
-	ring      *outputRing     // nil → no output observation (wall-clock only)
-	lane      *laneState      // nil → no awaiting-takeover observation
-	protected protectedForeground
-	cfg       RunLeaseConfig
+	sid              session.ID
+	ring             *outputRing // nil when there is no output observation
+	lane             *laneState  // nil when there is no takeover observation
+	attemptCompleted func(lifecycle.AttemptID) bool
+	cfg              RunLeaseConfig
 	// submissionDelivered is the broker-owned fact that the run request
 	// reached at least one renderer. It is distinct from accountingStarted:
 	// the latter is an authenticated lifecycle observation unavailable on
@@ -254,9 +190,13 @@ type runLease struct {
 	accountingStarted bool
 	firedReason       content.TerminationReason
 	done              bool
-	suspended         bool
-	cancelStarted     bool
-	cancelReason      content.TerminationReason
+	// turnEnded says the turn that owns this run has closed. A park that ends
+	// afterwards owes nobody an answer — the model holding the run id is gone
+	// — so its ending is not kept (run_park.go's finishParkedRunDetailed).
+	turnEnded     bool
+	suspended     bool
+	cancelStarted bool
+	cancelReason  content.TerminationReason
 	// parked is set by the quiet bound and never cleared: it is a fact about
 	// THIS wait, and a resumed wait is a new one. renewals counts how many
 	// times the model answered "keep waiting" on this execution — carried on
@@ -264,23 +204,10 @@ type runLease struct {
 	// reported to the model so it can see it is in a loop.
 	parked   bool
 	renewals int
-	// parkedEnd is how a PARKED lease ends. While a caller is waiting on the
-	// broker request, cancelling its context is enough: the caller returns
-	// and escalates on its own goroutine. A parked run has no such caller,
-	// so whatever ends it must withdraw the request AND run the escalation
-	// itself, and this is that one function. Installed by the parked-run
-	// registry at park, cleared when a continuation takes the run back.
+	// parkedEnd withdraws a parked request when no caller is waiting on it.
 	parkedEnd func(reason content.TerminationReason) foregroundOutcome
-	// pinnedAttempt is the lifecycle attempt this run was bound to, captured
-	// BEFORE the broker's request→attempt bridge is torn down (run_park.go's
-	// finishParkedRunDetailed). The bridge is what names the exact execution
-	// a Stop addresses, and the parked ending unregisters it in the same
-	// breath as it withdraws the request — so without this pin the ladder
-	// would ask the broker afterwards, learn nothing, and answer
-	// "nothing-running" over a command that is still running
-	// (ALX-2833/ALX-2836). It is never cleared: the attempt is this run's for
-	// its whole life, and a later attempt in the same lane is somebody
-	// else's.
+	// pinnedAttempt is set by the authorized broker bind and survives
+	// withdrawal of the request and removal of the broker bridge.
 	pinnedAttempt lifecycle.AttemptID
 }
 
@@ -297,35 +224,41 @@ func (l *runLease) setParkedEnd(end func(reason content.TerminationReason) foreg
 	l.mu.Unlock()
 }
 
-// pinAttempt captures the lifecycle attempt this run is bound to. Called by
-// the parked ending while the broker's bridge is still installed, so the stop
-// ladder keeps its addressee after the bridge is gone.
+// pinAttempt retains the ID from the broker's authorized binding.
 func (l *runLease) pinAttempt(attempt lifecycle.AttemptID) {
-	if attempt == "" {
-		return
-	}
 	l.mu.Lock()
 	l.pinnedAttempt = attempt
 	l.mu.Unlock()
 }
 
-// boundAttempt names the ONE execution this run may be signalled through: the
-// pinned attempt when the bridge is already gone, otherwise the broker's live
-// binding for this exact lease. It is the lease's own answer to "which
-// command is this?" and it never falls back to the session's projection — a
-// later command in the same lane is a different command (nocx-uvac6.11).
-func (l *runLease) boundAttempt(b *Broker) (lifecycle.AttemptID, bool) {
+func (l *runLease) boundAttempt() lifecycle.AttemptID {
 	l.mu.Lock()
-	pinned := l.pinnedAttempt
+	defer l.mu.Unlock()
+	return l.pinnedAttempt
+}
+
+// boundFired reports whether one of the lease's own bounds ended this run. It
+// is the fact that separates a wait which ended under the model's feet — an
+// answer the model still owes about the id it was given — from a turn the
+// person cancelled, after which no model is left to ask.
+func (l *runLease) boundFired() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.firedReason != ""
+}
+
+// endTurn records that the turn which owns this run has closed, so a park that
+// ends from here on is not kept for an answer nobody can give.
+func (l *runLease) endTurn() {
+	l.mu.Lock()
+	l.turnEnded = true
 	l.mu.Unlock()
-	if pinned != "" {
-		return pinned, true
-	}
-	if b == nil {
-		return "", false
-	}
-	attempt, ok := b.runAttemptForLease(l)
-	return lifecycle.AttemptID(attempt), ok
+}
+
+func (l *runLease) turnIsOver() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.turnEnded
 }
 
 // takeBack moves a parked lease back under a caller that is waiting again:
@@ -371,26 +304,11 @@ func (l *runLease) isParked() bool {
 	return l.parked && l.firedReason == ""
 }
 
-// supervise runs fn (the broker request) under the lease, INLINE on the
-// caller's goroutine. It returns fn's result when the run completes within
-// its bounds, or a RunLeaseError naming the bound that fired. For a delivered
-// request the escalation has run to completion before return, so the caller
-// can assert the execution is actually dead, not merely scheduled to die.
-//
-// A transport disconnect is deliberately treated like abandonment, not like
-// a reconnectable pause: the renderer that owns this request is gone and
-// leaving its command alive would recreate the orphan this lease prevents.
-// AD-9 preserves the session, replay ring and ledger for reconnect, so the
-// next connection reads the terminalized run rather than inheriting a live
-// process with no answerer. The lease only escalates after broker delivery
-// establishes that a renderer could submit the command; before that point
-// there is no execution for it to signal. The exact foreground group is still
-// captured by protectedForeground, so no later command can be signalled.
+// supervise runs the broker request inline and returns its result or the
+// outcome of the first bound to fire. Ending the request withdraws renderer
+// authorization. The lease keeps the original attempt ID for its Stop verdict.
 func (l *runLease) supervise(ctx context.Context, fn func(ctx context.Context) error) error {
 	cfg := l.cfg
-	if cfg.SignalGrace <= 0 {
-		cfg.SignalGrace = defaultRunSignalGrace
-	}
 	enabled := cfg.WallClock > 0 || cfg.Inactivity > 0 || cfg.OutputBudget > 0
 	ctx, cancel := context.WithCancelCause(ctx)
 	// A PARKED LEASE IS NOT TORN DOWN. Its wall timer is the person's
@@ -451,7 +369,7 @@ func (l *runLease) supervise(ctx context.Context, fn func(ctx context.Context) e
 	err := fn(ctx)
 
 	// The quiet bound's outcome is read FIRST and returns without disarming:
-	// nothing was terminalized, nothing is escalated, and the command is
+	// no bound fired, and the command is
 	// still running. errRunParked is the caller's signal to park the broker
 	// request and ask the model.
 	if l.isParked() {
@@ -462,32 +380,14 @@ func (l *runLease) supervise(ctx context.Context, fn func(ctx context.Context) e
 	l.disarm()
 	l.mu.Lock()
 	reason := l.firedReason
-	cancelStarted := l.cancelStarted
 	submitted := l.submissionDelivered
 	l.mu.Unlock()
 	if reason != "" {
-		leaseErr := &assistant.RunLeaseError{
-			Reason:            reason,
-			Err:               err,
-			SubmissionExpired: !submitted,
+		if !submitted {
+			return &assistant.RunLeaseError{Reason: reason, Err: err, SubmissionExpired: true}
 		}
-		if submitted {
-			l.escalate()
-		}
+		leaseErr, _ := l.stopError(reason, err)
 		return leaseErr
-	}
-	// A caller cancellation can end the broker request without a lease
-	// observer firing. A renderer disappearing is the same abandonment under
-	// the broker's explicit ErrRequestDisconnected/ErrRequestUndelivered
-	// outcomes, even when that error wins the race with ctx.Done. The request
-	// still owns the execution until this return, so synchronously run the
-	// same ladder unless cancelExecution already did.
-	if err != nil && !cancelStarted &&
-		(errors.Is(err, context.Canceled) ||
-			errors.Is(err, context.DeadlineExceeded) ||
-			errors.Is(err, ErrRequestDisconnected) ||
-			errors.Is(err, ErrRequestUndelivered)) {
-		l.escalate()
 	}
 	return runRequestCause(ctx, err)
 }
@@ -511,11 +411,8 @@ func (l *runLease) superviseResume(ctx context.Context, fn func(ctx context.Cont
 		cancelReason := l.cancelReason
 		l.mu.Unlock()
 		if reason != "" {
-			// A bound fired in the instant this continuation was taking the
-			// run back. The parked ending already withdrew and escalated;
-			// this reports what actually happened rather than a cancellation
-			// nobody caused.
-			return &assistant.RunLeaseError{Reason: reason, Err: context.Canceled}
+			leaseErr, _ := l.stopError(reason, context.Canceled)
+			return leaseErr
 		}
 		if cancelReason != "" {
 			return assistant.TurnEndedCause(cancelReason)
@@ -540,18 +437,8 @@ func (l *runLease) superviseResume(ctx context.Context, fn func(ctx context.Cont
 	reason := l.firedReason
 	l.mu.Unlock()
 	if reason != "" {
-		leaseErr := &assistant.RunLeaseError{Reason: reason, Err: err}
-		// The submission was delivered long ago — this execution has been
-		// running since before the first park — so the escalation always
-		// applies here. There is no SubmissionExpired case to consider.
-		l.escalate()
+		leaseErr, _ := l.stopError(reason, err)
 		return leaseErr
-	}
-	if err != nil && (errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrRequestDisconnected) ||
-		errors.Is(err, ErrRequestUndelivered)) {
-		l.escalate()
 	}
 	return runRequestCause(ctx, err)
 }
@@ -581,12 +468,7 @@ func (l *runLease) fire(reason content.TerminationReason) {
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
 	l.mu.Unlock()
-	// A PARKED run has nobody waiting on the broker request, so cancelling
-	// its context would reach no select and the command would outlive its
-	// ceiling. parkedEnd withdraws and escalates instead, inline on this
-	// timer's own goroutine — the same runtime-managed goroutine class the
-	// lease already runs its bounds on, and still nothing this file spawned
-	// (ADR-0026).
+	// The parked callback withdraws the request when no caller is waiting.
 	if parkedEnd != nil {
 		parkedEnd(reason)
 		return
@@ -757,39 +639,21 @@ func (l *runLease) disarm() {
 	}
 }
 
-// escalate sends INT → TERM → KILL to the execution's process group,
-// waiting SignalGrace between signals for the execution to cooperate. The
-// escalation returns only when the execution is gone (cooperated), the
-// KILL is sent (nothing can ignore it), or there is nothing in the
-// foreground to signal — never before, so the caller can assert the
-// execution is dead when this returns. Runs on the caller's goroutine.
-//
-// The ladder itself lives in foreground_signal.go, because the lease is no
-// longer its only caller: a person's Stop on a running block's menu asks
-// the same question — "how do you stop a process" — and a second answer to
-// it would be two policies that agree until the day one of them changes
-// (nocx-23rph, AGENTS.md "look for the existing answer"). What stays here
-// is the lease's own part: which session, and what to say when there is no
-// local process group at all.
-func (l *runLease) escalate() foregroundOutcome {
-	if l.sess == nil {
-		l.log.Warn("run lease: no local process group to signal — the execution keeps running",
-			"session_id", string(l.sid))
-		return foregroundUnsupported
-	}
-	// The exact-attempt fallback is used only for this run's correlated
-	// lifecycle attempt. The ordinary session projection intentionally
-	// refuses to choose among multiple lanes, which is correct for a
-	// human stop but not for an assistant request that already has an id.
-	return stopForeground(l.log, l.sid, l.sess, l.cfg.SignalGrace, l.protected)
+func (l *runLease) stopError(reason content.TerminationReason, err error) (*assistant.RunLeaseError, foregroundOutcome) {
+	attempt := l.boundAttempt()
+	outcome := stopAddressedAttempt(attempt, l.attemptCompleted)
+	return &assistant.RunLeaseError{
+		Reason:           reason,
+		Err:              err,
+		EntryID:          string(attempt),
+		StopOutcome:      string(outcome),
+		StopUnconfirmed:  outcome == foregroundUnreconciled,
+		StopAlreadyEnded: outcome == foregroundNothingRunning,
+	}, outcome
 }
 
-// cancelExecution withdraws this exact broker request and synchronously runs
-// the established INT → TERM → KILL ladder while the request still owns the
-// foreground execution. A completed/disarmed lease is inert — checked when the
-// claim is taken AND again after the withdrawal, because those are two
-// different instants and the request can finish between them — so a late turn
-// cancellation can never signal a command the person started afterwards.
+// cancelExecution withdraws the broker request and returns the verdict for
+// its own attempt. A completed lease or a repeated cancellation is inert.
 func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundOutcome {
 	l.mu.Lock()
 	if l.done || l.cancelStarted {
@@ -801,9 +665,6 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
 	l.mu.Unlock()
-	// A parked run is ended through its one termination path, which already
-	// withdraws the request and runs the ladder. Going round it here would
-	// leave the broker request pending with nobody able to resolve it.
 	if parkedEnd != nil {
 		return parkedEnd(reason)
 	}
@@ -814,30 +675,9 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 		// unrelated foreground group happens to be in the session.
 		return foregroundNothingRunning
 	}
-	// THE ADDRESSEE IS NAMED BEFORE THE WITHDRAWAL (nocx-uvac6.11), and that
-	// ordering is the whole guarantee. While the broker request is still in
-	// flight the foreground job IS this request's, by construction. Cancelling
-	// first and asking afterwards inverts that: the request resolves, its
-	// command exits, and the question "what is in front" is then answered by
-	// whatever the person started next.
-	//
-	// Naming it does not commit to signalling it. If the command exits on its
-	// own between here and the first rung, the ladder's own signal to that
-	// exact group answers ESRCH and reports nothing-running — a dead addressee
-	// is still the right addressee.
-	if l.sess == nil {
-		l.log.Warn("run lease: no local process group to signal — the execution keeps running",
-			"session_id", string(l.sid))
-		cancel(assistant.TurnEndedCause(reason))
-		return foregroundUnsupported
-	}
-	pgid, outcome, named := foregroundJob(l.log, l.sid, l.sess)
+	outcome := stopAddressedAttempt(l.boundAttempt(), l.attemptCompleted)
 	cancel(assistant.TurnEndedCause(reason))
-	if !named {
-		return outcome
-	}
-	stopped, _ := stopProcessGroup(l.log, l.sid, l.sess, pgid, l.cfg.SignalGrace)
-	return stopped
+	return outcome
 }
 
 // effectiveRunLease returns the bounds THIS run is supervised under: the
@@ -894,22 +734,15 @@ func (s *WSServer) runLeaseIntegrationAvailable(sid session.ID) bool {
 	return false
 }
 
-// newRunLease builds the lease supervising one run on sid: the session's
-// replay ring is the output observation point (bytes counted, never
-// sniffed), the session itself is the process-group signaler when it has
-// one, and the lane state carries the awaiting-takeover transition.
+// newRunLease builds the lease supervising one run on sid. The session's
+// replay ring provides output counts and its lane state signals takeover.
 func (s *WSServer) newRunLease(sid session.ID, cfg RunLeaseConfig) *runLease {
 	l := &runLease{
-		log:   s.log.With("component", "run-lease"),
-		sid:   sid,
-		lane:  s.laneInteractivity,
-		cfg:   cfg,
-		parkC: make(chan struct{}),
-	}
-	if sess, err := s.registry.Get(sid); err == nil {
-		if sg, ok := sess.(runLeaseSession); ok {
-			l.sess = sg
-		}
+		sid:              sid,
+		lane:             s.laneInteractivity,
+		cfg:              cfg,
+		parkC:            make(chan struct{}),
+		attemptCompleted: s.attemptCompleted,
 	}
 	if rx := s.getRx(sid); rx != nil {
 		l.ring = rx.ring

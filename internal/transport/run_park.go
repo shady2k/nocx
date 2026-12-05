@@ -45,7 +45,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 )
 
@@ -68,6 +67,24 @@ type parkedRun struct {
 type parkedRunRegistry struct {
 	mu   sync.Mutex
 	runs map[string]*parkedRun
+	// expired keeps the ending of a park that ended while nobody was waiting
+	// on it. Without it the model's answer about that SAME run id would read
+	// as "nothing is waiting here", which says the command is gone — a claim
+	// about a command that may still be running (review finding 1 of ALX-2919).
+	expired map[string]*expiredParkedRun
+}
+
+// expiredParkedRun is a park's ending, kept for the answer that still owes it.
+//
+// It holds the LEASE and the bound that ended the waiting, never a verdict: the
+// verdict is the Stop policy's answer about the lease's original attempt, and
+// asking that policy again when the answer arrives is what lets a command the
+// lifecycle has authenticated as finished in the meantime read as ended. An
+// attempt still open, or one nocx has lost sight of, stays unconfirmed — a
+// recorded verdict could not tell those two apart from a completed one.
+type expiredParkedRun struct {
+	lease  *runLease
+	reason content.TerminationReason
 }
 
 func (r *parkedRunRegistry) put(p *parkedRun) {
@@ -79,20 +96,81 @@ func (r *parkedRunRegistry) put(p *parkedRun) {
 	r.runs[p.requestID] = p
 }
 
-func (r *parkedRunRegistry) take(requestID string) (*parkedRun, bool) {
+// takeAnswer reads what one run id means for the model's answer — the live
+// park, or the ending recorded for it when a bound fired before the answer
+// arrived — in ONE critical section.
+//
+// ASKING THE TWO SETS SEPARATELY WAS THE DEFECT (review finding of ALX-2920).
+// The ending removed the live park and recorded itself in two steps, so an
+// answer arriving between them read neither map and answered "nothing is
+// waiting here", which the kernel repeats to the model as "the command
+// finished or was stopped" — a claim about a command that may still run. A
+// reader that takes both under one lock can only see the park or its ending,
+// never the gap between them.
+func (r *parkedRunRegistry) takeAnswer(requestID string) (*parkedRun, *expiredParkedRun, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p, ok := r.runs[requestID]
-	if ok {
-		delete(r.runs, requestID)
+	if e, ok := r.expired[requestID]; ok {
+		delete(r.expired, requestID)
+		return nil, e, true
 	}
-	return p, ok
+	p, ok := r.runs[requestID]
+	if !ok {
+		return nil, nil, false
+	}
+	delete(r.runs, requestID)
+	return p, nil, true
 }
 
-func (r *parkedRunRegistry) remove(requestID string) {
+// end takes the park out of the live set and, when its ending owes an answer,
+// records that ending — in ONE critical section. The park and its ending are
+// therefore never both absent for one id: a live park, its ending, or neither
+// after BOTH have been consumed or released.
+//
+// retain is false when the ending owes nobody an answer at all: a turn
+// cancellation, which already ended the model's run. The lease's own turn
+// state is read HERE, under the same lock that decides, so a turn closing in
+// this instant can neither be missed nor leave an ending behind it (see
+// releaseLease). Both locks are taken in the order registry → lease; no caller
+// holds a lease lock while asking this registry anything.
+func (r *parkedRunRegistry) end(requestID string, lease *runLease, reason content.TerminationReason, retain bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.runs, requestID)
+	p, present := r.runs[requestID]
+	if present && p.lease == lease {
+		delete(r.runs, requestID)
+	}
+	if !present || p.lease != lease || !retain || lease.turnIsOver() {
+		return
+	}
+	if r.expired == nil {
+		r.expired = make(map[string]*expiredParkedRun)
+	}
+	r.expired[requestID] = &expiredParkedRun{lease: lease, reason: reason}
+}
+
+// releaseLease gives back everything a closing turn's lease owns — a live park
+// nobody is left to answer, and the ending recorded for it — and records that
+// the turn is over, all in ONE critical section. Once that turn has closed the
+// answer can no longer arrive, and keeping the record would retain the lease
+// for the life of the server for a question nobody can ask (review finding of
+// ALX-2920). Marking and removing together is what makes the promise exact: an
+// ending recorded after this call finds the turn closed, and one recorded
+// before it is removed here.
+func (r *parkedRunRegistry) releaseLease(lease *runLease) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lease.endTurn()
+	for id, p := range r.runs {
+		if p.lease == lease {
+			delete(r.runs, id)
+		}
+	}
+	for id, e := range r.expired {
+		if e.lease == lease {
+			delete(r.expired, id)
+		}
+	}
 }
 
 // parkRun records a run whose quiet bound asked the model, and installs the
@@ -105,122 +183,51 @@ func (s *WSServer) parkRun(sid session.ID, requestID string, kind RequestKind, l
 	// The closure holds the LEASE, not a registry key, so an ending never
 	// depends on a lookup that a concurrent continuation may already have
 	// consumed. A ceiling that fires in the instant a "keep waiting" is
-	// taking the run back still withdraws the request and still kills the
-	// command; the continuation then finds the lease already fired and says
+	// taking the run back still withdraws the request and checks whether the
+	// command completed; the continuation then finds the lease already fired and says
 	// so, which is the only outcome either party can honestly report.
 	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
 		return s.finishParkedRun(requestID, lease, reason)
 	})
 }
 
-// finishParkedRun is the ONE ending of a parked run: withdraw the broker
-// request (so a late resolution cannot report the run completed), close the
-// attempt bridge, disarm the lease and run the established INT → TERM → KILL
-// ladder against the execution's own process group.
-//
-// It takes the lease rather than looking one up, so it is correct whether or
-// not the registry still holds the run.
+// finishParkedRun withdraws a parked request, disarms the lease and reports
+// whether its original attempt is known to have completed.
 func (s *WSServer) finishParkedRun(requestID string, lease *runLease, reason content.TerminationReason) foregroundOutcome {
 	_, outcome := s.finishParkedRunDetailed(requestID, lease, reason)
 	return outcome
 }
 
 func (s *WSServer) finishParkedRunDetailed(requestID string, lease *runLease, reason content.TerminationReason) (*assistant.RunLeaseError, foregroundOutcome) {
-	s.parkedRuns.remove(requestID)
+	// WHERE THE RUN IS NOW, IN ONE STEP. The live park leaves the registry in
+	// the same critical section that records the ending a still-unanswered
+	// model owes, so an answer racing this ending sees the park or sees the
+	// ending — never neither.
+	//
+	// A BOUND THAT FIRED ENDS A WAIT THE MODEL STILL OWES AN ANSWER TO. The
+	// broker has forgotten the request, so without the ending the model's next
+	// session.wait on the id it was given is answered "nothing is waiting
+	// here" — and that reads as "the command ended", which may be false: the
+	// wait ended, nothing told the command to. A turn cancellation keeps
+	// nothing: it already ended the model's run, so there is nobody left to
+	// answer. Neither does a bound that fires after its turn has closed, which
+	// the registry itself decides.
+	s.parkedRuns.end(requestID, lease, reason, lease.boundFired())
 	lease.setParkedEnd(nil)
-	leaseErr := &assistant.RunLeaseError{Reason: reason, Err: context.Canceled}
-	// THE ADDRESSEE IS CAPTURED BEFORE THE BRIDGE GOES (ALX-2833, ALX-2836).
-	// unregisterRunLease below deletes the request→attempt binding, and that
-	// binding is the ONLY thing that names the exact execution a Stop may
-	// signal. Asking for it afterwards — which is what this function used to
-	// do by leaving the question to the ladder — answered "no attempt", the
-	// protected-group branch then had no target, and a Stop over an ssh pane
-	// reported `nothing-running` while the command kept running. The pin
-	// lives on the lease, so it survives both the withdrawal and the
-	// unregistration, and a later command in the same lane can never be
-	// signalled by it (runLease.boundAttempt).
-	if attempt, ok := s.broker.runAttemptForLease(lease); ok {
-		leaseErr.EntryID = attempt
-		lease.pinAttempt(lifecycle.AttemptID(attempt))
-	}
+	// The broker pinned this ID when it authorized the attempt binding.
+	// Capture the verdict before handing the error to the broker waiter.
+	leaseErr, outcome := lease.stopError(reason, context.Canceled)
 	s.broker.withdrawParked(requestID, leaseErr)
 	s.broker.unregisterRunLease(lease)
 	lease.disarm()
-	return leaseErr, lease.escalate()
+	return leaseErr, outcome
 }
 
-// endParkedRun terminalizes a parked run: the broker request is withdrawn
-// (the renderer is told to cancel), the lease is disarmed, and the
-// established INT → TERM → KILL ladder runs against the execution's own
-// process group. It is the ONE ending for every reason a parked run can have
-// one — the wall-clock ceiling firing, the model answering "stop", the
-// person cancelling the turn — so those three cannot drift into three
-// policies.
-//
-// The withdrawal precedes the escalation for the reason supervise's does: a
-// late resolution must not win the race and report the run completed.
-func (s *WSServer) endParkedRun(requestID string, reason content.TerminationReason) (*assistant.RunLeaseError, foregroundOutcome, bool) {
-	p, ok := s.parkedRuns.take(requestID)
-	if !ok {
-		return nil, foregroundNothingRunning, false
-	}
-	// A COMMAND THAT ENDED BEFORE THE STOP IS ITS OWN OUTCOME (review finding
-	// 1 of 66de4d10a). The parked run can be asked to stop after its command
-	// finished on its own — the resolution is still buffered, the run still
-	// waits — and then there is nothing to signal and nothing to stop. The
-	// same read the ladder's pinned guard makes, taken here while the
-	// request→attempt bridge still names the execution, so the tool result can
-	// say the call had already ended instead of claiming nocx terminated it.
-	executionGone := func() bool {
-		if p.lease.protected == nil {
-			return false
-		}
-		attempt, pinned := p.lease.protected.Pinned()
-		return pinned && p.lease.protected.LeftOpen(attempt)
-	}
-	endedBefore := executionGone()
-	leaseErr, outcome := s.finishParkedRunDetailed(requestID, p.lease, reason)
-	// Read again after the ladder: a command that ended DURING the stop is
-	// just as finished as one that ended before it, and the answer below is
-	// about the execution, not about the instant the question was first asked.
-	alreadyEnded := endedBefore || executionGone()
-	// WHETHER THE LADDER HAD AN ADDRESSEE AT ALL is a fact about the run, not
-	// about the signal: a stop that never named the execution proves nothing
-	// about it, whatever outcome the ladder was forced to answer. Recorded
-	// here, where the capture happens, so the answer cannot be reconstructed
-	// from an outcome that already lost it.
-	leaseErr.StopTargetKnown = leaseErr.EntryID != ""
-	leaseErr.StopAlreadyEnded = alreadyEnded && outcome == foregroundNothingRunning
-	return leaseErr, outcome, true
-}
-
-// stopConfirmed is the ONE reading of what an ending's outcome proves about
-// the execution the run owned (ALX-2836).
-//
-// Delivered: the ladder reached the execution's group AND — for the run
-// lease, which pins its attempt — that attempt left `open` (the core branch's
-// confirmation) or the interrupt ended it (the protected branch's).
-//
-// Nothing running is a confirmed end ONLY WHEN THE EXECUTION IS KNOWN TO HAVE
-// LEFT `open` (alreadyEnded). Without that, "nothing is running" is the answer
-// to a question asked over an empty stage — or over a command the shell has
-// not begun, whose bytes are still on their way — and the defect this rule
-// exists for is a false success over a command that is about to run or still
-// does (review findings 1 and 2 of 66de4d10a). A caller that named nothing is
-// never confirmed: it proved nothing about the execution it was asked to stop.
-// Unsupported, unreconciled and held are their own honest refusals.
-func stopConfirmed(outcome foregroundOutcome, targetKnown, alreadyEnded bool) bool {
-	if !targetKnown {
-		return false
-	}
-	switch outcome {
-	case foregroundDelivered:
-		return true
-	case foregroundNothingRunning:
-		return alreadyEnded
-	default:
-		return false
-	}
+// endParkedRun ends a parked run for an explicit Stop: the park has already
+// been taken by the answer that asked for the stop.
+func (s *WSServer) endParkedRun(p *parkedRun, reason content.TerminationReason) *assistant.RunLeaseError {
+	leaseErr, _ := s.finishParkedRunDetailed(p.requestID, p.lease, reason)
+	return leaseErr
 }
 
 // resumeParkedRun is the "keep waiting" half of session.wait: the lease's
@@ -229,11 +236,7 @@ func stopConfirmed(outcome foregroundOutcome, targetKnown, alreadyEnded bool) bo
 // and the SAME broker request is waited on again.
 //
 // The wall clock is deliberately absent from every line of this function.
-func (s *WSServer) resumeParkedRun(requestID string, asked time.Duration) (*parkedRun, RunLeaseConfig, bool, chan struct{}, bool) {
-	p, ok := s.parkedRuns.take(requestID)
-	if !ok {
-		return nil, RunLeaseConfig{}, false, nil, false
-	}
+func (s *WSServer) resumeParkedRun(p *parkedRun, asked time.Duration) (RunLeaseConfig, bool, chan struct{}) {
 	// The person's CURRENT quiet bound, read again: a continuation is a new
 	// run of the wait, and the next wait is bound by whatever the setting
 	// says now. The ceiling is not re-read — it is already ticking, and
@@ -251,5 +254,5 @@ func (s *WSServer) resumeParkedRun(requestID string, asked time.Duration) (*park
 	// cancellation (runLease.takeBack), so a bound firing between the two
 	// can never find neither.
 	p.lease.resumeQuiet(cfg.Inactivity, parkC)
-	return p, cfg, clamped, parkC, true
+	return cfg, clamped, parkC
 }

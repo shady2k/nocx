@@ -24,20 +24,8 @@
  * block is on screen and running (`.cmd-block-running`), which is the state the
  * stage is about — a call already executing, not one still being decided.
  *
- * TWO BOUNDS, AND THEY ARE DIFFERENT ONES (ADR-anntnxdj §3, scenario 3). The
- * CALL stops within a second: the tool's own context ends the moment the turn
- * does, which is what TestAgentCancel_StopsACallBlockedInItsExecutor measures
- * on a call blocked inside its executor (measured at ~90 µs there). The BLOCK's
- * cancelled state is written after the pane program's walk, because a command
- * running under `session.run` is stopped by its run lease's INT → TERM → KILL
- * and the run terminalizes only when that stop has answered — deliberately, so
- * the block can say the command is still running where signalling is
- * unsupported. Over a helper-hosted session the walk's existence probe cannot
- * answer at all (nocx-01um8: the helper refuses signal 0), so each rung pays
- * its whole grace and the block reads cancelled in about a second. The
- * assertion below is that cost, measured and annotated, not a tidy timeout:
- * nothing else here waits out a duration, and every other wait is a poll on a
- * DOM state or a fake-provider state transition.
+ * The answer Stop cancels the tool call. The command's own Stop is a
+ * separate gesture the person can use once the answer is cancelled.
  *
  * "NOTHING ARRIVES AFTER" IS ASSERTED OVER A CLOSED INTERVAL. Every frame the
  * page receives is recorded in arrival order. The interval opens at the
@@ -173,6 +161,7 @@ interface WireEvent {
   readonly method: string
   readonly runId: number
   readonly state: string
+  readonly error?: string
   readonly at: number
 }
 
@@ -188,7 +177,7 @@ function recordWire(page: Page): { asks: number[]; events: WireEvent[] } {
       if (typeof payload !== 'string') return
       let frame: {
         method?: string
-        params?: { runId?: number; state?: string }
+        params?: { runId?: number; state?: string; error?: string }
         result?: { runId?: number }
       }
       try {
@@ -202,6 +191,7 @@ function recordWire(page: Page): { asks: number[]; events: WireEvent[] } {
             method: frame.method,
             runId: frame.params.runId,
             state: frame.params.state ?? '',
+            error: frame.params.error,
             at: Date.now(),
           })
         }
@@ -216,7 +206,7 @@ function recordWire(page: Page): { asks: number[]; events: WireEvent[] } {
 test.describe('cancelling a turn stops the call it is running (nocx-a62cl.4.1)', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
 
-  test('Stop stops a running command call, nothing follows, and the next question works', async ({
+  test('Answer Stop reports uncertainty and a manual command Stop restores the pane', async ({
     page,
   }) => {
     test.setTimeout(180_000)
@@ -265,22 +255,30 @@ test.describe('cancelling a turn stops the call it is running (nocx-a62cl.4.1)',
     const stopClickedAt = Date.now()
     await stop.click()
 
-    // THE BLOCK READS CANCELLED, and the bound is the LEASE LADDER's, not a
-    // tidy timeout. The call is a pane command, so agent.cancel walks the
-    // lease's INT → TERM → KILL before the run's terminal state is written, and
-    // over a helper-hosted session the existence probe cannot answer at all
-    // (nocx-01um8: the helper refuses signal 0), so each rung pays its whole
-    // grace. ADR-anntnxdj §3 accepts exactly that cost for the pane PROGRAM
-    // ("it can take over two seconds"); the CALL's own one-second bound is the
-    // Go test's (TestAgentCancel_StopsACallBlockedInItsExecutor), which
-    // measures the executor's context directly.
+    // The answer cancels while its unbound command is still running.
     await expect(answer).toHaveAttribute('data-outcome', 'cancelled', { timeout: 2000 })
     await expect(
       answer.locator(':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])'),
     ).toHaveText('stopped', { timeout: 2000 })
 
-    // The command itself stops by the lease's own walk, so the pane is usable
-    // again — the block that was running is no longer running.
+    await expect
+      .poll(
+        () =>
+          wire.events.find(
+            (event) =>
+              event.method === 'agent.runState' &&
+              event.runId === runId &&
+              event.state === 'cancelled',
+          )?.error,
+      )
+      .toContain('may still be running')
+    await expect(running).toHaveCount(1)
+    const commandActions = running.locator(':scope > .cmd-header [data-block-actions]')
+    await expect(commandActions).toBeVisible()
+    await commandActions.click()
+    await expect(stop).toBeEnabled()
+    await stop.click()
+
     await expect(
       page.locator('.pane.active .cmd-block-running').filter({ hasText: COMMAND }),
     ).toHaveCount(0, {

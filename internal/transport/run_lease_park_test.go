@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -22,15 +21,13 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/storage"
-	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // newParkableLease is newUnitLease plus the park channel a real RequestRun
 // hands to the broker. A lease with no park channel can never be asked
 // about, which is the state every pre-nocx-6dzxq test was written in.
-func newParkableLease(t *testing.T, sess runLeaseSession, cfg RunLeaseConfig) (*runLease, *outputRing) {
-	t.Helper()
-	lease, ring := newUnitLease(t, sess, cfg)
+func newParkableLease(cfg RunLeaseConfig) (*runLease, *outputRing) {
+	lease, ring := newUnitLease(cfg)
 	lease.parkC = make(chan struct{})
 	return lease, ring
 }
@@ -60,8 +57,7 @@ func waitOnParkable(lease *runLease, resolved <-chan struct{}) func(context.Cont
 // the supervisor's answer is the park that carries the question to the
 // model.
 func TestRunLease_QuietBoundAsksTheModelInsteadOfKillingTheCommand(t *testing.T) {
-	sess := &fakeLeaseSession{}
-	lease, _ := newParkableLease(t, sess, RunLeaseConfig{
+	lease, _ := newParkableLease(RunLeaseConfig{
 		WallClock: 30 * time.Second, Inactivity: 40 * time.Millisecond, SignalGrace: 20 * time.Millisecond,
 	})
 
@@ -72,9 +68,6 @@ func TestRunLease_QuietBoundAsksTheModelInsteadOfKillingTheCommand(t *testing.T)
 
 	if !errors.Is(err, errRunParked) {
 		t.Fatalf("supervise returned %v, want the park — silence must ask, not kill", err)
-	}
-	if got := sess.got(); len(got) != 0 {
-		t.Fatalf("the quiet bound signalled %v; a command that is merely quiet must not be signalled at all", got)
 	}
 	lease.mu.Lock()
 	reason, done, parked := lease.firedReason, lease.done, lease.parked
@@ -95,8 +88,7 @@ func TestRunLease_QuietBoundAsksTheModelInsteadOfKillingTheCommand(t *testing.T)
 // at the first submission, and no continuation re-arms it. The observable is
 // the outcome — a timeout with the escalation run — not a duration.
 func TestRunLease_KeepWaitingForeverStillEndsAtThePersonsCeiling(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newParkableLease(t, sess, RunLeaseConfig{
+	lease, _ := newParkableLease(RunLeaseConfig{
 		WallClock: 250 * time.Millisecond, Inactivity: 20 * time.Millisecond, SignalGrace: 20 * time.Millisecond,
 	})
 
@@ -110,8 +102,9 @@ func TestRunLease_KeepWaitingForeverStillEndsAtThePersonsCeiling(t *testing.T) {
 		// asked. Nothing in this loop touches the wall clock.
 		// The parked ending, exactly as the parked-run registry installs it:
 		// a bound that fires while nobody is waiting must escalate itself.
-		lease.setParkedEnd(func(content.TerminationReason) foregroundOutcome {
-			return lease.escalate()
+		lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
+			_, outcome := lease.stopError(reason, context.Canceled)
+			return outcome
 		})
 		parkC := make(chan struct{})
 		lease.resumeQuiet(20*time.Millisecond, parkC)
@@ -129,22 +122,8 @@ func TestRunLease_KeepWaitingForeverStillEndsAtThePersonsCeiling(t *testing.T) {
 	if renewals < 2 {
 		t.Fatalf("renewals = %d, want several: the test proves the ceiling holds ACROSS renewals", renewals)
 	}
-	// WAIT FOR THE LADDER, DO NOT ASSUME IT. The ceiling here can fire on
-	// either of two goroutines — the caller's, when superviseResume observes
-	// its own cancelled context and escalates inline, or a timer's, when the
-	// bound beats the continuation to the lease and the parked ending runs
-	// instead. In the second case superviseResume returns the verdict the
-	// moment takeBack refuses, which can be before that goroutine has
-	// finished escalating. "The escalation has run" is an observable state,
-	// so it is waited for as one rather than inferred from having been
-	// returned to.
-	var signals []syscall.Signal
-	waittest.WaitForTimeout(t, "the escalation to reach the execution", 10*time.Second, func() bool {
-		signals = sess.got()
-		return len(signals) > 0
-	})
-	if signals[0] != syscall.SIGINT {
-		t.Fatalf("signals = %v, want the escalation to have started at INT", signals)
+	if !le.StopUnconfirmed {
+		t.Fatal("the ceiling claimed the unbound command ended")
 	}
 	if lease.renewalCount() != renewals {
 		t.Fatalf("lease renewals = %d, want %d — the count the model is shown must be the real one", lease.renewalCount(), renewals)
@@ -155,7 +134,7 @@ func TestRunLease_KeepWaitingForeverStillEndsAtThePersonsCeiling(t *testing.T) {
 // the ceiling, the remaining wall clock after a park would be back at the
 // full configured value.
 func TestRunLease_ResumingDoesNotRearmTheCeiling(t *testing.T) {
-	lease, _ := newParkableLease(t, &fakeLeaseSession{}, RunLeaseConfig{
+	lease, _ := newParkableLease(RunLeaseConfig{
 		WallClock: 10 * time.Second, Inactivity: 30 * time.Millisecond, SignalGrace: 20 * time.Millisecond,
 	})
 	err := lease.supervise(context.Background(), func(ctx context.Context) error {
@@ -184,8 +163,7 @@ func TestRunLease_ResumingDoesNotRearmTheCeiling(t *testing.T) {
 // the reported case's happy ending: the SAME execution answers, and the
 // supervisor reports no bound at all.
 func TestRunLease_KeepWaitingThenTheCommandCompletes(t *testing.T) {
-	sess := &fakeLeaseSession{}
-	lease, _ := newParkableLease(t, sess, RunLeaseConfig{
+	lease, _ := newParkableLease(RunLeaseConfig{
 		WallClock: 30 * time.Second, Inactivity: 30 * time.Millisecond, SignalGrace: 20 * time.Millisecond,
 	})
 	err := lease.supervise(context.Background(), func(ctx context.Context) error {
@@ -202,9 +180,6 @@ func TestRunLease_KeepWaitingThenTheCommandCompletes(t *testing.T) {
 	lease.resumeQuiet(30*time.Second, parkC)
 	if err := lease.superviseResume(context.Background(), waitOnParkable(lease, resolved)); err != nil {
 		t.Fatalf("the command completed but the lease reported %v", err)
-	}
-	if got := sess.got(); len(got) != 0 {
-		t.Fatalf("a command that completed on its own was signalled: %v", got)
 	}
 }
 
@@ -312,8 +287,7 @@ func TestDefaultRunLease_ReadsTheDeclaredDefaultsRatherThanRestatingThem(t *test
 // still armed, and when it fires the parked ending withdraws the request and
 // runs the ladder. This is the "the model never called back" case.
 func TestParkedRun_TheCeilingStillEndsARunNobodyCameBackFor(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newParkableLease(t, sess, RunLeaseConfig{
+	lease, _ := newParkableLease(RunLeaseConfig{
 		WallClock: 120 * time.Millisecond, Inactivity: 20 * time.Millisecond, SignalGrace: 20 * time.Millisecond,
 	})
 	lease.sid = session.ID("sid-park")
@@ -326,31 +300,20 @@ func TestParkedRun_TheCeilingStillEndsARunNobodyCameBackFor(t *testing.T) {
 		t.Fatalf("supervise returned %v, want the park", err)
 	}
 
-	// THE SIGNAL IS SENT AFTER THE LADDER, NOT BEFORE IT. Receiving from
-	// `ended` has to mean "the parked ending has finished", because that is
-	// the fact the assertion below reads. Sending first made the receive
-	// mean only "the callback started" — the checker then raced the very
-	// escalation it was checking for, and won on an idle machine and lost on
-	// a loaded CI runner. No timing here was ever wrong; the order was.
-	ended := make(chan content.TerminationReason, 1)
+	ended := make(chan *assistant.RunLeaseError, 1)
 	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
-		outcome := lease.escalate()
-		ended <- reason
+		err, outcome := lease.stopError(reason, context.Canceled)
+		ended <- err
 		return outcome
 	})
 
 	select {
-	case reason := <-ended:
-		if reason != content.TermTimeout {
-			t.Fatalf("the parked ending fired with %s, want timeout", reason)
+	case err := <-ended:
+		if err.Reason != content.TermTimeout || !err.StopUnconfirmed {
+			t.Fatalf("parked ending = %+v, want timeout with an unconfirmed Stop", *err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the wall clock never fired on a parked run: a parked command would run forever")
-	}
-	// Safe to read directly now: the send above is the escalation's own
-	// completion, so the ladder has run before this line can be reached.
-	if got := sess.got(); len(got) == 0 {
-		t.Fatal("the parked ending did not escalate; a run that outlived its ceiling must be killed, not abandoned")
+		t.Fatal("the wall clock never fired on a parked run")
 	}
 }
 

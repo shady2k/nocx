@@ -1,86 +1,19 @@
 package transport
 
-// The run lease supervisor (ADR-0020 decision 2), unit-tested with fakes:
-// each bound fires its own reason, the escalation reaches the execution's
-// process group in INT → TERM → KILL order and only as far as the execution
-// forces, awaiting-takeover suspends the lease, and a run that completes
-// within its bounds is untouched. The PROCESS side (a real child that
-// ignores INT or TERM) is proven in ws_run_lease_test.go with a real pty;
-// here the supervisor's decisions are pinned deterministically.
+// These tests exercise the lease bounds and broker cancellation.
 
 import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/waittest"
 )
-
-// fakeLeaseSession is the lease's process-group seam: it records every
-// signal and simulates an execution that dies when the lease's escalation
-// reaches the signal that kills it.
-type fakeLeaseSession struct {
-	mu      sync.Mutex
-	signals []syscall.Signal
-	// dieOn records the first signal that ends the execution. 0 = nothing
-	// ever dies (KILL always ends it: the lease sends KILL regardless).
-	dieOn syscall.Signal
-}
-
-// The fake is one pty with one job in front of it. The lease's escalation
-// now names that job's group once and talks to it (nocx-uvac6.11), so the
-// fake answers with a stable group and routes the signal through the same
-// bookkeeping SignalForeground has always used — every assertion below still
-// reads `signals`.
-const fakeLeaseJobGroup = 1
-
-func (f *fakeLeaseSession) ForegroundJob() (int, error) {
-	return fakeLeaseJobGroup, nil
-}
-
-func (f *fakeLeaseSession) SignalProcessGroup(pgid int, sig syscall.Signal) error {
-	if pgid != fakeLeaseJobGroup {
-		return pty.ErrNoForeground
-	}
-	return f.SignalForeground(sig)
-}
-
-func (f *fakeLeaseSession) SignalForeground(sig syscall.Signal) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if sig == 0 {
-		// The existence check: the execution is alive until it died.
-		if len(f.signals) == 0 {
-			return nil
-		}
-		if f.dieOn == 0 {
-			return nil
-		}
-		for _, s := range f.signals {
-			if s == f.dieOn {
-				return pty.ErrNoForeground
-			}
-		}
-		return nil
-	}
-	f.signals = append(f.signals, sig)
-	return nil
-}
-
-func (f *fakeLeaseSession) got() []syscall.Signal {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]syscall.Signal(nil), f.signals...)
-}
 
 // blockForever is the broker request under supervision: it never completes
 // until release is closed (the renderer resolved, the ask was cancelled).
@@ -95,16 +28,10 @@ func blockForever(release <-chan struct{}) func(context.Context) error {
 	}
 }
 
-func newUnitLease(t *testing.T, sess runLeaseSession, cfg RunLeaseConfig) (*runLease, *outputRing) {
-	t.Helper()
-	if sess == nil {
-		sess = &fakeLeaseSession{}
-	}
+func newUnitLease(cfg RunLeaseConfig) (*runLease, *outputRing) {
 	ring := newOutputRing()
 	return &runLease{
-		log:                 log.NewSlogAdapter(nil),
 		sid:                 session.ID("sid-unit"),
-		sess:                sess,
 		ring:                ring,
 		cfg:                 cfg,
 		submissionDelivered: true,
@@ -120,25 +47,8 @@ func leaseErrorOf(t *testing.T, err error) *assistant.RunLeaseError {
 	return le
 }
 
-func TestRunLease_WallClockFiresAndEscalates(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{WallClock: 50 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
-
-	err := lease.supervise(context.Background(), blockForever(nil))
-	le := leaseErrorOf(t, err)
-	if le.Reason != content.TermTimeout {
-		t.Fatalf("reason = %s, want timeout (the wall-clock bound)", le.Reason)
-	}
-	// The execution died on TERM: the escalation reached TERM, never KILL.
-	sig := sess.got()
-	if len(sig) != 2 || sig[0] != syscall.SIGINT || sig[1] != syscall.SIGTERM {
-		t.Fatalf("signals = %v, want [INT TERM] — the escalation stops at the signal that works", sig)
-	}
-}
-
 func TestRunLease_BoundBeforeSubmissionDoesNotEscalateOrClaimTerminalization(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{
+	lease, _ := newUnitLease(RunLeaseConfig{
 		WallClock:   50 * time.Millisecond,
 		SignalGrace: 20 * time.Millisecond,
 	})
@@ -156,86 +66,25 @@ func TestRunLease_BoundBeforeSubmissionDoesNotEscalateOrClaimTerminalization(t *
 	if strings.Contains(sentence, "terminalized") {
 		t.Fatalf("pre-execution sentence = %q, must not claim terminalization", sentence)
 	}
-	if got := sess.got(); len(got) != 0 {
-		t.Fatalf("signals = %v, want none when no submission exists", got)
-	}
 }
 
-// A conventional shell has no authenticated start fact, but a delivered
-// request still owns the command. The lease must keep the normal
-// terminalization sentence instead of treating accountingStarted as proof
-// that nothing was submitted.
-func TestRunLease_DeliveredWithoutObservedStartStillTerminalizes(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{
-		WallClock:   50 * time.Millisecond,
-		SignalGrace: 20 * time.Millisecond,
+func TestRunLease_DeliveredWithoutObservedStartIsUnconfirmed(t *testing.T) {
+	lease, _ := newUnitLease(RunLeaseConfig{})
+	err := lease.supervise(t.Context(), func(ctx context.Context) error {
+		lease.fire(content.TermTimeout)
+		return ctx.Err()
 	})
-	lease.submissionDelivered = true
-
-	err := lease.supervise(context.Background(), blockForever(nil))
 	le := leaseErrorOf(t, err)
-	if le.SubmissionExpired {
-		t.Fatal("delivered request was reported as pre-execution")
-	}
-	sentence := assistant.RunLeaseSentence(le.Reason, le.SubmissionExpired)
-	if !strings.Contains(sentence, "terminalized") ||
-		!strings.Contains(sentence, "wall-clock") {
-		t.Fatalf("delivered no-start sentence = %q, want wall-clock terminalization", sentence)
-	}
-	if got := sess.got(); len(got) == 0 {
-		t.Fatal("delivered request sent no escalation signals")
+	if le.SubmissionExpired || !le.StopUnconfirmed || le.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("lease ending = %+v, want an unconfirmed Stop after delivery", *le)
 	}
 }
 
-// A parent context can end the request without a lease timer firing. The
-// execution still belongs to this run, so supervise must close it rather than
-// return over a live process.
-func TestRunLease_ContextCancellationEscalatesBeforeReturning(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: 0}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{SignalGrace: 20 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- lease.supervise(ctx, blockForever(nil)) }()
-	cancel()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("supervise error = %v, want context cancellation", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("context cancellation did not terminalize the run")
-	}
-	sig := sess.got()
-	if len(sig) != 3 || sig[0] != syscall.SIGINT || sig[1] != syscall.SIGTERM || sig[2] != syscall.SIGKILL {
-		t.Fatalf("signals = %v, want [INT TERM KILL] — cancellation must not orphan the execution", sig)
-	}
-}
-
-func TestRunLease_EscalationReachesKillWhenTheExecutionIgnoresEverySignal(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: 0} // nothing but KILL ends it
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{WallClock: 50 * time.Millisecond, SignalGrace: 20 * time.Millisecond})
-
-	err := lease.supervise(context.Background(), blockForever(nil))
-	_ = leaseErrorOf(t, err)
-	sig := sess.got()
-	if len(sig) != 3 || sig[0] != syscall.SIGINT || sig[1] != syscall.SIGTERM || sig[2] != syscall.SIGKILL {
-		t.Fatalf("signals = %v, want [INT TERM KILL] — a process that ignores both dies only on KILL", sig)
-	}
-}
-
-// The two time bounds are still two different mechanisms, and since
-// nocx-6dzxq they have two different OUTCOMES: silence asks, the ceiling
-// kills. This test asserted the old outcome — that silence terminalized with
-// content.TermInactivity — and had to change, because that is exactly the
-// behaviour the bead removed: a healthy `df` against a stuck mount was being
-// killed for two minutes of normal silence.
+// Inactivity parks the run. The wall-clock bound ends the broker wait.
 func TestRunLease_InactivityParksWhileTheWallClockStillTerminalizes(t *testing.T) {
 	// Wall-clock far longer than the test: only the quiet bound can explain
 	// this outcome.
-	quiet := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, _ := newParkableLease(t, quiet, RunLeaseConfig{WallClock: 30 * time.Second, Inactivity: 50 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
+	lease, _ := newParkableLease(RunLeaseConfig{WallClock: 30 * time.Second, Inactivity: 50 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
 	err := lease.supervise(context.Background(), func(ctx context.Context) error {
 		lease.onAttemptStart()
 		return waitOnParkable(lease, nil)(ctx)
@@ -243,14 +92,8 @@ func TestRunLease_InactivityParksWhileTheWallClockStillTerminalizes(t *testing.T
 	if !errors.Is(err, errRunParked) {
 		t.Fatalf("the quiet bound returned %v, want the park — silence is a question, not a verdict", err)
 	}
-	if got := quiet.got(); len(got) != 0 {
-		t.Fatalf("the quiet bound signalled %v; a quiet command is not a wedged one", got)
-	}
 
-	// The same silence under the ceiling: the wall clock is still a verdict
-	// and still kills, which is what makes the two bounds distinct.
-	wall := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	ceiling, _ := newParkableLease(t, wall, RunLeaseConfig{WallClock: 50 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
+	ceiling, _ := newParkableLease(RunLeaseConfig{WallClock: 50 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
 	le := leaseErrorOf(t, ceiling.supervise(context.Background(), waitOnParkable(ceiling, nil)))
 	if le.Reason != content.TermTimeout {
 		t.Fatalf("reason = %s, want timeout — the ceiling is the bound that ends a run", le.Reason)
@@ -261,8 +104,7 @@ func TestRunLease_OutputBreaksTheSilence(t *testing.T) {
 	// The inactivity clock must restart on output: a command that prints
 	// continuously never fires the inactivity bound. Wall-clock is the
 	// bound that ends THIS run; the assertion is that inactivity did not.
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, ring := newUnitLease(t, sess, RunLeaseConfig{WallClock: 120 * time.Millisecond, Inactivity: 30 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
+	lease, ring := newUnitLease(RunLeaseConfig{WallClock: 120 * time.Millisecond, Inactivity: 30 * time.Millisecond, SignalGrace: 50 * time.Millisecond})
 
 	stop := make(chan struct{})
 	done := make(chan error, 1)
@@ -301,8 +143,7 @@ func TestRunLease_OutputBreaksTheSilence(t *testing.T) {
 }
 
 func TestRunLease_OutputBudgetFiresAndNamesItself(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, ring := newUnitLease(t, sess, RunLeaseConfig{WallClock: 30 * time.Second, OutputBudget: 100, SignalGrace: 50 * time.Millisecond})
+	lease, ring := newUnitLease(RunLeaseConfig{WallClock: 30 * time.Second, OutputBudget: 100, SignalGrace: 50 * time.Millisecond})
 
 	ready := make(chan struct{})
 	errCh := make(chan error, 1)
@@ -339,8 +180,7 @@ func TestRunLease_OutputBudgetFiresAndNamesItself(t *testing.T) {
 }
 
 func TestRunLease_OutputBudgetIgnoresPreStartCommandLine(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, ring := newUnitLease(t, sess, RunLeaseConfig{
+	lease, ring := newUnitLease(RunLeaseConfig{
 		WallClock:    30 * time.Second,
 		OutputBudget: 4,
 		SignalGrace:  50 * time.Millisecond,
@@ -399,8 +239,7 @@ func TestRunLease_OutputBudgetIgnoresPreStartCommandLine(t *testing.T) {
 }
 
 func TestRunLease_OutputBurstImmediatelyAfterStartIsCountedOnce(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
-	lease, ring := newUnitLease(t, sess, RunLeaseConfig{
+	lease, ring := newUnitLease(RunLeaseConfig{
 		WallClock:    30 * time.Second,
 		OutputBudget: 8,
 		SignalGrace:  50 * time.Millisecond,
@@ -447,9 +286,8 @@ func TestRunLease_AwaitingTakeoverSuspendsTheLease(t *testing.T) {
 	// A TUI owns the lane: the human owns the execution and the product's
 	// bounds no longer apply (ADR-0020 decision 3) — the run request stays
 	// pending until the renderer resolves it, and no bound fires.
-	sess := &fakeLeaseSession{dieOn: syscall.SIGTERM}
 	lane := newLaneState()
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{WallClock: 50 * time.Millisecond, Inactivity: 50 * time.Millisecond})
+	lease, _ := newUnitLease(RunLeaseConfig{WallClock: 50 * time.Millisecond, Inactivity: 50 * time.Millisecond})
 	lease.lane = lane
 
 	release := make(chan struct{})
@@ -483,9 +321,6 @@ func TestRunLease_AwaitingTakeoverSuspendsTheLease(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the suspended run never resolved")
 	}
-	if sig := sess.got(); len(sig) != 0 {
-		t.Fatalf("signals = %v, want none — a TUI under a human is never signaled by the lease", sig)
-	}
 }
 
 // leaseSuspended reads the lease's suspension state (test access to the
@@ -497,8 +332,7 @@ func leaseSuspended(l *runLease) bool {
 }
 
 func TestRunLease_ShortCommandIsUntouched(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: 0}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{WallClock: 30 * time.Second, Inactivity: 30 * time.Second, OutputBudget: 1 << 20})
+	lease, _ := newUnitLease(RunLeaseConfig{WallClock: 30 * time.Second, Inactivity: 30 * time.Second, OutputBudget: 1 << 20})
 
 	release := make(chan struct{})
 	close(release) // the renderer resolves promptly
@@ -506,66 +340,19 @@ func TestRunLease_ShortCommandIsUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a run that completes within its bounds must return the resolution, got %v", err)
 	}
-	if sig := sess.got(); len(sig) != 0 {
-		t.Fatalf("signals = %v, want none — a completing run is never signaled", sig)
-	}
 }
 
 func TestRunLease_FullyDisabledPassesThrough(t *testing.T) {
-	sess := &fakeLeaseSession{}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
+	lease, _ := newUnitLease(RunLeaseConfig{})
 	want := errors.New("broker failure")
 	err := lease.supervise(context.Background(), func(context.Context) error { return want })
 	if !errors.Is(err, want) {
 		t.Fatalf("a disabled lease must pass the broker result through untouched, got %v", err)
 	}
-	if sig := sess.got(); len(sig) != 0 {
-		t.Fatalf("signals = %v, want none", sig)
-	}
-}
-
-func TestRunLease_NoLocalProcessGroupStillTerminalizes(t *testing.T) {
-	// A remote session has no local process group (SignalForeground →
-	// ErrNoForeground): the run is still terminalized by its bound — the
-	// kill is the gap the remote-footprint bead closes, not a reason to
-	// let the run hang.
-	remote := &errSession{err: pty.ErrNoForeground}
-	lease, _ := newUnitLease(t, remote, RunLeaseConfig{WallClock: 50 * time.Millisecond})
-	err := lease.supervise(context.Background(), blockForever(nil))
-	le := leaseErrorOf(t, err)
-	if le.Reason != content.TermTimeout {
-		t.Fatalf("reason = %s, want timeout", le.Reason)
-	}
-}
-
-func TestRunLease_CancelExecutionStopsBeforeReturning(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGINT}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
-	started := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- lease.supervise(context.Background(), func(ctx context.Context) error {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	}()
-	<-started
-
-	if got := lease.cancelExecution(content.TermUserKilled); got != foregroundDelivered {
-		t.Fatalf("cancel outcome = %q, want %q", got, foregroundDelivered)
-	}
-	if got := sess.got(); len(got) != 1 || got[0] != syscall.SIGINT {
-		t.Fatalf("signals before cancel returned = %v, want [SIGINT]", got)
-	}
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("supervise error = %v, want context canceled", err)
-	}
 }
 
 func TestRunLease_CancelBeforeSuperviseEmitsNothingAndSignalsNothing(t *testing.T) {
-	sess := &fakeLeaseSession{}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
+	lease, _ := newUnitLease(RunLeaseConfig{})
 
 	if got := lease.cancelExecution(content.TermUserKilled); got != foregroundNothingRunning {
 		t.Fatalf("pre-arm cancel outcome = %q, want %q", got, foregroundNothingRunning)
@@ -581,23 +368,16 @@ func TestRunLease_CancelBeforeSuperviseEmitsNothingAndSignalsNothing(t *testing.
 	if called {
 		t.Fatal("pre-cancelled lease delivered the broker request")
 	}
-	if got := sess.got(); len(got) != 0 {
-		t.Fatalf("pre-cancelled lease signalled an unrelated foreground: %v", got)
-	}
 }
 
 func TestRunLease_CancelExecutionAfterDisarmSignalsNothing(t *testing.T) {
-	sess := &fakeLeaseSession{}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
+	lease, _ := newUnitLease(RunLeaseConfig{})
 	if err := lease.supervise(context.Background(), func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("supervise: %v", err)
 	}
 
 	if got := lease.cancelExecution(content.TermUserKilled); got != foregroundNothingRunning {
 		t.Fatalf("late cancel outcome = %q, want %q", got, foregroundNothingRunning)
-	}
-	if got := sess.got(); len(got) != 0 {
-		t.Fatalf("late cancel signalled a later foreground: %v", got)
 	}
 }
 
@@ -606,59 +386,11 @@ func TestAgentRunControl_RejectsLeaseAttachedAfterCancellation(t *testing.T) {
 	if !control.beginCancel() {
 		t.Fatal("fresh control refused cancellation")
 	}
-	lease, _ := newUnitLease(t, &fakeLeaseSession{}, RunLeaseConfig{})
+	lease, _ := newUnitLease(RunLeaseConfig{})
 	if control.attachRunLease(lease) {
 		t.Fatal("lease attached after cancellation; RequestRun would emit a broker request")
 	}
 }
-
-func TestAgentRunControl_CancelSignalsOnlyRegisteredAssistantLease(t *testing.T) {
-	owned := &fakeLeaseSession{dieOn: syscall.SIGINT}
-	userStarted := &fakeLeaseSession{}
-	lease, _ := newUnitLease(t, owned, RunLeaseConfig{})
-	lease.cancel = func(error) {}
-	control := &agentRunControl{runLeases: map[*runLease]struct{}{lease: {}}}
-
-	if control.cancelRunLeases(content.TermUserKilled) {
-		t.Fatal("local assistant lease reported unsupported")
-	}
-	if got := owned.got(); len(got) != 1 || got[0] != syscall.SIGINT {
-		t.Fatalf("owned signals = %v, want [SIGINT]", got)
-	}
-	if got := userStarted.got(); len(got) != 0 {
-		t.Fatalf("unregistered user command was signalled: %v", got)
-	}
-}
-
-func TestRunLease_CancelExecutionWithoutLocalProcessStillCancelsRequest(t *testing.T) {
-	lease, _ := newUnitLease(t, &fakeLeaseSession{}, RunLeaseConfig{})
-	lease.sess = nil
-	started := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- lease.supervise(context.Background(), func(ctx context.Context) error {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	}()
-	<-started
-
-	if got := lease.cancelExecution(content.TermUserKilled); got != foregroundUnsupported {
-		t.Fatalf("cancel outcome = %q, want %q", got, foregroundUnsupported)
-	}
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("supervise error = %v, want context canceled", err)
-	}
-}
-
-type errSession struct{ err error }
-
-func (e *errSession) SignalForeground(syscall.Signal) error { return e.err }
-
-func (e *errSession) ForegroundJob() (int, error) { return 0, e.err }
-
-func (e *errSession) SignalProcessGroup(int, syscall.Signal) error { return e.err }
 
 func TestRunLeaseError_NamesTheBoundAndCarriesTheReason(t *testing.T) {
 	le := &assistant.RunLeaseError{Reason: content.TermInactivity, Err: context.Canceled}
@@ -674,38 +406,8 @@ func TestRunLeaseError_NamesTheBoundAndCarriesTheReason(t *testing.T) {
 	}
 }
 
-// THE ADDRESSEE IS NAMED BEFORE THE WITHDRAWAL (nocx-uvac6.11).
-//
-// cancelExecution used to withdraw the broker request and only then ask what
-// was in front. Withdrawing is exactly what lets the request's command exit,
-// so the answer could be the command the person started in its place — and the
-// ladder went to that one.
-//
-// The naming now happens first, while the request still owns the foreground by
-// construction. The withdrawal itself is the injection point here, because it
-// is what ends the request: a cancel that hands the foreground to another group
-// IS the race, deterministically.
-func TestRunLease_CancelExecutionNamesItsOwnGroupBeforeWithdrawing(t *testing.T) {
-	const owned, personStarted = 5100, 5200
-	sess := newHandoffSession(owned)
-	sess.diesOn = syscall.SIGINT
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
-	lease.cancel = func(error) { sess.takeOver(personStarted) }
-
-	if got := lease.cancelExecution(content.TermUserKilled); got != foregroundDelivered {
-		t.Fatalf("cancel outcome = %q, want %q", got, foregroundDelivered)
-	}
-	if got := sess.signalsTo(owned); len(got) != 1 || got[0] != syscall.SIGINT {
-		t.Fatalf("the request's own group got %v, want exactly [SIGINT]", got)
-	}
-	if got := sess.signalsTo(personStarted); len(got) != 0 {
-		t.Fatalf("a command the person started under the withdrawal was signalled: %v", got)
-	}
-}
-
 func TestRunLease_PersonCancelCauseReachesCallBeforeTurnSettlement(t *testing.T) {
-	sess := &fakeLeaseSession{dieOn: syscall.SIGINT}
-	lease, _ := newUnitLease(t, sess, RunLeaseConfig{})
+	lease, _ := newUnitLease(RunLeaseConfig{})
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	terminal := &assistant.CallTerminal{}
@@ -729,7 +431,7 @@ func TestRunLease_PersonCancelCauseReachesCallBeforeTurnSettlement(t *testing.T)
 func TestRunLease_CancelBeforeResumePreservesCause(t *testing.T) {
 	for _, reason := range []content.TerminationReason{content.TermUserKilled, content.TermAnswerRevoked} {
 		t.Run(string(reason), func(t *testing.T) {
-			lease, _ := newUnitLease(t, &fakeLeaseSession{}, RunLeaseConfig{})
+			lease, _ := newUnitLease(RunLeaseConfig{})
 			lease.cancelExecution(reason)
 			called := false
 			err := lease.superviseResume(t.Context(), func(context.Context) error {

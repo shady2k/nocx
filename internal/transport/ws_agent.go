@@ -291,6 +291,29 @@ func (c *agentRunControl) detachRunLease(lease *runLease) {
 	c.mu.Unlock()
 }
 
+// releaseParks gives back every park this turn owns: the live handles and the
+// endings they still owe an answer to. A turn that closes — answered,
+// cancelled, failed — cannot ask about the run ids it was given, so an ending
+// kept for its answer would retain that lease for the life of the server while
+// nobody can read it (review finding of ALX-2920). The lease's own wall clock
+// stays armed: the command is still bounded, and the bound still withdraws the
+// request and escalates — what it no longer does is keep a verdict no one can
+// ask for.
+func (c *agentRunControl) releaseParks(registry *parkedRunRegistry) {
+	if registry == nil {
+		return
+	}
+	c.mu.Lock()
+	leases := make([]*runLease, 0, len(c.runLeases))
+	for lease := range c.runLeases {
+		leases = append(leases, lease)
+	}
+	c.mu.Unlock()
+	for _, lease := range leases {
+		registry.releaseLease(lease)
+	}
+}
+
 func (c *agentRunControl) cancelRunLeases(reason content.TerminationReason) bool {
 	c.mu.Lock()
 	leases := make([]*runLease, 0, len(c.runLeases))
@@ -298,13 +321,13 @@ func (c *agentRunControl) cancelRunLeases(reason content.TerminationReason) bool
 		leases = append(leases, lease)
 	}
 	c.mu.Unlock()
-	unsupported := false
+	unconfirmed := false
 	for _, lease := range leases {
-		if lease.cancelExecution(reason) == foregroundUnsupported {
-			unsupported = true
+		if lease.cancelExecution(reason) == foregroundUnreconciled {
+			unconfirmed = true
 		}
 	}
-	return unsupported
+	return unconfirmed
 }
 
 func (c *agentRunControl) recordDroppedDelta() {
@@ -766,6 +789,15 @@ type agentHandlers struct {
 	// today, and why the honest refusal is the product's own outcome rather
 	// than a stub.
 	expansions assistant.ExpansionSource
+	// parked is the server's registry of parked runs. The turn that holds a
+	// park is the only party that can still answer it, so closing the turn
+	// releases every park it owns (run_park.go, review finding of ALX-2920).
+	// The registration's ONE constructor hands it over (buildFor in
+	// ws_agent.go); a handler built without it releases nothing and says
+	// nothing, which is why that hand-off is asserted by
+	// TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler rather than
+	// assumed.
+	parked *parkedRunRegistry
 	// workerStore is the worker record a coordinator run may start workers in and ask
 	// about (nocx-dkawo.8). Nil until the composition root wires one, which
 	// is what an unopened content store leaves.
@@ -1887,12 +1919,10 @@ func (h agentHandlers) handleCancel(ctx context.Context, req jsonrpcRequest) {
 	reason := content.TermUserKilled
 	sentence := "the person stopped this answer"
 	hasDetails := false
-	// Stop only RequestRun executions registered by this assistant turn. The
-	// synchronous ladder completes before provider cancellation, durable
-	// terminalization and the reserved response; user/summoned commands have
-	// no registration and are never signalled here.
+	// End only this turn's broker requests and report whether any of their
+	// commands could still be running.
 	if rc.control.cancelRunLeases(reason) {
-		sentence = "no local process group to signal — the execution keeps running"
+		sentence = assistant.RunStopUnconfirmedSentence(string(foregroundUnreconciled))
 		hasDetails = true
 	}
 	rc.control.cancelContext(reason)
@@ -2613,6 +2643,10 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 		cancelled = c
 		defer releaseTerminal()
 		dropped = rc.control.droppedDeltaCount()
+		// THE TURN THAT CLOSES CANNOT ANSWER A PARK. Every path that closes a
+		// run funnels through here, so this is the one place the parks it still
+		// holds are given back.
+		rc.control.releaseParks(h.parked)
 	}
 	if cancelled {
 		if rc.control.cancelDone != nil {
@@ -2936,7 +2970,12 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			pendingRunsMu:        &s.pendingRunsMu,
 			personalInstructions: s.personalInstructionsText,
 			sessionPolicy:        s.sessionPolicy, globalPolicy: s.agentPolicy,
-			log: s.log, r: r,
+			// THE SERVER'S OWN REGISTRY, not one filled in beside it: the turn
+			// that closes a run can only give back the parks it is bound to,
+			// and the binding lives here (review finding of ALX-2920 — this
+			// hand-off was missing, so releaseParks had nothing to release).
+			parked: &s.parkedRuns,
+			log:    s.log, r: r,
 		}
 	}
 	// The registration is the composition root's own hand-off point for the

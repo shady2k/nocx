@@ -28,7 +28,6 @@ package transport
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"syscall"
 	"time"
 
@@ -141,44 +140,16 @@ func (h signalHandlers) handleSignal(ctx context.Context, state *connState, req 
 // this session's protected group holds — the started one, and the one the shell
 // has not begun yet — write the terminal's interrupt through the session's
 // ordinary input path, and watch that exact attempt.
-//
-// It holds the request's context because it belongs to this one request; the
-// policy it is handed to is shared with callers that have no request.
 type sessionProtectedForeground struct {
-	ctx          context.Context
-	s            *WSServer
-	sid          session.ID
-	sess         session.Session
-	exactAttempt func() (lifecycle.AttemptID, bool)
+	ctx  context.Context
+	s    *WSServer
+	sid  session.ID
+	sess session.Session
 	// recordStop says this caller's interrupt IS a person's Stop, so the
 	// writer's verdict on its byte goes into the attempt's delivery record
 	// (stopState) — whenever that verdict comes, including after this call
-	// stopped waiting for it. The request path sets it for the stop intent;
-	// the run lease, which keeps its own accounting, and the interrupt
-	// intent, which is not a Stop, do not.
+	// stopped waiting for it. The request path sets it for the stop intent.
 	recordStop bool
-	// settled, when set, makes Interrupt a caller that must not wait for the
-	// channel AT ALL: the byte is queued with its condition, Interrupt answers
-	// interruptQueued, and the writer's verdict is handed here instead — with
-	// write-refused when the queue would not take it. Only the held delivery
-	// sets it, and it is not an optimisation: it is the fix for a timeout that
-	// could not settle a write (nocx-zas0d, review of 6830b43d, blocker 1). A
-	// caller that stops waiting knows nothing about the byte it abandoned, and
-	// telling the person it did not land invites a retry that lands a SECOND
-	// interrupt.
-	settled func(written bool, err error)
-	// handedOff, when set, is marked on the CALLING goroutine the moment
-	// Interrupt hands the verdict to settled — so the held delivery, which
-	// settles every other exit itself, knows not to settle this one twice.
-	handedOff *bool
-	// mayHold says whether THIS caller's Stop may be held for an attempt the
-	// shell has not started (nocx-zas0d). It is true for the request path —
-	// session.signal, which answers a person's gesture and owes them the
-	// outcome — and false for the run lease, whose cancellation is a
-	// withdrawal with its own accounting: an obligation it left in the
-	// transport would be a byte delivered by nobody's authority, for a call
-	// that answered the lease's own question already.
-	mayHold bool
 }
 
 // resolve names the one attempt a protected-group interrupt can reach in this
@@ -235,17 +206,6 @@ func (p sessionProtectedForeground) resolve() (foregroundTarget, bool) {
 	if p.s.lifecyclePub == nil {
 		return foregroundTarget{}, false
 	}
-	if p.exactAttempt != nil {
-		attempt, ok := p.exactAttempt()
-		if !ok {
-			return foregroundTarget{}, false
-		}
-		current, ok := p.s.lifecyclePub.Attempt(attempt)
-		if !ok || current.State != lifecycle.AttemptOpen {
-			return foregroundTarget{}, false
-		}
-		return foregroundTarget{Attempt: attempt, Started: current.Started}, true
-	}
 	p.s.lifecycleMu.Lock()
 	defer p.s.lifecycleMu.Unlock()
 	var started, pending lifecycle.AttemptID
@@ -299,24 +259,9 @@ func (p sessionProtectedForeground) Attempt() (lifecycle.AttemptID, bool) {
 	return target.Attempt, true
 }
 
-// Pinned answers whether this Stop can name the ONE execution it is for. The
-// run lease can always name one (the attempt its run was bound to, captured
-// before the broker bridge went), and the wire's manual Stop cannot: it stops
-// whatever is running, which is a question the kernel's foreground group is
-// the only answer to. The policy in foreground_signal.go uses this to decide
-// whether the kernel's group may still be signalled at all (review finding 1
-// of 66de4d10a) and whether a delivered ladder must be confirmed by that
-// attempt's own end (finding 2).
-func (p sessionProtectedForeground) Pinned() (lifecycle.AttemptID, bool) {
-	if p.exactAttempt == nil {
-		return "", false
-	}
-	return p.exactAttempt()
-}
-
 // StopTarget is resolve's Stop-shaped entry point: it answers the started
 // attempt when there is one, and otherwise the attempt the shell has not begun
-// — ARMING THE HOLD for it, unless this caller may not hold (see mayHold).
+// — arming the hold for it.
 //
 // THE ARMING IS THE READ. Both happen under the same lock, because the two
 // must not be separable: a start that lands between a read reporting "not
@@ -326,13 +271,6 @@ func (p sessionProtectedForeground) Pinned() (lifecycle.AttemptID, bool) {
 // or the emitter told about the start — claims the same arm, and exactly one of
 // them delivers it.
 func (p sessionProtectedForeground) StopTarget() (foregroundTarget, bool) {
-	if !p.mayHold {
-		target, ok := p.resolve()
-		if !ok || !target.Started {
-			return foregroundTarget{}, false
-		}
-		return target, true
-	}
 	p.s.heldMu.Lock()
 	defer p.s.heldMu.Unlock()
 	target, ok := p.resolve()
@@ -396,18 +334,12 @@ func (p sessionProtectedForeground) Interrupt(attempt lifecycle.AttemptID) inter
 		// waits for a delivery in flight).
 		p.s.beginStopDelivery(p.sid, attempt)
 	}
-	if p.settled != nil && p.handedOff != nil {
-		*p.handedOff = true
-	}
 	verdict := make(chan interruptResult, 1)
 	queued := p.sess.EnqueueInputIf([]byte{0x03},
 		func() bool { return p.s.attemptIsOpenAndStarted(attempt) },
 		func(written bool, err error) {
 			if p.recordStop {
 				p.s.settleStopDelivery(attempt, written)
-			}
-			if p.settled != nil {
-				p.settled(written, err)
 			}
 			switch {
 			case written:
@@ -424,13 +356,7 @@ func (p sessionProtectedForeground) Interrupt(attempt lifecycle.AttemptID) inter
 		if p.recordStop {
 			p.s.settleStopDelivery(attempt, false)
 		}
-		if p.settled != nil {
-			p.settled(false, session.ErrInputRefused)
-		}
 		return interruptRefused
-	}
-	if p.settled != nil {
-		return interruptQueued
 	}
 	grace := p.s.effectiveRunLease().SignalGrace
 	if grace <= 0 {
@@ -466,10 +392,18 @@ func (s *WSServer) attemptIsOpenAndStarted(attempt lifecycle.AttemptID) bool {
 	return ok && current.State == lifecycle.AttemptOpen && current.Started
 }
 
-// LeftOpen is Ended without the wait: one read of the backend's lifecycle
-// model, answering whether the attempt is still `open`. The core branch asks
-// it around the process-group ladder, because "nothing is running" there only
-// confirms a stop over an execution the model has actually seen leave `open`.
+// attemptCompleted checks the exact server ID against the authenticated
+// completion or reconciled snapshot kept by the lifecycle publisher.
+func (s *WSServer) attemptCompleted(attempt lifecycle.AttemptID) bool {
+	if s.lifecyclePub == nil {
+		return false
+	}
+	current, ok := s.lifecyclePub.Attempt(attempt)
+	return ok && current.State == lifecycle.AttemptCompleted
+}
+
+// LeftOpen is the immediate Stop's observation of whether its original
+// attempt still owns terminal input during handover or after an interrupt.
 func (p sessionProtectedForeground) LeftOpen(attempt lifecycle.AttemptID) bool {
 	if p.s.lifecyclePub == nil {
 		return false
@@ -532,7 +466,7 @@ func (h signalHandlers) answer(ctx context.Context, req jsonrpcRequest, sid sess
 		// accepted before the command's start is held for it (nocx-zas0d).
 		// Only the Stop path consults it — an interrupt is about the
 		// present moment and a command that has not begun is not it.
-		fb := sessionProtectedForeground{ctx: ctx, s: h.machine, sid: sid, sess: sess, mayHold: true}
+		fb := sessionProtectedForeground{ctx: ctx, s: h.machine, sid: sid, sess: sess}
 		if intent == signalStop {
 			// A Stop's outcome is the ATTEMPT's record, whichever mechanism
 			// carries it — the byte (recordStop) or the ladder (the
@@ -815,33 +749,10 @@ func (r *stopRecordingSignaller) SignalProcessGroup(pgid int, sig syscall.Signal
 	return err
 }
 
-// settleHeldStop is the ONE place a held Stop's own verdict is recorded and,
-// when it did not land, said out loud. It is the product-visible half of the
-// obligation (AGENTS.md: a soft degrade must be visible in the product, not
-// only in a log): the record carries it on the lifecycle fact, and the notice
-// gives the person a sentence to read.
-//
-// ONLY THE PARTY THAT CLAIMED THE HOLD CALLS IT, and that is the whole of its
-// idempotence: claimHeldStop removes the obligation, so exactly one party can
-// hold it, and that party settles it exactly once. The obligation is never
-// re-armed (review major 1 of 6830b43d): a hold nobody would discharge, left on
-// an attempt that had already started, is what let a closure report a second
-// failure over a retry that had succeeded.
-//
-// ctx is the context of the request that accepted the Stop (heldStop.ctx), so
-// these lines carry that request's trace: the delivery runs long after it
-// answered, and a line without the trace is one the per-test failure context
-// cannot find (nocx-zg3k3.14.16).
-func (s *WSServer) settleHeldStop(ctx context.Context, sid session.ID, attempt lifecycle.AttemptID, delivered bool, reason string) {
-	s.settleStopDelivery(attempt, delivered)
-	if delivered {
-		// Delivered is what the record can know: the interrupt was written, or
-		// a rung of the ladder was sent. Whether it ended the command is the
-		// attempt's closure, which is a fact of its own.
-		log.From(ctx).Info("foreground signal: the held Stop was delivered",
-			"session_id", string(sid), "attempt", string(attempt))
-		return
-	}
+// settleHeldStop records and reports an undelivered Stop. The caller
+// owns the claimed obligation and carries the accepting request's trace.
+func (s *WSServer) settleHeldStop(ctx context.Context, sid session.ID, attempt lifecycle.AttemptID, reason string) {
+	s.settleStopDelivery(attempt, false)
 	log.From(ctx).Warn("foreground signal: the held Stop did not reach the command",
 		"session_id", string(sid), "attempt", string(attempt), "reason", reason)
 	s.notifySignalUndelivered(sid, attempt, reason)
@@ -856,7 +767,7 @@ func (s *WSServer) discardHeldStop(attempt lifecycle.AttemptID, reason string) {
 	if !ok {
 		return
 	}
-	s.settleHeldStop(held.ctx, held.sid, attempt, false, reason)
+	s.settleHeldStop(held.ctx, held.sid, attempt, reason)
 }
 
 // notifySignalUndelivered tells the session's current subscriber that a Stop it
@@ -937,10 +848,7 @@ func (s *WSServer) heldStopArmed(attempt lifecycle.AttemptID) bool {
 	return ok
 }
 
-// claimHeldStop takes the obligation for attempt, and the caller that takes it
-// is the one that settles it. Taking removes it, so a start reported twice (a
-// publisher replay, a second snapshot naming a started attempt) can never
-// produce a second byte.
+// claimHeldStop transfers one obligation to its settler, including on replay.
 func (s *WSServer) claimHeldStop(attempt lifecycle.AttemptID) (heldStop, bool) {
 	s.heldMu.Lock()
 	defer s.heldMu.Unlock()
@@ -964,15 +872,8 @@ func (s *WSServer) dropHeldStopsFor(sid session.ID) {
 	}
 }
 
-// PublishAttemptStarted is the Emitter half of
-// lifecyclepub.AttemptTransitionEmitter: the shell has authenticated the start
-// of an attempt that was already open, so a Stop held for it is due now.
-//
-// It does nothing but hand the arm to the signal lane, and deliberately does
-// NOT take it here. The claim belongs where the byte is written — inside the
-// queued task, immediately before the attempt is re-read — so that a concurrent
-// discard (the attempt closing) is decided by whoever gets there first rather
-// than by the order two goroutines happened to run in.
+// PublishAttemptStarted schedules settlement for a Stop held until the
+// attempt's authenticated start. The queued task claims the obligation.
 func (s *WSServer) PublishAttemptStarted(_ context.Context, attempt lifecycle.AttemptID) {
 	if !s.heldStopArmed(attempt) {
 		return
@@ -980,13 +881,13 @@ func (s *WSServer) PublishAttemptStarted(_ context.Context, attempt lifecycle.At
 	s.submitHeldStop(attempt)
 }
 
-// PublishAttemptClosed is the Emitter half for the other transition: the
-// attempt left `open` with no start ever authenticated for it, so the Stop held
-// for that start can never be delivered and is discarded — and the person is
-// told, because a Stop that quietly evaporates because the command ended (or
-// never started) is the failure the whole notice exists for.
+// PublishAttemptClosed settles a held Stop when its attempt leaves open and
+// publishes the attempt's own history.
 func (s *WSServer) PublishAttemptClosed(ctx context.Context, attempt lifecycle.AttemptID) {
-	s.discardHeldStop(attempt, undeliveredAttemptClosed)
+	if s.heldStopArmed(attempt) {
+		outcome := stopAddressedAttempt(attempt, s.attemptCompleted)
+		s.discardHeldStop(attempt, undeliveredReasonForOutcome(outcome))
+	}
 	if s.lifecyclePub == nil {
 		return
 	}
@@ -1012,8 +913,7 @@ func (s *WSServer) PublishAttemptClosed(ctx context.Context, attempt lifecycle.A
 func (s *WSServer) submitHeldStop(attempt lifecycle.AttemptID) {
 	// Owner: this server, for the session the Stop was accepted on. The
 	// closing event is that session's close (dropHeldStopsFor), which drops
-	// the holds still waiting; no delivery outlives it by more than the
-	// run-signal grace the ladder itself waits.
+	// the holds still waiting.
 	ctx := context.Background()
 	rej := s.signalSub.TrySubmit(ctx, control.Task{Run: func(taskCtx context.Context) {
 		held, ok := s.claimHeldStop(attempt)
@@ -1032,21 +932,10 @@ func (s *WSServer) submitHeldStop(attempt lifecycle.AttemptID) {
 	}
 }
 
-// deliverHeldStop discharges one held Stop, whose obligation the caller has
-// claimed: the same policy the request path runs, against the EXACT attempt the
-// Stop was accepted for, so nothing is written if that attempt has closed in
-// the meantime — a byte into whatever holds the terminal next is precisely what
-// a Stop must never do.
-//
-// EXACTLY ONE SETTLEMENT, and verdictOwned is how that is kept on one
-// goroutine. The byte path does not wait for the channel and cannot time out on
-// it (review of 6830b43d, blocker 1): it queues the byte with its condition and
-// the writer settles it, later, through fb.settled — so once Interrupt has
-// handed the verdict over, nothing here may settle it again. Every other exit
-// settles here.
+// deliverHeldStop settles a claimed Stop for the attempt that armed it.
 func (s *WSServer) deliverHeldStop(ctx context.Context, held heldStop, attempt lifecycle.AttemptID) {
 	sid, lg := held.sid, log.From(held.ctx)
-	lg.Info("foreground signal: delivering the held Stop, the shell has started the command",
+	lg.Info("foreground signal: settling the held Stop",
 		"session_id", string(sid), "attempt", string(attempt))
 	// The delivery is the same act on the same session as a person's Stop, so
 	// it takes the same ordering key. It has no frame behind it, so no
@@ -1069,130 +958,25 @@ func (s *WSServer) deliverHeldStop(ctx context.Context, held heldStop, attempt l
 		s.settleStopDelivery(attempt, false)
 		return
 	}
-	verdictOwned := false
-	err = op.Run(ctx, func(runCtx context.Context, svc capability.SessionService) error {
-		sess, gerr := svc.Get(sid)
-		if gerr != nil {
-			return gerr
+	err = op.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
+		if _, lookupErr := svc.Get(sid); lookupErr != nil {
+			return lookupErr
 		}
-		verdictOwned = true
-		sg, ok := sess.(runLeaseSession)
-		if !ok {
-			s.settleHeldStop(held.ctx, sid, attempt, false, undeliveredUnsupported)
-			return nil
-		}
-		handedOff := false
-		// THE WRITER'S VERDICT COMES BACK AS A VALUE, NOT AS THE SETTLEMENT
-		// (nocx-zg3k3.14.16). A written byte is not a stopped command: a Stop
-		// written into the window between bash's start report and the fork
-		// reached the shell, was lost, and the record still said delivered
-		// (CI run 38708006962 — written 18 ms after the start, `sleep 30` still
-		// running 15 s later). So the settlement waits for the exact attempt to
-		// leave `open`, the one piece of evidence this side of the pty has. The
-		// channel is buffered and the writer only sends, so the session's write
-		// goroutine is never parked behind that wait.
-		verdict := make(chan heldWriteVerdict, 1)
-		fb := sessionProtectedForeground{
-			ctx: runCtx, s: s, sid: sid, sess: sess,
-			exactAttempt: func() (lifecycle.AttemptID, bool) { return attempt, true },
-			handedOff:    &handedOff,
-			settled: func(written bool, werr error) {
-				verdict <- heldWriteVerdict{written: written, err: werr}
-			},
-		}
-		ladder := &stopRecordingSignaller{
-			runLeaseSession: sg, s: s, sid: sid,
-			attempt: func() (lifecycle.AttemptID, bool) { return attempt, true },
-		}
-		outcome := stopForeground(lg, sid, ladder, s.effectiveRunLease().SignalGrace, fb)
-		if handedOff {
-			s.settleHeldStopOnEvidence(held.ctx, runCtx, sid, attempt, verdict, fb, s.effectiveRunLease().SignalGrace)
-			return nil
-		}
-		if outcome == foregroundDelivered {
-			s.settleHeldStop(held.ctx, sid, attempt, true, "")
-			return nil
-		}
-		s.settleHeldStop(held.ctx, sid, attempt, false, undeliveredReasonForOutcome(outcome))
+		outcome := stopAddressedAttempt(attempt, s.attemptCompleted)
+		s.settleHeldStop(held.ctx, sid, attempt, undeliveredReasonForOutcome(outcome))
 		return nil
 	})
-	if err != nil && !verdictOwned {
+	if err != nil {
 		// The lane or the session gate refused the delivery before the
 		// terminal was reached: nothing was written, so it is settled here.
 		lg.Warn("foreground signal: the held Stop could not run on the signal lane",
 			"session_id", string(sid), "attempt", string(attempt), "error", err)
-		s.settleHeldStop(held.ctx, sid, attempt, false, undeliveredLaneRefused)
-	}
-}
-
-// heldWriteVerdict is what the session's writer said became of a held Stop's
-// byte: it was written, or it was discarded because its addressee had gone
-// (err == nil), or the input path refused it (err != nil).
-type heldWriteVerdict struct {
-	written bool
-	err     error
-}
-
-// settleHeldStopOnEvidence discharges one held Stop whose byte was handed to
-// the writer, and it is where Stop's promise is kept honestly: DELIVERED only
-// when the attempt it was addressed to has left `open`, undelivered when it has
-// not (nocx-zg3k3.14.16).
-//
-// A refused or discarded byte is settled by what the writer said, which is the
-// verdict blocker 1 of the review of 6830b43d made the only one allowed to
-// speak — a caller that stops waiting knows nothing about the byte it
-// abandoned.
-//
-// A WRITTEN byte is settled by the attempt's closure instead, because the write
-// is not the thing the person asked for. The terminal's interrupt is a byte the
-// line discipline turns into SIGINT for whoever is in front, and "whoever" is
-// not always the program: bash authenticates a start from preexec, before it
-// forks the program and hands it the terminal, so an interrupt written in that
-// window is consumed by the shell and lost while nothing about the write looked
-// wrong (CI run 38708006962: written 18 ms after the start, `sleep 30` still
-// running 15 s later). The record may not say "reached the command" over a
-// command that is plainly still running, so it waits for the one observation
-// that means the command is gone, and reports undelivered when the wait ends
-// without it.
-//
-// lane is the delivery's own context: a lane that ends before the writer
-// answered leaves nothing to claim about its byte.
-func (s *WSServer) settleHeldStopOnEvidence(ctx context.Context, lane context.Context, sid session.ID, attempt lifecycle.AttemptID, verdict <-chan heldWriteVerdict, fb sessionProtectedForeground, grace time.Duration) {
-	select {
-	case v := <-verdict:
-		if !v.written {
-			s.settleHeldStop(ctx, sid, attempt, false, undeliveredReasonFor(v.err))
-			return
-		}
-	case <-lane.Done():
-		s.settleHeldStop(ctx, sid, attempt, false, undeliveredLaneRefused)
-		return
-	}
-	if fb.Ended(attempt, grace) {
-		s.settleHeldStop(ctx, sid, attempt, true, "")
-		return
-	}
-	log.From(ctx).Warn("foreground signal: the held Stop was written and the command did not go",
-		"session_id", string(sid), "attempt", string(attempt))
-	s.settleHeldStop(ctx, sid, attempt, false, undeliveredReasonForOutcome(foregroundUnreconciled))
-}
-
-// undeliveredReasonFor names what the WRITER said, in the closed vocabulary the
-// renderer is given. err == nil means the condition went false at the write: the
-// addressee had gone, which is not a failure of the write.
-func undeliveredReasonFor(err error) string {
-	switch {
-	case err == nil:
-		return undeliveredAttemptClosed
-	case errors.Is(err, session.ErrInputRefused), errors.Is(err, session.ErrSessionClosed):
-		return undeliveredWriteRefused
-	default:
-		return undeliveredWriteFailed
+		s.settleHeldStop(held.ctx, sid, attempt, undeliveredLaneRefused)
 	}
 }
 
 // undeliveredReasonForOutcome is the same for a delivery that never queued a
-// byte: the ladder's answer, in the same vocabulary.
+// byte: the addressed Stop's answer, in the same vocabulary.
 func undeliveredReasonForOutcome(outcome foregroundOutcome) string {
 	switch outcome {
 	case foregroundNothingRunning:

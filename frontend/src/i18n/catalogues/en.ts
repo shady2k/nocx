@@ -111,9 +111,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.assistant.expandReasoning.label': "Always show the model's thinking",
   'settings.assistant.expandReasoning.description':
     'Open the thinking note on every answer instead of leaving it collapsed. You can still close any single note by clicking it, and a model that returns no thinking still shows nothing at all.',
-  'settings.assistant.runWallClockMinutes.label': "Stop an assistant's command after",
+  'settings.assistant.runWallClockMinutes.label': "Stop waiting for an assistant's command after",
   'settings.assistant.runWallClockMinutes.description':
-    'The longest one command the assistant runs may take, counted from when it starts and reset by nothing. When it is reached the command is stopped and the assistant is told which bound ended it. The assistant can ask for less on a single command; it can never ask for more than this.',
+    'How long the assistant waits for one command it started, counted from when it starts and reset by nothing. When it is reached the wait ends and the assistant is told which bound ended it — the command may keep running, and you can stop it in the pane. The assistant can ask for less on a single command; it can never ask for more than this.',
   'settings.assistant.runQuietMinutes.label': 'Ask about a silent command after',
   'settings.assistant.runQuietMinutes.description':
     'How long a command the assistant runs may print nothing before nocx asks the assistant whether it is still worth waiting for. The command is not stopped: the assistant answers, and it is the assistant — not you — that is interrupted. The timer restarts on every line the command prints, so a slow but talkative command never reaches it.',

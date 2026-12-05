@@ -63,7 +63,7 @@ import {
   settingsReady,
   VaultBackend,
 } from './harness'
-import { hostKeyFingerprint, recordHostMethod, startSshd, rpc } from './sshd-fixture'
+import { hostKeyFingerprint, recordHostMethod, startSshd, stopSshd, rpc } from './sshd-fixture'
 import { readStand } from './stand'
 import { FakeOpenAI } from './fake-openai'
 import { configurePiHome } from './pi-home'
@@ -412,17 +412,20 @@ function recordAskSessions(page: Page): string[] {
   return ids
 }
 
-/** Send the draft line to the ASSISTANT: Ctrl/Cmd+Enter flips where Enter goes,
- *  then Enter is the one send key. Idempotent on the flip. */
-async function askFromPrompt(page: Page, question: string): Promise<void> {
+/** Toggle the composer if needed, then submit the draft with Enter. */
+async function submitFromPrompt(
+  page: Page,
+  draft: string,
+  target: 'agent' | 'shell',
+): Promise<void> {
   const input = page.locator(AGENT_INPUT)
   await input.click()
   const indicator = page.locator('.pane.active .ui-mode-indicator:visible')
-  if ((await indicator.getAttribute('data-target')) !== 'agent') {
+  if ((await indicator.getAttribute('data-target')) !== target) {
     await page.keyboard.press('ControlOrMeta+Enter')
-    await expect(indicator).toHaveAttribute('data-target', 'agent', { timeout: 10_000 })
+    await expect(indicator).toHaveAttribute('data-target', target, { timeout: 10_000 })
   }
-  await input.fill(question)
+  await input.fill(draft)
   await page.keyboard.press('Enter')
 }
 
@@ -474,6 +477,7 @@ agentTest.describe('a running command nested in a turn', () => {
     agentTest.setTimeout(240_000)
     const remoteHome = realpathSync(mkdtempSync(path.join(tmpdir(), 'nr-')))
     const sshd = await startSshd({ home: remoteHome, cwd: remoteHome })
+    let shellExited = false
     try {
       const sshDir = path.join(backend.isolatedHome, '.ssh')
       mkdirSync(sshDir, { recursive: true, mode: 0o700 })
@@ -509,7 +513,7 @@ agentTest.describe('a running command nested in a turn', () => {
 
       fake.setScript({ chunks: ['Remote agent ready.'] })
       const confirm = `${AGENT_CONFIRM} ${agentRun}`
-      await askFromPrompt(page, confirm)
+      await submitFromPrompt(page, confirm, 'agent')
       await completed(page, confirm)
 
       const question = 'Show the output from the remote command'
@@ -524,7 +528,7 @@ agentTest.describe('a running command nested in a turn', () => {
           Array.from({ length: 28 }, (_, i) => `Remote output detail ${i + 1}.`).join('\n\n'),
         ],
       })
-      await askFromPrompt(page, question)
+      await submitFromPrompt(page, question, 'agent')
       await completed(page, question)
       const turn = page.locator('.pane.active .cmd-block[data-block-kind="ask"]').filter({
         has: page.locator('.cmd-header-text', { hasText: question }),
@@ -586,9 +590,17 @@ agentTest.describe('a running command nested in a turn', () => {
           })
         })
       }
+      await promptReady(page)
+      const exitsBefore = sshd.lines().filter((line) => line === 'PTY_EXIT').length
+      await submitFromPrompt(page, 'exit', 'shell')
+      await expect
+        .poll(() => sshd.lines().filter((line) => line === 'PTY_EXIT').length)
+        .toBeGreaterThan(exitsBefore)
+      shellExited = true
     } finally {
-      sshd.proc.kill('SIGTERM')
-      rmSync(remoteHome, { recursive: true, force: true })
+      await stopSshd(sshd)
+      // The shell can still write its history while the fixture is shutting down.
+      if (shellExited) rmSync(remoteHome, { recursive: true, force: true })
     }
   })
 
@@ -635,7 +647,7 @@ agentTest.describe('a running command nested in a turn', () => {
     // The confirming turn settles the session; the real turn's run call then
     // executes in it, exactly as agent-turn.spec.ts drives it.
     fake.setScript({ chunks: ['Yes, I am here.'] })
-    await askFromPrompt(page, confirm)
+    await submitFromPrompt(page, confirm, 'agent')
     await completed(page, confirm)
     await expect.poll(() => asks.length, { timeout: 15_000 }).toBeGreaterThan(0)
 
@@ -644,7 +656,7 @@ agentTest.describe('a running command nested in a turn', () => {
       toolCalls: [{ name: 'session.run', id: 'call_run', arguments: { command: line } }],
     })
     fake.setScript({ chunks: ['The disk reads fine.'] })
-    await askFromPrompt(page, question)
+    await submitFromPrompt(page, question, 'agent')
 
     // THE RUNNING SEAT: the run child is the running block, and its command has
     // printed the marked row into the live region.

@@ -996,13 +996,19 @@ the `docs/agents/` copy is the bug.
 
 ## This file wins over a skill
 
-The `beads-superpowers` plugin is installed for its process skills — brainstorming,
-writing-plans, test-driven-development, systematic-debugging — and they are worth having.
-Its tracker half is not: those skills were written for an older tracker under a different
-binary name, and by the plugin's own rule repository instructions win over skills.
-**Translate every tracker command in a skill to `br`.** One does not survive a rename:
-publishing is the `tracker-sync publish` command above, never a commit of a tracker file.
+A `beads-superpowers` install from an older setup is not to be used here. Its tracker half
+was written for the retired Go `bd` under a different binary name, and its `SessionStart`
+hook calls `bd` when it finds one on `PATH` or offers to install it, so a session begun with
+the plugin active sends an agent back to the retired binary. Disable the plugin in your
+agent; the skills this repository works through — `shady2k-skills` for the backlog and
+planning, `mattpocock/skills` for engineering practice — are installed on their own, and
+nothing replaces the hook.
+
+Where a skill does carry a tracker command, **translate it to `br`.** One does not survive
+the rename: publishing is the `tracker-sync publish` command above, never a commit of a
+tracker file.
 
 The official `br` skill is installed too and carries the same kind of leftovers — config
-keys that do not exist in `br config schema`, and an id prefix that was never ours. Believe
-the binary over any skill, and this file over both.
+keys that do not exist in `br config schema`, an id prefix that was never ours, and a guide
+that suggests committing the export. Believe the binary over any skill, and this file over
+both.

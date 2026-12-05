@@ -88,7 +88,7 @@ func TestAssistantMCPPrefixIsIndependentOfGrantAndCallsRemainEnforced(t *testing
 	for i, grant := range []content.Grant{first, second} {
 		tools, err := assistant.BindRunTools(context.Background(), client, assistant.AskParams{
 			Grant: &grant, FreshGrant: func() *content.Grant { return &grant }, KnownMaterial: noKnownMaterial{}, RunID: "run", SessionID: "pane",
-		}, nil)
+		}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

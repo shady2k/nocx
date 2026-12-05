@@ -20,7 +20,7 @@ func catalogueWithGrant(t *testing.T, grant *content.Grant) []agenttools.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bound, err := BindRunTools(context.Background(), cl, AskParams{Grant: grant, KnownMaterial: &fakeKnownMaterial{}, FreshGrant: func() *content.Grant { return grant }}, nil)
+	bound, err := BindRunTools(context.Background(), cl, AskParams{Grant: grant, KnownMaterial: &fakeKnownMaterial{}, FreshGrant: func() *content.Grant { return grant }}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

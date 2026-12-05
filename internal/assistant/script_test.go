@@ -366,7 +366,7 @@ func askAbout(t *testing.T, source ScriptSource, dir, command string) *ApprovalR
 	p := askParamsWith("", &grant, &fakeLedger{}, store, &fakeKnownMaterial{}, nil)
 	p.Scripts, p.Cwd, p.Questioner = source, dir, q
 	p.FreshGrant = func() *content.Grant { return &grant }
-	bound, err := BindRunTools(context.Background(), cl, p, nil)
+	bound, err := BindRunTools(context.Background(), cl, p, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,7 +49,7 @@ func toolsOnWithFiles(t *testing.T, grant content.Grant, files filesystem.Handle
 	if err != nil {
 		t.Fatal(err)
 	}
-	bound, err := BindRunTools(context.Background(), owner, AskParams{Grant: &grant, FreshGrant: func() *content.Grant { return &grant }, Files: files, AttemptLedger: ledger, KnownMaterial: &fakeKnownMaterial{}, RunID: "run-1", SessionID: "session-1", Attempt: 1, TurnEntryID: "turn-entry"}, func(call ToolCall) error { watch.seen = append(watch.seen, call); return nil })
+	bound, err := BindRunTools(context.Background(), owner, AskParams{Grant: &grant, FreshGrant: func() *content.Grant { return &grant }, Files: files, AttemptLedger: ledger, KnownMaterial: &fakeKnownMaterial{}, RunID: "run-1", SessionID: "session-1", Attempt: 1, TurnEntryID: "turn-entry"}, func(call ToolCall) error { watch.seen = append(watch.seen, call); return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

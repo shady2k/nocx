@@ -89,7 +89,7 @@ func TestAssistantFileToolsActOnThePanesHostAndNeverThisMachinesDisk(t *testing.
 		SessionID:     string(sess.ID()),
 		Attempt:       1,
 		TurnEntryID:   "turn-remote-files",
-	}, func(assistant.ToolCall) error { watched++; return nil })
+	}, func(assistant.ToolCall) error { watched++; return nil }, nil)
 	if err != nil {
 		t.Fatalf("BindRunTools: %v", err)
 	}

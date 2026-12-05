@@ -26071,6 +26071,9 @@
       "$ref": "https://nocx.local/contracts/agent.steer.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/agent.toolSummary.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/agent.type.schema.json"
     },
     {

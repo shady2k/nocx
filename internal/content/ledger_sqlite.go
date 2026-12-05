@@ -1286,8 +1286,20 @@ func (s *sqliteContent) FinishExecution(ctx context.Context, executionID int64, 
 		}
 		defer txEnd.rollback()
 		var entryID string
-		err = tx.QueryRowContext(ctx,
-			`SELECT entry_id FROM executions WHERE id = ?`, executionID).Scan(&entryID)
+		var startedAt *int64
+		var truncated *Truncation
+		var prefix []byte
+		if end.Summary == nil {
+			err = tx.QueryRowContext(ctx,
+				`SELECT entry_id FROM executions WHERE id = ?`, executionID).Scan(&entryID)
+		} else {
+			// Extend the existing owner lookup for a TOOL. No separate
+			// SQL round trip is added to settle a step.
+			err = tx.QueryRowContext(ctx,
+				`SELECT x.entry_id, x.started_at, `+actionCaptureColumns+`
+				   FROM executions x`+actionCaptureJoin+` WHERE x.id = ?`,
+				summaryPrefixBytes, executionID).Scan(&entryID, &startedAt, &truncated, &prefix)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("content: finish execution: no such execution %d", executionID)
 		}
@@ -1320,7 +1332,13 @@ func (s *sqliteContent) FinishExecution(ctx context.Context, executionID int64, 
 		if err := sealTurnBody(ctx, tx, entryID); err != nil {
 			return err
 		}
-		return txEnd.commit()
+		if err := txEnd.commit(); err != nil {
+			return err
+		}
+		if end.Summary != nil {
+			*end.Summary = buildActionSummary(end.Status, startedAt, &end.EndedAt, truncated, string(prefix))
+		}
+		return nil
 	})
 }
 
@@ -1913,7 +1931,7 @@ func (s *sqliteContent) AddCause(ctx context.Context, turnID, causedID string) (
 // UNIQUE (parent_id, pos) is there to make impossible through this seam.
 func (s *sqliteContent) Caused(ctx context.Context, entryID string) ([]CausedEntry, error) {
 	rows, err := s.conn(ctx).QueryContext(ctx,
-		`SELECT n.id, COALESCE(n.pos, 0), n.kind, n.source, n.intent, n.payload
+		`SELECT n.id, COALESCE(n.pos, 0), n.kind, n.source, n.intent, n.status, n.payload
 		 FROM entries n
 		 WHERE n.parent_id = ?
 		 ORDER BY n.pos, n.id`,
@@ -1926,7 +1944,7 @@ func (s *sqliteContent) Caused(ctx context.Context, entryID string) ([]CausedEnt
 	for rows.Next() {
 		var c CausedEntry
 		var payload string
-		if err := rows.Scan(&c.EntryID, &c.Position, &c.Kind, &c.Source, &c.Intent, &payload); err != nil {
+		if err := rows.Scan(&c.EntryID, &c.Position, &c.Kind, &c.Source, &c.Intent, &c.Status, &payload); err != nil {
 			return nil, err
 		}
 		// The tool facts belong to an ACTION row and are read from nowhere
@@ -1944,7 +1962,26 @@ func (s *sqliteContent) Caused(ctx context.Context, entryID string) ([]CausedEnt
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	// The cursor is drained BEFORE the summary read for the reason
+	// executionsFor states: those reads go back to the pool, and holding an
+	// open cursor across them is how a single-connection store deadlocks
+	// against itself (nocx-4p3l2).
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	summaries, summaryErr := s.actionSummaries(ctx, entryID)
+	if summaryErr != nil {
+		return nil, summaryErr
+	}
+	for i := range out {
+		if summary, ok := summaries[out[i].EntryID]; ok {
+			out[i].Summary = &summary
+		}
+	}
+	return out, nil
 }
 
 // Edges returns every edge touching entryID, in either direction.

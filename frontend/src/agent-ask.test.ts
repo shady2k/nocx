@@ -2,8 +2,10 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { AgentInputTarget, type AgentAskSeams } from './agent-ask'
+import { CommandSnapshotStore } from './command-snapshot'
+import type { Caused } from './generated/ledger.get'
 import type { GrantBlock } from './ask-entry'
-import type { AnswerBlockHandle, RunningBlockActions } from './scrollback/blocks'
+import { BlockManager, type AnswerBlockHandle, type RunningBlockActions } from './scrollback/blocks'
 import { BlockNotice } from './ui/block-notice'
 import { PersonMessage, type PersonMessageState } from './ui/person-message'
 
@@ -22,6 +24,7 @@ class FakeDispatcher {
   private subs = new Map<string, (params: unknown) => void>()
   private refusals = new Map<string, string>()
   next = { run: 7, answerEntry: 'answer-1' }
+  caused: Caused[] = []
 
   /** The next call of `method` answers with an error, as a backend refusal. */
   refuse(method: string, message: string): void {
@@ -59,6 +62,12 @@ class FakeDispatcher {
       this.next.answerEntry = `answer-${this.next.run}`
       return Promise.resolve(res) as Promise<T>
     }
+    if (method === 'ledger.get') {
+      return Promise.resolve({
+        entry: { id: (params as { id: string }).id },
+        caused: this.caused,
+      }) as Promise<T>
+    }
     return Promise.reject(new Error(`unexpected call ${method}`))
   }
 
@@ -94,6 +103,9 @@ function makeTarget(grants: GrantBlock[] = [], seams: Partial<AgentAskSeams> = {
     el: document.createElement('div'),
     append: vi.fn(),
     toolCall: vi.fn(),
+    settleTool: vi.fn(() => false),
+    hasRunningTools: vi.fn(() => false),
+    finishTools: vi.fn(),
     reasoning: vi.fn(),
     notice: vi.fn(() => new BlockNotice({ text: '' })),
     steer: vi.fn((text: string, state: PersonMessageState = 'steered') => {
@@ -128,6 +140,162 @@ function makeTarget(grants: GrantBlock[] = [], seams: Partial<AgentAskSeams> = {
 }
 
 describe('AgentInputTarget', () => {
+  it('updates the announced TOOL step in place and ignores duplicate or stale frames', async () => {
+    const container = document.body.appendChild(document.createElement('div'))
+    const manager = new BlockManager(
+      container,
+      container.appendChild(document.createElement('div')),
+      {
+        snapshotStore: new CommandSnapshotStore(),
+      },
+    )
+    try {
+      const turn = manager.addAnswerBlock('question', '/repo')
+      const { dispatcher, target } = makeTarget([], { openAnswer: () => turn })
+      await target.submit('question')
+      const identity = { runId: 7, entryId: 'answer-1', actionEntryId: 'action-1' }
+      const started = {
+        ...identity,
+        phase: 'started',
+        callId: 'shared',
+        tool: 'files.read',
+        args: {},
+        effect: 'observe',
+        opensBlock: false,
+      }
+      const ended = {
+        ...identity,
+        phase: 'settled',
+        summary: {
+          outcome: 'success',
+          startedAt: 0,
+          durationMs: 0,
+          preview: 'saved text',
+          truncated: null,
+        },
+      }
+      dispatcher.emit('agent.runToolCall', started)
+      dispatcher.emit('agent.runDelta', {
+        runId: 7,
+        entryId: 'answer-1',
+        blockId: 'prose',
+        text: 'next',
+      })
+      const row = turn.el.querySelector('[data-block-kind="tool"]')!
+      const next = row.nextElementSibling
+      expect(row.querySelector('[aria-label="Running"]')).not.toBeNull()
+      dispatcher.emit('agent.runToolCall', { ...ended, runId: 8 })
+      dispatcher.emit('agent.runToolCall', { ...ended, entryId: 'another-turn' })
+      expect(row.textContent).not.toContain('saved text')
+      dispatcher.emit('agent.runToolCall', ended)
+      dispatcher.emit('agent.runToolCall', started)
+      dispatcher.emit('agent.runToolCall', ended)
+      expect(turn.el.querySelectorAll('[data-block-kind="tool"]')).toHaveLength(1)
+      expect(turn.el.querySelector('[data-block-kind="tool"]')).toBe(row)
+      expect(row.nextElementSibling).toBe(next)
+      expect(row.textContent).toContain('saved text')
+      expect(row.textContent).toContain('0ms')
+      expect(row.querySelector('[aria-label="Running"]')).toBeNull()
+      dispatcher.emit('agent.runState', { runId: 7, state: 'completed' })
+      expect(dispatcher.calls.map((call) => call.method)).toEqual(['agent.ask'])
+    } finally {
+      manager.dispose()
+      container.remove()
+    }
+  })
+
+  it.each([false, true])(
+    'repairs a terminal turn with one read (unavailable: %s)',
+    async (unavailable) => {
+      const container = document.body.appendChild(document.createElement('div'))
+      const manager = new BlockManager(
+        container,
+        container.appendChild(document.createElement('div')),
+        {
+          snapshotStore: new CommandSnapshotStore(),
+        },
+      )
+      try {
+        const turn = manager.addAnswerBlock('question', '/repo')
+        const { dispatcher, target } = makeTarget([], { openAnswer: () => turn })
+        await target.submit('question')
+        const identity = { runId: 7, entryId: 'answer-1' }
+        const summary = {
+          outcome: 'success',
+          startedAt: null,
+          durationMs: null,
+          preview: 'recorded',
+          truncated: null,
+        } as const
+        const tool: Caused = {
+          entryId: 'lost',
+          position: 1,
+          kind: 'action',
+          source: 'assistant',
+          intent: 'files.read',
+          effect: 'observe',
+          opensBlock: false,
+          args: {},
+          resource: null,
+          summary,
+        }
+        const before: Caused = {
+          ...tool,
+          entryId: 'before',
+          position: 0,
+          kind: 'text',
+          intent: '',
+          effect: null,
+          args: null,
+          summary: null,
+        }
+        dispatcher.caused = [before, tool, { ...before, entryId: 'after', position: 2 }]
+        if (unavailable) dispatcher.refuse('ledger.get', 'ledger unavailable')
+
+        dispatcher.emit('agent.runDelta', { ...identity, blockId: 'before', text: 'before' })
+        dispatcher.emit('agent.runToolCall', {
+          ...identity,
+          phase: 'settled',
+          actionEntryId: 'lost',
+          summary,
+        })
+        dispatcher.emit('agent.runDelta', { ...identity, blockId: 'after', text: 'after' })
+        dispatcher.emit('agent.runToolCall', {
+          ...identity,
+          phase: 'started',
+          actionEntryId: 'pending',
+          callId: 'same',
+          tool: 'files.read',
+          args: {},
+          effect: 'observe',
+          opensBlock: false,
+        })
+        const pending = turn.el.querySelector('[data-entry-id="pending"]')!
+        expect(turn.el.querySelector('[data-entry-id="lost"]')).toBeNull()
+        expect(pending.querySelector('[aria-label="Running"]')).not.toBeNull()
+        expect(dispatcher.calls.map((call) => call.method)).toEqual(['agent.ask'])
+        dispatcher.emit('agent.runState', { runId: 7, state: 'completed' })
+        dispatcher.emit('agent.runState', { runId: 7, state: 'completed' })
+
+        await vi.waitFor(() => expect(pending.textContent).toContain('Outcome unknown'))
+        expect(pending.querySelector('[aria-label="Running"]')).toBeNull()
+        expect(dispatcher.calls.filter((call) => call.method === 'ledger.get')).toEqual([
+          { method: 'ledger.get', params: { id: 'answer-1' } },
+        ])
+        const order = Array.from(
+          turn.el.querySelectorAll(':scope > .cmd-children > [data-entry-id]'),
+        )
+        expect(order.map((node) => node.getAttribute('data-entry-id'))).toEqual(
+          unavailable ? ['before', 'after', 'pending'] : ['before', 'lost', 'after', 'pending'],
+        )
+        if (!unavailable) expect(order[1].textContent).toContain('recorded')
+      } finally {
+        manager.dispose()
+        container.remove()
+      }
+    },
+  )
+
   it('forwards terminal usage facts without deriving counts', async () => {
     const { dispatcher, handle, target } = makeTarget()
     await target.submit('q')
@@ -256,6 +424,7 @@ describe('AgentInputTarget', () => {
     // The order the backend emits is the order the block is driven in — the
     // whole point of putting the call on the wire (nocx-shxv0).
     dispatcher.emit('agent.runToolCall', {
+      phase: 'started',
       runId: 7,
       entryId: 'answer-1',
       callId: 'call_1',
@@ -298,6 +467,7 @@ describe('AgentInputTarget', () => {
     await target.submit('is the tree clean?')
 
     dispatcher.emit('agent.runToolCall', {
+      phase: 'started',
       runId: 7,
       entryId: 'answer-1',
       callId: 'call_9',
@@ -318,6 +488,31 @@ describe('AgentInputTarget', () => {
     })
   })
 
+  // The closing frame of a step is not a second call (ALX-2838). `settled`
+  // carries the identity the announcement already used and the RECORDED
+  // account of the attempt; drawing a row from it would seat one step twice.
+  it('does not draw a second row from a step\u2019s closing frame', async () => {
+    const { dispatcher, handle, target } = makeTarget()
+    await target.submit('what is in the file?')
+
+    dispatcher.emit('agent.runToolCall', {
+      phase: 'settled',
+      runId: 7,
+      entryId: 'answer-1',
+      actionEntryId: 'entry-action-1',
+      summary: {
+        outcome: 'success',
+        startedAt: 1700000000000,
+        durationMs: 12,
+        preview: 'hello',
+        truncated: null,
+      },
+    })
+
+    expect(handle.toolCall).not.toHaveBeenCalled()
+    expect(handle.append).not.toHaveBeenCalled()
+  })
+
   it('routes reasoning to the run’s block, and never through append', async () => {
     const { dispatcher, handle, target } = makeTarget()
     await target.submit('why?')
@@ -332,6 +527,7 @@ describe('AgentInputTarget', () => {
     await target.submit('q')
 
     dispatcher.emit('agent.runToolCall', {
+      phase: 'started',
       runId: 7,
       entryId: 'some-other-answer',
       callId: 'call_1',
@@ -368,6 +564,9 @@ describe('AgentInputTarget', () => {
       el: document.createElement('div'),
       append: vi.fn(),
       toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
       reasoning: vi.fn(),
       notice: vi.fn(() => new BlockNotice({ text: '' })),
       steer: vi.fn(),
@@ -432,6 +631,9 @@ describe('AgentInputTarget', () => {
       el: document.createElement('div'),
       append: vi.fn(),
       toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
       reasoning: vi.fn(),
       notice: vi.fn(() => new BlockNotice({ text: '' })),
       steer: vi.fn(),
@@ -533,6 +735,9 @@ describe('AgentInputTarget waiting seam (nocx-ex636)', () => {
       el: document.createElement('div'),
       append: vi.fn(),
       toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
       reasoning: vi.fn(),
       notice: vi.fn(() => new BlockNotice({ text: '' })),
       steer: vi.fn(),
@@ -578,6 +783,9 @@ describe('AgentInputTarget waiting seam (nocx-ex636)', () => {
       el,
       append: vi.fn(),
       toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
       reasoning: vi.fn(),
       notice: vi.fn(() => new BlockNotice({ text: '' })),
       steer: vi.fn(),
@@ -625,6 +833,9 @@ describe('AgentInputTarget refusal', () => {
       el: document.createElement('div'),
       append: vi.fn(),
       toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
       reasoning: vi.fn(),
       notice: vi.fn(() => new BlockNotice({ text: '' })),
       steer: vi.fn(),

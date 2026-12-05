@@ -1,3 +1,4 @@
+import type { StepInspection } from './scrollback/step-inspection'
 // ═══════════════════════════════════════════════════════════════════════════
 // Pane and PaneManager — chrome and lifecycle over a model the BACKEND owns.
 //
@@ -1039,6 +1040,8 @@ export class PaneManager {
    *  the TAB and not its content — the panel (ADR-x7cvh8e1) — must not wait
    *  for a connection, so it uses `onActiveTabChange` below. */
   onActivePaneChange?: () => void
+  onInspectStep?: (step: StepInspection) => void
+  onStepSourceRemoved?: (elements: readonly HTMLElement[]) => void
   /** Called the moment a tab comes to the FRONT: `activePane` and the strip
    *  have moved, and `pane.start()` has not been awaited yet.
    *
@@ -2071,6 +2074,8 @@ export class PaneManager {
         sessionHome: this.sessionHome,
         createBranchSource: this.createBranchSource,
         onPortsTargetChange: () => this.onActivePaneChange?.(),
+        onInspectStep: this.onInspectStep,
+        onStepSourceRemoved: this.onStepSourceRemoved,
         onActiveOriginChange: () => this.onActivePaneChange?.(),
         onSetupVault: this.onSetupVault,
         onCreateSecret: this.onCreateSecret,
@@ -2312,6 +2317,8 @@ export class PaneManager {
           paneRef.current?.updateConnectionCondition(condition),
         onActiveOriginChange: () => this.onActivePaneChange?.(),
         onPortsTargetChange: () => this.onActivePaneChange?.(),
+        onInspectStep: this.onInspectStep,
+        onStepSourceRemoved: this.onStepSourceRemoved,
         onVaultSealed: this.onVaultSealed,
         onHostKeyError: this.onHostKeyError,
         onHelperConsentAsk: this.onHelperConsentAsk,

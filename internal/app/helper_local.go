@@ -2836,6 +2836,11 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 		if fence, ok := ctx.Value(readoptFenceKey{}).(readoptFence); ok {
 			generation, accepted := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.generation)
 			if !accepted {
+				// THE CONNECTION THIS ATTEMPT NAMED HAS NO PANE (nocx-btsii).
+				// The helper was already asked to name it, so a refusal that
+				// simply returned would leave a provisional hold nobody rides —
+				// the same hold the consent path releases when its open stops.
+				releaseProvisionalSSHBinding(ctx, sshPaneBinding{client: client, connectionID: id}, cfg.PaneID)
 				return sshPaneBinding{}, errPaneMovedOn
 			}
 			binding.generation = generation

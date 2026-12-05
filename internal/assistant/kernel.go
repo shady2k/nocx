@@ -678,7 +678,11 @@ func (k *effectKernel) authorityChain(state *kernelCall) AuthorityChain {
 		approver = serviceApprover{state: state, questioner: k.questioner}
 	}
 	return AuthorityChain{
-		PreCalls: []PreCall{kernelPolicy{state: state}},
+		// The first PreCall is the one question that is not about authority:
+		// can an agent command carry this at all (ALX-2867). It runs before
+		// the policy so the person is never asked about a command that could
+		// only wait for a password nobody will type.
+		PreCalls: []PreCall{unsupportedInteraction{}, kernelPolicy{state: state}},
 		Approver: approver,
 		Order:    k.order,
 		MintGrant: func(context.Context, Call) (content.Grant, bool) {

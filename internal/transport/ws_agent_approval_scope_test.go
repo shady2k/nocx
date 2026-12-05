@@ -334,8 +334,14 @@ func TestAgentApprovalRequested_StandingOfferOmitsUnshowableInvocations(t *testi
 		reason string
 	}{
 		{
-			name:   "exec wrapper",
-			inv:    content.Invocation{Commands: [][]string{{"sudo", "df", "-h"}}, Parsed: true, Disqualified: true},
+			// A wrapper that still REACHES the question, which the interactive
+			// sudo that used to stand here no longer does: it is refused before
+			// the person is asked anything (TestAgentAsk_InteractiveSudoIsRefused
+			// below pins that on the same socket). `timeout` is reported as an
+			// indirect wrapper by the very parse the offer reads, so the answer
+			// still has to be taken away on a call the person is looking at.
+			name:   "program wrapper",
+			inv:    content.Invocation{Commands: [][]string{{"timeout", "5", "df", "-h"}}, Parsed: true, Disqualified: true},
 			reason: "wrapper",
 		},
 		{
@@ -354,6 +360,52 @@ func TestAgentApprovalRequested_StandingOfferOmitsUnshowableInvocations(t *testi
 				t.Fatalf("standing reason = %q, want %q", h.asked.Standing.Reason, test.reason)
 			}
 		})
+	}
+}
+
+// TestAgentAsk_InteractiveSudoIsRefusedBeforeThePersonIsAsked (nocx-lavcs) is
+// the other half of the offer assertion above: `sudo df -h` is recognized as a
+// command an agent cannot carry, so the refusal is the call's OWN result — the
+// turn carries on — and nothing reaches the renderer and no approval question
+// is raised. Before the refusal existed this exact invocation stopped at the
+// approval gate; that it no longer does is the change, so it is asserted on the
+// real socket rather than by reading the kernel's chain.
+func TestAgentAsk_InteractiveSudoIsRefusedBeforeThePersonIsAsked(t *testing.T) {
+	// The refusal is a tool RESULT carrying an error, so the step's own file is
+	// the one the fixture writes it to; the script-wide file skips error
+	// results by design.
+	resultPath := filepath.Join(t.TempDir(), "sudo-refusal")
+	script := protocol.Script{
+		ResultFile: resultPath,
+		Steps: []protocol.Step{
+			{Kind: protocol.StepTool, Name: "session.run", Arguments: map[string]any{"command": "sudo df -h"}, ResultFile: resultPath},
+			{Kind: protocol.StepAnswer, Text: "The command was refused."},
+			{Kind: protocol.StepEnd, Model: "test-model"},
+		},
+	}
+	h := newAskHarnessWithOpts(t, script, WithAgentPolicy(askPolicyStore(t)))
+	sid := openLocalSession(t, h.conn)
+	if _, rpcErr := askOverWire(t, h.conn, map[string]any{
+		"askId": "sudo-refusal", "sessionId": sid, "question": "check the disk", "cwd": "/repo",
+	}, 2); rpcErr != nil {
+		t.Fatalf("ask: %+v", rpcErr)
+	}
+	raw := readNotification(t, h.conn, "agent.runState", 15*time.Second)
+	var state agentRunState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatalf("runState: %v", err)
+	}
+	if state.State != "completed" || state.Error != "" {
+		t.Fatalf("run state = %+v, want a completed turn — the refusal is the call's result", state)
+	}
+	if got := h.toolResult(); !strings.Contains(got, "sudo stops at a password prompt") || !strings.Contains(got, "sudo -n") {
+		t.Fatalf("call result = %q, want the password-prompt refusal naming sudo -n", got)
+	}
+	if _, asked := inboxOf(h.conn).take(isNotification("agent.approvalRequested")); asked {
+		t.Fatal("an interactive sudo raised an approval request")
+	}
+	if _, ran := inboxOf(h.conn).take(isNotification("agent.runRequest")); ran {
+		t.Fatal("an interactive sudo reached the renderer as a command to run")
 	}
 }
 

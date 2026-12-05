@@ -63,10 +63,34 @@ func dropChainLink(t *testing.T, chain *AuthorityChain, link string) {
 	t.Helper()
 	switch link {
 	case "policy":
-		if len(chain.PreCalls) != 1 {
-			t.Fatalf("the chain carries %d policy points, want 1", len(chain.PreCalls))
+		kept := make([]PreCall, 0, len(chain.PreCalls))
+		found := false
+		for _, preCall := range chain.PreCalls {
+			if _, ok := preCall.(kernelPolicy); ok {
+				found = true
+				continue
+			}
+			kept = append(kept, preCall)
 		}
-		chain.PreCalls = nil
+		if !found {
+			t.Fatal("the chain carries no policy point")
+		}
+		chain.PreCalls = kept
+		return
+	case "unsupported interaction":
+		kept := make([]PreCall, 0, len(chain.PreCalls))
+		found := false
+		for _, preCall := range chain.PreCalls {
+			if _, ok := preCall.(unsupportedInteraction); ok {
+				found = true
+				continue
+			}
+			kept = append(kept, preCall)
+		}
+		if !found {
+			t.Fatal("the chain carries no unsupported-interaction point")
+		}
+		chain.PreCalls = kept
 		return
 	case "approver":
 		if chain.Approver == nil {
@@ -117,11 +141,18 @@ func TestTheKernelChainComposesEveryLink(t *testing.T) {
 	k := kernelFor(t, grant, &fakeLedger{})
 	chain := k.authorityChain(&kernelCall{kernel: k})
 
-	if len(chain.PreCalls) != 1 {
-		t.Fatalf("policy points = %d, want exactly one (classification, matrix, standing rules and declines, row scope)", len(chain.PreCalls))
+	// TWO POINTS, AND ONLY ONE OF THEM IS POLICY: the first asks whether an
+	// agent command can carry this at all, which is a fact about the tool and
+	// not an authority the matrix could answer; the second is the one policy
+	// point (classification, matrix, standing rules and declines, row scope).
+	wantPreCalls := []string{"unsupported interaction", "policy"}
+	if len(chain.PreCalls) != len(wantPreCalls) {
+		t.Fatalf("pre-calls = %d, want %d (%v)", len(chain.PreCalls), len(wantPreCalls), wantPreCalls)
 	}
-	if _, ok := chain.PreCalls[0].(kernelPolicy); !ok {
-		t.Fatalf("policy point is %T, want kernelPolicy", chain.PreCalls[0])
+	for i, want := range wantPreCalls {
+		if got := preCallLinkName(chain.PreCalls[i]); got != want {
+			t.Fatalf("pre-call %d is %q, want %q — what a command can be carried as is decided before what it is permitted to do", i, got, want)
+		}
 	}
 	if chain.Approver != nil {
 		t.Fatalf("approver is %T, want none — this kernel has no service to ask through, and an ask nobody can be shown authorises nothing", chain.Approver)
@@ -151,6 +182,19 @@ func TestTheKernelChainComposesEveryLink(t *testing.T) {
 	}
 	if chain.execute == nil {
 		t.Fatal("the chain carries no executor — the kernel's own runtime is where the tool runs once")
+	}
+}
+
+// preCallLinkName is the test's own name for a pre-call, for the same reason
+// guardLinkName has one: a link is identified by what it is.
+func preCallLinkName(preCall PreCall) string {
+	switch preCall.(type) {
+	case unsupportedInteraction:
+		return "unsupported interaction"
+	case kernelPolicy:
+		return "policy"
+	default:
+		return ""
 	}
 }
 
@@ -272,6 +316,30 @@ func TestAnApprovedWideningReachesTheCapability(t *testing.T) {
 // is no longer stopped. The full chain is run first in every case, so each
 // assertion is a change the link made rather than a property of the scenario.
 func TestEveryLinkOfTheKernelChainIsLoadBearing(t *testing.T) {
+	t.Run("unsupported interaction", func(t *testing.T) {
+		renderer := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "hi")}
+		k, _ := kernelForCommand(t, askEveryTimeMatrix(), &fakeLedger{}, renderer)
+		_, err := runKernelCall(t, k, "session.run", "call-1", `{"command":"sudo -v"}`, "")
+		var refusal *PipelineRefusal
+		if !errors.As(err, &refusal) || !strings.Contains(refusal.Reason, "REFUSED") {
+			t.Fatalf("the full chain = %v, want the refusal of a command an agent cannot answer", err)
+		}
+		if calls := renderer.runCalls(); len(calls) != 0 {
+			t.Fatalf("the full chain sent %+v to the renderer, want nothing", calls)
+		}
+
+		// Without the point the same command is submitted: this is what the
+		// point stops, and it is why it is not a policy question — the person
+		// is willing, and the command still could not run.
+		dropped, _ := kernelForCommand(t, askEveryTimeMatrix(), &fakeLedger{}, renderer)
+		if _, err := runKernelCall(t, dropped, "session.run", "call-1", `{"command":"sudo -v"}`, "unsupported interaction"); err != nil {
+			t.Fatalf("without the unsupported-interaction point: %v", err)
+		}
+		if calls := renderer.runCalls(); len(calls) != 1 || calls[0].command != "sudo -v" {
+			t.Fatalf("without the point the renderer was asked %+v, want the command submitted", calls)
+		}
+	})
+
 	t.Run("policy", func(t *testing.T) {
 		grant, dir := testDirGrant(t, askEveryTimeMatrix())
 		path := filepath.Join(dir, "a.txt")

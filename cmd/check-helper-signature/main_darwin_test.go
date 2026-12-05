@@ -35,6 +35,7 @@ func TestValidSignatureDoesNotExcuseWrongEmbeddedPlist(t *testing.T) {
 
 	t.Run("thin with a different bundle identifier", func(t *testing.T) {
 		bin := buildSlice(t, "arm64", strings.Replace(identifier, "dev.nocx.helper", "dev.other", 1)+usage)
+		signFixture(t, bin)
 		assertSignedFixtureRefused(t, bin, "CFBundleIdentifier")
 	})
 	t.Run("universal with a missing purpose in its non-native slice", func(t *testing.T) {
@@ -44,13 +45,18 @@ func TestValidSignatureDoesNotExcuseWrongEmbeddedPlist(t *testing.T) {
 		}
 		good := buildSlice(t, native, identifier+usage)
 		bad := buildSlice(t, other, identifier)
+		// Signing the whole universal file binds the native plist to both
+		// code directories. Sign the slices separately so both seals verify
+		// against their own plist after lipo combines them.
+		signFixture(t, good)
+		signFixture(t, bad)
 		bin := filepath.Join(t.TempDir(), "universal-helper")
 		runSigningFixture(t, "lipo", "-create", good, bad, "-output", bin)
 		assertSignedFixtureRefused(t, bin, "Mach-O slice "+cpu+": embedded Info.plist NSLocalNetworkUsageDescription")
 	})
 	t.Run("a valid seal without the expected certificate", func(t *testing.T) {
 		bin := buildSlice(t, "arm64", identifier+usage)
-		runSigningFixture(t, "codesign", "--force", "--sign", "-", "--identifier", signing.HelperIdentifier, bin)
+		signFixture(t, bin)
 		runSigningFixture(t, "codesign", "--verify", "--strict", "--all-architectures", bin)
 		_, err := checkSignature(bin, signing.HelperIdentifier, signing.Authority, strings.Repeat("A", 40))
 		if err == nil || !strings.Contains(err.Error(), "codesign does not verify") {
@@ -59,11 +65,15 @@ func TestValidSignatureDoesNotExcuseWrongEmbeddedPlist(t *testing.T) {
 	})
 }
 
+func signFixture(t *testing.T, bin string) {
+	t.Helper()
+	runSigningFixture(t, "codesign", "--force", "--sign", "-", "--identifier", signing.HelperIdentifier, bin)
+}
+
 func assertSignedFixtureRefused(t *testing.T, bin, want string) {
 	t.Helper()
 	// Ad-hoc signing still creates a verifiable seal. The plist refusal has
 	// to come from the contents even though codesign accepts the seal.
-	runSigningFixture(t, "codesign", "--force", "--sign", "-", "--identifier", signing.HelperIdentifier, bin)
 	runSigningFixture(t, "codesign", "--verify", "--strict", "--all-architectures", bin)
 	_, err := checkSignature(bin, signing.HelperIdentifier, signing.Authority, "")
 	if err == nil || !strings.Contains(err.Error(), want) {

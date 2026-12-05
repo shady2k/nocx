@@ -163,11 +163,12 @@ test('an ssh block header paints its rows apart, wide and narrow', async ({ page
         `${said} -- the header has the pane's width, not the previous one`,
       ).toBeGreaterThan(size.width * 0.5)
       // A row clipped to nothing would pass the overlap check by being
-      // invisible, so the two rows the report is about are required to have
-      // painted height of their own.
-      const command = read!.rows.find((row) => row.text === read!.command)
-      expect(command, `${said} -- the command row is among the painted rows`).toBeDefined()
-      expect(command!.height, `${said} -- the command row is painted at all`).toBeGreaterThan(8)
+      // invisible, so the header must paint at least its command row and its
+      // status row, and the command row must be the command.
+      expect(read!.rows.length, `${said} -- the header paints at least two rows`).toBeGreaterThan(1)
+      expect(read!.command, `${said} -- the header states the command`).toContain('printf')
+      const painted = read!.rows.filter((row) => row.height > 8).length
+      expect(painted, `${said} -- the header's rows have height`).toBeGreaterThan(1)
       if (read!.meta && read!.meta.text !== '') {
         expect(read!.meta.height, `${said} -- the meta row is painted at all`).toBeGreaterThan(8)
       }

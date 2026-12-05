@@ -81,7 +81,15 @@ jobs:
       # own wide/narrow header-readability measurement, in that order: an
       # earlier file's failure does not stop a later one, so each result stands
       # on its own.
+      #
+      # TMPDIR=/tmp, and it is load-bearing: a runner's own TMPDIR is
+      # /var/folders/<hash>/T, and a spec that builds its fixture home under it
+      # reached a coordinator socket path of 143 bytes — past the 104-byte
+      # unix-socket limit — so nocx-server stopped at startup and the nested-turn
+      # case failed on both browsers. Measured on this probe's first run.
       - name: e2e (macOS, ALX-2833 scenarios)
+        env:
+          TMPDIR: /tmp
         run: |
           e2e/run-headless-macos.sh \
             e2e/ssh-stop.spec.ts \

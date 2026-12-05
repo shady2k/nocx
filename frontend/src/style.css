@@ -429,6 +429,8 @@
 .scrollback-area {
   flex: 1 1 auto;
   min-height: 0;
+  /* Keep header layers local to the transcript so composer panels can cover it. */
+  isolation: isolate;
   /* `scroll`, not `auto`: the bar's width has to be part of this box from the
      first layout, for the reason above. */
   overflow-y: scroll;

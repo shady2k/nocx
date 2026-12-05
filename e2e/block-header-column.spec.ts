@@ -227,6 +227,64 @@ test('a running local command’s header is on the column its output is on', asy
   await expectOneColumn(page, 'local')
 })
 
+test('a composer completion can be picked where it overlaps a command header', async ({
+  page,
+}, testInfo) => {
+  const directory = testInfo.outputPath('completion-choices')
+  const choices = Array.from({ length: 8 }, (_, index) => `layer-choice-${index}`)
+  for (const choice of choices) mkdirSync(path.join(directory, choice), { recursive: true })
+
+  await page.setViewportSize({ width: 900, height: 640 })
+  await page.goto('/')
+  await promptReady(page)
+  const pane = page.locator('.pane.active')
+  const input = pane.locator('.nocx-editor-input')
+  const area = pane.locator('.scrollback-area')
+  const headers = area.locator('.scrollback-inner > .cmd-block > .cmd-header')
+  for (const command of [`cd ${JSON.stringify(directory)}`, 'echo Layer-A', 'echo Layer-B']) {
+    await input.fill(command)
+    await input.press('Enter')
+    await expect(headers.filter({ hasText: command })).toBeVisible()
+    await promptReady(page)
+  }
+  await expect(area).not.toHaveClass(/\bis-settling\b/)
+
+  await input.pressSequentially('cd ./layer-choice-')
+  await input.press('Tab')
+  const panel = pane.locator('.ui-floating-panel[data-variant="completion"]')
+  await expect(panel.getByRole('option')).toHaveCount(choices.length)
+  const point = await panel.evaluate((root, names) => {
+    const list = root.querySelector('.ui-floating-panel__list')!.getBoundingClientRect()
+    const scrollback = root.closest('.pane')!.querySelector('.scrollback-area')!
+    const viewport = scrollback.getBoundingClientRect()
+    const headers = scrollback.querySelectorAll('.scrollback-inner > .cmd-block > .cmd-header')
+    for (const row of root.querySelectorAll('[role="option"]')) {
+      const name = names.find((candidate) => row.textContent?.includes(candidate))
+      if (!name) continue
+      const option = row.getBoundingClientRect()
+      for (const header of headers) {
+        const block = header.getBoundingClientRect()
+        const left = Math.max(option.left, block.left, list.left, viewport.left)
+        const right = Math.min(option.right, block.right, list.right, viewport.right)
+        const top = Math.max(option.top, block.top, list.top, viewport.top)
+        const bottom = Math.min(option.bottom, block.bottom, list.bottom, viewport.bottom)
+        if (right - left < 4 || bottom - top < 4) continue
+        const x = (left + right) / 2
+        const y = (top + bottom) / 2
+        return { name, x, y, optionReceivesPointer: row.contains(document.elementFromPoint(x, y)) }
+      }
+    }
+    return null
+  }, choices)
+  expect(point, 'a visible completion row crosses a visible transcript header').not.toBeNull()
+  expect(point, 'the completion row receives the pointer at their intersection').toMatchObject({
+    optionReceivesPointer: true,
+  })
+  await page.mouse.click(point!.x, point!.y)
+  await expect(input).toHaveText(`cd ./${point!.name}/`)
+  await expect(panel).toBeHidden()
+})
+
 test('a running ssh command’s header is on the column its output is on', async ({ page }) => {
   test.setTimeout(240_000)
   const remoteHome = mkdtempSync(path.join(tmpdir(), 'header-column-remote-'))

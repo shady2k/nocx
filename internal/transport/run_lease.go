@@ -164,6 +164,7 @@ type runLease struct {
 	ring             *outputRing // nil when there is no output observation
 	lane             *laneState  // nil when there is no takeover observation
 	attemptCompleted func(lifecycle.AttemptID) bool
+	stopAttempt      func(lifecycle.AttemptID) foregroundOutcome
 	cfg              RunLeaseConfig
 	// submissionDelivered is the broker-owned fact that the run request
 	// reached at least one renderer. It is distinct from accountingStarted:
@@ -639,9 +640,16 @@ func (l *runLease) disarm() {
 	}
 }
 
+func (l *runLease) stopBoundAttempt(attempt lifecycle.AttemptID) foregroundOutcome {
+	if l.stopAttempt != nil {
+		return l.stopAttempt(attempt)
+	}
+	return stopAddressedAttempt(attempt, l.attemptCompleted)
+}
+
 func (l *runLease) stopError(reason content.TerminationReason, err error) (*assistant.RunLeaseError, foregroundOutcome) {
 	attempt := l.boundAttempt()
-	outcome := stopAddressedAttempt(attempt, l.attemptCompleted)
+	outcome := l.stopBoundAttempt(attempt)
 	return &assistant.RunLeaseError{
 		Reason:           reason,
 		Err:              err,
@@ -675,7 +683,7 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 		// unrelated foreground group happens to be in the session.
 		return foregroundNothingRunning
 	}
-	outcome := stopAddressedAttempt(l.boundAttempt(), l.attemptCompleted)
+	outcome := l.stopBoundAttempt(l.boundAttempt())
 	cancel(assistant.TurnEndedCause(reason))
 	return outcome
 }
@@ -743,6 +751,9 @@ func (s *WSServer) newRunLease(sid session.ID, cfg RunLeaseConfig) *runLease {
 		cfg:              cfg,
 		parkC:            make(chan struct{}),
 		attemptCompleted: s.attemptCompleted,
+		stopAttempt: func(attempt lifecycle.AttemptID) foregroundOutcome {
+			return s.interruptAddressedAttempt(sid, attempt, cfg.SignalGrace)
+		},
 	}
 	if rx := s.getRx(sid); rx != nil {
 		l.ring = rx.ring

@@ -336,7 +336,7 @@ func (p sessionProtectedForeground) Interrupt(attempt lifecycle.AttemptID) inter
 	}
 	verdict := make(chan interruptResult, 1)
 	queued := p.sess.EnqueueInputIf([]byte{0x03},
-		func() bool { return p.s.attemptIsOpenAndStarted(attempt) },
+		func() bool { current, ok := p.Attempt(); return ok && current == attempt },
 		func(written bool, err error) {
 			if p.recordStop {
 				p.s.settleStopDelivery(attempt, written)
@@ -400,6 +400,55 @@ func (s *WSServer) attemptCompleted(attempt lifecycle.AttemptID) bool {
 	}
 	current, ok := s.lifecyclePub.Attempt(attempt)
 	return ok && current.State == lifecycle.AttemptCompleted
+}
+
+// interruptAddressedAttempt uses the serialized terminal input path and confirms
+// only the pinned attempt's authenticated completion.
+func (s *WSServer) interruptAddressedAttempt(sid session.ID, attempt lifecycle.AttemptID, grace time.Duration) foregroundOutcome {
+	if s.attemptCompleted(attempt) {
+		return foregroundNothingRunning
+	}
+	if attempt == "" || s.registry == nil {
+		return foregroundUnreconciled
+	}
+	sess, err := s.registry.Get(sid)
+	if err != nil {
+		return foregroundUnreconciled
+	}
+	if grace <= 0 {
+		grace = defaultRunSignalGrace
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	p := sessionProtectedForeground{ctx: ctx, s: s, sid: sid, sess: sess}
+	current, ok := p.Attempt()
+	if !ok || current != attempt {
+		return foregroundUnreconciled
+	}
+	switch p.Interrupt(attempt) {
+	case interruptDiscarded:
+		if s.attemptCompleted(attempt) {
+			return foregroundNothingRunning
+		}
+		return foregroundUnreconciled
+	case interruptRefused:
+		return foregroundUnreconciled
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if s.attemptCompleted(attempt) {
+			return foregroundDelivered
+		}
+		select {
+		case <-ctx.Done():
+			if s.attemptCompleted(attempt) {
+				return foregroundDelivered
+			}
+			return foregroundUnreconciled
+		case <-ticker.C:
+		}
+	}
 }
 
 // LeftOpen is the immediate Stop's observation of whether its original

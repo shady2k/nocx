@@ -47,7 +47,7 @@ func TestAskFailure_EgressScreeningNamesSealedVault(t *testing.T) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.State != "failed" || state.Error == "" {
+	if state.State != "failed" || state.Error != "the vault is sealed. Unlock it in Settings → Vault, then ask again." {
 		t.Fatalf("state: %+v", state)
 	}
 	assertNoFrameworkWords(t, state.Error)
@@ -165,6 +165,12 @@ func TestAsk_EgressSealedVaultUnlocksAndContinues(t *testing.T) {
 	if frame.Reason != "screen the tool result" {
 		t.Fatalf("unlock reason: %q", frame.Reason)
 	}
+	// The tool has already read the file when screening requests an
+	// unlock. A rerun would read this new content instead of the held result.
+	const replacement = "changed during unlock"
+	if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	unseal := jsonrpcCallWithID(t, h.conn, "vault.unseal", map[string]any{"means": "passphrase", "secret": "test"}, 3)
 	if isErrorResponse(t, unseal) {
 		t.Fatalf("unseal: %s", unseal)
@@ -192,10 +198,13 @@ func TestAsk_EgressSealedVaultUnlocksAndContinues(t *testing.T) {
 	if state.State != "completed" || state.Error != "" {
 		t.Fatalf("state: %+v", state)
 	}
+	if _, requested := inboxOf(h.conn).take(isNotification("vault.unlockRequest")); requested {
+		t.Fatal("screening raised a second unlock request")
+	}
 	if got := proseBodyOf(t, h.db.Ledger(), res.EntryID); got != "ok" {
 		t.Fatalf("answer: %q", got)
 	}
-	if result := h.toolResult(); !strings.Contains(result, secret) {
+	if result := h.toolResult(); !strings.Contains(result, secret) || strings.Contains(result, replacement) {
 		t.Fatalf("released result missing held bytes: %s", result)
 	}
 }

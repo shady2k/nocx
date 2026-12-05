@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/lifecycle.abandonAttempt.schema.json",
+  "title": "LifecycleAbandonAttempt",
+  "description": "The withdrawal settled the exact open attempt. False leaves lifecycle unchanged, including repeated, foreign, and already started attempts. Prompt readiness comes from lifecycle.changed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["abandoned"],
+  "properties": {
+    "abandoned": {
+      "type": "boolean"
+    }
+  }
+}

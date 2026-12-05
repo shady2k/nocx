@@ -153,6 +153,7 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 
 	// This is structured intent on the control plane, not PTY bytes. The
 	// helper's runtime encodes it against the program's current modes.
+	settle := h.server.beginSessionInput(sid)
 	result, err := h.source.Intent(ctx, p.SessionID, proto.IntentParams{
 		Interactive: true,
 		AccessEpoch: p.AccessEpoch,
@@ -161,6 +162,12 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		Payload:     p.Payload,
 		Framing:     p.Framing,
 	})
+	if settle != nil && err == nil {
+		switch result.State {
+		case "executed", "failed_partial", "refused", "cancelled":
+			settle(result.BytesWritten > 0 || result.State == "failed_partial")
+		}
+	}
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprintf("session.intent: %v", err)})
 		return

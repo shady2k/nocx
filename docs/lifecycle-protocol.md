@@ -261,6 +261,15 @@ time.
 could cause the shell's own `start` are written to the pty. The lane moves to
 `Running(attempt)`.
 
+An assistant submission may withdraw its reservation with
+`lifecycle.abandonAttempt` on the original authenticated renderer binding. The
+renderer can make this claim only before queueing the first input intent. It
+uses the coordinator's attempt ID even if cancellation preceded the submit
+reply. Withdrawal closes that attempt as unknown, without an exit or a signal.
+The lane can return to an already confirmed prompt if its reservation still
+holds that prompt and no intervening input or lifecycle fact invalidated it.
+Otherwise admission waits for an authenticated shell fact.
+
 **Shell-originated (start).** Both origins are legitimate, because an
 authenticated `start` is exactly as attributable as an authenticated `complete`:
 

@@ -14397,7 +14397,9 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
     const attemptPromise = new Promise<unknown>((done) => {
       resolveAttempt = done
     })
-    client.dispatcher.call.mockImplementation(() => attemptPromise)
+    client.dispatcher.call.mockImplementation((method) =>
+      method === 'lifecycle.submitAttempt' ? attemptPromise : Promise.resolve({ abandoned: true }),
+    )
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
@@ -14431,7 +14433,12 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       })
 
       await expect(pending).rejects.toThrow('submission expired before execution')
-      expect(session.send).not.toHaveBeenCalled()
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith('lifecycle.abandonAttempt', {
+          attemptId: 'att-cancelled',
+        }),
+      )
+      expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([])
       expect(session.signal).not.toHaveBeenCalled()
       const waiters = content as unknown as {
         agentRuns: Map<unknown, unknown>
@@ -14444,6 +14451,46 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       teardown()
     }
   })
+  it.each(['failed_partial', 'delivery_unknown'] as const)(
+    'does not abandon an agent attempt after its paste resolves %s',
+    async (state) => {
+      const client = makeClient()
+      const { content, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true },
+        client,
+      )
+      const session = sessionOf(content)
+      const controller = new AbortController()
+      let finish!: (result: SessionIntentResult) => void
+      session.intent.mockImplementation((kind) =>
+        kind === 'paste'
+          ? new Promise<SessionIntentResult>((resolve) => {
+              finish = resolve
+            })
+          : Promise.resolve({ state: 'executed', bytesWritten: 1, fenceAfter: 0 }),
+      )
+      try {
+        content.setVisible(true)
+        factHandler(client)({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+        void content.submitAgentCommand('printf first', 'req-first', controller.signal)
+        await vi.waitFor(() => expect(session.intent).toHaveBeenCalledWith('paste', 'printf first'))
+        controller.abort()
+        finish({ state, bytesWritten: state === 'failed_partial' ? 3 : 0, fenceAfter: 0 })
+        const drain = content as unknown as { _sessionCallSending: boolean }
+        await vi.waitFor(() => expect(drain._sessionCallSending).toBe(false))
+        expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([
+          ['paste', 'printf first'],
+        ])
+        expect(client.dispatcher.call.mock.calls.map(([method]) => method)).not.toContain(
+          'lifecycle.abandonAttempt',
+        )
+      } finally {
+        teardown()
+      }
+    },
+  )
+
   it('the attempt receives the reference-intact record line, never the resolved send line', async () => {
     const client = makeClient()
     // vault.resolveLine goes over the WSClient seam (client.call); the

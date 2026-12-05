@@ -286,6 +286,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.ledger.get': 'Reading the session ledger',
   'operations.waiting.ledger.open': 'Reading the session ledger',
   'operations.waiting.ledger.query': 'Reading the session ledger',
+  'operations.waiting.lifecycle.abandonAttempt': 'Withdrawing the unsent command',
   'operations.waiting.lifecycle.recoverAck': 'Recording the recovery acknowledgement',
   'operations.waiting.lifecycle.submitAttempt': 'Recording the command attempt',
   'operations.waiting.notes.create': 'Reading your notes',

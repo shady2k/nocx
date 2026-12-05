@@ -1065,6 +1065,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 60000,
     answerMs: null,
   },
+  'lifecycle.abandonAttempt': {
+    waiting: 'Withdrawing the unsent command',
+    row: 'past-wait',
+    expired: 'outcome-unknown',
+    merge: 'none',
+    domain: 'session',
+    turnMs: 30000,
+    maxMs: 30000,
+    answerMs: null,
+  },
   'lifecycle.recoverAck': {
     waiting: 'Recording the recovery acknowledgement',
     row: 'past-wait',

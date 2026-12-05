@@ -14,6 +14,7 @@
 // sessionId/lane pair is not a fact, and a session receives only its own facts.
 
 import type { Dispatcher } from '../dispatcher'
+import type { LifecycleAbandonAttempt } from '../generated/lifecycle.abandonAttempt'
 import type { LifecycleChanged } from '../generated/lifecycle.changed'
 import type { LifecycleFact } from './state'
 import type { LifecycleRecoverAck } from '../generated/lifecycle.recoverAck'
@@ -107,6 +108,10 @@ export class LifecycleClient {
    *  kernel created it. */
   submitAttempt(params: LifecycleSubmitAttemptParams): Promise<LifecycleSubmitAttempt> {
     return this.dispatcher.call('lifecycle.submitAttempt', params)
+  }
+
+  abandonAttempt(attemptId: string): Promise<LifecycleAbandonAttempt> {
+    return this.dispatcher.call('lifecycle.abandonAttempt', { attemptId })
   }
 
   /** Acknowledge a restoration (ADR-0024 decision 8): the renderer matched

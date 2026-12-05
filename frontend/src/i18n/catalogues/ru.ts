@@ -2584,6 +2584,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.ledger.get': 'Читаем журнал сеансов',
   'operations.waiting.ledger.open': 'Читаем журнал сеансов',
   'operations.waiting.ledger.query': 'Читаем журнал сеансов',
+  'operations.waiting.lifecycle.abandonAttempt': 'Отзываем неотправленную команду',
   'operations.waiting.lifecycle.recoverAck': 'Записываем подтверждение восстановления',
   'operations.waiting.lifecycle.submitAttempt': 'Записываем попытку команды',
   'operations.waiting.notes.create': 'Читаем заметки',

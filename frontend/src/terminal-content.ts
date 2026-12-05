@@ -825,6 +825,8 @@ interface AgentSubmitAdmission {
   /** Called exactly once, when the submission is refused and nothing was
    *  written: neither the paste nor the Enter. */
   readonly refused: (reason: string) => void
+  /** Returns false when cancellation already owns the submission. */
+  readonly accepted: (attemptId: string) => boolean
 }
 
 /** One agent submission, from the broker's request to the block's freeze
@@ -12666,8 +12668,8 @@ export class TerminalContent extends BasePaneContent {
           try {
             if (this._bind !== bind || !this._bindIsCurrent(origin)) return
             // The broker can withdraw during either the attempt or geometry
-            // round trip. This gate also marks its write started: run it once,
-            // only when the bytes can actually follow.
+            // round trip. The sender marks its queue hand-off synchronously,
+            // just before the first intent.
             if (beforeWrite && !beforeWrite()) return
             // Keep raw input held through the geometry receipt, then detach
             // immediately before paste/Enter and replay it after the command.
@@ -12826,6 +12828,10 @@ export class TerminalContent extends BasePaneContent {
     // and the run says why (ALX-2836).
     void openAttempt().then(
       (attempt) => {
+        if (opts.admission && !opts.admission.accepted(attempt.id)) {
+          settle()
+          return
+        }
         // The attempt belongs to the bind this command was typed for (review
         // round 6). A session replaced during the round trip must not have
         // its new attempt bound to the old session's ledger record; the
@@ -12995,6 +13001,9 @@ export class TerminalContent extends BasePaneContent {
     if (command === '') {
       return Promise.reject(new Error('run: an empty command is a bare newline, not an execution'))
     }
+    if (signal?.aborted) {
+      return Promise.reject(new Error('submission expired before execution'))
+    }
     // Promise.withResolvers needs ES2024 and this project targets ES2021,
     // so the resolvers are captured via the executor form (the same trade
     // host-key-controller.ts makes).
@@ -13008,6 +13017,9 @@ export class TerminalContent extends BasePaneContent {
     let openedLedgerId: number | null = null
     let writeStarted = false
     let cancellationHandled = false
+    let acceptedAttemptId: string | null = null
+    const submissionBind = this._bind
+    const submissionLedger = this.ledger
     let refused: string | null = null
     /** The step this submission may be seated in, if it named one. */
     const seat = origin ?? undefined
@@ -13020,13 +13032,23 @@ export class TerminalContent extends BasePaneContent {
       wait.bind = this._currentBind()
     }
     const cleanupCancelled = (): void => {
-      // The waiter is still parked: the transfer to agentRuns happens at
-      // the authenticated start, which cannot precede the write, and a
-      // cancel never fires once the write has begun. The ledger record
-      // stays unbound and running — persisting nothing, the same residue
-      // the Ctrl-C-withheld submission leaves (nocx-xn63t.6.12).
-      if (openedSubmitId !== null) this.pendingAgentRuns.delete(openedSubmitId)
-      if (openedLedgerId !== null) this.runEntryIds.delete(openedLedgerId)
+      if (openedSubmitId !== null) submissionBind.pendingAgentRuns.delete(openedSubmitId)
+      if (openedLedgerId !== null) {
+        submissionBind.runEntryIds.delete(openedLedgerId)
+        if (submissionLedger?.withdraw(openedLedgerId) && this.ledger === submissionLedger) {
+          this.pushTitle()
+        }
+      }
+    }
+    const revokeUnsent = (): void => {
+      if (acceptedAttemptId === null) return
+      const id = acceptedAttemptId
+      acceptedAttemptId = null
+      void new LifecycleClient(this.client.dispatcher)
+        .abandonAttempt(id)
+        .catch((error: unknown) => {
+          log.warn('nocx: the unsent command reservation could not be withdrawn', { id, error })
+        })
     }
     /** The command will not be seated in its step — and nothing else about
      *  it changes. A withdrawn request loses only the right to ATTACH its
@@ -13050,6 +13072,9 @@ export class TerminalContent extends BasePaneContent {
       if (writeStarted || cancellationHandled) return
       cancellationHandled = true
       cleanupCancelled()
+      // A still-pending submit response will revoke this exact reservation
+      // as soon as it supplies the coordinator's attempt ID.
+      revokeUnsent()
       reject(new Error('submission expired before execution'))
     }
     // THE LANE'S ANSWER, NOT A SILENT SWALLOW (ALX-2836). A refused submission
@@ -13069,16 +13094,27 @@ export class TerminalContent extends BasePaneContent {
       author: 'agent',
       requestId,
       takeKeys: false,
-      admission: { refused: refuse },
+      admission: {
+        refused: refuse,
+        accepted: (id) => {
+          acceptedAttemptId = id
+          if (!cancellationHandled) return true
+          revokeUnsent()
+          return false
+        },
+      },
       beforeWrite: () => {
         if (signal?.aborted) {
           cancel()
           return false
         }
-        writeStarted = true
-        return true
+        return !cancellationHandled
       },
       sendLine: (d) => {
+        // Mark the synchronous hand-off to the pane queue, before the
+        // first sendIntent can start its writer. Later outcomes cannot
+        // turn this submission back into one that was never handed off.
+        writeStarted = true
         this.sendIntent({ kind: 'paste', payload: d })
         this.sendIntent({ kind: 'key', payload: 'enter' })
       },
@@ -13099,11 +13135,11 @@ export class TerminalContent extends BasePaneContent {
     }
     wait.ledgerId = ledgerId
     wait.submitId = submitId
-    this.pendingAgentRuns.set(submitId, wait)
+    submissionBind.pendingAgentRuns.set(submitId, wait)
     // The slot the store's answer lands in. Opened HERE, at the submit,
     // because the ack can arrive before the block finishes freezing and a
     // slot created at the freeze would miss it.
-    this.runEntryIds.set(ledgerId, { entryId: null, waiting: null })
+    submissionBind.runEntryIds.set(ledgerId, { entryId: null, waiting: null })
     if (cancellationHandled) cleanupCancelled()
     if (signal) {
       signal.addEventListener('abort', cancel, { once: true })

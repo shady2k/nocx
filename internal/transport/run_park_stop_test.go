@@ -44,7 +44,7 @@ func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) 
 		t.Fatalf("RequestParkable = %v, want ErrRequestParked", err)
 	}
 	broker.registerRunLease(requestID, lease)
-	if attempt != "" && !broker.bindRunAttempt(requestID, string(attempt), conn) {
+	if attempt != "" && !broker.bindRunAttempt(requestID, string(attempt), conn, lease.sid) {
 		t.Fatal("the run request refused its own attempt binding")
 	}
 	ws.parkRun(lease.sid, requestID, kind, lease)

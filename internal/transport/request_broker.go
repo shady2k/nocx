@@ -48,6 +48,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shady2k/nocx/internal/session"
+
 	"github.com/shady2k/nocx/internal/lifecycle"
 )
 
@@ -514,7 +516,7 @@ func (b *Broker) registerRunLease(requestID string, lease *runLease) {
 // name its attempt. Binding only installs the identity bridge. Output and
 // inactivity accounting starts when the authenticated running fact arrives,
 // not when the renderer opens the app-owned attempt.
-func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn) bool {
+func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn, sid session.ID) bool {
 	if requestID == "" || attemptID == "" || !comparableConn(conn) {
 		return false
 	}
@@ -529,7 +531,7 @@ func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn) bool {
 		return false
 	}
 	lease, ok := b.runLeases[requestID]
-	if !ok {
+	if !ok || lease.sid != sid {
 		b.mu.Unlock()
 		return false
 	}

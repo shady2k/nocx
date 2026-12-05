@@ -254,6 +254,8 @@ type Kernel interface {
 	SightRecovery(lane lifecycle.LaneID, episodeID string) error
 	SubmitAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error)
 	AbandonAttempt(id lifecycle.AttemptID) error
+	AbandonUnsentAttempt(id lifecycle.AttemptID, allowRestore bool) bool
+	BeginInput(lane lifecycle.LaneID) func(bool)
 	State(lane lifecycle.LaneID) (lifecycle.LaneSnapshot, error)
 	Domain(id lifecycle.DomainID) (lifecycle.Domain, bool)
 	TerminalDomainOfLane(lane lifecycle.LaneID) (lifecycle.Domain, bool)
@@ -1299,6 +1301,58 @@ func (p *Publisher) AbandonAttempt(id lifecycle.AttemptID) error {
 		return lifecycle.ErrAttemptNotOpen
 	}
 	return p.mutateLane(att.Lane, func() error { return p.kernel.AbandonAttempt(id) })
+}
+
+// BeginInput fences prompt reuse at input admission, before the writer can
+// consume the prompt. Its returned callback settles the admitted input.
+func (p *Publisher) BeginInput(lane lifecycle.LaneID) func(bool) {
+	return p.kernel.BeginInput(lane)
+}
+
+// AbandonUnsentAttempt withdraws a reservation within its lane's durable turn.
+// Authorize locks the original binding through the kernel mutation.
+func (p *Publisher) AbandonUnsentAttempt(ctx context.Context, id lifecycle.AttemptID, authorize func() func()) (bool, error) {
+	att, ok := p.kernel.Attempt(id)
+	if !ok {
+		return false, nil
+	}
+	abandoned := false
+	err := p.orderLane(ctx, att.Lane, func(ctx context.Context) error {
+		order := p.laneOrder(att.Lane)
+		if p.submitLane == nil {
+			order.turn <- struct{}{}
+			defer func() { <-order.turn }()
+		}
+		order.mu.Lock()
+		if p.submitLane != nil {
+			order.pending--
+		}
+		unlock := authorize()
+		if unlock != nil {
+			abandoned = p.kernel.AbandonUnsentAttempt(id, !order.promptUnconfirmed)
+			unlock()
+		}
+		if !abandoned {
+			order.mu.Unlock()
+			return nil
+		}
+		fact, _ := p.derive(att.Lane)
+		closed, _ := p.kernel.Attempt(id)
+		order.mu.Unlock()
+
+		p.emitTransitions(ctx, []attemptTransition{{id: id, closed: true}})
+		// Publish the exact terminal attempt before any restored prompt so
+		// consumers can settle its ledger, block, and history receipt by ID.
+		terminal := fact
+		terminal.Lifecycle = LifecycleRunning
+		terminal.Attempt = attemptFact(closed)
+		p.emitFact(ctx, terminal, false)
+		if fact.Lifecycle == LifecyclePromptReady {
+			p.emitFact(ctx, fact, false)
+		}
+		return nil
+	})
+	return abandoned, err
 }
 
 // LaneSubmission admits server-owned work in FIFO order for each lane. The

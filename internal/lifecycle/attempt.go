@@ -73,6 +73,8 @@ type ExecutionAttempt struct {
 	// app id and must never become the attempt's identity, never appear in a
 	// published fact, and never cross JSON-RPC (ADR-0024 constraint b).
 	shellID AttemptID
+	// domainEpoch pins an app reservation to the established shell incarnation.
+	domainEpoch uint64
 	// racedPromptReady is true once ONE prompt_ready has arrived over this
 	// attempt while it was still open and not yet Started (nocx-xn63t.6.1).
 	// It marks the attempt PRIMED rather than closing it, because the

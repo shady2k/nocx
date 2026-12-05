@@ -71,15 +71,16 @@ import (
 type sessionRx struct {
 	// The parking transition waits for admitted effects to finish before
 	// changing binding. The generation also fences queued effects on restore.
-	activityMu        sync.RWMutex
-	parkingGeneration atomic.Uint64
-	parking           atomic.Pointer[parkedPane]
-	ring              *outputRing
-	mu                sync.Mutex // protects subscriber, subState
-	subscriber        *wsConn    // current attached connection (nil if none)
-	subState          *connState // subscriber's connection-scoped state
-	monitorOnce       sync.Once
-	closeRequested    atomic.Bool // expected exit intent, retained even after rx removal
+	activityMu           sync.RWMutex
+	parkingGeneration    atomic.Uint64
+	parking              atomic.Pointer[parkedPane]
+	ring                 *outputRing
+	mu                   sync.Mutex // protects subscriber, subState
+	subscriber           *wsConn    // current attached connection (nil if none)
+	subState             *connState // subscriber's connection-scoped state
+	subscriberGeneration uint64     // each attachment has a distinct input binding
+	monitorOnce          sync.Once
+	closeRequested       atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
 	// per-pump cursor reaches their exact stream offset.
@@ -171,6 +172,7 @@ func (rx *sessionRx) setSubscriber(wconn *wsConn, state *connState) (*wsConn, *c
 	prevConn, prevState := rx.subscriber, rx.subState
 	rx.subscriber = wconn
 	rx.subState = state
+	rx.subscriberGeneration++
 	rx.deliveryMu.Lock()
 	rx.deliveryConn = wconn
 	rx.deliveryOffset = 0
@@ -202,6 +204,7 @@ func (rx *sessionRx) setSubscriberIfGapHistoryAvailable(wconn *wsConn, state *co
 	prevConn, prevState := rx.subscriber, rx.subState
 	rx.subscriber = wconn
 	rx.subState = state
+	rx.subscriberGeneration++
 	rx.deliveryConn = wconn
 	rx.deliveryOffset = 0
 	rx.pendingEffects = nil
@@ -1204,6 +1207,7 @@ type WSServer struct {
 	lifecyclePub   *lifecyclepub.Publisher
 	lifecycleMu    sync.Mutex
 	lifecycleLanes map[lifecycle.LaneID]session.ID
+	inputLanes     map[session.ID]map[lifecycle.LaneID]struct{}
 	// pendingLifecycleLanes reserve lanes whose helper spawn has not yet
 	// returned a session id. A hello timeout can arrive during that interval.
 	pendingLifecycleLanes map[lifecycle.LaneID]struct{}
@@ -4097,7 +4101,7 @@ func (s *WSServer) readLoop(ctx context.Context, wconn *wsConn, state *connState
 				return
 			}
 		case websocket.BinaryMessage:
-			s.handleDataFrame(state, data)
+			s.handleDataFrame(ctx, state, data)
 		}
 	}
 }
@@ -4623,7 +4627,7 @@ func (s *WSServer) trackTunnelConnectionOwned(t *tunnel.Tunnel) {
 }
 
 // handleDataFrame routes an inbound binary frame to the correct session.
-func (s *WSServer) handleDataFrame(state *connState, data []byte) {
+func (s *WSServer) handleDataFrame(ctx context.Context, state *connState, data []byte) {
 	frame, err := DecodeFrame(data)
 	if err != nil {
 		s.log.Warn("bad data frame", "error", err, "len", len(data))
@@ -4674,7 +4678,7 @@ func (s *WSServer) handleDataFrame(state *connState, data []byte) {
 			"session_id", string(sid),
 			"bytes", len(frame.Payload),
 			"payload", log.Sensitive(frame.Payload))
-		if !sess.EnqueueWrite(frame.Payload) {
+		if !s.enqueueSessionData(ctx, sess, frame.Payload) {
 			s.log.Warn("session write queue full or closed, dropping frame",
 				"session_id", string(sid))
 			s.notifyInputStalled(sid)
@@ -4686,6 +4690,28 @@ func (s *WSServer) handleDataFrame(state *connState, data []byte) {
 	default:
 		s.log.Warn("unknown msg-type in data frame", "msgType", frame.MsgType)
 	}
+}
+
+// enqueueSessionData uses the existing writer verdict to keep raw input
+// in the prompt fence until the queued write has actually settled.
+func (s *WSServer) enqueueSessionData(ctx context.Context, sess session.Session, payload []byte) bool {
+	settle := s.beginSessionInput(sess.ID())
+	if settle == nil {
+		return sess.EnqueueWrite(payload)
+	}
+	queued := sess.EnqueueInputIf(payload, nil, func(written bool, err error) {
+		settle(true) // a short write may have consumed part of this frame
+		if err != nil {
+			log.From(ctx).Warn("session input write failed; keystrokes did not reach the terminal",
+				"error", err, "bytes", len(payload))
+		} else if !written {
+			log.From(ctx).Debug("session input short write", "bytes", len(payload))
+		}
+	})
+	if !queued {
+		settle(false)
+	}
+	return queued
 }
 
 // --- session / ring plumbing ----------------------------------------------

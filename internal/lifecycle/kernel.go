@@ -300,6 +300,10 @@ func (k *Kernel) ingestLocked(t TransportID, env Envelope) ([]Outbound, error) {
 		// The counter advances exactly when an event is accepted — never
 		// before authentication, never on a rejected frame (decision 7).
 		d.lastSeq = env.Sequence
+		if ls.lifecycle == LifecyclePromptReady && ls.lifecycleDomain == d.ID &&
+			(env.Event.Kind == KindPromptReady || env.Event.Kind == KindSnapshot) {
+			ls.promptConfirmed = ls.inputPending == 0
+		}
 	}
 	return out, err
 }
@@ -558,7 +562,10 @@ func (k *Kernel) SubmitAttempt(domain DomainID, command, cwd, host, submitID str
 	}
 	att := k.createAttempt(d, aid, OriginApp, false, command, cwd, host, k.now())
 	att.SubmitID = submitID
+	att.domainEpoch = d.Epoch
+	confirmed := ls.lifecycle == LifecyclePromptReady && !primed && ls.promptConfirmed
 	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
+	ls.promptConfirmed = confirmed
 	return *att, nil
 }
 
@@ -574,6 +581,52 @@ func (k *Kernel) AbandonAttempt(id AttemptID) error {
 	}
 	att.State = AttemptUnknown
 	return nil
+}
+
+// AbandonUnsentAttempt withdraws the exact live reservation. The caller owns
+// the guarantee that its submission never entered the input queue. Started
+// only rejects a contradictory lifecycle fact.
+func (k *Kernel) AbandonUnsentAttempt(id AttemptID, allowRestore bool) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	att := k.attempts[id]
+	if att == nil || att.State != AttemptOpen || att.Origin != OriginApp || att.Started {
+		return false
+	}
+	d, ok := k.registry.Lookup(att.Domain)
+	ls := k.lanes[att.Lane]
+	if !ok || ls == nil || att.domainEpoch != d.Epoch || k.requireActive(d, ls) != nil ||
+		ls.lifecycle != LifecycleRunning || ls.lifecycleDomain != d.ID || ls.lifecycleAttempt != id {
+		return false
+	}
+	att.State = AttemptUnknown
+	if allowRestore && ls.promptConfirmed && ls.inputPending == 0 && !att.racedPromptReady {
+		k.setLifecycle(ls, LifecyclePromptReady, d.ID, "")
+		ls.promptConfirmed = true
+	}
+	return true
+}
+
+// BeginInput fences prompt reuse while an admitted write is unresolved.
+// A write that may have reached the shell invalidates the previous prompt.
+func (k *Kernel) BeginInput(lane LaneID) func(bool) {
+	k.mu.Lock()
+	ls := k.lanes[lane]
+	if ls != nil {
+		ls.inputPending++
+	}
+	k.mu.Unlock()
+	return func(possiblyWritten bool) {
+		if ls == nil {
+			return
+		}
+		k.mu.Lock()
+		ls.inputPending--
+		if possiblyWritten {
+			ls.promptConfirmed = false
+		}
+		k.mu.Unlock()
+	}
 }
 
 // State returns the read model of one lane.
@@ -1484,6 +1537,7 @@ func (k *Kernel) getLane(lane LaneID) *laneState {
 }
 
 func (k *Kernel) setLifecycle(ls *laneState, st LifecycleState, d DomainID, att AttemptID) {
+	ls.promptConfirmed = false
 	ls.lifecycle = st
 	ls.lifecycleDomain = d
 	ls.lifecycleAttempt = att

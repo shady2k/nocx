@@ -143,6 +143,7 @@ var (
 	OpLedgerGet                       = methodHandle("ledger.get")
 	OpLedgerOpen                      = methodHandle("ledger.open")
 	OpLedgerQuery                     = methodHandle("ledger.query")
+	OpLifecycleAbandonAttempt         = methodHandle("lifecycle.abandonAttempt")
 	OpLifecycleRecoverAck             = methodHandle("lifecycle.recoverAck")
 	OpLifecycleSubmitAttempt          = methodHandle("lifecycle.submitAttempt")
 	OpNotesCreate                     = methodHandle("notes.create")

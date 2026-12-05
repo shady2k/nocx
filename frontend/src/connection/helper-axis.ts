@@ -109,6 +109,11 @@ function sentenceFor(
       return t('helper.versionMismatch', 'The nocx helper on this host is a different version.')
     case 'plain-ssh':
       return t('helper.plainSSH', 'System SSH does not use the nocx helper.')
+    case 'transport-unverified':
+      return t(
+        'helper.transportUnverified',
+        'nocx could not confirm what carries this shell, so the helper is not reachable from it.',
+      )
     case 'connection':
       return t('helper.connection', 'The nocx helper is unavailable while the connection is down.')
   }

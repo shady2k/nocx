@@ -241,6 +241,7 @@
                 "exec-forbidden",
                 "version-mismatch",
                 "plain-ssh",
+                "transport-unverified",
                 "connection"
               ]
             },
@@ -491,8 +492,8 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["state", "stateMs", "reason"],
-          "description": "The system's own ssh process: nocx sees only the process and its exit status. OpenSSH's 255 covers sign-in and configuration as well as a lost connection, so it reads as 'ssh ended with an error', never as a drop nocx observed. The reason describes why system SSH owns this pane.",
+          "required": ["state", "stateMs"],
+          "description": "The system's own ssh process: nocx sees only the process and its exit status. OpenSSH's 255 covers sign-in and configuration as well as a lost connection, so it reads as 'ssh ended with an error', never as a drop nocx observed. The reason describes why system SSH owns this pane and is ABSENT when nobody recorded one: a pane restored from a row written before the cause was recorded reports the process, which the daemon's launch record proves, and no cause, which nothing proves.",
           "properties": {
             "state": {
               "type": "string",
@@ -510,6 +511,22 @@
                 "sk-identity-file",
                 "user-requested"
               ]
+            },
+            "stateMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "stateMs"],
+          "description": "A shell that is ALIVE while this backend has no authoritative fact about what carries it: a re-adopted shell whose connection could not be restored across a restart or a takeover. It is not a state of the dial — there is no dial — and it is not a failure, so it carries no stage, cause, quality, offer or shell failure. A surface says the transport is not confirmed instead of claiming a connection is being made (there is none) or was made (nothing proved it).",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unknown"
             },
             "stateMs": {
               "type": "integer",

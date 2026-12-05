@@ -33,6 +33,12 @@ func (s *helperAxisSnapshots) add(snapshot panedriver.Snapshot) {
 	s.mu.Unlock()
 }
 
+func (s *helperAxisSnapshots) any() []panedriver.Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]panedriver.Snapshot(nil), s.list...)
+}
+
 func (s *helperAxisSnapshots) last() panedriver.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()

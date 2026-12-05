@@ -139,12 +139,21 @@ describe('parsePaneConnection', () => {
       },
       { state: 'ended', cause: 'silence', stateMs: 1 },
       { state: 'plain', stateMs: 1, reason: 'identity-agent' },
+      // A RESTORED PROCESS WITH NO RECORDED CAUSE (nocx-btsii). Dropping this
+      // frame would leave the head on "Connecting" over a shell that is
+      // signed in and drawing, which is the defect the field's absence must
+      // not recreate.
+      { state: 'plain', stateMs: 0 },
+      // A LIVE SHELL WHOSE TRANSPORT NOBODY CONFIRMED (nocx-btsii).
+      { state: 'unknown', stateMs: 0 },
     ]
     for (const transport of branches) {
       const helper =
         transport.state === 'plain'
           ? ({ state: 'unavailable', reason: 'plain-ssh', action: 'none' } as const)
-          : ({ state: 'serving', action: 'none' } as const)
+          : transport.state === 'unknown'
+            ? ({ state: 'unavailable', reason: 'transport-unverified', action: 'none' } as const)
+            : ({ state: 'serving', action: 'none' } as const)
       expect(
         parsePaneConnection(observation({ transport, helper })),
         transport.state,
@@ -165,6 +174,7 @@ describe('parsePaneConnection', () => {
       { state: 'unavailable', reason: 'install-failed', action: 'none' },
       { state: 'unavailable', reason: 'version-mismatch', action: 'none' },
       { state: 'unavailable', reason: 'connection', action: 'none' },
+      { state: 'unavailable', reason: 'transport-unverified', action: 'none' },
     ]
     for (const helper of branches) {
       expect(parsePaneConnection(observation({ helper })), JSON.stringify(helper)).not.toBeNull()

@@ -150,8 +150,23 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				}
 				selectGit := helperGitFactory(far, func() *panedriver.Driver { return driver })
 				if fail {
-					if id, ok := driver.ConnectionID(binding.PaneID); ok {
-						t.Fatalf("failed binding adopted %q", id)
+					// A REFUSED REBIND IS A FACT TOO (nocx-btsii). The shell is
+					// alive and this coordinator could not restore what carries
+					// it, so the pane is published as an unconfirmed transport
+					// instead of nothing at all — nothing at all is a head that
+					// says "Connecting" for as long as the tab lives.
+					id, ok := driver.ConnectionID(binding.PaneID)
+					if !ok || id != "unverified:"+binding.SessionID {
+						t.Fatalf("failed binding published %q, known=%v", id, ok)
+					}
+					waittest.WaitFor(t, "the unconfirmed transport to be published", func() bool {
+						return len(snapshots.any()) > 0
+					})
+					got := snapshots.last()
+					if got.SessionID != binding.SessionID || got.Transport.State != "unknown" ||
+						got.Helper.State != panedriver.HelperUnavailable || got.Helper.Reason != "transport-unverified" ||
+						got.Reconnect != nil || got.Quality != nil || got.ShellFailure != nil {
+						t.Fatalf("unconfirmed transport = %+v", got)
 					}
 					selected := selectGit(sess)
 					if selected.Factory != nil || selected.Refusal == nil || !strings.Contains(selected.Refusal.Message, "connection") {

@@ -63,9 +63,8 @@ type Tone = 'busy' | 'ok' | 'warn' | 'bad' | 'muted'
 interface HeadFacts {
   /** `starting` is the absence of an observation, not a connection state: the
    *  head is painted on the first frame but claims nothing until the backend
-   *  speaks. `unreported` is the same absence over a shell that already EXISTS:
-   *  there is no dial to report, so the head draws nothing at all. */
-  state: PaneConnection['transport']['state'] | 'starting' | 'unreported'
+   *  speaks. */
+  state: PaneConnection['transport']['state'] | 'starting'
   text: string
   tone: Tone
   busy: boolean
@@ -228,8 +227,12 @@ function withAttempt(facts: HeadFacts, observation: PaneConnection): HeadFacts {
 }
 
 export function plainReason(
+  // THE CAUSE IS REQUIRED HERE AND OPTIONAL ON THE WIRE (nocx-btsii): a
+  // restored shell may record none, and the caller states that absence as its
+  // own sentence rather than handing this fold an `undefined` it would have to
+  // invent words for.
   reason:
-    | Extract<PaneConnection['transport'], { state: 'plain' }>['reason']
+    | NonNullable<Extract<PaneConnection['transport'], { state: 'plain' }>['reason']>
     | OpenTypedPlain['data']['reason'],
 ): string {
   switch (reason) {
@@ -273,26 +276,17 @@ function factsFor(
   startedAt: number,
   now: number,
   offerEnds: number | null,
-  sessionBound: boolean,
 ): HeadFacts {
   if (observation === null) {
     // NOTHING TOLD, NOTHING CLAIMED (ADR-ba6xet1b): no stage and no clock
     // until the backend publishes its first observation.
     //
-    // AND OVER A SHELL THAT EXISTS, NOTHING AT ALL (nocx-btsii). The spinner
-    // means "a dial is in progress", which is a statement about a connection
-    // nobody has described. A pane whose shell is already bound is not
-    // waiting for one — its process may be signed in and drawing while the
-    // connection fact is missing (a restore that could not name its
-    // destination, a binding refused, a process re-adopted from a record that
-    // never said why) — and a head that says Connecting there says it forever.
-    // The absence is drawn as the absence: the whole frame is hidden, exactly
-    // as the corner mark draws nothing in the healthy state. THIS INVENTS NO
-    // STATE: it withholds a claim, and the moment the backend speaks the head
-    // draws that answer instead.
-    if (sessionBound) {
-      return { state: 'unreported', text: '', tone: 'muted', busy: false, offer: null }
-    }
+    // AND IT MEANS A DIAL IS EXPECTED, which is why the shell's own existence
+    // is not a reason to hide it (nocx-btsii). A pane with a session may be
+    // waiting for its first typed-`ssh` answer over a shell that is already
+    // there — the case this line exists for — and the backend's answer is what
+    // takes the line away: a restored shell publishes `plain` (with or
+    // without its recorded cause) or `unknown`, never nothing.
     return {
       state: 'starting',
       text: t('connection.connecting', 'Connecting'),
@@ -424,9 +418,27 @@ function factsFor(
         offer,
       }
     case 'plain':
+      // A CAUSE NOBODY RECORDED IS STATED AS ITS ABSENCE (nocx-btsii): the
+      // process is what the backend proved, and inventing a cause over it
+      // would describe how this pane reached the host with a fact the backend
+      // never sent.
       return {
         state: 'plain',
-        text: `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
+        text:
+          transport.reason === undefined
+            ? t('connection.plain', 'Plain SSH')
+            : `${t('connection.plain', 'Plain SSH')} \u00b7 ${plainReason(transport.reason)}`,
+        tone: 'muted',
+        busy: false,
+        offer,
+      }
+    case 'unknown':
+      // A SHELL THAT EXISTS, AND A TRANSPORT NOBODY CONFIRMED (nocx-btsii).
+      // Not `Connecting` (no dial is running) and not `Connected` (nothing
+      // proved a connection), so the line says the one thing that is true.
+      return {
+        state: 'unknown',
+        text: t('connection.transportUnverified', 'SSH state not confirmed'),
         tone: 'muted',
         busy: false,
         offer,
@@ -487,12 +499,6 @@ export interface ConnectionHeadDeps {
    *  offering a door that does not exist. The fold that turns it into that
    *  sentence is `withSavedConnection`, shared with the Git panel. */
   readonly profileId: string | null
-  /** Whether this pane already HOLDS a shell. It is the pane's own binding —
-   *  the session its attach answered — and not a connection fact, which is why
-   *  the backend does not publish it here. The head reads it for one thing
-   *  only: a shell with no observation is not a dial in progress, so no
-   *  spinner may claim one (nocx-btsii). Absent is "nothing is bound yet". */
-  readonly hasSession?: () => boolean
 }
 
 /**
@@ -575,17 +581,17 @@ export function mountConnectionHead(
       })
     const offer = deps.store.offer()
     const observed = observation()
-    const sessionBound = deps.hasSession?.() ?? false
     const base = withNote(
       observed === null
-        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null, sessionBound)
-        : withAttempt(
-            factsFor(observed, startedAt, now(), offer?.endsShells ?? null, sessionBound),
-            observed,
-          ),
+        ? factsFor(null, startedAt, now(), offer?.endsShells ?? null)
+        : withAttempt(factsFor(observed, startedAt, now(), offer?.endsShells ?? null), observed),
     )
     const axis = withSavedConnection(helperAxis(observation()?.helper ?? null), deps.profileId)
-    return base.state === 'plain' ? base : withAxis(base, axis)
+    // TWO FACTS THAT ALREADY NAME THE HELPER'S ABSENCE (nocx-btsii). A plain
+    // shell and a shell whose transport nobody confirmed both have a helper
+    // that cannot serve them, and the line beside the reason would say the
+    // same thing in the helper's words. One surface per fact.
+    return base.state === 'plain' || base.state === 'unknown' ? base : withAxis(base, axis)
   }
 
   const unsubscribe = deps.store.onChange(() => {

@@ -73,10 +73,24 @@ func paneConnectionStates() map[string]PaneConnection {
 	plain.Transport.Reason = "identity-agent"
 	plain.Helper = PaneConnectionHelper{State: "unavailable", Reason: "plain-ssh", Action: "none"}
 
+	// A RESTORED SYSTEM SSH PROCESS WHOSE ROW RECORDED NO CAUSE (nocx-btsii):
+	// the daemon's launch record proves the process, nothing proves the why,
+	// and the transport branch admits that absence rather than refusing the
+	// only observation that would take the spinner away.
+	plainNoReason := base(9, "plain")
+	plainNoReason.SessionID = "sess-9"
+	plainNoReason.Helper = PaneConnectionHelper{State: "unavailable", Reason: "plain-ssh", Action: "none"}
+
+	// A LIVE SHELL WHOSE TRANSPORT NOBODY CONFIRMED (nocx-btsii).
+	unknown := base(10, "unknown")
+	unknown.SessionID = "sess-10"
+	unknown.Helper = PaneConnectionHelper{State: "unavailable", Reason: "transport-unverified", Action: "none"}
+
 	return map[string]PaneConnection{
 		"opening": opening, "waiting_person": waiting, "connected": connected,
 		"stalled": stalled, "reconnecting": reconnecting, "failed": failed,
-		"ended": ended, "plain": plain,
+		"ended": ended, "plain": plain, "plain-without-cause": plainNoReason,
+		"unknown": unknown,
 	}
 }
 

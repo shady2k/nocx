@@ -102,6 +102,10 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		return transport.PaneShellReattach{}, false, nil
 	}
 	sid := ref.Session
+	// THE PANE'S BINDING BEFORE THIS RE-ATTACHMENT DOES ANYTHING (nocx-btsii),
+	// for the same reason the restart path captures it: the work below is
+	// asynchronous and a new open may take the pane while it runs.
+	restoredFrom := r.paneGeneration(spec.PaneID)
 	carrier := r.carrierFor(sid)
 	if carrier == nil {
 		// THE SHELL MAY BE THIS MACHINE'S HELPER'S, and then there is no far
@@ -227,7 +231,7 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 		return transport.PaneShellReattach{}, false, fmt.Errorf(
 			"taking this pane's running shell back from %s: %w", reattachTarget(p), err)
 	}
-	if err := r.bindPaneConnection(ctx, cfg, carrier, taken.Session); err != nil {
+	if err := r.bindPaneConnection(ctx, cfg, carrier, taken.Session, restoredFrom); err != nil {
 		// Naming the connection may refuse panels; it must never cost the
 		// shell that survived the drop — the same trade the restart path
 		// makes at readoptSSHConnection.
@@ -320,13 +324,17 @@ func (r *paneShellReattacher) appliedCursor(ctx context.Context, sid session.ID)
 // ConnectConfig, and a re-attachment has none — it has the option list the
 // original open dialled with, which is the same route in the form the open
 // kept it.
-func (r *paneShellReattacher) bindPaneConnection(ctx context.Context, cfg session.Config, carrier *hostedShellCarrier, sess session.Session) error {
+func (r *paneShellReattacher) bindPaneConnection(ctx context.Context, cfg session.Config, carrier *hostedShellCarrier, sess session.Session, restoredFrom uint64) error {
 	if r.opener == nil || cfg.PaneID == "" || r.opener.paneConnections() == nil {
 		return nil
 	}
 	if sess == nil {
 		return errors.New("re-attached session has no shell to bind")
 	}
+	// THE SAME FENCE THE RESTART PATH USES (nocx-btsii): this re-adoption is
+	// asynchronous too, and a pane a new open has bound since the capture is
+	// not this attempt's to name.
+	ctx = withReadoptFence(ctx, restoredFrom, string(sess.ID()))
 	target, err := sshTargetFor(ctx, r.opener.resolveTarget, carrier.f.host, carrier.f.opts...)
 	if err != nil {
 		return err
@@ -358,6 +366,14 @@ func carrierLog(r *paneShellReattacher) *slog.Logger { return r.registry.log }
 // the adopt are that function's, and this one only supplies what a live
 // reconnect knows that a cold start does not — the pane, the shell's own
 // generation, and the lifecycle cursor the dead attachment stored.
+// paneGeneration is the pane's binding generation as this path found it.
+func (r *paneShellReattacher) paneGeneration(paneID string) uint64 {
+	if r == nil || r.opener == nil {
+		return 0
+	}
+	return r.opener.PaneGeneration(paneID)
+}
+
 func (r *paneShellReattacher) reattachLocal(ctx context.Context, spec transport.OpenSpec, ref *transport.PaneShellRef, prepared session.Config) (transport.PaneShellReattach, bool, error) {
 	p := content.PendingSession{
 		SessionID:  string(ref.Session),

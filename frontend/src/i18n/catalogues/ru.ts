@@ -718,8 +718,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.busy': 'Подключение',
   'connection.reconnect': 'Переподключить',
   'connection.plain': 'Системный SSH',
+  'connection.transportUnverified': 'Состояние SSH не подтверждено',
   'connection.openPlain': 'Открыть через системный SSH',
   'helper.plainSSH': 'Системный SSH не использует помощник nocx.',
+  'helper.transportUnverified':
+    'nocx не смог подтвердить, что несёт эту оболочку, поэтому помощник из неё недоступен.',
   'connection.plain.typedOption': 'Для переадресации или параметра SSH нужен OpenSSH',
   'connection.plain.proxyCommand': 'Хост использует ProxyCommand',
   'connection.plain.proxyJump': 'Маршрут через промежуточные хосты задан в OpenSSH',

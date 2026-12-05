@@ -63,7 +63,6 @@ interface MountOpts {
   onRefreshHelper?: (paneId: string, connectionEpoch: number) => void
   onHostSettings?: () => void
   profileId?: string | null
-  hasSession?: () => boolean
 }
 
 function mount(onReconnect = vi.fn(), opts: MountOpts = {}): void {
@@ -78,7 +77,6 @@ function mount(onReconnect = vi.fn(), opts: MountOpts = {}): void {
     onRefreshHelper: opts.onRefreshHelper ?? vi.fn(),
     onHostSettings: opts.onHostSettings ?? vi.fn(),
     profileId: opts.profileId === undefined ? 'profile-1' : opts.profileId,
-    ...(opts.hasSession === undefined ? {} : { hasSession: opts.hasSession }),
   })
 }
 
@@ -112,14 +110,38 @@ describe('the connection head', () => {
     ).toBeNull()
   })
 
-  it('claims nothing when the pane already holds a shell and no observation has arrived', () => {
-    // THE ETERNAL CONNECTING (nocx-btsii). A shell the pane is attached to is
-    // not a dial: with no observation, the head has nothing to say and must
-    // not say "Connecting" forever. The absence is drawn as the absence.
-    mount(vi.fn(), { hasSession: () => true })
-    const head = target.querySelector('[data-testid="connection-head"]')
-    expect(head?.getAttribute('data-state')).toBe('unreported')
-    expect(line()).toBe('')
+  it('says a restored plain shell exists, with no cause and no spinner (nocx-btsii)', () => {
+    // A RECORDED ROW WRITTEN BEFORE THE CAUSE WAS. The daemon's launch record
+    // proves the process, nothing proves why it is the system's ssh, and the
+    // head must draw the process rather than a dial that is not running. A
+    // dangling separator is how a missing cause would look if it were pasted
+    // in anyway.
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        helper: { state: 'unavailable', reason: 'plain-ssh', action: 'none' },
+        transport: { state: 'plain', stateMs: 0 },
+      }),
+    )
+    expect(line()).toBe('Plain SSH')
+    expect(target.querySelector('.ui-spinner')).toBeNull()
+  })
+
+  it('says the transport of a live shell is not confirmed, and spins nothing (nocx-btsii)', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        sessionId: 'session-1',
+        helper: { state: 'unavailable', reason: 'transport-unverified', action: 'none' },
+        transport: { state: 'unknown', stateMs: 0 },
+      }),
+    )
+    expect(line()).toBe('SSH state not confirmed')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+    ).toBe('unknown')
     expect(target.querySelector('.ui-spinner')).toBeNull()
   })
 

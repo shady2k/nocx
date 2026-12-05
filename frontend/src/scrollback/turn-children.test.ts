@@ -21,6 +21,7 @@ import { afterEach, describe, it, expect } from 'vitest'
 import { BlockManager, type AnswerBlockHandle, type BlockRecord } from './blocks'
 import { CommandSnapshotStore } from '../command-snapshot'
 import { closeRunningBlock } from '../test-support/block-close'
+import type { StepInspection } from './step-inspection'
 
 // Every manager a test built is disposed after it: a block still running when
 // the test ends keeps its 100ms duration ticker alive, and that timer would
@@ -30,7 +31,10 @@ afterEach(() => {
   for (const m of managers.splice(0)) m.dispose()
 })
 
-function newManager(sessionName?: (id: string) => string | null) {
+function newManager(
+  sessionName?: (id: string) => string | null,
+  inspectStep?: (step: StepInspection) => void,
+) {
   const inner = document.createElement('div')
   document.body.appendChild(inner)
   const liveContainer = document.createElement('div')
@@ -38,6 +42,7 @@ function newManager(sessionName?: (id: string) => string | null) {
   const manager = new BlockManager(inner, liveContainer, {
     snapshotStore: new CommandSnapshotStore(),
     sessionName,
+    inspectStep,
   })
   managers.push(manager)
   return { inner, manager }
@@ -137,6 +142,53 @@ describe('a turn draws the blocks it caused, in order', () => {
     const command = manager.startBlock(COMMAND, '/repo', 0, 'agent')
     expect(manager.seatActionBlock(command, 'removed', 'act-removed')).toBe(false)
     expect(command.el.parentElement).toBe(inner)
+  })
+
+  it('keeps the same inspected CMD through parking, turn close, and block freeze', () => {
+    const selections: StepInspection[] = []
+    const { manager } = newManager(undefined, (step) => selections.push(step))
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    const command = runCall(manager, turn)
+    manager.bindAttempt('attempt-1')
+    const trigger = command.el.querySelector<HTMLButtonElement>('button[aria-controls="sidebar"]')!
+    trigger.click()
+    const [selection] = selections
+    expect(selection.facts().outcome).toBe('running')
+
+    manager.parkBlock('attempt-1')
+    expect(selection.facts().outcome).toBe('parked')
+    expect(turn.el.contains(command.el)).toBe(true)
+    manager.unparkBlock('attempt-1')
+    expect(selection.facts().outcome).toBe('running')
+
+    turn.close('success')
+    const frozen = closeRunningBlock(manager)
+    expect(frozen).toBe(command)
+    expect(turn.el.contains(command.el)).toBe(true)
+    expect(command.el.contains(trigger)).toBe(true)
+    expect(selection.facts().outcome).toBe('success')
+  })
+
+  it('never seats a command in another pane’s turn with the same model call id', () => {
+    const source = newManager()
+    const target = newManager()
+    const started = {
+      callId: 'reused',
+      tool: 'session.run',
+      effect: 'mutate-destructive' as const,
+      opensBlock: true,
+    }
+    const first = source.manager.addAnswerBlock(QUESTION, '/repo')
+    first.el.dataset.entryId = 'source-turn'
+    first.toolCall({ ...started, actionEntryId: 'source-action' })
+    const second = target.manager.addAnswerBlock(QUESTION, '/repo')
+    second.el.dataset.entryId = 'target-turn'
+    second.toolCall({ ...started, actionEntryId: 'target-action' })
+    const command = target.manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    expect(target.manager.seatActionBlock(command, 'source-turn', 'source-action')).toBe(false)
+    expect(command.el.parentElement).toBe(target.inner)
+    expect(first.el.contains(command.el)).toBe(false)
+    expect(second.el.contains(command.el)).toBe(false)
   })
 
   // ── acceptance 1 ────────────────────────────────────────────────────────

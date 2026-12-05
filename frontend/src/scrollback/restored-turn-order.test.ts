@@ -132,8 +132,15 @@ describe('a restored turn reads the same as the live turn it came from', () => {
       opensBlock: false,
     })
     live.append(BEFORE)
-    live.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    live.toolCall({
+      callId: 'c1',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-1',
+    })
+    const command = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    manager.seatActionBlock(command, 'turn-1', 'act-1')
     live.append(AFTER)
     live.close('success')
     return inner

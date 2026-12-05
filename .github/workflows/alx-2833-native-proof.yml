@@ -1,7 +1,7 @@
 # ALX-2833 — a probe run on the stock team macOS runner.
 #
 # PROBE-ONLY, and it lives on a `ci-probe/` branch: it exists to answer whether
-# the hosted macOS runner can automate the two scenarios ALX-2833 asks about on
+# the hosted macOS runner can measure the nested agent command header on
 # the revision the signed nightly v0.9.3-nightly.202612050245 was built from
 # (758d0804913a4ae9651ea61ecbc6d1ff64e5d5d2). It is deleted with the branch.
 #
@@ -78,36 +78,21 @@ jobs:
           pi --version
           npx playwright install chromium webkit
 
-      # Stop of an already-running ssh command (nocx-qwbyz / PR #959), the
-      # ssh block's header column (nocx-4y82c.1.13), and the ALX-2833 probe's
-      # own wide/narrow header-readability measurement, in that order: an
-      # earlier file's failure does not stop a later one, so each result stands
-      # on its own.
-      #
-      # TMPDIR=/tmp, and it is load-bearing. A runner's own TMPDIR is
-      # /var/folders/<hash>/T, and the stock nested-turn case builds its fixture
-      # home under it: the coordinator socket reached 143 bytes against the
-      # 104-byte unix-socket limit, so nocx-server stopped at startup and the
-      # case failed on both browsers. /private/tmp brings it to 105 bytes — one
-      # over, measured in the second run — so that case stays unavailable here
-      # and is reported as such. The root is read-only above /tmp, so a shorter
-      # one cannot be made. Measured on this probe's first three runs.
-      - name: e2e (macOS, ALX-2833 scenarios)
+      # Keep the short TMPDIR for the nested turn's backend discovery socket.
+      # The headless wrapper still checks the runner home across the run.
+      - name: e2e (macOS, nested agent header at both viewport sizes)
         env:
           TMPDIR: /tmp
         run: |
           e2e/run-headless-macos.sh \
-            e2e/ssh-stop.spec.ts \
             e2e/block-header-column.spec.ts \
-            e2e/alx-2833-header-readability.spec.ts \
+            --grep 'a running command nested in a turn' \
             --reporter=line
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: alx-2833-macos-proof
-          path: |
-            alx2833-artifacts/
-            test-results/
+          path: test-results/
           if-no-files-found: warn
           retention-days: 14

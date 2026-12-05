@@ -932,7 +932,52 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
       s.host.remove()
     }
     expect(readsPerSweep[0]).toBeGreaterThan(0)
-    expect(readsPerSweep).toEqual([readsPerSweep[0], readsPerSweep[0], readsPerSweep[0]])
+    // A SEARCH, not a scan. The contract this test was written for is that a
+    // sweep does not cost the length of the transcript — 1,500 rectangles per
+    // sweep at 500 blocks is the 34 ms WebKit frame it bought. Finding the
+    // band among N flow children costs log2(N) rectangles (nine more at 500
+    // blocks), which is what keeps the exact figure from being constant and
+    // the cost from being the transcript's. The rows inside the band are the
+    // only thing measured, and those are on the screen.
+    for (const reads of readsPerSweep) expect(reads).toBeLessThan(40)
+    expect(readsPerSweep[2]).toBeLessThan(readsPerSweep[0] + 12)
+  })
+
+  it('reads no more rectangles with 1, 50 or 500 blocks BELOW the screen', async () => {
+    // The first version of this walk started at the END of the surface and
+    // walked backwards, so scrolling up put the history below the band in its
+    // way: measured in Chromium, 10, 100 and 500 rectangles for 10, 100 and
+    // 500 blocks below the ground being measured (nocx-2aa9o review). The
+    // walk reads what is painted BEFORE the ledge now, so what comes after it
+    // costs nothing.
+    const readsPerSweep: number[] = []
+    for (const below of [1, 50, 500]) {
+      const s = stand([])
+      const reads = { n: 0 }
+      const counted = (top: number): HTMLElement => {
+        const b = addBlock(s, top)
+        const own = b.getBoundingClientRect.bind(b)
+        b.getBoundingClientRect = () => {
+          reads.n++
+          return own()
+        }
+        return b
+      }
+      const ground = counted(150)
+      for (let i = 0; i < below; i++) counted(1000 + i * 50)
+      const pet = overlayOn(s)
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      ScreenWatch.current?.show([ground])
+      pet.invalidate()
+      reads.n = 0
+      s.pump(0.2)
+      readsPerSweep.push(reads.n)
+      s.host.remove()
+    }
+    expect(readsPerSweep[0]).toBeGreaterThan(0)
+    // A search over the flow, never a scan of it: log2(500) is nine, and the
+    // history below the ground must not be read at all.
+    for (const reads of readsPerSweep) expect(reads).toBeLessThan(readsPerSweep[0] + 12)
   })
 
   it('a block that arrives on the screen becomes ground, and one that leaves is let go', async () => {
@@ -954,5 +999,90 @@ describe('a sweep reads only the ground on the screen (nocx-2v80t.3.35)', () => 
     later.remove()
     await watch.until(later, false)
     s.host.remove()
+  })
+})
+
+describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** Make every text node report this line. jsdom lays nothing out, so the one
+   *  rectangle a real `Range` would find is stated here. */
+  function textAt(box: { left: number; top: number; right: number; bottom: number }): void {
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      rect(box.left, box.top, box.right, box.bottom),
+    ] as unknown as DOMRectList)
+  }
+
+  /** A pane whose transcript ends in one row and whose composer sits below it,
+   *  the way the shipped layout does: the sill is the composer's own top edge
+   *  minus the gap the terrain keeps from it. */
+  async function paneWithRow(
+    row: { readonly right: number; readonly clip: boolean },
+    rng = () => 0.99,
+  ): Promise<{ s: Stand; bodyLeft: () => number }> {
+    const s = stand([])
+    const block = document.createElement('div')
+    block.className = 'cmd-block'
+    block.getBoundingClientRect = () => rect(0, 300, 600, 360)
+    const line = document.createElement('div')
+    line.textContent = '1097 input · 39 output · 10240 from cache'
+    line.getBoundingClientRect = () => rect(0, 366, row.right, 382)
+    if (row.clip) line.style.overflow = 'hidden'
+    block.appendChild(line)
+    s.blocks.appendChild(block)
+    const composer = document.createElement('div')
+    composer.className = 'nocx-editor'
+    composer.getBoundingClientRect = () => rect(0, 400, 600, 500)
+    s.blocks.appendChild(composer)
+    textAt({ left: 0, top: 366, right: row.clip ? 600 : row.right, bottom: 382 })
+    const pet = overlayOn(s, rng)
+    await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+    pet.invalidate()
+    s.pump(0.2)
+    return {
+      s,
+      bodyLeft: () => {
+        const world = s.host.querySelector<HTMLElement>('.pet-world')!
+        const match = /translate\((-?[\d.]+)px/.exec(world.style.transform)
+        return Number(match?.[1] ?? 'NaN')
+      },
+    }
+  }
+
+  it('moves the sill off a row the transcript drew over it', async () => {
+    // The row ends at x 300, so the sill keeps the room to its right and the
+    // animal is placed there — half a body plus the ledge inset clear of the
+    // last glyph (the body is 34 wide at this size).
+    const trimmed = await paneWithRow({ right: 300, clip: false })
+    const beside = trimmed.bodyLeft()
+    expect(beside).toBeGreaterThan(300)
+    trimmed.s.host.remove()
+
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+
+    // The same row across the whole sill: there is nowhere on the sill to
+    // stand, so the ground handed to the animal is not the occupied span.
+    const full = await paneWithRow({ right: 600, clip: false })
+    const overFull = full.bodyLeft()
+    expect(overFull).toBeLessThan(beside)
+    // With no tab strip in this stand the whole sill is the last resort — the
+    // point is only that the trimmed sill is never silently widened back.
+    expect(overFull).toBeGreaterThan(0)
+  })
+
+  it('ignores text its own box clips away', async () => {
+    // A Meta in a narrow panel ends at x 120 while the glyph run its Range
+    // reports reaches 600. The rest is not on the screen, so it must not push
+    // the animal off ground a person can see: the sill keeps the room right of
+    // 120 and the animal is placed there.
+    const clipped = await paneWithRow({ right: 120, clip: true })
+    expect(clipped.bodyLeft()).toBeGreaterThan(120)
+    clipped.s.host.remove()
   })
 })

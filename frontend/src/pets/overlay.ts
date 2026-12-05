@@ -138,64 +138,161 @@ export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): Pet
   }
 }
 
-/** The spans of text drawn inside a band, in the host's own coordinates.
+/** A rectangle in viewport coordinates. */
+interface Box {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+const UNBOUNDED: Box = {
+  left: -Infinity,
+  right: Infinity,
+  top: -Infinity,
+  bottom: Infinity,
+}
+
+/** The box a text node is actually painted inside: the intersection of every
+ *  ancestor that clips its overflow.
  *
- * The band is the space the animal's body would occupy above a ledge, so this
- * answers exactly one question: may the animal stand here without painting
- * over a word? Only TEXT counts. A rule, a tint or a block's own padding is
- * furniture the animal may stand on, and the empty half of a block's edge is
- * precisely where it belongs.
- *
- * Measured by RANGE, not by element boxes: a block's rows are `display: block`
- * and span the full width, so their rectangles say "covered" all the way across
- * a pane whose last line is four characters long — and a rule written on those
- * boxes would take the entire transcript away from the animal (nocx-2aa9o).
- *
- * Read from the END of the tree backwards. Document order is vertical order, so
- * the rows a band can touch are the last ones, and the walk stops at the first
- * child that ends above the band. What it costs is the rows inside the band,
- * not the transcript: this runs on every sweep, while the pane scrolls. */
-function inkInBand(
-  root: Element,
-  band: { readonly top: number; readonly bottom: number },
-  origin: { readonly x: number; readonly y: number },
-): Span[] {
-  const spans: Span[] = []
-  const measure = (node: Text): void => {
-    if ((node.textContent ?? '').trim() === '') return
-    const range = document.createRange()
-    range.selectNodeContents(node)
-    for (const r of range.getClientRects()) {
-      const top = r.top - origin.y
-      const bottom = r.bottom - origin.y
-      if (r.width === 0 || r.height === 0) continue
-      if (bottom <= band.top || top >= band.bottom) continue
-      spans.push({ x0: r.left - origin.x, x1: r.right - origin.x })
+ *  A row can be clipped by the box that holds it — a Meta in a narrow panel
+ *  ends at x 153 while the glyph run its `Range` reports reaches x 246. That
+ *  part is not on the screen, so it is not something the animal can cover, and
+ *  leaving it in the account pushes the animal off ground a person can see
+ *  (nocx-2aa9o review). Memoised per element for the call: a sweep measures a
+ *  handful of rows, each climbing the same few ancestors. */
+function clipChain(el: Element | null, cache: Map<Element, Box>): Box {
+  if (el === null) return UNBOUNDED
+  const known = cache.get(el)
+  if (known !== undefined) return known
+  const outer = clipChain(el.parentElement, cache)
+  const style = getComputedStyle(el)
+  let box = outer
+  if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+    const r = el.getBoundingClientRect()
+    box = {
+      left: style.overflowX === 'visible' ? outer.left : Math.max(outer.left, r.left),
+      right: style.overflowX === 'visible' ? outer.right : Math.min(outer.right, r.right),
+      top: style.overflowY === 'visible' ? outer.top : Math.max(outer.top, r.top),
+      bottom: style.overflowY === 'visible' ? outer.bottom : Math.min(outer.bottom, r.bottom),
     }
   }
-  const collect = (el: Element): void => {
-    for (const node of el.childNodes) {
-      if (node.nodeType === Node.TEXT_NODE) measure(node as Text)
-    }
-    const kids = el.children
-    for (let i = kids.length - 1; i >= 0; i--) {
-      const kid = kids[i]
-      const r = kid.getBoundingClientRect()
+  cache.set(el, box)
+  return box
+}
+
+/** One measurement in flight: the band the animal's body would occupy above a
+ *  ledge, the host origin every rectangle is expressed against, the spans
+ *  found so far, and the clip boxes already worked out for this pass.
+ *
+ *  The band answers exactly one question: may the animal stand here without
+ *  painting over a word? Only TEXT counts. A rule, a tint or a block's own
+ *  padding is furniture the animal may stand on, and the empty half of a
+ *  block's edge is precisely where it belongs.
+ *
+ *  Measured by RANGE, not by element boxes: a block's rows are `display: block`
+ *  and span the full width, so their rectangles say "covered" all the way
+ *  across a pane whose last line is four characters long — and a rule written
+ *  on those boxes would take the entire transcript away from the animal
+ *  (nocx-2aa9o). */
+interface InkScan {
+  readonly band: { readonly top: number; readonly bottom: number }
+  readonly origin: { readonly x: number; readonly y: number }
+  readonly spans: Span[]
+  readonly clips: Map<Element, Box>
+}
+
+function measureText(node: Text, scan: InkScan): void {
+  if ((node.textContent ?? '').trim() === '') return
+  const clip = clipChain(node.parentElement, scan.clips)
+  const range = document.createRange()
+  range.selectNodeContents(node)
+  for (const r of range.getClientRects()) {
+    if (r.width === 0 || r.height === 0) continue
+    const left = Math.max(r.left, clip.left)
+    const right = Math.min(r.right, clip.right)
+    const top = Math.max(r.top, clip.top)
+    const bottom = Math.min(r.bottom, clip.bottom)
+    if (right <= left || bottom <= top) continue
+    if (bottom - scan.origin.y <= scan.band.top) continue
+    if (top - scan.origin.y >= scan.band.bottom) continue
+    scan.spans.push({ x0: left - scan.origin.x, x1: right - scan.origin.x })
+  }
+}
+
+/** The first child of `kids` that reaches below the band's top, by binary
+ *  search.
+ *
+ *  A container of FLOW children — a stack, a block, a row of chips — is painted
+ *  in document order, so "ends below the top of the band" is false for a run of
+ *  children and then true for the rest, which is what makes this a search
+ *  rather than a scan. It is the reason scrolling up a long transcript costs a
+ *  handful of rectangles instead of one per block below the ground: measured in
+ *  Chromium before this, 500 blocks below the band cost 500 rectangles per
+ *  ledge (nocx-2aa9o review). A zero-sized child reads as "above" here, which
+ *  starts the walk early and is never wrong, only cheaper by a row. */
+function firstReaching(
+  kids: HTMLCollection,
+  band: InkScan['band'],
+  origin: InkScan['origin'],
+): number {
+  let lo = 0
+  let hi = kids.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (kids[mid].getBoundingClientRect().bottom - origin.y > band.top) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
+/** Measure every row of `el` that falls inside the band. */
+function inkInRows(el: Element, scan: InkScan): void {
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) measureText(node as Text, scan)
+  }
+  const kids = el.children
+  for (let i = firstReaching(kids, scan.band, scan.origin); i < kids.length; i++) {
+    const kid = kids[i]
+    const r = kid.getBoundingClientRect()
+    if (r.top - scan.origin.y >= scan.band.bottom) break
+    if (r.width === 0 && r.height === 0) continue
+    if (r.bottom - scan.origin.y <= scan.band.top) continue
+    inkInRows(kid, scan)
+  }
+}
+
+/** What the terminal drew in the band above `el`.
+ *
+ *  Walked from the ledge UPWARDS, through the content painted before it: its
+ *  own preceding siblings, then their parent's, and so on. That is the whole
+ *  of what can be over the animal, and it costs the rows in the band — never
+ *  the rows below the band. The previous version swept the surface from its
+ *  end backwards, so scrolling up a 500-block transcript read 500 rectangles
+ *  per ledge to find the handful above the band (nocx-2aa9o review). */
+function inkAbove(el: Element, band: InkScan['band'], origin: InkScan['origin']): Span[] {
+  const scan: InkScan = { band, origin, spans: [], clips: new Map() }
+  for (let node: Element | null = el; node !== null; node = node.parentElement) {
+    for (let sib = node.previousElementSibling; sib !== null; sib = sib.previousElementSibling) {
+      const r = sib.getBoundingClientRect()
       if (r.width === 0 && r.height === 0) continue
-      // A container of FLOW children is painted in document order, so a
-      // child that ends above the band means every child before it does too —
-      // and the transcript is exactly such a container, which is what makes
-      // this walk cost the rows in the band rather than the number of commands
-      // ever run. The caller hands in a flow (see `_scopeOf`), never the shell,
-      // whose children are surfaces: a toast host near the top of the window
-      // comes after the pane in document order but is not above it.
-      if (r.bottom - origin.y <= band.top) return
+      // Siblings are painted in document order, so once one ends above the
+      // band every sibling before it does too.
+      if (r.bottom - origin.y <= band.top) break
       if (r.top - origin.y >= band.bottom) continue
-      collect(kid)
+      inkInRows(sib, scan)
     }
   }
-  collect(root)
-  return spans
+  return scan.spans
+}
+
+/** What the terminal drew inside `el`'s own band — the tab strip's rows, when
+ *  the animal stands under it. */
+function inkInside(el: Element, band: InkScan['band'], origin: InkScan['origin']): Span[] {
+  const scan: InkScan = { band, origin, spans: [], clips: new Map() }
+  inkInRows(el, scan)
+  return scan.spans
 }
 
 export interface PetOverlayOpts {
@@ -626,24 +723,14 @@ export class PetOverlay {
     return out
   }
 
-  /** The surface a ledge belongs to: the child of this overlay's host that
-   *  contains it. What is drawn above a ledge is drawn inside the same
-   *  surface — a pane, the tab strip — and reading only that surface is what
-   *  keeps a sweep reading the rows in the band instead of every block ever
-   *  run (nocx-2v80t.3.35). */
-  private _scopeOf(el: Element): Element {
-    let node: Element = el
-    while (node.parentElement !== null && node.parentElement !== this._blocks) {
-      node = node.parentElement
-    }
-    return node
-  }
-
   private _measure(): void {
     const host = this._host.getBoundingClientRect()
     this._hostLeft = host.left
     this._hostTop = host.top
     const candidates: LedgeCandidate[] = []
+    /** The shelf the animal may fall back to when the sill has no room: the
+     *  tab strip, whose own usable span the sweep works out below. */
+    let strip: { id: string; covered: readonly Span[] } | null = null
     this._standingOn = null
     for (const source of this._opts.ledges ?? DEFAULT_LEDGES) {
       for (const el of this._ledgesOf(source)) {
@@ -660,6 +747,8 @@ export class PetOverlay {
         // is worse than no identity at all.
         const id = `l:${(el.dataset.petLedge ??= String(++this._nextLedgeId))}`
         const edge = (source.edge === 'top' ? r.top : r.bottom) - host.top
+        const band = { top: edge - this._height, bottom: edge }
+        const origin = { x: host.left, y: host.top }
         const candidate: LedgeCandidate = {
           id,
           left: r.left - host.left,
@@ -667,12 +756,10 @@ export class PetOverlay {
           top: edge,
           // The body occupies the space ABOVE the edge; a ledge is stood
           // UNDER by the tab strip, whose own rows are then what is above.
-          covered: inkInBand(
-            source.edge === 'bottom' ? el : this._scopeOf(el),
-            { top: edge - this._height, bottom: edge },
-            { x: host.left, y: host.top },
-          ),
+          covered:
+            source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin),
         }
+        if (source.edge === 'bottom') strip = { id, covered: candidate.covered ?? [] }
         if (id === this._pet.ledgeId) {
           this._standingOn = { id, el, source, covered: candidate.covered ?? [] }
         }
@@ -710,25 +797,35 @@ export class PetOverlay {
     }
     const floorY = Math.max(0, floorCandidateY)
     // The floor is ground too, so it carries the same promise: the animal
-    // stands where its body covers nothing the terminal drew. A transcript
-    // that fills the width leaves no such place, and then the animal keeps
-    // the floor it had — somewhere to be beats a promise nobody can keep.
-    const floor: Ledge = {
-      id: 'floor',
+    // stands where its body covers nothing the terminal drew. What is over the
+    // sill is the TRANSCRIPT — the row this bug is about sits in that band,
+    // one scroller above the composer — so the band is read from what is
+    // painted before the sill's own surface, never from the composer's own
+    // content (nocx-2aa9o review).
+    const sill: Ledge = {
+      id: FLOOR_ID,
       x0: 8 + halfBody,
       x1: Math.max(8 + halfBody, host.width - 8 - halfBody),
       y: floorY,
     }
-    this._floor =
-      clearSpan(
-        floor,
-        inkInBand(
-          composer ?? this._blocks,
-          { top: floor.y - this._height, bottom: floor.y },
-          { x: host.left, y: host.top },
-        ),
-        halfBody + DEFAULT_TERRAIN.inset,
-      ) ?? floor
+    const origin = { x: host.left, y: host.top }
+    const sillBand = { top: sill.y - this._height, bottom: sill.y }
+    // Measured INSIDE the pane: the transcript's last row is what sits over
+    // the sill, and it lives in the scrollback above the composer rather than
+    // in the composer itself — reading the composer's own content was the
+    // reported miss (nocx-2aa9o review). The composer is below the band, so
+    // its own rows never count.
+    const clear = clearSpan(
+      sill,
+      inkInside(this._blocks, sillBand, origin),
+      halfBody + DEFAULT_TERRAIN.inset,
+    )
+    // No clear part at all: the sill would put the animal on top of the row.
+    // The shelf above the transcript is then the place to be — a person reads
+    // the row, and the animal stays visible on the tab strip — instead of
+    // `?? floor` handing back the occupied span.
+    const shelf = strip === null ? null : (this._terrain.find((l) => l.id === strip.id) ?? null)
+    this._floor = clear ?? (shelf === null ? null : { ...shelf, id: FLOOR_ID }) ?? sill
     this._stale = false
   }
 

@@ -45,7 +45,7 @@
  * it freezes (in the block's own body). Ctrl+C is the end of the command, and
  * every wait is on a row the command printed — never on a duration.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
@@ -460,7 +460,7 @@ agentTest.describe('a running command nested in a turn', () => {
   agentTest.beforeAll(async () => {
     fake = new FakeOpenAI()
     await fake.start()
-    const root = mkdtempSync(path.join(tmpdir(), 'nocx-header-column-turn-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'nh-'))
     backend = new VaultBackend(readStand().server, { root })
     endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
   })
@@ -468,6 +468,128 @@ agentTest.describe('a running command nested in a turn', () => {
   agentTest.afterAll(async () => {
     backend?.stop()
     await fake?.stop()
+  })
+
+  agentTest('keeps the pinned Ask legible over its nested SSH command', async ({ page }) => {
+    agentTest.setTimeout(240_000)
+    const remoteHome = realpathSync(mkdtempSync(path.join(tmpdir(), 'nr-')))
+    const sshd = await startSshd({ home: remoteHome, cwd: remoteHome })
+    try {
+      const sshDir = path.join(backend.isolatedHome, '.ssh')
+      mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+      const knownHosts = path.join(sshDir, 'known_hosts')
+      writeFileSync(knownHosts, `${sshd.knownHosts}\n`, { flag: 'a' })
+      await bindEndpoint(page, endpoint)
+      await page.goto('/')
+      await appReadyForInput(page)
+      await ensureAssistantVault(page, endpoint, `vault-pass-${agentNonce}`)
+      await page.locator(AGENT_TITLE).first().click()
+      await configureAssistant(page)
+
+      const profileName = `Header over SSH ${++agentRun}`
+      await rpc(page, endpoint, 'profiles.create', {
+        type: 'ssh',
+        name: profileName,
+        options: { host: sshd.host, port: sshd.port, user: sshd.user, keyPath: sshd.userKey },
+      })
+      await recordHostMethod(page, endpoint, hostKeyFingerprint(sshd.knownHosts), 'script')
+      await page.keyboard.press('Control+Shift+P')
+      const search = page.locator('.quick-connect__search input')
+      await expect(search).toBeVisible()
+      await search.fill(profileName)
+      await expect(page.locator('.quick-connect__item', { hasText: profileName })).toBeVisible()
+      await page.keyboard.press('Enter')
+      await expect(
+        page.getByRole('tab', { selected: true }).filter({ hasText: profileName }),
+      ).toBeVisible({ timeout: 45_000 })
+      await promptReady(page)
+      await expect(
+        page.locator('.pane.active').getByRole('status', { name: 'Checking this shell…' }),
+      ).toHaveCount(0, { timeout: 30_000 })
+
+      fake.setScript({ chunks: ['Remote agent ready.'] })
+      const confirm = `${AGENT_CONFIRM} ${agentRun}`
+      await askFromPrompt(page, confirm)
+      await completed(page, confirm)
+
+      const question = 'Show the output from the remote command'
+      const marker = 'NESTED-SSH-OUTPUT'
+      const command = `printf '${marker}\\n'`
+      fake.setScript({
+        chunks: [],
+        toolCalls: [{ name: 'session.run', id: 'call_ssh', arguments: { command } }],
+      })
+      fake.setScript({
+        chunks: [
+          Array.from({ length: 28 }, (_, i) => `Remote output detail ${i + 1}.`).join('\n\n'),
+        ],
+      })
+      await askFromPrompt(page, question)
+      await completed(page, question)
+      const turn = page.locator('.pane.active .cmd-block[data-block-kind="ask"]').filter({
+        has: page.locator('.cmd-header-text', { hasText: question }),
+      })
+      const nested = turn.locator('.cmd-block[data-block-kind="command"]')
+      await expect(nested.locator('.cmd-output')).toContainText(marker)
+      await expect(nested.locator('.ui-prompt-context [data-part="host"]')).toBeVisible()
+
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 900, height: 640 },
+      ]) {
+        await agentTest.step(`${viewport.width}x${viewport.height}`, async () => {
+          await page.setViewportSize(viewport)
+          const paint = await turn.evaluate((ask) => {
+            const area = ask.closest<HTMLElement>('.scrollback-area')!
+            const askHeader = ask.querySelector(':scope > .cmd-header')!
+            const question = askHeader.querySelector('.cmd-header-text')!
+            const commandHeader = ask.querySelector(
+              '.cmd-block[data-block-kind="command"] > .cmd-header',
+            )!
+            const host = commandHeader.querySelector('.ui-prompt-context [data-part="host"]')!
+            const textBox = (element: Element): DOMRect => {
+              const range = document.createRange()
+              range.selectNodeContents(element)
+              return range.getBoundingClientRect()
+            }
+            const midpoint = (box: DOMRect): number => (box.top + box.bottom) / 2
+            const viewportTop = area.getBoundingClientRect().top
+            area.scrollTop += ask.getBoundingClientRect().top - viewportTop
+            const before = textBox(host)
+            const commandVisibleBefore = commandHeader.contains(
+              document.elementFromPoint((before.left + before.right) / 2, midpoint(before)),
+            )
+
+            // Scroll the SSH host label through the pinned question, then
+            // inspect which header actually owns a point on both text rows.
+            area.scrollTop += midpoint(before) - midpoint(textBox(question))
+            const questionBox = textBox(question)
+            const hostBox = textBox(host)
+            const left = Math.max(questionBox.left, hostBox.left)
+            const right = Math.min(questionBox.right, hostBox.right)
+            const top = Math.max(questionBox.top, hostBox.top)
+            const bottom = Math.min(questionBox.bottom, hostBox.bottom)
+            return {
+              commandVisibleBefore,
+              pinned: Math.abs(askHeader.getBoundingClientRect().top - viewportTop) <= 1,
+              textRowsIntersect: right - left > 1 && bottom - top > 1,
+              askPaintsInFront: askHeader.contains(
+                document.elementFromPoint((left + right) / 2, (top + bottom) / 2),
+              ),
+            }
+          })
+          expect.soft(paint).toEqual({
+            commandVisibleBefore: true,
+            pinned: true,
+            textRowsIntersect: true,
+            askPaintsInFront: true,
+          })
+        })
+      }
+    } finally {
+      sshd.proc.kill('SIGTERM')
+      rmSync(remoteHome, { recursive: true, force: true })
+    }
   })
 
   agentTest('aligns and inspects a nested CMD', async ({ page }, testInfo) => {

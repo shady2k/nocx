@@ -20,6 +20,9 @@ type fakePaneIntentSource struct {
 	mu     sync.Mutex
 	calls  []intentCall
 	result proto.IntentResult
+	// err is what Intent answers instead of a result, for the calls that fail
+	// after the input fence is already open.
+	err error
 	// epoch is what AccessEpoch answers, standing in for the helper's
 	// session.snapshot (nocx-zg3k3.3.1).
 	epoch uint64
@@ -29,7 +32,7 @@ func (f *fakePaneIntentSource) Intent(_ context.Context, sessionID string, p pro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, intentCall{sessionID: sessionID, params: p})
-	return f.result, nil
+	return f.result, f.err
 }
 
 func (f *fakePaneIntentSource) AccessEpoch(_ context.Context, _ string) (uint64, error) {

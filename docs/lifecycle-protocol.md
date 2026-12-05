@@ -270,6 +270,33 @@ The lane can return to an already confirmed prompt if its reservation still
 holds that prompt and no intervening input or lifecycle fact invalidated it.
 Otherwise admission waits for an authenticated shell fact.
 
+**Input admission and the fence.** A renderer's input is admitted against the
+lane's confirmed prompt, and the transport opens a fence around the handoff
+(`beginSessionInput` → `Kernel.BeginInput`): the lane counts the write as
+unresolved until the answer to one question arrives — could this write have
+reached the shell. A write that may have landed (`executed`, `failed_partial`,
+`delivery_unknown`, `in_progress`, or any failure of the intent call itself,
+including a cancelled context) invalidates the confirmed prompt; only `refused`,
+and `cancelled` with zero bytes written, leave it standing. The uncertain answer
+is deliberately the invalidating one: `CommitBy` is checked before the payload
+reaches the writer, so a write already begun can land after the deadline, and no
+proof of absence is available. The lane then recovers by itself — the next
+authenticated `prompt_ready` that finds no fence open confirms the prompt again —
+which is why the fence is released on every branch rather than only on a
+conclusive verdict: a fence left open never reopens admission, and every later
+withdrawal then waits for a shell fact that cannot arrive.
+
+**Which input paths the fence covers.** It covers the renderer's input paths
+that reach the transport: raw data frames, `session.intent`, and the Stop path
+that writes the interrupt byte. Two app-side writers do not pass through it, and
+are named here rather than half-guarded with a second seam:
+`internal/app/panetyping.go` (`paneInput.Accept` → `EnqueueWrite`) and
+`internal/app/session_keys.go` (`session.keys` → helper `Intent`). Each writes
+into a pane from inside the app, where there is no connection-scoped lane to
+fence; what they can race is the window that already exists between an
+authenticated `prompt_ready` and the first byte, not the withdrawal above, which
+is a renderer claim about a submission it has not queued.
+
 **Shell-originated (start).** Both origins are legitimate, because an
 authenticated `start` is exactly as attributable as an authenticated `complete`:
 

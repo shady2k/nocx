@@ -162,11 +162,15 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		Payload:     p.Payload,
 		Framing:     p.Framing,
 	})
-	if settle != nil && err == nil {
-		switch result.State {
-		case "executed", "failed_partial", "refused", "cancelled":
-			settle(result.BytesWritten > 0 || result.State == "failed_partial")
-		}
+	// THE FENCE CLOSES ON EVERY BRANCH, EXACTLY ONCE (review ALX-2982 item 1).
+	// Leaving it open leaks the counter: `promptConfirmed` then reads the fence
+	// on every later `prompt_ready`, admission never reopens, and the next Stop
+	// of an unsent attempt waits for a shell fact that cannot arrive — the
+	// ALX-2927 hang, back for the rest of the tab's life. So the one question
+	// asked here is "could this intent have put a byte in the shell", and the
+	// only conclusive "no" is the runtime's own word for it.
+	if settle != nil {
+		settle(intentMayHaveWritten(result, err))
 	}
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprintf("session.intent: %v", err)})
@@ -194,4 +198,32 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	_ = h.r.TryResult(req.ID, raw)
+}
+
+// intentMayHaveWritten answers the input fence's one question.
+//
+// `settle(true)` is the answer for a byte that may have reached the shell, and
+// it costs only the confirmation of the prompt this intent was admitted on: the
+// next authenticated `prompt_ready` confirms it again, so the fence is
+// self-healing rather than something a caller must prove safe. `settle(false)`
+// is therefore reserved for the two answers that say nothing was written —
+// `refused`, and `cancelled` with no bytes. An error is uncertain by
+// construction: the helper may have taken the payload before the deadline or
+// the connection failed, and `CommitBy` is checked before the payload reaches
+// the writer (commitIntent → writeStart → runWriter → proc.Write), so a write
+// already begun can land after it.
+func intentMayHaveWritten(result proto.IntentResult, err error) bool {
+	if err != nil {
+		return true
+	}
+	switch result.State {
+	case "refused":
+		return false
+	case "cancelled":
+		return result.BytesWritten > 0
+	default:
+		// executed, failed_partial, delivery_unknown, in_progress, and any
+		// spelling this protocol does not know are all "may have written".
+		return true
+	}
 }

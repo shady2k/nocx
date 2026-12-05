@@ -608,7 +608,11 @@ func (k *Kernel) AbandonUnsentAttempt(id AttemptID, allowRestore bool) bool {
 }
 
 // BeginInput fences prompt reuse while an admitted write is unresolved.
-// A write that may have reached the shell invalidates the previous prompt.
+// A write that may have reached the shell invalidates the previous prompt, and
+// the caller MUST settle the fence on every branch: a fence left open never
+// reopens admission, because kernel.go's prompt_ready handler confirms nothing
+// while one is pending. docs/lifecycle-protocol.md §7 names the renderer paths
+// the fence covers and the two app-side writers it does not.
 func (k *Kernel) BeginInput(lane LaneID) func(bool) {
 	k.mu.Lock()
 	ls := k.lanes[lane]

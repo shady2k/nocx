@@ -83,8 +83,9 @@ func TestHelperArtifactsCarryThePinnedThirdPartyNotices(t *testing.T) {
 	// this lookup safe rather than guarded a second time here.
 	local := localHelperArtifactDir + "/nocx-helper-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
 	bin := filepath.Join(t.TempDir(), "nocx-helper")
-	if err := os.WriteFile(bin, decompressHelperArtifact(t, paths[local]), 0o700); err != nil { // #nosec G306 -- the test runs this binary from its private temp directory
-		t.Fatalf("write %s: %v", bin, err)
+	writeErr := os.WriteFile(bin, decompressHelperArtifact(t, paths[local]), 0o700) // #nosec G306 -- the test runs this binary from its private temp directory
+	if writeErr != nil {
+		t.Fatalf("write %s: %v", bin, writeErr)
 	}
 	cmd := exec.Command(bin, "--licenses") // #nosec G204 -- the binary is the artifact this test decompressed into its own temp dir
 	out, err := cmd.Output()

@@ -8,8 +8,41 @@ import { datedNightlyTags, releaseKeys, verifyFile } from './publish-nightly.mjs
 
 export const indexFile = 'darwin-helper-index.json'
 const storeTag = 'darwin-helper-store'
+// GitHub permits 1,000 assets per release. Leave room for both checkpoints
+// on the first release and rotate blob uploads before reaching the limit.
+const blobLimit = 950
 const digest = /^[a-f0-9]{64}$/
 const markerPattern = /^index-(\d{12})-[a-f0-9]{64}\.json$/
+const blobPattern = /^helper-[a-f0-9]{64}$/
+
+function shardTag(number) {
+  return number === 0 ? storeTag : storeTag + '-' + String(number).padStart(6, '0')
+}
+
+function locateAssets(io, services) {
+  const locations = new Map()
+  const counts = []
+  const markers = []
+  for (const [number, service] of services.entries()) {
+    const { tag_name: tag, id } = service
+    if (tag !== shardTag(number) || !service.prerelease || service.draft) {
+      throw new Error('ambiguous Darwin helper service releases')
+    }
+    counts[number] = 0
+    for (const { name } of io.assets(id)) {
+      if (number === 0 && markerPattern.test(name)) {
+        markers.push(name)
+      } else if (blobPattern.test(name) && !locations.has(name)) {
+        locations.set(name, tag)
+        counts[number] += 1
+      } else {
+        throw new Error(`${tag}: unexpected or duplicate Darwin helper asset ${name}`)
+      }
+    }
+  }
+  markers.sort()
+  return { locations, counts, markers }
+}
 
 export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -99,10 +132,9 @@ export function encodeIndex(previous, records) {
 
 export function loadHelperStore(io, { initialize, sha }) {
   const releases = io.releases()
-  const services = releases.filter(({ tag_name }) => tag_name === storeTag)
-  if (services.length > 1 || services.some(({ prerelease, draft }) => !prerelease || draft)) {
-    throw new Error('ambiguous Darwin helper service release')
-  }
+  const services = releases
+    .filter(({ tag_name }) => tag_name === storeTag || tag_name.startsWith(storeTag + '-'))
+    .sort((a, b) => a.tag_name.localeCompare(b.tag_name))
   const [latest, ...older] = datedNightlyTags(releases)
   if (!latest) throw new Error('Darwin helper storage requires a published dated Nightly')
   const { provenance, bytes } = io.provenance(latest.tag_name)
@@ -127,16 +159,22 @@ export function loadHelperStore(io, { initialize, sha }) {
         throw new Error('an older dated Nightly records an initialized Darwin helper store')
       }
     }
-    return { digest: null, records: new Map(), assets: new Set(), restore: () => undefined }
+    return {
+      digest: null,
+      records: new Map(),
+      locations: new Map(),
+      counts: [],
+      markers: [],
+      restore: () => undefined,
+    }
   }
-  if (initialize || services.length !== 1 || matches.length !== 1) {
+  if (initialize || !services.length || matches.length !== 1) {
     throw new Error(
       'missing or ambiguous Darwin helper index and service release (check initialization)',
     )
   }
   const [entry] = matches
-  const assets = new Set(io.assets(services[0].id).map(({ name }) => name))
-  const markers = [...assets].filter((name) => markerPattern.test(name)).sort()
+  const { locations, counts, markers } = locateAssets(io, services)
   const expectedMarker = marker(latest.tag_name, bytes)
   const checkpoint = markers.at(-1)
   if (
@@ -151,22 +189,30 @@ export function loadHelperStore(io, { initialize, sha }) {
   }
   const { records } = parseIndex(index)
   for (const record of records.values()) {
-    if (!assets.has(blobName(record)))
+    if (!locations.has(blobName(record)))
       throw new Error(`${helperKey(record)}: stored Darwin helper is missing`)
   }
   return {
     digest: sha256(index),
     records,
-    assets,
+    locations,
+    counts,
+    markers,
     restore(key) {
       const record = records.get(helperKey(key))
-      if (record)
-        return { record, signed: verifyBlob(record, io.download(storeTag, blobName(record))) }
+      if (record) {
+        const name = blobName(record)
+        return { record, signed: verifyBlob(record, io.download(locations.get(name), name)) }
+      }
     },
   }
 }
 
-export function stageHelperStore(io, previous, { index, signedInventory, sha, tag, blob, write }) {
+export function stageHelperStore(
+  io,
+  previous,
+  { index, signedInventory, sha, tag, blob, write, shardLimit = blobLimit },
+) {
   const next = parseIndex(index)
   if (next.parent !== previous.digest)
     throw new Error('Darwin helper index changed during the build')
@@ -176,19 +222,37 @@ export function stageHelperStore(io, previous, { index, signedInventory, sha, ta
     const name = blobName(record)
     payloads.set(name, verifyBlob(record, payloads.get(name) ?? blob(name)))
   }
-  if (!write) return
-  if (previous.digest === null) io.initialize(sha)
-  const assets = new Set(previous.assets)
-  for (const record of additions) {
-    const name = blobName(record)
-    if (!assets.has(name)) {
-      io.upload(name, payloads.get(name))
-      assets.add(name)
-    }
-    verifyBlob(record, io.download(storeTag, name))
-  }
   const name = marker(tag, signedInventory)
-  io.upload(name, signedInventory)
+  const current = previous.markers.at(-1)
+  if (current && name.slice(0, 19) <= current.slice(0, 19)) {
+    throw new Error('Darwin helper checkpoint must advance the dated Nightly')
+  }
+  if (!write) return
+  // Only discard checkpoints older than the authenticated current Nightly.
+  // Keep that checkpoint until the next dated release has actually committed.
+  for (const old of previous.markers.slice(0, -1)) io.removeCheckpoint(old)
+  let shard = Math.max(0, previous.counts.length - 1)
+  let used = previous.counts[shard] ?? 0
+  if (previous.digest === null) io.initialize(sha, shardTag(0))
+  const locations = new Map(previous.locations)
+  for (const record of additions) {
+    const blobAsset = blobName(record)
+    if (!locations.has(blobAsset)) {
+      if (used >= shardLimit) {
+        shard += 1
+        const nextTag = shardTag(shard)
+        if (io.storeTagExists(nextTag)) throw new Error(`${nextTag}: service tag has no release`)
+        io.initialize(sha, nextTag)
+        used = 0
+      }
+      const target = shardTag(shard)
+      io.upload(blobAsset, payloads.get(blobAsset), target)
+      locations.set(blobAsset, target)
+      used += 1
+    }
+    verifyBlob(record, io.download(locations.get(blobAsset), blobAsset))
+  }
+  io.upload(name, signedInventory, storeTag)
   if (!io.download(storeTag, name).equals(signedInventory)) {
     throw new Error('uploaded Darwin helper checkpoint differs from signed Nightly inventory')
   }
@@ -221,8 +285,8 @@ export function githubHelperStore(work) {
   return {
     releases: () => list('releases'),
     assets: (id) => list(`releases/${id}/assets`),
-    storeTagExists: () =>
-      get(`git/matching-refs/tags/${storeTag}`).some(({ ref }) => ref === `refs/tags/${storeTag}`),
+    storeTagExists: (tag = storeTag) =>
+      get(`git/matching-refs/tags/${tag}`).some(({ ref }) => ref === `refs/tags/${tag}`),
     tagCommit,
     ancestor,
     onMain: (sha) => ancestor(sha, 'main'),
@@ -235,11 +299,11 @@ export function githubHelperStore(work) {
         provenance: verifyFile(work, 'nightly.json', releaseKeys('internal/update/keyring.go')),
       }
     },
-    initialize(sha) {
+    initialize(sha, tag) {
       gh([
         'release',
         'create',
-        storeTag,
+        tag,
         '--prerelease',
         '--latest=false',
         '--target',
@@ -250,11 +314,14 @@ export function githubHelperStore(work) {
         'Content-addressed signed Darwin helpers for Nightly.',
       ])
     },
-    upload(name, bytes) {
+    upload(name, bytes, tag) {
       const path = join(work, 'upload', name)
       mkdirSync(join(work, 'upload'), { recursive: true })
       writeFileSync(path, bytes)
-      gh(['release', 'upload', storeTag, path])
+      gh(['release', 'upload', tag, path])
+    },
+    removeCheckpoint(name) {
+      gh(['release', 'delete-asset', storeTag, name, '--yes'])
     },
   }
 }

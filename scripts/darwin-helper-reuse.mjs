@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { lookupHash, platformOfArtifact } from './helper-hashes.mjs'
+import { verifyReleaseAsset } from './publish-nightly.mjs'
 import {
   blobName,
   encodeIndex,
@@ -77,6 +78,59 @@ function command(tool, args) {
   return execFileSync(tool, args, { maxBuffer: 128 * 1024 * 1024 })
 }
 
+function verifyDarwinFile(verifier, certificate, platform, path) {
+  if (command('lipo', ['-archs', path]).toString().trim() !== platforms[platform]) {
+    throw new Error(path + ': unexpected Mach-O architecture')
+  }
+  command(verifier, ['-certificate-sha1', certificate, path])
+}
+
+function verifyShippedHelpers(variant, provenance, path, version) {
+  const certificate = process.env.SIGN_IDENTITY
+  if (!/^[0-9A-F]{40}$/.test(certificate)) throw new Error('missing Darwin helper signing identity')
+  const records = JSON.parse(readFileSync(provenance, 'utf8'))
+  const work = mkdtempSync(join(tmpdir(), 'nocx-verify-shipped-'))
+  try {
+    const verifier = join(work, 'check-helper-signature')
+    command('go', ['build', '-o', verifier, './cmd/check-helper-signature'])
+    for (const [platform, arch] of Object.entries(platforms)) {
+      const key = variant + '/' + platform
+      const record = records[key]
+      if (
+        record?.variant !== variant ||
+        record.platform !== platform ||
+        record.certificate !== certificate
+      )
+        throw new Error(key + ': missing or invalid signing provenance')
+      let file
+      if (variant === 'local') {
+        file = join(work, 'nocx-helper-' + platform)
+        const archive = execFileSync(
+          '/usr/bin/arch',
+          ['-' + arch, join(path, 'Contents/MacOS/nocx-server'), '--build-info'],
+          {
+            env: { ...process.env, NOCX_BUILD_INFO_LOCAL_HELPER: '1' },
+            maxBuffer: 128 * 1024 * 1024,
+            timeout: 30000,
+          },
+        )
+        if (archive[0] !== 0x1f || archive[1] !== 0x8b)
+          throw new Error(key + ': packaged nocx-server did not return an embedded local helper')
+        const bytes = verifyBlob(record, gunzipSync(archive))
+        writeFileSync(file, bytes, { mode: 0o700 })
+      } else {
+        const name = 'nocx-helper-' + version + '-' + platform
+        verifyReleaseAsset(path, name, { sha256: record.signed, size: record.size })
+        file = join(path, name)
+      }
+      verifyDarwinFile(verifier, certificate, platform, file)
+      console.log(platform + ' ' + record.signed)
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
 function signDarwinHelpers() {
   const certificate = process.env.SIGN_IDENTITY
   if (!/^[0-9A-F]{40}$/.test(certificate)) throw new Error('missing Darwin helper signing identity')
@@ -134,10 +188,7 @@ function signDarwinHelpers() {
         },
         verify(bytes) {
           writeFileSync(bin, bytes, { mode: 0o700 })
-          if (command('lipo', ['-archs', bin]).toString().trim() !== platforms[platform]) {
-            throw new Error(variant + '/' + platform + ': unexpected Mach-O architecture')
-          }
-          process.stdout.write(command(verifier, ['-certificate-sha1', certificate, bin]))
+          verifyDarwinFile(verifier, certificate, platform, bin)
         },
       })
       writeFileSync(gz, gzipSync(result.signed, { level: 9 }))
@@ -171,7 +222,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const [before, after] = args.slice(1).map((file) => JSON.parse(readFileSync(file, 'utf8')))
       for (const helper of sameSignedHashes(before, after))
         console.log(`${helper} ${before[helper].signed}`)
-    } else throw new Error('usage: darwin-helper-reuse.mjs [compare <first.json> <second.json>]')
+    } else if (args.length === 3 && args[0] === 'verify-local') {
+      verifyShippedHelpers('local', args[1], args[2])
+    } else if (args.length === 4 && args[0] === 'verify-deploy') {
+      verifyShippedHelpers('deploy', args[1], args[2], args[3])
+    } else
+      throw new Error(
+        'expected compare <first.json> <second.json>, verify-local <provenance> <app>, or verify-deploy <provenance> <dir> <version>',
+      )
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1

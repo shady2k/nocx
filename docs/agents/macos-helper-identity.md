@@ -49,15 +49,20 @@ and the producing commit. For each unsigned SHA-256, variant, Darwin platform
 and certificate fingerprint, the index records the exact signed SHA-256 and
 size. The read-only signing job validates the dated tag and commit on `main`,
 checks the authenticated index, and reads known bytes from the
-`darwin-helper-store` service prerelease. It then verifies the restored hash,
+`darwin-helper-store` service prerelease or a numbered continuation such as
+`darwin-helper-store-000001`. It then verifies the restored hash,
 architecture, certificate, signature and plist.
 
 Nightly's existing publication job writes the service prerelease. It checks
 that the signed candidate index extends the previous index, uploads new
 content-addressed blobs and verifies their downloaded bytes. It writes the
-inventory checkpoint before publishing the dated Nightly. The dated release
-commits the index, including when the moving alias or its proof later fails.
-The service release and its blobs are outside dated Nightly cleanup. Actions
+inventory checkpoint before publishing the dated Nightly. Only the checkpoint
+for the authenticated latest dated Nightly and its immediate predecessor can
+remain after a publish. When the existing blob release has 950 blobs, the next
+blob starts a numbered prerelease. This leaves room for checkpoints within
+[GitHub's 1,000-asset limit](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
+The dated release commits the index, including when the moving alias or its
+proof later fails. All service releases are outside dated Nightly cleanup. Actions
 artifacts transfer candidates within a run. The application update manifest
 still carries the signed deployable hashes.
 
@@ -67,8 +72,16 @@ Nightlies and confirm that neither the service tag nor any index has ever been
 published. A dry run rehearses this check without creating a release. A
 missing blob for a known key, a surviving service tag without its release,
 or a service checkpoint unmatched by the newest dated Nightly halts the build.
-Such a state requires recovery from the original signed inventory and exact
-blobs. Keep the first completed run and its dated tag in the release record
+Once initialized, an interruption before checkpoint upload leaves the last
+published index authoritative. A retry can reuse already uploaded blobs when
+their exact hashes match the new candidate. If checkpoint upload succeeded before
+the dated publication, complete the original dated release with its original signed
+manifest, inventory, index and release files. Before completing it, match the
+staged checkpoint byte for byte to that run's signed `nightly.json`, verify the
+inventory signature and every declared file, and confirm the exact tag and
+commit from the run. If the dated release already exists, verify it against the
+checkpoint. Preserve an unmatched newest checkpoint for investigation. Keep the
+first completed run and its dated tag in the release record
 outside these assets. If both the service history and dated history disappear,
 that record distinguishes total loss from first initialization.
 
@@ -108,8 +121,13 @@ NOCX_DARWIN_FIXTURE_A="$fixtures_a" NOCX_DARWIN_FIXTURE_B="$fixtures_b" \
 ```
 
 This run prints the four actual signed SHA-256 values. Its release and pruning
-operations are isolated fixtures. Pair the result with the release workflow's
-embedding and publication hash checks before accepting a Nightly.
+operations are isolated fixtures. The macOS release job extracts the updater ZIP
+with `ditto` and reads one local helper from each architecture of its packaged
+`nocx-server` using the filesystem-free `--build-info` diagnostic. It checks
+each helper's signature, architecture, plist and signed SHA-256. The signing
+job uses the publication asset check for the staged deploy pair and verifies
+their signatures before upload. Nightly checks the final deploy assets against
+the signed manifest again at publication.
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable

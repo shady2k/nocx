@@ -29,6 +29,18 @@ const MODULE = /(?<![$\w])[\w.-]+(?:\/[\w.-]+)+\.mjs\b/g
 
 const referenced = (text) => [...text.matchAll(MODULE)].map((match) => match[0])
 
+test('Darwin publication checks the packaged server and staged deploy files', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'release-build.yml'), 'utf8')
+  assert.match(
+    workflow,
+    /name: Stage the signed helper binaries for publication[\s\S]*?verify-deploy darwin-helper-provenance\.json dist "\$VERSION"[\s\S]*?name: helper-binaries\n\s+path: dist\/nocx-helper-/,
+  )
+  assert.match(
+    workflow,
+    /ditto -x -k "dist\/\$\{base\}\.zip" "\$probe"[\s\S]*?verify-local[\s\S]*?darwin-helper-provenance\.json "\$probe\/nocx\.app"[\s\S]*?sort "\$probe\/local-hashes\.txt" > embedded-local-hashes\.txt/,
+  )
+})
+
 test('CI cancels running checks only on pull requests', () => {
   const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
   assert.match(
@@ -449,7 +461,8 @@ test('the signing job signs both helper directories, not only the local one', ()
     script,
     /command\('codesign', \['--force', '--sign', certificate, '-i', 'dev\.nocx\.helper', bin\]\)/,
   )
-  assert.match(script, /command\(verifier, \['-certificate-sha1', certificate, bin\]\)/)
+  assert.match(script, /verifyDarwinFile\(verifier, certificate, platform, bin\)/)
+  assert.match(script, /command\(verifier, \['-certificate-sha1', certificate, path\]\)/)
   assert.match(job, /permissions:\n {6}contents: read\n {4}env:/)
   assert.doesNotMatch(job, /actions: (read|write)/)
   assert.match(job, /name: darwin-helper-store-candidate/)

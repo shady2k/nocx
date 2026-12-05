@@ -450,6 +450,9 @@ jobs:
               echo "::error::dist holds no darwin/${arch} helper"; exit 1; }
           done
 
+      - name: Verify the staged Darwin deploy helpers
+        run: node scripts/darwin-helper-reuse.mjs verify-deploy darwin-helper-provenance.json dist "$VERSION"
+
       - uses: actions/upload-artifact@v7
         with:
           name: helper-artifacts-signed
@@ -627,6 +630,12 @@ jobs:
         with:
           name: helper-artifacts-signed
           path: internal/helper/deploy/artifacts/bin
+
+      - name: Download the signed Darwin helper provenance
+        uses: actions/download-artifact@v8
+        with:
+          name: helper-signed-hashes
+          path: hashes/signed
 
       # AND THE LOCAL VARIANT, into the second directory //go:embed reads. It
       # comes from the same job for the same reason the four above do, and it is
@@ -1113,6 +1122,16 @@ jobs:
           got="$(codesign -d -r- "$probe/nocx.app/Contents/MacOS/nocx-server" 2>/dev/null)"
           [ "$got" = "$(cat build/darwin/requirement.txt)" ] || {
             echo "::error::the packaged coordinator's requirement is not the committed one: $got"; exit 1; }
+          # The two Darwin rows consumed by sign must come from the packed
+          # server. Running each architecture asks the production embed for
+          # exactly the helper that slice will install.
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+          node scripts/darwin-helper-reuse.mjs verify-local \
+            hashes/signed/darwin-helper-provenance.json "$probe/nocx.app" | tee "$probe/local-hashes.txt"
+          sed '/^darwin-/d' embedded-local-hashes.txt >> "$probe/local-hashes.txt"
+          sort "$probe/local-hashes.txt" > embedded-local-hashes.txt
           rm -rf "$probe"
 
       - name: Refuse packaged darwin identity, About or updater drift

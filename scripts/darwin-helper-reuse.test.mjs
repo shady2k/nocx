@@ -132,6 +132,7 @@ function releaseFixture() {
   const sha = 'a'.repeat(40)
   const baseline = 'v0.9.3-nightly.202612050800'
   const assets = new Map()
+  const shards = new Map([['darwin-helper-store', assets]])
   const history = new Map()
   const releases = []
   let hasServiceTag = false
@@ -159,32 +160,40 @@ function releaseFixture() {
   dated(baseline)
   const io = {
     releases: () => releases,
-    assets: () => [...assets.keys()].map((name) => ({ name })),
+    assets: (id) => [...shards.get(id).keys()].map((name) => ({ name })),
     provenance: (tag) => history.get(tag),
     tagCommit: () => sha,
     onMain: () => true,
     ancestor: () => true,
-    storeTagExists: () => hasServiceTag,
+    storeTagExists: (tag = 'darwin-helper-store') => tag === 'darwin-helper-store' && hasServiceTag,
     download(tag, name) {
-      const bytes = tag === 'darwin-helper-store' ? assets.get(name) : history.get(tag)?.index
+      const bytes = shards.has(tag) ? shards.get(tag).get(name) : history.get(tag)?.index
       if (!bytes) throw new Error('missing fixture asset ' + name)
       return bytes
     },
-    initialize() {
+    initialize(_sha, tag = 'darwin-helper-store') {
       writes += 1
-      hasServiceTag = true
-      releases.push({ tag_name: 'darwin-helper-store', prerelease: true, draft: false, id: 99 })
+      if (tag === 'darwin-helper-store') hasServiceTag = true
+      else shards.set(tag, new Map())
+      releases.push({ tag_name: tag, prerelease: true, draft: false, id: tag })
     },
-    upload(name, bytes) {
-      assert.ok(!assets.has(name), 'publishing replaces a store asset')
+    upload(name, bytes, tag = 'darwin-helper-store') {
+      const target = shards.get(tag)
+      assert.ok(!target.has(name), 'publishing replaces a store asset')
       writes += 1
-      assets.set(name, bytes)
+      target.set(name, bytes)
+    },
+    removeCheckpoint(name) {
+      assert.match(name, /^index-/)
+      assert.ok(assets.delete(name))
+      writes += 1
     },
   }
   return {
     io,
     sha,
     assets,
+    shards,
     releases,
     dated,
     writes: () => writes,
@@ -199,6 +208,69 @@ test('initialization is explicit and a prior service tag cannot bootstrap again'
   f.io.storeTagExists = () => true
   assert.throws(() => f.state(true), /check initialization/)
   assert.equal(f.writes(), 0)
+})
+
+test('the store bounds checkpoints, rolls over and resumes the original interrupted release', () => {
+  const f = releaseFixture()
+  const second = Buffer.from('second signed helper')
+  const nextRecord = {
+    ...record,
+    unsigned: sha256(Buffer.from('changed source')),
+    signed: sha256(second),
+    size: second.length,
+  }
+  function stage(hour, additions, { publish = true, initial = false } = {}) {
+    const tag = 'v0.9.3-nightly.20261205' + hour
+    const previous = f.state(initial)
+    const index = encodeIndex(previous, additions)
+    const signedInventory = Buffer.from(
+      JSON.stringify({
+        schema: 1,
+        tag,
+        sha: f.sha,
+        runId: '12',
+        runAttempt: '1',
+        artifacts: [{ name: indexFile, sha256: sha256(index), size: index.length }],
+      }),
+    )
+    stageHelperStore(f.io, previous, {
+      index,
+      signedInventory,
+      sha: f.sha,
+      tag,
+      write: true,
+      shardLimit: 1,
+      blob: (name) => (name === blobName(record) ? signed : second),
+    })
+    if (publish) f.dated(tag, index)
+    return { tag, index }
+  }
+  stage('0900', [record], { initial: true })
+  stage('1000', [record])
+  stage('1100', [record])
+  assert.equal(f.assets.size, 3, 'one blob and the two newest checkpoints')
+  assert.equal(f.shards.size, 1, 'unchanged Nightlies need no new blob storage')
+
+  const upload = f.io.upload
+  f.io.upload = (name, bytes, tag) => {
+    if (name.startsWith('index-')) throw new Error('interrupted before checkpoint')
+    upload(name, bytes, tag)
+  }
+  assert.throws(() => stage('1200', [nextRecord]), /interrupted before checkpoint/)
+  assert.deepEqual(f.state().restore(record).signed, signed)
+  assert.equal(f.state().restore(nextRecord), undefined)
+  f.io.upload = upload
+  const pending = stage('1200', [nextRecord], { publish: false })
+  assert.equal(f.assets.size, 3)
+  assert.equal(f.shards.size, 2, 'one new blob rolls over before filling the release')
+  assert.throws(() => f.state(), /checkpoint disagree/)
+  assert.throws(() => stage('1300', [record]), /checkpoint disagree/)
+  f.dated(pending.tag, pending.index)
+  assert.deepEqual(f.state().restore(record).signed, signed)
+  assert.deepEqual(f.state().restore(nextRecord).signed, second)
+  stage('1300', [nextRecord])
+  assert.equal(f.assets.size, 3)
+  assert.equal(f.shards.size, 2)
 })
 
 function exerciseRetention({ rows, changedUnsigned, sign, verify }) {
@@ -284,6 +356,54 @@ function exerciseRetention({ rows, changedUnsigned, sign, verify }) {
 
 const helperVariants = ['deploy', 'local']
 const helperPlatforms = ['darwin-amd64', 'darwin-arm64']
+
+test(
+  'native packaged server proves helper bytes and rejects an older amd64 slice',
+  { skip: !process.env.NOCX_DARWIN_PACKAGE_CURRENT },
+  (t) => {
+    assert.equal(process.platform, 'darwin')
+    const work = mkdtempSync(join(tmpdir(), 'nocx-packaged-helpers-'))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
+    const provenance = process.env.NOCX_DARWIN_PACKAGE_PROVENANCE
+    const records = JSON.parse(readFileSync(provenance, 'utf8'))
+    const run = (mode, ...args) =>
+      execFileSync(
+        process.execPath,
+        ['scripts/darwin-helper-reuse.mjs', mode, provenance, ...args],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      ).trim()
+    const unpack = (archive, name) => {
+      const dir = join(work, name)
+      execFileSync('ditto', ['-x', '-k', archive, dir])
+      return join(dir, 'nocx.app')
+    }
+    const current = unpack(process.env.NOCX_DARWIN_PACKAGE_CURRENT, 'current')
+    const older = unpack(process.env.NOCX_DARWIN_PACKAGE_OLDER, 'older')
+    const expected = (variant) =>
+      helperPlatforms.map((platform) => platform + ' ' + records[variant + '/' + platform].signed)
+    for (const platform of helperPlatforms) {
+      const archive = readFileSync(
+        'internal/helper/deploy/artifacts/bin/local/nocx-helper-' + platform + '.gz',
+      )
+      assert.equal(sha256(gunzipSync(archive)), records['local/' + platform].signed)
+    }
+    const local = run('verify-local', current)
+    const deploy = run('verify-deploy', process.env.NOCX_DARWIN_PACKAGE_DEPLOY, '0.0.0')
+    assert.deepEqual(local.split('\n'), expected('local'))
+    assert.deepEqual(deploy.split('\n'), expected('deploy'))
+    assert.throws(
+      () => run('verify-local', older),
+      (error) =>
+        /local\/darwin-amd64\/.*: stored signed SHA-256 or size does not match/.test(error.stderr),
+    )
+    t.diagnostic('local from packaged server:\n' + local)
+    t.diagnostic('deploy assets staged for publication:\n' + deploy)
+    t.diagnostic('packaged server with a stale amd64 slice rejected with current checkout hashes')
+  },
+)
 
 test('A to B and back uses the original four byte pairs after dated A is pruned', () => {
   exerciseRetention({

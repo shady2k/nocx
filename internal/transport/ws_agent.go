@@ -1577,9 +1577,21 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	streamErr = err
 	if err != nil {
 		reason, sentence := classifyAskFailure(err, rc.model)
-		h.log.Warn("agent ask: the run failed",
+		var diagnostic any = err
+		var screeningErr *assistant.EgressScreeningError
+		if errors.As(err, &screeningErr) {
+			// Screening can wrap errors from secret resolution. Record only
+			// the Vault reason that is safe to share for diagnosis.
+			diagnostic = "egress screening failed"
+			if data := reasonForError(screeningErr); data != nil {
+				diagnostic = data.Reason
+			} else if errors.Is(screeningErr, vault.ErrSecretNotFound) {
+				diagnostic = "vault-secret-not-found"
+			}
+		}
+		log.From(log.WithLogger(ctx, h.log)).Warn("agent ask: the run failed",
 			"run", rc.runID, "reason", string(reason), "sentence", sentence,
-			"error", err, "callPath", log.CallPath(0))
+			"error", diagnostic, "callPath", log.CallPath(0))
 		emitStreamEnded()
 		state := content.RunFailed
 		if errors.Is(err, agentharness.ErrCancelled) {
@@ -2755,26 +2767,21 @@ func classifyAskFailure(err error, _ string) (content.TerminationReason, string)
 	if errors.As(err, &declined) {
 		return content.TermAgentDeclined, "the person declined to send the result to the model"
 	}
-	// Cause 1c: the egress gate could not inspect a tool result, so the
-	// policy withheld it and failed the run closed. This arm follows the
-	// tool-failure arm because both happen after execution, but it must name
-	// the screening failure rather than expose eino's wrapper. The sealed
-	// vault case is checked by its sentinel, not by error text, so only that
-	// repair sends the person to unlock the vault.
-	//
-	// The credential path stopped needing this arm when nocx-k41yv gave
-	// resolution a stance: an Operation read raises the unlock and WAITS, so
-	// a sealed vault never reaches this classifier from there. The egress
-	// gate is not on that seam yet (nocx-1mf3v.2 puts it there), and even
-	// once it is, a headless backend with no renderer to ask still answers
-	// ErrVaultSealed — so this arm keeps its sentinel rather than assuming
-	// the prompt is always reachable.
+	// Cause 1c: the egress gate withheld the result after the tool ran.
+	// The Vault normally waits for unlock while screening the held result
+	// (ADR-0032). A sealed error can still reach this fallback when the
+	// prompt is unavailable or the Vault is sealed again during a read.
 	var screeningErr *assistant.EgressScreeningError
 	if errors.As(err, &screeningErr) {
-		if errors.Is(err, vault.ErrVaultSealed) {
+		if errors.Is(screeningErr, vault.ErrVaultSealed) {
 			return content.TermFailed, "the vault is sealed. Unlock it in Settings → Vault, then ask again."
 		}
-		return content.TermFailed, "nocx could not check the tool result for secrets, so it was not sent to the agent. Unlock the vault and ask again."
+		const withheld = "nocx could not check the tool result for secrets, so it was not sent to the agent."
+		var providerErr *vault.ProviderError
+		if errors.As(screeningErr, &providerErr) && providerErr.Provider == vault.ProviderSystem && providerErr.Reason == vault.ReasonExcluded {
+			return content.TermFailed, withheld + " This build cannot read a Vault entry stored in the system keychain. Check Settings → Vault."
+		}
+		return content.TermFailed, withheld
 	}
 
 	// Cause 2: the model produced a tool call the engine cannot act on — a

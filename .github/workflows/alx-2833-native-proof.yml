@@ -1,0 +1,100 @@
+# ALX-2833 — a probe run on the stock team macOS runner.
+#
+# PROBE-ONLY, and it lives on a `ci-probe/` branch: it exists to answer whether
+# the hosted macOS runner can automate the two scenarios ALX-2833 asks about on
+# the revision the signed nightly v0.9.3-nightly.202612050245 was built from
+# (758d0804913a4ae9651ea61ecbc6d1ff64e5d5d2). It is deleted with the branch.
+#
+# WHAT IT PROVES, and what it cannot. The job drives the headless stand
+# (cmd/nocx-server plus vite) in both Playwright projects, which is the only
+# automated path on a hosted macOS VM — a runner is granted no scripted
+# Accessibility permission, so the signed `.app`'s Wails window cannot be
+# clicked (nightly.yml's prove-macos records the same limit). Playwright's
+# WebKit is the closest engine to WKWebView and is run beside Chromium so the
+# comparison is explicit rather than assumed.
+#
+# The setup envelope is ci-mac's, step for step: the same runner image, Go and
+# Node versions, the pinned Zig the stand's helper build needs, the zsh login
+# shell, and e2e/run-headless-macos.sh, which owns the disposable $HOME and
+# proves it stayed untouched.
+
+name: ALX-2833 native macOS proof
+
+on:
+  push:
+    branches: ['ci-probe/alx-2833-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      # The stand builds the helper artifacts with `make helpers-this-machine`,
+      # which compiles through the Zig version third_party/libghostty-vt pins.
+      # Same values ci-mac uses.
+      - name: Install the pinned Zig (the stand's helper build needs it)
+        run: |
+          set -eux
+          case "$(uname -m)" in
+            arm64)  zig_arch=aarch64; zig_sha=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489 ;;
+            x86_64) zig_arch=x86_64;  zig_sha=0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7 ;;
+            *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+          esac
+          url="https://ziglang.org/download/0.16.0/zig-${zig_arch}-macos-0.16.0.tar.xz"
+          curl -fsSL "$url" -o /tmp/zig.tar.xz
+          echo "${zig_sha}  /tmp/zig.tar.xz" | shasum -a 256 -c -
+          tar -xJf /tmp/zig.tar.xz -C "$RUNNER_TEMP"
+          printf 'ZIG=%s\n' "$RUNNER_TEMP/zig-${zig_arch}-macos-0.16.0/zig" >> "$GITHUB_ENV"
+
+      - name: Set the macOS runner login shell for e2e
+        run: sudo chsh -s /bin/zsh "$USER"
+
+      - name: Install dependencies and both browsers
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          (cd frontend && npm ci --prefer-offline --no-audit --no-fund)
+          npx playwright install chromium webkit
+
+      # Stop of an already-running ssh command (nocx-qwbyz / PR #959), the
+      # ssh block's header column (nocx-4y82c.1.13), and the ALX-2833 probe's
+      # own wide/narrow header-readability measurement, in that order: an
+      # earlier file's failure does not stop a later one, so each result stands
+      # on its own.
+      - name: e2e (macOS, ALX-2833 scenarios)
+        run: |
+          e2e/run-headless-macos.sh \
+            e2e/ssh-stop.spec.ts \
+            e2e/block-header-column.spec.ts \
+            e2e/alx-2833-header-readability.spec.ts \
+            --reporter=line
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: alx-2833-macos-proof
+          path: |
+            alx2833-artifacts/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 14

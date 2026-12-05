@@ -1307,11 +1307,20 @@ func TestALateAdoptionCannotReplaceTheShellAPaneAlreadyShows(t *testing.T) {
 		t.Fatalf("a refused adoption still published: %+v", got)
 	}
 
-	// AND A PANE A NEWER OPEN HAS BOUND IS NOT THE READOPT'S EITHER.
+	// AND A PANE A NEWER OPEN HAS BOUND IS NOT THE READOPT'S EITHER, even when
+	// the generation the capture saw is still the pane's: an open that has
+	// bound the pane and not yet shown a shell is in the middle of showing one,
+	// and a durable row's re-adoption would take the pane away from it.
 	bound := d.PaneGeneration("pane-1")
 	d.Bind("pane-1", "conn-a")
-	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-a", bound); ok {
+	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-b", bound); ok {
 		t.Fatal("a readopt bound over an open that had taken the pane")
+	}
+	if d.AdoptPlainSession("pane-1", "session-b", "instance-1", "", bound) {
+		t.Fatal("a readopt adopted over an open that had taken the pane")
+	}
+	if d.MarkTransportUnverified("pane-1", "session-b", "instance-1", bound) {
+		t.Fatal("an unverified note took a pane an open had bound")
 	}
 }
 

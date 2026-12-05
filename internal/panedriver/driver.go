@@ -652,16 +652,17 @@ func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured 
 	}
 	d.mu.Lock()
 	b := d.panes[paneID]
-	switch {
-	case b == nil:
+	if b == nil {
 		if captured != 0 {
 			d.mu.Unlock()
 			return 0, false
 		}
-	case b.generation != captured:
-		d.mu.Unlock()
-		return 0, false
-	case b.sessionID != "" && b.sessionID != sessionID:
+	} else if b.sessionID != sessionID || b.generation != captured {
+		// A PANE AN OPEN HAS BOUND AND NOT YET ADOPTED A SHELL IS THE OPEN'S
+		// (b.sessionID is empty): it is being opened right now, and a re-adoption
+		// of a durable row would take the pane away from the shell that open is
+		// about to show. Only the pane that already shows THIS session is the
+		// re-adoption's to republish.
 		d.mu.Unlock()
 		return 0, false
 	}
@@ -816,7 +817,7 @@ func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason 
 		b = &binding{paneID: paneID}
 		b.ctx, b.cancel = context.WithCancel(context.Background())
 		d.panes[paneID] = b
-	} else if b.generation != captured || (b.sessionID != "" && b.sessionID != sessionID) {
+	} else if b.sessionID != sessionID || b.generation != captured {
 		d.mu.Unlock()
 		return false
 	}
@@ -863,15 +864,13 @@ func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, c
 		b.ctx, b.cancel = context.WithCancel(context.Background())
 		d.panes[paneID] = b
 	} else {
-		if b.generation != captured || (b.sessionID != "" && b.sessionID != sessionID) {
+		if b.sessionID != sessionID || b.generation != captured {
 			d.mu.Unlock()
 			return false
 		}
-		if b.sessionID == sessionID {
-			if c := d.conns[b.connectionID]; c != nil && c.transport.State != "" && c.transport.State != "unknown" {
-				d.mu.Unlock()
-				return false
-			}
+		if c := d.conns[b.connectionID]; c != nil && c.transport.State != "" && c.transport.State != "unknown" {
+			d.mu.Unlock()
+			return false
 		}
 	}
 	c := d.rebindProcessLocked(b, unverifiedConnectionID(sessionID),

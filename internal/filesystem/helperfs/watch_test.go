@@ -332,7 +332,21 @@ func TestProviderWatchIdIsNotAPath(t *testing.T) {
 	// because the root's own digest covers its children. Changing a file in the
 	// ROOT must not reach the sub watch.
 	f.write(t, "one.txt", "changed")
-	waittest.WaitFor(t, "both watches to poll", func() bool { return f.peers[0].clock.tick() > 0 })
+	clock := f.peers[0].clock
+	waitForBoth := func() bool {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		return len(clock.waiters) == 2
+	}
+	waittest.WaitFor(t, "both watches to arm their polls", waitForBoth)
+	clock.tick()
+	waittest.WaitFor(t, "both watches to finish their polls", waitForBoth)
+	// A completed poll has written its notification, but the client read pump
+	// may not have delivered it yet. A response on the same connection is a
+	// barrier after those writes and their synchronous notification callbacks.
+	if _, err := f.provider.List(testContext(t), f.root, filesystem.Page{Limit: 1}); err != nil {
+		t.Fatalf("list after watches polled: %v", err)
+	}
 	select {
 	case <-first.Events():
 	case <-time.After(5 * time.Second):

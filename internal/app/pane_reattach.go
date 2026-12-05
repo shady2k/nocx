@@ -334,7 +334,7 @@ func (r *paneShellReattacher) bindPaneConnection(ctx context.Context, cfg sessio
 	// THE SAME FENCE THE RESTART PATH USES (nocx-btsii): this re-adoption is
 	// asynchronous too, and a pane a new open has bound since the capture is
 	// not this attempt's to name.
-	ctx = withReadoptFence(ctx, restoredFrom, string(sess.ID()))
+	ctx = withReadoptFence(ctx, readoptFence{lifetime: restoredFrom, sessionID: string(sess.ID()), done: sess.Done()})
 	target, err := sshTargetFor(ctx, r.opener.resolveTarget, carrier.f.host, carrier.f.opts...)
 	if err != nil {
 		return err

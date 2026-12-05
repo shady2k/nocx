@@ -146,12 +146,9 @@ type PaneConnectionAttempt struct {
 // plain shells end"). Zero is a real answer: a pane whose connection carries
 // only helper-owned work ends nothing a person was using.
 //
-// ReopensPane is NOT on the wire: it is the composition root's copy of the
-// driver's answer to what the press IS, and the decide belongs there
-// (panedriver.Reconnect). A press either claims the connection's transport or
-// runs the pane's own open again; the transport routes it and decides nothing,
-// so a second reading of the same question cannot disagree with the button the
-// person was shown.
+// ReopensPane is internal routing. It sends pane-local actions, including
+// recovery of a readopted shell's binding, to the pane driver. Other presses
+// claim the connection's transport through its supervisor.
 type PaneConnectionReconnect struct {
 	EndsShells  int  `json:"endsShells"`
 	ReopensPane bool `json:"-"`
@@ -175,10 +172,7 @@ type paneRecord struct {
 	// The RPC refuses unless an offer stands, and it is the SAME value the
 	// renderer was told, so the button and the call cannot disagree.
 	offer bool
-	// reopen is what the standing offer's press does: the pane's own open run
-	// again rather than a claim on the connection's transport. Like offer, it is
-	// the value the person was shown, taken from the observation that offered
-	// the button.
+	// reopen routes the standing offer to the driver for a pane-local action.
 	reopen bool
 	// connectionID is the connection the newest observation named, kept so a
 	// press answered after the frame can say which connection it acted on.
@@ -555,13 +549,17 @@ func (s *WSServer) recordReadoptedPane(hosted HostedSessionOpen) {
 // generation resolved during startup readopt, before a client attaches (or
 // onto an already-attached pane record if a client raced ahead during a
 // post-unlock retry pass).
-func (s *WSServer) NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64) {
+func (s *WSServer) NoteReadoptedPaneSSH(paneID string, sid session.ID, target ssh.DialTarget, generation uint64) {
 	if s == nil || paneID == "" {
 		return
 	}
 	targetCopy := target
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
+	observation := s.paneConnections[paneID]
+	if observation.Generation != generation || observation.SessionID != string(sid) {
+		return
+	}
 	fillParams := func(p *openParams) {
 		if p.Kind == "" {
 			p.Kind = "ssh"
@@ -587,6 +585,9 @@ func (s *WSServer) NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, ge
 		}
 	}
 	if rec := s.paneRecords[paneID]; rec != nil {
+		if rec.hostedShell != nil && rec.hostedShell.Session != sid {
+			return
+		}
 		rec.sshTarget = &targetCopy
 		if generation != 0 {
 			rec.bindingGeneration = generation

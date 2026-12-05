@@ -386,7 +386,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["state", "attempt", "stateMs"],
-          "description": "A connection whose transport ended while somebody still held it. The next attempt starts here.",
+          "description": "A held transport is reconnecting, or the backend is restoring a surviving shell’s connection binding.",
           "properties": {
             "state": {
               "type": "string",
@@ -407,14 +407,14 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["state", "cause", "stateMs"],
-          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Nothing retries from here; no-channel is the one a person's own press continues, because the host granted no session channel and there is no shell to claim (design \u00a75.2).",
+          "description": "The connection stopped where a person is needed. host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel, readopt-bind. Nothing retries from here; no-channel is the one a person's own press continues, because the host granted no session channel and there is no shell to claim (design \u00a75.2). readopt-bind leaves the surviving shell running and offers to restore its binding.",
           "properties": {
             "state": {
               "type": "string",
               "const": "failed"
             },
             "cause": {
-              "description": "host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.",
+              "description": "host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel, readopt-bind. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again. readopt-bind means the connection could not be verified for an already registered shell.",
               "type": "string",
               "enum": [
                 "host-key-changed",
@@ -422,7 +422,8 @@
                 "no-auth-method",
                 "plain-only",
                 "profile-gone",
-                "no-channel"
+                "no-channel",
+                "readopt-bind"
               ]
             },
             "stateMs": {

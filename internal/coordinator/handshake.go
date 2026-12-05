@@ -279,7 +279,9 @@ import "context"
 // served 71: the version is a boundary a peer agrees on, not a log of how many
 // edits a branch made, and a peer compiled from this branch speaks 71 while an
 // older one is refused as incompatible, exactly as any other bump.
-const ProtocolVersion = 72
+// Version 73 adds the readopt-bind failure to pane.connection, so a live
+// restored shell has an actionable connection header if recovery expires.
+const ProtocolVersion = 73
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

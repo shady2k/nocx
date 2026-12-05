@@ -1233,24 +1233,6 @@ func (rp *readoptPass) readopt(
 		taken = open
 		return open, nil
 	})
-	if err == nil && adopted && cfg.Kind == session.KindRemote && cfg.Remote != nil {
-		if binder, ok := rp.local.(interface {
-			readoptSSHConnection(context.Context, session.Config, session.Session, func(ssh.DialTarget, uint64)) error
-		}); ok {
-			var onBound func(ssh.DialTarget, uint64)
-			if recorder, ok := rp.adopter.(interface {
-				NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64)
-			}); ok {
-				onBound = func(target ssh.DialTarget, generation uint64) {
-					recorder.NoteReadoptedPaneSSH(cfg.PaneID, target, generation)
-				}
-			}
-			if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession, onBound); bindErr != nil {
-				nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
-					"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
-			}
-		}
-	}
 	// THE PANE'S CONNECTION FACT IS RESTORED ON BOTH SSH ARMS (nocx-btsii),
 	// and the DAEMON'S LAUNCH RECORD decides which arm this is: a plain launch
 	// is the person's own ssh process, which this coordinator never dialled and
@@ -1282,25 +1264,17 @@ func (rp *readoptPass) readopt(
 			}
 		default:
 			if binder, ok := rp.local.(interface {
-				readoptSSHConnection(context.Context, session.Config, session.Session, uint64, func(ssh.DialTarget, uint64)) error
+				restoreReadoptedSSH(context.Context, session.Config, session.Session, uint64, func(ssh.DialTarget, uint64))
 			}); ok {
 				var onBound func(ssh.DialTarget, uint64)
 				if recorder, ok := rp.adopter.(interface {
-					NoteReadoptedPaneSSH(paneID string, target ssh.DialTarget, generation uint64)
+					NoteReadoptedPaneSSH(paneID string, sid session.ID, target ssh.DialTarget, generation uint64)
 				}); ok {
 					onBound = func(target ssh.DialTarget, generation uint64) {
-						recorder.NoteReadoptedPaneSSH(cfg.PaneID, target, generation)
+						recorder.NoteReadoptedPaneSSH(cfg.PaneID, adoptedSession.ID(), target, generation)
 					}
 				}
-				if bindErr := binder.readoptSSHConnection(ctx, cfg, adoptedSession, restoredFrom, onBound); bindErr != nil && !errors.Is(bindErr, errPaneMovedOn) {
-					nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
-						"session_id", p.SessionID, "pane_id", p.PaneID, "error", bindErr)
-					// NO AUTHORITATIVE FACT COULD BE RESTORED, so the honest
-					// one is published instead: the shell is alive and its
-					// transport is not confirmed. The driver refuses this where
-					// the pane already holds a newer fact.
-					rp.markTransportUnverified(cfg.PaneID, adoptedSession, restoredFrom)
-				}
+				binder.restoreReadoptedSSH(ctx, cfg, adoptedSession, restoredFrom, onBound)
 			}
 		}
 	}
@@ -1359,6 +1333,35 @@ func (rp *readoptPass) markTransportUnverified(paneID string, sess session.Sessi
 	}
 }
 
+// restoreReadoptedSSH binds a registered session before startup completes when
+// possible. If the binding cannot be verified, the driver keeps recovering the
+// same shell within its own lifetime after this startup attempt ends.
+func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session.Config, sess session.Session, captured uint64, onBound func(ssh.DialTarget, uint64)) {
+	driver := o.paneConnections()
+	if driver == nil || cfg.PaneID == "" {
+		return
+	}
+	prepared, preparedOK := ctx.Value(openSSHTargetKey{}).(openSSHTarget)
+	rebind := func(ctx context.Context, lifetime uint64) error {
+		// An in-process reattach can carry the target of this exact shell.
+		// Keep it through recovery when the request context has ended.
+		if preparedOK {
+			ctx = withOpenSSHTarget(ctx, prepared.host, prepared.target)
+		}
+		err := o.readoptSSHConnection(ctx, cfg, sess, lifetime, onBound)
+		if err != nil && !errors.Is(err, errPaneMovedOn) {
+			nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
+				"session_id", sess.ID(), "pane_id", cfg.PaneID, "error", err)
+		}
+		return err
+	}
+	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := rebind(attempt, captured); err != nil && !errors.Is(err, errPaneMovedOn) {
+		driver.RecoverReadoptTransport(cfg.PaneID, string(sess.ID()), string(sess.Identity().InstanceID), captured, sess.Done(), rebind)
+	}
+}
+
 // readoptSSHConnection restores the same pane binding as an ordinary open.
 // Binding is deliberately after adoption: a failure to name the connection
 // may refuse panels, but must never cost the shell that survived the restart.
@@ -1369,7 +1372,9 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if cfg.Remote == nil {
 		return errors.New("re-adopted ssh pane carries no destination")
 	}
-	ctx = withReadoptFence(ctx, captured, string(sess.ID()))
+	ctx = withReadoptFence(ctx, readoptFence{
+		lifetime: captured, sessionID: string(sess.ID()), requireFact: true, done: sess.Done(),
+	})
 	target, err := o.resolvePaneTarget(ctx, cfg)
 	if err != nil {
 		return err
@@ -1385,7 +1390,6 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if onBound != nil {
 		onBound(target, binding.generation)
 	}
-	o.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(sess.ID()), string(sess.Identity().InstanceID), binding.generation)
 	return nil
 }
 

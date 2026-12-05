@@ -581,7 +581,6 @@ func TestPaneConnectionReplayedOnAttachAfterStartupReadopt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ReadoptHostedSession: %v", err)
 	}
-	ws.NoteReadoptedPaneSSH(paneID, ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: "vm-agents.example", User: "dev", Port: 22}}, 7)
 
 	// Publish two observations BEFORE any WebSocket client connects.
 	opening := paneConnectionStates()["opening"]
@@ -599,6 +598,7 @@ func TestPaneConnectionReplayedOnAttachAfterStartupReadopt(t *testing.T) {
 	connected.InstanceID = string(sess.Identity().InstanceID)
 	connected.Helper = PaneConnectionHelper{State: "serving", Action: "none"}
 	ws.PublishPaneConnection(connected)
+	ws.NoteReadoptedPaneSSH(paneID, sid, ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: "vm-agents.example", User: "dev", Port: 22}}, 7)
 
 	// Now a fresh frontend connects and attaches to the readopted session.
 	conn := connectWS(t, ws)

@@ -32,7 +32,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/transport/control"
 )
@@ -299,21 +298,6 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 	}
 
 	lease := s.newRunLease(sid, cfg)
-	if sess, ok := lease.sess.(session.Session); ok {
-		lease.protected = sessionProtectedForeground{
-			ctx:  ctx,
-			s:    s,
-			sid:  sid,
-			sess: sess,
-			exactAttempt: func() (lifecycle.AttemptID, bool) {
-				// THE LEASE ANSWERS, NOT THE BROKER (ALX-2836): the parked
-				// ending tears the request→attempt bridge down before it runs
-				// the ladder, so the lease's pinned attempt is the only naming
-				// that survives the withdrawal.
-				return lease.boundAttempt(s.broker)
-			},
-		}
-	}
 	kind.BeforeDeliver = func(requestID string) {
 		s.broker.registerRunLease(requestID, lease)
 	}
@@ -387,30 +371,15 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 		if requestID != "" {
 			s.broker.withdrawParked(requestID, err)
 		}
-		// The two branches below cannot both match, and saying so is the point
-		// of this comment. RunLeaseError is minted in exactly one place, under
-		// `reason != ""` (run_lease.go); the pre-execution case requires
-		// firedReason == "". So the order is NOT load-bearing and nothing here
-		// guards against one swallowing the other. Pre-execution is written
-		// first only because it returns, so a reader asking "what happens when
-		// nothing started" meets it before an enrichment that cannot apply.
+		// The lease retains any accepted attempt after broker withdrawal.
 		cancelledBeforeExecution := errors.Is(err, context.Canceled) ||
 			errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, ErrRequestTimedOut)
 		lease.mu.Lock()
 		firedReason := lease.firedReason
 		lease.mu.Unlock()
-		if cancelledBeforeExecution && firedReason == "" {
-			_, started := s.broker.runAttemptForLease(lease)
-			if !started {
-				return nil, fmt.Errorf("run: %w", errRunSubmissionExpired)
-			}
-		}
-		var leaseErr *assistant.RunLeaseError
-		if errors.As(err, &leaseErr) {
-			if attempt, ok := s.broker.runAttemptForLease(lease); ok {
-				leaseErr.EntryID = attempt
-			}
+		if cancelledBeforeExecution && firedReason == "" && lease.boundAttempt() == "" {
+			return nil, fmt.Errorf("run: %w", errRunSubmissionExpired)
 		}
 		return nil, fmt.Errorf("run: %w", err)
 	}
@@ -481,39 +450,42 @@ func withLeaseBounds(body json.RawMessage, cfg RunLeaseConfig, asked time.Durati
 // SAME wall clock, which has been running since the first submission. "stop"
 // ends it through the one parked-run ending, and the run reports the stop
 // (content.TermAgentDeclined) rather than a timeout, because a timeout is
-// not what happened.
+// not what happened. A run id whose park ended before the answer arrived
+// answers with that ending's verdict instead, because the model is asking
+// about a command that may still be running.
 func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision assistant.RunDecision) (json.RawMessage, error) {
 	if s.broker == nil {
 		return nil, errors.New("run: no renderer request broker is wired")
 	}
 	switch decision {
-	case assistant.RunStop:
-		leaseErr, outcome, ok := s.endParkedRun(runID, content.TermAgentDeclined)
-		if !ok {
-			return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
-		}
-		// A STOP IS NOT AN OUTCOME, IT IS A DECISION (ALX-2836). The model's
-		// choice ends nocx's interest in this run, and the ladder runs; but
-		// "ended" is only true when the execution this run owned was ended
-		// or was already gone. An unreconciled write, an unavailable signal
-		// or a stop that never named an execution at all leaves the command
-		// running, and reporting it as ended is the sentence the model then
-		// acts on by starting the next command into a busy terminal.
-		if !stopConfirmed(outcome, leaseErr.StopTargetKnown, leaseErr.StopAlreadyEnded) {
-			leaseErr.StopUnconfirmed = true
-			leaseErr.StopOutcome = string(outcome)
-		}
-		return nil, fmt.Errorf("run: %w", leaseErr)
-	case assistant.RunKeepWaiting:
+	case assistant.RunStop, assistant.RunKeepWaiting:
 	default:
 		return nil, fmt.Errorf("run: %q is not a decision about a waiting command", string(decision))
 	}
-
-	asked := assistant.RunQuietBoundFromContext(ctx)
-	p, cfg, clamped, parkC, ok := s.resumeParkedRun(runID, asked)
+	// ONE ANSWER, read in ONE step: the live park, or the ending recorded for
+	// it when the ceiling fired while the model was still deciding. Either way
+	// the verdict is the Stop policy's answer about the lease's original
+	// attempt, computed as the authenticated facts stand when the model asks —
+	// an attempt that has since completed reads as already ended, while one
+	// still open, or whose lifecycle nocx lost, reads as not stopped. Neither
+	// sentence claims a delivery, because no signal was ever sent. Reading the
+	// live set and the ended set separately is what let an answer arriving in
+	// the instant between them answer "nothing is waiting here", which the
+	// kernel repeats as "the command finished or was stopped" (ALX-2920).
+	p, expired, ok := s.parkedRuns.takeAnswer(runID)
 	if !ok {
 		return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
 	}
+	if expired != nil {
+		leaseErr, _ := expired.lease.stopError(expired.reason, context.Canceled)
+		return nil, leaseErr
+	}
+	if decision == assistant.RunStop {
+		return nil, fmt.Errorf("run: %w", s.endParkedRun(p, content.TermAgentDeclined))
+	}
+
+	asked := assistant.RunQuietBoundFromContext(ctx)
+	cfg, clamped, parkC := s.resumeParkedRun(p, asked)
 	var body json.RawMessage
 	err := p.lease.superviseResume(ctx, func(ctx context.Context) error {
 		return s.broker.ResumeParked(ctx, runID, &body, parkC)
@@ -532,12 +504,6 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 		// Same race as in RequestRun: a park recorded in the instant a bound
 		// fired leaves a pending request nobody would withdraw.
 		s.broker.withdrawParked(runID, err)
-		var leaseErr *assistant.RunLeaseError
-		if errors.As(err, &leaseErr) {
-			if attempt, ok := s.broker.runAttemptForLease(p.lease); ok {
-				leaseErr.EntryID = attempt
-			}
-		}
 		s.broker.unregisterRunLease(p.lease)
 		return nil, fmt.Errorf("run: %w", err)
 	}

@@ -79,12 +79,19 @@ func (s *orderLifecycleSSHSpawner) SpawnSSH(ctx context.Context, req helpersessi
 
 func (s *orderLifecycleSSHSpawner) theShell(t *testing.T, index int) *shellSide {
 	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.shells) <= index {
-		t.Fatalf("%d lifecycle shells were spawned, want one at index %d", len(s.shells), index)
-	}
-	return s.shells[index]
+	// The scripted spawner records the request before this fixture publishes
+	// the carrier. Wait for the carrier that will receive the lifecycle frame.
+	var shell *shellSide
+	waittest.WaitFor(t, "the lifecycle shell to publish its carrier", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if len(s.shells) <= index {
+			return false
+		}
+		shell = s.shells[index]
+		return true
+	})
+	return shell
 }
 
 type orderLifecycleProcess struct {
@@ -216,9 +223,6 @@ func TestAnOrderedCandidateIsBoundBeforeItsFirstFrameProvesIt(t *testing.T) {
 		answered <- answer{opened: opened, err: err}
 	}()
 
-	waittest.WaitFor(t, "the integrated attempt to be spawned", func() bool {
-		return len(spawner.sshSpawns()) == 1
-	})
 	shell := spawner.theShell(t, 0)
 	shell.drain()
 	// THE FIRST FRAME IS THE ONE THE DEFECT DROPPED. It is applied against the

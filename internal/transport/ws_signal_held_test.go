@@ -1,24 +1,8 @@
 package transport
 
-// session.signal when the Stop arrives BEFORE the shell's start
-// (nocx-zas0d): the gesture is accepted and held FOR THAT ATTEMPT, and the
-// byte goes in the moment the shell authenticates the start — never before.
-//
-// WHY NOT JUST SEND IT. A signal written between the submit and the start is
-// exactly the window upstream bash executes the SUFFIX of an accepted line in:
-// measured today (nocx-xn63t.6.11/.6.12), SIGINT landing while bash's parser
-// consumes a line resumes it at the index readline had reached, so a typed
-// `echo RACE…` ran as `cho RACE…`. Holding the gesture and delivering it after
-// the start is not politeness, it is the only ordering that is correct.
-//
-// WHY A RECORDING PTY. The whole claim here is about ONE BYTE and WHEN it was
-// written, and no shell can be asked "how many interrupts did you receive"
-// without answering in its own language — a trap firing twice is
-// indistinguishable from a trap firing once in anything a shell prints. So the
-// real local pty and the real session write queue are kept, and a recorder sits
-// under them: the pty factory is already the transport's own seam (ws_test.go's
-// real and stub factories), and every byte the session writes to a shell passes
-// through it.
+// These tests drive held Stop over the socket and observe its settlement,
+// terminal input and lifecycle facts. The recorder also exercises immediate
+// manual Stop and Ctrl+C through the real session input path.
 
 import (
 	"bytes"
@@ -28,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -61,6 +46,10 @@ type ptyWriteRecorder struct {
 	log   log.Logger
 	mu    sync.Mutex
 	bytes []byte
+
+	fakeForeground    atomic.Bool
+	foregroundReads   atomic.Int32
+	foregroundSignals atomic.Int32
 	// gate parks every pty write until the test releases it, and entered
 	// announces each write that has begun. A test that needs a byte to WAIT —
 	// in the session's write queue, behind whatever is being written — holds
@@ -132,13 +121,6 @@ func (f *ptyWriteRecorder) interrupts() int {
 	return bytes.Count(f.bytes, []byte{0x03})
 }
 
-// count counts one byte string across everything written to this stand's ptys.
-func (f *ptyWriteRecorder) count(sub string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return bytes.Count(f.bytes, []byte(sub))
-}
-
 type recordedPTY struct {
 	pty.Pty
 	recorder *ptyWriteRecorder
@@ -156,6 +138,9 @@ func (p *recordedPTY) Write(b []byte) (int, error) {
 		<-gate
 	}
 	p.recorder.record(b)
+	if p.recorder.fakeForeground.Load() && bytes.Equal(b, []byte{0x03}) {
+		return len(b), nil
+	}
 	return p.Pty.Write(b)
 }
 
@@ -165,6 +150,10 @@ func (p *recordedPTY) Write(b []byte) (int, error) {
 // on this stand looked like "no foreground group" and could never take the
 // ladder.
 func (p *recordedPTY) ForegroundJob() (int, error) {
+	if p.recorder.fakeForeground.Load() {
+		p.recorder.foregroundReads.Add(1)
+		return 4242, nil
+	}
 	fg, ok := p.Pty.(interface{ ForegroundJob() (int, error) })
 	if !ok {
 		return 0, pty.ErrNoForeground
@@ -173,6 +162,13 @@ func (p *recordedPTY) ForegroundJob() (int, error) {
 }
 
 func (p *recordedPTY) SignalProcessGroup(pgid int, sig syscall.Signal) error {
+	if p.recorder.fakeForeground.Load() {
+		if sig == 0 {
+			return pty.ErrNoForeground
+		}
+		p.recorder.foregroundSignals.Add(1)
+		return nil
+	}
 	sg, ok := p.Pty.(interface {
 		SignalProcessGroup(pgid int, sig syscall.Signal) error
 	})
@@ -183,6 +179,10 @@ func (p *recordedPTY) SignalProcessGroup(pgid int, sig syscall.Signal) error {
 }
 
 func (p *recordedPTY) SignalForeground(sig syscall.Signal) error {
+	if p.recorder.fakeForeground.Load() {
+		p.recorder.foregroundSignals.Add(1)
+		return nil
+	}
 	sg, ok := p.Pty.(interface {
 		SignalForeground(sig syscall.Signal) error
 	})
@@ -352,6 +352,7 @@ func (s *heldStopStand) stop(t *testing.T, id int) string {
 	t.Helper()
 	raw := tapCall(t, s.conn, s.tap, id, "session.signal",
 		map[string]any{"sessionId": s.sid, "signal": "stop"})
+	validateJSON(t, loadSchema(t, "session.signal.schema.json"), resultOf(t, raw), "session.signal, over the wire")
 	var env struct {
 		Result signalWireResult `json:"result"`
 		Error  *jsonrpcErrorObj `json:"error"`
@@ -527,63 +528,34 @@ func (s *heldStopStand) shellIDFor(n int) lifecycle.AttemptID {
 	return lifecycle.AttemptID(fmt.Sprintf("s-%s-%d", s.handle.Domain, n))
 }
 
-// ── 1. the bead's sentence ────────────────────────────────────────────────
+func (f *ptyWriteRecorder) assertNoStopDelivery(t *testing.T) {
+	t.Helper()
+	if reads, signals, interrupts := f.foregroundReads.Load(), f.foregroundSignals.Load(), f.interrupts(); reads != 0 || signals != 0 || interrupts != 0 {
+		t.Fatalf("Stop touched foreground: reads=%d, signals=%d, interrupts=%d", reads, signals, interrupts)
+	}
+}
 
-// TestSessionSignal_StopBeforeTheStartIsHeldUntilItStarts: a Stop pressed in
-// the window between the submit and the running fact is ACCEPTED, and the
-// interrupt goes in the moment the shell says it started — one byte, then, and
-// none before.
-func TestSessionSignal_StopBeforeTheStartIsHeldUntilItStarts(t *testing.T) {
+func TestHeldStop_StartedAttemptWithoutBoundTargetIsUndelivered(t *testing.T) {
 	s := newHeldStopStand(t)
 	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
 	s.submit(t, 5, "sleep 30")
-
-	// The bytes reach the pty here, as the renderer writes them a round trip
-	// after its submit — the shell is about to parse the line and nothing has
-	// authenticated a start yet.
-	submitCommand(t, s.conn, s.sid, "sleep 30")
-
-	raw := tapCall(t, s.conn, s.tap, 6, "session.signal",
-		map[string]any{"sessionId": s.sid, "signal": "stop"})
-	validateJSON(t, loadSchema(t, "session.signal.schema.json"), resultOf(t, raw),
-		"session.signal held, over the wire")
-	var env struct {
-		Result signalWireResult `json:"result"`
+	if got := s.stop(t, 6); got != string(foregroundHeld) {
+		t.Fatalf("Stop = %q, want held", got)
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		t.Fatalf("unmarshal session.signal: %v", err)
-	}
-	if env.Result.Outcome != string(foregroundHeld) {
-		t.Fatalf("a Stop before the start answered %q, want %q", env.Result.Outcome, foregroundHeld)
-	}
-	// NOTHING was written. A byte here lands while bash is still consuming the
-	// line, which is the suffix-execution window this is held to avoid.
-	if got := s.recorder.interrupts(); got != 0 {
-		t.Fatalf("interrupts written before the start = %d, want 0", got)
-	}
-
-	// The shell authenticates the start, naming the attempt in its own
-	// namespace.
 	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 
-	waittest.WaitForDetail(t, "the held Stop's interrupt to reach the pty",
-		func() string {
-			return fmt.Sprintf("interrupts=%d (want 1)", s.recorder.interrupts())
-		},
-		func() bool { return s.recorder.interrupts() == 1 })
-
-	// AND EXACTLY ONE. This is a NEGATIVE bound, not a synchronisation point:
-	// a second interrupt can only come from a second delivery, and the window
-	// is here to give one the chance to arrive before the count is read.
-	time.Sleep(200 * time.Millisecond)
-	if got := s.recorder.interrupts(); got != 1 {
-		t.Fatalf("interrupts delivered for one held Stop = %d, want exactly 1", got)
+	// The disposition settles on the signal lane. An unrelated group is in
+	// front, even though the requested attempt has authenticated its start.
+	waittest.WaitFor(t, "the claimed hold to settle", func() bool {
+		_, _, inflight := s.stopRecord(lifecycle.AttemptID(s.appAttemptID))
+		return inflight == 0
+	})
+	s.recorder.assertNoStopDelivery(t)
+	notice := s.awaitUndelivered(t)
+	if notice.Attempt != s.appAttemptID || notice.Reason != undeliveredWriteFailed {
+		t.Fatalf("held Stop notice = %+v, want an undelivered Stop for %q", notice, s.appAttemptID)
 	}
-
-	// The interrupted `sleep 30` is gone: the shell has the terminal back and
-	// answers a later line, which it cannot do while a foreground job holds it.
-	submitCommand(t, s.conn, s.sid, "printf %s%s HELD -STOPPED")
-	tapDataFor(t, s.tap, s.sid, "HELD-STOPPED", 20*time.Second)
 }
 
 // TestSessionSignal_StopInThePrimedIntervalIsHeld is finding 3 of the review
@@ -610,17 +582,18 @@ func TestSessionSignal_StopInThePrimedIntervalIsHeld(t *testing.T) {
 		t.Fatalf("interrupts written before the start = %d, want 0", n)
 	}
 
-	// The start the DEBUG trap sends, and then the one byte.
 	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
-	waittest.WaitForDetail(t, "the held Stop's interrupt to reach the pty",
-		func() string { return fmt.Sprintf("interrupts=%d (want 1)", s.recorder.interrupts()) },
-		func() bool { return s.recorder.interrupts() == 1 })
+	if params := s.awaitUndelivered(t); params.Attempt != s.appAttemptID {
+		t.Fatalf("undelivered Stop names %q, want %q", params.Attempt, s.appAttemptID)
+	}
+	if n := s.recorder.interrupts(); n != 0 {
+		t.Fatalf("interrupts written by the held Stop = %d, want 0", n)
+	}
 }
 
 // TestInterrupt_Window_AQueuedByteIsDiscardedWhenItsAttemptClosesFirst is
 // finding 1 of the review of 1e899f6a, driven through the transport's own
-// interrupt path: the byte the held delivery writes goes through exactly this
-// call, with exactly this condition asked at the write
+// interrupt path: the manual gesture checks the attempt at the write
 // (internal/session.EnqueueInputIf), and the pty is what records whether it
 // arrived.
 //
@@ -654,13 +627,12 @@ func TestInterrupt_Window_AQueuedByteIsDiscardedWhenItsAttemptClosesFirst(t *tes
 		t.Fatal("the condition the interrupt is written under is false at the start of the window")
 	}
 
-	// ...and the interrupt is issued, exactly as the held delivery issues it.
+	// Issue the interrupt through the manual input policy.
 	fb := sessionProtectedForeground{
-		ctx:          t.Context(),
-		s:            stand.ws,
-		sid:          session.ID(stand.sid),
-		sess:         sess,
-		exactAttempt: func() (lifecycle.AttemptID, bool) { return attempt, true },
+		ctx:  t.Context(),
+		s:    stand.ws,
+		sid:  session.ID(stand.sid),
+		sess: sess,
 	}
 	got := make(chan interruptResult, 1)
 	go func() { got <- fb.Interrupt(attempt) }()
@@ -691,73 +663,6 @@ func TestInterrupt_Window_AQueuedByteIsDiscardedWhenItsAttemptClosesFirst(t *tes
 	if n := stand.notices(); n != 0 {
 		t.Fatalf("undelivered notices = %d; nothing accepted this Stop", n)
 	}
-}
-
-// TestHeldStop_AWriteTheQueueRefusedIsToldToThePerson is finding 2 of the
-// review of 1e899f6a for the refusal path: the person was told the Stop was
-// held, so a byte the queue will not take must be said out loud — with the
-// reason — and the obligation must survive it, because nothing was written.
-//
-// Deterministic by construction: the pty parks a write, the queue is filled to
-// its depth, and the delivery's byte is what tips it over.
-func TestHeldStop_AWriteTheQueueRefusedIsToldToThePerson(t *testing.T) {
-	stand := newHeldStopStandWithGrace(t, 30*time.Second)
-	stand.establish(t)
-	stand.submit(t, 5, "sleep 30")
-	attempt := lifecycle.AttemptID(stand.appAttemptID)
-
-	stand.recorder.holdWrites()
-	submitCommand(t, stand.conn, stand.sid, "sleep 30")
-	select {
-	case <-stand.recorder.writesEntered():
-	case <-time.After(20 * time.Second):
-		t.Fatal("the command's own bytes never reached the write")
-	}
-	sess, err := stand.ws.registry.Get(session.ID(stand.sid))
-	if err != nil {
-		t.Fatalf("registry.Get: %v", err)
-	}
-	// The queue is full behind the parked write. Depth is the session's own
-	// business, so the test fills until the session itself says no — the
-	// refusal is the observable, and the bound is the primitive's own order of
-	// magnitude rather than a guess.
-	filled := 0
-	for {
-		if !sess.EnqueueWrite([]byte("filler")) {
-			break
-		}
-		filled++
-		if filled > 4096 {
-			t.Fatal("the write queue never filled")
-		}
-	}
-	if filled == 0 {
-		t.Fatal("the write queue refused its first filler")
-	}
-	// The interrupt has to go somewhere, and every permit is taken — but the
-	// filler sits BEHIND the parked write, so the count is what it is: one
-	// permit at least is what the byte below needs.
-	_ = filled
-
-	if got := stand.stop(t, 6); got != string(foregroundHeld) {
-		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
-	}
-	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
-
-	params := stand.awaitUndelivered(t)
-	if params.Reason != undeliveredWriteRefused {
-		t.Fatalf("session.signalUndelivered reason = %q, want %q", params.Reason, undeliveredWriteRefused)
-	}
-	if params.Attempt != stand.appAttemptID {
-		t.Fatalf("session.signalUndelivered named attempt %q, want %q", params.Attempt, stand.appAttemptID)
-	}
-	// A refusal writes nothing, and the hold is still REMOVED rather than
-	// re-armed (review major 1): a hold nobody will discharge, attached to an
-	// attempt that has already started, is what corrupted a later retry.
-	if stand.ws.heldStopArmed(attempt) {
-		t.Fatal("a refused write kept the held Stop; one hold has one settlement")
-	}
-	stand.recorder.releaseWrites()
 }
 
 // TestHeldStop_UndeliveredReasonsAreToldAndRetained is the settlement itself,
@@ -799,111 +704,6 @@ func TestHeldStop_UndeliveredReasonsAreToldAndRetained(t *testing.T) {
 	}
 }
 
-// ── the write's verdict is waited for, never timed out (review of 6830b43d) ──
-
-// TestHeldStop_AStalledWriterStillSettlesExactlyOnce is blocker 1 of the review
-// of 6830b43d. A held Stop's byte used to be written under a bounded wait: a
-// stalled channel expired it, the delivery was reported undelivered, and the
-// person was told to press Stop again — while the byte was STILL QUEUED behind
-// the stall, able to land afterwards and to land again on the retry.
-//
-// The window is built, not raced for: the pty parks its writes, so the byte
-// genuinely waits; the release happens after the stall is proven. What is
-// asserted is the whole point — exactly one of {the byte is written, undelivered
-// is told}, never both — and that the person's retry is a NEW gesture with its
-// own single byte, not a second landing of the first.
-//
-// IT SYNCHRONISES ON THE SETTLEMENT ITSELF (review 3 item 1). It used to wait
-// for the recorder to see the byte, which happens BEFORE the pty write returns
-// and before the writer hands its verdict back — so under -race the record was
-// read before anything had settled it, and the test was red one run in five.
-// The record's own inflight count reaching zero is the writer's verdict having
-// arrived, and nothing earlier is.
-func TestHeldStop_AStalledWriterStillSettlesExactlyOnce(t *testing.T) {
-	// A grace far shorter than the stall below: the point is that it does not
-	// matter, because nothing on this path times a write out any more.
-	stand := newHeldStopStandWithGrace(t, 50*time.Millisecond)
-	stand.establish(t)
-	stand.submit(t, 5, "sleep 30")
-	attempt := lifecycle.AttemptID(stand.appAttemptID)
-	if got := stand.stop(t, 6); got != string(foregroundHeld) {
-		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
-	}
-
-	stand.recorder.holdWrites()
-	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
-	// The byte is queued behind the parked write and stays there, well past
-	// the grace the delivery is given.
-	select {
-	case <-stand.recorder.writesEntered():
-	case <-time.After(20 * time.Second):
-		t.Fatal("the interrupt never reached the write")
-	}
-	// A NEGATIVE bound, not a synchronisation point: a delivery that still
-	// timed its write out would have settled the record by now.
-	time.Sleep(4 * heldStopGrace)
-	if delivered, undelivered, inflight := stand.stopRecord(attempt); delivered || undelivered || inflight != 1 {
-		t.Fatalf("the record settled while its byte was still queued: delivered=%v undelivered=%v inflight=%d",
-			delivered, undelivered, inflight)
-	}
-
-	// The stall ends. The writer's verdict is the only settlement there is —
-	// and it is the WRITTEN verdict: the byte landed, so the settlement came
-	// from the writer and not from anything expiring while the byte waited.
-	stand.recorder.releaseWrites()
-	waittest.WaitForDetail(t, "the writer's verdict on the stalled byte",
-		func() string {
-			d, u, n := stand.stopRecord(attempt)
-			return fmt.Sprintf("delivered=%v undelivered=%v inflight=%d", d, u, n)
-		},
-		func() bool { _, _, inflight := stand.stopRecord(attempt); return inflight == 0 })
-
-	// THE BYTE LANDED AND THE COMMAND DID NOT GO, so the record says so
-	// (nocx-zg3k3.14.16): "delivered" is no longer the write's word, it is the
-	// command's, and this stand never reports the completion this byte asked
-	// for. Exactly one of the two is ever recorded, never both.
-	delivered, undelivered, _ := stand.stopRecord(attempt)
-	if delivered || !undelivered {
-		t.Fatalf("settled delivered=%v undelivered=%v, want the undelivered record of a written byte over a command that did not go", delivered, undelivered)
-	}
-	if n := stand.recorder.interrupts(); n != 1 {
-		t.Fatalf("interrupts = %d, want exactly the one held byte", n)
-	}
-	// THE NOTICE IS A SECOND CARRIER, NOT THE SETTLEMENT. settleHeldStop
-	// settles the record first (the wait above is on that) and calls
-	// notifySignalUndelivered afterwards; TryNotify then queues the frame and
-	// the tap counts it only when its own reader goroutine has read it off the
-	// socket. Reading the count straight after the settlement was therefore a
-	// read past an asynchronous delivery — "notices = 0" in four of thirty
-	// runs, the only failure that test produced. The frame's arrival is the
-	// state to wait for; "exactly one" is then an assertion about a count that
-	// cannot grow.
-	notice := stand.awaitUndelivered(t)
-	if notice.Attempt != stand.appAttemptID || notice.Signal != signalStop {
-		t.Fatalf("notice = %+v, want attempt=%q signal=%q", notice, stand.appAttemptID, signalStop)
-	}
-	if n := stand.notices(); n != 1 {
-		t.Fatalf("undelivered notices = %d, want exactly the one that says the stop did not take", n)
-	}
-
-	// And the person's retry is a SEPARATE gesture: one more Stop while the
-	// command still runs, one more byte, no replay of the first one's queue
-	// position.
-	if got := stand.stop(t, 7); got == string(foregroundHeld) {
-		t.Fatal("a Stop after the start was held; the retry must take the ordinary path")
-	}
-	// The retry's byte is written by the session's writer, and the response
-	// above returns once its wait for the attempt is over, not when the write
-	// lands: wait for the write itself and then count.
-	waittest.WaitForTimeout(t, "the retry's interrupt byte", wantWithin, func() bool {
-		return stand.recorder.interrupts() >= 2
-	})
-	if n := stand.recorder.interrupts(); n != 2 {
-		t.Fatalf("interrupts after the retry = %d, want 2", n)
-	}
-	stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x0E)))
-}
-
 // TestHeldStop_ARetryThatLandsIsWhatTheAttemptSays is review 3 items 2 and 4,
 // run as the sequence the review describes and read where a person and the
 // store read it: the lifecycle fact the block freezes from, and the ledger row a
@@ -929,23 +729,7 @@ func TestHeldStop_ARetryThatLandsIsWhatTheAttemptSays(t *testing.T) {
 		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
 	}
 
-	// The delivery fails: the queue is full behind a parked write, so the byte
-	// cannot be queued at all.
-	stand.recorder.holdWrites()
 	submitCommand(t, stand.conn, stand.sid, "sleep 30")
-	select {
-	case <-stand.recorder.writesEntered():
-	case <-time.After(20 * time.Second):
-		t.Fatal("the command's own bytes never reached the write")
-	}
-	sess, err := stand.ws.registry.Get(session.ID(stand.sid))
-	if err != nil {
-		t.Fatalf("registry.Get: %v", err)
-	}
-	fillers := 0
-	for sess.EnqueueWrite([]byte("filler")) {
-		fillers++
-	}
 	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
 
 	// Item 4: the open attempt's fact carries the failure.
@@ -963,18 +747,7 @@ func TestHeldStop_ARetryThatLandsIsWhatTheAttemptSays(t *testing.T) {
 		t.Fatal("a failed delivery re-armed its hold; one hold must have one settlement")
 	}
 
-	// The queue drains, and the person retries through the ordinary path. The
-	// request is sent without waiting for its own answer: it waits for the
-	// attempt to close, which the completion below is.
-	stand.recorder.releaseWrites()
-	// The retry waits for the queue to have room: sent into a queue still full
-	// of filler, it would be refused like the hold was, and that is not the
-	// sequence under test. The filler reaching the pty is the room.
-	waittest.WaitForDetail(t, "the filler to drain out of the write queue",
-		func() string {
-			return fmt.Sprintf("filler written=%d (want %d)", stand.recorder.count("filler"), fillers)
-		},
-		func() bool { return stand.recorder.count("filler") == fillers })
+	// The person retries Stop after the command authenticated its start.
 	sendControl(t, stand.conn, "session.signal", map[string]any{"sessionId": stand.sid, "signal": "stop"}, 7)
 	waittest.WaitForDetail(t, "the retry's interrupt to reach the pty",
 		func() string { return fmt.Sprintf("interrupts=%d (want 1)", stand.recorder.interrupts()) },
@@ -1023,22 +796,8 @@ func TestHeldStop_TheCompletionFactCarriesTheSettlement(t *testing.T) {
 		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
 	}
 
-	// A held byte whose addressee goes before the write: the settlement is
-	// undelivered, and that has to reach the fact the renderer settles from —
-	// with no notification involved at all.
-	stand.recorder.holdWrites()
-	submitCommand(t, stand.conn, stand.sid, "sleep 30")
-	select {
-	case <-stand.recorder.writesEntered():
-	case <-time.After(20 * time.Second):
-		t.Fatal("the command's own bytes never reached the write")
-	}
 	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
-	// The command ends while the byte is still queued behind the parked write:
-	// the completion is the fact a renderer settles from, and it must say what
-	// became of the Stop (nocx-zas0d, review of 6830b43d, major 2).
-	stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x10)))
-	stand.recorder.releaseWrites()
+	stand.ingest(t, lifecycleCompleteEvt(attempt, 0, lifecycleFence(0x10)))
 
 	// The COMPLETION fact is what a renderer settles on — not whichever fact
 	// happens to be next on the socket: the start published one of its own,
@@ -1051,7 +810,7 @@ func TestHeldStop_TheCompletionFactCarriesTheSettlement(t *testing.T) {
 		t.Fatalf("the lifecycle fact's signalDelivery = %q, want %q", fact.SignalDelivery, signalDeliveryUndelivered)
 	}
 	if delivered, _, _ := stand.stopRecord(attempt); delivered {
-		t.Fatal("the byte discarded at the write was recorded as delivered")
+		t.Fatal("the held Stop was recorded as delivered")
 	}
 }
 
@@ -1126,68 +885,13 @@ func TestHeldStop_ASessionThatIsGoneSettlesWithoutANotice(t *testing.T) {
 	// anybody is still in flight (AGENTS.md: wait on an observable, never on a
 	// duration). What keeps it from being vacuous is the neighbouring case: the
 	// same stand, the same notice path, and a refusal that is NOT the session's
-	// end does reach the person (TestHeldStop_AWriteTheQueueRefusedIsToldToThePerson).
+	// end does reach the person (TestHeldStop_StartedAttemptWithoutBoundTargetIsUndelivered).
 	if n := stand.notices(); n != 0 {
 		t.Fatalf("undelivered notices = %d for a session that no longer exists", n)
 	}
 }
 
 // ── 2. the discard ────────────────────────────────────────────────────────
-
-// TestHeldStop_AWrittenInterruptThatDoesNotEndTheCommandIsNeverDelivered is the
-// second half of the bead's criterion (nocx-zg3k3.14.16): the held interrupt is
-// WRITTEN and the attempt stays open, so the record may not call it delivered.
-//
-// The window is the one the occurrence was hypothesised in and the one the
-// protected-group path always had to deal with: the terminal's interrupt is a
-// byte the line discipline turns into SIGINT for whoever is in front, and bash
-// authenticates a start from preexec — before it forks the program and hands it
-// the terminal (CI run 38708006962: the byte was written 18 ms after the start
-// and `sleep 30` was still running 15 s later). Nothing about that write looks
-// wrong, which is exactly why the write cannot be the evidence.
-//
-// The command here never reports a completion, so "the attempt is still open"
-// is a state the test holds rather than one it races for, and the only way to
-// delivered is that closure.
-func TestHeldStop_AWrittenInterruptThatDoesNotEndTheCommandIsNeverDelivered(t *testing.T) {
-	stand := newHeldStopStand(t)
-	stand.establish(t)
-	stand.submit(t, 5, "sleep 30")
-	attempt := lifecycle.AttemptID(stand.appAttemptID)
-	if got := stand.stop(t, 6); got != string(foregroundHeld) {
-		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
-	}
-	submitCommand(t, stand.conn, stand.sid, "sleep 30")
-	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
-
-	// THE BYTE LANDS. That is asserted first, because the case is empty
-	// otherwise: an undelivered record from a byte nobody wrote is the old
-	// behaviour, not this one.
-	waittest.WaitForDetail(t, "the held Stop's interrupt to reach the pty",
-		func() string { return fmt.Sprintf("interrupts=%d (want 1)", stand.recorder.interrupts()) },
-		func() bool { return stand.recorder.interrupts() == 1 })
-
-	// The command does not go, and the person is told rather than left with a
-	// block that took the stop mark and a program that runs on.
-	params := stand.awaitUndelivered(t)
-	if params.Attempt != stand.appAttemptID {
-		t.Fatalf("session.signalUndelivered named attempt %q, want %q", params.Attempt, stand.appAttemptID)
-	}
-	if params.Reason != undeliveredWriteFailed {
-		t.Fatalf("session.signalUndelivered reason = %q, want %q — the byte landed, the command did not go",
-			params.Reason, undeliveredWriteFailed)
-	}
-	delivered, undelivered, inflight := stand.stopRecord(attempt)
-	if delivered {
-		t.Fatal("a written interrupt over a command that never went was recorded as delivered")
-	}
-	if !undelivered || inflight != 0 {
-		t.Fatalf("record delivered=%v undelivered=%v inflight=%d, want the one undelivered settlement", delivered, undelivered, inflight)
-	}
-	if n := stand.recorder.interrupts(); n != 1 {
-		t.Fatalf("interrupts = %d, want exactly the one held byte", n)
-	}
-}
 
 // TestSessionSignal_AHeldStopIsDiscardedWhenTheAttemptNeverStarts: the line
 // was discarded before bash's DEBUG trap ever fired (case 2 of
@@ -1394,7 +1098,7 @@ func (s *armedLoopStand) arm(t *testing.T) heldArm {
 	res := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, s.conn, "lifecycle.submitAttempt", map[string]string{
 		"domain": string(s.handle.Domain), "command": "sleep 30", "cwd": "/tmp", "host": "", "source": "user",
 	}, 40))
-	fb := sessionProtectedForeground{ctx: t.Context(), s: s.ws, sid: s.sid, mayHold: true}
+	fb := sessionProtectedForeground{ctx: t.Context(), s: s.ws, sid: s.sid}
 	target, ok := fb.StopTarget()
 	if !ok || target.Started || string(target.Attempt) != res.ID {
 		t.Fatalf("StopTarget = (%q, started=%v, ok=%v), want the open unstarted attempt %q",
@@ -1471,7 +1175,7 @@ func TestHeldStop_ARefusedFrameThatRevokesStillDropsTheHold(t *testing.T) {
 		"domain": string(h.Domain), "command": "sleep 30", "cwd": "/tmp", "host": "", "source": "user",
 	}, 40))
 	attempt := lifecycle.AttemptID(res.ID)
-	fb := sessionProtectedForeground{ctx: t.Context(), s: ws, sid: sid, mayHold: true}
+	fb := sessionProtectedForeground{ctx: t.Context(), s: ws, sid: sid}
 	if _, ok := fb.StopTarget(); !ok {
 		t.Fatal("StopTarget did not name the open unstarted attempt")
 	}
@@ -1617,7 +1321,7 @@ func TestStopTarget_OneStartedAttemptWinsOverAPendingOne(t *testing.T) {
 		t.Fatalf("attempt %q is not an open started attempt: %+v (ok=%v)", started, current, ok)
 	}
 
-	fb := sessionProtectedForeground{ctx: t.Context(), s: stand.ws, sid: stand.sid, mayHold: true}
+	fb := sessionProtectedForeground{ctx: t.Context(), s: stand.ws, sid: stand.sid}
 	for i := 0; i < 40; i++ {
 		target, ok := fb.StopTarget()
 		if !ok {
@@ -1634,7 +1338,7 @@ func TestStopTarget_OneStartedAttemptWinsOverAPendingOne(t *testing.T) {
 	two := newArmedLoopStand(t)
 	two.openLaneAndSubmit(t, lifecycle.LaneID("lane-pending-a"))
 	two.openLaneAndSubmit(t, lifecycle.LaneID("lane-pending-b"))
-	fb2 := sessionProtectedForeground{ctx: t.Context(), s: two.ws, sid: two.sid, mayHold: true}
+	fb2 := sessionProtectedForeground{ctx: t.Context(), s: two.ws, sid: two.sid}
 	for i := 0; i < 40; i++ {
 		if target, ok := fb2.StopTarget(); ok {
 			t.Fatalf("resolution %d of two pending attempts returned %q; want a refusal", i, target.Attempt)
@@ -1645,9 +1349,7 @@ func TestStopTarget_OneStartedAttemptWinsOverAPendingOne(t *testing.T) {
 // ── 3. two Stops, one interrupt ───────────────────────────────────────────
 
 // TestSessionSignal_ASecondStopBeforeTheStartIsTheSameObligation: pressing
-// Stop twice in the window does not queue two interrupts. Both gestures are
-// accepted — a refusal would be a lie about a Stop that is already armed — and
-// one byte goes in at the start.
+// Stop twice in the window records one waiting obligation.
 func TestSessionSignal_ASecondStopBeforeTheStartIsTheSameObligation(t *testing.T) {
 	s := newHeldStopStand(t)
 	s.establish(t)
@@ -1663,11 +1365,12 @@ func TestSessionSignal_ASecondStopBeforeTheStartIsTheSameObligation(t *testing.T
 	}
 
 	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
-	waittest.WaitFor(t, "the one interrupt the two Stops share",
-		func() bool { return s.recorder.interrupts() == 1 })
-	time.Sleep(200 * time.Millisecond)
-	if got := s.recorder.interrupts(); got != 1 {
-		t.Fatalf("two Stops before the start produced %d interrupts, want exactly 1", got)
+	if params := s.awaitUndelivered(t); params.Attempt != s.appAttemptID {
+		t.Fatalf("undelivered Stop names %q, want %q", params.Attempt, s.appAttemptID)
+	}
+	s.recorder.assertNoStopDelivery(t)
+	if _, undelivered, inflight := s.stopRecord(lifecycle.AttemptID(s.appAttemptID)); !undelivered || inflight != 0 {
+		t.Fatalf("held Stop record has undelivered=%v and inflight=%d, want one settled refusal", undelivered, inflight)
 	}
 }
 
@@ -1817,47 +1520,24 @@ func TestHeldStop_ALadderStopIsTheAttemptsOutcomeToo(t *testing.T) {
 	}
 }
 
-// TestHeldStop_AReattachedPaneReadsTheStopFromTheLedger is review 3 item 3.
-// The live carrier of a Stop's outcome is the lifecycle fact, and a reattach
-// replays only the lane's CURRENT projection — which, once the shell is back at
-// a prompt, names no attempt at all. So a command stopped while its pane was
-// away can only be read back from what a restore draws: the ledger row. That is
-// the carrier this asserts, end to end over the wire, in the order the review
-// names: the Stop lands, the pane detaches, the command completes and the shell
-// returns to its prompt while nobody is watching, and a fresh connection
-// reattaches and reads the pane's rows.
-func TestHeldStop_AReattachedPaneReadsTheStopFromTheLedger(t *testing.T) {
-	// A grace long enough to hold the delivery's confirmation wait open until
-	// the completion below arrives: a held Stop's record now settles on the
-	// command leaving `open`, not on the byte being written (nocx-zg3k3.14.16),
-	// and this case reports that closure by hand instead of racing a bound.
-	stand := newHeldStopStandWithStoreAndGrace(t, 30*time.Second)
+// A refused held Stop lets restore show the command's own completion.
+func TestHeldStop_AReattachedPaneReadsTheCompletionFromTheLedger(t *testing.T) {
+	stand := newHeldStopStandWithStore(t)
 	stand.establish(t)
 	stand.submit(t, 5, "sleep 30")
 	attempt := lifecycle.AttemptID(stand.appAttemptID)
 	if got := stand.stop(t, 6); got != string(foregroundHeld) {
 		t.Fatalf("a Stop before the start answered %q, want %q", got, foregroundHeld)
 	}
-	submitCommand(t, stand.conn, stand.sid, "sleep 30")
-	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
-	waittest.WaitForDetail(t, "the held Stop's interrupt to reach the pty",
-		func() string { return fmt.Sprintf("interrupts=%d (want 1)", stand.recorder.interrupts()) },
-		func() bool { return stand.recorder.interrupts() == 1 })
-
-	// Detach, as a network drop would. The command's completion and the
-	// prompt after it happen while the pane is away.
 	stand.ws.getRx(session.ID(stand.sid)).setSubscriber(nil, nil)
-	stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x12)))
+	stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
+	stand.ingest(t, lifecycleCompleteEvt(attempt, 0, lifecycleFence(0x12)))
 	stand.ingest(t, lifecyclePromptEvt())
 
-	// The byte was written and the command went: the delivery is the attempt's
-	// own record, settled by that closure with nobody watching.
-	waittest.WaitForDetail(t, "the held Stop's byte to be settled as delivered",
-		func() string {
-			d, u, n := stand.stopRecord(attempt)
-			return fmt.Sprintf("delivered=%v undelivered=%v inflight=%d", d, u, n)
-		},
-		func() bool { delivered, _, inflight := stand.stopRecord(attempt); return delivered && inflight == 0 })
+	waittest.WaitFor(t, "the held Stop to settle without delivery", func() bool {
+		delivered, undelivered, inflight := stand.stopRecord(attempt)
+		return !delivered && undelivered && inflight == 0
+	})
 
 	// A fresh connection reattaches and reads what a restore reads.
 	connB := connectWS(t, stand.ws)
@@ -1882,14 +1562,13 @@ func TestHeldStop_AReattachedPaneReadsTheStopFromTheLedger(t *testing.T) {
 		if row.ID != stand.appAttemptID {
 			continue
 		}
-		if row.Status != string(content.EntryFailure) || row.ExitCode == nil || *row.ExitCode != 130 {
-			t.Fatalf("the stopped command's row = status %q exit %v, want failure/130", row.Status, row.ExitCode)
+		if row.Status != string(content.EntrySuccess) || row.ExitCode == nil || *row.ExitCode != 0 {
+			t.Fatalf("the command's row = status %q exit %v, want success/0", row.Status, row.ExitCode)
 		}
-		if row.TerminationReason == nil || *row.TerminationReason != string(content.TermUserKilled) {
-			t.Fatalf("the stopped command's terminationReason = %v, want %q — without it a restore draws the program's own failure",
-				row.TerminationReason, content.TermUserKilled)
+		if row.TerminationReason != nil && *row.TerminationReason == string(content.TermUserKilled) {
+			t.Fatal("restore reported a user kill for a command that completed on its own")
 		}
 		return
 	}
-	t.Fatalf("ledger.query for the pane has no row for the stopped attempt %q: %+v", stand.appAttemptID, page.Entries)
+	t.Fatalf("ledger.query for the pane has no row for the completed attempt %q: %+v", stand.appAttemptID, page.Entries)
 }

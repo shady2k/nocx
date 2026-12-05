@@ -47,6 +47,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shady2k/nocx/internal/lifecycle"
 )
 
 // Conn is the broker's identity for one renderer connection. The transport
@@ -526,7 +528,8 @@ func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn) bool {
 		b.mu.Unlock()
 		return false
 	}
-	if _, ok := b.runLeases[requestID]; !ok {
+	lease, ok := b.runLeases[requestID]
+	if !ok {
 		b.mu.Unlock()
 		return false
 	}
@@ -534,6 +537,7 @@ func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn) bool {
 		b.mu.Unlock()
 		return false
 	}
+	lease.pinAttempt(lifecycle.AttemptID(attemptID))
 	b.runAttempts[requestID] = attemptID
 	b.mu.Unlock()
 	return true

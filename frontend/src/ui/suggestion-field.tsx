@@ -101,6 +101,7 @@ export function SuggestionField(props: SuggestionFieldProps) {
   // component reads them imperatively, never reactively.
   let inputElement: HTMLInputElement | undefined
   let listElement: HTMLUListElement | undefined
+  let anchorRect: DOMRect | undefined
 
   /**
    * Where the list floats. A native modal `<dialog>` renders in the browser
@@ -207,6 +208,7 @@ export function SuggestionField(props: SuggestionFieldProps) {
     const list = listElement
     if (!input || !list) return
     const rect = input.getBoundingClientRect()
+    anchorRect = rect
     const height = list.offsetHeight
     const roomBelow = window.innerHeight - rect.bottom
     const roomAbove = rect.top
@@ -217,20 +219,19 @@ export function SuggestionField(props: SuggestionFieldProps) {
   })
 
   /**
-   * Dismissal while open. Two listeners, two jobs:
+   * Dismissal while open.
    *
    * - An outside pointerdown closes the list. The list is portalled, so it
    *   is no longer under the input's blur for free: a click on something
    *   that does not take focus (the dialog panel, a label) never blurs the
    *   input. The input itself and the list are contained — a pointer on an
    *   option must land, never dismiss.
-   * - Any scroll closes the list. The list anchors to the input's VIEWPORT
-   *   rect; if that anchor moves, the list shows what it no longer sits
-   *   next to. Follow-the-input was the alternative, and a list chasing a
-   *   scrolling dialog is a second scrolling surface fighting the first.
-   *   So it closes instead: one ArrowDown reopens it, and a stale list
-   *   over unrelated content can never happen. The one scroll that is not
-   *   an anchor move — the list's OWN long-list scrolling — is contained.
+   * - Scroll dismisses the list when the input moves away from the bounds
+   *   used to place it. The browser can deliver a scroll into view after
+   *   focus has already opened and positioned the list at the new bounds.
+   *   Scroll inside the list stays contained.
+   * - A viewport resize dismisses the list because its placement depends
+   *   on the room above and below the input.
    */
   createEffect(() => {
     if (!expanded()) return
@@ -247,6 +248,16 @@ export function SuggestionField(props: SuggestionFieldProps) {
     const onScroll = (e: Event): void => {
       const list = listElement
       if (list && e.target instanceof Node && list.contains(e.target)) return
+      const rect = inputElement?.getBoundingClientRect()
+      if (
+        rect &&
+        anchorRect &&
+        rect.x === anchorRect.x &&
+        rect.y === anchorRect.y &&
+        rect.width === anchorRect.width &&
+        rect.height === anchorRect.height
+      )
+        return
       setOpen(false)
       setActive(-1)
     }

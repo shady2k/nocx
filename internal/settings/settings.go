@@ -1235,12 +1235,14 @@ var AssistantExpandReasoning = MustRegisterBool(BoolSpec{
 
 // AgentRunWallClockMinutes is the outer bound of one command the assistant
 // runs: from the request to the resolution, reset by nothing. When it is
-// reached the command is signalled INT → TERM → KILL and the run says so.
+// reached the waiting ends and the run says which bound ended it — the command
+// itself is not signalled by this bound, so it may keep running, and stopping
+// it is the person's gesture in the pane.
 var AgentRunWallClockMinutes = MustRegisterNumber(NumberSpec{
 	Key:         "assistant.runWallClockMinutes",
 	Section:     "Answers",
-	Label:       "Stop an assistant's command after",
-	Description: "The longest one command the assistant runs may take, counted from when it starts and reset by nothing. When it is reached the command is stopped and the assistant is told which bound ended it. The assistant can ask for less on a single command; it can never ask for more than this.",
+	Label:       "Stop waiting for an assistant's command after",
+	Description: "How long the assistant waits for one command it started, counted from when it starts and reset by nothing. When it is reached the wait ends and the assistant is told which bound ended it — the command may keep running, and you can stop it in the pane. The assistant can ask for less on a single command; it can never ask for more than this.",
 	DataClass:   PublicConfig,
 	Default:     10,
 	Min:         fp(1),

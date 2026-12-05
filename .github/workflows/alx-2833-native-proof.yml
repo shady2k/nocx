@@ -82,21 +82,17 @@ jobs:
       # earlier file's failure does not stop a later one, so each result stands
       # on its own.
       #
-      # A SHORT TEMP ROOT, and it is load-bearing. A runner's own TMPDIR is
+      # TMPDIR=/tmp, and it is load-bearing. A runner's own TMPDIR is
       # /var/folders/<hash>/T, and the stock nested-turn case builds its fixture
       # home under it: the coordinator socket reached 143 bytes against the
       # 104-byte unix-socket limit, so nocx-server stopped at startup and the
-      # case failed on both browsers. /private/tmp still measured 105 bytes —
-      # one byte over — so the root is /t, made here and thrown away with the
-      # runner. Measured on this probe's first two runs.
-      - name: A short temp root for the fixture homes
-        run: |
-          sudo mkdir -p /t
-          sudo chown "$USER" /t
-
+      # case failed on both browsers. /private/tmp brings it to 105 bytes — one
+      # over, measured in the second run — so that case stays unavailable here
+      # and is reported as such. The root is read-only above /tmp, so a shorter
+      # one cannot be made. Measured on this probe's first three runs.
       - name: e2e (macOS, ALX-2833 scenarios)
         env:
-          TMPDIR: /t
+          TMPDIR: /tmp
         run: |
           e2e/run-headless-macos.sh \
             e2e/ssh-stop.spec.ts \

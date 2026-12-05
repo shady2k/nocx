@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: d01bdbe54b9fa34ac2ef69fb4a1d780790eae51d
+          ref: d5402dbd6b0e3f7688289101c1a24df5228e7f89
 
       - name: Confirm the tested revision
-        run: test "$(git rev-parse HEAD)" = d01bdbe54b9fa34ac2ef69fb4a1d780790eae51d
+        run: test "$(git rev-parse HEAD)" = d5402dbd6b0e3f7688289101c1a24df5228e7f89
 
       - uses: actions/setup-go@v7
         with:

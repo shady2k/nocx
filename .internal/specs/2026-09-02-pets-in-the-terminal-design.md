@@ -66,11 +66,32 @@ would be a pet you cannot see.
 Three rules, each bought by watching the mockup fail:
 
 **A ledge needs head clearance.** The block's top edge is the floor, so the body occupies
-the space ABOVE it. The test is against the top of the WINDOW and nothing else — `y >=
-petHeight` — so it is what keeps the animal from walking off the top of the screen, and it
-is not a claim that the body never overlaps whatever is drawn above. It also means
-the pet's declared size decides which blocks are ground, so changing the size re-derives
-the terrain rather than merely rescaling the sprite.
+the space ABOVE it. Two tests, because the space above is two different things.
+
+The first is against the top of the WINDOW — `y >= petHeight` — and it is what keeps the
+animal from walking off the top of the screen. It also means the pet's declared size
+decides which blocks are ground, so changing the size re-derives the terrain rather than
+merely rescaling the sprite.
+
+The second is against what the terminal DREW up there, and it is `nocx-2aa9o`. That space
+belongs to the previous block's last rows — on the owner's nightly, the assistant's
+`N input · N output · N from cache` footer — and a cat standing on the block below painted
+over it. So each ledge carries the horizontal spans of text measured in the band its body
+would occupy (`covered`, measured by the one module that touches the DOM, judged here),
+and the usable ground is the part of the edge BESIDE them: half a body plus the ledge
+inset away from the last glyph, and the wider side when a drawn span falls in the middle.
+A ledge with no such part is not ground at all.
+
+The measurement is text INK, by `Range`, not element boxes: a block's rows are
+`display: block` and span the full width, so their rectangles say "covered" all the way
+across a pane whose last line is four characters long, and a rule written on those boxes
+would take the whole transcript away from the animal. The walk reads the rows in the band
+only, from the end of the tree backwards, because the sweep that feeds it runs while the
+pane scrolls.
+
+The synthetic floor above the composer carries the same promise. Where a transcript's
+rows fill the width there is no clear part at all, and then the animal keeps the floor it
+had: somewhere to be beats a promise nobody can keep.
 
 **A ledge needs width.** 56px AFTER the inset, so an element narrower than 72px is not
 ground at all — which excludes most single chips and keeps the wide ones. A sliver is a

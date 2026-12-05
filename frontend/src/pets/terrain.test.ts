@@ -2,6 +2,7 @@
 // plumbing that feeds them.
 import { describe, expect, it } from 'vitest'
 import {
+  clearSpan,
   deriveTerrain,
   ledgeAbove,
   ledgeById,
@@ -81,6 +82,73 @@ describe('deriveTerrain', () => {
   it('returns ledges top to bottom whatever order they arrived in', () => {
     const t = deriveTerrain([block('c', 400), block('a', 100), block('b', 250)], OPTS)
     expect(t.map((l) => l.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('stands beside what is drawn above the edge, never on top of it', () => {
+    // nocx-2aa9o. The space above a block's top edge is the previous block's
+    // footer, and the animal that stands there paints over it. A footer that
+    // ends at x 400 leaves the rest of the edge to stand on, half a body plus
+    // the usual inset away from the last glyph.
+    const opts = { ...OPTS, petWidth: 64 }
+    const [ledge] = deriveTerrain([{ ...block('a', 200), covered: [{ x0: 100, x1: 400 }] }], opts)
+    expect(ledge).toEqual<Ledge>({ id: 'a', x0: 400 + 32 + 8, x1: 792, y: 200 })
+  })
+
+  it('keeps the wider side when what is drawn falls in the middle', () => {
+    const opts = { ...OPTS, petWidth: 64 }
+    const t = deriveTerrain([{ ...block('a', 200), covered: [{ x0: 300, x1: 320 }] }], opts)
+    // 108..260 and 360..792 are the two gaps; the right-hand one is wider.
+    expect(t).toEqual<Ledge[]>([{ id: 'a', x0: 320 + 32 + 8, x1: 792, y: 200 }])
+  })
+
+  it('keeps an assistant usage footer readable on the block it sits under', () => {
+    // nocx-2aa9o, in the owner's own numbers: the block's last row is
+    // `1097 input · 39 output · 10240 from cache`, and the animal that lands
+    // on the block BELOW it stands exactly there — over a footer a person is
+    // reading. The ground it may use is what is left of that edge.
+    const [ledge] = deriveTerrain([{ ...block('below', 200), covered: [{ x0: 9, x1: 348 }] }], {
+      ...OPTS,
+      petWidth: 64,
+    })
+    expect(ledge).toEqual<Ledge>({ id: 'below', x0: 388, x1: 792, y: 200 })
+  })
+
+  it('refuses ground whose whole body space is drawn on', () => {
+    // A footer the full width of the pane: there is no part of the edge the
+    // animal could use without covering it, so the edge is not ground at all.
+    const [ledge] = deriveTerrain([{ ...block('a', 200), covered: [{ x0: 0, x1: 900 }] }], {
+      ...OPTS,
+      petWidth: 64,
+    })
+    expect(ledge).toBeUndefined()
+  })
+
+  it('leaves a ledge alone when what is drawn above is somewhere else', () => {
+    const [ledge] = deriveTerrain(
+      [{ ...block('a', 200, 100, 300), covered: [{ x0: 400, x1: 500 }] }],
+      { ...OPTS, petWidth: 64 },
+    )
+    expect(ledge).toEqual<Ledge>({ id: 'a', x0: 108, x1: 292, y: 200 })
+  })
+})
+
+describe('clearSpan', () => {
+  const surface: Ledge = { id: 'a', x0: 100, x1: 500, y: 200 }
+
+  it('is the surface itself when nothing is drawn above', () => {
+    expect(clearSpan(surface, [], 40)).toEqual(surface)
+  })
+
+  it('drops ground a body would overlap, by half a body and the clearance', () => {
+    expect(clearSpan(surface, [{ x0: 200, x1: 300 }], 40)).toEqual({
+      ...surface,
+      x0: 340,
+      x1: 500,
+    })
+  })
+
+  it('reports nothing when the drawn span covers the surface', () => {
+    expect(clearSpan(surface, [{ x0: 90, x1: 510 }], 40)).toBeNull()
   })
 })
 

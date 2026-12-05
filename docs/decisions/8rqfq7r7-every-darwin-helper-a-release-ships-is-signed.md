@@ -55,15 +55,19 @@ and `TestMakeHelpersIsIdempotent` now compares decompressed SHA-256 rather than
 size, because a binary that changed inside a fixed length is exactly the case a
 size comparison calls reproducible.
 
-The workflow signs fresh artifacts in each run. The rebuild test compares
-pre-signing binaries with the same inputs and toolchain. A toolchain or build
-input change can change the pre-signing SHA-256 and Mach-O UUID. Signing can
-change the full SHA-256 even for identical pre-signing bytes. The
+The rebuild test compares pre-signing binaries with the same inputs and
+toolchain. A toolchain or build input change can change the pre-signing SHA-256
+and Mach-O UUID. Signing can change the full SHA-256 even for identical
+pre-signing bytes. The
 2026-12-05 audit found different CMS signing times alongside the same designated
 requirement in the two released local helper variants it compared. Generation
-paths still use the full signed-file SHA-256. Reusing a signed artifact would
-require retaining and verifying its pre-signing digest, platform and signing
-identity across runs.
+paths still use the full signed-file SHA-256. The signing job restores the
+original signed bytes from a successful Nightly run on this repository's
+`main` when the unsigned SHA-256, helper variant, platform and certificate
+match. The same verifier checks fresh and restored helpers. A missed lookup
+signs with the current certificate, and a corrupt matching record stops
+packaging. The 30-day Actions retention and the two-build proof are described
+in [the helper identity runbook](../agents/macos-helper-identity.md).
 
 ## Consequences and proof
 

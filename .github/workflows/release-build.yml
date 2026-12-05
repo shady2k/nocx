@@ -310,6 +310,7 @@ jobs:
     runs-on: macos-15
     permissions:
       contents: read
+      actions: read
     env:
       # The published file carries the release version, so the staging step
       # below needs it; the job this replaces never staged a published binary.
@@ -362,54 +363,47 @@ jobs:
           name: helper-hashes
           path: hashes/unsigned
 
-      # BOTH DIRECTORIES, ONE RULE. The loop is over the two artifact
-      # directories rather than over a list of files, so a variant added to
-      # either one is signed by having been built, not by somebody remembering
-      # to add a line here.
-      - name: Sign the darwin helpers with the app's identity
+      # Both variants take the same verification and packaging path on a hit
+      # or miss. Only a trusted main Nightly produces cross-run records.
+      - name: Verify and sign or restore the Darwin helpers
+        id: darwin-helpers
         if: ${{ !inputs.linux-only }}
-        run: |
-          set -euo pipefail
-          [ -n "${SIGN_IDENTITY:-}" ] || { echo "::error::SIGN_IDENTITY is empty"; exit 1; }
-          for dir in deploy local; do
-            if [ "$dir" = local ]; then
-              subdir="/local"
-              hashes="hashes/unsigned/helper-local-hashes.txt"
-            else
-              subdir=""
-              hashes="hashes/unsigned/helper-hashes.txt"
-            fi
-            for arch in amd64 arm64; do
-              gz="internal/helper/deploy/artifacts/bin${subdir}/nocx-helper-darwin-$arch.gz"
-              [ -s "$gz" ] || { echo "::error::$gz is missing; the helpers job built no $dir darwin/$arch helper"; exit 1; }
-              # THE PLATFORM KEY IS THE WRITER'S, not a second spelling derived
-              # here: the hash files key a line `<goos>-<goarch>`, taken from the
-              # artifact name. `darwin/$arch` matched no line and stopped every
-              # nightly from 2026-11-02 before it signed (nocx-vh2hr.1.18).
-              plat="$(node scripts/helper-hashes.mjs platform "$gz")"
-              bin="$RUNNER_TEMP/nocx-helper-$dir-darwin-$arch"
-              gunzip -c "$gz" > "$bin"
-              # THE CHAIN OF CUSTODY, asserted before the bytes change: what
-              # this signs is what the helpers job built, not a rebuild here.
-              want="$(node scripts/helper-hashes.mjs lookup "$hashes" "$plat")"
-              [ -n "$want" ] || { echo "::error::the helpers job published no unsigned hash for $dir $plat"; exit 1; }
-              got="$(shasum -a 256 "$bin" | awk '{print $1}')"
-              [ "$got" = "$want" ] || { echo "::error::$dir $plat is not the helpers job's bytes: $got != $want"; exit 1; }
-              chmod +x "$bin"
-              # -i is the whole point (ADR-0052: a bare Mach-O takes its
-              # identifier from its file name). A fixed identifier plus the
-              # app's certificate gives both variants the same designated
-              # requirement while that certificate is in use. The full
-              # signed-file hash can still change when codesign runs again.
-              codesign --force --sign "$SIGN_IDENTITY" -i dev.nocx.helper "$bin"
-              # Verify the seal in every Mach-O slice, the embedded plist
-              # values, and the helper's signing identity.
-              go run ./cmd/check-helper-signature -identifier dev.nocx.helper \
-                -authority "nocx Project Code Signing" "$bin"
-              gzip -9 -c "$bin" > "$gz"
-              rm -f "$bin"
-            done
-          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD_DARWIN_HELPERS: ${{ github.workflow == 'Nightly' && github.ref == 'refs/heads/main' }}
+        run: node scripts/darwin-helper-reuse.mjs
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.darwin-helpers.outputs.deploy-amd64 != '' }}
+        with:
+          name: ${{ steps.darwin-helpers.outputs.deploy-amd64 }}
+          path: darwin-helper-reuse/deploy/darwin-amd64/
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.darwin-helpers.outputs.deploy-arm64 != '' }}
+        with:
+          name: ${{ steps.darwin-helpers.outputs.deploy-arm64 }}
+          path: darwin-helper-reuse/deploy/darwin-arm64/
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.darwin-helpers.outputs.local-amd64 != '' }}
+        with:
+          name: ${{ steps.darwin-helpers.outputs.local-amd64 }}
+          path: darwin-helper-reuse/local/darwin-amd64/
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.darwin-helpers.outputs.local-arm64 != '' }}
+        with:
+          name: ${{ steps.darwin-helpers.outputs.local-arm64 }}
+          path: darwin-helper-reuse/local/darwin-arm64/
+          if-no-files-found: error
+          retention-days: 30
 
       # The hashes of the bytes the BUILD JOBS will embed and `publish` will
       # upload. The darwin lines moved when the helpers were signed; the linux
@@ -501,6 +495,7 @@ jobs:
           path: |
             helper-hashes-signed.txt
             helper-local-hashes-signed.txt
+            darwin-helper-provenance.json
           retention-days: 7
 
   # Named for its platform, like build-linux. It was `build` back when macOS was

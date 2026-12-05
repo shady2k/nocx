@@ -14,10 +14,12 @@
 package main
 
 import (
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/shady2k/nocx/internal/helper/signing"
@@ -28,9 +30,10 @@ func main() {
 		"the code identity the binary must carry")
 	authority := flag.String("authority", signing.Authority,
 		"the signing authority the binary must carry")
+	certificate := flag.String("certificate-sha1", "", "the SHA-1 fingerprint of the expected leaf certificate")
 	flag.Usage = func() {
 		_, _ = fmt.Fprintf(flag.CommandLine.Output(),
-			"usage: %s [-identifier id] [-authority name] <mach-o>\n", os.Args[0])
+			"usage: %s [-identifier id] [-authority name] [-certificate-sha1 hex] <mach-o>\n", os.Args[0])
 	}
 	flag.Parse()
 	if flag.NArg() != 1 {
@@ -38,7 +41,7 @@ func main() {
 		os.Exit(2)
 	}
 	path := flag.Arg(0)
-	report, err := checkSignature(path, *identifier, *authority)
+	report, err := checkSignature(path, *identifier, *authority, *certificate)
 	if err != nil {
 		fail("%s: %v\n", path, err)
 	}
@@ -46,11 +49,18 @@ func main() {
 		path, report.Identifier, strings.Join(report.Authority, ", "), report.InfoPlist)
 }
 
-func checkSignature(path, identifier, authority string) (signing.Report, error) {
+func checkSignature(path, identifier, authority, certificate string) (signing.Report, error) {
 	// The seal first: an identity printed for a broken signature proves
 	// nothing about the bytes the helper will run.
-	//nolint:gosec // the binary is the operator's argument; codesign is fixed argv
-	if out, err := exec.Command("codesign", "--verify", "--strict", "--all-architectures", path).CombinedOutput(); err != nil {
+	args := []string{"--verify", "--strict", "--all-architectures"}
+	if certificate != "" {
+		if digest, err := hex.DecodeString(certificate); err != nil || len(digest) != 20 {
+			return signing.Report{}, fmt.Errorf("invalid leaf certificate fingerprint %q", certificate)
+		}
+		args = append(args, `-R=certificate leaf = H"`+certificate+`" and identifier `+strconv.Quote(identifier))
+	}
+	//nolint:gosec // codesign arguments are built from validated options and the operator's path
+	if out, err := exec.Command("codesign", append(args, path)...).CombinedOutput(); err != nil {
 		return signing.Report{}, fmt.Errorf("codesign does not verify: %w\n%s", err, out)
 	}
 	if err := signing.CheckEmbeddedInfoPlist(path, identifier); err != nil {

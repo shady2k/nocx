@@ -142,6 +142,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.moved == 'true'
     uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       version: ${{ needs.prepare.outputs.version }}
       sha: ${{ needs.prepare.outputs.sha }}

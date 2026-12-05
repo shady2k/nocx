@@ -5,13 +5,15 @@ and the fixed `dev.nocx.helper` identifier: the two the app embeds for this
 machine (`bin/local/*.gz`) and the two it publishes for remote hosts as
 `nocx-helper-<version>-darwin-amd64/arm64`. `sign-darwin-helpers` in
 `.github/workflows/release-build.yml` does it in one job, for both directories:
-it checks each binary against the `helpers` job's own unsigned hash, signs,
+it checks each binary against the `helpers` job's own unsigned hash, signs or
+restores a matching signed binary,
 verifies the signature and embedded `Info.plist` through
 `cmd/check-helper-signature`, and republishes the signed bytes
 plus their hashes. Both build jobs embed those, `sign` holds their embeddings
 against the signed hashes, and `publish` uploads the same bytes.
 
-The signature check requires the expected signing authority and identifier.
+The signature check requires the expected leaf certificate, signing authority
+and identifier.
 In each Mach-O slice, the bound `Info.plist` must include
 `CFBundleIdentifier=dev.nocx.helper` and a nonempty
 `NSLocalNetworkUsageDescription`.
@@ -36,20 +38,38 @@ different CMS signing times. `TestHelperArtifactsCarryNoPerCommitVcsStamp`
 checks build metadata and `TestMakeHelpersIsIdempotent` compares SHA-256 of
 the decompressed binaries before signing. Both run in the release's `helpers` job.
 
-Go toolchain and build input changes can still change the pre-signing binaries.
-The signing job signs each run afresh, and signing metadata can change the
-full SHA-256 even when the designated requirement and pre-signing SHA-256
-match. The full SHA-256 names the generation. To compare two nightlies, match
-their per-architecture unsigned and signed hash records separately, for both
-local and deployable artifacts. See
+Go toolchain and build input changes can change the pre-signing binary. Fresh
+signing can also change the full SHA-256 even when the designated requirement
+and unsigned SHA-256 match. The full SHA-256 names the generation. See
 [Apple TN3161](https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates/).
 
-The signing job downloads its inputs from the current workflow run. The hash
-lists expire after seven days, and the published manifest contains the signed
-deployable hashes. Reuse across nightlies would need a trusted record pairing
-the unsigned SHA-256, helper variant, architecture, and signing certificate
-fingerprint with the exact signed SHA-256. The signing job would verify that
-record, the restored bytes, and their signature and plist before reusing them.
+For each of the four helpers, a successful Nightly run on `main` leaves a GitHub
+Actions artifact with the signed bytes and their provenance. The lookup uses
+the verified unsigned SHA-256, variant, Darwin platform and the imported
+certificate fingerprint. The signing job accepts sources only from completed,
+successful Nightly runs on this repository's `main`. It verifies the archive
+digest, the provenance, the signed SHA-256, the Mach-O architecture, and the
+signature and plist before using an exact hit. A corrupt matching archive fails
+the job. A key without a retained source is signed with the current certificate.
+The reuse artifacts are refreshed by successful Nightly builds, with a 30-day
+retention window. After expiry, an identical input can be signed afresh. These
+records stay in Actions. The published manifest still carries the signed
+deployable hashes.
+
+To prove reuse, run two sequential Nightly dry runs from the same `main` SHA
+with both platforms enabled. Let the first succeed before dispatching the
+second. In the second signing job, check for four `reused` lines. Download the
+two provenance records and compare all four full signed SHA-256 values:
+
+```bash
+gh run download "$first_run" -n helper-signed-hashes -D first
+gh run download "$second_run" -n helper-signed-hashes -D second
+node scripts/darwin-helper-reuse.mjs compare \
+  first/darwin-helper-provenance.json second/darwin-helper-provenance.json
+```
+
+The comparison rejects a missing variant or architecture, different unsigned
+bytes or certificate, and any change in the signed hash.
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable

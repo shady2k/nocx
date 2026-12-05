@@ -48,6 +48,15 @@ func TestValidSignatureDoesNotExcuseWrongEmbeddedPlist(t *testing.T) {
 		runSigningFixture(t, "lipo", "-create", good, bad, "-output", bin)
 		assertSignedFixtureRefused(t, bin, "Mach-O slice "+cpu+": embedded Info.plist NSLocalNetworkUsageDescription")
 	})
+	t.Run("a valid seal without the expected certificate", func(t *testing.T) {
+		bin := buildSlice(t, "arm64", identifier+usage)
+		runSigningFixture(t, "codesign", "--force", "--sign", "-", "--identifier", signing.HelperIdentifier, bin)
+		runSigningFixture(t, "codesign", "--verify", "--strict", "--all-architectures", bin)
+		_, err := checkSignature(bin, signing.HelperIdentifier, signing.Authority, strings.Repeat("A", 40))
+		if err == nil || !strings.Contains(err.Error(), "codesign does not verify") {
+			t.Fatalf("certificate pin should reject the seal: %v", err)
+		}
+	})
 }
 
 func assertSignedFixtureRefused(t *testing.T, bin, want string) {
@@ -56,7 +65,7 @@ func assertSignedFixtureRefused(t *testing.T, bin, want string) {
 	// to come from the contents even though codesign accepts the seal.
 	runSigningFixture(t, "codesign", "--force", "--sign", "-", "--identifier", signing.HelperIdentifier, bin)
 	runSigningFixture(t, "codesign", "--verify", "--strict", "--all-architectures", bin)
-	_, err := checkSignature(bin, signing.HelperIdentifier, signing.Authority)
+	_, err := checkSignature(bin, signing.HelperIdentifier, signing.Authority, "")
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("signature gate = %v, want %q", err, want)
 	}

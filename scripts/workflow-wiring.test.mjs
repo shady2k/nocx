@@ -434,24 +434,35 @@ test('the published helper binaries are staged by the job that signs them', () =
   )
   assert.match(
     jobs['sign-darwin-helpers'],
-    /codesign --force --sign "\$SIGN_IDENTITY" -i dev\.nocx\.helper "\$bin"/,
+    /run: node scripts\/darwin-helper-reuse\.mjs/,
     'the job that publishes the helpers no longer signs them',
   )
 })
 
 test('the signing job signs both helper directories, not only the local one', () => {
   const job = jobBlocks(releaseBuild())['sign-darwin-helpers']
+  const script = readFileSync(join(ROOT, 'scripts/darwin-helper-reuse.mjs'), 'utf8')
+  assert.match(script, /const variants = \['deploy', 'local'\]/)
+  assert.match(script, /'helper-local-hashes\.txt' : 'helper-hashes\.txt'/)
+  assert.match(script, /expected: lookupHash\(hashes, platform\)/)
+  assert.match(
+    script,
+    /command\('codesign', \['--force', '--sign', certificate, '-i', 'dev\.nocx\.helper', bin\]\)/,
+  )
+  assert.match(script, /command\(verifier, \['-certificate-sha1', certificate, bin\]\)/)
+  for (const variant of ['deploy', 'local']) {
+    for (const arch of ['amd64', 'arm64']) {
+      assert.ok(job.includes('steps.darwin-helpers.outputs.' + variant + '-' + arch))
+      assert.ok(job.includes('path: darwin-helper-reuse/' + variant + '/darwin-' + arch + '/'))
+    }
+  }
   assert.match(
     job,
-    /for dir in deploy local; do/,
-    'the signing loop does not cover both directories',
+    /RECORD_DARWIN_HELPERS: .*github\.workflow == 'Nightly' && github\.ref == 'refs\/heads\/main'/,
   )
-  assert.match(job, /bin\$\{subdir\}\/nocx-helper-darwin-\$arch\.gz/)
-  // The chain of custody of the deployable directory: the helpers job's own
-  // hash must be checked before the signature changes those bytes.
-  assert.match(job, /hashes="hashes\/unsigned\/helper-hashes\.txt"/)
-  assert.match(job, /hashes="hashes\/unsigned\/helper-local-hashes\.txt"/)
-  assert.match(job, /go run \.\/cmd\/check-helper-signature/)
+  assert.match(job, /permissions:\n {6}contents: read\n {6}actions: read/)
+  const nightlyBuild = jobBlocks(readFileSync(join(WORKFLOWS, 'nightly.yml'), 'utf8')).build
+  assert.match(nightlyBuild, /permissions:\n {6}contents: read\n {6}actions: read/)
 })
 
 test('both build jobs embed the signed helper artifacts', () => {

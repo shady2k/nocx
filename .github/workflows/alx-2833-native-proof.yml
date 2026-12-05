@@ -1,0 +1,79 @@
+name: ALX-2833 pinned Ask regression on macOS
+
+on:
+  push:
+    branches: ['ci-probe/alx-2833-header-fix']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: d01bdbe54b9fa34ac2ef69fb4a1d780790eae51d
+
+      - name: Confirm the tested revision
+        run: test "$(git rev-parse HEAD)" = d01bdbe54b9fa34ac2ef69fb4a1d780790eae51d
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      # The stand builds the helper artifacts with `make helpers-this-machine`,
+      # which compiles through the Zig version third_party/libghostty-vt pins.
+      # Same values ci-mac uses.
+      - name: Install the pinned Zig (the stand's helper build needs it)
+        run: |
+          set -eux
+          case "$(uname -m)" in
+            arm64)  zig_arch=aarch64; zig_sha=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489 ;;
+            x86_64) zig_arch=x86_64;  zig_sha=0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7 ;;
+            *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+          esac
+          url="https://ziglang.org/download/0.16.0/zig-${zig_arch}-macos-0.16.0.tar.xz"
+          curl -fsSL "$url" -o /tmp/zig.tar.xz
+          echo "${zig_sha}  /tmp/zig.tar.xz" | shasum -a 256 -c -
+          tar -xJf /tmp/zig.tar.xz -C "$RUNNER_TEMP"
+          printf 'ZIG=%s\n' "$RUNNER_TEMP/zig-${zig_arch}-macos-0.16.0/zig" >> "$GITHUB_ENV"
+
+      - name: Set the macOS runner login shell for e2e
+        run: sudo chsh -s /bin/zsh "$USER"
+
+      - name: Install dependencies, pi and both browsers
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          (cd frontend && npm ci --prefer-offline --no-audit --no-fund)
+          npm install --global --no-audit --no-fund @earendil-works/pi-coding-agent@1.5.2
+          pi --version
+          npx playwright install chromium webkit
+
+      - name: Pinned Ask over real SSH at 1440x900 and 900x640
+        env:
+          TMPDIR: /tmp
+          PW_PROJECTS: chromium,webkit
+        run: |
+          e2e/run-headless-macos.sh e2e/block-header-column.spec.ts \
+            --grep 'keeps the pinned Ask' --reporter=line
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: alx-2833-pinned-ask-macos
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14

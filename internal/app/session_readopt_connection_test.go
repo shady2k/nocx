@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/shady2k/nocx/internal/panedriver"
 	portshost "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -36,8 +39,9 @@ import (
 // The helper's connection op owns the identity. A replacing coordinator must
 // ask it again, not recover an id from a host, fingerprint or session id.
 type readoptConnectionService struct {
-	driver *panedriver.Driver
-	fail   bool
+	driver   *panedriver.Driver
+	refuse   func() bool
+	wantHost string
 }
 
 func (*readoptConnectionService) Name() string { return proto.ServiceSSH }
@@ -57,7 +61,7 @@ func (s *readoptConnectionService) Call(_ context.Context, op string, raw json.R
 	if op == proto.OpConnections {
 		return proto.ConnectionsResult{Connections: []proto.ConnectionSummary{summary}}, nil
 	}
-	if s.fail {
+	if s.refuse != nil && s.refuse() {
 		return nil, errors.New("connection binding refused")
 	}
 	var p proto.ConnectionParams
@@ -66,6 +70,9 @@ func (s *readoptConnectionService) Call(_ context.Context, op string, raw json.R
 	}
 	if p.PaneID != "pane-restored" {
 		return nil, errors.New("wrong restored pane")
+	}
+	if s.wantHost != "" && p.Destination.Host != s.wantHost {
+		return nil, fmt.Errorf("bound host %q, want the session's host %q", p.Destination.Host, s.wantHost)
 	}
 	// Real sshsvc republishes the supervisor's current observation on binding.
 	s.driver.ApplyFrom("instance-1", summary.Connection)
@@ -102,7 +109,7 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				driver := panedriver.New(string(second.sess.InstanceID()), farHelperTestLogger(t))
 				snapshots := &helperAxisSnapshots{}
 				driver.SetPublisher(snapshots.add)
-				connectionSvc := &readoptConnectionService{driver: driver, fail: fail}
+				connectionSvc := &readoptConnectionService{driver: driver, refuse: func() bool { return fail }}
 				connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
 				source := newFarHelperConnections()
 				seams := &gitFarSeams{t: t, peer: helperPeerWithoutSession(t)}
@@ -154,23 +161,20 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				}
 				selectGit := helperGitFactory(far, func() *panedriver.Driver { return driver })
 				if fail {
-					// A REFUSED REBIND IS A FACT TOO (nocx-btsii). The shell is
-					// alive and this coordinator could not restore what carries
-					// it, so the pane is published as an unconfirmed transport
-					// instead of nothing at all — nothing at all is a head that
-					// says "Connecting" for as long as the tab lives.
+					// The shell remains available while the pane driver retries
+					// the unconfirmed transport.
 					id, ok := driver.ConnectionID(binding.PaneID)
 					if !ok || id != "unverified:"+binding.SessionID {
 						t.Fatalf("failed binding published %q, known=%v", id, ok)
 					}
-					waittest.WaitFor(t, "the unconfirmed transport to be published", func() bool {
+					waittest.WaitFor(t, "the connection recovery to be published", func() bool {
 						return len(snapshots.any()) > 0
 					})
 					got := snapshots.last()
-					if got.SessionID != binding.SessionID || got.Transport.State != "unknown" ||
+					if got.SessionID != binding.SessionID || got.Transport.State != proto.ConnectionReconnecting ||
 						got.Helper.State != panedriver.HelperUnavailable || got.Helper.Reason != "transport-unverified" ||
 						got.Reconnect != nil || got.Quality != nil || got.ShellFailure != nil {
-						t.Fatalf("unconfirmed transport = %+v", got)
+						t.Fatalf("connection recovery = %+v", got)
 					}
 					selected := selectGit(sess)
 					if selected.Factory != nil || selected.Refusal == nil || !strings.Contains(selected.Refusal.Message, "connection") {
@@ -248,6 +252,15 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 //     transport.state="connected" and helper.state="serving" (conforming to
 //     pane.connection.schema.json), and Files, Ports and Git reach the helper.
 func TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire(t *testing.T) {
+	testReadoptConnectionOverTheWire(t, false)
+}
+
+func TestReadoptReconnectRecoversTheRegisteredShellOverTheWire(t *testing.T) {
+	testReadoptConnectionOverTheWire(t, true)
+}
+
+func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
+	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	ctx := t.Context()
 	spawner := &lifecycleSpawner{}
@@ -265,7 +278,19 @@ func TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire(t *testing.T) {
 	second := newIntegratedCoordinator(t, provider)
 	logger := farHelperTestLogger(t)
 	driver := panedriver.New(string(second.sess.InstanceID()), logger)
-	connectionSvc := &readoptConnectionService{driver: driver}
+	var attempts atomic.Int32
+	var allowBind atomic.Bool
+	connectionSvc := &readoptConnectionService{driver: driver, refuse: func() bool {
+		attempt := attempts.Add(1)
+		return attempt == 1 || (requirePress && !allowBind.Load())
+	}}
+	readoptCtx := ctx
+	if requirePress {
+		connectionSvc.wantHost = "original-route.example"
+		readoptCtx = withOpenSSHTarget(ctx, binding.Host, ssh.DialTarget{
+			DialEndpoint: ssh.DialEndpoint{Host: connectionSvc.wantHost, User: "u", Port: 22},
+		})
+	}
 	connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
 	source := newFarHelperConnections()
 	files, filesErr := fshost.New(fslocal.New(), fshost.JournalConfig{
@@ -323,12 +348,17 @@ func TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire(t *testing.T) {
 		adopter:  ws,
 		local:    opener,
 	}
-	inv, err := pass.Readopt(ctx, binding)
+	inv, err := pass.Readopt(readoptCtx, binding)
 	if err != nil || inv == nil {
 		t.Fatalf("readopt: inventory=%v err=%v", inv, err)
 	}
-	waittest.WaitFor(t, "readopted pane to publish connected and serving helper before WS connects", func() bool {
+	waittest.WaitForTimeoutDetail(t, "the surviving pane to recover or offer Reconnect", 25*time.Second, func() string {
+		return fmt.Sprintf("%d bind attempts, last observation %+v", attempts.Load(), snapshots.last())
+	}, func() bool {
 		got := snapshots.last()
+		if requirePress {
+			return got.SessionID == binding.SessionID && got.Transport.Cause == panedriver.CauseReadoptBind && got.Reconnect != nil
+		}
 		return got.SessionID == binding.SessionID && got.Transport.State == "connected" && got.Helper.State == panedriver.HelperServing
 	})
 
@@ -417,6 +447,57 @@ func TestReadoptReplaysPaneConnectionAndEnablesPanelsOverTheWire(t *testing.T) {
 				replayed = &obs
 			}
 		}
+	}
+	if requirePress {
+		if replayed.Transport.State != "failed" || replayed.Transport.Cause != "readopt-bind" ||
+			replayed.Reconnect == nil || replayed.Reconnect.EndsShells != 0 ||
+			replayed.SessionID != binding.SessionID {
+			t.Fatalf("replayed failed binding = %+v", *replayed)
+		}
+		survivor, err := second.sess.Get(session.ID(binding.SessionID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := attempts.Load()
+		if before != 5 {
+			t.Fatalf("binds = %d, want one startup bind and four automatic retries", before)
+		}
+		// The offer belongs to the pane. A local helper replacement clears its
+		// connection observations and must leave this retry actionable.
+		driver.SetSource("replaced-helper")
+		press := callAppWS(t, conn, "pane.reconnect", map[string]any{
+			"paneId": "pane-restored", "connectionEpoch": replayed.ConnectionEpoch,
+		}, 7)
+		if press.Error != nil {
+			t.Fatalf("pane.reconnect: %+v", press.Error)
+		}
+		waittest.WaitFor(t, "a failed Reconnect to restore the offer", func() bool {
+			got := snapshots.last()
+			return got.ConnectionEpoch > replayed.ConnectionEpoch && got.Transport.Cause == panedriver.CauseReadoptBind && got.Reconnect != nil
+		})
+		stale := callAppWS(t, conn, "pane.reconnect", map[string]any{
+			"paneId": "pane-restored", "connectionEpoch": replayed.ConnectionEpoch,
+		}, 8)
+		if stale.Error == nil {
+			t.Fatal("an older Reconnect offer was accepted twice")
+		}
+		allowBind.Store(true)
+		press = callAppWS(t, conn, "pane.reconnect", map[string]any{
+			"paneId": "pane-restored", "connectionEpoch": snapshots.last().ConnectionEpoch,
+		}, 9)
+		if press.Error != nil {
+			t.Fatalf("second pane.reconnect: %+v", press.Error)
+		}
+		waittest.WaitFor(t, "Reconnect to restore the binding on the same session", func() bool {
+			got := snapshots.last()
+			return got.SessionID == binding.SessionID && got.ConnectionID == "surviving-connection" &&
+				got.Transport.State == "connected" && got.Helper.State == panedriver.HelperServing
+		})
+		after, err := second.sess.Get(session.ID(binding.SessionID))
+		if err != nil || after != survivor || attempts.Load() != before+2 {
+			t.Fatalf("Reconnect changed the session or made extra bindings: %v, %d attempts", err, attempts.Load())
+		}
+		return
 	}
 	if replayed.Transport.State != "connected" || replayed.Helper.State != "serving" ||
 		replayed.ConnectionID != "surviving-connection" || replayed.SessionID != binding.SessionID {

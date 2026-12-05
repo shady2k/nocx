@@ -735,6 +735,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'нет данных для входа — для подключения не настроены ключ, агент или пароль',
   'connection.failed.plainOnly': 'для этого подключения нужен системный SSH',
   'connection.failed.profileGone': 'сохранённое подключение удалено',
+  'connection.failed.readoptBind': 'не удалось восстановить SSH-соединение',
   'connection.failed.noChannel': 'сервер отклонил все каналы сеанса',
   'connection.knownHostsParseFailed':
     'файл known_hosts на этой машине не разбирается ({path}, строка {line})',

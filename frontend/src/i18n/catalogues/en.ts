@@ -514,6 +514,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'nothing to sign in with — this connection has no key, agent or password',
   'connection.failed.plainOnly': 'this connection needs plain ssh',
   'connection.failed.profileGone': 'the saved connection is gone',
+  'connection.failed.readoptBind': 'could not restore the SSH connection',
   'connection.failed.noChannel': 'the server refused every session channel',
   'connection.knownHostsParseFailed':
     'this machine\u2019s known_hosts file does not parse ({path}, line {line})',

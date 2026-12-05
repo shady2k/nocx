@@ -70,7 +70,9 @@ func (s *Service) connection(ctx context.Context, p proto.ConnectionParams) (pro
 	if conn, _ := host.ConnectionFrom(ctx).(*host.Host); conn != nil {
 		s.ensureConnectionWatch(conn, key)
 		if p.PaneID != "" {
-			s.retainPane(conn, p.PaneID, key, p.ReconnectPolicy)
+			if err := s.retainPane(ctx, conn, p.PaneID, key, p.ReconnectPolicy); err != nil {
+				return proto.ConnectionResult{}, err
+			}
 		}
 	}
 	return proto.ConnectionResult{ConnectionID: key.ID()}, nil
@@ -449,20 +451,24 @@ type paneHoldKey struct {
 	pane string
 }
 
-func (s *Service) retainPane(conn *host.Host, pane string, key connkey.Key, policy string) {
+func (s *Service) retainPane(ctx context.Context, conn *host.Host, pane string, key connkey.Key, policy string) error {
 	k := paneHoldKey{conn, pane}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.paneHolds == nil {
 		s.paneHolds = make(map[paneHoldKey]paneHold)
 	}
 	if old, ok := s.paneHolds[k]; ok {
 		if old.key == key {
-			return
+			return nil
 		}
 		old.release()
 	}
 	s.paneHolds[k] = paneHold{key: key, release: s.client.RetainConnection(key, policy)}
+	return nil
 }
 
 func (s *Service) releaseConnection(ctx context.Context, p proto.ReleaseConnectionParams) proto.ReleaseConnectionResult {

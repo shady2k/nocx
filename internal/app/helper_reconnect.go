@@ -59,6 +59,9 @@ func (o paneConnectionOwner) PaneOpeningFailed(paneID string, generation uint64,
 
 func (o paneConnectionOwner) PaneClosed(paneID string) {
 	o.Driver.PaneClosed(paneID)
+	hold := o.opener.paneHold(paneID)
+	hold.Lock()
+	defer hold.Unlock()
 	o.opener.mu.Lock()
 	c := o.opener.client
 	o.opener.mu.Unlock()

@@ -71,6 +71,7 @@ const FAILED_CAUSES = [
   // nocx-oalo1.8.8). It is a failed state and not a wait: nothing retries until
   // a person presses, and that press is the pane's own open again.
   'no-channel',
+  'readopt-bind',
 ] as const
 const PLAIN_REASONS = [
   'typed-option',

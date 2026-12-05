@@ -136,8 +136,11 @@ func (r *parkedRunRegistry) takeAnswer(requestID string) (*parkedRun, *expiredPa
 func (r *parkedRunRegistry) end(requestID string, lease *runLease, reason content.TerminationReason, retain bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.runs, requestID)
-	if !retain || lease.turnIsOver() {
+	p, present := r.runs[requestID]
+	if present && p.lease == lease {
+		delete(r.runs, requestID)
+	}
+	if !present || p.lease != lease || !retain || lease.turnIsOver() {
 		return
 	}
 	if r.expired == nil {

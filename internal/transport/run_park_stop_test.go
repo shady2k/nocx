@@ -497,3 +497,43 @@ func TestParkedRun_TurnCloseRacingABoundKeepsNothing(t *testing.T) {
 		}
 	}
 }
+
+// An answer that owns the live park must not leave a second answer when the
+// already-captured timeout callback subsequently publishes its ending.
+func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
+	for _, decision := range []assistant.RunDecision{assistant.RunStop, assistant.RunKeepWaiting} {
+		t.Run(string(decision), func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.recorder.fakeForeground.Store(true)
+			s.submit(t, 5, "sleep 30")
+			original := lifecycle.AttemptID(s.appAttemptID)
+			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+			ws, lease, id := newParkedStop(t, s, original)
+			p, expired, ok := ws.parkedRuns.takeAnswer(id)
+			if !ok || p == nil || expired != nil {
+				t.Fatal("first answer did not take the live park")
+			}
+			// Models the callback captured before takeBack, after the answer owns p.
+			lease.fire(content.TermTimeout)
+			var first error
+			if decision == assistant.RunStop {
+				first = ws.endParkedRun(p, content.TermAgentDeclined)
+			} else {
+				first = p.lease.superviseResume(t.Context(), func(context.Context) error {
+					t.Fatal("an expired lease resumed its broker request")
+					return nil
+				})
+			}
+			verdict := leaseErrorOf(t, first)
+			if verdict.StopAlreadyEnded || !verdict.StopUnconfirmed || verdict.StopOutcome != string(foregroundUnreconciled) {
+				t.Fatalf("first answer = %+v, want unconfirmed outcome", *verdict)
+			}
+			_, err := ws.RequestRunWait(t.Context(), id, decision)
+			if !errors.Is(err, assistant.ErrRunNotWaiting) {
+				t.Fatalf("second answer = %v, want ErrRunNotWaiting", err)
+			}
+			s.recorder.assertNoStopDelivery(t)
+		})
+	}
+}

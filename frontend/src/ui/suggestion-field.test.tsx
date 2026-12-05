@@ -379,19 +379,22 @@ describe('the floating list (nocx-0plm6) — portalled out of the clipping conte
     expect(list.style.left).toBe('40px')
   })
 
-  it('closes when the container scrolls — a list that stopped anchoring to its input does not float', () => {
+  it('dismisses on scroll only when the input moves away from its bounds at opening', () => {
     const scroller = document.createElement('div')
     scroller.style.overflow = 'auto'
     scroller.style.maxHeight = '120px'
     document.body.appendChild(scroller)
     try {
       harness({}, { container: scroller })
+      const input = combobox()
+      const measure = vi.spyOn(input, 'getBoundingClientRect').mockReturnValue(rect(40, 100, 200))
       openList()
-      expect(combobox().getAttribute('aria-expanded')).toBe('true')
       fireEvent.scroll(scroller)
-      // Closed — and nothing is left floating over unrelated content: the
-      // portalled list is hidden, not parked over the page.
-      expect(combobox().getAttribute('aria-expanded')).toBe('false')
+      expect(input.getAttribute('aria-expanded')).toBe('true')
+
+      measure.mockReturnValue(rect(40, 80, 200))
+      fireEvent.scroll(scroller)
+      expect(input.getAttribute('aria-expanded')).toBe('false')
       expect(listbox().hasAttribute('hidden')).toBe(true)
     } finally {
       scroller.remove()

@@ -96,7 +96,29 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
     await expect(answering).toBeEnabled({ timeout: 20_000 })
     // The kit's bound combobox, not a native select: focus opens the list and
     // the option is taken by a click (typing narrows, it does not commit).
+    // Queue a native Settings scroll in the activation event so focus opens
+    // the list at the new position before the browser delivers the scroll.
+    await answering.evaluate((input) => {
+      const scroller = input.closest<HTMLElement>('.ui-page__scroll')
+      if (!scroller) throw new Error('Missing the Settings scroll container')
+      input.addEventListener(
+        'mousedown',
+        () => {
+          scroller.addEventListener(
+            'scroll',
+            () => {
+              input.dataset.modelPickerScrollDelivered = 'true'
+            },
+            { once: true },
+          )
+          scroller.scrollTop += 1
+        },
+        { once: true },
+      )
+    })
     await answering.click()
+    await expect(answering).toHaveAttribute('data-model-picker-scroll-delivered', 'true')
+    await expect(answering).toHaveAttribute('aria-expanded', 'true')
     await page.getByRole('option', { name: 'Alternate E2E model (nocx-e2e/e2e-alternate)' }).click()
     await expect(answering).toHaveValue('Alternate E2E model (nocx-e2e/e2e-alternate)')
     await expect(answering).toBeEnabled()

@@ -76,6 +76,7 @@ export interface RegisterableBackend {
   preservedLogFile?: string
   helperGoroutineDump?: string
   preservedHelperLogFile?: string
+  preservedHelperCrashLogFile?: string
 }
 
 const backendsByTestId = new Map<string, RegisterableBackend[]>()
@@ -399,7 +400,7 @@ export async function reportFailureContext(info: TestInfo, traceId: string): Pro
           formatGoroutineDumpSection(
             'helper daemon',
             backend.helperGoroutineDump,
-            backend.preservedHelperLogFile,
+            backend.preservedHelperCrashLogFile,
             'helper',
           ),
         )
@@ -533,9 +534,9 @@ export function formatGoroutineDumpSection(
   const shown = lines.slice(0, MAX_GOROUTINE_DUMP_LINES)
   const dropped = lines.length - shown.length
   const section = linesSection(`${owner} goroutine dump (${logFile})`, shown, dropped)
-  if (dropped === 0 || !dump.startsWith('SIGQUIT: quit')) return section
-  const artifact = preservedLogFile ? `: ${preservedLogFile}` : ''
-  return `${section}\n(full dump is retained in the preserved ${owner} log artifact${artifact})`
+  if (dropped === 0 || !preservedLogFile || !/^SIGQUIT: quit/m.test(dump)) return section
+  const file = owner === 'helper' ? 'helper crash report' : 'backend log'
+  return `${section}\n(full dump is retained in the preserved ${file} artifact: ${preservedLogFile})`
 }
 
 /**

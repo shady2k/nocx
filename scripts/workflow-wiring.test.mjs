@@ -29,6 +29,18 @@ const MODULE = /(?<![$\w])[\w.-]+(?:\/[\w.-]+)+\.mjs\b/g
 
 const referenced = (text) => [...text.matchAll(MODULE)].map((match) => match[0])
 
+test('Darwin publication checks the packaged server and staged deploy files', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'release-build.yml'), 'utf8')
+  assert.match(
+    workflow,
+    /name: Stage the signed helper binaries for publication[\s\S]*?verify-deploy darwin-helper-provenance\.json dist "\$VERSION"[\s\S]*?name: helper-binaries\n\s+path: dist\/nocx-helper-/,
+  )
+  assert.match(
+    workflow,
+    /ditto -x -k "dist\/\$\{base\}\.zip" "\$probe"[\s\S]*?verify-local[\s\S]*?darwin-helper-provenance\.json "\$probe\/nocx\.app"[\s\S]*?sort "\$probe\/local-hashes\.txt" > embedded-local-hashes\.txt/,
+  )
+})
+
 test('CI cancels running checks only on pull requests', () => {
   const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
   assert.match(
@@ -388,4 +400,115 @@ test('changed e2e repeats follow the ordinary run on every chromium leg outside 
   assert.match(step, /REPEAT_SPECS: \$\{\{ needs.changes.outputs.e2e_specs \}\}/)
   assert.match(step, /run: node scripts\/repeat-changed-specs.mjs/)
   assert.doesNotMatch(step, /ci-run-logged|quarantine/)
+})
+
+// ── The Darwin helper a release ships is signed, in both directories ────────
+//
+// Measured 2026-12-05 (ALX-2936): only the LOCAL darwin helpers were signed,
+// and the two published `nocx-helper-*-darwin-*` files left the workflow ad-hoc
+// (`Signature=adhoc`, `Identifier=a.out`, `Info.plist=not bound`). Two helper
+// generations still serving panes on mac-mini were exactly those published
+// bytes, so those panes had no Local Network identity macOS could keep across a
+// nightly. Nothing in the workflow said the two directories were one rule; the
+// job signed `bin/local` and called the deployable pair "not their question".
+//
+// These tests read the job boundaries out of the file, because the failure was
+// a JOB boundary: which job stages `helper-binaries`, and which artifact the
+// build jobs download, are the two facts that decide whether an unsigned darwin
+// helper can reach a user.
+const releaseBuild = () => readFileSync(join(WORKFLOWS, 'release-build.yml'), 'utf8')
+
+// jobBlocks splits a workflow into `{ name: body }` by its two-space job keys.
+function jobBlocks(text) {
+  const blocks = {}
+  let name = null
+  for (const line of text.split('\n')) {
+    const key = /^ {2}([a-z][a-z-]*):$/.exec(line)
+    if (key) {
+      name = key[1]
+      blocks[name] = []
+      continue
+    }
+    if (name) blocks[name].push(line)
+  }
+  for (const key of Object.keys(blocks)) blocks[key] = blocks[key].join('\n')
+  return blocks
+}
+
+test('the published helper binaries are staged by the job that signs them', () => {
+  const jobs = jobBlocks(releaseBuild())
+  const uploads = /- uses: actions\/upload-artifact@v\d+\n {8}with:\n {10}name: helper-binaries\n/
+  const staging = Object.entries(jobs).filter(([, body]) => uploads.test(body))
+  assert.deepEqual(
+    staging.map(([name]) => name),
+    ['sign-darwin-helpers'],
+    'helper-binaries must come from the job that signs: an unsigned darwin helper reaching publish is the defect ALX-2936 records',
+  )
+  assert.match(
+    jobs['sign-darwin-helpers'],
+    /run: node scripts\/darwin-helper-reuse\.mjs/,
+    'the job that publishes the helpers no longer signs them',
+  )
+})
+
+test('the signing job signs both helper directories, not only the local one', () => {
+  const job = jobBlocks(releaseBuild())['sign-darwin-helpers']
+  const script = readFileSync(join(ROOT, 'scripts/darwin-helper-reuse.mjs'), 'utf8')
+  assert.match(script, /const variants = \['deploy', 'local'\]/)
+  assert.match(script, /'helper-local-hashes\.txt' : 'helper-hashes\.txt'/)
+  assert.match(script, /const expected = lookupHash\(hashes, platform\)/)
+  assert.match(
+    script,
+    /command\('codesign', \['--force', '--sign', certificate, '-i', 'dev\.nocx\.helper', bin\]\)/,
+  )
+  assert.match(script, /verifyDarwinFile\(verifier, certificate, platform, bin\)/)
+  assert.match(script, /command\(verifier, \['-certificate-sha1', certificate, path\]\)/)
+  assert.match(job, /permissions:\n {6}contents: read\n {4}env:/)
+  assert.doesNotMatch(job, /actions: (read|write)/)
+  assert.match(job, /name: darwin-helper-store-candidate/)
+  const nightly = jobBlocks(readFileSync(join(WORKFLOWS, 'nightly.yml'), 'utf8'))
+  assert.match(nightly.build, /darwin-helper-store: true/)
+  assert.match(nightly.publish, /permissions:\n {6}contents: write/)
+  assert.match(nightly.publish, /input\.beforeDated = \(\) =>/)
+  assert.match(nightly.publish, /stageHelperStore\(store, previous,/)
+  const signer = jobBlocks(releaseBuild()).sign
+  assert.ok(
+    signer.indexOf('Include the Darwin helper index') < signer.indexOf('Sign candidate provenance'),
+  )
+})
+
+test('both build jobs embed the signed helper artifacts', () => {
+  const jobs = jobBlocks(releaseBuild())
+  for (const name of ['build-macos', 'build-linux']) {
+    assert.match(
+      jobs[name],
+      /name: helper-artifacts-signed/,
+      `${name} does not embed the signed deployable helpers`,
+    )
+    assert.doesNotMatch(
+      jobs[name],
+      /name: helper-artifacts\n/,
+      `${name} still downloads the unsigned deployable helpers`,
+    )
+  }
+  assert.match(
+    jobs['sign'],
+    /hashes\/signed\/helper\$\{sfx\}-hashes-signed\.txt/,
+    'sign compares the embedded helpers against something other than the signed hashes',
+  )
+})
+
+test('the helper build carries no per-commit VCS stamp', () => {
+  const makefile = readFileSync(join(ROOT, 'Makefile'), 'utf8')
+  const definition = makefile.slice(makefile.indexOf('define build_helper_artifacts'))
+  const line = definition
+    .split('endef')[0]
+    .split('\n')
+    .find((l) => l.includes('$(GO) build'))
+  assert.ok(line, 'build_helper_artifacts no longer builds with $(GO) build')
+  assert.match(
+    line,
+    /-buildvcs=false/,
+    "the helper build re-acquired Go's VCS stamp: every commit would then be a new darwin code identity",
+  )
 })

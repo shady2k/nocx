@@ -3,10 +3,9 @@
 // The helper hash files have one format — `<goos>-<goarch> <sha256>` — written
 // by three release jobs and read by a fourth. The reader spelled the platform
 // `darwin/<arch>`, which matches no line, so every scheduled nightly from
-// 2026-11-02 stopped in sign-local-helpers before it signed anything
-// (nocx-vh2hr.1.18). That logic lives only in YAML on the release path, so
-// this test runs the YAML's own writer and reader against one fixture and
-// fails while they disagree.
+// 2026-11-02 stopped in the signing job before it signed anything
+// (nocx-vh2hr.1.18). The tests run the workflow's real writers and signer
+// against one fixture and fail while their hash keys disagree.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -17,11 +16,12 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { lookupHash } from './helper-hashes.mjs'
 
 const WORKFLOW = readFileSync(
@@ -113,7 +113,7 @@ test('every writer produces the one file the signing lookup reads', () => {
     ],
     [
       'signing job',
-      stepRun('Hash the local helpers the build jobs must embed'),
+      stepRun('Hash the signed helpers the build jobs must embed'),
       'helper-local-hashes-signed.txt',
     ],
     [
@@ -145,51 +145,63 @@ test('every writer produces the one file the signing lookup reads', () => {
     assert.equal(text, produced[0][1], `${label} and the helpers job disagree on format or order`)
 })
 
-// THE READER, AS THE WORKFLOW SPELLS IT. Extracting the two assignments and
-// running them is what would have caught `darwin/<arch>`: the writer's key is
-// `darwin-<arch>`, and a reader that derives its own spelling stops here.
-test('the signing step looks up the writer platform key and finds the hash', () => {
-  const signing = stepRun("Sign the darwin local helpers with the app's identity")
-  const assignment = (name) => {
-    const line = signing
-      .split('\n')
-      .find((candidate) => new RegExp(`^\\s*${name}=`).test(candidate))
-    assert.ok(line, `the signing step no longer assigns ${name}`)
-    return line
-  }
-  const plat = assignment('plat')
-  const want = assignment('want')
-  assert.doesNotMatch(
-    plat,
-    /^\s*plat="darwin\//,
-    `the reader derives its own platform spelling: ${plat}`,
-  )
-  assert.match(plat, /helper-hashes\.mjs platform/, `the reader has a second platform key: ${plat}`)
-  assert.match(want, /helper-hashes\.mjs lookup/, `the reader has a second hash lookup: ${want}`)
-
+// Execute the release's signing command against its own hash writers. Apple
+// tools here are fixtures; the persistent store is exercised separately.
+test('the signing step uses both writer keys and packages the signed bytes', (t) => {
+  const signing = WORKFLOW.match(/^\s*run: (node scripts\/darwin-helper-reuse\.mjs)$/m)?.[1]
+  assert.ok(signing)
   const dir = fixture()
-  run(stepRun('Hash the local helpers the build jobs must have embedded'), dir)
-  mkdirSync(join(dir, 'hashes/unsigned'), { recursive: true })
-  renameSync(
-    join(dir, 'helper-local-hashes.txt'),
-    join(dir, 'hashes/unsigned/helper-local-hashes.txt'),
-  )
-
-  for (const arch of ['amd64', 'arm64']) {
-    const script = [
-      'set -euo pipefail',
-      `arch=${arch}`,
-      `gz=internal/helper/deploy/artifacts/bin/local/nocx-helper-darwin-${arch}.gz`,
-      plat,
-      want,
-      `printf '%s\\n%s\\n' "$plat" "$want"`,
-    ].join('\n')
-    const [platform, hash] = run(script, dir).trim().split('\n')
-    assert.equal(
-      platform,
-      `darwin-${arch}`,
-      `the reader looks up ${platform}; the writer wrote darwin-${arch}`,
-    )
-    assert.equal(hash, sha256(LOCAL[`darwin-${arch}`]), `the reader found no hash for ${platform}`)
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const name of [
+    'darwin-helper-reuse.mjs',
+    'darwin-helper-store.mjs',
+    'publish-nightly.mjs',
+    'product-change.mjs',
+  ]) {
+    copyFileSync(new URL('./' + name, import.meta.url), join(dir, 'scripts', name))
+  }
+  for (const [step, file] of [
+    ['Hash the deployable helpers the signing job signs', 'helper-hashes.txt'],
+    ['Hash the local helpers the build jobs must have embedded', 'helper-local-hashes.txt'],
+  ]) {
+    run(stepRun(step), dir)
+    mkdirSync(join(dir, 'hashes/unsigned'), { recursive: true })
+    renameSync(join(dir, file), join(dir, 'hashes/unsigned', file))
+  }
+  const tools = join(dir, 'tools')
+  mkdirSync(tools)
+  for (const [name, script] of Object.entries({
+    go: '#!/bin/sh\nprintf "%s\\n" "#!/bin/sh" "test \\"\\$1\\" = -certificate-sha1" > "$3"\nchmod +x "$3"\n',
+    codesign: '#!/bin/sh\nprintf " [signed]" >> "$6"\n',
+    lipo: '#!/bin/sh\nif grep -q amd64 "$2"; then echo x86_64; else echo arm64; fi\n',
+  }))
+    writeFileSync(join(tools, name), script, { mode: 0o700 })
+  const output = execFileSync('bash', ['-c', signing], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: tools + ':' + process.env.PATH,
+      SIGN_IDENTITY: 'A'.repeat(40),
+      DARWIN_HELPER_STORE: 'false',
+    },
+  })
+  assert.equal((output.match(/: signed /g) ?? []).length, 4)
+  const provenance = JSON.parse(readFileSync(join(dir, 'darwin-helper-provenance.json'), 'utf8'))
+  for (const [variant, entries] of [
+    ['deploy', REMOTE],
+    ['local', LOCAL],
+  ]) {
+    for (const platform of ['darwin-amd64', 'darwin-arm64']) {
+      const record = provenance[variant + '/' + platform]
+      assert.equal(record.unsigned, sha256(entries[platform]))
+      const path = join(
+        dir,
+        'internal/helper/deploy/artifacts/bin',
+        variant === 'local' ? 'local' : '',
+        'nocx-helper-' + platform + '.gz',
+      )
+      assert.equal(sha256(gunzipSync(readFileSync(path))), record.signed)
+    }
   }
 })

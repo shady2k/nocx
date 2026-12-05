@@ -17,6 +17,10 @@ on:
         description: Prove the two published nightlies alone, Linux and macOS; skips prepare, build and publish
         type: boolean
         default: false
+      initialize-darwin-helper-store:
+        description: Explicit first initialization of the Darwin helper store
+        type: boolean
+        default: false
 permissions:
   contents: read
 # The nightly and the stable promotion share one release group: promotion
@@ -62,6 +66,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
           LINUX_ONLY: ${{ inputs.linux-only }}
+          INIT_DARWIN_HELPER_STORE: ${{ inputs.initialize-darwin-helper-store }}
         run: |
           set -euo pipefail
           node --input-type=module <<'JS'
@@ -69,6 +74,9 @@ jobs:
           import { appendFileSync, readFileSync } from 'node:fs';
           import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
           authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true' });
+          if (process.env.INIT_DARWIN_HELPER_STORE === 'true' &&
+              (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.LINUX_ONLY === 'true'))
+            throw Error('Darwin helper storage initialization requires the full main Nightly');
           const git = args => execFileSync('git', args, { encoding: 'utf8' }).trim();
           const sha = git(['rev-parse', 'HEAD']);
           const gh = args => execFileSync('gh', args, { encoding: 'utf8' });
@@ -147,6 +155,8 @@ jobs:
       sha: ${{ needs.prepare.outputs.sha }}
       linux-only: ${{ github.event_name == 'workflow_dispatch' && inputs.linux-only }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      darwin-helper-store: true
+      initialize-darwin-helper-store: ${{ inputs.initialize-darwin-helper-store == true }}
     secrets: inherit
   publish:
     needs: [prepare, build]
@@ -178,6 +188,10 @@ jobs:
         with:
           name: manifest
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: darwin-helper-store-candidate
+          path: helper-store
       - name: Refuse unsigned, changed or undeclared bytes; then publish or rehearse
         env:
           GH_TOKEN: ${{ github.token }}
@@ -193,16 +207,42 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           PUBLISH: ${{ github.event_name == 'schedule' || !inputs.dry-run }}
+          INIT_DARWIN_HELPER_STORE: ${{ inputs.initialize-darwin-helper-store }}
         run: |
           set -euo pipefail
           node --input-type=module <<'JS'
+          import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
           import { decide, publish, releaseKeys } from './scripts/publish-nightly.mjs';
+          import { githubHelperStore, indexFile, loadHelperStore, stageHelperStore } from './scripts/darwin-helper-store.mjs';
+          const write = process.env.PUBLISH === 'true';
+          const initialize = process.env.INIT_DARWIN_HELPER_STORE === 'true';
           const input = { moved: true, sha: process.env.BUILD_SHA, version: process.env.VERSION,
             tag: process.env.RELEASE_TAG, runId: process.env.RUN_ID, runAttempt: process.env.RUN_ATTEMPT,
             previous: process.env.PREVIOUS || null, commits: JSON.parse(process.env.COMMITS || '[]'),
             dir: 'dist', keyring: releaseKeys('internal/update/keyring.go') };
-          if (process.env.PUBLISH === 'true') console.log(await publish(input));
-          else console.log({ rehearsal: true, ...decide(input) });
+          const work = mkdtempSync(join(tmpdir(), 'nocx-helper-store-'));
+          try {
+            input.beforeDated = () => {
+              const store = githubHelperStore(work);
+              const previous = loadHelperStore(store, { initialize, sha: input.sha });
+              stageHelperStore(store, previous, {
+                index: readFileSync(join(input.dir, indexFile)),
+                signedInventory: readFileSync(join(input.dir, 'nightly.json')),
+                sha: input.sha, tag: input.tag, write,
+                blob: (name) => readFileSync(join('helper-store/blobs', name)),
+              });
+            };
+            if (write) console.log(await publish(input));
+            else {
+              const plan = decide(input);
+              input.beforeDated();
+              console.log({ rehearsal: true, ...plan });
+            }
+          } finally {
+            rmSync(work, { recursive: true, force: true });
+          }
           JS
 
   # ADR-0097 builds a nightly; this asks the question the build cannot: can the

@@ -335,6 +335,10 @@ func (l *daemonLifecycle) expire(gen uint64) {
 	}
 }
 
+// sessionStarted transfers retirement from the connection's startup deadlines
+// to the session registry. A coordinator disconnect releases its attachments.
+// Losing the last attachment starts the session's absence clock. The scheduled
+// sweep removes expired records, and the final removal drains through markSessionEnded.
 func (l *daemonLifecycle) sessionStarted() {
 	if !l.enabled {
 		return

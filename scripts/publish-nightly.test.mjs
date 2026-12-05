@@ -951,6 +951,17 @@ test('publication failure does not move nightly tag', async (t) => {
   assert.equal(calls.length, 1)
 })
 
+test('a rejected helper store candidate does not create a dated Nightly', async (t) => {
+  const { input } = fixture(t)
+  input.beforeDated = () => {
+    throw new Error('stored Darwin helper is missing')
+  }
+  await assert.rejects(
+    publish(input, () => assert.fail('no release may be changed')),
+    /stored Darwin helper is missing/,
+  )
+})
+
 // Static wiring checks supplement, never replace, the executed decisions above.
 test('prepare derives the version from the open milestone and the tags, not from VERSION', () => {
   const plan = prepare({

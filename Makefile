@@ -242,6 +242,21 @@ vt-helper-size:
 # the pinned Zig cc, stripped, gzip -9, and the static-linkage claim CHECKED on
 # each Linux artifact rather than assumed.
 #
+# -buildvcs=false IS ABOUT THE HELPER'S macOS IDENTITY, NOT ABOUT TIDINESS
+# (nocx-vh2hr.1.7's successor, ALX-2936). Go's VCS stamp writes the commit,
+# the commit time and the dirty flag into the binary, so the same helper source
+# built from two different commits is two different files. On Darwin that is
+# not a metadata detail: the helper's Local Network grant is keyed to its code
+# identity, so every nightly that touched anything at all produced a helper
+# whose CDHash and LC_UUID had changed although not one instruction of the
+# helper had — measured 2026-12-05 between v0.9.3-nightly.202612042130 and
+# .202612050245: identical __text, different SHA-256 and CDHash. With the
+# stamp removed, the commit alone no longer changes the pre-signing binary.
+# Toolchain and build inputs can still change it, and Darwin signing happens
+# after this recipe. The helper reports its version from internal/version's
+# linker flags. TestHelperArtifactsCarryNoPerCommitVcsStamp verifies the
+# absence of per-checkout metadata (source_test.go).
+#
 # $(1) targets, <goos>/<goarch>, whitespace-separated
 # $(2) output directory
 # $(3) extra build tags: empty, or a whitespace-free list
@@ -253,7 +268,7 @@ for t in $(1); do \
   tags="$(strip $(3))"; if [ "$$os" = linux ]; then tags="$${tags:+$$tags,}vtmusl"; fi; \
   tagflag=""; [ -n "$$tags" ] && tagflag="-tags $$tags"; \
   CGO_ENABLED=1 GOOS=$$os GOARCH=$$arch CC="$$cc" \
-    $(GO) build -trimpath -ldflags="-s -w -linkmode=external" $$tagflag \
+    $(GO) build -trimpath -buildvcs=false -ldflags="-s -w -linkmode=external" $$tagflag \
     -o $(2)/nocx-helper-$$os-$$arch ./cmd/nocx-helper || exit 1; \
   case "$$os" in \
     linux) $(GO) run ./cmd/vtfetch inspect --require-static \
@@ -591,7 +606,7 @@ ci-full: ci-os-split ci-local-ssh-split ci ci-mac ci-backend ci-linux ci-fronten
 # descriptor's dev:ino, which only a unix kernel numbers — identity_unix.go,
 # and identity_other.go answering emptiness rather than an identity. ci-os-split
 # noticed it, as it noticed internal/git above.
-OS_PKG_DIRS := cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
+OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
                internal/coordinator internal/desktopdialog internal/desktopidentity \
                internal/filesystem/local internal/filesystem/hostsvc internal/fsatomic \
                internal/git \
@@ -940,6 +955,8 @@ GOOS_RE := (aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|netbs
 # In the OS set although no build line names a GOOS. The derivation cannot
 # supply a reason, so each one is stated here:
 #
+#   cmd/check-helper-signature verifies Mach-O fixtures with Apple's codesign
+#                              in its Darwin-only regression test.
 #   internal/pty      portable source (creack/pty) whose BEHAVIOUR is the
 #                     platform's — it hangs on a macOS workstation while green
 #                     on the runner (nocx-58gq).
@@ -956,7 +973,7 @@ GOOS_RE := (aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|netbs
 # Mac, so TestBashScript_ParsesUnderBash32 and the channel-exec bash32 leg
 # measure the same shell on either side. Keeping the package on macos-latest
 # would buy the OS around the shell, not the shell.
-OS_EXEMPT := internal/pty internal/storage
+OS_EXEMPT := cmd/check-helper-signature internal/pty internal/storage
 
 # The workflow asks for the split rather than carrying a copy of it. ci.yml's
 # ci-backend and ci-linux jobs need the same two package sets these targets

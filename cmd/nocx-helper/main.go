@@ -60,6 +60,14 @@ func main() {
 	// so every diagnostic goes to stderr (D22).
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	args := os.Args[1:]
+	if len(args) == 4 && args[0] == crashReceiverCommand {
+		if err := receiveCrashReport(os.Stdin, args[1], args[2], args[3]); err != nil {
+			ctx := nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(log))
+			nocxlog.From(ctx).Warn("helper crash report could not be saved", "path", args[1], "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(args) > 0 && args[0] == "fish-channel" {
@@ -142,8 +150,9 @@ func main() {
 		// generation's log file when one opened).
 		ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(serveLog))
 		nocxlog.SetRoot(nocxlog.NewSlogAdapter(serveLog))
-		keepCrashOutput(ctx, logFile)
+		crash := startCrashReceiver(ctx, exe, home, string(generation))
 		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe)
+		crash.stop(ctx)
 		if logFile != nil {
 			_ = logFile.Close()
 		}

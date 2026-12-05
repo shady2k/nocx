@@ -1544,14 +1544,7 @@ function helperDaemonPids(home: string): number[] {
   return pids
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
+const HELPER_CRASH_HEADER = /^nocx-helper crash pid=(\d+) generation=[^\n]+\n/
 
 export class VaultBackend {
   private proc: ChildProcess | null = null
@@ -1569,6 +1562,7 @@ export class VaultBackend {
   helperGoroutineDump = ''
   /** Where preserveLog copied the helper daemon's log for this test. */
   private preservedHelperLogPath = ''
+  private preservedHelperCrashLogPath = ''
   /** How many times start() has run — names each incarnation's preserved log. */
   private starts = 0
 
@@ -1589,11 +1583,19 @@ export class VaultBackend {
     return this.preservedHelperLogPath
   }
 
+  get preservedHelperCrashLogFile(): string {
+    return this.preservedHelperCrashLogPath
+  }
+
   /** The helper daemon's own log under this backend's home
    *  (cmd/nocx-helper/servelog.go): the home is the disposable one, so
    *  without a copy it goes with the temp directory. */
   get helperLogFile(): string {
     return this.isolation ? join(this.isolation.isolatedHome, '.nocx', 'helper.log') : ''
+  }
+
+  get helperCrashLogFile(): string {
+    return this.isolation ? join(this.isolation.isolatedHome, '.nocx', 'helper.crash.log') : ''
   }
 
   /** The canonical home this backend was given, once it has been started. */
@@ -1655,6 +1657,7 @@ export class VaultBackend {
     this.goroutineDump = ''
     this.goroutineDumpOffset = undefined
     this.helperGoroutineDump = ''
+    this.preservedHelperCrashLogPath = ''
     this.logPath = resolve(this.disposable.root, 'nocx-server.log')
     const logFd = openSync(this.logPath, 'w')
 
@@ -1760,6 +1763,16 @@ export class VaultBackend {
         writeFileSync(preservedHelper, tailOf(readFileSync(helperLog, 'utf8'), PER_TEST_LOG_BYTES))
         this.preservedHelperLogPath = preservedHelper
       }
+      const crashLog = this.helperCrashLogFile
+      let report = HELPER_CRASH_HEADER.test(this.helperGoroutineDump)
+        ? this.helperGoroutineDump
+        : ''
+      if (!report && crashLog && existsSync(crashLog)) report = readFileSync(crashLog, 'utf8')
+      if (report) {
+        const preservedCrashLog = resolve(dir, 'helper.crash.log')
+        writeFileSync(preservedCrashLog, report)
+        this.preservedHelperCrashLogPath = preservedCrashLog
+      }
     } catch {
       /* the log is a courtesy; never fail a run over it */
     }
@@ -1844,16 +1857,13 @@ export class VaultBackend {
 
   /**
    * SIGQUIT the helper daemon serving this backend's home and keep its stacks.
-   * The daemon is detached and its stderr is /dev/null, so it writes the dump
-   * to its own log file (servelog.go's crash output) and this reads it back
-   * from there. Found through /proc by its HOME and its `serve` argument —
-   * the daemon was started by the backend, not by this harness, so no handle
-   * to it exists here. Linux only, which is where the suite runs; anywhere
-   * else the section says it was not captured.
+   * Find the daemon by its HOME and `serve` argument in /proc. Its separate
+   * receiver publishes the report atomically after EOF (ADR-z48fqnay). Wait
+   * for both the signaled daemon's exit and its report.
    */
   private async captureHelperGoroutineDump(): Promise<void> {
     const home = this.isolation?.isolatedHome
-    const log = this.helperLogFile
+    const log = this.helperCrashLogFile
     if (!home || !log) {
       this.helperGoroutineDump = 'not captured: the backend was never started'
       return
@@ -1864,18 +1874,24 @@ export class VaultBackend {
       return
     }
     try {
-      const searchFrom = existsSync(log) ? readFileSync(log, 'utf8').length : 0
+      const previous = existsSync(log) ? readFileSync(log, 'utf8') : ''
       for (const pid of pids) process.kill(pid, 'SIGQUIT')
       const deadline = Date.now() + 5_000
-      while (pids.some(isAlive) && Date.now() < deadline) {
+      while (Date.now() < deadline) {
+        const report = existsSync(log) ? readFileSync(log, 'utf8') : ''
+        const pid = Number(HELPER_CRASH_HEADER.exec(report)?.[1])
+        if (
+          report !== previous &&
+          pids.includes(pid) &&
+          report.includes('\nSIGQUIT: quit') &&
+          !helperDaemonPids(home).includes(pid)
+        ) {
+          this.helperGoroutineDump = report
+          return
+        }
         await new Promise((r) => setTimeout(r, 50))
       }
-      const text = existsSync(log) ? readFileSync(log, 'utf8') : ''
-      const start = text.indexOf('SIGQUIT: quit', searchFrom)
-      this.helperGoroutineDump =
-        start < 0
-          ? `not captured: the helper (pid ${pids.join(', ')}) wrote no Go goroutine dump to ${log}`
-          : text.slice(start).trimEnd()
+      this.helperGoroutineDump = `not captured: no new SIGQUIT report from an exited helper (expected pid ${pids.join(', ')}) in ${log} within 5 s`
     } catch (error) {
       this.helperGoroutineDump = `not captured: ${String(error)}`
     }

@@ -68,10 +68,6 @@ func HandlerOptions(level slog.Level) *slog.HandlerOptions {
 // instances share the window's file exactly as the helper daemon's
 // generations share helper.log (cmd/nocx-helper/servelog.go) — so the ceiling
 // belongs to the PATH, and this is the one place every writer asks for it.
-//
-// The helper daemon is the one log outside these rules: it opens helper.log
-// itself, because the file it hands runtime/debug for crash output has to be
-// the file it writes records to (cmd/nocx-helper/servelog.go).
 func OpenFile(path string) (*File, error) {
 	return openFile(path, MaxFileBytes, KeepFileBytes)
 }

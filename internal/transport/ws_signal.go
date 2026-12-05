@@ -959,8 +959,8 @@ func (s *WSServer) deliverHeldStop(ctx context.Context, held heldStop, attempt l
 		return
 	}
 	err = op.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
-		if _, err := svc.Get(sid); err != nil {
-			return err
+		if _, lookupErr := svc.Get(sid); lookupErr != nil {
+			return lookupErr
 		}
 		outcome := stopAddressedAttempt(attempt, s.attemptCompleted)
 		s.settleHeldStop(held.ctx, sid, attempt, undeliveredReasonForOutcome(outcome))

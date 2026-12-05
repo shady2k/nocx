@@ -1,85 +1,19 @@
 package transport
 
-// The run lease supervisor (ADR-0020 decision 2), unit-tested with fakes:
-// each bound fires its own reason, the escalation reaches the execution's
-// process group in INT → TERM → KILL order and only as far as the execution
-// forces, awaiting-takeover suspends the lease, and a run that completes
-// within its bounds is untouched. The PROCESS side (a real child that
-// ignores INT or TERM) is proven in ws_run_lease_test.go with a real pty;
-// here the supervisor's decisions are pinned deterministically.
+// These tests exercise the lease bounds and broker cancellation.
 
 import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
-	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/waittest"
 )
-
-// fakeLeaseSession is the lease's process-group seam: it records every
-// signal and simulates an execution that dies when the lease's escalation
-// reaches the signal that kills it.
-type fakeLeaseSession struct {
-	mu      sync.Mutex
-	signals []syscall.Signal
-	// dieOn records the first signal that ends the execution. 0 = nothing
-	// ever dies (KILL always ends it: the lease sends KILL regardless).
-	dieOn syscall.Signal
-}
-
-// The fake is one pty with one job in front of it. The lease's escalation
-// now names that job's group once and talks to it (nocx-uvac6.11), so the
-// fake answers with a stable group and routes the signal through the same
-// bookkeeping SignalForeground has always used — every assertion below still
-// reads `signals`.
-const fakeLeaseJobGroup = 1
-
-func (f *fakeLeaseSession) ForegroundJob() (int, error) {
-	return fakeLeaseJobGroup, nil
-}
-
-func (f *fakeLeaseSession) SignalProcessGroup(pgid int, sig syscall.Signal) error {
-	if pgid != fakeLeaseJobGroup {
-		return pty.ErrNoForeground
-	}
-	return f.SignalForeground(sig)
-}
-
-func (f *fakeLeaseSession) SignalForeground(sig syscall.Signal) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if sig == 0 {
-		// The existence check: the execution is alive until it died.
-		if len(f.signals) == 0 {
-			return nil
-		}
-		if f.dieOn == 0 {
-			return nil
-		}
-		for _, s := range f.signals {
-			if s == f.dieOn {
-				return pty.ErrNoForeground
-			}
-		}
-		return nil
-	}
-	f.signals = append(f.signals, sig)
-	return nil
-}
-
-func (f *fakeLeaseSession) got() []syscall.Signal {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]syscall.Signal(nil), f.signals...)
-}
 
 // blockForever is the broker request under supervision: it never completes
 // until release is closed (the renderer resolved, the ask was cancelled).

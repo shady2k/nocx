@@ -95,15 +95,6 @@ func (h *handoffSession) signalLocked(pgid int, sig syscall.Signal) error {
 	return nil
 }
 
-// takeOver models the person starting a command: a different group is alive
-// and in front from now on.
-func (h *handoffSession) takeOver(pgid int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.fg = pgid
-	h.live[pgid] = true
-}
-
 func (h *handoffSession) signalsTo(pgid int) []syscall.Signal {
 	h.mu.Lock()
 	defer h.mu.Unlock()

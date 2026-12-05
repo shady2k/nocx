@@ -398,9 +398,9 @@ jobs:
               chmod +x "$bin"
               # -i is the whole point (ADR-0052: a bare Mach-O takes its
               # identifier from its file name). A fixed identifier plus the
-              # app's certificate gives the helper a designated requirement
-              # that is the same in every build, so a Local Network grant
-              # recorded for it survives the next update.
+              # app's certificate gives both variants the same designated
+              # requirement while that certificate is in use. The full
+              # signed-file hash can still change when codesign runs again.
               codesign --force --sign "$SIGN_IDENTITY" -i dev.nocx.helper "$bin"
               # The gate: identifier, a bound Info.plist, this authority, and
               # never ad-hoc. Unit-tested in internal/helper/signing; a shell

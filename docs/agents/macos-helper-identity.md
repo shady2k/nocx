@@ -19,15 +19,21 @@ identity macOS has nowhere to keep. There is no longer such an artifact on a
 release's asset list, and `scripts/workflow-wiring.test.mjs` fails if the job
 that stages the published helpers stops being the job that signs.
 
-**The helper's bytes no longer carry the build's commit.** `make helpers` and
-`make helper-local` build with `-buildvcs=false` (Makefile), so the same helper
-source yields the same binary and the same CDHash; a nightly that changed no
-helper code ships the same helper instead of a new generation. Measured
-2026-12-05 between `v0.9.3-nightly.202612042130` and `.202612050245`: identical
-`__text`, different SHA-256 and CDHash, from the VCS stamp alone.
-`TestHelperArtifactsCarryNoPerCommitVcsStamp` and the byte-level
-`TestMakeHelpersIsIdempotent` (both `-tags helperacceptance`, run by the
-release's `helpers` job) keep that true.
+**The helper's build omits the checkout's VCS metadata.** `make helpers` and
+`make helper-local` use `-buildvcs=false`. In the 2026-12-05 audit of
+`v0.9.3-nightly.202612042130` and `.202612050245`, the VCS stamp changed the
+pre-signing bytes despite identical `__text`. The signed builds also had
+different CMS signing times. `TestHelperArtifactsCarryNoPerCommitVcsStamp`
+checks build metadata and `TestMakeHelpersIsIdempotent` compares SHA-256 of
+the decompressed binaries before signing. Both run in the release's `helpers` job.
+
+Go toolchain and build input changes can still change the pre-signing binaries.
+The signing job signs each run afresh, and signing metadata can change the
+full SHA-256 even when the designated requirement and pre-signing SHA-256
+match. The full SHA-256 names the generation. To compare two nightlies, match
+their per-architecture unsigned and signed hash records separately, for both
+local and deployable artifacts. See
+[Apple TN3161](https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates/).
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable
@@ -40,16 +46,16 @@ The bare helper embeds a Local Network usage description before signing.
 The app bundle's plist and grant do not transfer to it. It is not sandboxed,
 so no network-client sandbox entitlement is needed or added.
 
-The first gated LAN operation may prompt for `nocx-helper`; allow it, or enable
+The first gated LAN operation may prompt for `nocx-helper`. Allow it, or enable
 it in System Settings > Privacy & Security > Local Network if previously denied.
-Exact presentation and grant persistence require the owner's Mac, not CI.
+Prompt presentation and grant persistence require observation on macOS with a
+GUI session and a reachable LAN host.
 
-Acceptance needs two fixed nightlies. Open a pane in the first, update to the
-second, then run Homebrew ssh to the same LAN host in both the old and a new
-pane. Record shell continuity, helper generation, signature and responsible
-path before and after. Apple ssh is an exemption control, not the pass probe.
-Helpers already launched by pre-fix builds cannot acquire this new spawn
-attribute retroactively; keep that bootstrap separate from acceptance.
+To measure grant persistence, open a pane in the first of two fixed nightlies,
+update to the second, then run Homebrew ssh to the same LAN host in both the
+old and a new pane. Record shell continuity, helper generation, signature and
+responsible path before and after. Use Apple ssh as an exemption control.
+Helpers launched by pre-fix builds retain the spawn attributes they started with.
 
 ## Compare the processes that macOS attributes the two dials to
 

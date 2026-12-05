@@ -22,14 +22,12 @@ That sentence was true of the host and false of the product. Measured on
 were byte-identical to published deployable darwin helpers, and both carried
 `Signature=adhoc`, `Identifier=a.out`, `Info.plist=not bound`. An ad-hoc
 signature's designated requirement IS its code hash, and the helper embeds its
-own `NSLocalNetworkUsageDescription` in `__TEXT,__info_plist`, which an ad-hoc
-signature does not bind. So a pane served by that helper had no Local Network
-identity macOS could keep across a nightly.
+own `NSLocalNetworkUsageDescription` in `__TEXT,__info_plist`. Those two
+deployed builds had an unbound plist and a hash-based signing requirement.
 
-Two separate causes produced a new helper generation every night. The signature
-above is one. The other is Go's VCS stamp: `make helpers` printed the commit,
-its time and the dirty flag into the binary, so the same helper source built
-from two commits was two binaries with two CDHashes — measured between
+Go's VCS stamp caused helper generation churn. `make helpers` included the
+commit, its time and the dirty flag in the binary, so the same helper source
+built from two commits was two binaries with two CDHashes. Measured between
 `v0.9.3-nightly.202612042130` and `.202612050245`, identical `__text`, different
 SHA-256, CDHash and LC_UUID.
 
@@ -46,41 +44,37 @@ this authority, never ad-hoc — lives in `internal/helper/signing` and is appli
 by `cmd/check-helper-signature` to every darwin helper before it is repackaged,
 so the Windows/Linux helpers are unaffected and the rule has one owner.
 
-The two helpers share one identifier deliberately. They are one program with one
-Local Network usage description; a person who allowed `nocx-helper` has allowed
-`nocx-helper`, whichever route installed the copy in front of them.
+The two helper variants share their identifier, signing certificate and Local
+Network usage description. macOS decides whether either process has access.
 
-**The helper's bytes are a function of its source, not of the commit.** Both
-helper targets build with `-buildvcs=false`. The helper reports its version from
+**Helper builds omit the checkout's VCS metadata.** Both helper targets build
+with `-buildvcs=false`. The helper reports its version from
 `internal/version`'s linker flags, so nothing reads the stamp that was removed.
 `TestHelperArtifactsCarryNoPerCommitVcsStamp` refuses a helper that carries one,
 and `TestMakeHelpersIsIdempotent` now compares decompressed SHA-256 rather than
 size, because a binary that changed inside a fixed length is exactly the case a
 size comparison calls reproducible.
 
-The obvious alternative — reuse a previously signed artifact when the unsigned
-SHA-256 matches — was rejected for now. It needs a carrier for the unsigned hash
-of a published nightly, and the only honest carriers are the manifest (a signed
-schema every updater validates) or an extra release asset (the promotion's
-inventory refuses what it does not know). Determinism makes the reuse
-unnecessary for the case that was measured: if the source did not change, the
-bytes did not either. It stays available if a toolchain update is ever found to
-move a helper without a source change, which is the one remaining source of
-drift and is not asserted away here.
+The workflow signs fresh artifacts in each run. The rebuild test compares
+pre-signing binaries with the same inputs and toolchain. A toolchain or build
+input change can change the pre-signing SHA-256 and Mach-O UUID. Signing can
+change the full SHA-256 even for identical pre-signing bytes. The
+2026-12-05 audit found different CMS signing times alongside the same designated
+requirement in the two released local helper variants it compared. Generation
+paths still use the full signed-file SHA-256. Reusing a signed artifact would
+require retaining and verifying its pre-signing digest, platform and signing
+identity across runs.
 
 ## Consequences and proof
 
-- A pane is served by code whose identity macOS can keep, in both routes.
-- A nightly that changed no helper code republishes the same helper bytes; one
-  that did says so by changing them.
-- A local helper and a deployed helper are now the same identity to Local
-  Network Privacy, so a person sees one entry and answers one prompt. This was
-  not measured on the owner's Mac; the remediation is the same either way.
+- Both routes ship a verified signature with the same identifier, signing
+  authority and bound usage description.
+- A matching designated requirement and a matching generation are independent
+  observations. Compare the full signed SHA-256 to establish generation reuse.
 - The gate is a build, not a claim: `scripts/workflow-wiring.test.mjs` fails if
   the job that stages `helper-binaries` stops being the job that signs, if the
   signing loop stops covering both directories, or if a build job goes back to
   the unsigned artifact. The signature itself is asserted on the signed binary
   by `cmd/check-helper-signature` in that job.
-- Not established by CI: that macOS keeps a grant across two nightlies. That
-  needs two published nightlies and a person at a Mac, and is the observation
-  ADR-qy0pf1va already names as open.
+- Grant persistence across two nightlies remains an open macOS observation
+  (ADR-qy0pf1va).

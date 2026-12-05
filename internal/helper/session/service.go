@@ -1664,10 +1664,9 @@ func (s *Service) finishSpawn(claim *keyClaim, proc Process, launch proto.Launch
 // and the withdrawal reaches this daemon as a cancelled request. A fork is not
 // recallable: by the time anybody knows, the shell exists and this service has
 // registered it, with its output window, row buffer and lifecycle window
-// reserved. The sweep cannot retire it either, because that sweep closes EXITED
-// sessions and an interactive shell at a prompt never exits; and nothing can
-// close it by name, because the only place its name exists is an answer nobody
-// read.
+// reserved. The absence sweep would retain it for its configured lifetime,
+// and indefinitely if expiry is disabled. Nothing can close it by name,
+// because the only place its name exists is an answer nobody read.
 //
 // WHY IT IS THE HELPER'S TO DO, and not the coordinator's. The coordinator
 // cannot: in exactly this case it never learned the session id. The helper is

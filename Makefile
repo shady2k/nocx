@@ -251,11 +251,11 @@ vt-helper-size:
 # whose CDHash and LC_UUID had changed although not one instruction of the
 # helper had — measured 2026-12-05 between v0.9.3-nightly.202612042130 and
 # .202612050245: identical __text, different SHA-256 and CDHash. With the
-# stamp removed the bytes are a function of the source and the pinned
-# toolchain alone, and a nightly that changed no helper code ships the same
-# helper. Nothing reads the stamp: the version the helper reports comes from
-# internal/version's linker flags, not from debug.BuildInfo's VCS settings,
-# and TestHelperArtifactsCarryNoPerCommitVcsStamp holds that (source_test.go).
+# stamp removed, the commit alone no longer changes the pre-signing binary.
+# Toolchain and build inputs can still change it, and Darwin signing happens
+# after this recipe. The helper reports its version from internal/version's
+# linker flags. TestHelperArtifactsCarryNoPerCommitVcsStamp verifies the
+# absence of per-checkout metadata (source_test.go).
 #
 # $(1) targets, <goos>/<goarch>, whitespace-separated
 # $(2) output directory

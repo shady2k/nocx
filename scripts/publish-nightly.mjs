@@ -13,6 +13,23 @@ const fail = (message) => {
   throw new Error(message)
 }
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+// THE DARWIN HELPER STORE'S RELEASE TAGS, and they are this module's business
+// because every tag reachable from a nightly's revision is read by nextVersion
+// below, which refuses one it cannot classify. The store (ADR-8rqfq7r7's
+// follow-up, scripts/darwin-helper-store.mjs) publishes a prerelease per shard
+// and they point at main commits, so they are reachable: measured 2026-12-05,
+// the first scheduled Nightly after the store's initialization failed in
+// `prepare` with "unreadable release tag darwin-helper-store", which blocks the
+// whole channel rather than one build. The name lives HERE so the store and
+// this reader cannot spell it differently.
+export const HELPER_STORE_TAG = 'darwin-helper-store'
+const HELPER_STORE_SHARD = new RegExp(`^${HELPER_STORE_TAG}-[0-9]{6}$`)
+
+/** True for the helper store's release tags: the first shard and its rotations. */
+export function isHelperStoreTag(name) {
+  return name === HELPER_STORE_TAG || HELPER_STORE_SHARD.test(name)
+}
 export function readHelperProtocol() {
   const source = readFileSync(
     new URL('../internal/helper/proto/version.go', import.meta.url),
@@ -328,7 +345,7 @@ export function nextVersion(tags, milestone, milestoneLabels) {
   const stable = []
   for (const name of tags) {
     if (typeof name !== 'string' || name === '') continue
-    if (isDatedNightly(name) || name === 'nightly') continue
+    if (isDatedNightly(name) || name === 'nightly' || isHelperStoreTag(name)) continue
     const match = STABLE_TAG.exec(name)
     if (!match)
       fail(

@@ -4,10 +4,14 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { datedNightlyTags, releaseKeys, verifyFile } from './publish-nightly.mjs'
+import { datedNightlyTags, HELPER_STORE_TAG, releaseKeys, verifyFile } from './publish-nightly.mjs'
 
 export const indexFile = 'darwin-helper-index.json'
-const storeTag = 'darwin-helper-store'
+// THE NAME AND ITS SHARDS ARE publish-nightly.mjs's (HELPER_STORE_TAG): every
+// tag reachable from a nightly is classified there, and a second spelling here
+// is how the store's own tag came to be called "unreadable" by the next
+// Nightly (2026-12-05).
+const storeTag = HELPER_STORE_TAG
 // GitHub permits 1,000 assets per release. Leave room for both checkpoints
 // on the first release and rotate blob uploads before reaching the limit.
 const blobLimit = 950

@@ -45,7 +45,7 @@
  * it freezes (in the block's own body). Ctrl+C is the end of the command, and
  * every wait is on a row the command printed — never on a duration.
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
@@ -63,7 +63,7 @@ import {
   settingsReady,
   VaultBackend,
 } from './harness'
-import { hostKeyFingerprint, recordHostMethod, startSshd, rpc } from './sshd-fixture'
+import { hostKeyFingerprint, recordHostMethod, startSshd, stopSshd, rpc } from './sshd-fixture'
 import { readStand } from './stand'
 import { FakeOpenAI } from './fake-openai'
 import { configurePiHome } from './pi-home'
@@ -225,6 +225,64 @@ test('a running local command’s header is on the column its output is on', asy
   await page.goto('/')
   await promptReady(page)
   await expectOneColumn(page, 'local')
+})
+
+test('a composer completion can be picked where it overlaps a command header', async ({
+  page,
+}, testInfo) => {
+  const directory = testInfo.outputPath('completion-choices')
+  const choices = Array.from({ length: 8 }, (_, index) => `layer-choice-${index}`)
+  for (const choice of choices) mkdirSync(path.join(directory, choice), { recursive: true })
+
+  await page.setViewportSize({ width: 900, height: 640 })
+  await page.goto('/')
+  await promptReady(page)
+  const pane = page.locator('.pane.active')
+  const input = pane.locator('.nocx-editor-input')
+  const area = pane.locator('.scrollback-area')
+  const headers = area.locator('.scrollback-inner > .cmd-block > .cmd-header')
+  for (const command of [`cd ${JSON.stringify(directory)}`, 'echo Layer-A', 'echo Layer-B']) {
+    await input.fill(command)
+    await input.press('Enter')
+    await expect(headers.filter({ hasText: command })).toBeVisible()
+    await promptReady(page)
+  }
+  await expect(area).not.toHaveClass(/\bis-settling\b/)
+
+  await input.pressSequentially('cd ./layer-choice-')
+  await input.press('Tab')
+  const panel = pane.locator('.ui-floating-panel[data-variant="completion"]')
+  await expect(panel.getByRole('option')).toHaveCount(choices.length)
+  const point = await panel.evaluate((root, names) => {
+    const list = root.querySelector('.ui-floating-panel__list')!.getBoundingClientRect()
+    const scrollback = root.closest('.pane')!.querySelector('.scrollback-area')!
+    const viewport = scrollback.getBoundingClientRect()
+    const headers = scrollback.querySelectorAll('.scrollback-inner > .cmd-block > .cmd-header')
+    for (const row of root.querySelectorAll('[role="option"]')) {
+      const name = names.find((candidate) => row.textContent?.includes(candidate))
+      if (!name) continue
+      const option = row.getBoundingClientRect()
+      for (const header of headers) {
+        const block = header.getBoundingClientRect()
+        const left = Math.max(option.left, block.left, list.left, viewport.left)
+        const right = Math.min(option.right, block.right, list.right, viewport.right)
+        const top = Math.max(option.top, block.top, list.top, viewport.top)
+        const bottom = Math.min(option.bottom, block.bottom, list.bottom, viewport.bottom)
+        if (right - left < 4 || bottom - top < 4) continue
+        const x = (left + right) / 2
+        const y = (top + bottom) / 2
+        return { name, x, y, optionReceivesPointer: row.contains(document.elementFromPoint(x, y)) }
+      }
+    }
+    return null
+  }, choices)
+  expect(point, 'a visible completion row crosses a visible transcript header').not.toBeNull()
+  expect(point, 'the completion row receives the pointer at their intersection').toMatchObject({
+    optionReceivesPointer: true,
+  })
+  await page.mouse.click(point!.x, point!.y)
+  await expect(input).toHaveText(`cd ./${point!.name}/`)
+  await expect(panel).toBeHidden()
 })
 
 test('a running ssh command’s header is on the column its output is on', async ({ page }) => {
@@ -412,17 +470,20 @@ function recordAskSessions(page: Page): string[] {
   return ids
 }
 
-/** Send the draft line to the ASSISTANT: Ctrl/Cmd+Enter flips where Enter goes,
- *  then Enter is the one send key. Idempotent on the flip. */
-async function askFromPrompt(page: Page, question: string): Promise<void> {
+/** Toggle the composer if needed, then submit the draft with Enter. */
+async function submitFromPrompt(
+  page: Page,
+  draft: string,
+  target: 'agent' | 'shell',
+): Promise<void> {
   const input = page.locator(AGENT_INPUT)
   await input.click()
   const indicator = page.locator('.pane.active .ui-mode-indicator:visible')
-  if ((await indicator.getAttribute('data-target')) !== 'agent') {
+  if ((await indicator.getAttribute('data-target')) !== target) {
     await page.keyboard.press('ControlOrMeta+Enter')
-    await expect(indicator).toHaveAttribute('data-target', 'agent', { timeout: 10_000 })
+    await expect(indicator).toHaveAttribute('data-target', target, { timeout: 10_000 })
   }
-  await input.fill(question)
+  await input.fill(draft)
   await page.keyboard.press('Enter')
 }
 
@@ -460,7 +521,7 @@ agentTest.describe('a running command nested in a turn', () => {
   agentTest.beforeAll(async () => {
     fake = new FakeOpenAI()
     await fake.start()
-    const root = mkdtempSync(path.join(tmpdir(), 'nocx-header-column-turn-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'nh-'))
     backend = new VaultBackend(readStand().server, { root })
     endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
   })
@@ -468,6 +529,137 @@ agentTest.describe('a running command nested in a turn', () => {
   agentTest.afterAll(async () => {
     backend?.stop()
     await fake?.stop()
+  })
+
+  agentTest('keeps the pinned Ask legible over its nested SSH command', async ({ page }) => {
+    agentTest.setTimeout(240_000)
+    const remoteHome = realpathSync(mkdtempSync(path.join(tmpdir(), 'nr-')))
+    const sshd = await startSshd({ home: remoteHome, cwd: remoteHome })
+    let shellExited = false
+    try {
+      const sshDir = path.join(backend.isolatedHome, '.ssh')
+      mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+      const knownHosts = path.join(sshDir, 'known_hosts')
+      writeFileSync(knownHosts, `${sshd.knownHosts}\n`, { flag: 'a' })
+      await bindEndpoint(page, endpoint)
+      await page.goto('/')
+      await appReadyForInput(page)
+      await ensureAssistantVault(page, endpoint, `vault-pass-${agentNonce}`)
+      await page.locator(AGENT_TITLE).first().click()
+      await configureAssistant(page)
+
+      const profileName = `Header over SSH ${++agentRun}`
+      await rpc(page, endpoint, 'profiles.create', {
+        type: 'ssh',
+        name: profileName,
+        options: { host: sshd.host, port: sshd.port, user: sshd.user, keyPath: sshd.userKey },
+      })
+      await recordHostMethod(page, endpoint, hostKeyFingerprint(sshd.knownHosts), 'script')
+      await page.keyboard.press('Control+Shift+P')
+      const search = page.locator('.quick-connect__search input')
+      await expect(search).toBeVisible()
+      await search.fill(profileName)
+      await expect(page.locator('.quick-connect__item', { hasText: profileName })).toBeVisible()
+      await page.keyboard.press('Enter')
+      await expect(
+        page.getByRole('tab', { selected: true }).filter({ hasText: profileName }),
+      ).toBeVisible({ timeout: 45_000 })
+      await promptReady(page)
+      await expect(
+        page.locator('.pane.active').getByRole('status', { name: 'Checking this shell…' }),
+      ).toHaveCount(0, { timeout: 30_000 })
+
+      fake.setScript({ chunks: ['Remote agent ready.'] })
+      const confirm = `${AGENT_CONFIRM} ${agentRun}`
+      await submitFromPrompt(page, confirm, 'agent')
+      await completed(page, confirm)
+
+      const question = 'Show the output from the remote command'
+      const marker = 'NESTED-SSH-OUTPUT'
+      const command = `printf '${marker}\\n'`
+      fake.setScript({
+        chunks: [],
+        toolCalls: [{ name: 'session.run', id: 'call_ssh', arguments: { command } }],
+      })
+      fake.setScript({
+        chunks: [
+          Array.from({ length: 28 }, (_, i) => `Remote output detail ${i + 1}.`).join('\n\n'),
+        ],
+      })
+      await submitFromPrompt(page, question, 'agent')
+      await completed(page, question)
+      const turn = page.locator('.pane.active .cmd-block[data-block-kind="ask"]').filter({
+        has: page.locator('.cmd-header-text', { hasText: question }),
+      })
+      const nested = turn.locator('.cmd-block[data-block-kind="command"]')
+      await expect(nested.locator('.cmd-output')).toContainText(marker)
+      await expect(nested.locator('.ui-prompt-context [data-part="host"]')).toBeVisible()
+
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 900, height: 640 },
+      ]) {
+        await agentTest.step(`${viewport.width}x${viewport.height}`, async () => {
+          await page.setViewportSize(viewport)
+          const paint = await turn.evaluate((ask) => {
+            const area = ask.closest<HTMLElement>('.scrollback-area')!
+            const askHeader = ask.querySelector(':scope > .cmd-header')!
+            const question = askHeader.querySelector('.cmd-header-text')!
+            const commandHeader = ask.querySelector(
+              '.cmd-block[data-block-kind="command"] > .cmd-header',
+            )!
+            const host = commandHeader.querySelector('.ui-prompt-context [data-part="host"]')!
+            const textBox = (element: Element): DOMRect => {
+              const range = document.createRange()
+              range.selectNodeContents(element)
+              return range.getBoundingClientRect()
+            }
+            const midpoint = (box: DOMRect): number => (box.top + box.bottom) / 2
+            const viewportTop = area.getBoundingClientRect().top
+            area.scrollTop += ask.getBoundingClientRect().top - viewportTop
+            const before = textBox(host)
+            const commandVisibleBefore = commandHeader.contains(
+              document.elementFromPoint((before.left + before.right) / 2, midpoint(before)),
+            )
+
+            // Scroll the SSH host label through the pinned question, then
+            // inspect which header actually owns a point on both text rows.
+            area.scrollTop += midpoint(before) - midpoint(textBox(question))
+            const questionBox = textBox(question)
+            const hostBox = textBox(host)
+            const left = Math.max(questionBox.left, hostBox.left)
+            const right = Math.min(questionBox.right, hostBox.right)
+            const top = Math.max(questionBox.top, hostBox.top)
+            const bottom = Math.min(questionBox.bottom, hostBox.bottom)
+            return {
+              commandVisibleBefore,
+              pinned: Math.abs(askHeader.getBoundingClientRect().top - viewportTop) <= 1,
+              textRowsIntersect: right - left > 1 && bottom - top > 1,
+              askPaintsInFront: askHeader.contains(
+                document.elementFromPoint((left + right) / 2, (top + bottom) / 2),
+              ),
+            }
+          })
+          expect.soft(paint).toEqual({
+            commandVisibleBefore: true,
+            pinned: true,
+            textRowsIntersect: true,
+            askPaintsInFront: true,
+          })
+        })
+      }
+      await promptReady(page)
+      const exitsBefore = sshd.lines().filter((line) => line === 'PTY_EXIT').length
+      await submitFromPrompt(page, 'exit', 'shell')
+      await expect
+        .poll(() => sshd.lines().filter((line) => line === 'PTY_EXIT').length)
+        .toBeGreaterThan(exitsBefore)
+      shellExited = true
+    } finally {
+      await stopSshd(sshd)
+      // The shell can still write its history while the fixture is shutting down.
+      if (shellExited) rmSync(remoteHome, { recursive: true, force: true })
+    }
   })
 
   agentTest('aligns and inspects a nested CMD', async ({ page }, testInfo) => {
@@ -513,7 +705,7 @@ agentTest.describe('a running command nested in a turn', () => {
     // The confirming turn settles the session; the real turn's run call then
     // executes in it, exactly as agent-turn.spec.ts drives it.
     fake.setScript({ chunks: ['Yes, I am here.'] })
-    await askFromPrompt(page, confirm)
+    await submitFromPrompt(page, confirm, 'agent')
     await completed(page, confirm)
     await expect.poll(() => asks.length, { timeout: 15_000 }).toBeGreaterThan(0)
 
@@ -522,7 +714,7 @@ agentTest.describe('a running command nested in a turn', () => {
       toolCalls: [{ name: 'session.run', id: 'call_run', arguments: { command: line } }],
     })
     fake.setScript({ chunks: ['The disk reads fine.'] })
-    await askFromPrompt(page, question)
+    await submitFromPrompt(page, question, 'agent')
 
     // THE RUNNING SEAT: the run child is the running block, and its command has
     // printed the marked row into the live region.

@@ -6487,6 +6487,7 @@ export class TerminalContent extends BasePaneContent {
     // (`_rowsTheScreenPassed`), so nothing here has to be remembered as a
     // released flag (e2e/connection-overlay.spec.ts).
     this._screenGeneration++
+    this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
     this.scrollback?.blockManager.releaseHeldRows()
     // AND THE FRAME THE PREVIOUS BIND LEFT WAITING. It describes a screen this
     // pane no longer shows, and a paint of it would be measured against a row
@@ -6705,6 +6706,7 @@ export class TerminalContent extends BasePaneContent {
             running.outputAnchorOffset !== undefined
           ) {
             this.scrollback?.outputAnchorLanded()
+            blocks?.setStepOutputFrame(snapshot, this._screenGeneration)
           }
         }
         this.scrollback?.outputAnchorChanged()
@@ -7268,6 +7270,7 @@ export class TerminalContent extends BasePaneContent {
       // the cause (nocx-djx1u): the generation moves on, so no later delivery
       // can hold its rows for a frame that will never arrive.
       this._screenGeneration++
+      this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
       this._submittedAwaitingStart = false
       this._cancelDeferredShellSubmissions()
       this.hooks.onActiveOriginChange?.()
@@ -7573,6 +7576,7 @@ export class TerminalContent extends BasePaneContent {
       true,
     )
     this._widenRunningRowsToScreen()
+    this.scrollback?.blockManager.setStepOutputFrame(pending, this._screenGeneration)
     // A REPAINT CHANGES WHAT THE MEASUREMENT READS (nocx-1ebrs.42). The
     // output-driven resize path runs its refit in a frame scheduled BEFORE
     // this one, so a pane whose first accepted frame is also its first
@@ -8501,6 +8505,7 @@ export class TerminalContent extends BasePaneContent {
       // The host the command ran on, not the one the pane is on now: a
       // block keeps saying where it ran (design §7).
       location: b.host,
+      startedAt: b.startedAt,
       durationMs: b.durationMs,
       exitCode: b.exitCode,
       status: b.status,
@@ -8680,12 +8685,13 @@ export class TerminalContent extends BasePaneContent {
                   {
                     kind: 'command',
                     owner: command,
-                    title: t('stepInspector.command', 'Command'),
+                    title: () => t('stepInspector.command', 'Command'),
                     facts: () => ({
                       outcome:
                         facts.status === 'unreconciled' || facts.status === 'entered'
                           ? 'unknown'
                           : facts.status,
+                      startedAt: facts.startedAt,
                       durationMs: facts.durationMs,
                       exitCode: facts.exitCode,
                       payload: blockCommandText(command),

@@ -639,5 +639,6 @@ function block(entryId: string, command: string, author: 'shell' | 'agent'): Res
     exitCode: 0,
     author,
     unreconciled: null,
+    startedAt: null,
   }
 }

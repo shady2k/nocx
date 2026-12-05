@@ -15,6 +15,9 @@ import { createSidebarWidthController } from './sidebar-width'
 import type { Component } from 'solid-js'
 import { stepTrigger } from './scrollback/step-inspection'
 import type { ToolResult } from './restore-client'
+import { setActiveLocale } from './i18n/locale-model'
+import { BlockManager } from './scrollback/blocks'
+import { CommandSnapshotStore } from './command-snapshot'
 
 // VS Code-style shell sidebar: zones for views (top) and actions (bottom).
 // Views toggle the panel and switch content; actions never touch the panel.
@@ -917,6 +920,40 @@ describe('the filter slot', () => {
 })
 
 describe('step inspector in the existing panel', () => {
+  it('updates the open Thinking badge and inspector heading in both directions', async () => {
+    const { bar, panel } = mount()
+    const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [])
+    const root = document.body.appendChild(document.createElement('div'))
+    const live = root.appendChild(document.createElement('div'))
+    const manager = new BlockManager(root, live, {
+      snapshotStore: new CommandSnapshotStore(),
+      inspectStep: sidebar.inspectStep,
+    })
+    try {
+      const turn = manager.addAnswerBlock('Question', '/repo')
+      turn.reasoning('Full reasoning')
+      const trigger = turn.el.querySelector<HTMLButtonElement>('.cmd-step-trigger')!
+      const badge = trigger.querySelector('.ui-badge')!
+      trigger.click()
+      expect(badge.textContent).toBe('THINKING')
+      expect(panelTitle(panel)).toBe('Thinking')
+      setActiveLocale('ru')
+      await vi.waitFor(() => expect(panelTitle(panel)).toBe('Рассуждение'))
+      expect(badge.textContent).toBe('МЫСЛЬ')
+      expect(trigger.getAttribute('aria-label')).toContain('Рассуждение')
+      setActiveLocale('en')
+      await vi.waitFor(() => expect(panelTitle(panel)).toBe('Thinking'))
+      expect(badge.textContent).toBe('THINKING')
+    } finally {
+      setActiveLocale('en')
+      sidebar.destroy()
+      manager.dispose()
+      root.remove()
+      panel.remove()
+      bar.remove()
+    }
+  })
+
   it.each([null, { view: 'alpha', collapsed: true }, { view: 'beta', collapsed: false }])(
     'closes on the first Ctrl+B and restores %j',
     (ordinary) => {
@@ -925,7 +962,12 @@ describe('step inspector in the existing panel', () => {
       const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [], { panel: ordinary, save })
       const owner = document.body.appendChild(document.createElement('div'))
       const trigger = stepTrigger(
-        { kind: 'thinking', title: 'Step A', owner, facts: () => ({ body: 'full thinking' }) },
+        {
+          kind: 'thinking',
+          title: () => 'Step A',
+          owner,
+          facts: () => ({ body: 'full thinking' }),
+        },
         sidebar.inspectStep,
       )
       owner.appendChild(trigger)
@@ -963,11 +1005,11 @@ describe('step inspector in the existing panel', () => {
     })
     const firstRead = vi.fn(() => pending)
     const first = stepTrigger(
-      { kind: 'tool', title: 'Step A', owner, facts: () => ({}), read: firstRead },
+      { kind: 'tool', title: () => 'Step A', owner, facts: () => ({}), read: firstRead },
       sidebar.inspectStep,
     )
     const second = stepTrigger(
-      { kind: 'thinking', title: 'Step B', owner, facts: () => ({ body: 'second body' }) },
+      { kind: 'thinking', title: () => 'Step B', owner, facts: () => ({ body: 'second body' }) },
       sidebar.inspectStep,
     )
     owner.append(first, second)

@@ -16,6 +16,7 @@ import { Spinner } from './ui/spinner'
 
 export function StepInspector(props: { step: StepInspection; close: () => void }) {
   const [revision, redraw] = createSignal(0)
+  const [outputRevision, redrawOutput] = createSignal(0)
   const [saved, setSaved] = createSignal<ToolResult | null>(null)
   const facts = createMemo(() => {
     revision()
@@ -31,6 +32,10 @@ export function StepInspector(props: { step: StepInspection; close: () => void }
       subtree: true,
     })
     onCleanup(() => observer.disconnect())
+  })
+  createEffect(() => {
+    const unsubscribe = props.step.output?.subscribe(() => redrawOutput((value) => value + 1))
+    if (unsubscribe) onCleanup(unsubscribe)
   })
 
   let inFlight: Promise<ToolResult> | undefined
@@ -88,8 +93,9 @@ export function StepInspector(props: { step: StepInspection; close: () => void }
   })
   const copy = () => ({ ...codeBlockCopyWords(), write: copyToClipboard })
   const body = () => {
+    outputRevision()
     const result = saved()
-    return result?.kind === 'text' ? result.body : facts().body
+    return result?.kind === 'text' ? result.body : (facts().body ?? props.step.output?.read())
   }
   const notice = (): string | undefined => {
     const result = saved()
@@ -108,7 +114,7 @@ export function StepInspector(props: { step: StepInspection; close: () => void }
 
   return (
     <SidebarView
-      title={props.step.title}
+      title={props.step.title()}
       actions={
         <IconButton ariaLabel={t('stepInspector.close', 'Close inspector')} onClick={props.close}>
           <CloseIcon />

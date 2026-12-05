@@ -22,6 +22,9 @@ import { BlockManager, type AnswerBlockHandle, type BlockRecord } from './blocks
 import { CommandSnapshotStore } from '../command-snapshot'
 import { closeRunningBlock } from '../test-support/block-close'
 import type { StepInspection } from './step-inspection'
+import { snapshotForRows } from './block-rows'
+import { wireRowOf, type CellSpec } from '../painter/fixtures'
+import { mintDomain } from '../lifecycle/domains'
 
 // Every manager a test built is disposed after it: a block still running when
 // the test ends keeps its 100ms duration ticker alive, and that timer would
@@ -108,6 +111,84 @@ const COMMAND = 'df -h'
 const SESSION = '9bb9a7602c27e8ba0741972c7049b54b'
 
 describe('a turn draws the blocks it caused, in order', () => {
+  it('joins saved and live CMD rows at the screen boundary and never reads the next owner', () => {
+    let selected: StepInspection | undefined
+    const { manager } = newManager(undefined, (step) => (selected = step))
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    const rec = runCall(manager, turn)
+    manager.bindAttempt('command-entry')
+    rec.stepTrigger!.click()
+
+    const rows = (from: number, text: string[]) =>
+      text.map((line, i) => ({
+        from: from + i,
+        row: wireRowOf(Array.from(line, (char) => [char, 1, true] as CellSpec)),
+      }))
+    const showFrame = (baseRow: number, text: string[], generation = 5): void => {
+      const frame = snapshotForRows(rows(0, text))!
+      manager.setStepOutputFrame({ ...frame, state: { ...frame.state, baseRow } }, generation)
+    }
+    const outputLines = () =>
+      selected?.output
+        ?.read()
+        ?.split('\n')
+        .map((line) => line.trimEnd())
+
+    manager.setOutputStartAnchor(
+      'command-entry',
+      {
+        entryId: 'command-entry',
+        row: 12,
+        fromRow: 100,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: 24,
+        rows: 4,
+      },
+      5,
+    )
+    showFrame(11, ['previous', 'first', 'second'])
+    expect(outputLines()).toEqual(['first', 'second'])
+    manager.applyStoredRows('command-entry', {
+      lines: rows(100, ['first', 'second', 'third']),
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    })
+    showFrame(13, ['second', 'third'])
+    expect(outputLines()).toEqual(['first', 'second', 'third'])
+
+    showFrame(13, ['different session'], 6)
+    expect(outputLines()).toEqual(['first', 'second', 'third'])
+
+    showFrame(14, ['third', 'closing'])
+    const domain = mintDomain({ lane: 'lane', lifecycle: 'running', domain: 'domain', epoch: 1 })!
+    manager.freezeFromAttempt(
+      {
+        id: 'command-entry',
+        domain,
+        state: 'completed',
+        exitCode: 0,
+        fence: 'f'.repeat(64),
+      },
+      0,
+    )
+    showFrame(14, ['a new prompt'])
+    expect(outputLines()).toEqual(['first', 'second', 'third', 'closing'])
+    manager.applyStoredRows('command-entry', {
+      lines: rows(100, ['first', 'second', 'third', 'closing']),
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+      sealed: true,
+    })
+    manager.blockClosed('command-entry')
+    manager.startBlock('next command', '/repo', 13)
+    showFrame(13, ['next command'])
+    expect(outputLines()).toEqual(['first', 'second', 'third', 'closing'])
+  })
+
   it('seats an authenticated CMD where it was announced even when prose arrived first', () => {
     const { manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')

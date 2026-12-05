@@ -567,6 +567,15 @@ describe('restore-client — the pane read', () => {
     expect(blocks.map((b) => b.durationMs)).toEqual([0, null])
   })
 
+  it('preserves the recorded command start and leaves an absent start unknown', async () => {
+    const client = fakeQuery([
+      entry({ id: 'known', startedAt: 1_768_000_012_345 }),
+      entry({ id: 'unknown', startedAt: null }),
+    ])
+    const blocks = await blocksForPane(client, 'pane-1')
+    expect(blocks.map((block) => block.startedAt)).toEqual([null, 1_768_000_012_345])
+  })
+
   it('a command a person typed is authored by the shell', async () => {
     const client = fakeQuery([entry({})])
     const [block] = await blocksForPane(client, 'pane-1')
@@ -732,6 +741,7 @@ describe('restore-client — blocks arranged by the relation', () => {
       cwd: '/',
       host: '',
       status: 'success' as const,
+      startedAt: null,
       durationMs: 0,
       exitCode: 0,
       author: 'shell' as const,

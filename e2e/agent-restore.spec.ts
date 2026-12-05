@@ -325,12 +325,31 @@ test.describe('a restored pane knows what each block was (nocx-4em1z)', () => {
     // no badge anywhere would pass the assertion below by matching a live
     // surface that never had one either.
     await expect(liveAgentBlock.locator('.ui-badge[data-author="agent"]')).toBeVisible()
+    const inspector = page.locator('#sidebar')
+    const started = inspector.locator('.ui-fact-list > div').filter({
+      has: page.getByText('Started', { exact: true }),
+    })
+    await liveAgentBlock.getByRole('button', { name: 'Cmd · Command' }).click()
+    await expect(started.locator('dd')).toHaveText(/\d/)
 
     // ── All three are in the store, with their bodies, before anything is
     //    killed. Without this the restart races the write.
     await storedWith(page, endpoint, SHELL_COMMAND, 'application/x-nocx-rows')
     await storedWith(page, endpoint, AGENT_COMMAND, 'application/x-nocx-rows')
     await storedProseChild(page, endpoint, QUESTION)
+    const { entries } = await rpc<{ entries: { intent: string; startedAt: number | null }[] }>(
+      page,
+      endpoint,
+      'ledger.query',
+      { scope: 'everywhere' },
+    )
+    const recordedStart = entries.find((entry) => entry.intent === AGENT_COMMAND)?.startedAt
+    if (recordedStart == null) throw new Error('the store omitted the command start')
+    const expectedStart = await page.evaluate(
+      (value) =>
+        new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'medium' }).format(value),
+      recordedStart,
+    )
 
     // ── The application restarts ──────────────────────────────────────────
     // Nothing in the first process survives it, including the shell and the
@@ -412,6 +431,8 @@ test.describe('a restored pane knows what each block was (nocx-4em1z)', () => {
     await expect(restoredChildren.nth(0).locator('.term-line')).toContainText('Let me check.')
     await expect(restoredChildren.nth(1)).toHaveAttribute('data-block-kind', 'command')
     await expect(restoredChildren.nth(1).locator('.cmd-header-text')).toContainText(AGENT_COMMAND)
+    await restoredChildren.nth(1).getByRole('button', { name: 'Cmd · Command' }).click()
+    await expect(started.locator('dd')).toHaveText(expectedStart)
     await expect(restoredChildren.nth(1).locator('.cmd-output')).toContainText(
       `RAN-BY-THE-ASSISTANT-${nonce}`,
     )

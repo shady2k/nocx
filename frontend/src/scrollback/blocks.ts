@@ -23,7 +23,14 @@ import type {
 } from '../generated/agent.runToolCall'
 import type { Caused } from '../generated/ledger.get'
 import type { ToolResult } from '../restore-client'
-import { resultLossLabel, stepStatus, stepTrigger, type StepInspection } from './step-inspection'
+import {
+  refreshStepLabels,
+  resultLossLabel,
+  stepStatus,
+  stepTrigger,
+  type StepInspection,
+} from './step-inspection'
+import { paintedRowText } from '../painter/paint-row'
 import { createDisclosure, type Disclosure } from '../ui/disclosure'
 import { BlockNotice, type BlockNoticeState } from '../ui/block-notice'
 import { blockCommandTextOf } from './block-receipt'
@@ -70,7 +77,7 @@ import {
 } from '../ui/command-block-frame'
 import { markShellCommand } from '../ui/shell-command'
 import { createAppVisibility, type AppVisibility } from '../app-visible'
-import { createComponent } from 'solid-js'
+import { createComponent, createEffect, createRoot } from 'solid-js'
 import { render } from 'solid-js/web'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
 import { createIconButton } from '../ui/icon-button-element'
@@ -90,7 +97,7 @@ import {
   updatePromptContext,
   type PromptContextFacts,
 } from '../ui/prompt-context'
-import { t } from '../i18n/locale-model'
+import { locale, t } from '../i18n/locale-model'
 import { formatElapsed, formatExactMs } from '../ui/format-time'
 import { appendAgentFacts, type AgentUsage } from './agent-facts'
 // ── Clipboard helper ────────────────────────────────────────────────────────
@@ -635,7 +642,7 @@ export function enableToolInspection(
     {
       kind: 'tool',
       owner: row,
-      title,
+      title: () => title,
       read,
       facts: () => {
         const state = toolSummaries.get(row)
@@ -2409,6 +2416,13 @@ export class BlockManager {
    *  fallback, and never a false nesting. The turn drops its seats at its
    *  close, so an action that never reached a block cannot adopt one later. */
   private readonly _actionSeats = new Map<ActionSeatKey, ActionSeat>()
+  private readonly _disposeStepLabels?: () => void
+  private _stepFrame: {
+    owner: BlockRecord
+    snapshot: ScreenSnapshot
+    generation: number
+  } | null = null
+  private readonly _stepOutputListeners = new Set<() => void>()
 
   constructor(scrollbackInner: HTMLElement, liveContainer: HTMLElement, opts: BlockManagerOpts) {
     this._scrollbackInner = scrollbackInner
@@ -2428,6 +2442,15 @@ export class BlockManager {
     this._runningActions = opts.runningActions
     this._ownsAppVisibility = opts.appVisibility === undefined
     this._appVisibility = opts.appVisibility ?? createAppVisibility()
+    if (this._inspectStep) {
+      this._disposeStepLabels = createRoot((dispose) => {
+        createEffect(() => {
+          locale()
+          refreshStepLabels(this._scrollbackInner, this.liveBlock?.stepTrigger)
+        })
+        return dispose
+      })
+    }
   }
 
   /** THE ONE DOOR into `.scrollback-inner`. Everything this manager shows
@@ -3105,6 +3128,58 @@ export class BlockManager {
     return this._runningBlock
   }
 
+  /** The screen already painted in the transcript. Only an open inspector
+   *  needs to turn these cells into text. Keep the last owned frame while
+   *  a completed command still holds the grid and awaits sealed rows. */
+  setStepOutputFrame(snapshot: ScreenSnapshot | null, generation: number): void {
+    if (!this._inspectStep) return
+    const owner = this._runningBlock
+    if (snapshot && owner && !owner.parkedSignals) {
+      this._stepFrame = { owner, snapshot, generation }
+    } else if (
+      this._stepFrame &&
+      (!snapshot || this._stepFrame.owner.el !== this._liveContainer.parentElement)
+    ) {
+      this._stepFrame = null
+    } else {
+      return
+    }
+    for (const changed of this._stepOutputListeners) changed()
+  }
+
+  private _commandStepOutput(rec: BlockRecord): string | undefined {
+    let stored = rec.storedRows
+    let liveRows: string[] = []
+    const frame = this._stepFrame
+    const anchor = rec.outputAnchor
+    if (
+      !stored?.sealed &&
+      !rec.parkedSignals &&
+      rec.el === this._liveContainer.parentElement &&
+      frame &&
+      frame.owner === rec &&
+      anchor?.bufferKind === 'normal' &&
+      frame.generation === rec.outputAnchorScreen &&
+      frame.snapshot.state.bufferKind === anchor.bufferKind &&
+      frame.snapshot.state.bufferInstance === anchor.bufferInstance &&
+      frame.snapshot.revision >= anchor.screenRevision
+    ) {
+      const snapshot = frame.snapshot
+      const passed = snapshot.state.baseRow - anchor.row
+      // The stored artifact can lead the grid. Split at the first row
+      // still on this screen, using the same stream coordinates as the
+      // transcript's hold. The inspector reads the whole owned screen,
+      // including rows the visible box may clip off its top.
+      if (stored) stored = this._heldRows(stored, passed, anchor.fromRow)
+      const from = Math.max(0, -passed)
+      let end = snapshot.rows.length
+      while (end > from && !snapshot.rows[end - 1].cells.some((cell) => cell.hasText)) end--
+      liveRows = snapshot.rows.slice(from, end).map(paintedRowText)
+    }
+    if (stored?.lines.length) liveRows.unshift(storedBlockRowsText(stored))
+    return liveRows.length ? liveRows.join('\n') : undefined
+  }
+
   /** The block bound to an attempt id — running or frozen. */
   blockForAttempt(attemptId: string): BlockRecord | null {
     return this._blocks.find((b) => b.attemptId === attemptId) ?? null
@@ -3152,7 +3227,14 @@ export class BlockManager {
         {
           kind: 'command',
           owner: children,
-          title: t('stepInspector.command', 'Command'),
+          title: () => t('stepInspector.command', 'Command'),
+          output: {
+            read: () => this._commandStepOutput(rec),
+            subscribe: (changed) => {
+              this._stepOutputListeners.add(changed)
+              return () => this._stepOutputListeners.delete(changed)
+            },
+          },
           facts: () => {
             const rows = rec.storedRows
             const missing = rows && (rows.droppedRows > 0 || rows.lostRows > 0 || rows.truncated)
@@ -3166,7 +3248,6 @@ export class BlockManager {
               durationMs: rec.durationMs,
               exitCode: rec.exitCode,
               payload: blockCommandText(rec.el),
-              body: rows?.lines.length ? storedBlockRowsText(rows) : undefined,
               notice:
                 rec.rowsUnreadable !== undefined
                   ? t('stepInspector.unreadable', 'Could not read result')
@@ -3836,6 +3917,7 @@ export class BlockManager {
       // later rows bypass the hold and duplicate, and its own freeze would find
       // nothing to release.
       if (this._liveContainer.parentElement === rec.el) this.releaseLiveRegion()
+      if (this._stepFrame?.owner === rec) this._stepFrame = null
       // THE HOLD ENDS WHERE THE GRID LEAVES THE BLOCK (nocx-4y82c.1.1): the
       // frozen card has no live screen under it, so it takes every row the
       // record holds. Inside the mutation, because it decides what the swap
@@ -4438,7 +4520,7 @@ export class BlockManager {
               {
                 kind: 'thinking',
                 owner: note.el,
-                title: t('scrollback.disclosure.reasoning', 'Thinking'),
+                title: () => t('scrollback.disclosure.reasoning', 'Thinking'),
                 facts: () => ({ body: note.body.textContent ?? '' }),
               },
               inspectStep,
@@ -4519,6 +4601,7 @@ export class BlockManager {
     // Out of any block first: removing the element it is inside would take the
     // terminal's own surface with it (ADR-3kqrem7v).
     this.releaseLiveRegion()
+    this._stepFrame = null
     this.closeOverflowMenus()
     this._stopTicker()
     this._awaitingClose.clear()
@@ -4622,6 +4705,9 @@ export class BlockManager {
   }
 
   dispose(): void {
+    this._disposeStepLabels?.()
+    this._stepOutputListeners.clear()
+    this._stepFrame = null
     this.clearAll()
     // The cell-fit probe leaves with the blocks: `_own()` is the only way into
     // `.scrollback-inner`, and `clearAll()` removes only what it owns, so a probe

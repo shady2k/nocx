@@ -36,11 +36,15 @@ interface StepFacts {
 
 export interface StepInspection {
   readonly kind: 'thinking' | 'tool' | 'command'
-  readonly title: string
+  title(): string
   /** Observed only while selected. For a command this survives card freeze. */
   readonly owner: HTMLElement
   readonly trigger: HTMLButtonElement
   facts(): StepFacts
+  output?: {
+    read(): string | undefined
+    subscribe(changed: () => void): () => void
+  }
   read?: () => Promise<ToolResult>
   holdReaderPlace?: (mutate: () => void) => void
 }
@@ -51,18 +55,25 @@ const labels = {
   command: () => t('scrollback.step.command', 'Cmd'),
 }
 
+const relabelStep = new WeakMap<HTMLButtonElement, () => void>()
+
+export function refreshStepLabels(root: HTMLElement, liveTrigger?: HTMLButtonElement): void {
+  for (const trigger of root.querySelectorAll<HTMLButtonElement>('button.cmd-step-trigger')) {
+    relabelStep.get(trigger)?.()
+  }
+  if (liveTrigger && !root.contains(liveTrigger)) relabelStep.get(liveTrigger)?.()
+}
+
 export function stepTrigger(
   spec: Omit<StepInspection, 'trigger'>,
   inspect: (step: StepInspection) => void,
-  label = spec.title,
+  label = spec.title(),
 ): HTMLButtonElement {
-  const kind = labels[spec.kind]()
   const trigger = createButton({
     variant: 'ghost',
     size: 'sm',
     label,
     truncate: true,
-    ariaLabel: kind + ' · ' + spec.title,
     onClick: (event) => {
       event.preventDefault()
       event.stopPropagation()
@@ -73,11 +84,14 @@ export function stepTrigger(
   trigger.dataset.blockControl = ''
   trigger.setAttribute('aria-controls', 'sidebar')
   trigger.setAttribute('aria-expanded', 'false')
-  trigger.prepend(
-    createBadge({
-      text: kind.toLocaleUpperCase(),
-      tone: spec.kind === 'tool' ? 'info' : 'neutral',
-    }),
-  )
+  const badge = createBadge({ text: '', tone: spec.kind === 'tool' ? 'info' : 'neutral' })
+  trigger.prepend(badge)
+  const refresh = (): void => {
+    const kind = labels[spec.kind]()
+    badge.textContent = kind.toLocaleUpperCase()
+    trigger.setAttribute('aria-label', kind + ' · ' + spec.title())
+  }
+  relabelStep.set(trigger, refresh)
+  refresh()
   return trigger
 }

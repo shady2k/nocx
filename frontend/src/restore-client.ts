@@ -168,6 +168,7 @@ export interface RestorableBlock {
    *  closed vocabulary — the sentence is chosen in unreconciled-notice.ts,
    *  once, so a backend rewording never changes what a person reads. */
   unreconciled: UnreconciledCause | null
+  startedAt: number | null
   /** How long it took, or NULL for a time the store never recorded — which
    *  is not the same fact as zero and must not draw the same chip. A turn
    *  whose run predates the close that measures it carries null forever,
@@ -260,6 +261,7 @@ export async function blocksForPane(client: WSClient, paneId: string): Promise<R
       host: e.host ?? '',
       status: frozenStatus(e.status, e.unreconciled ?? null, e.terminationReason ?? null),
       unreconciled: e.unreconciled ?? null,
+      startedAt: e.startedAt ?? null,
       durationMs: e.durationMs,
       exitCode: e.exitCode,
       author: authorFromSource(e.source),

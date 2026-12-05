@@ -524,6 +524,30 @@ test('a reachable release newer than the open milestone is refused, not downgrad
   )
 })
 
+// THE SIGNED-HELPER STORE'S TAGS ARE READABLE TAGS (2026-12-05). The store
+// publishes a prerelease per shard, they point at main commits, and
+// `git tag --list --merged <sha>` hands every one of them to this rule — which
+// refuses a tag it cannot classify, by design. Measured: the first scheduled
+// Nightly after the store's initialization died in `prepare` with "unreadable
+// release tag darwin-helper-store", so no nightly could publish at all rather
+// than one build failing. The skip is exact: the store's own name and its
+// six-digit shards, nothing that merely resembles them.
+test('the signed-helper store tags are skipped, and near misses are not', () => {
+  const tags = ['v0.8.1', 'v0.9.2', 'nightly', 'darwin-helper-store']
+  assert.equal(nextVersion(tags, 'v0-9', MILESTONES), '0.9.3')
+  assert.equal(
+    nextVersion([...tags, 'darwin-helper-store-000001'], 'v0-9', MILESTONES),
+    '0.9.3',
+    'a rotated shard is the same kind of tag',
+  )
+  for (const near of ['darwin-helper-store-1', 'darwin-helper-store-x', 'darwin-helper-stor'])
+    assert.throws(
+      () => nextVersion([...tags, near], 'v0-9', MILESTONES),
+      /unreadable release tag/,
+      `${near} is not a store tag and must still fail closed`,
+    )
+})
+
 // THE TAG AND THE TITLE NAME THE BUILD (nocx-vh2hr.1.17). The suffix is the
 // UTC minute of the signed build instant — the same number internal/version
 // stamps into the binary, macOS CFBundleVersion, and the update notice — so a
@@ -949,6 +973,17 @@ test('publication failure does not move nightly tag', async (t) => {
     /upload failed/,
   )
   assert.equal(calls.length, 1)
+})
+
+test('a rejected helper store candidate does not create a dated Nightly', async (t) => {
+  const { input } = fixture(t)
+  input.beforeDated = () => {
+    throw new Error('stored Darwin helper is missing')
+  }
+  await assert.rejects(
+    publish(input, () => assert.fail('no release may be changed')),
+    /stored Darwin helper is missing/,
+  )
 })
 
 // Static wiring checks supplement, never replace, the executed decisions above.

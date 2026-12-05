@@ -296,10 +296,8 @@ let agentRun = 0
 const AGENT_CONFIRM = `Are you there, ${agentNonce}?`
 /** The turn under test; its header is this question. */
 const AGENT_QUESTION = `What is on the disk, ${agentNonce}?`
-/** The `run` tool's command: the reviewer's own case, plus a marked row that
- *  is unambiguous in both presentations. */
-const NESTED_COMMAND = "df -h; printf 'NEST-A\\n'; sleep 300"
 const NESTED_ROW = 'NEST-A'
+const NEXT_NESTED_ROW = 'NEST-B'
 /** Every effect `session.run` can reach, answered Allowed so the call executes
  *  rather than raising the approval sheet. `privilege-change` and `disclose`
  *  are not on the page's list. */
@@ -472,21 +470,45 @@ agentTest.describe('a running command nested in a turn', () => {
     await fake?.stop()
   })
 
-  agentTest('puts its header on the column its own output is on', async ({ page }) => {
+  agentTest('aligns and inspects a nested CMD', async ({ page }, testInfo) => {
     agentTest.setTimeout(240_000)
     // A repeat uses fresh turn text, so earlier blocks cannot satisfy it.
     const run = ++agentRun
     const confirm = `${AGENT_CONFIRM} ${run}`
     const question = `${AGENT_QUESTION} ${run}`
+    const release = testInfo.outputPath('release-command')
+    mkdirSync(path.dirname(release), { recursive: true })
+    // Produce the second row only after the inspector has opened on the first.
+    const line = `df -h; printf '${NESTED_ROW}\\n'; while [ ! -f ${JSON.stringify(release)} ]; do sleep 1; done; printf '${NEXT_NESTED_ROW}\\n'; sleep 300`
     const asks = recordAskSessions(page)
     await page.setViewportSize({ width: 1280, height: 800 })
     await bindEndpoint(page, endpoint)
+    await page.addInitScript(() => {
+      let copied = ''
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          readText: async () => copied,
+          writeText: async (text: string) => {
+            copied = text
+          },
+        },
+      })
+    })
     await page.goto('/')
     await expect(page.locator(AGENT_TITLE).first()).not.toHaveText('', { timeout: 15_000 })
     await appReadyForInput(page)
     await ensureAssistantVault(page, endpoint, `vault-pass-${agentNonce}`)
     await page.locator(AGENT_TITLE).first().click()
     await configureAssistant(page)
+
+    const previous = `previous-cmd-${run}`
+    await promptReady(page)
+    await clickIntoEditor(page)
+    await page.keyboard.type(`echo ${previous}`)
+    await page.keyboard.press('Enter')
+    await expect(
+      page.locator('.pane.active .cmd-output').filter({ hasText: previous }),
+    ).toBeVisible()
 
     // The confirming turn settles the session; the real turn's run call then
     // executes in it, exactly as agent-turn.spec.ts drives it.
@@ -497,7 +519,7 @@ agentTest.describe('a running command nested in a turn', () => {
 
     fake.setScript({
       chunks: [],
-      toolCalls: [{ name: 'session.run', id: 'call_run', arguments: { command: NESTED_COMMAND } }],
+      toolCalls: [{ name: 'session.run', id: 'call_run', arguments: { command: line } }],
     })
     fake.setScript({ chunks: ['The disk reads fine.'] })
     await askFromPrompt(page, question)
@@ -512,8 +534,30 @@ agentTest.describe('a running command nested in a turn', () => {
     const running = await nestedColumns(page, true, question)
     expect(running, 'the turn has a running command block').not.toBeNull()
 
+    const command = page.locator('.cmd-block[data-block-kind="command"]').filter({
+      has: page.locator('.cmd-header-text', { hasText: line }),
+    })
+    const trigger = command.getByRole('button', { name: 'Cmd · Command' })
+    const inspector = page.locator('#sidebar')
+    const result = inspector.locator('.ui-code-block-wrap').filter({
+      has: page.getByText('Result', { exact: true }),
+    })
+    await trigger.click()
+    await expect(inspector.getByText('Running', { exact: true })).toBeVisible()
+    await expect(result.locator('pre')).toContainText(NESTED_ROW)
+    await expect(result.locator('pre')).not.toContainText(previous)
+    await expect(result.locator('pre')).not.toContainText('sleep 300')
+    await expect(result.locator('pre')).not.toContainText(NEXT_NESTED_ROW)
+    writeFileSync(release, '')
+    await expect(result.locator('pre')).toContainText(NEXT_NESTED_ROW)
+    await expect(inspector.getByText('Running', { exact: true })).toBeVisible()
+    await result.getByRole('button', { name: 'Copy code' }).click()
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(await result.locator('pre').textContent())
+
     // THE COMMAND IS OVER: the block freezes with the rows it printed.
-    await page.keyboard.press('Control+C')
+    await command.locator('[data-control="interrupt"]').click()
     await expect
       .poll(async () => (await nestedColumns(page, false, question))?.rowText ?? '', {
         timeout: 60_000,
@@ -521,6 +565,16 @@ agentTest.describe('a running command nested in a turn', () => {
       .toBe(NESTED_ROW)
     const frozen = await nestedColumns(page, false, question)
     expect(frozen, 'the turn has a frozen command block with the same row').not.toBeNull()
+    await expect(inspector.getByText('Running', { exact: true })).toHaveCount(0)
+    await expect
+      .poll(async () =>
+        (await result.locator('pre').textContent())
+          ?.split('\n')
+          .map((row) => row.trim())
+          .filter((row) => row === NESTED_ROW || row === NEXT_NESTED_ROW),
+      )
+      .toEqual([NESTED_ROW, NEXT_NESTED_ROW])
+    await expect(result.locator('pre')).not.toContainText(previous)
 
     const said = `nested: running ${JSON.stringify(running)}, frozen ${JSON.stringify(frozen)}`
 

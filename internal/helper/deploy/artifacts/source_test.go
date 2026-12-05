@@ -3,11 +3,12 @@
 package artifacts
 
 import (
-	"compress/gzip"
-	"io"
+	"bytes"
+	"debug/buildinfo"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -157,10 +158,15 @@ func sortedNames(m map[string]string) []string {
 // see the dated paragraph below.
 const maxHelperBytes int64 = 24 * 1024 * 1024
 
+// TestMakeHelpersIsIdempotent compares the DECOMPRESSED BYTES, not their
+// length. Size was the first spelling of this check and it is weaker than the
+// property that matters: a helper whose bytes moved without its source moving
+// is a new code identity on Darwin, and a file that changed inside a fixed
+// length is exactly the case a size comparison calls reproducible (ALX-2936).
 func TestMakeHelpersIsIdempotent(t *testing.T) {
-	first := artifactSizes(t)
+	first := artifactDigests(t)
 	runMakeHelpers(t)
-	second := artifactSizes(t)
+	second := artifactDigests(t)
 
 	for name, before := range first {
 		after, still := second[name]
@@ -168,12 +174,54 @@ func TestMakeHelpersIsIdempotent(t *testing.T) {
 			t.Fatalf("%s disappeared across a rebuild: the two targets a release runs must produce the same set of artifacts twice", name)
 		}
 		if before != after {
-			t.Fatalf("the helper build is not idempotent for %s: first decompressed size %d, second %d", name, before, after)
+			t.Fatalf("the helper build is not reproducible for %s: first decompressed sha256 %s, second %s — the same source must produce the same bytes, because on Darwin these bytes are the helper's code identity", name, before, after)
 		}
 	}
 	if len(second) != len(first) {
 		t.Fatalf("a rebuild changed the artifact set: %d artifacts before, %d after", len(first), len(second))
 	}
+}
+
+// TestHelperArtifactsCarryNoPerCommitVcsStamp asserts the OTHER half of
+// reproducibility, and the one a rebuild in the same working tree cannot see:
+// Go's VCS stamp carries the commit id, its time and the dirty flag, so two
+// artefacts built from the same source at two commits would differ while the
+// idempotence test above still passed, because both of its builds share one
+// worktree state.
+//
+// Measured 2026-12-05 (ALX-2936) between v0.9.3-nightly.202612042130 and
+// .202612050245: the signed local Darwin helper's __text was identical while
+// SHA-256, CDHash and LC_UUID changed. This check keeps per-commit metadata out
+// of the pre-signing binaries.
+func TestHelperArtifactsCarryNoPerCommitVcsStamp(t *testing.T) {
+	paths := helperArtifactPaths(t)
+	for _, name := range sortedNames(paths) {
+		bin := decompressHelperArtifact(t, paths[name])
+		info, err := buildinfo.Read(bytes.NewReader(bin))
+		if err != nil {
+			t.Fatalf("read Go build info from %s: %v", name, err)
+		}
+		var stamps []string
+		for _, setting := range info.Settings {
+			if strings.HasPrefix(setting.Key, "vcs.") {
+				stamps = append(stamps, setting.Key+"="+setting.Value)
+			}
+		}
+		if len(stamps) > 0 {
+			t.Fatalf("%s carries the build's VCS stamp (%s): build the helper with -buildvcs=false",
+				name, strings.Join(stamps, ", "))
+		}
+	}
+}
+
+func artifactDigests(t *testing.T) map[string]string {
+	t.Helper()
+	paths := helperArtifactPaths(t)
+	digests := make(map[string]string, len(paths))
+	for _, name := range sortedNames(paths) {
+		digests[name] = hashBytes(decompressHelperArtifact(t, paths[name]))
+	}
+	return digests
 }
 
 func TestHelperArtifactsStayBelowSizeCeiling(t *testing.T) {
@@ -209,6 +257,8 @@ func TestHelperArtifactsStayBelowSizeCeiling(t *testing.T) {
 	}
 }
 
+var helperArtifactFilename = regexp.MustCompile(`^nocx-helper-([a-z0-9]+)-([a-z0-9]+)\.gz$`)
+
 func runMakeHelpers(t *testing.T) {
 	t.Helper()
 	root := moduleRoot(t)
@@ -221,14 +271,13 @@ func runMakeHelpers(t *testing.T) {
 	// tree holds.
 	targets := make([]string, 0, 4)
 	for _, name := range localHelperArtifactNames(t, root) {
-		plat := strings.TrimSuffix(strings.TrimPrefix(name, "nocx-helper-"), ".gz")
-		goos, goarch, parsed := strings.Cut(plat, "-")
-		if !parsed || goos == "" || goarch == "" {
+		platform := helperArtifactFilename.FindStringSubmatch(name)
+		if platform == nil {
 			t.Fatalf("local artifact %s is not named nocx-helper-<goos>-<goarch>.gz", name)
 		}
-		targets = append(targets, goos+"/"+goarch)
+		targets = append(targets, platform[1]+"/"+platform[2])
 	}
-	cmd := exec.Command("make", "helpers", "helper-local", "HELPER_LOCAL_TARGETS="+strings.Join(targets, " "))
+	cmd := exec.Command("make", "helpers", "helper-local", "HELPER_LOCAL_TARGETS="+strings.Join(targets, " ")) // #nosec G204 -- fixed make targets and validated platform names
 	cmd.Dir = root
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -239,28 +288,9 @@ func runMakeHelpers(t *testing.T) {
 func artifactSizes(t *testing.T) map[string]int64 {
 	t.Helper()
 	paths := helperArtifactPaths(t)
-	names := sortedNames(paths)
-	sizes := make(map[string]int64, len(names))
-	for _, name := range names {
-		file, err := os.Open(paths[name])
-		if err != nil {
-			t.Fatalf("open helper artifact %s: %v", name, err)
-		}
-		zr, err := gzip.NewReader(file)
-		if err != nil {
-			_ = file.Close()
-			t.Fatalf("open gzip helper artifact %s: %v", name, err)
-		}
-		size, err := io.Copy(io.Discard, zr)
-		closeErr := zr.Close()
-		fileErr := file.Close()
-		if err != nil {
-			t.Fatalf("read helper artifact %s: %v", name, err)
-		}
-		if closeErr != nil || fileErr != nil {
-			t.Fatalf("close helper artifact %s: gzip=%v file=%v", name, closeErr, fileErr)
-		}
-		sizes[name] = size
+	sizes := make(map[string]int64, len(paths))
+	for _, name := range sortedNames(paths) {
+		sizes[name] = int64(len(decompressHelperArtifact(t, paths[name])))
 	}
 	return sizes
 }

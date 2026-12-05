@@ -209,7 +209,7 @@ func TestSessionBearerLateApprovalAnswerCannotAuthorizeNextTurn(t *testing.T) {
 			RunID: run, SessionID: string(stand.sess.ID()), Attempt: 1,
 			Files:         localFilesForTest(t, stand.sess.ID()),
 			AttemptLedger: attemptLedgerForTest(t), KnownMaterial: turnSecret{value: "not-present-in-the-file"}, Approvals: store, Questioner: person,
-		}, nil)
+		}, nil, nil)
 		if bindErr != nil {
 			t.Fatal(bindErr)
 		}

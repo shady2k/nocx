@@ -2,87 +2,132 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/agent.runToolCall.schema.json",
   "title": "AgentRunToolCall",
-  "description": "Params of the agent.runToolCall server-to-client notification (nocx-shxv0, design §7): the assistant is about to DO something, announced where it happens — a child of the turn, at the seat the turn had reached, never a top-level block of its own and never an inference from a stray blob in the answer text. Sent once per execution, immediately before the tool runs: a call that was refused, malformed or escalated has not happened, and an escalated one already has a surface of its own (agent.approvalRequested), which is why this is not sent for it. runId AND entryId are both here for the same reason they are on agent.runDelta — the renderer routes by entryId while two overlapping asks stream concurrently. There is no seq: unlike a delta this is not persisted and not replayed, so arrival order over the one socket is its only order. The tool's RESULT is deliberately absent — the run tool's output is in the block the command really opened, and the egress gate (design §7.1) screens a result for the PROVIDER, so sending the same bytes down this notification would be a second egress path. It is not absent from the PRODUCT: since nocx-hp8p2.13 the result is the action entry's own body — masked by the durable path's masker and kept only if retention, sensitivity and criticality allow — and the renderer reads it back through actionEntryId when a person opens the call, which is what the sentence about that field below already promised. The ARGUMENTS are here, and they used to be absent on the argument that the derived resource is the readable half. That argument produced the defect ADR-0040 was written against: the resource is the readable half only when it DIFFERS between calls, and for every session-scoped tool it does not. One turn drew `readScreen`, `blocks.list`, `blocks.read` and `blocks.read` as four announcements naming the same pane, two of them reads of different finished commands and indistinguishable from each other. What tells two calls apart is what the model actually asked for, so the arguments ride the wire and the renderer names a call with them. They are the VALIDATED blob the tool really ran on, which is the same object the action entry's payload already stores, so this sends no fact that was not already recorded. The resource stays beside them and keeps its job: it is what says WHICH argument holds the session, so the renderer can put the pane's name where the id would have been without guessing from the key.",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "runId",
-    "entryId",
-    "callId",
-    "tool",
-    "args",
-    "effect",
-    "opensBlock",
-    "actionEntryId"
-  ],
-  "properties": {
-    "runId": {
-      "description": "The backend-minted run id the call belongs to.",
-      "type": "integer",
-      "minimum": 1
-    },
-    "entryId": {
-      "description": "The TURN the call is an element of — agent.ask result's entryId, the same routing key agent.runDelta carries. Not the ledger entry the attempt was recorded under; that is actionEntryId.",
-      "type": "string",
-      "minLength": 1
-    },
-    "callId": {
-      "description": "The model's own id for this call. The renderer keys on it, so a call announced twice — an approved egress resume passes the same call through the pipeline again — renders once.",
-      "type": "string",
-      "minLength": 1
-    },
-    "tool": {
-      "description": "The declared tool name the model called, e.g. 'files.read'.",
-      "type": "string",
-      "minLength": 1
-    },
-    "args": {
-      "description": "What the model asked for, as the tool's own schema validated it — the object the call really ran on, never the raw string. This is what tells two calls of one tool apart, and the renderer names the call from it: `blocks.read sessionId=… blockId=3` and `blocks.read sessionId=… blockId=4` are one tool, one resource and two different acts. Open by construction (`additionalProperties: true`): the shape is the TOOL's, declared in internal/agenttools and different for every one of them, so a contract that closed it here would be a second copy of every tool schema in the repo. Always present, and `{}` for a tool that takes no arguments — absent and empty are the same sentence about a call, and a reader should not have to tell them apart. Whether an argument may be SHOWN is not this field's question: the gate already refused, escalated or permitted the call before it is announced, and what is announced is what ran.",
+  "description": "Params of the agent.runToolCall server-to-client notification (nocx-shxv0, ALX-2838), a CLOSED union of the two phases one TOOL step has. `started` is the announcement: the assistant is about to DO something, announced where it happens — a child of the turn, at the seat the turn had reached, never a top-level block of its own and never an inference from a stray blob in the answer text. Sent once per execution, immediately before the tool runs: a call that was refused, malformed or escalated has not happened, and an escalated one already has a surface of its own (agent.approvalRequested). `settled` is the same step's closing frame, sent at most ONCE, after the assistant recorded the attempt's final outcome in the ask's own stream — never at a harness finish, never for a temporary attempt settlement while an approval is pending, and never for a terminal runState. It carries only the identity the announcement carried plus the RECORDED account of the attempt, so the row a person is already reading updates in place (keyed by runId + entryId + actionEntryId), keeps its seat and never reappears at the end of the turn. runId AND entryId are both here for the same reason they are on agent.runDelta — the renderer routes by entryId while two overlapping asks stream concurrently. There is no seq: unlike a delta this is not persisted and not replayed, so arrival order over the one socket is its only order. The tool's full RESULT is deliberately absent: it has an owner already — the action entry's own body (nocx-hp8p2.13), masked by the durable path's masker and kept only if retention, sensitivity and criticality allow — and the renderer reads it back through actionEntryId when a person opens the call. What `settled` carries instead is a BOUNDED PREFIX of that same retained body, already masked before it was cut, so a row can say something useful without opening anything and without a second egress path: the body the model saw is screened for the provider, and this preview is screened for the record. The ARGUMENTS ride the announcement because the derived resource is the readable half only while it DIFFERS between calls — the defect ADR-0040 was written against, where one turn drew four announcements of one pane.",
+  "oneOf": [{ "$ref": "#/$defs/started" }, { "$ref": "#/$defs/settled" }],
+  "$defs": {
+    "started": {
+      "title": "AgentRunToolCallStarted",
+      "description": "The announcement, unchanged from its first version except for the required `phase` discriminator.",
       "type": "object",
-      "additionalProperties": true
-    },
-    "effect": {
-      "description": "The effect class the policy gate decided on — the ledger's vocabulary. Sent by the backend because the renderer must never derive an effect from a tool name (ADR-0028 decision 4).",
-      "type": "string",
-      "enum": [
-        "observe",
-        "mutate-reversible",
-        "mutate-destructive",
-        "privilege-change",
-        "disclose",
-        "cross-boundary",
-        "delegate"
-      ]
-    },
-    "opensBlock": {
-      "description": "Whether this call's work becomes a TOP-LEVEL BLOCK of its own (nocx-9sqii) — true for `run` alone, which submits a command through the same orchestration a person's line takes. It decides WHAT the call is drawn as: a call that opens a block IS that block, standing in its own seat among the turn's children, and no announcement is drawn beside it — a second child restating the command, the output and the exit status the block already owns is the empty half of two positions one command used to occupy. A call that opens none is drawn as a child of its own, named by its tool and its arguments, which is then the only thing that says it occurred. Sent by the backend for the reason the effect is (ADR-0028 decision 4): it is a fact of the tool table (internal/agenttools Declaration.OpensBlock), and a renderer holding its own list of which tools open blocks would be a second copy of that table, disagreeing the day a tool is added.",
-      "type": "boolean"
-    },
-    "actionEntryId": {
-      "description": "The LEDGER action entry the attempt was recorded under (design §6.4). The thread joining question, run, attempt and answer — and the handle a later 'show me what it returned' reaches through, rather than a second copy of the bytes. That reach is real: the call's result is this entry's body artifact (nocx-hp8p2.13), fetched one call at a time by whoever opens one, so a turn of ten calls costs ten bodies only if a person asks for ten.",
-      "type": "string",
-      "minLength": 1
-    },
-    "resource": {
-      "description": "What the call named, or null when the tool names no resource in its parameters at all (git.status's repository IS the grant's path scope). The ONE derivation, shared with the policy's scope check and the approval ask.",
-      "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["kind", "id"],
+      "required": [
+        "phase",
+        "runId",
+        "entryId",
+        "callId",
+        "tool",
+        "args",
+        "effect",
+        "opensBlock",
+        "actionEntryId"
+      ],
       "properties": {
-        "kind": {
-          "description": "The resource kind, from the ledger's closed set.",
+        "phase": {
+          "description": "The discriminator. `started` announces a call that is about to run; `settled` closes one that has.",
+          "type": "string",
+          "enum": ["started"]
+        },
+        "runId": {
+          "description": "The backend-minted run id the call belongs to.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "entryId": {
+          "description": "The TURN the call is an element of — agent.ask result's entryId, the same routing key agent.runDelta carries. Not the ledger entry the attempt was recorded under; that is actionEntryId.",
+          "type": "string",
+          "minLength": 1
+        },
+        "callId": {
+          "description": "The model's own id for this call. The renderer keys on it, so a call announced twice — an approved egress resume passes the same call through the pipeline again — renders once.",
+          "type": "string",
+          "minLength": 1
+        },
+        "tool": {
+          "description": "The declared tool name the model called, e.g. 'files.read'.",
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "description": "What the model asked for, as the tool's own schema validated it — the object the call really ran on, never the raw string. This is what tells two calls of one tool apart, and the renderer names the call from it: `blocks.read sessionId=… blockId=3` and `blocks.read sessionId=… blockId=4` are one tool, one resource and two different acts. Open by construction (`additionalProperties: true`): the shape is the TOOL's, declared in internal/agenttools and different for every one of them, so a contract that closed it here would be a second copy of every tool schema in the repo. Always present, and `{}` for a tool that takes no arguments — absent and empty are the same sentence about a call, and a reader should not have to tell them apart. Whether an argument may be SHOWN is not this field's question: the gate already refused, escalated or permitted the call before it is announced, and what is announced is what ran.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "effect": {
+          "description": "The effect class the policy gate decided on — the ledger's vocabulary. Sent by the backend because the renderer must never derive an effect from a tool name (ADR-0028 decision 4).",
           "type": "string",
           "enum": [
-            "path",
-            "session",
-            "environment",
-            "credential",
-            "destination",
-            "content",
-            "workspace"
+            "observe",
+            "mutate-reversible",
+            "mutate-destructive",
+            "privilege-change",
+            "disclose",
+            "cross-boundary",
+            "delegate"
           ]
         },
-        "id": { "description": "The resource's id.", "type": "string", "minLength": 1 }
+        "opensBlock": {
+          "description": "Whether this call's work becomes a TOP-LEVEL BLOCK of its own (nocx-9sqii) — true for `run` alone, which submits a command through the same orchestration a person's line takes. It decides WHAT the call is drawn as: a call that opens a block IS that block, standing in its own seat among the turn's children, and no announcement is drawn beside it — a second child restating the command, the output and the exit status the block already owns is the empty half of two positions one command used to occupy. A call that opens none is drawn as a child of its own, named by its tool and its arguments, which is then the only thing that says it occurred. Sent by the backend for the reason the effect is (ADR-0028 decision 4): it is a fact of the tool table (internal/agenttools Declaration.OpensBlock), and a renderer holding its own list of which tools open blocks would be a second copy of that table, disagreeing the day a tool is added. It also decides whether a `settled` frame can ever follow: the block is that call's account, so no TOOL row exists to close.",
+          "type": "boolean"
+        },
+        "actionEntryId": {
+          "description": "The LEDGER action entry the attempt was recorded under (design §6.4). The thread joining question, run, attempt and answer — the handle a later 'show me what it returned' reaches through, and the key the `settled` frame closes this row with.",
+          "type": "string",
+          "minLength": 1
+        },
+        "resource": {
+          "description": "What the call named, or null when the tool names no resource in its parameters at all (git.status's repository IS the grant's path scope). The ONE derivation, shared with the policy's scope check and the approval ask.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": {
+              "description": "The resource kind, from the ledger's closed set.",
+              "type": "string",
+              "enum": [
+                "path",
+                "session",
+                "environment",
+                "credential",
+                "destination",
+                "content",
+                "workspace"
+              ]
+            },
+            "id": { "description": "The resource's id.", "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "settled": {
+      "title": "AgentRunToolCallSettled",
+      "description": "The closing frame of one TOOL step: the identity the announcement carried, plus what the step's OWN RECORD says. Nothing about the outcome is remembered by the process that ran the call — the ledger is asked, and a restored turn asks it in the same words (ledger.get's caused[].summary), so a step cannot say one thing live and another after a restart.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "runId", "entryId", "actionEntryId", "summary"],
+      "properties": {
+        "phase": {
+          "description": "The discriminator. See the `started` branch.",
+          "type": "string",
+          "enum": ["settled"]
+        },
+        "runId": {
+          "description": "The run id the announcement carried — the same routing key, so two overlapping turns cannot close each other's rows.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "entryId": {
+          "description": "The TURN the announcement carried.",
+          "type": "string",
+          "minLength": 1
+        },
+        "actionEntryId": {
+          "description": "The action entry the announcement carried. Together with runId and entryId it names exactly one row, which is why the renderer updates that row rather than adding one: a lost announcement is a GAP, never permission to append a late row at the end of the turn.",
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "$ref": "agent.toolSummary.schema.json"
+        }
       }
     }
   }

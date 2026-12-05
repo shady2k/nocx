@@ -18,9 +18,13 @@
 // reads, because that is the claim the product is making.
 
 import { afterEach, describe, it, expect } from 'vitest'
-import { BlockManager } from './blocks'
+import { BlockManager, type AnswerBlockHandle, type BlockRecord } from './blocks'
 import { CommandSnapshotStore } from '../command-snapshot'
 import { closeRunningBlock } from '../test-support/block-close'
+import type { StepInspection } from './step-inspection'
+import { snapshotForRows } from './block-rows'
+import { wireRowOf, type CellSpec } from '../painter/fixtures'
+import { mintDomain } from '../lifecycle/domains'
 
 // Every manager a test built is disposed after it: a block still running when
 // the test ends keeps its 100ms duration ticker alive, and that timer would
@@ -30,7 +34,10 @@ afterEach(() => {
   for (const m of managers.splice(0)) m.dispose()
 })
 
-function newManager(sessionName?: (id: string) => string | null) {
+function newManager(
+  sessionName?: (id: string) => string | null,
+  inspectStep?: (step: StepInspection) => void,
+) {
   const inner = document.createElement('div')
   document.body.appendChild(inner)
   const liveContainer = document.createElement('div')
@@ -38,6 +45,7 @@ function newManager(sessionName?: (id: string) => string | null) {
   const manager = new BlockManager(inner, liveContainer, {
     snapshotStore: new CommandSnapshotStore(),
     sessionName,
+    inspectStep,
   })
   managers.push(manager)
   return { inner, manager }
@@ -74,20 +82,204 @@ function childrenOf(turn: HTMLElement): string[] {
   })
 }
 
+/** The ordinary path one `run` call takes to its seat (ALX-2838): the turn
+ *  announces the call AND the action entry it will be recorded under, the
+ *  command's block opens through the same path a person's line takes, and the
+ *  authenticated start proves the block is that action's — only then does it
+ *  take the step's place. Returns the block the start opened. */
+function runCall(
+  manager: BlockManager,
+  turn: AnswerBlockHandle,
+  actionEntryId = 'act-1',
+): BlockRecord {
+  if (!turn.el.dataset.entryId) turn.el.dataset.entryId = 'turn-1'
+  const turnEntryId = turn.el.dataset.entryId
+  turn.toolCall({
+    callId: `c-${actionEntryId}`,
+    tool: 'run',
+    effect: 'mutate-destructive',
+    opensBlock: true,
+    actionEntryId,
+  })
+  const rec = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+  manager.seatActionBlock(rec, turnEntryId, actionEntryId)
+  return rec
+}
+
 const QUESTION = 'Как мне проверить сколько места на диске?'
 const COMMAND = 'df -h'
 const SESSION = '9bb9a7602c27e8ba0741972c7049b54b'
 
 describe('a turn draws the blocks it caused, in order', () => {
+  it('joins saved and live CMD rows at the screen boundary and never reads the next owner', () => {
+    let selected: StepInspection | undefined
+    const { manager } = newManager(undefined, (step) => (selected = step))
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    const rec = runCall(manager, turn)
+    manager.bindAttempt('command-entry')
+    rec.stepTrigger!.click()
+
+    const rows = (from: number, text: string[]) =>
+      text.map((line, i) => ({
+        from: from + i,
+        row: wireRowOf(Array.from(line, (char) => [char, 1, true] as CellSpec)),
+      }))
+    const showFrame = (baseRow: number, text: string[], generation = 5): void => {
+      const frame = snapshotForRows(rows(0, text))!
+      manager.setStepOutputFrame({ ...frame, state: { ...frame.state, baseRow } }, generation)
+    }
+    const outputLines = () =>
+      selected?.output
+        ?.read()
+        ?.split('\n')
+        .map((line) => line.trimEnd())
+
+    manager.setOutputStartAnchor(
+      'command-entry',
+      {
+        entryId: 'command-entry',
+        row: 12,
+        fromRow: 100,
+        screenRevision: 1,
+        bufferKind: 'normal',
+        bufferInstance: '1',
+        cols: 24,
+        rows: 4,
+      },
+      5,
+    )
+    showFrame(11, ['previous', 'first', 'second'])
+    expect(outputLines()).toEqual(['first', 'second'])
+    manager.applyStoredRows('command-entry', {
+      lines: rows(100, ['first', 'second', 'third']),
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+    })
+    showFrame(13, ['second', 'third'])
+    expect(outputLines()).toEqual(['first', 'second', 'third'])
+
+    showFrame(13, ['different session'], 6)
+    expect(outputLines()).toEqual(['first', 'second', 'third'])
+
+    showFrame(14, ['third', 'closing'])
+    const domain = mintDomain({ lane: 'lane', lifecycle: 'running', domain: 'domain', epoch: 1 })!
+    manager.freezeFromAttempt(
+      {
+        id: 'command-entry',
+        domain,
+        state: 'completed',
+        exitCode: 0,
+        fence: 'f'.repeat(64),
+      },
+      0,
+    )
+    showFrame(14, ['a new prompt'])
+    expect(outputLines()).toEqual(['first', 'second', 'third', 'closing'])
+    manager.applyStoredRows('command-entry', {
+      lines: rows(100, ['first', 'second', 'third', 'closing']),
+      droppedRows: 0,
+      lostRows: 0,
+      truncated: null,
+      sealed: true,
+    })
+    manager.blockClosed('command-entry')
+    manager.startBlock('next command', '/repo', 13)
+    showFrame(13, ['next command'])
+    expect(outputLines()).toEqual(['first', 'second', 'third', 'closing'])
+  })
+
+  it('seats an authenticated CMD where it was announced even when prose arrived first', () => {
+    const { manager } = newManager()
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    turn.el.dataset.entryId = 'turn-1'
+    turn.append('before', 'before')
+    turn.toolCall({
+      callId: 'run',
+      tool: 'session.run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-delayed',
+    })
+    turn.append('after', 'after')
+    const command = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    expect(manager.seatActionBlock(command, 'turn-1', 'act-delayed')).toBe(true)
+    turn.close('success')
+    expect(childrenOf(turn.el)).toEqual(['text:before', `command:${COMMAND}`, 'text:after'])
+  })
+
+  it('keeps an authenticated command standalone when the original turn has been removed', () => {
+    const { inner, manager } = newManager()
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    turn.el.dataset.entryId = 'removed'
+    turn.toolCall({
+      callId: 'run',
+      tool: 'session.run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-removed',
+    })
+    turn.el.remove()
+    const command = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    expect(manager.seatActionBlock(command, 'removed', 'act-removed')).toBe(false)
+    expect(command.el.parentElement).toBe(inner)
+  })
+
+  it('keeps the same inspected CMD through parking, turn close, and block freeze', () => {
+    const selections: StepInspection[] = []
+    const { manager } = newManager(undefined, (step) => selections.push(step))
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    const command = runCall(manager, turn)
+    manager.bindAttempt('attempt-1')
+    const trigger = command.el.querySelector<HTMLButtonElement>('button[aria-controls="sidebar"]')!
+    trigger.click()
+    const [selection] = selections
+    expect(selection.facts().outcome).toBe('running')
+
+    manager.parkBlock('attempt-1')
+    expect(selection.facts().outcome).toBe('parked')
+    expect(turn.el.contains(command.el)).toBe(true)
+    manager.unparkBlock('attempt-1')
+    expect(selection.facts().outcome).toBe('running')
+
+    turn.close('success')
+    const frozen = closeRunningBlock(manager)
+    expect(frozen).toBe(command)
+    expect(turn.el.contains(command.el)).toBe(true)
+    expect(command.el.contains(trigger)).toBe(true)
+    expect(selection.facts().outcome).toBe('success')
+  })
+
+  it('never seats a command in another pane’s turn with the same model call id', () => {
+    const source = newManager()
+    const target = newManager()
+    const started = {
+      callId: 'reused',
+      tool: 'session.run',
+      effect: 'mutate-destructive' as const,
+      opensBlock: true,
+    }
+    const first = source.manager.addAnswerBlock(QUESTION, '/repo')
+    first.el.dataset.entryId = 'source-turn'
+    first.toolCall({ ...started, actionEntryId: 'source-action' })
+    const second = target.manager.addAnswerBlock(QUESTION, '/repo')
+    second.el.dataset.entryId = 'target-turn'
+    second.toolCall({ ...started, actionEntryId: 'target-action' })
+    const command = target.manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    expect(target.manager.seatActionBlock(command, 'source-turn', 'source-action')).toBe(false)
+    expect(command.el.parentElement).toBe(target.inner)
+    expect(first.el.contains(command.el)).toBe(false)
+    expect(second.el.contains(command.el)).toBe(false)
+  })
+
   // ── acceptance 1 ────────────────────────────────────────────────────────
   it('prose, the command block with its output, then the prose written from it', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
     turn.el.dataset.entryId = 'turn-1'
     turn.append('Сейчас посмотрю.', 'text-1')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
     // The command really runs, through the ordinary path a person's line takes.
-    const rec = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    const rec = runCall(manager, turn)
     rec.el.appendChild(
       Object.assign(document.createElement('div'), {
         className: 'cmd-output',
@@ -161,8 +353,7 @@ describe('a turn draws the blocks it caused, in order', () => {
   it("the run's command block is a child of its turn and keeps everything a block has", () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    const rec = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    const rec = runCall(manager, turn)
     turn.append('41G free')
     turn.close('success')
 
@@ -225,8 +416,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
     turn.el.dataset.entryId = 'turn-1'
     turn.append('first', 'text-1')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    runCall(manager, turn)
     turn.append('second', 'text-2')
     turn.close('success')
 
@@ -243,8 +433,7 @@ describe('a turn draws the blocks it caused, in order', () => {
   it('the command text appears exactly once in the whole scrollback', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    runCall(manager, turn)
     turn.append('41G free')
     turn.close('success')
 
@@ -291,19 +480,57 @@ describe('a turn draws the blocks it caused, in order', () => {
   it('a run announced twice adopts one block, not two', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    turn.el.dataset.entryId = 'turn-1'
     const call = {
       callId: 'c1',
       tool: 'run',
       effect: 'mutate-destructive' as const,
       opensBlock: true,
+      actionEntryId: 'act-1',
     }
     turn.toolCall(call)
     turn.toolCall(call)
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    const rec = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    manager.seatActionBlock(rec, 'turn-1', 'act-1')
     turn.close('success')
 
     expect(childrenOf(turn.el)).toEqual([`command:${COMMAND}`])
     expect(topLevel(inner)).toEqual([`ask:${QUESTION}`])
+  })
+
+  it('a step with no proved start never takes a block — not even its own', () => {
+    // THE SEAT IS KEYED BY THE ACTION, NOT BY ORDER (ALX-2838). A `run`
+    // announcement reserves ITS action's seat. Nothing fills it until the
+    // authenticated start proves the block belongs to that submission, and a
+    // command that merely opened next can never take it.
+    const { inner, manager } = newManager()
+    const turn = manager.addAnswerBlock(QUESTION, '/repo')
+    turn.el.dataset.entryId = 'turn-1'
+    turn.toolCall({
+      callId: 'call-A',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-A',
+    })
+    // The command opens, unproven; an unrelated one opens after it.
+    const unproven = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    manager.startBlock('ls', '/repo', 0, 'agent')
+    const seated = (): string[] =>
+      Array.from(turn.el.querySelectorAll<HTMLElement>(':scope > .cmd-children > .cmd-block')).map(
+        (el) => el.dataset.blockKind ?? 'command',
+      )
+    expect(seated()).toEqual([])
+    // Opening a block is not proof, whatever the order: nothing moved the
+    // step, and the unrelated command stayed where a person's line goes.
+    expect(topLevel(inner)).toEqual([`ask:${QUESTION}`, `command:${COMMAND}`, 'command:ls'])
+    // The start's proof — the caller's fact, never this manager's guess —
+    // fills the seat, and only for the action that reserved it.
+    expect(manager.seatActionBlock(unproven, 'turn-1', 'act-OTHER')).toBe(false)
+    expect(manager.seatActionBlock(unproven, 'turn-1', 'act-A')).toBe(true)
+    expect(seated()).toEqual(['command'])
+    expect(topLevel(inner)).toEqual([`ask:${QUESTION}`, 'command:ls'])
+    turn.close('success')
   })
 
   // ── acceptance 7 ────────────────────────────────────────────────────────
@@ -359,8 +586,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     const { manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
     turn.append('before the call', 'text-1')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    runCall(manager, turn)
     turn.append('while it was still running', 'text-2')
     turn.append(' and after', 'text-2')
     turn.close('success')
@@ -391,8 +617,7 @@ describe('a turn draws the blocks it caused, in order', () => {
   it('the typing dots do not outlive a turn whose first content was a call', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    runCall(manager, turn)
     turn.append('41G free')
     turn.close('success')
     // The TURN's dots are gone with the turn. The query names the turn's OWN
@@ -409,9 +634,15 @@ describe('a turn draws the blocks it caused, in order', () => {
   it('a run that never reached a command does not adopt the next block a person opens', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
+    turn.toolCall({
+      callId: 'c1',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-1',
+    })
     // The call was announced and the command never arrived — the run failed
-    // between the two. The turn closes, and the claim dies with it.
+    // between the two. The turn closes, and its seats die with it.
     turn.close('failure', 'the run tool could not reach the session')
     manager.startBlock('ls', '/repo', 0, 'shell')
 
@@ -423,8 +654,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     const { inner, manager } = newManager()
     const turn = manager.addAnswerBlock(QUESTION, '/repo')
     turn.append('some prose', 'text-1')
-    turn.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    runCall(manager, turn)
     turn.close('success')
 
     manager.clearAll()

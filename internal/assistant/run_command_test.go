@@ -213,7 +213,7 @@ func kernelForCommand(t *testing.T, policy content.EffectPolicy, ledger AttemptL
 	}
 	approvals := NewApprovalStore()
 	q := &recordingQuestioner{store: approvals, answer: Approved{}}
-	k, err := newEffectKernel(nil, grant, reg, ledger, nil, &fakeKnownMaterial{}, "run-1", "session-a", 1, "turn-entry", requester, Attachments{}, nil, toolSeams{questioner: q, files: newLocalFileSource(t)})
+	k, err := newEffectKernel(nil, grant, reg, ledger, nil, &fakeKnownMaterial{}, "run-1", "session-a", 1, "turn-entry", requester, Attachments{}, nil, nil, toolSeams{questioner: q, files: newLocalFileSource(t)})
 	if err != nil {
 		t.Fatalf("newEffectKernel: %v", err)
 	}

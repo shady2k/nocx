@@ -7,11 +7,30 @@ import type { CommandSnapshotStore } from '../command-snapshot'
 import type { BlockOutputStart } from '../generated/block.outputStart'
 import type { ScreenSnapshot } from '../cell-model'
 import type { BlockClosed } from '../generated/block.closed'
-import { loadedRowRanges, paintUnreadableRows, type StoredBlockRows } from './block-rows'
+import {
+  loadedRowRanges,
+  paintUnreadableRows,
+  storedBlockRowsText,
+  type StoredBlockRows,
+} from './block-rows'
 import { wordRangeIn } from '../word-selection'
 import { insideLiveRegion } from '../live-region'
 import { createSecretChipUnresolved } from '../ui/secret-chip'
-import type { AgentRunToolCall } from '../generated/agent.runToolCall'
+import type {
+  AgentRunToolCallSettled,
+  AgentRunToolCallStarted,
+  AgentToolSummary,
+} from '../generated/agent.runToolCall'
+import type { Caused } from '../generated/ledger.get'
+import type { ToolResult } from '../restore-client'
+import {
+  refreshStepLabels,
+  resultLossLabel,
+  stepStatus,
+  stepTrigger,
+  type StepInspection,
+} from './step-inspection'
+import { paintedRowText } from '../painter/paint-row'
 import { createDisclosure, type Disclosure } from '../ui/disclosure'
 import { BlockNotice, type BlockNoticeState } from '../ui/block-notice'
 import { blockCommandTextOf } from './block-receipt'
@@ -58,10 +77,11 @@ import {
 } from '../ui/command-block-frame'
 import { markShellCommand } from '../ui/shell-command'
 import { createAppVisibility, type AppVisibility } from '../app-visible'
-import { createComponent } from 'solid-js'
+import { createComponent, createEffect, createRoot } from 'solid-js'
 import { render } from 'solid-js/web'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
 import { createIconButton } from '../ui/icon-button-element'
+import { createButton } from '../ui/button-element'
 import {
   ArrowDownUpIcon,
   ChevronRightIcon,
@@ -77,7 +97,7 @@ import {
   updatePromptContext,
   type PromptContextFacts,
 } from '../ui/prompt-context'
-import { t } from '../i18n/locale-model'
+import { locale, t } from '../i18n/locale-model'
 import { formatElapsed, formatExactMs } from '../ui/format-time'
 import { appendAgentFacts, type AgentUsage } from './agent-facts'
 // ── Clipboard helper ────────────────────────────────────────────────────────
@@ -478,6 +498,13 @@ export interface AnswerBlockHandle {
    *  Idempotent per action entry. An approved egress resume can announce
    *  another execution of the same action. */
   toolCall(this: void, call: AnswerToolCall): void
+  settleTool(
+    this: void,
+    actionEntryId: AgentRunToolCallSettled['actionEntryId'],
+    summary: AgentToolSummary,
+  ): boolean
+  hasRunningTools(this: void): boolean
+  finishTools(this: void, caused?: readonly Caused[]): void
   /** Append one chunk of the model's thinking (agent.runReasoning) — into
    *  its own collapsed note, never into the answer text (nocx-s92so). The
    *  note is created at the FIRST chunk, so a model that returns no
@@ -516,11 +543,12 @@ export interface AnswerBlockHandle {
   ): void
 }
 
-/** The effect classes the ledger names (content.Effect), read off the wire
- *  type the schema generates rather than restated here — a second copy of a
- *  closed set is a set that disagrees with the wire the day one of them
- *  grows a member. */
-type ToolCallEffect = AgentRunToolCall['effect']
+/** The effect classes the ledger names (content.Effect), read off the STARTED
+ *  branch of the wire type the schema generates rather than restated here — a
+ *  second copy of a closed set is a set that disagrees with the wire the day
+ *  one of them grows a member. The closing branch carries no effect: the step's
+ *  attempt was already classified when it was announced (ALX-2838). */
+type ToolCallEffect = AgentRunToolCallStarted['effect']
 
 /** One tool call as the turn draws it — the wire's facts
  *  (contracts/agent.runToolCall.schema.json), narrowed to what this surface
@@ -559,67 +587,137 @@ export interface AnswerToolCall {
   actionEntryId?: string
 }
 
-/** What is said where the record does not have the result. Retention off,
- *  an evicted body and a store that cannot be reached are ONE sentence,
- *  because a person has the same thing to do about all three — the same
- *  collapse restore-client makes for a block's own output. */
-const TOOL_RESULT_ABSENT = 'The result is not in the record.'
+export type ToolResultSource = (actionEntryId: string) => Promise<ToolResult>
 
-/** The tool call's expansion: what the model sent and what the tool
- *  answered, in the answer's own disclosure vocabulary (nocx-hp8p2.13).
- *
- *  THE ARGUMENTS ARE HERE AS WELL AS IN THE HEADER, and that is not a
- *  repetition. The header is one line and reads `key=value` — what tells two
- *  calls apart at a glance; this is the object the call actually ran on,
- *  laid out, which is what a person opens an expansion to read.
- *
- *  NOTHING IS FETCHED UNTIL IT IS OPENED, and then exactly once. A turn may
- *  hold ten calls, and reading ten bodies to draw ten collapsed boxes is
- *  work for a screen nobody has looked at. A failure to read is the same
- *  sentence as an absent record: the caller collapses them, and so does
- *  this.
- *
- *  It is NOT height-capped here. The body scrolls inside its own box (the
- *  component's tool-result variant), so a long result is bounded on screen
- *  without being cut — the store already bounds what is KEPT. */
-export function toolCallExpansion(
-  actionEntryId: string,
-  args: Record<string, unknown>,
-  read: ToolResultSource,
-): HTMLElement {
-  const note = createDisclosure({
-    kind: 'tool-result',
-    summary: t('scrollback.disclosure.toolResult', 'Sent and returned'),
+type ToolStepOutcome = AgentToolSummary['outcome'] | 'running'
+const toolSummaries = new WeakMap<
+  HTMLElement,
+  { outcome: ToolStepOutcome; summary?: AgentToolSummary }
+>()
+
+export function placeCommandStep(
+  block: HTMLElement,
+  trigger: HTMLButtonElement,
+  holdReaderPlace?: (mutate: () => void) => void,
+): void {
+  block.dataset.agentCommandStep = ''
+  const header = block.querySelector(':scope > .cmd-header')
+  const right = header?.querySelector('.cmd-header-right')
+  if (!right) return
+  placeHeaderChip(right, trigger)
+  if (block.classList.contains('cmd-block-running')) return
+  const fold = createButton({
+    label: t('scrollback.step.collapseOutput', 'Collapse output'),
+    variant: 'ghost',
+    size: 'sm',
+    onClick: () => {
+      const folded = block.hasAttribute('data-step-output-folded')
+      const toggle = (): void => {
+        block.toggleAttribute('data-step-output-folded', !folded)
+        fold.setAttribute('aria-expanded', String(folded))
+        fold.textContent = folded
+          ? t('scrollback.step.collapseOutput', 'Collapse output')
+          : t('scrollback.step.expandOutput', 'Expand output')
+      }
+      if (holdReaderPlace) holdReaderPlace(toggle)
+      else toggle()
+    },
   })
-  let sent: string
-  try {
-    sent = JSON.stringify(args, null, 2) ?? '{}'
-  } catch {
-    // A value that will not serialise is not worth failing a call's account
-    // over: the header already names the call, and the result is the half
-    // this box was opened for.
-    sent = '{}'
-  }
-  const paint = (returned: string): void => note.set(`Sent\n${sent}\n\nReturned\n${returned}`)
-  paint('…')
-  let asked = false
-  note.el.addEventListener('toggle', () => {
-    if (!note.el.open || asked) return
-    asked = true
-    void read(actionEntryId).then(
-      (body) => paint(body === null || body === '' ? TOOL_RESULT_ABSENT : body),
-      () => paint(TOOL_RESULT_ABSENT),
-    )
-  })
-  return note.el
+  fold.dataset.blockControl = ''
+  fold.classList.add('cmd-step-output-toggle')
+  fold.setAttribute('aria-expanded', 'true')
+  placeHeaderChip(right, fold)
 }
 
-/** Reads back what one tool call returned: the body recorded on its action
- *  entry, or null when the record does not have it — retention is off, the
- *  body was evicted, or the store cannot be reached. The three are one
- *  answer on purpose: a person has the same thing to do about all of them
- *  (restore-client.toolResultForEntry). */
-export type ToolResultSource = (actionEntryId: string) => Promise<string | null>
+export function enableToolInspection(
+  row: HTMLElement,
+  args: Record<string, unknown>,
+  read: () => Promise<ToolResult>,
+  inspect: (step: StepInspection) => void,
+): void {
+  const label = row.querySelector(':scope > .cmd-header > .cmd-header-text')
+  if (!label) return
+  const title = label.textContent ?? ''
+  const trigger = stepTrigger(
+    {
+      kind: 'tool',
+      owner: row,
+      title: () => title,
+      read,
+      facts: () => {
+        const state = toolSummaries.get(row)
+        return {
+          outcome: state?.outcome,
+          startedAt: state?.summary?.startedAt,
+          durationMs: state?.summary?.durationMs,
+          payload: JSON.stringify(args, null, 2),
+          notice: state?.summary?.truncated
+            ? resultLossLabel[state.summary.truncated]()
+            : undefined,
+        }
+      },
+    },
+    inspect,
+    '',
+  )
+  const titleRow = document.createElement('div')
+  titleRow.className = 'cmd-step-title'
+  label.replaceWith(titleRow)
+  trigger.appendChild(label)
+  titleRow.appendChild(trigger)
+}
+
+const toolStepSymbol: Record<AgentToolSummary['outcome'], string> = {
+  success: '✓',
+  failure: '✗',
+  interrupted: '—',
+  unknown: '?',
+}
+
+/** The live and replay paths fill the same three cells from the recorded step. */
+export function drawToolSummary(
+  row: HTMLElement,
+  outcome: ToolStepOutcome,
+  summary?: AgentToolSummary,
+): void {
+  toolSummaries.set(row, { outcome, summary })
+  row.dataset.toolOutcome = outcome
+  const status = stepStatus[outcome]()
+  const preview = summary?.preview
+  row.querySelector('.cmd-tool-preview')?.remove()
+  if (summary?.truncated) row.dataset.toolTruncated = summary.truncated
+  else delete row.dataset.toolTruncated
+  if (preview) {
+    const cell = createMeta([preview], { tone: 'muted' })
+    cell.classList.add('cmd-tool-preview')
+    row.querySelector(':scope > .cmd-header > :is(.cmd-step-title, .cmd-header-text)')?.append(cell)
+  }
+  const right = row.querySelector(':scope > .cmd-header > .cmd-header-right')
+  right?.querySelector('.cmd-tool-status')?.remove()
+  const cell = document.createElement('span')
+  cell.className = 'cmd-tool-status'
+  if (outcome === 'running') {
+    cell.appendChild(createSpinner({ label: status, size: 'sm' }))
+  } else {
+    const mark = createMeta([outcome === 'unknown' ? status : toolStepSymbol[outcome]], {
+      tone: outcome === 'failure' ? 'danger' : 'muted',
+      title: status,
+    })
+    mark.setAttribute('aria-label', status)
+    cell.appendChild(mark)
+    const duration = summary?.durationMs
+    if (duration != null) {
+      cell.appendChild(durationMeta(formatElapsed(duration, elapsedLabels()), duration))
+    }
+  }
+  if (summary?.truncated) {
+    const title = resultLossLabel[summary.truncated]()
+    const incomplete = createMeta(['!'], { tone: 'muted', title })
+    incomplete.setAttribute('aria-label', title)
+    cell.appendChild(incomplete)
+  }
+  right?.prepend(cell)
+}
 
 /** One answer block's bookkeeping (nocx-x8s2.2): the question it answers
  *  and its DOM element. Deliberately NOT a BlockRecord — no live-cell range,
@@ -678,6 +776,8 @@ export interface BlockRecord {
   /** The same running header even while the controller seats it outside el.
    *  Cleared after visual freeze; the frozen header belongs to el again. */
   header?: HTMLElement
+  stepTrigger?: HTMLButtonElement
+  stepStartedAt?: number
   id: number
   command: string
   cwd: string
@@ -1783,9 +1883,10 @@ export function createCommandBlock(
     // Overflow menu (P2-9) — always the LAST element of the header-right
     // group (owner directive: ⋮ never shifts position). It reads the block's
     // copyable text from the BLOCK, at click time (nocx-ex636).
-    const overflow = buildOverflowMenu(wrapper, command, answerText, menuActions)
-    const right = header.querySelector('.cmd-header-right')
-    if (right) right.appendChild(overflow)
+    if (kind !== 'tool') {
+      const overflow = buildOverflowMenu(wrapper, command, answerText, menuActions)
+      header.querySelector('.cmd-header-right')?.appendChild(overflow)
+    }
     wrapper.appendChild(header)
     // Settle the block's outcome now that its header is attached — there is
     // one owner for this (nocx-hoeq3, nocx-9bpeq.6). A block still WAITING
@@ -2159,6 +2260,7 @@ export interface BlockManagerOpts {
    *  offer that leads nowhere is worse than no offer, because it says the
    *  result is one click away when nothing can fetch it. */
   toolResult?: ToolResultSource
+  inspectStep?: (step: StepInspection) => void
   /** What a RUNNING block's ⋮ menu can do about the command in it
    *  (nocx-92gfl, nocx-23rph). Passed straight to every running block this
    *  manager opens; this manager neither summons nor signals anything.
@@ -2175,6 +2277,19 @@ export interface BlockManagerOpts {
    *  instance (sidebar.tsx) may pass it instead. Injectable mainly so a
    *  test can supply a fake without touching the real `document`. */
   appVisibility?: AppVisibility
+}
+
+/** The key of one reserved step seat: the ledger action entry the turn's
+ *  announcement named. Two overlapping turns cannot name the same action,
+ *  because the action entry is the ledger's own id. */
+type ActionSeatKey = string
+
+/** Where a turn reserved the seat for one announced action, and which turn
+ *  reserved it. The turn is kept so a seat can only ever be filled by the
+ *  turn whose announcement created it. */
+interface ActionSeat {
+  readonly turnEntryId: string
+  readonly anchor: Comment
 }
 
 export class BlockManager {
@@ -2235,6 +2350,7 @@ export class BlockManager {
   private _answerText?: AnswerTextSource
   /** Reads back what a tool call returned — see BlockManagerOpts. */
   private _toolResult?: ToolResultSource
+  private _inspectStep?: (step: StepInspection) => void
   private _runningActions?: RunningBlockActions
   /** The one owner of `document.hidden` (app-visible.ts) — see
    *  BlockManagerOpts.appVisibility. Owned by this manager when the caller
@@ -2283,19 +2399,30 @@ export class BlockManager {
    *  names the entry, or cleared when the session ends or scrollback clears.
    *  Burst size cannot retire an entry whose completion is still in flight. */
   private _closedEarly = new Map<string, BlockScreenAnchor | null | undefined>()
-  /** WHERE THE NEXT BLOCK THIS MANAGER OPENS BELONGS (ADR-0040).
+  /** WHERE A TURN'S `run` BLOCK BELONGS, KEYED BY THE ACTION IT ANNOUNCED
+   *  (ADR-0040, ALX-2838).
    *
    *  A turn's `run` call is announced BEFORE the command is submitted, and
    *  the command is then submitted through the ordinary path — the same
    *  `startBlock` a person's line takes, because it is the same thing
-   *  happening. So the turn claims the next seat when the call arrives, and
-   *  the block lands in the turn's children instead of at the tail of the
-   *  scrollback.
+   *  happening. The announcement names the exact action (actionEntryId), so
+   *  the turn reserves THAT action's seat and nothing else: no claim on "the
+   *  next block that opens", which an unrelated command could take.
    *
-   *  Claimed by exactly one call and released by it: the claim is cleared
-   *  the moment it is used, and the turn drops it at its close, so a `run`
-   *  that never reached a command cannot adopt an unrelated block later. */
-  private _claimedBy: HTMLElement | null = null
+   *  A seat is filled only by proof — the authenticated lifecycle start
+   *  bound to the same submission and action (terminal-content's
+   *  seatActionBlock). Announced and never proven, it stays empty: the
+   *  command's block then remains a standalone block, which is the honest
+   *  fallback, and never a false nesting. The turn drops its seats at its
+   *  close, so an action that never reached a block cannot adopt one later. */
+  private readonly _actionSeats = new Map<ActionSeatKey, ActionSeat>()
+  private readonly _disposeStepLabels?: () => void
+  private _stepFrame: {
+    owner: BlockRecord
+    snapshot: ScreenSnapshot
+    generation: number
+  } | null = null
+  private readonly _stepOutputListeners = new Set<() => void>()
 
   constructor(scrollbackInner: HTMLElement, liveContainer: HTMLElement, opts: BlockManagerOpts) {
     this._scrollbackInner = scrollbackInner
@@ -2311,9 +2438,19 @@ export class BlockManager {
     this._sessionName = opts.sessionName
     this._answerText = opts.answerText
     this._toolResult = opts.toolResult
+    this._inspectStep = opts.inspectStep
     this._runningActions = opts.runningActions
     this._ownsAppVisibility = opts.appVisibility === undefined
     this._appVisibility = opts.appVisibility ?? createAppVisibility()
+    if (this._inspectStep) {
+      this._disposeStepLabels = createRoot((dispose) => {
+        createEffect(() => {
+          locale()
+          refreshStepLabels(this._scrollbackInner, this.liveBlock?.stepTrigger)
+        })
+        return dispose
+      })
+    }
   }
 
   /** THE ONE DOOR into `.scrollback-inner`. Everything this manager shows
@@ -2480,31 +2617,18 @@ export class BlockManager {
     return el.nextSibling === this._liveContainer ? this._liveContainer : el
   }
 
-  /** Put a COMMAND block in the next seat: inside the turn that claimed it
-   *  (ADR-0040), or — nobody claimed it — at the tail of the scrollback,
-   *  where every block a person opens goes.
+  /** Put a COMMAND block in the tail of the scrollback, where every block a
+   *  person opens goes. A block an Ask turn asked for is seated later, by
+   *  `seatActionBlock`, on the proof that the authenticated start belongs to
+   *  that action — never by "the next block that opens".
    *
    *  A nested block is still remembered by `_owned`: `clearAll` walks one
    *  list, and removing an element that has already gone with its parent
    *  does nothing (nocx-0zb1m — a second list to look in would be the same
    *  defect with a third thing to keep in step). */
   private _ownNext(el: HTMLElement): void {
-    const claim = this._claimedBy
-    this._claimedBy = null
-    if (!claim) {
-      this._own(el, null)
-      this._liveFollows(el)
-      return
-    }
-    claim.appendChild(el)
-    this._owned.add(el)
+    this._own(el, null)
     this._liveFollows(el)
-    // A turn's working stand-in marks where the answer will continue: a
-    // block that lands inside the turn's children goes ABOVE it, and the
-    // stand-in returns to the tail — the next output's position
-    // (nocx-vnirv.1).
-    const indicator = claim.querySelector(':scope > .cmd-answer-typing')
-    if (indicator) claim.appendChild(indicator)
   }
 
   /** The visual freeze REPLACES a block's element (`freezeBlock` swaps it in
@@ -3004,9 +3128,153 @@ export class BlockManager {
     return this._runningBlock
   }
 
+  /** The screen already painted in the transcript. Only an open inspector
+   *  needs to turn these cells into text. Keep the last owned frame while
+   *  a completed command still holds the grid and awaits sealed rows. */
+  setStepOutputFrame(snapshot: ScreenSnapshot | null, generation: number): void {
+    if (!this._inspectStep) return
+    const owner = this._runningBlock
+    if (snapshot && owner && !owner.parkedSignals) {
+      this._stepFrame = { owner, snapshot, generation }
+    } else if (
+      this._stepFrame &&
+      (!snapshot || this._stepFrame.owner.el !== this._liveContainer.parentElement)
+    ) {
+      this._stepFrame = null
+    } else {
+      return
+    }
+    for (const changed of this._stepOutputListeners) changed()
+  }
+
+  private _commandStepOutput(rec: BlockRecord): string | undefined {
+    let stored = rec.storedRows
+    let liveRows: string[] = []
+    const frame = this._stepFrame
+    const anchor = rec.outputAnchor
+    if (
+      !stored?.sealed &&
+      !rec.parkedSignals &&
+      rec.el === this._liveContainer.parentElement &&
+      frame &&
+      frame.owner === rec &&
+      anchor?.bufferKind === 'normal' &&
+      frame.generation === rec.outputAnchorScreen &&
+      frame.snapshot.state.bufferKind === anchor.bufferKind &&
+      frame.snapshot.state.bufferInstance === anchor.bufferInstance &&
+      frame.snapshot.revision >= anchor.screenRevision
+    ) {
+      const snapshot = frame.snapshot
+      const passed = snapshot.state.baseRow - anchor.row
+      // The stored artifact can lead the grid. Split at the first row
+      // still on this screen, using the same stream coordinates as the
+      // transcript's hold. The inspector reads the whole owned screen,
+      // including rows the visible box may clip off its top.
+      if (stored) stored = this._heldRows(stored, passed, anchor.fromRow)
+      const from = Math.max(0, -passed)
+      let end = snapshot.rows.length
+      while (end > from && !snapshot.rows[end - 1].cells.some((cell) => cell.hasText)) end--
+      liveRows = snapshot.rows.slice(from, end).map(paintedRowText)
+    }
+    if (stored?.lines.length) liveRows.unshift(storedBlockRowsText(stored))
+    return liveRows.length ? liveRows.join('\n') : undefined
+  }
+
   /** The block bound to an attempt id — running or frozen. */
   blockForAttempt(attemptId: string): BlockRecord | null {
     return this._blocks.find((b) => b.attemptId === attemptId) ?? null
+  }
+
+  /** Reserve the seat one announced `run` call will occupy among its turn's
+   *  children. Keyed by the ledger action entry the announcement named, so
+   *  the seat can only ever be filled by that action — never by "the next
+   *  block that opens". A turn with no entry id yet, or an announcement that
+   *  carries no action entry, reserves nothing: its command stays a
+   *  standalone block, which is the honest answer to an unprovable step. */
+  reserveActionSeat(turnEntryId: string, actionEntryId: string, children: HTMLElement): void {
+    if (turnEntryId === '' || actionEntryId === '' || this._actionSeats.has(actionEntryId)) return
+    const anchor = document.createComment('')
+    children.insertBefore(anchor, children.querySelector(':scope > .cmd-answer-typing'))
+    this._actionSeats.set(actionEntryId, { turnEntryId, anchor })
+  }
+
+  /** Drop one reserved seat — the request was withdrawn before the start
+   *  proved it. The block the command opened (if any) stays where it is: it
+   *  is a real command and never an attachment of the withdrawn step. */
+  dropActionSeat(turnEntryId: string, actionEntryId: string): void {
+    const seat = this._actionSeats.get(actionEntryId)
+    if (seat?.turnEntryId !== turnEntryId) return
+    seat.anchor.remove()
+    this._actionSeats.delete(actionEntryId)
+  }
+
+  /** Seat the block the authenticated start opened into the step that asked
+   *  for it, and only on proof: the caller has already established that the
+   *  attempt's submission and its origin agree (terminal-content). The
+   *  `rec` is the block the proven attempt opened, and the turn that reserved
+   *  the seat must be the one the origin named — a seat left by a closed
+   *  turn is not filled by a later command. Returns whether the block moved,
+   *  so the caller can tell a proven seat from the standalone fallback. */
+  seatActionBlock(rec: BlockRecord, turnEntryId: string, actionEntryId: string): boolean {
+    const seat = this._actionSeats.get(actionEntryId)
+    if (seat === undefined || seat.turnEntryId !== turnEntryId) return false
+    this._actionSeats.delete(actionEntryId)
+    const children = seat.anchor.parentElement
+    if (!children || !children.parentElement?.parentElement) return false
+    seat.anchor.replaceWith(rec.el)
+    if (this._inspectStep) {
+      const trigger = stepTrigger(
+        {
+          kind: 'command',
+          owner: children,
+          title: () => t('stepInspector.command', 'Command'),
+          output: {
+            read: () => this._commandStepOutput(rec),
+            subscribe: (changed) => {
+              this._stepOutputListeners.add(changed)
+              return () => this._stepOutputListeners.delete(changed)
+            },
+          },
+          facts: () => {
+            const rows = rec.storedRows
+            const missing = rows && (rows.droppedRows > 0 || rows.lostRows > 0 || rows.truncated)
+            return {
+              outcome: rec.parkedSignals
+                ? 'parked'
+                : rec.status === 'entered'
+                  ? 'unknown'
+                  : rec.status,
+              startedAt: rec.stepStartedAt,
+              durationMs: rec.durationMs,
+              exitCode: rec.exitCode,
+              payload: blockCommandText(rec.el),
+              notice:
+                rec.rowsUnreadable !== undefined
+                  ? t('stepInspector.unreadable', 'Could not read result')
+                  : missing
+                    ? t('stepInspector.gap', 'Result has missing ranges')
+                    : undefined,
+            }
+          },
+        },
+        this._inspectStep,
+        '',
+      )
+      rec.stepTrigger = trigger
+      placeCommandStep(rec.el, trigger)
+    }
+    this._owned.add(rec.el)
+    this._liveFollows(rec.el)
+    return true
+  }
+
+  /** The turn closed: every seat it reserved and never proved dies with it,
+   *  so a `run` announced and never executed cannot adopt an unrelated block
+   *  later (the rule the single claim used to carry). */
+  private _dropActionSeatsOf(turnEntryId: string): void {
+    for (const [actionEntryId, seat] of this._actionSeats) {
+      if (seat.turnEntryId === turnEntryId) this.dropActionSeat(turnEntryId, actionEntryId)
+    }
   }
 
   /** Pane visibility, independent of which visible split holds the keyboard. */
@@ -3649,6 +3917,7 @@ export class BlockManager {
       // later rows bypass the hold and duplicate, and its own freeze would find
       // nothing to release.
       if (this._liveContainer.parentElement === rec.el) this.releaseLiveRegion()
+      if (this._stepFrame?.owner === rec) this._stepFrame = null
       // THE HOLD ENDS WHERE THE GRID LEAVES THE BLOCK (nocx-4y82c.1.1): the
       // frozen card has no live screen under it, so it takes every row the
       // record holds. Inside the mutation, because it decides what the swap
@@ -3690,6 +3959,7 @@ export class BlockManager {
         },
       )
 
+      if (rec.stepTrigger) placeCommandStep(newEl, rec.stepTrigger, this._holdReaderPlace)
       this._reown(rec.el, newEl)
       rec.el = newEl
       if (rec.storedRows) this.paintStoredRows(newEl, rec.storedRows)
@@ -3934,15 +4204,20 @@ export class BlockManager {
     const own = (el: HTMLElement): void => {
       this._owned.add(el)
     }
-    /** Claim the next block the ordinary submit path opens for this turn's
-     *  region — the seam the `run` tool's command block arrives through. */
-    const claim = (region: HTMLElement | null): void => {
-      this._claimedBy = region
+    /** Reserve THIS turn's seat for one announced `run` action — the seam the
+     *  `run` tool's command block is seated through once its start is
+     *  proved. The turn is read here, at the announcement, because that is
+     *  the turn the announcement belongs to. */
+    const reserveSeat = (actionEntryId: string): void => {
+      this.reserveActionSeat(el.dataset.entryId ?? '', actionEntryId, children)
     }
-    const claimedBy = (): HTMLElement | null => this._claimedBy
+    const dropSeats = (): void => {
+      this._dropActionSeatsOf(el.dataset.entryId ?? '')
+    }
     const store = this._snapshotStore
     const sessionName = this._sessionName
     const toolResult = this._toolResult
+    const inspectStep = this._inspectStep
     const getContainer = this._getContainer
     const onSelect = (bid: number, sel: boolean): void => {
       if (sel) this._onBlockSelected(bid)
@@ -3982,7 +4257,18 @@ export class BlockManager {
     /** The run of prose being written, and the STORE's id for it. */
     let prose: { body: AnswerBody; blockId: string | null } | null = null
     let reasoningNote: Disclosure | null = null
+    let reasoningTail = ''
+    let reasoningPreview: HTMLSpanElement | undefined
+    let previewComplete = false
     const seenCalls = new Set<string>()
+    const toolRows = new Map<string, HTMLElement>()
+    const runningTools = new Set<string>()
+    const endThinking = (): void => {
+      reasoningNote = null
+      reasoningTail = ''
+      reasoningPreview = undefined
+      previewComplete = false
+    }
 
     /** Finish the run of prose being written. The next chunk opens a new one,
      *  which is what a `text` child is: one run, its own seat. */
@@ -4044,6 +4330,44 @@ export class BlockManager {
       return body
     }
 
+    const holdReaderPlace = this._holdReaderPlace
+    const makeToolRow = (
+      call: Pick<AnswerToolCall, 'tool' | 'args' | 'resource' | 'actionEntryId'> & {
+        effect?: ToolCallEffect
+      },
+      outcome: ToolStepOutcome,
+      summary?: AgentToolSummary,
+    ): HTMLElement => {
+      const row = createCommandBlock(
+        'tool',
+        mintId(),
+        toolCallTitle(call, { sessionName }),
+        '',
+        '',
+        '',
+        null,
+        null,
+        'settled',
+        getContainer,
+        onSelect,
+        store,
+        'shell',
+      )
+      if (call.effect) row.dataset.effect = call.effect
+      row.dataset.tool = call.tool
+      const actionEntryId = call.actionEntryId
+      if (actionEntryId) {
+        row.dataset.entryId = actionEntryId
+        toolRows.set(actionEntryId, row)
+        if (toolResult && inspectStep) {
+          enableToolInspection(row, call.args ?? {}, () => toolResult(actionEntryId), inspectStep)
+        }
+      }
+      drawToolSummary(row, outcome, summary)
+      own(row)
+      return row
+    }
+
     return {
       id,
       el,
@@ -4057,6 +4381,7 @@ export class BlockManager {
           : call.callId && `call:${call.callId}`
         if (callKey && seenCalls.has(callKey)) return
         if (callKey) seenCalls.add(callKey)
+        endThinking()
         // The run of prose above ends here whatever the call turns out to be:
         // the backend sealed its `text` block when this call arrived, and the
         // next delta names the next one.
@@ -4068,62 +4393,84 @@ export class BlockManager {
         showTyping()
         if (call.opensBlock) {
           // THE BLOCK IS THE ACCOUNT OF THIS CALL (ADR-0040). The command is
-          // submitted through the ordinary path, and the turn claims the seat
-          // it lands in, so the command's own block — its header, its output,
-          // its exit status, its ⋮ — stands exactly where the call happened.
-          // A child beside it restating the command would be the empty half
-          // of the two positions one command used to occupy.
-          claim(children)
+          // submitted through the ordinary path; the turn reserves the seat
+          // THIS action names, and the block takes it only when the
+          // authenticated start proves it belongs to this submission and
+          // this action (ALX-2838). No claim on "the next block that
+          // opens": an unrelated command could take that seat, and a step
+          // withdrawn before its start could adopt somebody else's block.
+          reserveSeat(actionEntryId ?? '')
           return
         }
-        // A call that opened no block: its own child, named by the tool and
-        // the arguments it ran on. The arguments are the whole point — the
-        // tool and the derived resource are identical for two calls of one
-        // session-scoped tool, and `blocks.read blockId=3` and
-        // `blocks.read blockId=4` must read differently (ADR-0040).
-        const cid = mintId()
-        const cel = createCommandBlock(
-          'tool',
-          cid,
-          toolCallTitle(
-            { tool: call.tool, args: call.args, resource: call.resource },
-            {
-              sessionName,
-            },
-          ),
-          '',
-          '',
-          '',
-          null,
-          null,
-          'settled',
-          getContainer,
-          onSelect,
-          store,
-          'shell',
-        )
-        // The effect the BACKEND decided, as a typed attribute: a destructive
-        // call must not look like a read, and the renderer may never derive
-        // an effect from a tool name (ADR-0028 decision 4).
-        cel.dataset.effect = call.effect
-        cel.dataset.tool = call.tool
-        // WHAT CAME BACK, ON DEMAND (nocx-hp8p2.13). The header names the
-        // call; this is the rest of the account of it. It is drawn only
-        // where something can actually read the record, and it reads
-        // nothing until a person opens it: a turn of ten calls would
-        // otherwise fetch ten bodies nobody asked to see.
-        if (actionEntryId !== undefined && actionEntryId !== '' && toolResult) {
-          cel.appendChild(toolCallExpansion(actionEntryId, call.args ?? {}, toolResult))
-        }
-        children.appendChild(cel)
-        own(cel)
+        const row = makeToolRow(call, actionEntryId ? 'running' : 'unknown')
+        if (actionEntryId) runningTools.add(actionEntryId)
+        children.appendChild(row)
         showTyping()
+      },
+      settleTool(actionEntryId, summary): boolean {
+        const row = toolRows.get(actionEntryId)
+        if (!row) return false
+        if (runningTools.delete(actionEntryId)) drawToolSummary(row, summary.outcome, summary)
+        return true
+      },
+      hasRunningTools: () => runningTools.size > 0,
+      finishTools(caused = []): void {
+        if (!el.parentElement) return
+        const repair = (): void => {
+          const positioned = new Map<string, HTMLElement>()
+          for (const child of Array.from(children.children)) {
+            if (child instanceof HTMLElement && child.dataset.entryId) {
+              positioned.set(child.dataset.entryId, child)
+            }
+          }
+          // Walk the ledger order backwards so a recovered row can use the
+          // next known sibling as its anchor. Keep existing nodes in place.
+          let anchor: ChildNode | null = children.firstChild
+          for (const cause of caused) {
+            const child = positioned.get(cause.entryId)
+            if (child) anchor = child.nextSibling
+          }
+          for (let index = caused.length - 1; index >= 0; index--) {
+            const cause = caused[index]
+            const child = positioned.get(cause.entryId)
+            if (child) anchor = child
+            if (cause.kind !== 'action' || cause.opensBlock) continue
+            const summary = cause.summary ?? undefined
+            if (child) {
+              if (runningTools.delete(cause.entryId)) {
+                drawToolSummary(child, summary?.outcome ?? 'unknown', summary)
+              }
+              continue
+            }
+            const recovered = makeToolRow(
+              {
+                tool: cause.intent,
+                effect: cause.effect ?? undefined,
+                actionEntryId: cause.entryId,
+                args: cause.args ?? undefined,
+                resource: cause.resource ?? undefined,
+              },
+              summary?.outcome ?? 'unknown',
+              summary,
+            )
+            children.insertBefore(recovered, anchor)
+            anchor = recovered
+          }
+          for (const actionEntryId of runningTools) {
+            const row = toolRows.get(actionEntryId)
+            if (row) drawToolSummary(row, 'unknown')
+          }
+          runningTools.clear()
+        }
+        if (holdReaderPlace) holdReaderPlace(repair)
+        else repair()
       },
       notice(state: BlockNoticeState): BlockNotice {
         // The same seat rule a tool call follows: the backend's run of prose
         // is closed here, so what the model writes next opens its own run
         // under this line instead of growing the one above it.
         endProse()
+        endThinking()
         const drawn = new BlockNotice(state)
         children.appendChild(drawn.root)
         own(drawn.root)
@@ -4135,6 +4482,7 @@ export class BlockManager {
       },
       steer(text: string, state: PersonMessageState = 'steered'): PersonMessage {
         endProse()
+        endThinking()
         const drawn = new PersonMessage(text, personMessageLabels(), state)
         if (text !== '') {
           children.appendChild(drawn.root)
@@ -4145,6 +4493,17 @@ export class BlockManager {
       },
       reasoning(text: string): void {
         if (text === '') return
+        let chunk = reasoningTail + text
+        if (!reasoningNote) chunk = chunk.replace(/^(?:[^\S\r\n]*\r?\n)+/, '')
+        if (!reasoningNote && chunk.trim() === '') {
+          reasoningTail = chunk
+          return
+        }
+        // Hold the last line break and any empty lines until visible text
+        // follows. A fragment boundary discards only the blank lines.
+        const tail = /(?:\r?\n[^\S\r\n]*)+$/.exec(chunk)
+        reasoningTail = tail?.[0] ?? ''
+        if (tail) chunk = chunk.slice(0, tail.index)
         if (!reasoningNote) {
           // Open or shut as the setting says at the moment the model starts
           // thinking (nocx-y9e88). A note built while the setting was off and
@@ -4155,6 +4514,22 @@ export class BlockManager {
             summary: t('scrollback.disclosure.reasoning', 'Thinking'),
             expanded: reasoningStartsExpanded(),
           })
+          if (inspectStep) {
+            const note = reasoningNote
+            const trigger = stepTrigger(
+              {
+                kind: 'thinking',
+                owner: note.el,
+                title: () => t('scrollback.disclosure.reasoning', 'Thinking'),
+                facts: () => ({ body: note.body.textContent ?? '' }),
+              },
+              inspectStep,
+              '',
+            )
+            reasoningPreview = document.createElement('span')
+            trigger.append(reasoningPreview)
+            note.summary.replaceChildren(trigger)
+          }
           // INTO THE OPEN RUN OF PROSE when there is one, so the note lands
           // where it arrived: the same run goes on being written below it,
           // and a note parked outside the block would claim a position the
@@ -4163,11 +4538,20 @@ export class BlockManager {
           if (prose) prose.body.insert(reasoningNote.el)
           else children.appendChild(reasoningNote.el)
         }
-        reasoningNote.append(text)
+        reasoningNote.append(chunk)
+        if (reasoningPreview && !previewComplete) {
+          const lineEnd = chunk.indexOf('\n')
+          const line =
+            (reasoningPreview.textContent ?? '') + (lineEnd < 0 ? chunk : chunk.slice(0, lineEnd))
+          const chars = Array.from(line)
+          reasoningPreview.textContent = chars.slice(0, 96).join('')
+          previewComplete = lineEnd >= 0 || chars.length >= 96
+        }
         showTyping()
       },
       append(text: string, blockId?: string): void {
         if (text === '') return
+        endThinking()
         stopWaiting()
         proseBody(blockId).append(text)
         showTyping()
@@ -4182,10 +4566,11 @@ export class BlockManager {
         el.dispatchEvent(new Event('nocx:block-settled'))
         stopWaiting()
         endProse()
+        endThinking()
         hideTyping()
         // A `run` that was announced and never reached a command must not
-        // adopt somebody else's block later: the claim dies with the turn.
-        if (claimedBy() === children) claim(null)
+        // adopt somebody else's block later: the seats die with the turn.
+        dropSeats()
         // The header's right-hand group and the block's outcome, from its
         // ONE owner (nocx-hoeq3, nocx-9bpeq.6): how long the turn took and
         // how it ended, as the ask kind's rules say them. One header now, so
@@ -4216,12 +4601,14 @@ export class BlockManager {
     // Out of any block first: removing the element it is inside would take the
     // terminal's own surface with it (ADR-3kqrem7v).
     this.releaseLiveRegion()
+    this._stepFrame = null
     this.closeOverflowMenus()
     this._stopTicker()
     this._awaitingClose.clear()
     this._closedEarly.clear()
     this._pendingStoredRows.clear()
     this._pendingOutputAnchors.clear()
+    this._actionSeats.clear()
     this._deferredStoredPaint = new WeakMap()
     this._clearCommandIndicator()
     // ONE list, because there is one owner: whatever this manager put in
@@ -4318,6 +4705,9 @@ export class BlockManager {
   }
 
   dispose(): void {
+    this._disposeStepLabels?.()
+    this._stepOutputListeners.clear()
+    this._stepFrame = null
     this.clearAll()
     // The cell-fit probe leaves with the blocks: `_own()` is the only way into
     // `.scrollback-inner`, and `clearAll()` removes only what it owns, so a probe

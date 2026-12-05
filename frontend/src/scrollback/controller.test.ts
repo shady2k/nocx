@@ -1017,15 +1017,20 @@ describe('a nested running command borrows the full pane without changing its tr
     const turn = manager.addAnswerBlock('inspect disk space', '/repo')
     turn.el.style.paddingLeft = '24px'
     turn.append('before command', 'nested-before')
+    turn.el.dataset.entryId = 'turn-nested'
     turn.toolCall({
       callId: 'nested-run',
       tool: 'run',
       effect: 'mutate-destructive',
       opensBlock: true,
+      actionEntryId: 'act-nested',
     })
     controller.beginBlock('df -h', '/repo', 0, 'agent')
     manager.bindAttempt('nested-command')
     const record = manager.runningBlock!
+    // The authenticated start proves the block, and then it takes the seat
+    // the announcement reserved (ALX-2838) — never before.
+    manager.seatActionBlock(record, 'turn-nested', 'act-nested')
     const running = record.el
     const header = running.querySelector<HTMLElement>(':scope > .cmd-header')!
     const children = turn.el.querySelector<HTMLElement>(':scope > .cmd-children')!

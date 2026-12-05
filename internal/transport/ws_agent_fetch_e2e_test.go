@@ -70,7 +70,7 @@ func TestAgentAsk_FetchURLDecodesLegacyRSSEndToEnd(t *testing.T) {
 		t.Fatalf("agent.ask: %+v", errObj)
 	}
 
-	call := readNotification(t, h.conn, "agent.runToolCall", 15*time.Second)
+	call := readToolCallPhase(t, h.conn, "started", 15*time.Second)
 	var announced struct {
 		Tool string `json:"tool"`
 	}
@@ -137,7 +137,9 @@ func TestAgentAsk_FetchURLReadsTailFromOneSnapshot(t *testing.T) {
 	}
 
 	for range 2 {
-		call := readNotification(t, h.conn, "agent.runToolCall", 15*time.Second)
+		// Each announcement, skipping the closing frame of the previous call
+		// (ALX-2838).
+		call := readToolCallPhase(t, h.conn, "started", 15*time.Second)
 		var announced struct {
 			Tool string `json:"tool"`
 		}

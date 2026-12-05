@@ -78,7 +78,9 @@ func TestAgentRunToolCall_ArgumentsOverTheWireConformToContract(t *testing.T) {
 	}
 	var calls []announced
 	for i := 0; i < 2; i++ {
-		raw := readNotification(t, h.conn, "agent.runToolCall", 15*time.Second)
+		// The ANNOUNCEMENT of the i-th call, not the closing frame of the one
+		// before it: each call now settles on the same method (ALX-2838).
+		raw := readToolCallPhase(t, h.conn, "started", 15*time.Second)
 		validateJSON(t, schema, raw, "agent.runToolCall params (real socket)")
 		var got announced
 		if err := json.Unmarshal(raw, &got); err != nil {
@@ -137,7 +139,7 @@ func TestAgentRunToolCall_NoArgumentsIsAnEmptyObjectOverTheWire(t *testing.T) {
 	}, 1); errObj != nil {
 		t.Fatalf("ask: %+v", errObj)
 	}
-	raw := readNotification(t, h.conn, "agent.runToolCall", 5*time.Second)
+	raw := readToolCallPhase(t, h.conn, "started", 5*time.Second)
 	validateJSON(t, schema, raw, "agent.runToolCall params, no arguments (real socket)")
 	if !strings.Contains(string(raw), `"args":{}`) {
 		t.Fatalf("a call with no arguments was not announced as {}: %s", raw)

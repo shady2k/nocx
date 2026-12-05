@@ -618,8 +618,8 @@ test.describe('long transcript scroll budget', () => {
     await page.goto('/')
     await appReadyForInput(page)
     const readyLogLine = 'msg="nocx-server ready"'
-    const preSignalLog = backend.logTail(40_000)
-    expect(preSignalLog).toContain(readyLogLine)
+    // Browser startup can push this line out of the bounded diagnostic tail.
+    expect(backend.logTail(Infinity)).toContain(readyLogLine)
     // Wait for a real helper-backed session to open before signaling the daemon.
     const wire = await openControlPlane(endpoint.port, endpoint.token)
     try {
@@ -635,8 +635,9 @@ test.describe('long transcript scroll budget', () => {
     expect(backend.helperGoroutineDump).toContain('SIGQUIT: quit')
     expect(backend.helperGoroutineDump).toContain('goroutine ')
     expect(backend.helperGoroutineDump).not.toContain('generation=stale')
-    expect(backend.logTail(40_000)).toContain(readyLogLine)
-    expect(backend.logTail()).not.toContain('SIGQUIT: quit')
+    const routineLog = backend.logTail(Infinity)
+    expect(routineLog).toContain(readyLogLine)
+    expect(routineLog).not.toContain('SIGQUIT: quit')
 
     const dump = [
       'SIGQUIT: quit',

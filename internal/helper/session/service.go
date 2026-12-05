@@ -152,9 +152,6 @@ type Limits struct {
 	MaxRowBufferBytes     int64
 }
 
-// unclaimedSessionTTLDefault is the three-day absence policy (ADR-v7xk8mq8).
-const unclaimedSessionTTLDefault = 3 * 24 * time.Hour
-
 // DefaultLimits are D8's numbers: a 4 MiB default raised from the coordinator
 // ring's shipped 256 KiB, a floor four times the credit limit, a ceiling that
 // bounds one corrupted value, and an aggregate that bounds the sum.
@@ -285,14 +282,6 @@ type Options struct {
 	OnDrained func()
 }
 
-// defaultSweepInterval is how often production runs the scheduled sweep. It
-// is independent of UnclaimedSessionTTL (default 3 days): running far more
-// often than sessions actually expire costs one cheap map walk apiece, and
-// running less often would let an orphaned session's memory and the
-// process's own liveness (see Service.Close's doc on why the helper cares)
-// outlive its TTL by up to a whole interval.
-const defaultSweepInterval = 10 * time.Minute
-
 // Service is the helper's `session` service.
 type Service struct {
 	generation proto.GenerationID
@@ -384,7 +373,7 @@ func newWithLifecycleTimer(opts Options, afterFunc lifecycleAfterFunc) *Service 
 		s.log = slog.Default()
 	}
 	if s.now == nil {
-		s.now = time.Now
+		s.now = defaultAbsenceNow
 	}
 	if s.newID == nil {
 		s.newID = randomID
@@ -1664,10 +1653,9 @@ func (s *Service) finishSpawn(claim *keyClaim, proc Process, launch proto.Launch
 // and the withdrawal reaches this daemon as a cancelled request. A fork is not
 // recallable: by the time anybody knows, the shell exists and this service has
 // registered it, with its output window, row buffer and lifecycle window
-// reserved. The sweep cannot retire it either, because that sweep closes EXITED
-// sessions and an interactive shell at a prompt never exits; and nothing can
-// close it by name, because the only place its name exists is an answer nobody
-// read.
+// reserved. The absence sweep would retain it for its configured lifetime,
+// and indefinitely if expiry is disabled. Nothing can close it by name,
+// because the only place its name exists is an answer nobody read.
 //
 // WHY IT IS THE HELPER'S TO DO, and not the coordinator's. The coordinator
 // cannot: in exactly this case it never learned the session id. The helper is

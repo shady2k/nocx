@@ -49,14 +49,24 @@ describe('mountRunCommandHandler — the renderer half of the run tool', () => {
       sid === 'session-a' ? content : null,
     )
 
+    const origin = { runId: 7, turnEntryId: 'turn-1', actionEntryId: 'act-1' }
     d.handlers.get('agent.runRequest')!({
       requestId: 'req-1',
       sessionId: 'session-a',
       command: 'ls -la',
+      origin,
     })
 
+    // The action the request named reaches the submit untouched: it is the
+    // step the block may be seated in, and only the content that holds the
+    // submission can prove it (ALX-2838).
     await vi.waitFor(() =>
-      expect(submitAgentCommand).toHaveBeenCalledWith('ls -la', 'req-1', expect.any(AbortSignal)),
+      expect(submitAgentCommand).toHaveBeenCalledWith(
+        'ls -la',
+        'req-1',
+        expect.any(AbortSignal),
+        origin,
+      ),
     )
     await vi.waitFor(() => expect(d.call).toHaveBeenCalled())
     expect(d.calls[0].method).toBe('agent.runResolved')
@@ -141,6 +151,29 @@ describe('mountRunCommandHandler — the renderer half of the run tool', () => {
 
     expect(wrote).toBe(false)
     expect(d.call).not.toHaveBeenCalled()
+  })
+
+  it('does not submit the same pending broker request a second time', async () => {
+    const d = scriptedDispatcher()
+    let finish!: (result: AgentRunCompletion) => void
+    const pending = new Promise<AgentRunCompletion>((resolve) => {
+      finish = resolve
+    })
+    const submitAgentCommand = vi.fn(() => pending)
+    const dispose = mountRunCommandHandler(d as unknown as Dispatcher, () => ({
+      sessionId: () => 'session-a',
+      submitAgentCommand,
+    }))
+    try {
+      const request = { requestId: 'req-duplicate', sessionId: 'session-a', command: 'pwd' }
+      d.handlers.get('agent.runRequest')!(request)
+      d.handlers.get('agent.runRequest')!(request)
+      expect(submitAgentCommand).toHaveBeenCalledOnce()
+      finish(completion)
+      await vi.waitFor(() => expect(d.call).toHaveBeenCalledOnce())
+    } finally {
+      dispose()
+    }
   })
 
   it('ignores a malformed request (no requestId, sessionId or command)', async () => {

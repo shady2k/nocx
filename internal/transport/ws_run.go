@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -72,9 +73,16 @@ var errRunNoRenderer = errors.New("no renderer connected to run the command")
 // requestId merged in — marshalWithRequestID). sessionId is the lane the
 // command runs in (already narrowed by the run's grant before the request
 // was sent); command is exactly what a person would type.
+type runRequestOrigin struct {
+	RunID         int64  `json:"runId"`
+	TurnEntryID   string `json:"turnEntryId"`
+	ActionEntryID string `json:"actionEntryId"`
+}
+
 type runRequestParams struct {
-	SessionID string `json:"sessionId"`
-	Command   string `json:"command"`
+	SessionID string            `json:"sessionId"`
+	Command   string            `json:"command"`
+	Origin    *runRequestOrigin `json:"origin"`
 }
 
 // runResolvedParams is the renderer's answer: a closed outcome —
@@ -336,12 +344,20 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 			}
 		}()
 	}
+	var origin *runRequestOrigin
+	if identity, ok := assistant.RunOriginFromContext(ctx); ok {
+		runID, err := strconv.ParseInt(identity.RunID, 10, 64)
+		if err != nil || runID <= 0 || identity.TurnEntryID == "" || identity.ActionEntryID == "" {
+			return nil, errors.New("run: invalid Ask action identity")
+		}
+		origin = &runRequestOrigin{RunID: runID, TurnEntryID: identity.TurnEntryID, ActionEntryID: identity.ActionEntryID}
+	}
 	var body json.RawMessage
 	var requestID string
 	err := lease.supervise(ctx, func(ctx context.Context) error {
 		var reqErr error
 		requestID, reqErr = s.broker.RequestParkable(ctx, kind,
-			runRequestParams{SessionID: sessionID, Command: command}, &body, lease.parkC)
+			runRequestParams{SessionID: sessionID, Command: command, Origin: origin}, &body, lease.parkC)
 		return reqErr
 	})
 	if errors.Is(err, errRunParked) || errors.Is(err, ErrRequestParked) {

@@ -13,6 +13,7 @@ import type { AgentRunDelta } from './generated/agent.runDelta'
 import type { AgentRunReasoning } from './generated/agent.runReasoning'
 import type { AgentRunToolCall } from './generated/agent.runToolCall'
 import type { AgentRunState } from './generated/agent.runState'
+import type { LedgerGet } from './generated/ledger.get'
 import type { InputTarget } from './input-target'
 import type { GrantBlock } from './ask-entry'
 import type { AnswerBlockHandle, RunningBlockActions } from './scrollback/blocks'
@@ -78,6 +79,7 @@ export class AgentInputTarget implements InputTarget {
       handle: AnswerBlockHandle
       settle: () => void
       askId: string
+      missingToolStart: boolean
       /** The messages this turn has been given, with the line each was drawn
        *  on: a cancel names the ones the agent dropped, and the block restates
        *  exactly those. */
@@ -180,6 +182,7 @@ export class AgentInputTarget implements InputTarget {
       handle,
       askId,
       steered: [],
+      missingToolStart: false,
       settle: () => (settled = true),
     })
   }
@@ -260,6 +263,7 @@ export class AgentInputTarget implements InputTarget {
     this.runs.delete(runId)
     run.settle()
     const dropped = presentation.droppedDeltas ?? 0
+    const repairTools = run.missingToolStart || dropped > 0 || run.handle.hasRunningTools()
     if (dropped > 0) {
       run.handle.append(
         dropped === 1
@@ -295,6 +299,17 @@ export class AgentInputTarget implements InputTarget {
         presentation.model,
         presentation.usage,
       )
+    }
+    const entryId = run.handle.el.dataset.entryId
+    if (repairTools && entryId) {
+      // runState and the reserved cancel reply share this path. The first
+      // terminal result removes the run so there is only one repair read.
+      void this.seams.dispatcher.call<LedgerGet>('ledger.get', { id: entryId }).then(
+        (turn) => run.handle.finishTools(turn.entry.id === entryId ? turn.caused : undefined),
+        () => run.handle.finishTools(),
+      )
+    } else if (repairTools) {
+      run.handle.finishTools()
     }
     // A CANCELLED TURN HANDS BACK WHAT ITS AGENT DROPPED (ADR-4khgzeyp decision
     // 3): the messages it had queued for steering and never used. The lines
@@ -462,6 +477,11 @@ export class AgentInputTarget implements InputTarget {
       if (!run) return
       const handle = run.handle
       if (handle.el.dataset.entryId !== c.entryId) return
+      if (c.phase === 'settled') {
+        if (!handle.settleTool(c.actionEntryId, c.summary)) run.missingToolStart = true
+        return
+      }
+      if (c.phase !== 'started') return
       handle.toolCall({
         callId: c.callId,
         tool: c.tool,

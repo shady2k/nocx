@@ -481,7 +481,7 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 		return nil, leaseErr
 	}
 	if decision == assistant.RunStop {
-		return nil, fmt.Errorf("run: %w", s.endParkedRun(p, content.TermAgentDeclined))
+		return nil, fmt.Errorf("run: %w", s.endParkedRun(ctx, p, content.TermAgentDeclined))
 	}
 
 	asked := assistant.RunQuietBoundFromContext(ctx)

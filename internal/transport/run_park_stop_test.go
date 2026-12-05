@@ -518,7 +518,7 @@ func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
 			lease.fire(content.TermTimeout)
 			var first error
 			if decision == assistant.RunStop {
-				first = ws.endParkedRun(p, content.TermAgentDeclined)
+				first = ws.endParkedRun(t.Context(), p, content.TermAgentDeclined)
 			} else {
 				first = p.lease.superviseResume(t.Context(), func(context.Context) error {
 					t.Fatal("an expired lease resumed its broker request")

@@ -225,8 +225,18 @@ func (s *WSServer) finishParkedRunDetailed(requestID string, lease *runLease, re
 
 // endParkedRun ends a parked run for an explicit Stop: the park has already
 // been taken by the answer that asked for the stop.
-func (s *WSServer) endParkedRun(p *parkedRun, reason content.TerminationReason) *assistant.RunLeaseError {
+func (s *WSServer) endParkedRun(ctx context.Context, p *parkedRun, reason content.TerminationReason) *assistant.RunLeaseError {
+	// THE ONE ENDING THAT NAMES A STOP OF ITS OWN. Every other caller of
+	// finishParkedRunDetailed reports that waiting is over; this one answers
+	// a model that asked for its own command to be stopped, so it is the one
+	// that acts (nocx-koa81). It acts BEFORE the park is withdrawn and the
+	// lease disarmed, because the interrupt is addressed to an attempt the
+	// lease still holds; the verdict then replaces the evidence-only one.
+	outcome := s.interruptAddressedAttempt(ctx, p.sid, p.lease.boundAttempt(), p.lease.cfg.SignalGrace)
 	leaseErr, _ := s.finishParkedRunDetailed(p.requestID, p.lease, reason)
+	leaseErr.StopOutcome = string(outcome)
+	leaseErr.StopUnconfirmed = outcome == foregroundUnreconciled
+	leaseErr.StopAlreadyEnded = outcome == foregroundNothingRunning
 	return leaseErr
 }
 

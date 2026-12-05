@@ -402,6 +402,76 @@ func (s *WSServer) attemptCompleted(attempt lifecycle.AttemptID) bool {
 	return ok && current.State == lifecycle.AttemptCompleted
 }
 
+// interruptAddressedAttempt is the ONE act a model's own Stop performs: it
+// writes the terminal's interrupt byte to the attempt the model named, and it
+// reports the confirmed completion instead of the evidence it read before the
+// byte went out (nocx-koa81).
+//
+// WHY IT IS NOT stopAddressedAttempt. That function answers "what does the
+// authenticated lifecycle say about this attempt", and its callers are the
+// endings — a wall clock, a lost connection, a cancelled turn. An ending
+// reports that waiting is over; it does not decide to kill the person's
+// command, so it must never signal. This one answers a model that asked for
+// its own command to be stopped, which is the same intent as the person's Stop
+// on the block's menu, so it takes the same path: EnqueueInputIf behind
+// attemptIsOpenAndStarted, exactly as Interrupt does, and no second owner of
+// "signal what is running in this session" (nocx-23rph).
+//
+// A byte and not a signal: 0x03 goes through the line discipline the way a
+// focused Ctrl+C does, so a program that cleared ISIG receives input, and the
+// promise is "the interrupt was written", never "a SIGINT arrived".
+//
+// THE CONFIRMATION IS THE ATTEMPT'S OWN. Delivered is claimed only when the
+// authenticated AttemptCompleted for this exact ID lands inside the grace;
+// anything else — a refused queue, a failed write, a different attempt now in
+// front, a deadline that passes first — is an honest unconfirmed stop, and the
+// model is told NOT STOPPED rather than that its command ended.
+func (s *WSServer) interruptAddressedAttempt(ctx context.Context, sid session.ID, attempt lifecycle.AttemptID, grace time.Duration) foregroundOutcome {
+	if attempt != "" && s.attemptCompleted(attempt) {
+		return foregroundNothingRunning
+	}
+	if attempt == "" || s.registry == nil {
+		return foregroundUnreconciled
+	}
+	sess, err := s.registry.Get(sid)
+	if err != nil {
+		return foregroundUnreconciled
+	}
+	if grace <= 0 {
+		grace = defaultRunSignalGrace
+	}
+	ctx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
+	p := sessionProtectedForeground{ctx: ctx, s: s, sid: sid, sess: sess}
+	if current, ok := p.Attempt(); !ok || current != attempt {
+		return foregroundUnreconciled
+	}
+	switch p.Interrupt(attempt) {
+	case interruptDiscarded:
+		if s.attemptCompleted(attempt) {
+			return foregroundNothingRunning
+		}
+		return foregroundUnreconciled
+	case interruptRefused:
+		return foregroundUnreconciled
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if s.attemptCompleted(attempt) {
+			return foregroundDelivered
+		}
+		select {
+		case <-ctx.Done():
+			if s.attemptCompleted(attempt) {
+				return foregroundDelivered
+			}
+			return foregroundUnreconciled
+		case <-ticker.C:
+		}
+	}
+}
+
 // LeftOpen is the immediate Stop's observation of whether its original
 // attempt still owns terminal input during handover or after an interrupt.
 func (p sessionProtectedForeground) LeftOpen(attempt lifecycle.AttemptID) bool {

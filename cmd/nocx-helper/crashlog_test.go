@@ -221,8 +221,8 @@ func TestServeCrashFixture(t *testing.T) {
 		select {
 		case <-receiver.done:
 			// Wait completed and reaped the child.
-		case <-time.After(5 * time.Second):
-			t.Fatal("helper shutdown left its crash receiver running")
+		default:
+			t.Fatal("helper shutdown returned before reaping its crash receiver")
 		}
 	case "stalled":
 		panic("intentional helper crash " + strings.Repeat("x", 2*maxCrashReportBytes))

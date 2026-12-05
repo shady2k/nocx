@@ -20,8 +20,16 @@ func openBoundedServeLog(path string) (*nocxlog.File, error) {
 		return nil, err
 	}
 	defer func() { _ = lock.Close() }()
-	if lockErr := unix.Flock(int(lock.Fd()), unix.LOCK_EX); lockErr != nil {
-		return nil, lockErr
+	fd := int(lock.Fd())
+	for {
+		lockErr := unix.Flock(fd, unix.LOCK_EX)
+		if errors.Is(lockErr, unix.EINTR) {
+			continue
+		}
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		break
 	}
 
 	// The lock is also the transition record. Set it only after protecting

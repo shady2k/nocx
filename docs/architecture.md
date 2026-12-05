@@ -346,6 +346,13 @@ timeout here.
 
 **Logging / observability.** Structured logging via Go `log/slog`, context-propagated, behind a swappable logging interface. Metrics and tracing seams are designed-for but not built (YAGNI). The frontend logs to the browser console and those logs are forwardable to the backend.
 
+The helper daemon shares the bounded log writer and sends crash output to a
+separate receiver that survives log rotation by another generation
+([ADR-z48fqnay](decisions/z48fqnay-the-helper-keeps-crash-reports-across-log-rotation.md)).
+On shutdown, the daemon gives the receiver one second to exit on EOF. If it
+sends a kill, it waits up to one more second for the child to be reaped and its
+final diagnostic to be written before closing the log.
+
 **Testing strategy.** TDD from the start; unit tests per module against interfaces with injected fakes; integration tests across the transport boundary (WS protocol contract, including AD-9 replay and AD-10 backpressure) and the session/PTY path. The frontend is a peer test surface: the `ipc` wire-protocol contract against Go framing (`internal/transport/frame.go`), the session lifecycle (`connect` → `open` → authoritative `sessionId`, AD-7), and renderer-facing behaviour. `tsc --noEmit` is the frontend's **static analysis** — not a test (a promise that never resolves type-checks perfectly). The per-commit gate is the pre-commit hook, which since `nocx-hzsiv` checks statically and runs no suite; the suites belong to `make ci` and to GitHub Actions, which runs on pull requests to `main` and — via `release.yml` → `ci.yml` — version tags.
 
 **Governing principle.** Keep the architecture clean: no accumulated tech debt, no backward-compatibility constraints (greenfield — break and refactor freely), no dead code (delete aggressively), no quick-win hacks. YAGNI still applies — do not build speculative features.

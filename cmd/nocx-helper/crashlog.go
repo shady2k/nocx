@@ -22,6 +22,7 @@ const (
 	maxCrashReportBytes  = 1 << 20
 	crashTruncation      = "\n[nocx-helper crash report truncated]\n"
 	crashReceiverGrace   = time.Second
+	crashReceiverReap    = time.Second
 )
 
 func crashLogPath(home string) string {
@@ -75,9 +76,8 @@ func launchCrashReceiver(ctx context.Context, exe, path, generation string) (*cr
 
 	receiver := &crashReceiver{process: cmd.Process, done: make(chan struct{})}
 	go func() {
-		err := cmd.Wait()
-		close(receiver.done)
-		if err != nil {
+		defer close(receiver.done)
+		if err := cmd.Wait(); err != nil {
 			nocxlog.From(ctx).Warn("helper crash receiver exited with an error", "path", path, "err", err)
 		}
 	}()
@@ -93,9 +93,24 @@ func (r *crashReceiver) stop(ctx context.Context) {
 	defer timer.Stop()
 	select {
 	case <-r.done:
+		return
 	case <-timer.C:
-		_ = r.process.Kill()
+	}
+
+	killErr := r.process.Kill()
+	switch {
+	case killErr == nil:
 		nocxlog.From(ctx).Warn("helper crash receiver did not exit after EOF", "pid", r.process.Pid)
+	case !errors.Is(killErr, os.ErrProcessDone):
+		nocxlog.From(ctx).Warn("helper crash receiver could not be killed", "pid", r.process.Pid, "err", killErr)
+	}
+	// Give Wait time to reap the receiver and finish reporting before the
+	// caller closes the log. Even a failed kill has a bounded shutdown path.
+	timer.Reset(crashReceiverReap)
+	select {
+	case <-r.done:
+	case <-timer.C:
+		nocxlog.From(ctx).Warn("helper crash receiver was not reaped before shutdown", "pid", r.process.Pid)
 	}
 }
 

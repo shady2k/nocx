@@ -142,6 +142,25 @@ type RendererRequester interface {
 	RequestRun(ctx context.Context, sessionID string, command string) (json.RawMessage, error)
 }
 
+// RunOrigin identifies the exact Ask action that requested a command.
+// It is carried from the kernel's recorded attempt, never from model arguments.
+type RunOrigin struct {
+	RunID         string
+	TurnEntryID   string
+	ActionEntryID string
+}
+
+type runOriginContextKey struct{}
+
+func WithRunOrigin(ctx context.Context, origin RunOrigin) context.Context {
+	return context.WithValue(ctx, runOriginContextKey{}, origin)
+}
+
+func RunOriginFromContext(ctx context.Context) (RunOrigin, bool) {
+	origin, ok := ctx.Value(runOriginContextKey{}).(RunOrigin)
+	return origin, ok
+}
+
 // RunDecision is what a continuation says about a run the quiet bound asked
 // about: keep waiting, or stop it. Two values and no third — "do nothing" is
 // not an answer a party who was asked may give, and leaving a command

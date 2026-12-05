@@ -1,3 +1,4 @@
+import { stepTrigger, type StepInspection } from './scrollback/step-inspection'
 // ═══════════════════════════════════════════════════════════════════════════
 // TerminalContent — all terminal machinery behind the PaneContent seam.
 // Extracted from Tab so the chrome layer never touches a session or renderer.
@@ -7,6 +8,7 @@ import type { IntegrationMethod } from './host-key-dialog'
 import { LifecycleClient } from './lifecycle/client'
 import type { LifecycleSubmitAttemptParams } from './lifecycle/client'
 import type { LifecycleSubmitAttempt } from './generated/lifecycle.submitAttempt'
+import type { LedgerBind } from './generated/ledger.bind'
 import {
   LifecycleKernel,
   shouldShowEditor,
@@ -42,7 +44,11 @@ import { AgentRecordsClient } from './agent-records-client'
 import { AgentClient } from './agent'
 import { AgentReadiness, modelChipState } from './agent-readiness'
 import { onAiConfigChanged } from './ai-config'
-import { MAX_RUN_OUTPUT_WINDOW_CHARS, type AgentRunCompletion } from './run-command'
+import {
+  MAX_RUN_OUTPUT_WINDOW_CHARS,
+  type AgentRunCompletion,
+  type RunRequestOrigin,
+} from './run-command'
 import {
   TargetIndicator,
   grantBlockFromElement,
@@ -134,8 +140,11 @@ import type { BlockNoticeState } from './ui/block-notice'
 import type { Capture, HistoryRecorded, Redaction } from './generated/history.recorded'
 import {
   blockOutputText,
+  blockCommandText,
   renderRecordedCommand,
-  toolCallExpansion,
+  enableToolInspection,
+  placeCommandStep,
+  drawToolSummary,
   setBlockWhere,
   blockScreenAnchor,
   type BlockScreenAnchor,
@@ -786,15 +795,7 @@ class BindState {
   enteredIntegrationStartup = false
   /** Agent-run waits minted at submit, parked under the submit token until the
    *  authenticated start opens the block (nocx-2v80t.3.2). */
-  readonly pendingAgentRuns = new Map<
-    string,
-    {
-      ledgerId: number
-      stopped: boolean
-      resolve: (run: AgentRunCompletion) => void
-      reject: (reason: unknown) => void
-    }
-  >()
+  readonly pendingAgentRuns = new Map<string, AgentRunWait>()
   /** The store's entry id for an agent run's record, keyed by the renderer's
    *  own record id (nocx-9sqii). */
   readonly runEntryIds = new Map<
@@ -824,6 +825,33 @@ interface AgentSubmitAdmission {
   /** Called exactly once, when the submission is refused and nothing was
    *  written: neither the paste nor the Enter. */
   readonly refused: (reason: string) => void
+}
+
+/** One agent submission, from the broker's request to the block's freeze
+ *  (nocx-tjppv, ALX-2838).
+ *
+ *  `origin` is the Ask action the request said it belonged to, if any, and
+ *  `bind` is the bind this pane held when the submit began: a block is only
+ *  seated in that action's step when the same bind is still current and the
+ *  authenticated start names this submission (see `_confirmAgentSeat`).
+ *  `revoked` is the withdrawal that arrives before any proof: it removes the
+ *  right to seat the block, and never the command's own execution — the
+ *  bytes that are already out keep their one owner. */
+interface AgentRunWait {
+  ledgerId: number
+  stopped: boolean
+  resolve: (run: AgentRunCompletion) => void
+  reject: (reason: unknown) => void
+  /** Absent for a request bound to no Ask action: such a command is a
+   *  standalone block and nothing may seat it. */
+  origin?: RunRequestOrigin
+  /** The bind the submit was typed for. */
+  bind?: BindIdentity
+  /** The correlation token the submit minted; the lifecycle echoes it. */
+  submitId?: string
+  /** The request was withdrawn before its start was proved (or its write
+   *  never happened): no seat may be filled for it. */
+  revoked?: boolean
 }
 
 /** Why an AGENT submission may not be typed into this lane, or null when it
@@ -875,6 +903,8 @@ export class LiveSessionUncertainError extends Error {
  *  positional: they are all optional functions, so any misalignment between
  *  them type-checks cleanly and fails only in front of a user. */
 export interface TerminalContentHooks {
+  onInspectStep?: (step: StepInspection) => void
+  onStepSourceRemoved?: (elements: readonly HTMLElement[]) => void
   /** Pushes the strip's optional second line — the tab's location, or ''
    *  when the title already says it. Only TerminalContent holds both halves
    *  of that question. */
@@ -1450,15 +1480,11 @@ export class TerminalContent extends BasePaneContent {
    *  The ledger id is minted at submit by the ordinary path; the waiter
    *  resolves when the block's VISUAL freeze lands (onBlockFrozen) with
    *  the completed run body. */
-  private readonly agentRuns = new Map<
-    BlockRecord,
-    {
-      ledgerId: number
-      stopped: boolean
-      resolve: (run: AgentRunCompletion) => void
-      reject: (reason: unknown) => void
-    }
-  >()
+  private readonly agentRuns = new Map<BlockRecord, AgentRunWait>()
+  /** The same waits, keyed by the attempt the authenticated start named — how
+   *  the bind's proof finds the submission it proves (ALX-2838). One entry
+   *  per attempt, removed the moment the seat is confirmed or refused. */
+  private readonly agentRunWaits = new Map<string, AgentRunWait>()
   /** Agent run waits minted at submit, before the runtime has named the
    *  attempt (nocx-2v80t.3.2): the submit opens no card, so the waiter is
    *  parked under the submit token and transfers to the block when the
@@ -4127,6 +4153,7 @@ export class TerminalContent extends BasePaneContent {
         },
         onBlockFrozen: (rec) => this._onBlockFrozen(rec),
         onBlocksRemoved: (elements) => {
+          this.hooks.onStepSourceRemoved?.(elements)
           const gone = new Set(elements)
           for (const [entryId, indexed] of [...this._blockIndex]) {
             if (!gone.has(indexed.element)) continue
@@ -4165,6 +4192,7 @@ export class TerminalContent extends BasePaneContent {
         // recorded under — the handle agent.runToolCall sends instead of the
         // bytes (nocx-hp8p2.13).
         toolResult: (actionEntryId: string) => toolResultForEntry(this.client, actionEntryId),
+        inspectStep: this.hooks.onInspectStep ? this._inspectAgentStep : undefined,
         runningActions: this.runningActions,
         // The live tier's surface follows the pane's hands (nocx-zg3k3.10.4):
         // it is the unstructured mode's alone, and a return to the live end
@@ -4668,6 +4696,9 @@ export class TerminalContent extends BasePaneContent {
             toolCall: (call: AnswerToolCall) => {
               this._mutateSummonAnswers(() => handle.toolCall(call))
               this.scrollback?.scrollToBottom()
+            },
+            finishTools: (caused) => {
+              this._mutateSummonAnswers(() => handle.finishTools(caused))
             },
             reasoning: (text: string) => {
               this._mutateSummonAnswers(() => handle.reasoning(text))
@@ -5306,7 +5337,7 @@ export class TerminalContent extends BasePaneContent {
           const sessionId = this.session?.sessionId
           if (!sessionId) return
           void this.client
-            .call('ledger.bind', {
+            .call<LedgerBind>('ledger.bind', {
               envelope: {
                 // attempt.id is the server identity used to create the row
                 // here; rec.id is only a renderer-local record counter.
@@ -5321,6 +5352,7 @@ export class TerminalContent extends BasePaneContent {
               },
               facts: {},
             })
+            .then((ack) => this._confirmAgentSeat(attempt, ack))
             .catch((error: unknown) => {
               log.warn('nocx: ledger bind failed', {
                 attempt: attempt.id,
@@ -6437,6 +6469,7 @@ export class TerminalContent extends BasePaneContent {
     // round 4 forbids. This call site is the one owner of the replacement
     // (AD-8), which is why the settle belongs here and not in the swap.
     this._settleDeferredShellSubmissions()
+    if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -6454,6 +6487,7 @@ export class TerminalContent extends BasePaneContent {
     // (`_rowsTheScreenPassed`), so nothing here has to be remembered as a
     // released flag (e2e/connection-overlay.spec.ts).
     this._screenGeneration++
+    this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
     this.scrollback?.blockManager.releaseHeldRows()
     // AND THE FRAME THE PREVIOUS BIND LEFT WAITING. It describes a screen this
     // pane no longer shows, and a paint of it would be measured against a row
@@ -6672,6 +6706,7 @@ export class TerminalContent extends BasePaneContent {
             running.outputAnchorOffset !== undefined
           ) {
             this.scrollback?.outputAnchorLanded()
+            blocks?.setStepOutputFrame(snapshot, this._screenGeneration)
           }
         }
         this.scrollback?.outputAnchorChanged()
@@ -7235,6 +7270,7 @@ export class TerminalContent extends BasePaneContent {
       // the cause (nocx-djx1u): the generation moves on, so no later delivery
       // can hold its rows for a frame that will never arrive.
       this._screenGeneration++
+      this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
       this._submittedAwaitingStart = false
       this._cancelDeferredShellSubmissions()
       this.hooks.onActiveOriginChange?.()
@@ -7540,6 +7576,7 @@ export class TerminalContent extends BasePaneContent {
       true,
     )
     this._widenRunningRowsToScreen()
+    this.scrollback?.blockManager.setStepOutputFrame(pending, this._screenGeneration)
     // A REPAINT CHANGES WHAT THE MEASUREMENT READS (nocx-1ebrs.42). The
     // output-driven resize path runs its refit in a frame scheduled BEFORE
     // this one, so a pane whose first accepted frame is also its first
@@ -8468,6 +8505,7 @@ export class TerminalContent extends BasePaneContent {
       // The host the command ran on, not the one the pane is on now: a
       // block keeps saying where it ran (design §7).
       location: b.host,
+      startedAt: b.startedAt,
       durationMs: b.durationMs,
       exitCode: b.exitCode,
       status: b.status,
@@ -8594,10 +8632,11 @@ export class TerminalContent extends BasePaneContent {
                   cwd: '',
                   kind: 'tool',
                   body: null,
+                  entryId: cause.entryId,
                   // The assistant's call is the assistant's — the child's
                   // own source says so (nocx-dc2fr).
                   author: cause.source === 'assistant' ? 'agent' : 'shell',
-                  status: 'success',
+                  status: 'settled',
                   durationMs: null,
                   exitCode: null,
                 },
@@ -8607,16 +8646,18 @@ export class TerminalContent extends BasePaneContent {
                 snapshotStore,
                 this.runningActions,
               )
-              // A RESTORED CALL EXPANDS THE SAME WAY A LIVE ONE DOES
-              // (nocx-hp8p2.13). The result is on the action entry, which is
-              // this child's own row, so the restore reaches it through the
-              // same reader — a turn read back from the ledger says exactly
-              // what the turn said while it was being written.
-              toolEl.appendChild(
-                toolCallExpansion(cause.entryId, cause.args ?? {}, (actionEntryId) =>
-                  toolResultForEntry(this.client, actionEntryId),
-                ),
-              )
+              toolEl.dataset.tool = cause.intent ?? ''
+              if (cause.effect) toolEl.dataset.effect = cause.effect
+              const summary = cause.summary ?? undefined
+              if (this.hooks.onInspectStep) {
+                enableToolInspection(
+                  toolEl,
+                  cause.args ?? {},
+                  () => toolResultForEntry(this.client, cause.entryId),
+                  this._inspectAgentStep,
+                )
+              }
+              drawToolSummary(toolEl, summary?.outcome ?? 'unknown', summary)
               return toolEl
             }
             // A block the turn RAN (or a person's, if the ledger
@@ -8625,9 +8666,10 @@ export class TerminalContent extends BasePaneContent {
             const caused = page.get(cause.entryId)
             if (!caused || placed.has(cause.entryId)) return null
             placed.add(cause.entryId)
-            return paintRows(
+            const facts = factsOf(caused)
+            const command = paintRows(
               restoredBlock(
-                { ...factsOf(caused), id: nextId() },
+                { ...facts, id: nextId() },
                 snapshot,
                 container,
                 () => {},
@@ -8636,6 +8678,48 @@ export class TerminalContent extends BasePaneContent {
               ),
               caused.entryId,
             )
+            if (cause.source === 'assistant' && this.hooks.onInspectStep) {
+              placeCommandStep(
+                command,
+                stepTrigger(
+                  {
+                    kind: 'command',
+                    owner: command,
+                    title: () => t('stepInspector.command', 'Command'),
+                    facts: () => ({
+                      outcome:
+                        facts.status === 'unreconciled' || facts.status === 'entered'
+                          ? 'unknown'
+                          : facts.status,
+                      startedAt: facts.startedAt,
+                      durationMs: facts.durationMs,
+                      exitCode: facts.exitCode,
+                      payload: blockCommandText(command),
+                    }),
+                    read: async () => {
+                      const result = await blockRowsForEntry(this.client, cause.entryId)
+                      if (result.kind === 'rows') {
+                        return {
+                          kind: 'text',
+                          body: result.rows.lines.length ? storedBlockRowsText(result.rows) : '',
+                          truncated: result.rows.truncated,
+                        }
+                      }
+                      return result.kind === 'absent'
+                        ? { kind: 'unavailable', truncated: null }
+                        : { kind: 'unreadable' }
+                    },
+                  },
+                  this._inspectAgentStep,
+                  '',
+                ),
+                (mutate) => {
+                  if (this.scrollback) this.scrollback.holdReaderPlace(mutate)
+                  else mutate()
+                },
+              )
+            }
+            return command
           },
           this.runningActions,
           (entryId) => answerTextForTurn(this.client, entryId),
@@ -10412,6 +10496,18 @@ export class TerminalContent extends BasePaneContent {
     return this.dismissSummonedEditor()
   }
 
+  private readonly _inspectAgentStep = (step: StepInspection): void => {
+    this.hooks.onInspectStep?.({
+      ...step,
+      holdReaderPlace: (mutate) => {
+        this._mutateSummonAnswers(() => {
+          if (this.scrollback) this.scrollback.holdReaderPlace(mutate)
+          else mutate()
+        })
+      },
+    })
+  }
+
   /** Keep the current answer tail visible only while the person was already
    * following it. The stack's nested answer list is the actual scroller; the
    * outer scrollback cannot move content inside this absolute surface.
@@ -11806,6 +11902,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   dispose(reason?: 'end-session'): void {
+    if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
     this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
@@ -12818,7 +12915,43 @@ export class TerminalContent extends BasePaneContent {
     if (attempt.submitId !== undefined && waiter !== undefined) {
       this.pendingAgentRuns.delete(attempt.submitId)
       this.agentRuns.set(opened, waiter)
+      // THE SAME WAIT, ADDRESSABLE BY THE ATTEMPT. The block is placed by
+      // the bind's proof rather than at this open (ALX-2838): the running
+      // fact may reach the renderer BEFORE the command's bytes, so the open
+      // says a block exists and never that this step started.
+      this.agentRunWaits.set(attempt.id, waiter)
     }
+  }
+
+  /** SEAT A PROVEN STEP (ALX-2838). The bind's answer is the proof that this
+   *  exact app-owned attempt reached its authenticated Start — `confirmOwnedBind`
+   *  waits for that commit, and `phase: bound` is the row it then holds. Only
+   *  then may the command's block take the step that ASKED for it, and only
+   *  when every identity still agrees: the same bind the submit was typed
+   *  for, the correlation token the submit minted, and the action the request
+   *  named. Anything else leaves the block as a standalone command — the
+   *  honest fallback, never a false nesting.
+   *
+   *  A `dropped` bind (the close won the race) proves nothing about the start
+   *  and is not accepted here; the block's own frozen facts already say how
+   *  that command ended. */
+  private _confirmAgentSeat(attempt: ExecutionAttempt, ack: LedgerBind): void {
+    const wait = this.agentRunWaits.get(attempt.id)
+    if (wait === undefined) return
+    this.agentRunWaits.delete(attempt.id)
+    const seat = wait.origin
+    if (seat === undefined || wait.revoked === true) return
+    if (ack.phase !== 'bound') return
+    // The bind this submission was typed for must still be the pane's, and
+    // the start must be the one the submit minted — a successor session's
+    // attempt, or a rebind that reused the slot, is a different command.
+    if (wait.bind === undefined || !this._bindIsCurrent(wait.bind)) return
+    if (attempt.submitId === undefined || attempt.submitId !== wait.submitId) return
+    const block = this.scrollback?.blockManager.blockForAttempt(attempt.id)
+    if (block === null || block === undefined) return
+    const startedAt = attempt.startedAt === undefined ? NaN : Date.parse(attempt.startedAt)
+    if (Number.isFinite(startedAt)) block.stepStartedAt = startedAt
+    this.scrollback?.blockManager.seatActionBlock(block, seat.turnEntryId, seat.actionEntryId)
   }
 
   /** The run tool's renderer half (nocx-tjppv): submit a command through
@@ -12857,6 +12990,7 @@ export class TerminalContent extends BasePaneContent {
     command: string,
     requestId?: string,
     signal?: AbortSignal,
+    origin?: RunRequestOrigin | null,
   ): Promise<AgentRunCompletion> {
     if (command === '') {
       return Promise.reject(new Error('run: an empty command is a bare newline, not an execution'))
@@ -12875,6 +13009,16 @@ export class TerminalContent extends BasePaneContent {
     let writeStarted = false
     let cancellationHandled = false
     let refused: string | null = null
+    /** The step this submission may be seated in, if it named one. */
+    const seat = origin ?? undefined
+    // ONE wait object for the whole submission: the withdrawal can arrive
+    // before the submit has minted its token, and a copy taken afterwards
+    // would lose that flag — the exact way a revoked step kept its claim.
+    const wait: AgentRunWait = { ledgerId: -1, stopped: false, resolve, reject }
+    if (seat !== undefined) {
+      wait.origin = seat
+      wait.bind = this._currentBind()
+    }
     const cleanupCancelled = (): void => {
       // The waiter is still parked: the transfer to agentRuns happens at
       // the authenticated start, which cannot precede the write, and a
@@ -12884,7 +13028,25 @@ export class TerminalContent extends BasePaneContent {
       if (openedSubmitId !== null) this.pendingAgentRuns.delete(openedSubmitId)
       if (openedLedgerId !== null) this.runEntryIds.delete(openedLedgerId)
     }
+    /** The command will not be seated in its step — and nothing else about
+     *  it changes. A withdrawn request loses only the right to ATTACH its
+     *  block; the bytes that are already out keep running, and the same
+     *  command arriving as another action later opens a block of its own
+     *  instead of taking this step's place. */
+    const revokeSeat = (): void => {
+      if (seat === undefined) return
+      wait.revoked = true
+      this.scrollback?.blockManager.dropActionSeat(seat.turnEntryId, seat.actionEntryId)
+    }
     const cancel = (): void => {
+      // A WITHDRAWAL AFTER THE WRITE IS STILL A WITHDRAWAL OF THE SEAT
+      // (ALX-2838). Before this, a cancel that found `writeStarted` returned
+      // as though it had been answered, and the command — pasted, Enter
+      // still on its way, start not yet proved — kept a claim on the step,
+      // so it could take the seat and show somebody else's step as its own.
+      // Whether paste/Enter go out is decided by `beforeWrite` below, and
+      // only by it.
+      revokeSeat()
       if (writeStarted || cancellationHandled) return
       cancellationHandled = true
       cleanupCancelled()
@@ -12897,6 +13059,7 @@ export class TerminalContent extends BasePaneContent {
     // both end here, and the maps are cleaned only when they were filled.
     const refuse = (reason: string): void => {
       refused = reason
+      revokeSeat()
       cleanupCancelled()
       reject(new Error(reason))
     }
@@ -12934,7 +13097,9 @@ export class TerminalContent extends BasePaneContent {
       )
       return promise
     }
-    this.pendingAgentRuns.set(submitId, { ledgerId, stopped: false, resolve, reject })
+    wait.ledgerId = ledgerId
+    wait.submitId = submitId
+    this.pendingAgentRuns.set(submitId, wait)
     // The slot the store's answer lands in. Opened HERE, at the submit,
     // because the ack can arrive before the block finishes freezing and a
     // slot created at the freeze would miss it.
@@ -13570,6 +13735,9 @@ export class TerminalContent extends BasePaneContent {
     const waiter = this.agentRuns.get(rec)
     if (!waiter) return
     this.agentRuns.delete(rec)
+    // The proof can no longer arrive for a command that has ended, and a
+    // wait left here would be the one seat nothing could ever fill.
+    if (rec.attemptId !== undefined) this.agentRunWaits.delete(rec.attemptId)
     // A close starts the final artifact read, which may still be in flight.
     // Wait for its model, never for DOM paint: hidden panes deliberately
     // defer that presentation until they return.

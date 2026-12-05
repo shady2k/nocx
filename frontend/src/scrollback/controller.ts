@@ -1,3 +1,5 @@
+import type { StepInspection } from './step-inspection'
+import type { ToolResultSource } from './blocks'
 // DOM scrollback controller — manages block layout, live-region visibility,
 // alternate-screen transitions, and clear-boundary cleanup. It owns the
 // scrollback DOM structure inside one pane.
@@ -122,7 +124,8 @@ export interface ScrollbackControllerOpts {
   /** The recorded provider drives for one finished answer turn. */
   /** Reads back what a tool call returned, for the call's own expansion
    *  (nocx-hp8p2.13). Absent and a call draws none. */
-  toolResult?: (actionEntryId: string) => Promise<string | null>
+  toolResult?: ToolResultSource
+  inspectStep?: (step: StepInspection) => void
   /** What a RUNNING block's ⋮ menu can do about the command in it — passed
    *  straight to the block manager (nocx-92gfl, nocx-23rph). This controller
    *  neither summons the editor nor signals a session. */
@@ -331,6 +334,7 @@ export class ScrollbackController {
       sessionName: opts.sessionName,
       answerText: opts.answerText,
       toolResult: opts.toolResult,
+      inspectStep: opts.inspectStep,
       runningActions: opts.runningActions,
     })
 

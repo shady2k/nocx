@@ -37,7 +37,7 @@ type agentToolStart struct {
 
 // BindRunTools binds the same run inputs the in-process assistant uses.
 // FreshGrant is required: authority is minted at admission, not at binding.
-func BindRunTools(ctx context.Context, c Client, p AskParams, onCall func(ToolCall) error) (*RunTools, error) {
+func BindRunTools(ctx context.Context, c Client, p AskParams, onCall func(ToolCall) error, onSettled func(ToolSettled) error) (*RunTools, error) {
 	owner, ok := c.(*client)
 	if !ok {
 		return nil, errors.New("assistant tools: client cannot bind run tools")
@@ -45,7 +45,7 @@ func BindRunTools(ctx context.Context, c Client, p AskParams, onCall func(ToolCa
 	if p.FreshGrant == nil {
 		return nil, errors.New("assistant tools: admission requires a grant mint")
 	}
-	k, err := owner.bindRunKernel(nil, p, onCall)
+	k, err := owner.bindRunKernel(nil, p, onCall, onSettled)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (r *RunTools) Instructions() string {
 		"The tool list is fixed; each call is checked against the current authority and may be refused with a reason."
 }
 
-func (c *client) bindRunKernel(logger log.Logger, p AskParams, onCall func(ToolCall) error) (*effectKernel, error) {
+func (c *client) bindRunKernel(logger log.Logger, p AskParams, onCall func(ToolCall) error, onSettled func(ToolSettled) error) (*effectKernel, error) {
 	if p.Grant == nil {
 		return nil, errors.New("assistant tools: run requires authority")
 	}
@@ -229,7 +229,7 @@ func (c *client) bindRunKernel(logger log.Logger, p AskParams, onCall func(ToolC
 			return &fresh
 		}
 	}
-	return newEffectKernel(logger, grant, c.tools, p.AttemptLedger, approvals, p.KnownMaterial, p.RunID, p.SessionID, p.Attempt, p.TurnEntryID, p.Requester, Attachments{AutomaticItems: p.AutomaticSessionItems, MarkedWindows: p.MarkedSessionWindows}, onCall, toolSeams{
+	return newEffectKernel(logger, grant, c.tools, p.AttemptLedger, approvals, p.KnownMaterial, p.RunID, p.SessionID, p.Attempt, p.TurnEntryID, p.Requester, Attachments{AutomaticItems: p.AutomaticSessionItems, MarkedWindows: p.MarkedSessionWindows}, onCall, onSettled, toolSeams{
 		sessions:          p.SessionSource,
 		screenCapture:     p.ScreenCapture,
 		noteOperation:     p.NoteOperation,

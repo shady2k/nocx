@@ -128,3 +128,29 @@
   position: relative;
   top: auto;
 }
+
+.cmd-step-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cmd-step-trigger {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.cmd-step-trigger .ui-badge {
+  flex: 0 0 auto;
+}
+
+.cmd-step-trigger .cmd-header-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-agent-command-step]:not(:has(> .cmd-output)) .cmd-step-output-toggle,
+[data-step-output-folded] > .cmd-output {
+  display: none;
+}

@@ -18,8 +18,61 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/harness/fakeagent/protocol"
 )
+
+func TestRunRequestUnboundOriginIsExplicitNull(t *testing.T) {
+	body, err := json.Marshal(runRequestParams{SessionID: "session", Command: "command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["origin"]) != "null" {
+		t.Fatalf("origin = %s, want explicit null", fields["origin"])
+	}
+}
+
+type originSpy struct{ calls int }
+
+func (s *originSpy) RequestRun(context.Context, string, string) (json.RawMessage, error) {
+	s.calls++
+	return nil, nil
+}
+
+func TestRunBoundRequesterRejectsInvalidOriginBeforeDelegating(t *testing.T) {
+	valid := assistant.RunOrigin{RunID: "1", TurnEntryID: "turn", ActionEntryID: "action"}
+	for _, tc := range []struct {
+		name     string
+		origin   *assistant.RunOrigin
+		runID    int64
+		turn     string
+		accepted bool
+	}{
+		{"missing", nil, 1, "turn", false},
+		{"missing action", &assistant.RunOrigin{RunID: "1", TurnEntryID: "turn"}, 1, "turn", false},
+		{"wrong run", &assistant.RunOrigin{RunID: "2", TurnEntryID: "turn", ActionEntryID: "action"}, 1, "turn", false},
+		{"wrong turn", &assistant.RunOrigin{RunID: "1", TurnEntryID: "other", ActionEntryID: "action"}, 1, "turn", false},
+		{"zero run", &valid, 0, "turn", false},
+		{"valid", &valid, 1, "turn", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &originSpy{}
+			r := runBoundRequester{RendererRequester: spy, runID: tc.runID, turnEntryID: tc.turn}
+			ctx := context.Background()
+			if tc.origin != nil {
+				ctx = assistant.WithRunOrigin(ctx, *tc.origin)
+			}
+			_, err := r.RequestRun(ctx, "session", "command")
+			if (err == nil) != tc.accepted || (spy.calls == 1) != tc.accepted {
+				t.Fatalf("err=%v, delegated=%d, accepted=%v", err, spy.calls, tc.accepted)
+			}
+		})
+	}
+}
 
 // bridgeToolScript sends an actual call through the process-owned tool bridge.
 func bridgeToolScript(name string, args map[string]any, answer string) protocol.Script {
@@ -157,6 +210,17 @@ func TestRun_EndToEndOverTheRealSocket(t *testing.T) {
 		t.Fatalf("ask state = %q, want prepared", res.State)
 	}
 
+	// The announced step and the broker request must identify the same action.
+	callRaw := readToolCallPhase(t, h.conn, "started", 10*time.Second)
+	var call struct {
+		RunID         int64  `json:"runId"`
+		EntryID       string `json:"entryId"`
+		ActionEntryID string `json:"actionEntryId"`
+	}
+	if err := json.Unmarshal(callRaw, &call); err != nil {
+		t.Fatalf("runToolCall unmarshal: %v", err)
+	}
+
 	// The renderer half: the broker's request arrives on the socket, naming
 	// the lane the grant permitted, with the command a person would type.
 	raw := readNotification(t, h.conn, "agent.runRequest", 10*time.Second)
@@ -167,9 +231,17 @@ func TestRun_EndToEndOverTheRealSocket(t *testing.T) {
 		RequestID string `json:"requestId"`
 		SessionID string `json:"sessionId"`
 		Command   string `json:"command"`
+		Origin    *struct {
+			RunID         int64  `json:"runId"`
+			TurnEntryID   string `json:"turnEntryId"`
+			ActionEntryID string `json:"actionEntryId"`
+		} `json:"origin"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		t.Fatalf("runRequest unmarshal: %v\nraw: %s", err, raw)
+	}
+	if req.Origin == nil || req.Origin.RunID != call.RunID || req.Origin.TurnEntryID != call.EntryID || req.Origin.ActionEntryID != call.ActionEntryID || call.RunID == 0 || call.EntryID == "" || call.ActionEntryID == "" {
+		t.Fatalf("runRequest origin = %+v, announced step = %+v", req.Origin, call)
 	}
 	if req.RequestID == "" {
 		t.Fatal("runRequest carries no requestId")

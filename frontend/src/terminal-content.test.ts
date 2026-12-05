@@ -27166,6 +27166,193 @@ describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', (
     }
   })
 
+  it('a withdrawn step seats nothing, and the next command never takes its place (ALX-2838)', async () => {
+    // THE DECISIVE CANCELLATION RACE, at the seam that decides WHERE a
+    // command's block goes. A is announced and asked for; the runtime's
+    // running fact arrives BEFORE the geometry barrier lets a byte out, so a
+    // block exists and nothing was written; A is withdrawn; the barrier
+    // opens and a late bind proof for A lands. A must stay a standalone
+    // block, and B — the same command text, different action, submission and
+    // attempt — must take its OWN step and never A's.
+    const { client, content, session, sb, restore } = await paneWithLayout()
+    const handler = lifecycleHandler(client)
+    const barriers: (() => void)[] = []
+    session.resizeApplied.mockImplementation(
+      () =>
+        new Promise<'applied'>((resolve) => {
+          barriers.push(() => resolve('applied'))
+        }),
+    )
+    // ledger.bind is the proof the server sends for an app-owned attempt
+    // whose authenticated Start has committed (confirmOwnedBind). Held open
+    // on purpose, so A's proof can arrive after A was withdrawn.
+    const proofs: (() => void)[] = []
+    client.call.mockImplementation((method) => {
+      if (method === 'ledger.bind') {
+        return new Promise((resolve) => {
+          proofs.push(() =>
+            resolve({
+              id: 'bind',
+              clientSeq: 0,
+              seq: 1,
+              submittedAt: 0,
+              phase: 'bound',
+              outcome: 'replay',
+            }),
+          )
+        })
+      }
+      return Promise.reject(new RpcError('no store wired (fake)', -32601))
+    })
+    const turn = sb.blockManager.addAnswerBlock('сколько места?', '/repo')
+    turn.el.dataset.entryId = 'turn-1'
+    const children = (): (string | undefined)[] =>
+      Array.from(turn.el.querySelectorAll<HTMLElement>(':scope > .cmd-children > .cmd-block')).map(
+        (el) => el.dataset.entryId ?? el.dataset.blockKind,
+      )
+    const bytes = (): unknown[] =>
+      session.intent.mock.calls.filter(([kind]) => kind === 'paste' || kind === 'key')
+
+    turn.toolCall({
+      callId: 'call-A',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-A',
+    })
+    const controllerA = new AbortController()
+    const runA = content.submitAgentCommand('touch pid', 'req-A', controllerA.signal, {
+      runId: 7,
+      turnEntryId: 'turn-1',
+      actionEntryId: 'act-A',
+    })
+    const rejectedA = expect(runA).rejects.toThrow('submission expired before execution')
+    const submitA = submitToken(client)
+    expect(submitA).not.toBe('')
+    await vi.waitFor(() => expect(barriers).toHaveLength(1))
+
+    // The provisional start: a block exists, and not one byte is out.
+    handler({
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: {
+        id: 'att-A',
+        state: 'open',
+        origin: 'app',
+        submitId: submitA,
+        command: 'touch pid',
+      },
+    })
+    expect(sb.blockManager.blockForAttempt('att-A')).not.toBeNull()
+    expect(bytes()).toEqual([])
+    await vi.waitFor(() => expect(proofs).toHaveLength(1))
+
+    // A is withdrawn before its start is proved. The withdrawal removes the
+    // right to be seated — and nothing else: whether paste/Enter go out is
+    // the write gate's decision alone.
+    controllerA.abort()
+    barriers.shift()!()
+    await rejectedA
+    expect(bytes()).toEqual([])
+    // The proof arrives late. It proves a start, never a seat.
+    proofs.shift()!()
+    await vi.waitFor(() => expect(children()).toEqual([]))
+    // A never started, so its attempt ends unknown — the lane is free again
+    // and A's block keeps no claim on the step it was withdrawn from.
+    handler({
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: { id: 'att-A', state: 'unknown' },
+    })
+    blockClosedHandler(client)('att-A')
+    handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+
+    // B: the same text, its own action, its own submission, its own attempt.
+    turn.toolCall({
+      callId: 'call-B',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-B',
+    })
+    const controllerB = new AbortController()
+    const runB = content.submitAgentCommand('touch pid', 'req-B', controllerB.signal, {
+      runId: 7,
+      turnEntryId: 'turn-1',
+      actionEntryId: 'act-B',
+    })
+    const submitB = submitToken(client)
+    expect(submitB).not.toBe(submitA)
+    await vi.waitFor(() => expect(barriers).toHaveLength(1))
+    handler({
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: {
+        id: 'att-B',
+        state: 'open',
+        origin: 'app',
+        submitId: submitB,
+        command: 'touch pid',
+      },
+    })
+    await vi.waitFor(() => expect(proofs).toHaveLength(1))
+    // B's bytes go out — exactly one pair, and it is B's.
+    barriers.shift()!()
+    await vi.waitFor(() =>
+      expect(session.intent.mock.calls.filter(([k]) => k === 'paste' || k === 'key')).toEqual([
+        ['paste', 'touch pid'],
+        ['key', 'enter'],
+      ]),
+    )
+    proofs.shift()!()
+    await vi.waitFor(() => expect(children()).toEqual(['att-B']))
+
+    // A's block is still a command of its own, outside the turn: a real
+    // command is never deleted to make a step look right — and never shown
+    // as B's step.
+    const blockA = sb.blockManager.blockForAttempt('att-A')
+    expect(blockA).not.toBeNull()
+    expect(turn.el.contains(blockA!.el)).toBe(false)
+
+    // Finishing B resolves B's wait and leaves A's step unfilled.
+    handler({
+      lane: 'lane-1',
+      lifecycle: 'running',
+      domain: 'd1',
+      epoch: 1,
+      attempt: {
+        id: 'att-B',
+        state: 'completed',
+        exitCode: 0,
+        fence: 'b'.repeat(64),
+        completedAt: '2026-12-05T00:00:02Z',
+      },
+    })
+    historyRecordedHandler(client)({
+      sessionId: client._sessions[0].sessionId,
+      attemptId: 'att-B',
+      maskedCount: 0,
+      maskedKinds: [],
+      entryId: 'entry-B',
+      source: 'assistant',
+      redactions: [],
+      maskedCommand: 'touch pid',
+      captures: [],
+    })
+    blockClosedHandler(client)('att-B')
+    handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+    const run = await runB
+    expect(run.exitCode).toBe(0)
+    expect(children()).toEqual(['att-B'])
+    restore()
+  })
+
   it('a replaced session receives no command or held input from pending geometry', async () => {
     const { client, content, session, typeCommand, submitCommand, restore } = await paneWithLayout()
     let applied!: () => void

@@ -22,6 +22,7 @@ import {
   type BlockRowsMetadata,
   bodyForBlock,
   restoredBody,
+  toolResultForEntry,
   type RestorableBlock,
 } from './restore-client'
 import type { WSClient } from './ipc'
@@ -62,6 +63,58 @@ const BOTH = [
   { id: 'art-vt', mediaType: 'application/vt', body: SGR_BODY },
   { id: 'art-txt', mediaType: 'text/plain', body: ANSWER_TEXT },
 ]
+
+describe('retained TOOL result', () => {
+  const metadata = {
+    id: 'body',
+    mediaType: 'text/plain',
+    captureMethod: 'raw-output',
+    byteLen: 0,
+    truncated: null,
+    payload: {},
+  }
+
+  it('shares a read and keeps explicit loss while copying only retained text', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({
+        artifacts: [{ ...metadata, truncated: 'cap' }],
+      })
+      .mockResolvedValueOnce({ ...metadata, body: 'only retained' })
+    const client = { call } as unknown as WSClient
+    const first = toolResultForEntry(client, 'action')
+    const second = toolResultForEntry(client, 'action')
+    expect(second).toBe(first)
+    await expect(first).resolves.toEqual({ kind: 'text', body: 'only retained', truncated: 'cap' })
+    expect(call.mock.calls).toEqual([
+      ['ledger.get', { id: 'action' }],
+      ['ledger.artifact', { id: 'body' }],
+    ])
+  })
+
+  it('distinguishes an evicted capture, an empty body, and a failed body read', async () => {
+    const call = vi.fn()
+    const client = { call } as unknown as WSClient
+    call.mockResolvedValueOnce({ artifacts: [{ ...metadata, payload: { evicted: { at: 1 } } }] })
+    await expect(toolResultForEntry(client, 'action')).resolves.toEqual({
+      kind: 'unavailable',
+      truncated: null,
+    })
+    expect(call).toHaveBeenCalledTimes(1)
+    call
+      .mockResolvedValueOnce({ artifacts: [metadata] })
+      .mockResolvedValueOnce({ ...metadata, body: '' })
+    await expect(toolResultForEntry(client, 'action')).resolves.toEqual({
+      kind: 'text',
+      body: '',
+      truncated: null,
+    })
+    call
+      .mockResolvedValueOnce({ artifacts: [{ ...metadata, byteLen: 12 }] })
+      .mockRejectedValueOnce(new Error('body deleted after metadata'))
+    await expect(toolResultForEntry(client, 'action')).resolves.toEqual({ kind: 'unreadable' })
+  })
+})
 
 describe('restore-client — one helper, two media types', () => {
   it('restores the latest execution facts without deriving usage', async () => {
@@ -514,6 +567,15 @@ describe('restore-client — the pane read', () => {
     expect(blocks.map((b) => b.durationMs)).toEqual([0, null])
   })
 
+  it('preserves the recorded command start and leaves an absent start unknown', async () => {
+    const client = fakeQuery([
+      entry({ id: 'known', startedAt: 1_768_000_012_345 }),
+      entry({ id: 'unknown', startedAt: null }),
+    ])
+    const blocks = await blocksForPane(client, 'pane-1')
+    expect(blocks.map((block) => block.startedAt)).toEqual([null, 1_768_000_012_345])
+  })
+
   it('a command a person typed is authored by the shell', async () => {
     const client = fakeQuery([entry({})])
     const [block] = await blocksForPane(client, 'pane-1')
@@ -679,6 +741,7 @@ describe('restore-client — blocks arranged by the relation', () => {
       cwd: '/',
       host: '',
       status: 'success' as const,
+      startedAt: null,
       durationMs: 0,
       exitCode: 0,
       author: 'shell' as const,
@@ -704,6 +767,7 @@ describe('restore-client — blocks arranged by the relation', () => {
     effect: null,
     resource: null,
     opensBlock: false,
+    summary: null,
   })
 
   it('places a turn’s commands after it, in the causal order it assigned', () => {

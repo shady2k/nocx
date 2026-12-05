@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -70,6 +71,10 @@ func dialHelper(t *testing.T, svc *session.Service) *helperConn {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+	})
 	h := host.New(inR, outW, "content-hash", "instance", discardLog())
 	h.Register(svc)
 
@@ -369,6 +374,72 @@ func TestTheSessionSurvivesTheCoordinatorAndTheProcessRanAcrossTheGap(t *testing
 	}
 
 	second.kill()
+}
+
+func TestHelperDrainsAfterItsLastSessionExpiresWithoutAClient(t *testing.T) {
+	clock := newFakeClock(time.Now())
+	limits := session.DefaultLimits()
+	limits.UnclaimedSessionTTL = time.Hour
+	drained := make(chan struct{})
+	svc := session.New(session.Options{
+		Generation:     "content-hash",
+		Spawner:        session.NewLocalSpawner(discardLog(), session.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""),
+		Inspector:      session.NewInspector(),
+		Log:            discardLog(),
+		Limits:         limits,
+		Now:            clock.Now,
+		SweepInterval:  5 * time.Millisecond,
+		StartupGrace:   time.Hour,
+		ConnectedGrace: time.Minute,
+		OnDrained:      func() { close(drained) },
+	})
+	t.Cleanup(svc.Close)
+
+	first := dialHelper(t, svc)
+	var spawned proto.SpawnResult
+	first.request(proto.OpSpawn, proto.SpawnParams{Cols: 80, Rows: 24}, &spawned)
+	handle := spawned.Entry.Session
+	const subscriber = proto.SubscriberID("0123456789abcdef0123456789abcdef")
+	pid := spawned.Entry.Launch.LocalPid()
+	if pid <= 0 {
+		t.Fatal("the helper did not report a local shell PID")
+	}
+	var attached proto.AttachResult
+	first.request(proto.OpAttach, proto.AttachParams{
+		Subscriber: subscriber, Session: handle, Fresh: true, RequestWrite: true,
+	}, &attached)
+	if !attached.Write.Granted {
+		t.Fatal("the original coordinator did not acquire the writer")
+	}
+	first.kill()
+
+	// Reconnect just before the session's absence deadline.
+	clock.Advance(limits.UnclaimedSessionTTL - time.Nanosecond)
+	second := dialHelper(t, svc)
+	second.request(proto.OpAttach, proto.AttachParams{
+		Subscriber: subscriber, Session: handle, Fresh: true, RequestWrite: true,
+	}, &attached)
+	if !attached.Write.Granted {
+		t.Fatal("the replacement coordinator did not acquire the writer")
+	}
+	clock.Advance(2 * limits.UnclaimedSessionTTL)
+	var inventory proto.SessionsResult
+	second.request(proto.OpSessions, proto.SessionsParams{}, &inventory)
+	if len(inventory.Sessions) != 1 || inventory.Sessions[0].Session != handle ||
+		inventory.Sessions[0].Exit != nil || inventory.Sessions[0].Launch.LocalPid() != pid {
+		t.Fatalf("reattachment did not keep the original live shell: %+v", inventory.Sessions)
+	}
+	second.kill()
+
+	// Expiry must run on the helper's own schedule after the final disconnect.
+	// An inventory probe here would exercise the lazy sweep and mask a broken
+	// scheduled sweep.
+	clock.Advance(limits.UnclaimedSessionTTL)
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduled sweep did not retire the helper after its last session expired")
+	}
 }
 
 func mustSessionBytes(t *testing.T, hex string) [16]byte {

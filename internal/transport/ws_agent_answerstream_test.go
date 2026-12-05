@@ -121,7 +121,7 @@ func TestAgentRunToolCall_OverTheWireConformsToContract(t *testing.T) {
 	}, 1); errObj != nil {
 		t.Fatalf("ask: %+v", errObj)
 	}
-	raw := readNotification(t, h.conn, "agent.runToolCall", 5*time.Second)
+	raw := readToolCallPhase(t, h.conn, "started", 5*time.Second)
 	validateJSON(t, schema, raw, "agent.runToolCall params (real socket)")
 
 	// And the facts a person is shown are the ones the middleware derived —
@@ -175,7 +175,7 @@ func TestAgentRunToolCall_ACallThatOpensABlockSaysSoOverTheWire(t *testing.T) {
 	}, 1); errObj != nil {
 		t.Fatalf("ask: %+v", errObj)
 	}
-	raw := readNotification(t, h.conn, "agent.runToolCall", 5*time.Second)
+	raw := readToolCallPhase(t, h.conn, "started", 5*time.Second)
 	validateJSON(t, schema, raw, "agent.runToolCall params (a call that opens a block)")
 	var got struct {
 		Tool       string `json:"tool"`
@@ -205,13 +205,14 @@ func TestAgentRunToolCall_NoResourceOverTheWireConformsToContract(t *testing.T) 
 	if conn == nil {
 		t.Fatal("no registered WebSocket")
 	}
-	if err := conn.TryNotify("agent.runToolCall", mustMarshal(agentRunToolCall{
+	if err := conn.TryNotify("agent.runToolCall", mustMarshal(agentRunToolCallStarted{
+		Phase: "started",
 		RunID: 1, EntryID: "turn", CallID: "call", ActionEntryID: "action",
 		Tool: "git.status", Args: map[string]any{}, Effect: string(content.EffectObserve),
 	})); err != nil {
 		t.Fatal(err)
 	}
-	raw := readNotification(t, h.conn, "agent.runToolCall", 5*time.Second)
+	raw := readToolCallPhase(t, h.conn, "started", 5*time.Second)
 	validateJSON(t, schema, raw, "agent.runToolCall params, no resource (real socket)")
 	if strings.Contains(string(raw), `"resource"`) {
 		t.Fatalf("resource unexpectedly present: %s", raw)

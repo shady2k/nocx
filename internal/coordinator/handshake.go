@@ -268,7 +268,18 @@ import "context"
 // Version 70 lets pane.connection's plain transport carry no reason, adds the
 // unknown transport (a live shell whose transport this backend cannot confirm)
 // and the transport-unverified helper axis.
-const ProtocolVersion = 70
+// Version 71 is ONE transition carrying three contracts of one feature
+// (ALX-2838): agent.runRequest's `origin` — the Ask action a command belongs
+// to, so the renderer can seat the command's block in that step once the
+// authenticated lifecycle proves the start instead of adopting the next block
+// that opens; agent.runToolCall as a closed union of `started` and `settled`;
+// and `caused[].summary` on ledger.get, so one TOOL step reports its recorded
+// outcome, interval and bounded preview from the same record live and
+// restored. One bump and not three because no build outside this branch ever
+// served 71: the version is a boundary a peer agrees on, not a log of how many
+// edits a branch made, and a peer compiled from this branch speaks 71 while an
+// older one is refused as incompatible, exactly as any other bump.
+const ProtocolVersion = 72
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

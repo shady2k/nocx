@@ -501,7 +501,7 @@ func TestTurnBearerSelectsRealAssistantApprovalAndEgressChain(t *testing.T) {
 		RunID: "real-chain", SessionID: string(stand.sess.ID()), Attempt: 1,
 		Files:         localFilesForTest(t, stand.sess.ID()),
 		AttemptLedger: attemptLedgerForTest(t), KnownMaterial: turnSecret{value: secret}, Approvals: store, Questioner: person,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

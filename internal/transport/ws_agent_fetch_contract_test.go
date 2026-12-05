@@ -84,7 +84,7 @@ func TestFetchURLResult_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatalf("agent.ask: %+v", errObj)
 	}
 
-	call := readNotification(t, h.conn, "agent.runToolCall", 15*time.Second)
+	call := readToolCallPhase(t, h.conn, "started", 15*time.Second)
 	var announced struct {
 		Tool string `json:"tool"`
 	}

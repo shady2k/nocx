@@ -23,10 +23,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/shady2k/nocx/internal/app"
 	"github.com/shady2k/nocx/internal/coordinator"
+	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/helper/deploy/artifacts"
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/toolendpoint"
@@ -37,7 +40,7 @@ func main() {
 	// The same descriptor supplied to app.about by app.New. No app, profile,
 	// socket or keystore is opened for packaged-artifact metadata inspection.
 	if len(os.Args) == 2 && os.Args[1] == "--build-info" {
-		if err := json.NewEncoder(os.Stdout).Encode(version.Info()); err != nil {
+		if err := writeBuildInfo(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -78,6 +81,26 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+func writeBuildInfo() error {
+	if os.Getenv("NOCX_BUILD_INFO_LOCAL_HELPER") != "1" {
+		return json.NewEncoder(os.Stdout).Encode(version.Info())
+	}
+	// Inspect the very same bytes that local installation reads, for the
+	// slice of the packaged server the release runner invoked.
+	source, ok := artifacts.DefaultSource.(deploy.LocalArtifactSource)
+	if !ok {
+		return errors.New("embedded local helper source is unavailable")
+	}
+	archive, _, err := source.LocalArtifact(
+		deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH},
+	)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(archive)
+	return err
 }
 
 // run is the composition root: it constructs the real implementations and

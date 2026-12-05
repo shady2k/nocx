@@ -6054,6 +6054,13 @@ func TestAgentRunRequest_OverTheWireConformsToContract(t *testing.T) {
 		done <- err
 	}()
 	raw := readNotification(t, conn, "agent.runRequest", 5*time.Second)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if string(fields["origin"]) != "null" {
+		t.Fatalf("unbound request origin = %s, want explicit null", fields["origin"])
+	}
 	validateJSON(t, schema, raw, "agent.runRequest notification params")
 
 	// Settle the request so the goroutine above exits: a failed outcome is
@@ -6938,27 +6945,27 @@ func TestLedgerGet_ContractRefusesACausedItMustRefuse(t *testing.T) {
 	bad := map[string]string{
 		"caused as null": body(`null`),
 		"a cause with no position": body(
-			`[{"entryId":"b","kind":"shell","intent":"ls","effect":null,"resource":null}]`),
+			`[{"entryId":"b","kind":"shell","intent":"ls","effect":null,"resource":null,"summary":null}]`),
 		"a negative position": body(
-			`[{"entryId":"b","position":-1,"kind":"shell","intent":"ls","effect":null,"resource":null}]`),
+			`[{"entryId":"b","position":-1,"kind":"shell","intent":"ls","effect":null,"resource":null,"summary":null}]`),
 		"an effect nobody named": body(
-			`[{"entryId":"b","position":0,"kind":"action","intent":"x","effect":"rummage","resource":null}]`),
+			`[{"entryId":"b","position":0,"kind":"action","intent":"x","effect":"rummage","resource":null,"summary":null}]`),
 		"a half-named resource": body(
-			`[{"entryId":"b","position":0,"kind":"action","intent":"x","effect":"observe","resource":{"kind":"path"}}]`),
+			`[{"entryId":"b","position":0,"kind":"action","intent":"x","effect":"observe","resource":{"kind":"path"},"summary":null}]`),
 		"an undeclared field on a cause": body(
-			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"parent":"a"}]`),
+			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"parent":"a","summary":null}]`),
 		// THE ANCHOR IS GONE FROM THE CONTRACT (ADR-0040), so it is refused
 		// like any other field nobody declared — additionalProperties does
 		// that, and this is the assertion that it really is off the schema
 		// rather than merely unset by the server.
 		"a cause still carrying the anchor": body(
-			`[{"entryId":"b","position":0,"at":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"opensBlock":false}]`),
+			`[{"entryId":"b","position":0,"at":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"opensBlock":false,"summary":null}]`),
 		// The block fact is required for the reason the position is: a cause
 		// that will not say whether it opened a block is one a restored turn
 		// cannot draw, and "absent" and "false" must not be the same thing on
 		// the wire.
 		"a cause that will not say whether it opened a block": body(
-			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null}]`),
+			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"summary":null}]`),
 		// The arguments are required for the reason the resource is: two
 		// calls of one session-scoped tool have the same tool and the same
 		// resource, and a cause that will not say what it ASKED FOR is one a
@@ -6966,9 +6973,15 @@ func TestLedgerGet_ContractRefusesACausedItMustRefuse(t *testing.T) {
 		// child says `null` — it asked for nothing — and that is still
 		// saying it.
 		"a cause that will not say what it asked for": body(
-			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"opensBlock":false}]`),
+			`[{"entryId":"b","position":0,"kind":"shell","intent":"ls","effect":null,"resource":null,"opensBlock":false,"summary":null}]`),
 		"arguments that are not an object": body(
-			`[{"entryId":"b","position":0,"kind":"action","intent":"x","args":"{\"a\":1}","effect":"observe","resource":null,"opensBlock":false}]`),
+			`[{"entryId":"b","position":0,"kind":"action","intent":"x","args":"{\"a\":1}","effect":"observe","resource":null,"opensBlock":false,"summary":null}]`),
+		// A cause that will not say how its TOOL step ended is one a restored
+		// turn cannot draw: the summary is the step's own account, and `null`
+		// (a command, a prose run, a call that opened a block) is still
+		// SAYING it (ALX-2838).
+		"a cause that will not say how its step ended": body(
+			`[{"entryId":"b","position":0,"kind":"action","intent":"files.read","args":null,"effect":"observe","resource":null,"opensBlock":false}]`),
 	}
 	for name, raw := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -6981,7 +6994,7 @@ func TestLedgerGet_ContractRefusesACausedItMustRefuse(t *testing.T) {
 	// and not an accident of a schema that refuses everything.
 	ok := body(`[{"entryId":"b","position":0,"kind":"action","source":"assistant","intent":"files.read",` +
 		`"args":{"path":"/repo/go.mod"},` +
-		`"effect":"observe","resource":{"kind":"path","id":"/repo/go.mod"},"opensBlock":false}]`)
+		`"effect":"observe","resource":{"kind":"path","id":"/repo/go.mod"},"opensBlock":false,"summary":null}]`)
 	if err := validateJSONErr(schema, []byte(ok)); err != nil {
 		t.Fatalf("the schema refused a well-formed cause: %v", err)
 	}
@@ -6990,7 +7003,7 @@ func TestLedgerGet_ContractRefusesACausedItMustRefuse(t *testing.T) {
 	// server sends these now, so a schema that could not express one would be
 	// a contract the wire cannot keep.
 	prose := body(`[{"entryId":"t","position":1,"kind":"text","source":"assistant","intent":"","args":null,` +
-		`"effect":null,"resource":null,"opensBlock":false}]`)
+		`"effect":null,"resource":null,"opensBlock":false,"summary":null}]`)
 	if err := validateJSONErr(schema, []byte(prose)); err != nil {
 		t.Fatalf("the schema refused a run of prose: %v", err)
 	}

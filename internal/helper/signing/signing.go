@@ -6,6 +6,7 @@ package signing
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,13 @@ type Report struct {
 	Identifier string
 	Authority  []string
 	Adhoc      bool
+	// InfoPlist is how many entries the signature bound from the binary's
+	// own __TEXT,__info_plist section: 0 means codesign printed
+	// `Info.plist=not bound`, either because the section is absent (a build
+	// without cmd/nocx-helper/identity_darwin.go, or one that crossed
+	// architectures without it) or because what is on disk was never signed
+	// over.
+	InfoPlist int
 }
 
 // Parse reads the display output of `codesign -d --verbose=4`. It is
@@ -37,6 +45,11 @@ func Parse(output string) Report {
 			report.Identifier = strings.TrimPrefix(line, "Identifier=")
 		case strings.HasPrefix(line, "Authority="):
 			report.Authority = append(report.Authority, strings.TrimPrefix(line, "Authority="))
+		case strings.HasPrefix(line, "Info.plist entries="):
+			entries, err := strconv.Atoi(strings.TrimPrefix(line, "Info.plist entries="))
+			if err == nil {
+				report.InfoPlist = entries
+			}
 		case line == "Signature=adhoc":
 			report.Adhoc = true
 		}
@@ -47,6 +60,15 @@ func Parse(output string) Report {
 // Check refuses anything but the expected identity. Ad-hoc is named first and
 // separately because it is the failure this gate was built for: an ad-hoc
 // signature has no stable requirement at all, whatever its identifier says.
+//
+// THE BOUND INFO.PLIST IS PART OF THE IDENTITY, not decoration (ALX-2936). The
+// helper's own NSLocalNetworkUsageDescription and identifier live in the bare
+// Mach-O's __TEXT,__info_plist section, and a signature that does not bind
+// that section is what `Info.plist=not bound` means: macOS then has a signed
+// program with no usage description of its own, which is the state the audited
+// helper on mac-mini was in (2026-12-05) beside a correctly bound one from the
+// next nightly. It is checked here rather than in the workflow so the rule has
+// one owner and one test.
 func Check(report Report, identifier, authority string) error {
 	if report.Adhoc {
 		return fmt.Errorf("helper is ad-hoc signed (Signature=adhoc, Identifier=%s); "+
@@ -54,6 +76,11 @@ func Check(report Report, identifier, authority string) error {
 	}
 	if report.Identifier != identifier {
 		return fmt.Errorf("helper Identifier is %q, want %q", report.Identifier, identifier)
+	}
+	if report.InfoPlist == 0 {
+		return fmt.Errorf("helper has no bound Info.plist (codesign reports Info.plist=not bound): " +
+			"its own identifier and NSLocalNetworkUsageDescription are embedded in __TEXT,__info_plist, " +
+			"and a signature that does not bind them leaves Local Network Privacy no description to record")
 	}
 	if len(report.Authority) == 0 {
 		return fmt.Errorf("helper has no signing Authority; want %q", authority)

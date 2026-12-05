@@ -460,7 +460,15 @@ type agentRunDelta struct {
 // announcements naming one pane. The resource keeps its own job beside them:
 // it says WHICH argument holds the session, so the renderer can put the
 // pane's name in that argument's place without guessing from the key.
-type agentRunToolCall struct {
+// THE NOTIFICATION IS A CLOSED UNION OF TWO PHASES (ALX-2838): `started` is
+// the announcement below, unchanged, and `settled` is its closing frame —
+// what the step's OWN RECORD says once the attempt is closed. Two structs and
+// not one with omitempty fields, because each branch is closed on the wire
+// (contracts/agent.runToolCall.schema.json) and a field that must be present
+// and false (`opensBlock`) cannot be carried by an omission rule designed for
+// optional ones.
+type agentRunToolCallStarted struct {
+	Phase         string              `json:"phase"`
 	RunID         int64               `json:"runId"`
 	EntryID       string              `json:"entryId"`
 	CallID        string              `json:"callId"`
@@ -477,6 +485,57 @@ type agentRunToolCall struct {
 	// fact of the tool table, like the effect beside it (ADR-0028 decision
 	// 4).
 	OpensBlock bool `json:"opensBlock"`
+}
+
+// agentRunToolCallSettled closes one TOOL step. Its fields are the identity
+// the announcement carried — the row is updated in place by
+// runId + entryId + actionEntryId, never appended — and the recorded account
+// of the attempt: outcome, interval and a bounded preview of the retained
+// result.
+type agentRunToolCallSettled struct {
+	Phase         string               `json:"phase"`
+	RunID         int64                `json:"runId"`
+	EntryID       string               `json:"entryId"`
+	ActionEntryID string               `json:"actionEntryId"`
+	Summary       agentToolSummaryWire `json:"summary"`
+}
+
+// agentToolSummaryWire is content.ActionSummary on the wire. It is one shape
+// for the live frame and for ledger.get's caused[].summary, so a step cannot
+// say two things before and after a restart.
+type agentToolSummaryWire struct {
+	// Outcome is success, failure, interrupted or unknown — the entry's own
+	// recorded status, narrowed to the closed set.
+	Outcome string `json:"outcome"`
+	// StartedAt is the recorded start of the attempt that produced the
+	// outcome. Null when the store has none: an absent instant and an
+	// instant of zero are different facts and are not conflated.
+	StartedAt *int64 `json:"startedAt"`
+	// DurationMs is that same attempt's recorded interval. Null when either
+	// end is missing or the interval is not valid; a real zero survives.
+	DurationMs *int64 `json:"durationMs"`
+	// Preview is a bounded one-line prefix of the retained, masked result.
+	// Empty string when there is nothing to show — the absence of text is
+	// never restated as a sentence here.
+	Preview string `json:"preview"`
+	// Truncated is the retained artifact's own incompleteness marker.
+	Truncated *string `json:"truncated"`
+}
+
+// agentToolSummaryWireOf is the ONE map from the recorded account to the
+// wire, used by both readers.
+func agentToolSummaryWireOf(s content.ActionSummary) agentToolSummaryWire {
+	w := agentToolSummaryWire{
+		Outcome:    string(s.Outcome),
+		StartedAt:  s.StartedAt,
+		DurationMs: s.DurationMs,
+		Preview:    s.Preview,
+	}
+	if s.Truncated != nil {
+		t := string(*s.Truncated)
+		w.Truncated = &t
+	}
+	return w
 }
 
 // agentRunReasoning is the agent.runReasoning notification (nocx-s92so): one
@@ -726,6 +785,8 @@ const (
 	agentAskReasoning   agentAskEventKind = "reasoning"
 	agentAskToolCall    agentAskEventKind = "tool_call"
 	agentAskToolStarted agentAskEventKind = "tool_started"
+	// agentAskToolSettled carries the receipt from one committed TOOL close.
+	agentAskToolSettled agentAskEventKind = "tool_settled"
 	// agentAskSteer is a person's message, delivered into the stream so the
 	// ledger records it in the turn's order (nocx-a62cl.6.4). It is not a
 	// notification: the renderer drew the line from agent.steer's own answer,
@@ -737,6 +798,8 @@ type agentAskEvent struct {
 	Kind agentAskEventKind
 	Text string
 	Call *assistant.ToolCall
+	// Settled is populated for agentAskToolSettled.
+	Settled *assistant.ToolSettled
 }
 
 // ── handlers ──────────────────────────────────────────────────────────────
@@ -766,6 +829,10 @@ type agentHandlers struct {
 	// which disables tool execution (the middleware refuses to run a tool
 	// without a durable attempt).
 	attemptLedger assistant.AttemptLedger
+	// steps is the read a settled TOOL step asks: the recorded account of one
+	// action entry (content.ActionSummary). It is a READ, deliberately apart
+	// from the attempt seam beside it — the same account a restored turn gets
+	// from ledger.get, asked one entry at a time for the live frame.
 	// grantFor mints the run's default grant from the workspace policy the
 	// composition root named (ADR-0020 §7; runGrantFor). Nil when no policy
 	// is named — the run carries no grant and the model is offered no tools.
@@ -1338,7 +1405,7 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	var prose content.ProseBlock
 	requester := h.requester
 	if requester != nil {
-		bound := runBoundRequester{RendererRequester: requester, control: rc.control, degradation: rc.leaseDegradation}
+		bound := runBoundRequester{RendererRequester: requester, control: rc.control, degradation: rc.leaseDegradation, runID: rc.runID, turnEntryID: rc.entryID}
 		requester = bound
 		if waiter, ok := bound.RendererRequester.(assistant.RunWaiter); ok {
 			requester = runBoundWaitRequester{runBoundRequester: bound, waiter: waiter}
@@ -1471,7 +1538,8 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 			if callArgs == nil {
 				callArgs = map[string]any{}
 			}
-			if err := r.TryNotify("agent.runToolCall", mustMarshal(agentRunToolCall{
+			if err := r.TryNotify("agent.runToolCall", mustMarshal(agentRunToolCallStarted{
+				Phase:         "started",
 				RunID:         rc.runID,
 				EntryID:       rc.entryID,
 				CallID:        ev.Call.CallID,
@@ -1496,6 +1564,26 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 			// failure aborts before this point, so the metric distinguishes
 			// accepted tool-call events from requests that merely arrived.
 			toolCallsExecuted.Add(1)
+			return nil
+		case agentAskToolSettled:
+			if ev.Settled == nil {
+				return nil
+			}
+			if err := r.TryNotify("agent.runToolCall", mustMarshal(agentRunToolCallSettled{
+				Phase:         "settled",
+				RunID:         rc.runID,
+				EntryID:       rc.entryID,
+				ActionEntryID: ev.Settled.ActionEntryID,
+				Summary:       agentToolSummaryWireOf(ev.Settled.Summary),
+			})); err != nil {
+				// The same counter the announcement uses: a settled step the
+				// live view never saw is a row that will be repaired from the
+				// record when the turn ends, and the answer on screen is not
+				// the whole of what happened.
+				if rc.control != nil {
+					rc.control.recordDroppedDelta()
+				}
+			}
 			return nil
 		case agentAskSteer:
 			// THE PERSON'S MESSAGE IS A BOUNDARY, like the tool call above and
@@ -1609,9 +1697,21 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 	streamErr = err
 	if err != nil {
 		reason, sentence := classifyAskFailure(err, rc.model)
-		h.log.Warn("agent ask: the run failed",
+		var diagnostic any = err
+		var screeningErr *assistant.EgressScreeningError
+		if errors.As(err, &screeningErr) {
+			// Screening can wrap errors from secret resolution. Record only
+			// the Vault reason that is safe to share for diagnosis.
+			diagnostic = "egress screening failed"
+			if data := reasonForError(screeningErr); data != nil {
+				diagnostic = data.Reason
+			} else if errors.Is(screeningErr, vault.ErrSecretNotFound) {
+				diagnostic = "vault-secret-not-found"
+			}
+		}
+		log.From(log.WithLogger(ctx, h.log)).Warn("agent ask: the run failed",
 			"run", rc.runID, "reason", string(reason), "sentence", sentence,
-			"error", err, "callPath", log.CallPath(0))
+			"error", diagnostic, "callPath", log.CallPath(0))
 		emitStreamEnded()
 		state := content.RunFailed
 		if errors.Is(err, agentharness.ErrCancelled) {
@@ -1633,6 +1733,8 @@ type runBoundRequester struct {
 	assistant.RendererRequester
 	control     *agentRunControl
 	degradation *assistant.RunLeaseDegradation
+	runID       int64
+	turnEntryID string
 }
 
 func (r runBoundRequester) runContext(ctx context.Context) context.Context {
@@ -1646,6 +1748,10 @@ func (r runBoundRequester) runContext(ctx context.Context) context.Context {
 }
 
 func (r runBoundRequester) RequestRun(ctx context.Context, sessionID, command string) (json.RawMessage, error) {
+	origin, ok := assistant.RunOriginFromContext(ctx)
+	if !ok || r.runID <= 0 || r.turnEntryID == "" || origin.RunID != strconv.FormatInt(r.runID, 10) || origin.TurnEntryID != r.turnEntryID || origin.ActionEntryID == "" {
+		return nil, errors.New("run: missing or contradictory Ask action identity")
+	}
 	body, err := r.RendererRequester.RequestRun(r.runContext(ctx), sessionID, command)
 	if err != nil && r.control != nil {
 		r.control.mu.Lock()
@@ -1680,6 +1786,13 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 	deliveryCtx, stopDelivery := context.WithCancel(ctx)
 	defer stopDelivery()
 	details := make(chan callDetails)
+	// settles carries the CLOSING half of a tool call into the same ordered
+	// loop the announcement goes through, so one goroutine emits every frame
+	// of the stream and the socket's order stays the stream's order
+	// (ALX-2838). It is UNBUFFERED on purpose: the kernel does not run ahead
+	// of the emitter, and a turn that has already left releases the sender
+	// through deliveryCtx below rather than by dropping a frame silently.
+	settles := make(chan assistant.ToolSettled)
 	if h.harness == nil {
 		return errors.New("the answering agent is not available")
 	}
@@ -1697,6 +1810,17 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 			select {
 			case err := <-detail.done:
 				return err
+			case <-deliveryCtx.Done():
+				return deliveryCtx.Err()
+			}
+		}, func(settled assistant.ToolSettled) error {
+			// The attempt is closed and its record written; this only asks
+			// the loop to say so. A failure here fails NO call: the row is
+			// repaired from the record when the turn ends, and the call
+			// itself already happened.
+			select {
+			case settles <- settled:
+				return nil
 			case <-deliveryCtx.Done():
 				return deliveryCtx.Err()
 			}
@@ -1798,6 +1922,17 @@ stream:
 				_ = turn.Cancel(context.WithoutCancel(ctx))
 				emissionErr = detailErr
 				break stream
+			}
+			continue
+		case settled := <-settles:
+			// A step closed. Emitted here rather than from the kernel's own
+			// goroutine so that every frame of this turn leaves through one
+			// emitter, in one order. A failure to emit is NOT fatal: the call
+			// has happened and its record is written — only the live frame is
+			// lost, and the end-of-turn repair reads the record instead.
+			if settleErr := emit(agentAskEvent{Kind: agentAskToolSettled, Settled: &settled}); settleErr != nil {
+				h.log.Warn("agent step: the settled step could not be announced — the row is repaired when the turn ends",
+					"entry", settled.ActionEntryID, "error", settleErr)
 			}
 			continue
 		case fatalErr = <-fatal:
@@ -2789,26 +2924,21 @@ func classifyAskFailure(err error, _ string) (content.TerminationReason, string)
 	if errors.As(err, &declined) {
 		return content.TermAgentDeclined, "the person declined to send the result to the model"
 	}
-	// Cause 1c: the egress gate could not inspect a tool result, so the
-	// policy withheld it and failed the run closed. This arm follows the
-	// tool-failure arm because both happen after execution, but it must name
-	// the screening failure rather than expose eino's wrapper. The sealed
-	// vault case is checked by its sentinel, not by error text, so only that
-	// repair sends the person to unlock the vault.
-	//
-	// The credential path stopped needing this arm when nocx-k41yv gave
-	// resolution a stance: an Operation read raises the unlock and WAITS, so
-	// a sealed vault never reaches this classifier from there. The egress
-	// gate is not on that seam yet (nocx-1mf3v.2 puts it there), and even
-	// once it is, a headless backend with no renderer to ask still answers
-	// ErrVaultSealed — so this arm keeps its sentinel rather than assuming
-	// the prompt is always reachable.
+	// Cause 1c: the egress gate withheld the result after the tool ran.
+	// The Vault normally waits for unlock while screening the held result
+	// (ADR-0032). A sealed error can still reach this fallback when the
+	// prompt is unavailable or the Vault is sealed again during a read.
 	var screeningErr *assistant.EgressScreeningError
 	if errors.As(err, &screeningErr) {
-		if errors.Is(err, vault.ErrVaultSealed) {
+		if errors.Is(screeningErr, vault.ErrVaultSealed) {
 			return content.TermFailed, "the vault is sealed. Unlock it in Settings → Vault, then ask again."
 		}
-		return content.TermFailed, "nocx could not check the tool result for secrets, so it was not sent to the agent. Unlock the vault and ask again."
+		const withheld = "nocx could not check the tool result for secrets, so it was not sent to the agent."
+		var providerErr *vault.ProviderError
+		if errors.As(screeningErr, &providerErr) && providerErr.Provider == vault.ProviderSystem && providerErr.Reason == vault.ReasonExcluded {
+			return content.TermFailed, withheld + " This build cannot read a Vault entry stored in the system keychain. Check Settings → Vault."
+		}
+		return content.TermFailed, withheld
 	}
 
 	// Cause 2: the model produced a tool call the engine cannot act on — a

@@ -668,6 +668,9 @@ type FinishExecution struct {
 	// the exit code. Nil leaves the column untouched, which is what a close
 	// on a kind with no terminal payload wants.
 	Payload *string
+	// Summary asks a TOOL close to return the facts of the committed attempt.
+	// The ledger fills it only after commit. Nil is the ordinary close.
+	Summary *ActionSummary
 }
 
 // ShellPayload is the `shell` arm of the kind payload (design §3.3), the
@@ -1622,6 +1625,18 @@ type CausedEntry struct {
 	// (ActionFacts.OpensBlock). False on every non-action kind: a command a
 	// turn ran IS a block and does not also say it opened one.
 	OpensBlock bool
+	// Status is the child's recorded outcome (entries.status) — the fact a
+	// restored turn reports for a step. Empty on a kind the store never
+	// statuses, and honest for an unsettled row: a status that is not one
+	// of success/failure/interrupted reads as `unknown` in the summary
+	// beside it.
+	Status EntryStatus
+	// Summary is the recorded account of a TOOL step, for the step a turn
+	// draws without its block: its outcome, the attempt's interval and a
+	// bounded preview of the retained result (ActionSummary). Nil for every
+	// other kind and for a call that opened a block — the block is that
+	// call's account, and the wire says so with null.
+	Summary *ActionSummary
 }
 
 // LedgerEntrySummary is one row of the timeline: enough to page and render

@@ -60,6 +60,8 @@ export interface Disclosure {
   /** The disclosure itself. Typed as the element it is, so a caller that
    *  opens or closes one — the settings applier — needs no cast. */
   readonly el: HTMLDetailsElement
+  readonly summary: HTMLElement
+  readonly body: HTMLElement
   /** Append one chunk. The body is `white-space: pre-wrap`, so the model's
    *  own line breaks survive and no chunk boundary shows. */
   append(text: string): void
@@ -86,9 +88,11 @@ export function createDisclosure(spec: DisclosureSpec): Disclosure {
 
   return {
     el: root,
+    summary,
+    body,
     append(text: string): void {
       if (text === '') return
-      body.textContent = (body.textContent ?? '') + text
+      body.append(text)
     },
     set(text: string): void {
       body.textContent = text

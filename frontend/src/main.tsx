@@ -828,12 +828,19 @@ function main(): void {
   // sidebar exists, because the sidebar is connection-scoped and is rebuilt
   // on every connection generation; the callback reads it at call time.
   let applyActiveTabPanel: () => void = () => {}
+  let sidebar: SidebarHandle | null = null
+  tm.onInspectStep = (step) => sidebar?.inspectStep(step)
+  tm.onStepSourceRemoved = (elements) => sidebar?.clearInspection(elements)
   // The panel follows the TAB, not the content: applied the moment the tab
   // comes to the front, before its shell starts (ADR-x7cvh8e1; codex P2
   // round 2 — a tab that is still connecting is already the tab the person
   // is in).
   tm.onActiveTabChange = () => applyActiveTabPanel()
+  let inspectionPane = tm.activeTerminalContent()
   tm.onActivePaneChange = () => {
+    const activePane = tm.activeTerminalContent()
+    if (activePane !== inspectionPane) sidebar?.clearInspection()
+    inspectionPane = activePane
     batch(() => {
       setPortsTargetId(tm.portsTargetId())
       setPortsIsLocal(tm.activeTerminalContent()?.sshOptions() === null)
@@ -1619,7 +1626,6 @@ function main(): void {
   if (sidebarViews[0]?.id !== FILES_VIEW_ID) {
     throw new Error('nocx: Files must be the first activity-bar view')
   }
-  let sidebar: SidebarHandle | null = null
   // ── The panel follows the tab in front (ADR-x7cvh8e1) ────────────────
   //
   // Restoration owns the complete pair, including an explicitly empty view.

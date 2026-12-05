@@ -132,8 +132,15 @@ describe('a restored turn reads the same as the live turn it came from', () => {
       opensBlock: false,
     })
     live.append(BEFORE)
-    live.toolCall({ callId: 'c1', tool: 'run', effect: 'mutate-destructive', opensBlock: true })
-    manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    live.toolCall({
+      callId: 'c1',
+      tool: 'run',
+      effect: 'mutate-destructive',
+      opensBlock: true,
+      actionEntryId: 'act-1',
+    })
+    const command = manager.startBlock(COMMAND, '/repo', 0, 'agent')
+    manager.seatActionBlock(command, 'turn-1', 'act-1')
     live.append(AFTER)
     live.close('success')
     return inner
@@ -163,6 +170,13 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: 'observe',
         resource: { kind: 'path', id: '/repo/a.txt' },
         opensBlock: false,
+        summary: {
+          outcome: 'success',
+          startedAt: null,
+          durationMs: null,
+          preview: 'saved',
+          truncated: null,
+        },
       },
       // The prose between the calls is a `text` child in the tree; the
       // store holds it and the restore seats it by its own body.
@@ -176,6 +190,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'act-1',
@@ -187,6 +202,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: 'mutate-destructive',
         resource: null,
         opensBlock: true,
+        summary: null,
       },
       {
         entryId: 'cmd-1',
@@ -198,6 +214,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'txt-2',
@@ -209,6 +226,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
     ]
     const restored = draw(
@@ -262,6 +280,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
           effect: null,
           resource: null,
           opensBlock: false,
+          summary: null,
         },
       ],
       // The command's own body: a VT grid, which restoredBlock renders as
@@ -315,6 +334,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
       effect: null,
       resource: null,
       opensBlock: false,
+      summary: null,
     })
     // THE PAGE COMES THROUGH THE REAL MAPPING, and that is the whole
     // difference between this test and a test of its own fixture. `block()`
@@ -397,6 +417,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'say-1',
@@ -408,6 +429,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
       {
         entryId: 'txt-2',
@@ -419,6 +441,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
         effect: null,
         resource: null,
         opensBlock: false,
+        summary: null,
       },
     ]
     const restored = draw(
@@ -616,5 +639,6 @@ function block(entryId: string, command: string, author: 'shell' | 'agent'): Res
     exitCode: 0,
     author,
     unreconciled: null,
+    startedAt: null,
   }
 }

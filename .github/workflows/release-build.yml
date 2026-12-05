@@ -402,9 +402,8 @@ jobs:
               # requirement while that certificate is in use. The full
               # signed-file hash can still change when codesign runs again.
               codesign --force --sign "$SIGN_IDENTITY" -i dev.nocx.helper "$bin"
-              # The gate: identifier, a bound Info.plist, this authority, and
-              # never ad-hoc. Unit-tested in internal/helper/signing; a shell
-              # grep would have none.
+              # Verify the seal in every Mach-O slice, the embedded plist
+              # values, and the helper's signing identity.
               go run ./cmd/check-helper-signature -identifier dev.nocx.helper \
                 -authority "nocx Project Code Signing" "$bin"
               gzip -9 -c "$bin" > "$gz"

@@ -6,8 +6,8 @@
 // certificate and the fixed identifier dev.nocx.helper, then runs this command
 // on each signed binary before it is repackaged. It exists as a command rather
 // than a shell grep because the rule it enforces — identifier, a bound
-// Info.plist, authority, and "never ad-hoc" — has a unit test
-// (internal/helper/signing), and a regex in a workflow has none.
+// Info.plist with the expected identity and usage description, authority,
+// and "never ad-hoc" — is tested in internal/helper/signing.
 //
 // macOS only in practice: codesign is the tool it reads. It builds on every
 // platform, which is what lets the check itself be tested here.
@@ -38,23 +38,33 @@ func main() {
 		os.Exit(2)
 	}
 	path := flag.Arg(0)
-
-	// The seal first: an identity printed for a broken signature proves
-	// nothing about the bytes the helper will run.
-	//nolint:gosec // the binary is the operator's argument; codesign is fixed argv
-	if out, err := exec.Command("codesign", "--verify", "--strict", path).CombinedOutput(); err != nil {
-		fail("%s does not verify: %v\n%s", path, err, out)
-	}
-	out, err := exec.Command("codesign", "-d", "--verbose=4", path).CombinedOutput() //nolint:gosec // fixed argv; the binary is the operator's argument
+	report, err := checkSignature(path, *identifier, *authority)
 	if err != nil {
-		fail("codesign cannot read %s: %v\n%s", path, err, out)
-	}
-	report := signing.Parse(string(out))
-	if err := signing.Check(report, *identifier, *authority); err != nil {
-		fail("%s: %v", path, err)
+		fail("%s: %v\n", path, err)
 	}
 	_, _ = fmt.Printf("%s: Identifier=%s Authority=%s Info.plist entries=%d\n",
 		path, report.Identifier, strings.Join(report.Authority, ", "), report.InfoPlist)
+}
+
+func checkSignature(path, identifier, authority string) (signing.Report, error) {
+	// The seal first: an identity printed for a broken signature proves
+	// nothing about the bytes the helper will run.
+	//nolint:gosec // the binary is the operator's argument; codesign is fixed argv
+	if out, err := exec.Command("codesign", "--verify", "--strict", "--all-architectures", path).CombinedOutput(); err != nil {
+		return signing.Report{}, fmt.Errorf("codesign does not verify: %w\n%s", err, out)
+	}
+	if err := signing.CheckEmbeddedInfoPlist(path, identifier); err != nil {
+		return signing.Report{}, err
+	}
+	out, err := exec.Command("codesign", "-d", "--verbose=4", path).CombinedOutput() //nolint:gosec // fixed argv; the binary is the operator's argument
+	if err != nil {
+		return signing.Report{}, fmt.Errorf("codesign cannot read the signature: %w\n%s", err, out)
+	}
+	report := signing.Parse(string(out))
+	if err := signing.Check(report, identifier, authority); err != nil {
+		return signing.Report{}, err
+	}
+	return report, nil
 }
 
 func fail(format string, args ...any) {

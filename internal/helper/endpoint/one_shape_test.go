@@ -54,23 +54,29 @@ func helperBinary(t *testing.T) (string, proto.GenerationID) {
 			return
 		}
 		bin := filepath.Join(dir, "nocx-helper")
-		out, err := exec.Command("go", "build", "-o", bin, "../../../cmd/nocx-helper").CombinedOutput() //nolint:gosec // the arguments are this test's own constants
-		if err != nil {
-			buildErr = errors.New(string(out))
-			return
-		}
-		data, err := os.ReadFile(bin) // #nosec G304 — the path is this test's own build output
-		if err != nil {
-			buildErr = err
-			return
-		}
-		sum := sha256.Sum256(data)
-		builtBinary, builtGen = bin, proto.GenerationID(hex.EncodeToString(sum[:]))
+		builtGen, buildErr = buildHelperBinary(t, bin)
+		builtBinary = bin
 	})
 	if buildErr != nil {
 		t.Fatalf("building cmd/nocx-helper: %v", buildErr)
 	}
 	return builtBinary, builtGen
+}
+
+func buildHelperBinary(t *testing.T, bin string, flags ...string) (proto.GenerationID, error) {
+	t.Helper()
+	args := append([]string{"build", "-o", bin}, flags...)
+	args = append(args, "../../../cmd/nocx-helper")
+	cmd := exec.CommandContext(t.Context(), "go", args...) //nolint:gosec // flags and output path come from the test
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", errors.New(string(out))
+	}
+	data, err := os.ReadFile(bin) // #nosec G304 -- the path is this test's own build output
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return proto.GenerationID(hex.EncodeToString(sum[:])), nil
 }
 
 // helperHome is the account the helper under test runs as, as far as the

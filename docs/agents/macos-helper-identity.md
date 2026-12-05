@@ -6,10 +6,15 @@ machine (`bin/local/*.gz`) and the two it publishes for remote hosts as
 `nocx-helper-<version>-darwin-amd64/arm64`. `sign-darwin-helpers` in
 `.github/workflows/release-build.yml` does it in one job, for both directories:
 it checks each binary against the `helpers` job's own unsigned hash, signs,
-verifies the identity through `cmd/check-helper-signature` (identifier, a bound
-`Info.plist`, this authority, never ad-hoc), and republishes the signed bytes
+verifies the signature and embedded `Info.plist` through
+`cmd/check-helper-signature`, and republishes the signed bytes
 plus their hashes. Both build jobs embed those, `sign` holds their embeddings
 against the signed hashes, and `publish` uploads the same bytes.
+
+The signature check requires the expected signing authority and identifier.
+In each Mach-O slice, the bound `Info.plist` must include
+`CFBundleIdentifier=dev.nocx.helper` and a nonempty
+`NSLocalNetworkUsageDescription`.
 
 [ADR-8rqfq7r7](../decisions/8rqfq7r7-every-darwin-helper-a-release-ships-is-signed.md)
 records the shared signing policy and explains why helpers with the same
@@ -38,6 +43,13 @@ match. The full SHA-256 names the generation. To compare two nightlies, match
 their per-architecture unsigned and signed hash records separately, for both
 local and deployable artifacts. See
 [Apple TN3161](https://developer.apple.com/documentation/technotes/tn3161-inside-code-signing-certificates/).
+
+The signing job downloads its inputs from the current workflow run. The hash
+lists expire after seven days, and the published manifest contains the signed
+deployable hashes. Reuse across nightlies would need a trusted record pairing
+the unsigned SHA-256, helper variant, architecture, and signing certificate
+fingerprint with the exact signed SHA-256. The signing job would verify that
+record, the restored bytes, and their signature and plist before reusing them.
 
 Signing alone did not fix inherited responsible code: on 2026-11-12 the owner
 measured a surviving helper with its own responsible PID but the app executable

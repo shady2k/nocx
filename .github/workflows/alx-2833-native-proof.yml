@@ -80,19 +80,22 @@ jobs:
 
       # Keep the short TMPDIR for the nested turn's backend discovery socket.
       # The headless wrapper still checks the runner home across the run.
-      - name: e2e (macOS, nested agent header at both viewport sizes)
+      - name: e2e (macOS, nested header columns and SSH overlap reproduction)
         env:
           TMPDIR: /tmp
         run: |
           e2e/run-headless-macos.sh \
             e2e/block-header-column.spec.ts \
-            --grep 'a running command nested in a turn' \
+            e2e/alx2833-ssh-header-overlap.spec.ts \
+            --grep 'a running command nested in a turn|overlapping headers of an Ask' \
             --reporter=line
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: alx-2833-macos-proof
-          path: test-results/
+          path: |
+            alx2833-artifacts/
+            test-results/
           if-no-files-found: warn
           retention-days: 14

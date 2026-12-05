@@ -323,6 +323,10 @@ func TestParkedRun_TurnEndReleasesTheAnswerItOwes(t *testing.T) {
 				lease.fire(content.TermTimeout)
 			}
 
+			// The registry is handed over by hand HERE on purpose: this test is
+			// about what releaseParks does with one. Whether the product ever
+			// hands one over is a different question, and it is the one
+			// TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler asks.
 			h := newGapHandlers(&fakeAgentService{}, nil, nil)
 			h.parked = &ws.parkedRuns
 			rc := gapRunContext()
@@ -400,6 +404,67 @@ func TestRequestRunWait_ConcurrentAnswersConsumeTheEndingOnce(t *testing.T) {
 		t.Fatalf("answers = %d verdicts and %d refusals, want exactly one of each", verdicts, refusals)
 	}
 	s.recorder.assertNoStopDelivery(t)
+}
+
+// THE PARK RELEASE IS ONLY REAL IF THE HANDLER THE SERVER BUILDS CARRIES THE
+// REGISTRY (review finding of ALX-2920). The test above proves the release
+// runs when a handler is handed a registry BY HAND — and that hand-off is
+// exactly what hid the defect: the registration's own constructor never passed
+// one, so in the product `agentHandlers.parked` was nil and releaseParks
+// returned at its first line. buildFor is the ONE place a handler is assembled
+// (the agent lane and the revocation path's agentTerminalizer both go through
+// it), so this test asks that constructor and parks on the same server's
+// registry, with no field filled in beside it.
+func TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler(t *testing.T) {
+	h := newAskHarness(t, answeringScript())
+	handler := h.ws.agentTerminalizer(&gapResponder{})
+	if handler.parked != &h.ws.parkedRuns {
+		t.Fatalf("the handler built by the registration carries parked=%p, want the server's own registry %p",
+			handler.parked, &h.ws.parkedRuns)
+	}
+
+	sid := session.ID("park-release-session")
+	kind := RequestKind{
+		NotifyMethod:  "test.runRequest",
+		ResolveMethod: "test.runResolved",
+		NoClientErr:   errors.New("no renderer"),
+		Resolve:       func(json.RawMessage) (json.RawMessage, error) { return json.RawMessage("{}"), nil },
+	}
+	// One park still waiting for its answer, and one whose bound already fired
+	// and left an ending the model still owes an answer to. A closing turn owes
+	// neither, and neither may outlive it.
+	liveLease := h.ws.newRunLease(sid, RunLeaseConfig{})
+	expiredLease := h.ws.newRunLease(sid, RunLeaseConfig{})
+	h.ws.parkRun(sid, "run-still-waiting", kind, liveLease)
+	h.ws.parkRun(sid, "run-ended-while-away", kind, expiredLease)
+	if _, ok := h.ws.parkedRuns.runs["run-still-waiting"]; !ok {
+		t.Fatal("the park still waiting for its answer was not recorded; the release below would prove nothing")
+	}
+	expiredLease.fire(content.TermTimeout)
+	if ending, ok := h.ws.parkedRuns.expired["run-ended-while-away"]; !ok || ending.lease != expiredLease {
+		t.Fatalf("the fired bound kept no ending for its own lease: %+v, present=%v", ending, ok)
+	}
+
+	control := &agentRunControl{cancelDone: make(chan struct{}), driveDone: make(chan struct{})}
+	for _, lease := range []*runLease{liveLease, expiredLease} {
+		if !control.attachRunLease(lease) {
+			t.Fatal("the turn refused its own run lease")
+		}
+	}
+	rc := gapRunContext()
+	rc.control = control
+	handler.terminalize(t.Context(), rc, content.RunCompleted, content.TermCompleted, "", &gapResponder{})
+
+	if runs, expired := len(h.ws.parkedRuns.runs), len(h.ws.parkedRuns.expired); runs != 0 || expired != 0 {
+		t.Fatalf("the closed turn kept %d live and %d ended parks", runs, expired)
+	}
+	// A bound that fires after the turn is gone still bounds the command — it
+	// withdraws the request — but keeps no verdict for a question nobody can
+	// ask.
+	liveLease.fire(content.TermTimeout)
+	if runs, expired := len(h.ws.parkedRuns.runs), len(h.ws.parkedRuns.expired); runs != 0 || expired != 0 {
+		t.Fatalf("a bound after the turn closed kept %d live and %d ended parks", runs, expired)
+	}
 }
 
 // THE TURN CLOSING AND A BOUND FIRING SETTLE IN EITHER ORDER AND BOTH END WITH

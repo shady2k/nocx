@@ -792,6 +792,11 @@ type agentHandlers struct {
 	// parked is the server's registry of parked runs. The turn that holds a
 	// park is the only party that can still answer it, so closing the turn
 	// releases every park it owns (run_park.go, review finding of ALX-2920).
+	// The registration's ONE constructor hands it over (buildFor in
+	// ws_agent.go); a handler built without it releases nothing and says
+	// nothing, which is why that hand-off is asserted by
+	// TestParkedRun_TurnEndReleasesThroughTheRegisteredHandler rather than
+	// assumed.
 	parked *parkedRunRegistry
 	// workerStore is the worker record a coordinator run may start workers in and ask
 	// about (nocx-dkawo.8). Nil until the composition root wires one, which
@@ -2965,7 +2970,12 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			pendingRunsMu:        &s.pendingRunsMu,
 			personalInstructions: s.personalInstructionsText,
 			sessionPolicy:        s.sessionPolicy, globalPolicy: s.agentPolicy,
-			log: s.log, r: r,
+			// THE SERVER'S OWN REGISTRY, not one filled in beside it: the turn
+			// that closes a run can only give back the parks it is bound to,
+			// and the binding lives here (review finding of ALX-2920 — this
+			// hand-off was missing, so releaseParks had nothing to release).
+			parked: &s.parkedRuns,
+			log:    s.log, r: r,
 		}
 	}
 	// The registration is the composition root's own hand-off point for the

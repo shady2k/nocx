@@ -1585,6 +1585,8 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 			diagnostic = "egress screening failed"
 			if data := reasonForError(screeningErr); data != nil {
 				diagnostic = data.Reason
+			} else if errors.Is(screeningErr, vault.ErrSecretNotFound) {
+				diagnostic = "vault-secret-not-found"
 			}
 		}
 		log.From(log.WithLogger(ctx, h.log)).Warn("agent ask: the run failed",

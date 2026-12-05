@@ -11,6 +11,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/vault"
@@ -52,6 +53,38 @@ func TestAgentHarnessEgressScreeningFailureEndsRun(t *testing.T) {
 			t.Fatalf("screen failure lost: %+v", state)
 		}
 		assertScreeningLog(t, h, "egress screening failed")
+	})
+	t.Run("missing vault value", func(t *testing.T) {
+		ctx := t.Context()
+		docs := storage.NewDocumentStore(t.TempDir())
+		provider := file.New(docs, "vault-blob.json")
+		reg, err := vault.NewRegistry(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := vault.New(docs, reg, logtest.Slog(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(v.Close)
+		if _, setupErr := v.Setup(ctx, vault.SetupRequest{Passphrase: "test"}); setupErr != nil {
+			t.Fatal(setupErr)
+		}
+		const value = "missing-file-secret-fixture"
+		id, err := v.CreateNamed(ctx, credential.NewSecret(value), vault.SecretMeta{Name: "file-entry", Kind: vault.KindPassword})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Delete through the provider so that the Vault catalogue still lists
+		// the entry when Ask screens the result.
+		if deleteErr := provider.Delete(ctx, id); deleteErr != nil {
+			t.Fatal(deleteErr)
+		}
+		h, state := askWithScreeningFailure(t, adapterKnownMaterial(v))
+		if state.State != string(content.RunFailed) || state.Error != withheld {
+			t.Fatalf("screen failure lost: %+v", state)
+		}
+		assertScreeningLog(t, h, "vault-secret-not-found", string(id), value, vault.ErrSecretNotFound.Error())
 	})
 	t.Run("system keychain excluded", func(t *testing.T) {
 		material := adapterKnownMaterial(vaultWithExcludedSystemRecord(t))
@@ -99,7 +132,7 @@ func askWithScreeningFailure(t *testing.T, material assistant.KnownMaterial) (*a
 	return h, state
 }
 
-func assertScreeningLog(t *testing.T, h *askHarness, want string) {
+func assertScreeningLog(t *testing.T, h *askHarness, want string, private ...string) {
 	t.Helper()
 	for line := range strings.SplitSeq(h.logs.String(), "\n") {
 		var entry struct {
@@ -109,6 +142,11 @@ func assertScreeningLog(t *testing.T, h *askHarness, want string) {
 		if json.Unmarshal([]byte(line), &entry) == nil && entry.Message == "agent ask: the run failed" {
 			if entry.Error != want {
 				t.Fatalf("Ask failure log should use the safe category %q", want)
+			}
+			for _, detail := range private {
+				if strings.Contains(line, detail) {
+					t.Fatal("Ask failure log contains a private screening detail")
+				}
 			}
 			return
 		}

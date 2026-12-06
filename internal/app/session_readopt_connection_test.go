@@ -79,6 +79,110 @@ func (s *readoptConnectionService) Call(_ context.Context, op string, raw json.R
 	return proto.ConnectionResult{ConnectionID: summary.Connection.ConnectionID}, nil
 }
 
+type canceledReadoptConnectionService struct {
+	readoptConnectionService
+	bound    chan string
+	released chan string
+}
+
+func (*canceledReadoptConnectionService) Ops() []string {
+	return []string{proto.OpConnection, proto.OpReleaseConnection}
+}
+
+func (s *canceledReadoptConnectionService) ParamsSchema(op string) *helperhost.Schema {
+	if op == proto.OpReleaseConnection {
+		return helperhost.SchemaFor(proto.ReleaseConnectionParams{})
+	}
+	return s.readoptConnectionService.ParamsSchema(op)
+}
+
+func (s *canceledReadoptConnectionService) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
+	if op == proto.OpReleaseConnection {
+		var p proto.ReleaseConnectionParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		s.released <- p.PaneID
+		return proto.ReleaseConnectionResult{Released: true}, nil
+	}
+	var p proto.ConnectionParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	select {
+	case s.bound <- p.PaneID:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCanceledReadoptBindReleasesTheHelperHold(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	const paneID = "pane-restored"
+	service := &canceledReadoptConnectionService{bound: make(chan string), released: make(chan string, 1)}
+	client := dialInProcessHelper(t, discardLogger(t), service)
+	driver := panedriver.New("instance-1", farHelperTestLogger(t))
+	opener := &localHelperOpener{paneConns: driver}
+	cfg := session.Config{PaneID: paneID}
+	target := ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: "host.example", User: "u", Port: 22, Auth: ssh.DialAuthInteractive}}
+	bindCtx, cancelBind := context.WithCancel(withReadoptFence(ctx, readoptFence{
+		sessionID: "session-a", lifetime: driver.PaneLifetime(paneID), requireFact: true,
+	}))
+	defer cancelBind()
+	bindResult := make(chan error, 1)
+	go func() {
+		_, err := opener.bindSSHConnection(bindCtx, cfg, client, target)
+		bindResult <- err
+	}()
+	select {
+	case got := <-service.bound:
+		if got != paneID {
+			t.Fatalf("bound pane = %q, want %q", got, paneID)
+		}
+	case <-ctx.Done():
+		t.Fatal("readopt bind never reached the helper")
+	}
+
+	// A queued bind must respect its own deadline while the first RPC still
+	// holds the pane. It may not send a Release for an RPC it never started.
+	queuedCtx, cancelQueued := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancelQueued()
+	queuedResult := make(chan error, 1)
+	go func() {
+		_, err := opener.bindSSHConnection(queuedCtx, cfg, client, target)
+		queuedResult <- err
+	}()
+	select {
+	case err := <-queuedResult:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("queued bind = %v, want deadline exceeded", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("queued bind waited for the first RPC to release the pane")
+	}
+
+	cancelBind()
+	select {
+	case err := <-bindResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("readopt bind = %v, want canceled", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled bind did not return")
+	}
+	select {
+	case got := <-service.released:
+		if got != paneID {
+			t.Fatalf("released pane = %q, want %q", got, paneID)
+		}
+	default:
+		t.Fatal("the canceled bind did not release its provisional hold")
+	}
+}
+
 func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 	for _, route := range []string{"remote", "staged-remote", "local-daemon"} {
 		for _, fail := range []bool{false, true} {
@@ -278,6 +382,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 	second := newIntegratedCoordinator(t, provider)
 	logger := farHelperTestLogger(t)
 	driver := panedriver.New(string(second.sess.InstanceID()), logger)
+	driver.SetRetryBackoff(func(int) time.Duration { return 0 })
 	var attempts atomic.Int32
 	var allowBind atomic.Bool
 	connectionSvc := &readoptConnectionService{driver: driver, refuse: func() bool {
@@ -352,7 +457,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 	if err != nil || inv == nil {
 		t.Fatalf("readopt: inventory=%v err=%v", inv, err)
 	}
-	waittest.WaitForTimeoutDetail(t, "the surviving pane to recover or offer Reconnect", 25*time.Second, func() string {
+	waittest.WaitForDetail(t, "the surviving pane to recover or offer Reconnect", func() string {
 		return fmt.Sprintf("%d bind attempts, last observation %+v", attempts.Load(), snapshots.last())
 	}, func() bool {
 		got := snapshots.last()

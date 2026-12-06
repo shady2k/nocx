@@ -1366,6 +1366,25 @@ func TestATransportNobodyCouldConfirmIsPublishedRatherThanNothing(t *testing.T) 
 }
 
 func TestReadoptRecoveryCannotBindAfterThePaneMoves(t *testing.T) {
+	t.Run("shell exited", func(t *testing.T) {
+		d, out := newDriver(t)
+		done := make(chan struct{})
+		d.RecoverReadoptTransport("pane-1", "session-a", "instance-1", 0, done,
+			func(context.Context, uint64) error { return errors.New("helper unavailable") })
+		if got := out.last(); got.Transport.State != proto.ConnectionReconnecting {
+			t.Fatalf("expected recovery to start, got %+v", got)
+		}
+		close(done)
+		waittest.WaitFor(t, "the exited shell's final connection state", func() bool {
+			got := out.last()
+			return got.SessionID == "session-a" && got.Transport.State == proto.ConnectionFailed &&
+				got.Transport.Cause == panedriver.CauseReadoptBind && got.Reconnect == nil
+		})
+		if err := d.RequestReopen(t.Context(), "pane-1", out.last().ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
+			t.Fatalf("Reconnect for an exited shell = %v, want no offer", err)
+		}
+	})
+
 	for _, action := range []struct {
 		name string
 		move func(*panedriver.Driver)
@@ -1375,6 +1394,7 @@ func TestReadoptRecoveryCannotBindAfterThePaneMoves(t *testing.T) {
 	} {
 		t.Run(action.name, func(t *testing.T) {
 			d, out := newDriver(t)
+			d.SetRetryBackoff(func(int) time.Duration { return 0 })
 			started := make(chan context.Context, 1)
 			answer := make(chan struct{})
 			result := make(chan error, 1)

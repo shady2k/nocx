@@ -178,7 +178,7 @@ func TestRunLeaseAttemptBindingRejectsUncomparableConnection(t *testing.T) {
 
 // bindFixtureRunAttempt supplies the ID of a fixture already admitted by its kernel.
 func bindFixtureRunAttempt(b *Broker, requestID, attemptID string, conn Conn, sid session.ID) bool {
-	_, err := b.admitRunAttempt(requestID, conn, sid, func() (lifecycle.ExecutionAttempt, error) {
+	_, err := b.admitRunAttempt(requestID, conn, sid, "", func(*runLease) (lifecycle.ExecutionAttempt, error) {
 		return lifecycle.ExecutionAttempt{ID: lifecycle.AttemptID(attemptID)}, nil
 	})
 	return err == nil

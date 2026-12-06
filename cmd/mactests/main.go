@@ -55,6 +55,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -349,9 +350,11 @@ func listedFiles(dir, goos string, tags []string) (regular []string, tests []str
 	cmd := exec.Command("go", args...) //nolint:gosec // the directory is this repository's own package path, passed by the Makefile from OS_PKG_DIRS
 	cmd.Dir = repoRoot
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, nil, fmt.Errorf("go list GOOS=%s ./%s: %w: %s", goos, dir, err, strings.TrimSpace(string(out)))
+		return nil, nil, fmt.Errorf("go list GOOS=%s ./%s: %w: %s", goos, dir, err, strings.TrimSpace(stderr.String()))
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if line = strings.TrimSpace(line); line == "" {
@@ -474,6 +477,16 @@ func derive(dirs []string, tags string) ([]entry, error) {
 	return out, nil
 }
 
+// LoadSyntax checks bodies only in the roots. A dependency without export
+// data may also have syntax, but its bodies have no type information. Keep
+// dependencies as SSA declarations so calls still resolve without building
+// those bodies.
+func buildSSA(pkgs []*packages.Package) (*ssa.Program, []*ssa.Package) {
+	prog, roots := ssautil.Packages(pkgs, ssa.InstantiateGenerics)
+	prog.Build()
+	return prog, roots
+}
+
 // deriveDir is the analysis for one directory: load it with its tests, build the
 // graph, and walk from every test function.
 func deriveDir(dir string, tags []string) ([]entry, error) {
@@ -497,9 +510,7 @@ func deriveDir(dir string, tags []string) ([]entry, error) {
 	// Dependencies still arrive with types, from export data, which is all a
 	// cross-package call site needs.
 	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedTypes |
-			packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes,
+		Mode:       packages.LoadSyntax,
 		Tests:      true,
 		Dir:        repoRoot,
 		BuildFlags: []string{"-tags", strings.Join(tags, ",")},
@@ -512,12 +523,7 @@ func deriveDir(dir string, tags []string) ([]entry, error) {
 		return nil, fmt.Errorf("%s: %d package error(s) above; a selection cannot be computed from a build that does not load", dir, n)
 	}
 
-	// ONLY THE ANALYSED DIRECTORY'S OWN PACKAGES GET BODIES. Dependencies are
-	// types-only: the walk never leaves the directory, so a dependency's body is
-	// weight with no edge this analysis may follow — and building internal/app's
-	// whole dependency graph as SSA is gigabytes on a 6 GB box.
-	prog, ssaPkgs := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
-	prog.Build()
+	prog, ssaPkgs := buildSSA(pkgs)
 	graph := cha.CallGraph(prog)
 
 	// dirOf answers the analysed directory a package (or test variant) is in.

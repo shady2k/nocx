@@ -46,6 +46,7 @@ import (
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // parkedRun is one run the model was asked about and has not yet answered
@@ -251,7 +252,9 @@ func (s *WSServer) endParkedRun(ctx context.Context, p *parkedRun, reason conten
 		leaseErr, _ := p.lease.stopError(reason, context.Canceled)
 		return leaseErr
 	}
-	outcome := s.interruptAddressedAttempt(ctx, p.sid, p.lease.boundAttempt(), p.lease.cfg.SignalGrace)
+	attempt := p.lease.boundAttempt()
+	s.revokeSudo(attempt, sudoask.ReasonStopped)
+	outcome := s.interruptAddressedAttempt(ctx, p.sid, attempt, p.lease.cfg.SignalGrace)
 	leaseErr, _ := s.finishParkedRunDetailed(p.requestID, p.lease, reason)
 	leaseErr.StopOutcome = string(outcome)
 	leaseErr.StopUnconfirmed = outcome == foregroundUnreconciled

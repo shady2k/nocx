@@ -282,7 +282,7 @@ import "context"
 // Version 73 adds the readopt-bind failure to pane.connection, so a live
 // restored shell has an actionable connection header if recovery expires.
 // Version 74 adds withdrawal of an accepted, unsent lifecycle attempt.
-const ProtocolVersion = 74
+const ProtocolVersion = 75
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

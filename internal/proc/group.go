@@ -36,6 +36,15 @@ func InOwnGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
+// InGroup reports whether a live process belongs to the named process group.
+func InGroup(pid, pgid int) bool {
+	if pid <= 0 || pgid <= 0 {
+		return false
+	}
+	actual, err := syscall.Getpgid(pid)
+	return err == nil && actual == pgid
+}
+
 // KillGroup escalates INT → TERM → KILL against cmd's process group and
 // returns as soon as the child is reaped (done closes) or KILL has been
 // sent. The group id is the child's own pid because InOwnGroup made it the

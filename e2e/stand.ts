@@ -353,7 +353,9 @@ export async function startStand(): Promise<StandManifest> {
   // the stand the WS port variable and — for the one spec that needs it — a
   // longer integration startup bound, scoped to sessions whose opening user is
   // the marker below. No release build reads either name.
-  execFileSync('go', ['build', '-tags', 'nocx_dev_bind', '-o', server, './cmd/nocx-server'], {
+  // The disposable sudo account exercises the shipped Linux build.
+  const serverTags = process.env.NOCX_E2E_SUDO_ACCOUNT ? 'release' : 'nocx_dev_bind'
+  execFileSync('go', ['build', '-tags', serverTags, '-o', server, './cmd/nocx-server'], {
     cwd: repoRoot,
     stdio: 'inherit',
   })

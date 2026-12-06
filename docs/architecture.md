@@ -15,7 +15,8 @@ nocx is a local-first terminal that pairs a Ghostty-grade rendering engine with 
 
 - **Two WebSocket planes.** Separate terminal data from typed control.
   In practice: The binary plane carries only terminal frames and structured input. Raw PTY bytes and JSON stay outside it. JSON-RPC carries only typed control operations and facts. Bulk file uploads use a separate `POST /upload/{ticket}` route and require no new WebSocket `msg-type`.
-  Carried by: [AD-1](#architectural-decisions), [ADR-0036](decisions/0036-an-http-upload-route-beside-the-websocket.md), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md)
+  The local agent sudo design routes password replies through a host-owned, one-use ticket bound to the approved attempt and its renderer connection. The ticket delivers the password to sudo through askpass, outside the terminal stream.
+  Carried by: [AD-1](#architectural-decisions), [ADR-0036](decisions/0036-an-http-upload-route-beside-the-websocket.md), [ADR-0066](decisions/0066-one-emulator-and-it-is-the-backends.md), [ADR-tjxv83z6](decisions/tjxv83z6-a-sudo-password-travels-one-host-owned-ticket-and-the-boundary-is-the-uid.md)
 - **One Go core.** Share the same Go core across targets.
   In practice: Build the desktop backend, web server and remote helper from one Go codebase. Hosts embed or serve the core without reimplementing product logic.
   Carried by: [AD-2](#architectural-decisions)

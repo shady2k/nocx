@@ -18926,6 +18926,106 @@
       }
     },
     {
+      "name": "session.sudoPasswordResolved",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/session.sudoPasswordResolved.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "session.sudoPasswordResolved",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [],
+            "dependencies": [
+              "loopback"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 1,
+          "basis": "read",
+          "note": "a sudo card answer runs on the WebSocket read loop"
+        },
+        "max": {
+          "millis": 10000,
+          "basis": "read",
+          "note": "accepts or refuses the answer without waiting for sudo"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Answering the sudo request",
+        "row": "never",
+        "expired": "not-started",
+        "resources": [],
+        "dependencies": [
+          "loopback"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "session.sudoPasswordResolvedResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/session.sudoPasswordResolved.schema.json"
+        }
+      }
+    },
+    {
       "name": "sessions.inventory",
       "params": [
         {
@@ -26706,6 +26806,15 @@
     },
     {
       "$ref": "https://nocx.local/contracts/session.signalUndelivered.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/session.sudoPasswordClosed.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/session.sudoPasswordRequested.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/session.sudoPasswordResolved.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/session.toolSurfaceChanged.schema.json"

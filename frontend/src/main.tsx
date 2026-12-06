@@ -80,6 +80,7 @@ import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
 import { mountWindowGeometry } from './window-geometry'
 import type { ApprovalFacts } from './client-host'
+import { mountSudoPasswordRequests } from './sudo-password-card'
 import { mountRunCommandHandler } from './run-command'
 import { bootstrapTheme, reconcileThemeFromGo } from './renderers/theme-bootstrap'
 import { bootstrapLocale, reconcileLocaleFromGo } from './i18n/bootstrap'
@@ -715,6 +716,7 @@ function main(): void {
   // the pane that owns it; a request for a session no pane holds is answered
   // failed, honestly — never a hang.
   mountRunCommandHandler(dispatcher, (sessionId) => tm.terminalContentForSession(sessionId))
+  mountSudoPasswordRequests(dispatcher, (sessionId) => tm.terminalContentForSession(sessionId))
 
   // ── The workspace overview (nocx-edhcu) ──────────────────────────────
   // Every workspace and every pane at once, as text cards. The controller

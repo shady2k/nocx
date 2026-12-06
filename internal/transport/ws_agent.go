@@ -1747,6 +1747,11 @@ func (r runBoundRequester) runContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+func (r runBoundRequester) SupportsLocalSudo(sessionID, command string) bool {
+	policy, ok := r.RendererRequester.(interface{ SupportsLocalSudo(string, string) bool })
+	return ok && policy.SupportsLocalSudo(sessionID, command)
+}
+
 func (r runBoundRequester) RequestRun(ctx context.Context, sessionID, command string) (json.RawMessage, error) {
 	origin, ok := assistant.RunOriginFromContext(ctx)
 	if !ok || r.runID <= 0 || r.turnEntryID == "" || origin.RunID != strconv.FormatInt(r.runID, 10) || origin.TurnEntryID != r.turnEntryID || origin.ActionEntryID == "" {

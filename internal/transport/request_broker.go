@@ -513,7 +513,7 @@ func (b *Broker) registerRunLease(requestID string, lease *runLease) {
 // admitRunAttempt opens and pins the attempt while the request can still
 // authorize it. Withdrawal and the start of lease cancellation share this
 // interval with admission. open may mutate memory only.
-func (b *Broker) admitRunAttempt(requestID string, conn Conn, sid session.ID, open func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
+func (b *Broker) admitRunAttempt(requestID string, conn Conn, sid session.ID, command string, open func(*runLease) (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
 	if requestID == "" || !comparableConn(conn) {
 		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
@@ -530,10 +530,11 @@ func (b *Broker) admitRunAttempt(requestID string, conn Conn, sid session.ID, op
 	}
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
-	if lease.done || lease.cancelStarted || lease.firedReason != "" || lease.stopClaimed {
+	if lease.done || lease.cancelStarted || lease.firedReason != "" || lease.stopClaimed ||
+		(len(lease.sudo.arguments) != 0 && lease.sudo.command != command) {
 		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
-	att, err := open()
+	att, err := open(lease)
 	if err == nil {
 		lease.pinnedAttempt = att.ID
 		b.runAttempts[requestID] = string(att.ID)

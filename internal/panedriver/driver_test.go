@@ -1313,7 +1313,7 @@ func TestALateAdoptionCannotReplaceTheShellAPaneAlreadyShows(t *testing.T) {
 	// and a durable row's re-adoption would take the pane away from it.
 	bound := d.PaneLifetime("pane-1")
 	d.Bind("pane-1", "conn-a")
-	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-b", bound); ok {
+	if _, err := d.RebindReadopt("pane-1", "conn-b", "session-b", bound, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
 		t.Fatal("a readopt bound over an open that had taken the pane")
 	}
 	if d.AdoptPlainSession("pane-1", "session-b", "instance-1", "", bound) {
@@ -1365,6 +1365,68 @@ func TestATransportNobodyCouldConfirmIsPublishedRatherThanNothing(t *testing.T) 
 	}
 }
 
+func TestReadoptRecoveryCannotBindAfterThePaneMoves(t *testing.T) {
+	for _, action := range []struct {
+		name string
+		move func(*panedriver.Driver)
+	}{
+		{"closed", func(d *panedriver.Driver) { d.PaneClosed("pane-1") }},
+		{"replaced", func(d *panedriver.Driver) { d.Bind("pane-1", "conn-new") }},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			d, out := newDriver(t)
+			started := make(chan context.Context, 1)
+			answer := make(chan struct{})
+			result := make(chan error, 1)
+			d.RecoverReadoptTransport("pane-1", "session-a", "instance-1", 0, t.Context().Done(),
+				func(ctx context.Context, lifetime uint64) error {
+					started <- ctx
+					select {
+					case <-answer:
+					case <-t.Context().Done():
+						return t.Context().Err()
+					}
+					_, err := d.RebindReadopt("pane-1", "conn-old", "session-a", lifetime, true)
+					result <- err
+					return err
+				})
+			var attempt context.Context
+			select {
+			case attempt = <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("SSH binding recovery did not start")
+			}
+			action.move(d)
+			if !errors.Is(attempt.Err(), context.Canceled) {
+				t.Fatalf("superseded recovery was not cancelled: %v", attempt.Err())
+			}
+			before := out.last()
+			close(answer)
+			select {
+			case err := <-result:
+				if !errors.Is(err, panedriver.ErrStaleEpoch) {
+					t.Fatalf("late recovery bind = %v, want a stale lifetime", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("late recovery did not return")
+			}
+			if after := out.last(); after.ConnectionEpoch != before.ConnectionEpoch {
+				t.Fatalf("a superseded recovery published another observation: %+v", after)
+			}
+		})
+	}
+}
+
+func TestReadoptRequiresATransportObservation(t *testing.T) {
+	d, out := newDriver(t)
+	if _, err := d.RebindReadopt("pane-1", "connection-named", "session-a", 0, true); !errors.Is(err, panedriver.ErrUnconfirmedTransport) {
+		t.Fatalf("bind without an SSH observation = %v", err)
+	}
+	if len(out.all()) != 0 {
+		t.Fatalf("naming a connection published a transport: %+v", out.last())
+	}
+}
+
 // TestALateAdoptionCannotTakeAPaneBoundAndClosedSinceTheCapture is the race the
 // review named (nocx-btsii, item 3 of the contract): the capture answered "this
 // pane has never been bound", a new open then bound it, the pane was closed
@@ -1395,7 +1457,7 @@ func TestALateAdoptionCannotTakeAPaneBoundAndClosedSinceTheCapture(t *testing.T)
 	before := len(out.all())
 
 	// THE LATE RESULT, holding the capture from before the open.
-	if _, ok := d.RebindReadopt("pane-1", "conn-b", "session-a", captured); ok {
+	if _, err := d.RebindReadopt("pane-1", "conn-b", "session-a", captured, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
 		t.Fatal("a readopt bound a shell into a pane an open had taken and closed")
 	}
 	if d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonTypedOption, captured) {

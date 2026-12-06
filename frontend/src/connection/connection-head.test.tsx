@@ -145,6 +145,34 @@ describe('the connection head', () => {
     expect(target.querySelector('.ui-spinner')).toBeNull()
   })
 
+  it('offers Reconnect in the existing head when recovery of a live shell fails', () => {
+    const onReconnect = vi.fn()
+    mount(onReconnect)
+    const helper = { state: 'unavailable', reason: 'transport-unverified', action: 'none' } as const
+    wire.deliver(
+      'pane.connection',
+      observation({ helper, transport: { state: 'reconnecting', attempt: 1, stateMs: 0 } }),
+    )
+    expect(line()).toContain('Waiting for the server')
+    expect(target.querySelector('button')).toBeNull()
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        sessionId: 'session-1',
+        helper,
+        transport: { state: 'failed', cause: 'readopt-bind', stateMs: 0 },
+        reconnect: { endsShells: 0 },
+      }),
+    )
+    expect(line()).toBe('Failed · could not restore the SSH connection')
+    const button = target.querySelector<HTMLButtonElement>('button')
+    expect(button?.textContent?.trim()).toBe('Reconnect')
+    button?.click()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
   it('names the stage and ticks the clock locally', () => {
     mount()
     wire.deliver(

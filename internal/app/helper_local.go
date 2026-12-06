@@ -36,6 +36,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io/fs"
 	"log/slog"
 	"sync"
@@ -327,6 +328,9 @@ type localHelperOpener struct {
 	reconnectPolicy func() string
 	log             *slog.Logger
 	registry        *session.Reg
+	// A helper scopes its hold to the pane id. Serialize a recovery's bind and
+	// cleanup with the next open or close of that pane.
+	paneHolds [32]sync.Mutex
 	// spawnTokens holds the bearer of each pane this opener launched, until the
 	// interval that admits it takes it. Nil is a legitimate wiring for a test
 	// that builds an opener without one, and then the approval mints its own.
@@ -700,8 +704,10 @@ type (
 type readoptFenceKey struct{}
 
 type readoptFence struct {
-	lifetime  uint64
-	sessionID string
+	lifetime    uint64
+	sessionID   string
+	requireFact bool
+	done        <-chan struct{}
 }
 
 // errPaneMovedOn is the fence's refusal: another open bound this pane while the
@@ -710,8 +716,17 @@ type readoptFence struct {
 // published — which is why callers do not report it as one.
 var errPaneMovedOn = errors.New("the pane was bound to another shell while this recovery ran")
 
-func withReadoptFence(ctx context.Context, lifetime uint64, sessionID string) context.Context {
-	return context.WithValue(ctx, readoptFenceKey{}, readoptFence{lifetime: lifetime, sessionID: sessionID})
+func withReadoptFence(ctx context.Context, fence readoptFence) context.Context {
+	return context.WithValue(ctx, readoptFenceKey{}, fence)
+}
+
+func (f readoptFence) live(driver *panedriver.Driver, paneID string) bool {
+	select {
+	case <-f.done:
+		return false
+	default:
+		return driver.PaneLifetime(paneID) == f.lifetime
+	}
 }
 
 // openSSHTargetKey carries the destination ONE open attempt resolved, so the
@@ -2792,6 +2807,12 @@ type sshPaneBinding struct {
 
 type sshPaneBindingKey struct{}
 
+var paneHoldSeed = maphash.MakeSeed()
+
+func (o *localHelperOpener) paneHold(paneID string) *sync.Mutex {
+	return &o.paneHolds[maphash.String(paneHoldSeed, paneID)%uint64(len(o.paneHolds))]
+}
+
 // bindSSHConnection binds both delivery routes before selection can dial,
 // deploy or start a far helper. The helper derives the identity its own acquire
 // uses without opening a socket, so the pane sees the first handshake stage
@@ -2804,12 +2825,27 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 	if cfg.PaneID == "" {
 		return sshPaneBinding{}, nil
 	}
+	hold := o.paneHold(cfg.PaneID)
+	hold.Lock()
+	defer hold.Unlock()
+	if err := ctx.Err(); err != nil {
+		return sshPaneBinding{}, err
+	}
+	driver := o.paneConnections()
+	fence, readopting := ctx.Value(readoptFenceKey{}).(readoptFence)
+	if readopting && driver != nil && !fence.live(driver, cfg.PaneID) {
+		return sshPaneBinding{}, errPaneMovedOn
+	}
 	policy := "never"
 	if o.reconnectPolicy != nil {
 		policy = o.reconnectPolicy()
 	}
 	id, err := client.BindConnection(ctx, ssh.WireDestination(target), cfg.PaneID, policy)
 	if err != nil {
+		if readopting && ctx.Err() != nil {
+			// A reply can be lost after the helper registered the hold.
+			releaseProvisionalSSHBinding(ctx, sshPaneBinding{client: client}, cfg.PaneID)
+		}
 		return sshPaneBinding{}, fmt.Errorf("name the ssh pane's connection: %w", err)
 	}
 	// THE CONNECTION AND THE DESTINATION TOGETHER, which is the pair the far
@@ -2832,18 +2868,25 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 	binding := sshPaneBinding{client: client, connectionID: id, confirmHostKey: func(fp string) {
 		o.recordConfirmedConnection(id, target, fp)
 	}}
-	if driver := o.paneConnections(); driver != nil {
+	if driver != nil {
 		// A RE-ADOPTION BINDS UNDER ITS FENCE (nocx-btsii); an open binds
 		// unconditionally, because an open IS the new owner of the pane.
-		if fence, ok := ctx.Value(readoptFenceKey{}).(readoptFence); ok {
-			generation, accepted := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.lifetime)
-			if !accepted {
+		if readopting {
+			if !fence.live(driver, cfg.PaneID) {
+				releaseProvisionalSSHBinding(ctx, binding, cfg.PaneID)
+				return sshPaneBinding{}, errPaneMovedOn
+			}
+			generation, err := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.lifetime, fence.requireFact)
+			if err != nil {
 				// THE CONNECTION THIS ATTEMPT NAMED HAS NO PANE (nocx-btsii).
 				// The helper was already asked to name it, so a refusal that
 				// simply returned would leave a provisional hold nobody rides —
 				// the same hold the consent path releases when its open stops.
-				releaseProvisionalSSHBinding(ctx, sshPaneBinding{client: client, connectionID: id}, cfg.PaneID)
-				return sshPaneBinding{}, errPaneMovedOn
+				releaseProvisionalSSHBinding(ctx, binding, cfg.PaneID)
+				if errors.Is(err, panedriver.ErrStaleEpoch) {
+					return sshPaneBinding{}, errPaneMovedOn
+				}
+				return sshPaneBinding{}, err
 			}
 			binding.generation = generation
 		} else {

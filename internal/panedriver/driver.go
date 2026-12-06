@@ -67,13 +67,9 @@ type Quality struct {
 // §5.8). Its PRESENCE is the offer; EndsShells is how many shells would end if
 // it is pressed, hops included (design §5.4).
 //
-// Reopens says WHAT the press is: the pane's own open run again, rather than a
-// claim on the connection's transport. It is true exactly when nothing holds
-// the connection any more, so no claim could succeed — the pane is the only
-// interest left, and pressing it dials (and asks) afresh. Whoever carries a
-// press has to keep the two apart: a claim that meets a held connection is
-// asked of the supervisor, and a claim that meets nothing is the refusal this
-// offer exists to make impossible.
+// Reopens routes a pane-local action to RequestReopen. The driver can reopen
+// a pane, promote its ready shell or restore its connection binding. Other
+// offers claim the existing transport through the connection supervisor.
 type Reconnect struct {
 	EndsShells int
 	Reopens    bool
@@ -297,6 +293,7 @@ type binding struct {
 	// its shell existed all end it. Nil is the resting state.
 	orderCancel    context.CancelFunc
 	switchToBlocks chan struct{}
+	readopt        *readoptRecovery
 	ctx            context.Context
 	cancel         context.CancelFunc
 }
@@ -305,6 +302,7 @@ type binding struct {
 // currently bound to it.
 type connection struct {
 	seq       uint64
+	paneLocal bool
 	transport Transport
 	quality   *Quality
 	observed  time.Time
@@ -374,7 +372,9 @@ func (d *Driver) Unbind(paneID string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.nextLifetimeLocked(paneID)
 	if b := d.panes[paneID]; b != nil {
+		b.stopReadoptRecovery()
 		d.stopRetryLocked(b)
 		if b.orderCancel != nil {
 			b.orderCancel()
@@ -638,7 +638,7 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 		return 0
 	}
 	d.mu.Lock()
-	generation, snap := d.bindLocked(paneID, connectionID)
+	generation, snap := d.bindLocked(paneID, connectionID, "")
 	d.mu.Unlock()
 	d.emit(snap)
 	return generation
@@ -661,14 +661,14 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 // else, and only a pane that already shows THIS session may be republished: the
 // pane is already showing it, and republishing is how a repeated recovery keeps
 // its identity instead of renumbering it.
-func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured uint64) (uint64, bool) {
+func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured uint64, requireFact bool) (uint64, error) {
 	if d == nil || paneID == "" || connectionID == "" || sessionID == "" {
-		return 0, false
+		return 0, ErrUnknownPane
 	}
 	d.mu.Lock()
 	if d.lifetimes[paneID] != captured {
 		d.mu.Unlock()
-		return 0, false
+		return 0, ErrStaleEpoch
 	}
 	// A PANE AN OPEN HAS BOUND AND NOT YET ADOPTED A SHELL IS THE OPEN'S
 	// (b.sessionID is empty): it is being opened right now, and a re-adoption
@@ -676,12 +676,19 @@ func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured 
 	// about to show.
 	if b := d.panes[paneID]; b != nil && b.sessionID != sessionID {
 		d.mu.Unlock()
-		return 0, false
+		return 0, ErrStaleEpoch
 	}
-	generation, snap := d.bindLocked(paneID, connectionID)
+	if requireFact {
+		c := d.conns[connectionID]
+		if c == nil || c.seq == 0 || c.transport.State == proto.ConnectionOpening || releasedRest(c.transport) {
+			d.mu.Unlock()
+			return 0, ErrUnconfirmedTransport
+		}
+	}
+	generation, snap := d.bindLocked(paneID, connectionID, sessionID)
 	d.mu.Unlock()
 	d.emit(snap)
-	return generation, true
+	return generation, nil
 }
 
 // PaneLifetime answers the token of the pane's current binding episode, or zero
@@ -717,7 +724,7 @@ func (d *Driver) nextLifetimeLocked(paneID string) uint64 {
 // bindLocked is Bind's body, under the caller's lock: it answers the generation
 // and the observation the caller must publish once it has let the lock go. A
 // publisher takes this same mutex, so emitting from here would deadlock.
-func (d *Driver) bindLocked(paneID, connectionID string) (uint64, Snapshot) {
+func (d *Driver) bindLocked(paneID, connectionID, sessionID string) (uint64, Snapshot) {
 	d.nextLifetimeLocked(paneID)
 	b := d.panes[paneID]
 	if b != nil && b.connectionID != connectionID {
@@ -737,6 +744,7 @@ func (d *Driver) bindLocked(paneID, connectionID string) (uint64, Snapshot) {
 		b.ctx, b.cancel = context.WithCancel(context.Background())
 		d.panes[paneID] = b
 	}
+	b.stopReadoptRecovery()
 	b.connectionID = connectionID
 	// A NEW OPEN ENDS THE PREVIOUS ONE'S ORDER: two orders racing for one pane
 	// would each try to show a shell, and the loser's is closed on every exit
@@ -747,7 +755,7 @@ func (d *Driver) bindLocked(paneID, connectionID string) (uint64, Snapshot) {
 	}
 	d.nextGeneration++
 	b.generation = d.nextGeneration
-	b.sessionID = ""
+	b.sessionID = sessionID
 	b.openingFailure = false
 	// A NEW OPEN STARTS WITH NO ATTEMPT. The order this open runs publishes
 	// its own state; last open's answer describes a shell that is gone.
@@ -885,6 +893,10 @@ func (d *Driver) AdoptPlainSession(paneID, sessionID, instanceID string, reason 
 // A pane showing a DIFFERENT session is not this attempt's, and neither is a
 // pane a newer open has bound (the captured lifetime).
 func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, captured uint64) bool {
+	return d.markTransportUnverified(paneID, sessionID, instanceID, captured, nil)
+}
+
+func (d *Driver) markTransportUnverified(paneID, sessionID, instanceID string, captured uint64, recovery *readoptRecovery) bool {
 	if d == nil || paneID == "" || sessionID == "" {
 		return false
 	}
@@ -921,6 +933,13 @@ func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, c
 	if instanceID != "" && d.instance == "" {
 		d.instance = instanceID
 	}
+	if recovery != nil {
+		b.readopt = recovery
+		recovery.ctx, recovery.cancel = context.WithCancel(b.ctx)
+		recovery.lifetime = d.lifetimes[paneID]
+		d.startReadoptRecoveryLocked(b, c, true)
+		return true
+	}
 	snap := d.snapshotLocked(paneID, b, c)
 	d.mu.Unlock()
 	d.emit(snap)
@@ -937,6 +956,7 @@ func (d *Driver) MarkTransportUnverified(paneID, sessionID, instanceID string, c
 // this only performs the rebind.
 func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport Transport, helper Helper) *connection {
 	d.nextLifetimeLocked(b.paneID)
+	b.stopReadoptRecovery()
 	if old := d.conns[b.connectionID]; old != nil {
 		delete(old.panes, b.paneID)
 		if len(old.panes) == 0 {
@@ -959,6 +979,7 @@ func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport 
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
 	b.profileMatchAmbiguous = false
 	c := &connection{
+		paneLocal: true,
 		transport: transport,
 		helper:    helper,
 		panes:     map[string]struct{}{b.paneID: {}},
@@ -1286,6 +1307,11 @@ func (d *Driver) SetSource(instance string) {
 		return
 	}
 	for _, c := range d.conns {
+		// The pane owns these observations even while the helper that reports
+		// shared connections is being replaced.
+		if c.paneLocal {
+			continue
+		}
 		c.seq = 0
 		c.transport = Transport{}
 		c.quality = nil
@@ -1370,17 +1396,9 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 	}
 }
 
-// RequestReopen accepts a request to promote a ready candidate or re-open
-// the pane. Reopening is the action used
-// after a transport return, and the one used by an offer whose connection has
-// nobody left to claim it (Reconnect.Reopens).
-//
-// BOTH SHAPES ARE ONE ACTION and that is why they are one method. A shell the
-// far side refused leaves a live connection with no shell on it; a connection
-// whose last holder let go leaves a pane with no connection. In either case the
-// pane's own open run is what comes next, and the other route — claiming the
-// supervisor — either has nothing to claim or would tear down a transport that
-// is doing fine.
+// RequestReopen consumes a pane-local Reconnect offer. It promotes a ready
+// candidate, reopens a pane that needs a shell, or rebinds a registered shell
+// whose transport could not be confirmed during readopt.
 func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64) error {
 	d.mu.Lock()
 	b := d.panes[paneID]
@@ -1396,6 +1414,14 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	if c == nil {
 		d.mu.Unlock()
 		return ErrNoOffer
+	}
+	if b.readopt != nil {
+		if c.transport.Cause != CauseReadoptBind || b.readopt.finished() {
+			d.mu.Unlock()
+			return ErrNoOffer
+		}
+		d.startReadoptRecoveryLocked(b, c, false)
+		return nil
 	}
 	// A refused shell is pressable while its connection works. A released
 	// connection can be reopened. A ready candidate already has a live shell
@@ -1561,6 +1587,12 @@ func (d *Driver) snapshotLocked(paneID string, b *binding, c *connection) Snapsh
 		quality = nil
 	}
 	offer := offerFor(transport)
+	if b.readopt != nil {
+		offer = nil
+		if transport.Cause == CauseReadoptBind && !b.readopt.finished() {
+			offer = &Reconnect{Reopens: true}
+		}
+	}
 	if !b.openingFailure && b.shellFailure != nil && c.transport.State == proto.ConnectionConnected {
 		offer = &Reconnect{EndsShells: 0, Reopens: true}
 	}

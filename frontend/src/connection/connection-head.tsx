@@ -142,6 +142,7 @@ const FAILED_WORDS: Record<string, () => string> = {
     ),
   'plain-only': () => t('connection.failed.plainOnly', 'this connection needs plain ssh'),
   'profile-gone': () => t('connection.failed.profileGone', 'the saved connection is gone'),
+  'readopt-bind': () => t('connection.failed.readoptBind', 'could not restore the SSH connection'),
   'no-channel': () => t('connection.failed.noChannel', 'the server refused every session channel'),
 }
 
@@ -591,7 +592,11 @@ export function mountConnectionHead(
     // shell and a shell whose transport nobody confirmed both have a helper
     // that cannot serve them, and the line beside the reason would say the
     // same thing in the helper's words. One surface per fact.
-    return base.state === 'plain' || base.state === 'unknown' ? base : withAxis(base, axis)
+    return base.state === 'plain' ||
+      (observed?.helper.state === 'unavailable' &&
+        observed.helper.reason === 'transport-unverified')
+      ? base
+      : withAxis(base, axis)
   }
 
   const unsubscribe = deps.store.onChange(() => {

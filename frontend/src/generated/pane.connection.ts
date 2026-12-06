@@ -138,7 +138,7 @@ export type PaneConnection = {
     | {
         state: 'failed'
         /**
-         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again.
+         * host-key-changed, auth-rejected, no-auth-method, plain-only, profile-gone, no-channel, readopt-bind. Each needs a person, and nothing retries from here. no-channel says the host refused every session channel of this open, so the pane has no shell and its Reconnect is the pane's own open again. readopt-bind means the connection could not be verified for an already registered shell.
          */
         cause:
           | 'host-key-changed'
@@ -147,6 +147,7 @@ export type PaneConnection = {
           | 'plain-only'
           | 'profile-gone'
           | 'no-channel'
+          | 'readopt-bind'
         stateMs: number
       }
     | {

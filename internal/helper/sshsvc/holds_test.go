@@ -15,6 +15,7 @@ package sshsvc
 // is reported as lost.
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"github.com/shady2k/nocx/internal/connkey"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/hostconn"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/ssh"
 )
 
@@ -72,8 +74,12 @@ func TestAFailedConnectionObservationReleasesOnlyThatConnectionsHolds(t *testing
 	s := New(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	conn := host.New(brokenWire{}, brokenWire{}, "hash", "instance", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	s.retainPane(conn, "pane-a", testKey(), "auto")
-	s.retainPane(conn, "pane-b", otherKey(), "auto")
+	if err := s.retainPane(t.Context(), conn, "pane-a", testKey(), "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.retainPane(t.Context(), conn, "pane-b", otherKey(), "auto"); err != nil {
+		t.Fatal(err)
+	}
 
 	s.ensureConnectionWatch(conn, testKey())
 
@@ -100,8 +106,12 @@ func TestAFailedTableObservationReleasesEveryHoldThatCoordinatorHad(t *testing.T
 	s := New(client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	conn := host.New(brokenWire{}, brokenWire{}, "hash", "instance", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	s.retainPane(conn, "pane-a", testKey(), "auto")
-	s.retainPane(conn, "pane-b", otherKey(), "auto")
+	if err := s.retainPane(t.Context(), conn, "pane-a", testKey(), "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.retainPane(t.Context(), conn, "pane-b", otherKey(), "auto"); err != nil {
+		t.Fatal(err)
+	}
 
 	s.ensureConnectionsWatch(conn)
 
@@ -113,5 +123,22 @@ func TestAFailedTableObservationReleasesEveryHoldThatCoordinatorHad(t *testing.T
 	s.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("%d hold(s) survived a coordinator nobody can write to", remaining)
+	}
+}
+
+func TestCancelledBindCannotReplaceTheCurrentPaneHold(t *testing.T) {
+	client := &holdClient{}
+	s := New(client, logtest.Slog(t))
+	conn := host.New(brokenWire{}, brokenWire{}, "hash", "instance", logtest.Slog(t))
+	if err := s.retainPane(t.Context(), conn, "pane-a", testKey(), "auto"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.retainPane(ctx, conn, "pane-a", otherKey(), "auto"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late bind error = %v, want cancellation", err)
+	}
+	if got := s.paneHolds[paneHoldKey{conn, "pane-a"}].key; got != testKey() || len(client.released) != 0 {
+		t.Fatalf("cancelled bind changed the existing hold to %s or released it: %v", got.ID(), client.released)
 	}
 }

@@ -17,11 +17,11 @@ Tabs, command output, notes and interface layout restore after restart; running 
 
 **Stack:** Go backend (PTY, SSH, session, transport) + client-painted cell renderer + Wails v3 desktop shell. Wails uses the platform WebView (WKWebView on macOS and WebKitGTK on Linux; the Linux AppImage carries WebKitGTK).
 
-**Status:** `v0.9.4`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.4 release notes](docs/release-notes/v0.9.4.md).
+**Status:** `v0.9.5`, early release, no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.9.5 release notes](docs/release-notes/v0.9.5.md).
 
 ## What makes it different
 
-A terminal, SSH connection manager, secrets vault and file-backed API client in one local-first app. The assistant can act in the same scrollback, with user approval; the configured model provider’s data-retention policy still applies.
+A terminal, SSH connection manager, secrets vault and file-backed API client in one local-first app. The assistant can act in the same scrollback, with user approval; a local command that needs `sudo` is answered in a masked card and the password never reaches the model, the terminal or the history. The configured model provider’s data-retention policy still applies.
 
 ## Import from Tabby
 

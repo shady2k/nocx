@@ -71,16 +71,14 @@ func (s *WSServer) prepareSudoLaunch(conn *wsConn, sess session.Session, attempt
 		Attempt: string(attempt), Session: string(sess.ID()), Responder: connectionID(conn),
 		Host: host, Account: account.Username, Command: lease.sudo.command,
 		Arguments: lease.sudo.arguments, ObservePrompt: lease.observeSudoPrompt,
-		AuthorizeLaunch: func(pid int) bool {
-			att, exists := s.lifecyclePub.Attempt(attempt)
-			if !exists || att.State != lifecycle.AttemptOpen || !att.Started {
-				return false
-			}
-			if !lease.acceptsSudoLaunch(attempt) {
-				return false
-			}
-			foreground, foregroundErr := group.ForegroundJob()
-			return foregroundErr == nil && foreground > 0 && processInGroup(pid, foreground)
+		AuthorizeLaunch: func(pid int, revoked <-chan struct{}) bool {
+			return awaitSudoLaunch(revoked, func() (open, started bool) {
+				att, exists := s.lifecyclePub.Attempt(attempt)
+				return exists && att.State == lifecycle.AttemptOpen && lease.acceptsSudoLaunch(attempt), att.Started
+			}, func() bool {
+				foreground, foregroundErr := group.ForegroundJob()
+				return foregroundErr == nil && foreground > 0 && processInGroup(pid, foreground)
+			})
 		},
 	})
 	if err != nil {
@@ -101,6 +99,31 @@ func (s *WSServer) prepareSudoLaunch(conn *wsConn, sess session.Session, attempt
 		line += " 2>/dev/null"
 	}
 	return line, nil
+}
+
+// The launch socket and the authenticated shell start take independent paths.
+// Wait for the attempt's own start before checking the launcher's foreground group.
+func awaitSudoLaunch(revoked <-chan struct{}, attemptState func() (open, started bool), ownsForeground func() bool) bool {
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(jobHandoverPoll)
+	defer poll.Stop()
+	for {
+		open, started := attemptState()
+		if !open {
+			return false
+		}
+		if started {
+			return ownsForeground()
+		}
+		select {
+		case <-revoked:
+			return false
+		case <-deadline.C:
+			return false
+		case <-poll.C:
+		}
+	}
 }
 
 func (s *WSServer) clientConnected(conn *wsConn) bool {

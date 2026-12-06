@@ -49,6 +49,15 @@ export interface RefusalSurface {
 }
 
 export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
+  {
+    methods: ['session.sudoPasswordResolved'],
+    origin: 'person',
+    report: {
+      kind: 'own-state',
+      where: 'sudo password card: the password field shows the answer failure',
+      retry: 'enter the password again or cancel while the request is open',
+    },
+  },
   // ── files scoping and watching
   {
     methods: ['files.open', 'files.list', 'files.watch', 'files.visible', 'files.close'],

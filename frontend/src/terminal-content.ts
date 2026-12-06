@@ -68,7 +68,11 @@ import { secretChipExtension } from './secret-chip'
 import { secretCandidateExtension } from './secret-candidate'
 import { unresolvedRedactionField } from './unresolved-redactions'
 import { PromptVaultController } from './prompt-vault'
-import { mountSudoPasswordCard, type SudoPasswordTarget } from './sudo-password-card'
+import {
+  isSudoPasswordControl,
+  mountSudoPasswordCard,
+  type SudoPasswordTarget,
+} from './sudo-password-card'
 import { VaultClient } from './vault-client'
 import { showToast, type ToastLevel } from './ui/toast'
 import { subscribeSignalUndelivered, undeliveredNotice } from './session-signal-undelivered'
@@ -1837,7 +1841,11 @@ export class TerminalContent extends BasePaneContent {
    *  session that is current. See BindState for the fields and why they are
    *  one object. */
   private _bind: BindState = new BindState(0)
-  private sudoCard?: { attemptId: string; mount: (host: HTMLElement) => void; close: () => void }
+  private sudoCard?: {
+    attemptId: string
+    mount: (host: HTMLElement) => void
+    cancel: () => void
+  }
 
   /** Monotonic identity for the pane's current session bind. Async
    *  acknowledgements from an old shell may settle after reconnect, but they
@@ -5493,7 +5501,7 @@ export class TerminalContent extends BasePaneContent {
 
       this._globalKeydown = (e: KeyboardEvent) => {
         // Read the flag the chrome set, not the class it rendered (nocx-fttm).
-        if (!target.isConnected || !this._active) return
+        if (!target.isConnected || !this._active || isSudoPasswordControl(e.target)) return
         if (e.key === 'Escape' && (e.defaultPrevented || e.isComposing || e.keyCode === 229)) return
         if (this._bounceOnKey && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) {
           const copying = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c'
@@ -5953,7 +5961,7 @@ export class TerminalContent extends BasePaneContent {
       // a text control belonging to some other surface owns its own keys.
       // Controls inside this pane are not "some other surface": the grid's
       // helper textarea is exactly where this chord is pressed from.
-      if (hasOpenOverlays()) return
+      if (hasOpenOverlays() || isSudoPasswordControl(e.target)) return
       const active = document.activeElement
       if (isTextEntry(active) && this._paneTarget?.contains(active) !== true) return
       // The editor's surfaces get first refusal through the ONE arbiter
@@ -6019,7 +6027,7 @@ export class TerminalContent extends BasePaneContent {
     this._copyChordKeydown = (e: KeyboardEvent) => {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       if (e.key.toLowerCase() !== 'c') return
-      if (!this._active || !target.isConnected) return
+      if (!this._active || !target.isConnected || isSudoPasswordControl(e.target)) return
       // Somebody else's text control (or an overlay) owns its own copy; the
       // grid's input element is not somebody else's — it is this pane's, and
       // it is exactly where this chord is pressed from.
@@ -6370,6 +6378,7 @@ export class TerminalContent extends BasePaneContent {
    * session id that will never paint again.
    */
   private _detachSessionWiring(): void {
+    this.sudoCard?.cancel()
     this.env?.detach()
     this.env = null
     this._lifecycleUnsub?.()
@@ -11919,7 +11928,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   dispose(reason?: 'end-session'): void {
-    this.sudoCard?.close()
+    this.sudoCard?.cancel()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
     this._typedSSHOpening?.abort()
@@ -12895,22 +12904,27 @@ export class TerminalContent extends BasePaneContent {
    *  wait transfers to the block here, keyed by the submit token the
    *  attempt echoes. */
   showSudoPassword: SudoPasswordTarget['showSudoPassword'] = (prompt, send) => {
-    this.sudoCard?.close()
+    this.sudoCard?.cancel()
     let unmount: (() => void) | undefined
+    const close = () => {
+      unmount?.()
+      unmount = undefined
+      if (this.sudoCard === card) this.sudoCard = undefined
+    }
     const card = {
       attemptId: prompt.attemptId,
       mount: (host: HTMLElement) => {
         unmount ??= mountSudoPasswordCard(host, prompt, send)
       },
-      close: () => {
-        unmount?.()
-        if (this.sudoCard === card) this.sudoCard = undefined
+      cancel: () => {
+        close()
+        void send({ requestId: prompt.requestId, outcome: 'cancel' }).catch(() => {})
       },
     }
     this.sudoCard = card
     const block = this.scrollback?.blockManager.blockForAttempt(prompt.attemptId)
     if (block?.status === 'running') card.mount(block.el)
-    return card.close
+    return close
   }
 
   private _openAuthenticatedBlock(attempt: ExecutionAttempt): void {

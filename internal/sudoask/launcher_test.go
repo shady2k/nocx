@@ -18,7 +18,7 @@ func TestLauncherReleasesOnlyTheAuthorizedArgumentsOnce(t *testing.T) {
 		Attempt: "attempt-1", Responder: "conn-A",
 		Host: "local", Account: "alice", Command: "sudo printf '%s' 'a b'",
 		Arguments: []string{"printf", "%s", "a b"},
-		AuthorizeLaunch: func(pid int) bool {
+		AuthorizeLaunch: func(pid int, _ <-chan struct{}) bool {
 			return pid == os.Getpid() && authorized.Load()
 		},
 	})

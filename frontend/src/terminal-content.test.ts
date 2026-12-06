@@ -29083,3 +29083,75 @@ describe('a slow content store never holds a running command (nocx-oalo1.6.17)',
     }
   })
 })
+
+describe('the sudo password card owns its input', () => {
+  it('keeps keys in the card inside a selected block and revokes on disposal', async () => {
+    const client = makeClient()
+    const { content, ed, tab, view, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const lifecycle = lifecycleHandler(client, session.sessionId)
+      lifecycle({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      lifecycle({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-sudo', state: 'open', origin: 'shell', command: 'sudo id -u' },
+      })
+      const send = vi.fn().mockResolvedValue({})
+      content.showSudoPassword(
+        {
+          sessionId: session.sessionId,
+          attemptId: 'att-sudo',
+          requestId: 'sudo-request',
+          account: 'tester',
+          host: 'localhost',
+          command: 'sudo id -u',
+        },
+        send,
+      )
+      const block = tab.pane.querySelector<HTMLElement>('.cmd-block')!
+      const scrollback = scrollbackFor(content)
+      const field = block.querySelector<HTMLInputElement>('input[type="password"]')!
+      field.click()
+      expect(scrollback.selectedBlockId).toBeNull()
+      scrollback.blockManager.selectBlock(block)
+      expect(scrollback.selectedBlockId).not.toBeNull()
+      expect(field.closest('[data-block-control]')).not.toBeNull()
+      expect(block.querySelector('form')?.textContent).toContain('sudo id -u')
+
+      ed.show()
+      const before = view.state.doc.toString()
+      const target = ed.isVisible
+      field.focus()
+      session.intent.mockClear()
+      for (const init of [
+        { key: 'x' },
+        { key: 'Enter', ctrlKey: true },
+        { key: 'Enter', metaKey: true },
+      ]) {
+        expect(
+          field.dispatchEvent(
+            new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }),
+          ),
+        ).toBe(true)
+      }
+      expect(document.activeElement).toBe(field)
+      expect(view.state.doc.toString()).toBe(before)
+      expect(ed.isVisible).toBe(target)
+      expect(session.intent).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+
+      content.dispose()
+      expect(send).toHaveBeenCalledExactlyOnceWith({ requestId: 'sudo-request', outcome: 'cancel' })
+    } finally {
+      teardown()
+    }
+  })
+})

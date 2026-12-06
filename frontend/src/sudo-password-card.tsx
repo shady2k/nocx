@@ -3,9 +3,16 @@ import { render } from 'solid-js/web'
 import type { Dispatcher } from './dispatcher'
 import type { SessionSudoPasswordRequested } from './generated/session.sudoPasswordRequested'
 import type { SessionSudoPasswordClosed } from './generated/session.sudoPasswordClosed'
+import type { SessionSudoPasswordResolved } from './generated/session.sudoPasswordResolved'
 import type { SessionSudoPasswordResolvedParams } from './generated/session.sudoPasswordResolved.params'
 import { t } from './i18n/locale-model'
-import { Button, Stack, TextField } from './ui'
+import { ActionGroup, Button, FactList, Stack, TextField } from './ui'
+
+export function isSudoPasswordControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element && target.closest('[data-block-control="sudo-password"]') !== null
+  )
+}
 
 type SendAnswer = (answer: SessionSudoPasswordResolvedParams) => Promise<unknown>
 
@@ -15,6 +22,7 @@ export function mountSudoPasswordCard(
   send: SendAnswer,
 ): () => void {
   const card = document.createElement('div')
+  card.dataset.blockControl = 'sudo-password'
   host.append(card)
   const unmount = render(() => <SudoPasswordCard prompt={prompt} send={send} />, card)
   return () => {
@@ -26,7 +34,7 @@ export function mountSudoPasswordCard(
 function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: SendAnswer }) {
   const [password, setPassword] = createSignal('')
   const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
+  const [error, setError] = createSignal<string>()
   let mounted = true
   onCleanup(() => {
     mounted = false
@@ -36,7 +44,7 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
   async function answer(submit: boolean): Promise<void> {
     if (busy() || (submit && !password())) return
     setBusy(true)
-    setError('')
+    setError(undefined)
     const requestId = props.prompt.requestId
     const pending = submit
       ? props.send({ requestId, outcome: 'submit', password: password() })
@@ -59,12 +67,18 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
         event.preventDefault()
         void answer(true)
       }}
-      onKeyDown={(event) => event.stopPropagation()}
+      on:keydown={(event) => event.stopPropagation()}
     >
       <Stack>
-        <strong>
-          {props.prompt.account}@{props.prompt.host}
-        </strong>
+        <FactList
+          facts={[
+            {
+              name: t('assistant.sudo.account', 'Local account'),
+              value: `${props.prompt.account}@${props.prompt.host}`,
+            },
+            { name: t('assistant.sudo.command', 'Command'), value: props.prompt.command },
+          ]}
+        />
         <TextField
           label={t('assistant.sudo.prompt', 'Sudo password')}
           type="password"
@@ -73,7 +87,7 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
           error={error()}
           onInput={setPassword}
         />
-        <div>
+        <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
           <Button
             type="submit"
             variant="primary"
@@ -93,7 +107,7 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
           >
             {t('assistant.sudo.cancel', 'Cancel')}
           </Button>
-        </div>
+        </ActionGroup>
       </Stack>
     </form>
   )
@@ -108,7 +122,8 @@ export function mountSudoPasswordRequests(
   findTarget: (sessionId: string) => SudoPasswordTarget | null,
 ): void {
   const active = new Map<string, () => void>()
-  const send: SendAnswer = (answer) => dispatcher.call('session.sudoPasswordResolved', answer)
+  const send: SendAnswer = (answer) =>
+    dispatcher.call<SessionSudoPasswordResolved>('session.sudoPasswordResolved', answer)
   dispatcher.subscribe('session.sudoPasswordRequested', (params) => {
     const prompt = params as SessionSudoPasswordRequested
     if (active.has(prompt.requestId)) return

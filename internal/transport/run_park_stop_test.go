@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/coordinator"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // Park a real broker request for a known lifecycle attempt, on the same
@@ -663,6 +666,79 @@ func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
 				t.Fatalf("second answer = %v, want ErrRunNotWaiting", err)
 			}
 			s.recorder.assertNoStopDelivery(t)
+		})
+	}
+}
+
+func TestRequestRunWaitSettlesParkedSudoTicket(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		decision  assistant.RunDecision
+		cancelled bool
+		reason    sudoask.Reason
+	}{
+		{name: "stop", decision: assistant.RunStop, reason: sudoask.ReasonStopped},
+		{name: "finish", decision: assistant.RunKeepWaiting, reason: sudoask.ReasonDone},
+		{name: "card cancelled", decision: assistant.RunKeepWaiting, cancelled: true, reason: sudoask.ReasonCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newHeldStopStand(t)
+			s.establish(t)
+			s.submit(t, 5, "sudo id -u")
+			attempt := lifecycle.AttemptID(s.appAttemptID)
+			ws, lease, requestID := newParkedStop(t, s, attempt)
+
+			dir, err := os.MkdirTemp("", "nocx-sa")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			broker, err := sudoask.New(sudoask.Config{
+				Dir: dir, Exe: exe, UID: coordinator.SelfUID(),
+				Peers: coordinator.SystemPeerCredentials{}, Presenter: sudoPasswordPresenter{server: ws},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws.sudoPasswordBroker = broker
+			ticket, err := broker.Open(sudoask.Plan{Attempt: string(attempt), Responder: "renderer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ticket.Close()
+			lease.sudoTicket = ticket
+
+			if tc.cancelled {
+				broker.Revoke(string(attempt), sudoask.ReasonCancelled)
+			}
+			if tc.decision == assistant.RunKeepWaiting {
+				request := ws.broker.pending[requestID]
+				for conn := range request.recipients {
+					answer := mustMarshal(map[string]string{"requestId": requestID})
+					if rpcErr := ws.broker.Resolve(request.kind.ResolveMethod, answer, conn); rpcErr.Code != 0 {
+						t.Fatalf("renderer completion refused: %v", rpcErr)
+					}
+				}
+			}
+			ctx := assistant.WithRunWaitSession(t.Context(), s.sid)
+			_, err = ws.RequestRunWait(ctx, requestID, tc.decision)
+			switch {
+			case tc.cancelled:
+				if err == nil || err.Error() != "sudo_password_cancelled" {
+					t.Fatalf("cancelled card returned %v", err)
+				}
+			case tc.decision == assistant.RunKeepWaiting:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if reason := ticket.Outcome().Reason; reason != tc.reason {
+				t.Errorf("ticket reason = %q, want %q", reason, tc.reason)
+			}
 		})
 	}
 }

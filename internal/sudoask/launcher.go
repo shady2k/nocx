@@ -62,7 +62,7 @@ type launchPeer interface {
 
 type launchPlan struct {
 	arguments []string
-	authorize func(int) bool
+	authorize func(int, <-chan struct{}) bool
 }
 
 func prepareLaunch(plan Plan, peers PeerCredentials) (*launchPlan, error) {
@@ -93,7 +93,7 @@ func (b *Broker) sendLaunch(t *Ticket, conn *net.UnixConn) {
 		return
 	}
 	pid, err := peer.PeerPID(conn)
-	if err != nil || pid <= 0 || !t.launch.authorize(pid) {
+	if err != nil || pid <= 0 || !t.launch.authorize(pid, t.Done()) {
 		return
 	}
 	b.mu.Lock()

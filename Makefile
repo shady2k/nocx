@@ -606,7 +606,7 @@ ci-full: ci-os-split ci-local-ssh-split ci ci-mac ci-backend ci-linux ci-fronten
 # descriptor's dev:ino, which only a unix kernel numbers — identity_unix.go,
 # and identity_other.go answering emptiness rather than an identity. ci-os-split
 # noticed it, as it noticed internal/git above.
-OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper internal/apicoll internal/app internal/contentkey \
+OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper cmd/nocx-server internal/apicoll internal/app internal/contentkey \
                internal/coordinator internal/desktopdialog internal/desktopidentity \
                internal/filesystem/local internal/filesystem/hostsvc internal/fsatomic \
                internal/git \
@@ -614,7 +614,7 @@ OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper internal/
                internal/helper/session internal/lifecyclechannel \
                internal/loginshell internal/nativeports internal/procwatch \
                internal/pty internal/reveal internal/ssh internal/ssh/mux \
-               internal/storage internal/update internal/vault/system \
+               internal/storage internal/sudoask internal/transport internal/update internal/vault/system \
                internal/peerpin internal/monoclock internal/emulator/ghostty/ghosttytest \
                internal/harness internal/harness/harnesstest internal/wakesource internal/helper/notices
 # One list owns both partitions; a second hand-kept regex can silently leave a

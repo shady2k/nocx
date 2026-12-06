@@ -514,6 +514,7 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 			ClampedFrom: clampedFrom(clamped, asked),
 		}
 	}
+	defer s.revokeSudo(p.lease.boundAttempt(), sudoask.ReasonDone)
 	if err != nil {
 		// Same race as in RequestRun: a park recorded in the instant a bound
 		// fired leaves a pending request nobody would withdraw.
@@ -522,6 +523,9 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 		return nil, fmt.Errorf("run: %w", err)
 	}
 	s.broker.unregisterRunLease(p.lease)
+	if p.lease.sudoCancelled() {
+		return nil, errors.New("sudo_password_cancelled")
+	}
 	return withLeaseBounds(body, cfg, asked, clamped), nil
 }
 

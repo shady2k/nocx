@@ -887,6 +887,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"agent":"claude","enabled":false}`),
 			[]byte(`{"agent":"claude","enabled":true}`),
 		},
+		"session.sudoPasswordResolved": {
+			[]byte(`{"requestId":"aaaaaaaaaaaaaaaaaaaaaaaaaa","outcome":"cancel"}`),
+			[]byte(`{"requestId":"aaaaaaaaaaaaaaaaaaaaaaaaaa","outcome":"submit","password":"fixture"}`),
+		},
 		"agent.rules.delete": {
 			[]byte(`{"agent":"claude"}`),
 		},

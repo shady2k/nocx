@@ -1,4 +1,4 @@
-//go:build !linux || !nocx_sudo_acceptance || release
+//go:build !linux || (!nocx_sudo_acceptance && !release)
 
 package main
 

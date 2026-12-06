@@ -3161,7 +3161,7 @@ func (a *App) Start(ctx context.Context) error {
 		a.installLocalHelper(ctx, home)
 		if a.sudoAcceptance {
 			if err := a.startSudoAcceptance(); err != nil {
-				return err
+				log.From(ctx).Warn("local sudo password entry is unavailable", "error", err)
 			}
 		}
 		cleanup := &helperUpdateCleanup{home: home, rec: a.sessionReconciler, store: a.helperUpdateJournal}

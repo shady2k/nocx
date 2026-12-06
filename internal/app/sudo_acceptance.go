@@ -1,7 +1,7 @@
 package app
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"runtime"
 
@@ -9,7 +9,7 @@ import (
 	"github.com/shady2k/nocx/internal/sudoask"
 )
 
-// WithSudoAcceptance enables only the opt-in, local Linux acceptance backend.
+// WithSudoAcceptance allows the backend to offer protected local sudo.
 func WithSudoAcceptance(enabled bool) Option {
 	return func(o *optionSet) { o.sudoAcceptance = enabled }
 }
@@ -17,7 +17,7 @@ func WithSudoAcceptance(enabled bool) Option {
 func (a *App) startSudoAcceptance() error {
 	exe := a.localHelper.installedHelperBinary()
 	if runtime.GOOS != "linux" || coord.SelfUID() == 0 || exe == "" {
-		return fmt.Errorf("sudo acceptance requires a non-root Linux account and the installed helper")
+		return errors.New("local sudo requires a non-root Linux account and the installed helper")
 	}
 	dir, err := os.MkdirTemp("", "nocx-sudo-")
 	if err != nil {

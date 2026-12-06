@@ -73,7 +73,7 @@ type Plan struct {
 	// empty slice creates an askpass-only ticket for a caller that already
 	// owns the launch. A protected terminal submission sets both fields.
 	Arguments       []string
-	AuthorizeLaunch func(pid int) bool
+	AuthorizeLaunch func(pid int, revoked <-chan struct{}) bool
 	ObservePrompt   func(waiting bool)
 }
 

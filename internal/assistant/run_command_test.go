@@ -113,6 +113,19 @@ func TestAnInteractiveSudoIsRefusedBeforeTheQuestionAndBeforeTheRenderer(t *test
 	}
 }
 
+func TestLocalSudoNamesAnUnavailablePasswordSurface(t *testing.T) {
+	renderer := &recordingRunner{}
+	k, q := kernelForCommand(t, askEveryTimeMatrix(), &fakeLedger{}, renderer)
+	out, err := k.Invoke(t.Context(), "session.run", "call-1", `{"command":"sudo id -u"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "protected password entry is unavailable for this session.") ||
+		len(q.asked) != 0 || len(renderer.runCalls()) != 0 {
+		t.Fatal("unavailable password entry must be explained before approval or terminal submission")
+	}
+}
+
 // THE PAIRED SUCCESS, which the refusal's existence is worthless without: the
 // non-interactive form still reaches the terminal, unchanged, once the person
 // has answered — so the rule refuses a shape, not a tool.

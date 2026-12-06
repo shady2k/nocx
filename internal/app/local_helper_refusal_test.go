@@ -384,7 +384,7 @@ func TestAPaneRefusesWhenNothingInstalledThisMachinesHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	a, err := newTestApp(t) // the default: no local helper install at all
+	a, err := newTestApp(t, WithSudoAcceptance(true)) // no local helper artifact source
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -392,6 +392,10 @@ func TestAPaneRefusesWhenNothingInstalledThisMachinesHelper(t *testing.T) {
 		t.Fatalf("Start: %v", startErr)
 	}
 	defer a.Shutdown(context.Background())
+
+	if a.sudoTicketDir != "" {
+		t.Fatal("the backend enabled sudo password entry without an installed local helper")
+	}
 
 	got := openOnThisMachine(t, a)
 	if got.reason != "install" {

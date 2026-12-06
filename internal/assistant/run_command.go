@@ -236,6 +236,9 @@ func (u unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
 		if wired && policy.SupportsLocalSudo(u.sessionID, command) {
 			return Allow{}
 		}
+		if argv, _ := LocalSudoArguments(command); len(argv) != 0 {
+			reason = "sudo stops at a password prompt, and protected password entry is unavailable for this session."
+		}
 	}
 	return Deny{Reason: refusalResult(decl.Name, RefusedByFloor, "", reason) + unsupportedInteractionAdvice}
 }

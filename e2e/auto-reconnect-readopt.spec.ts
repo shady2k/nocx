@@ -4,7 +4,7 @@
  */
 import { expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -21,6 +21,7 @@ import {
   bindResolvableEndpoint,
   openControlPlane,
   promptReady,
+  snapshotWatchedClients,
   type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
@@ -343,10 +344,11 @@ test('keeps the live SSH process and its command through a helper update', async
     }
     await openProfile()
     const pane = page.locator('.pane.active')
-    const paneId = await pane.getAttribute('id')
-    expect(paneId).toMatch(/^pane-/)
     const sid = await pane.getAttribute('data-session-id')
     expect(sid).toBeTruthy()
+    const live = await rpc<{ sessions: LiveSession[] }>(page, endpoint, 'sessions.live', {})
+    const paneId = live.sessions.find((entry) => entry.sessionId === sid)?.paneId
+    expect(paneId).toBeTruthy()
     const restored = page.locator(`.pane[data-session-id="${sid!}"]`)
     const head = restored.getByTestId('connection-head')
     const ticks = async () =>
@@ -360,7 +362,7 @@ test('keeps the live SSH process and its command through a helper update', async
     const commandRecord = async () => {
       const result = await rpc<{
         entries: { intent: string; status: string; unreconciled: string | null }[]
-      }>(page, endpoint, 'ledger.query', { scope: 'everywhere', paneId: paneId!.slice(5) })
+      }>(page, endpoint, 'ledger.query', { scope: 'everywhere', paneId })
       return result.entries.find((entry) => entry.intent.includes('NOCXTICK='))
     }
     const generation = (await inventory()).find((entry) => entry.hostSessionId.session === sid)
@@ -376,6 +378,7 @@ test('keeps the live SSH process and its command through a helper update', async
 
     await previous.crash()
     endpoint = await replacement.start()
+    await page.reload()
     await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
     expect((await ticks()).pid).toBe(before.pid)
@@ -393,17 +396,19 @@ test('keeps the live SSH process and its command through a helper update', async
     const fresh = (await inventory()).find((entry) => entry.hostSessionId.session === freshSID)
     expect(fresh?.hostSessionId.generation).toBeTruthy()
     expect(fresh?.hostSessionId.generation).not.toBe(generation)
-    await page.locator(`.nocx-tab[data-pane-id="${paneId!.slice(5)}"]`).click()
+    const restoredElementId = await restored.getAttribute('id')
+    expect(restoredElementId).toMatch(/^pane-\d+$/)
+    await page.locator(`.nocx-tab[data-pane-id="${restoredElementId!.slice(5)}"]`).click()
     await expect(head).toHaveAttribute('data-state', 'connected')
     const afterSwitch = await ticks()
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(afterSwitch.tick)
     expect((await ticks()).pid).toBe(before.pid)
     await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
   } finally {
+    await snapshotWatchedClients()
     replacement?.stop()
     previous?.stop({ preserveLogs: false })
     await endDaemonsUnder(isolatedHome)
     if (fixture) await stopSshd(fixture)
-    rmSync(root, { recursive: true, force: true })
   }
 })

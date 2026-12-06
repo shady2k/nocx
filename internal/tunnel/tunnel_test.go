@@ -24,17 +24,20 @@ import (
 // ---------------------------------------------------------------------------
 
 type fakeConn struct {
-	mu       sync.Mutex
-	refs     int
-	leases   []*fakeLease
-	dialFn   func(addr string) (net.Conn, error)
-	listenFn func(addr string) (net.Listener, error)
+	mu     sync.Mutex
+	refs   int
+	leases []*fakeLease
+	// connectionID is what the leases this connection hands out report as
+	// their identity — the value a pinned forward is checked against.
+	connectionID string
+	dialFn       func(addr string) (net.Conn, error)
+	listenFn     func(addr string) (net.Listener, error)
 }
 
 func (fc *fakeConn) acquire() *fakeLease {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
-	fl := &fakeLease{conn: fc, done: make(chan struct{}), closed: make(chan struct{})}
+	fl := &fakeLease{conn: fc, connectionID: fc.connectionID, done: make(chan struct{}), closed: make(chan struct{})}
 	fc.leases = append(fc.leases, fl)
 	fc.refs++
 	return fl
@@ -148,6 +151,23 @@ type fakeConnector struct {
 	calls    int
 	dialFn   func(addr string) (net.Conn, error)
 	listenFn func(addr string) (net.Listener, error)
+	// connectionID names the connection every lease this connector hands out
+	// reports — the identity a pinned forward is checked against. Empty means
+	// the fakeLease default.
+	connectionID string
+}
+
+// setConnectionID names the connection this stand's leases report. A test that
+// pins a forward sets the OTHER id to prove the open is refused.
+func (fc *fakeConnector) setConnectionID(id string) {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	fc.connectionID = id
+	for _, c := range fc.conns {
+		c.mu.Lock()
+		c.connectionID = id
+		c.mu.Unlock()
+	}
 }
 
 var _ tunnel.Connector = (*fakeConnector)(nil)
@@ -172,6 +192,7 @@ func (fc *fakeConnector) TunnelConn(_ context.Context, host string, _ ...ssh.Con
 		c = &fakeConn{dialFn: fc.dialFn, listenFn: fc.listenFn}
 		fc.conns[host] = c
 	}
+	c.connectionID = fc.connectionID
 	return c.acquire(), nil
 }
 
@@ -1095,4 +1116,71 @@ func TestRemote_TwoTunnelsShareConnection_OneStopDoesNotKillTheOther(t *testing.
 	}
 	roundTrip(t, tunB, "B still forwards after A stopped")
 	tunB.Stop()
+}
+
+// TestStart_PinnedToAnotherConnectionIsRefused pins the rule the review asked
+// for (nocx-oalo1.21, ALX-3042): a forward opened for a tab names the
+// connection that tab rides, and when the saved profile now resolves to
+// another one the open is refused BEFORE anything is bound. A panel that stayed
+// on host A must not raise a tunnel on host B just because the profile moved.
+func TestStart_PinnedToAnotherConnectionIsRefused(t *testing.T) {
+	const pinned = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	fc := newFakeConnector()
+	fc.setConnectionID(other)
+
+	// A port nobody holds, so a bind that should not happen is observable.
+	probe, probeErr := net.Listen("tcp", "127.0.0.1:0")
+	if probeErr != nil {
+		t.Fatalf("probe listen: %v", probeErr)
+	}
+	probeAddr, isTCP := probe.Addr().(*net.TCPAddr)
+	if !isTCP {
+		t.Fatalf("probe listener address %v is not TCP", probe.Addr())
+	}
+	port := probeAddr.Port
+	_ = probe.Close()
+
+	tun, err := tunnel.New(tunnel.Spec{
+		Direction:       tunnel.DirectionLocal,
+		Bind:            tunnel.Bind{Host: "127.0.0.1", Port: port},
+		Destination:     "127.0.0.1:1",
+		PinConnectionID: pinned,
+	}, fc)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if startErr := tun.Start(context.Background(), "example.test"); !errors.Is(startErr, tunnel.ErrConnectionMismatch) {
+		t.Fatalf("Start = %v, want ErrConnectionMismatch", startErr)
+	}
+	// Nothing was bound: the port is still free.
+	again, rebindErr := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if rebindErr != nil {
+		t.Fatalf("a refused open left the listener bound: %v", rebindErr)
+	}
+	_ = again.Close()
+	// And the lease it did acquire was released, not leaked.
+	if got := fc.conn("example.test").refCount(); got != 0 {
+		t.Fatalf("refcount after a refused open = %d, want 0", got)
+	}
+
+	// The same open on the tab's own connection works.
+	fc.setConnectionID(pinned)
+	ok, err := tunnel.New(tunnel.Spec{
+		Direction:       tunnel.DirectionLocal,
+		Bind:            tunnel.Bind{Host: "127.0.0.1", Port: port},
+		Destination:     "127.0.0.1:1",
+		PinConnectionID: pinned,
+	}, fc)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if startErr := ok.Start(context.Background(), "example.test"); startErr != nil {
+		t.Fatalf("Start with the matching pin: %v", startErr)
+	}
+	t.Cleanup(ok.Stop)
+	if ok.ConnectionID != pinned {
+		t.Fatalf("connectionId = %q, want the pinned %q", ok.ConnectionID, pinned)
+	}
 }

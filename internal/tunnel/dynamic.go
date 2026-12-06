@@ -50,11 +50,11 @@ type dynamic struct {
 	fl   *forwardLifecycle
 }
 
-func newDynamic(bind Bind, conn Connector) *dynamic {
+func newDynamic(bind Bind, conn Connector, pin string) *dynamic {
 	return &dynamic{
 		conn: conn,
 		bind: bind,
-		fl:   newForwardLifecycle(),
+		fl:   newForwardLifecycle(pin),
 	}
 }
 
@@ -62,9 +62,9 @@ func newDynamic(bind Bind, conn Connector) *dynamic {
 // SOCKS listener, publish, and serve. Same trap order as -L (bind before
 // reporting, no pre-check, port 0 reported from the listener).
 func (d *dynamic) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
-	lease, err := d.conn.TunnelConn(ctx, host, opts...)
+	lease, err := acquireLease(ctx, d.fl, d.conn, host, opts)
 	if err != nil {
-		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", err
 	}
 
 	addr := net.JoinHostPort(d.bind.Host, strconv.Itoa(d.bind.Port))

@@ -65,7 +65,16 @@ type Spec struct {
 	Bind        Bind   // requested bind; Port 0 allocates (resolved at start)
 	Destination string // "host:port"; empty for dynamic
 	Scope       string // owning tab id or profile id (spec §7 scope/owner)
-	Provenance  Provenance
+	// PinConnectionID is the connection the caller REQUIRES this forward to
+	// ride — AD-4's key id, the one the caller's tab lives on. When it is set
+	// and the destination resolves to another connection, Start refuses before
+	// the listener is bound and nothing is forwarded: a panel that names its
+	// own connection must not open a tunnel on a different one just because
+	// the saved profile moved (nocx-oalo1.21, review). Empty means the caller
+	// names none — a forward opened from the palette, which has no tab and no
+	// connection of its own.
+	PinConnectionID string
+	Provenance      Provenance
 }
 
 // State is the lifecycle state of a tunnel.
@@ -162,6 +171,9 @@ type Tunnel struct {
 	// before the tunnel reports running.
 	ConnectionID string
 
+	// pin is Spec.PinConnectionID, kept where Start can enforce it.
+	pin string
+
 	conn Connector
 
 	mu         sync.Mutex
@@ -213,6 +225,7 @@ func New(spec Spec, conn Connector) (*Tunnel, error) {
 		Destination: spec.Destination,
 		Scope:       spec.Scope,
 		Provenance:  spec.Provenance,
+		pin:         spec.PinConnectionID,
 		conn:        conn,
 		state:       StateStarting,
 		done:        make(chan struct{}),
@@ -259,7 +272,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 		t.mu.Unlock()
 		return fmt.Errorf("tunnel %s: already started (state %s)", t.ID, t.state)
 	}
-	impl, err := strategyFor(t.Direction, t.Bind, t.Destination, t.conn)
+	impl, err := strategyFor(t.Direction, t.Bind, t.Destination, t.conn, t.pin)
 	if err != nil {
 		t.state = StateStopped
 		t.stopReason = StopReasonError
@@ -388,14 +401,14 @@ func (t *Tunnel) Caveat() string {
 // strategyFor picks the strategy behind the AD-8 interface. This is the only
 // place a direction maps to an implementation; the strategies themselves
 // never switch on direction.
-func strategyFor(dir Direction, bind Bind, dest string, conn Connector) (strategy, error) {
+func strategyFor(dir Direction, bind Bind, dest string, conn Connector, pin string) (strategy, error) {
 	switch dir {
 	case DirectionLocal:
-		return newLocal(bind, dest, conn), nil
+		return newLocal(bind, dest, conn, pin), nil
 	case DirectionRemote:
-		return newRemote(bind, dest, conn), nil
+		return newRemote(bind, dest, conn, pin), nil
 	case DirectionDynamic:
-		return newDynamic(bind, conn), nil
+		return newDynamic(bind, conn, pin), nil
 	default:
 		return nil, fmt.Errorf("tunnel: unknown direction %q", dir)
 	}

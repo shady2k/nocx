@@ -329,6 +329,14 @@ func validateTunnelOpenRaw(raw json.RawMessage) string {
 	if utf8.RuneCountInString(p.Scope) > maxIDRunes {
 		return fmt.Sprintf("scope exceeds %d characters", maxIDRunes)
 	}
+	// A pin, when named, is a connection key id — the same 32-hex shape
+	// tunnel.list is asked by. Absent is legal: a palette forward has no tab
+	// and no connection of its own to be pinned to.
+	if p.ConnectionID != "" {
+		if msg := validateSessionIDShape(p.ConnectionID); msg != "" {
+			return "connectionId " + msg
+		}
+	}
 	return ""
 }
 

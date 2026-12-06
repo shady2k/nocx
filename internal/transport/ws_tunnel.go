@@ -78,6 +78,14 @@ type tunnelOpenParams struct {
 	Destination string `json:"destination"`
 	// Scope is the owner label the renderer attaches (pane or session id).
 	Scope string `json:"scope,omitempty"`
+	// ConnectionID pins the forward to the LIVE SSH connection the caller
+	// lives on — the same key id `pane.connection` publishes. When it is set
+	// and the profile now resolves to another connection (its address was
+	// edited while the tab stayed open), the open is refused instead of
+	// creating a tunnel somewhere the caller is not looking (nocx-oalo1.21,
+	// review). Absent means the caller names none: the palette opens a forward
+	// for a saved connection and has no tab of its own.
+	ConnectionID string `json:"connectionId,omitempty"`
 }
 
 // tunnelStopParams is the payload of the "tunnel.stop" RPC call: the id from
@@ -212,11 +220,12 @@ func (h tunnelHandlers) handleTunnelOpen(ctx context.Context, wconn *wsConn, r R
 	}
 
 	t, err := tunnel.New(tunnel.Spec{
-		Direction:   tunnel.DirectionLocal,
-		Bind:        tunnel.Bind{Host: params.Host, Port: params.Port},
-		Destination: params.Destination,
-		Scope:       params.Scope,
-		Provenance:  tunnel.ProvenanceManual,
+		Direction:       tunnel.DirectionLocal,
+		Bind:            tunnel.Bind{Host: params.Host, Port: params.Port},
+		Destination:     params.Destination,
+		Scope:           params.Scope,
+		PinConnectionID: params.ConnectionID,
+		Provenance:      tunnel.ProvenanceManual,
 	}, h.connector)
 	if err != nil {
 		_ = r.TryError(req.ID, tunnelOpenError(err))

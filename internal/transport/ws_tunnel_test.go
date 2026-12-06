@@ -557,3 +557,50 @@ func TestTunnelList_DTOConformsToContract(t *testing.T) {
 		validateJSON(t, schema, mustMarshal(tunnelListResult{Forwards: forwards}), "tunnel list result")
 	}
 }
+
+// TestTunnelOpen_PinnedToAnotherConnectionIsRefused is the wire half of the
+// review's second path (nocx-oalo1.21, ALX-3042): the panel names the
+// connection it lives on, and an open whose profile now resolves elsewhere is
+// refused with a sentence a person can act on — never a tunnel on a connection
+// the caller is not looking at. Nothing is tracked for it either, so no read
+// can find it later.
+func TestTunnelOpen_PinnedToAnotherConnectionIsRefused(t *testing.T) {
+	h := newTunnelHarness(t, nil)
+	defer h.stop()
+	target := startEchoTarget(t)
+
+	conn := connectWS(t, h.ws)
+	defer func() { _ = conn.Close() }()
+
+	elsewhere := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	_, err := openTunnel(t, conn, map[string]any{
+		"profileId":    "ssh:p1:1",
+		"destination":  target,
+		"connectionId": elsewhere,
+	})
+	if err == nil {
+		t.Fatal("tunnel.open pinned to another connection succeeded, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "different connection") {
+		t.Fatalf("refusal = %q, want the mismatch sentence the panel shows", err)
+	}
+
+	// The refused open left nothing behind — not even a stopped record.
+	reply := vaultCall(t, conn, "tunnel.list", map[string]any{"connectionId": elsewhere}, 2)
+	if reply.Error != nil || string(reply.Result) != `{"forwards":[]}` {
+		t.Fatalf("ledger after a refused pinned open: %+v, %s", reply.Error, reply.Result)
+	}
+
+	// The same open on the connection this tab rides is accepted and names it.
+	rec, err := openTunnel(t, conn, map[string]any{
+		"profileId":    "ssh:p1:1",
+		"destination":  target,
+		"connectionId": testConnectionID,
+	})
+	if err != nil {
+		t.Fatalf("tunnel.open with the matching pin: %v", err)
+	}
+	if rec.ConnectionID != testConnectionID {
+		t.Fatalf("connectionId = %q, want %q", rec.ConnectionID, testConnectionID)
+	}
+}

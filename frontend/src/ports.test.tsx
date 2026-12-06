@@ -217,7 +217,7 @@ describe('PortsPanel — detected rows', () => {
     // The row's one action: the destination dials the REMOTE host for a
     // wildcard bind, with the same numeric port.
     await waitFor(() =>
-      expect(openForward).toHaveBeenCalledWith('ssh:p1:1', 'host.example:6768', 6768),
+      expect(openForward).toHaveBeenCalledWith(CONNECTION, 'ssh:p1:1', 'host.example:6768', 6768),
     )
     // The SAME row now shows the usable local address and its action is
     // Stop — one port, one row (W2). The old behavior left this row
@@ -262,10 +262,10 @@ describe('PortsPanel — detected rows', () => {
     fireEvent.click(screen.getByTestId('ports-forward'))
 
     await waitFor(() =>
-      expect(openForward).toHaveBeenCalledWith('ssh:p1:1', 'host.example:6768', 6768),
+      expect(openForward).toHaveBeenCalledWith(CONNECTION, 'ssh:p1:1', 'host.example:6768', 6768),
     )
     await waitFor(() =>
-      expect(openForward).toHaveBeenCalledWith('ssh:p1:1', 'host.example:6768', 0),
+      expect(openForward).toHaveBeenCalledWith(CONNECTION, 'ssh:p1:1', 'host.example:6768', 0),
     )
     await waitFor(() => expect(screen.getByTestId('ports-stop')).toBeTruthy())
     expect(screen.getByText(/127.0.0.1:43210/)).toBeTruthy()
@@ -611,7 +611,7 @@ describe('PortsPanel — forwards', () => {
     // Retry re-opens the forward for the same destination and port.
     fireEvent.click(screen.getByTestId('ports-retry-forward'))
     await waitFor(() =>
-      expect(openForward).toHaveBeenCalledWith('ssh:p1:1', 'host.example:5432', 5432),
+      expect(openForward).toHaveBeenCalledWith(CONNECTION, 'ssh:p1:1', 'host.example:5432', 5432),
     )
   })
 
@@ -650,6 +650,86 @@ describe('PortsPanel — forwards', () => {
     expect(row.textContent).not.toContain('remote refused the channel')
     expect(screen.getByTestId('ports-retry-forward')).toBeTruthy()
     expect(screen.queryByTestId('stopped-row')).toBeNull()
+  })
+
+  it('a Forward raised in the old tab never becomes a row for the connection it landed on (ALX-3042)', async () => {
+    // The reviewer's second path to the same defect. A profile opened on host
+    // A has a forward; its address is changed to B while the tab stays open,
+    // so THIS tab lives on connection A while the profile now resolves to B.
+    // An unpinned backend would create the forward on B and answer with B's
+    // connectionId; the panel must not turn that answer into a row — a row is
+    // a working Stop for a tunnel this tab does not ride.
+    const listForwards = vi.fn((connectionId: string) =>
+      Promise.resolve({
+        forwards:
+          connectionId === CONNECTION
+            ? [runningRecord({ id: 'fwd-a', destination: 'host-a.example:5432' })]
+            : [],
+      }),
+    )
+    const openForward = vi.fn().mockResolvedValue({
+      ...runningRecord({ id: 'fwd-b', destination: 'host-b.example:5432' }),
+      connectionId: OTHER_CONNECTION,
+    })
+    const stopForward = vi.fn()
+    renderPanel(
+      fakeServices({
+        status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(5432)] })),
+        listForwards,
+        openForward,
+        stopForward,
+      }),
+    )
+    await waitFor(() => expect(screen.getByText('host-a.example:5432')).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId('ports-forward'))
+
+    // The request names the connection this panel lives on, never the profile
+    // it shares with the tab that moved.
+    await waitFor(() =>
+      expect(openForward).toHaveBeenCalledWith(CONNECTION, 'ssh:p1:1', 'host.example:5432', 5432),
+    )
+    // The foreign answer is refused out loud, and nothing is recorded: no row
+    // for B's destination, and the Stop on screen is A's own forward only.
+    await waitFor(() =>
+      expect(listingToasts.some((t) => /different connection/.test(t.message))).toBe(true),
+    )
+    expect(screen.queryByText('host-b.example:5432')).toBeNull()
+    expect(screen.getByText('host-a.example:5432')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('ports-stop'))
+    await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-a'))
+    expect(stopForward).not.toHaveBeenCalledWith('fwd-b')
+  })
+
+  it("a refused open says why and records nothing (the backend's pin answers)", async () => {
+    // What the pin makes the normal answer once `tunnel.open` names the
+    // connection: the backend refuses instead of creating the tunnel on the
+    // new address, and the panel shows its sentence rather than a row.
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [] })
+    const openForward = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          'this tab is connected to a different connection than the saved profile now resolves to; reopen the tab to forward through the new address',
+        ),
+      )
+    renderPanel(
+      fakeServices({
+        status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(5432)] })),
+        listForwards,
+        openForward,
+      }),
+    )
+    await waitFor(() => expect(screen.getByText('0.0.0.0:5432')).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId('ports-forward'))
+
+    await waitFor(() =>
+      expect(listingToasts.some((t) => /different connection/.test(t.message))).toBe(true),
+    )
+    // No forwarded row, no Stop: the request failed and the panel says so.
+    expect(screen.queryByTestId('ports-stop')).toBeNull()
+    expect(screen.queryByText('host.example:5432')).toBeNull()
   })
 
   it("shows only its own connection's forwards — one profile, two live connections (ALX-3042)", async () => {
@@ -866,13 +946,16 @@ describe('PortsPanel — forwards', () => {
       .mockRejectedValue(
         new RpcError('helper unavailable', -32602, { reason: 'helper-unavailable' }),
       )
-    const listForwards = vi
-      .fn()
-      .mockResolvedValueOnce({ forwards: [record] })
-      .mockResolvedValue({ forwards: [] })
-    const stopForward = vi
-      .fn()
-      .mockResolvedValue({ ...record, state: 'stopped', stopReason: 'user' })
+    // The ledger is the backend's own record of this connection's forwards,
+    // and it is read whatever the axis says — that is what keeps the row on
+    // screen while the helper is not serving (ALX-1852). A stopping tunnel
+    // leaves the ledger, so the same stand says so once it is stopped.
+    let stopped = false
+    const listForwards = vi.fn(() => Promise.resolve({ forwards: stopped ? [] : [record] }))
+    const stopForward = vi.fn<PortsPanelServices['stopForward']>(() => {
+      stopped = true
+      return Promise.resolve({ ...record, state: 'stopped', stopReason: 'user' })
+    })
     renderPanel(fakeServices({ status, listForwards, stopForward }))
 
     const card = await screen.findByTestId('ports-helper-axis')

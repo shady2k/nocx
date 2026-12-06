@@ -21,12 +21,12 @@ type local struct {
 	fl   *forwardLifecycle
 }
 
-func newLocal(bind Bind, dest string, conn Connector) *local {
+func newLocal(bind Bind, dest string, conn Connector, pin string) *local {
 	return &local{
 		conn: conn,
 		bind: bind,
 		dest: dest,
-		fl:   newForwardLifecycle(),
+		fl:   newForwardLifecycle(pin),
 	}
 }
 
@@ -39,9 +39,9 @@ func newLocal(bind Bind, dest string, conn Connector) *local {
 //  5. The connection lease is taken HERE, before the bind, so a bind failure
 //     releases it instead of leaking a pooled reference.
 func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
-	lease, err := l.conn.TunnelConn(ctx, host, opts...)
+	lease, err := acquireLease(ctx, l.fl, l.conn, host, opts)
 	if err != nil {
-		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", err
 	}
 
 	addr := net.JoinHostPort(l.bind.Host, strconv.Itoa(l.bind.Port))

@@ -30,12 +30,12 @@ type remote struct {
 	fl   *forwardLifecycle
 }
 
-func newRemote(bind Bind, dest string, conn Connector) *remote {
+func newRemote(bind Bind, dest string, conn Connector, pin string) *remote {
 	return &remote{
 		conn: conn,
 		bind: bind,
 		dest: dest,
-		fl:   newForwardLifecycle(),
+		fl:   newForwardLifecycle(pin),
 	}
 }
 
@@ -49,9 +49,9 @@ func newRemote(bind Bind, dest string, conn Connector) *remote {
 // a generic failure: the two refusals are indistinguishable on the wire, so
 // the reason names both and says another bind may work.
 func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
-	lease, err := r.conn.TunnelConn(ctx, host, opts...)
+	lease, err := acquireLease(ctx, r.fl, r.conn, host, opts)
 	if err != nil {
-		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", err
 	}
 
 	addr := net.JoinHostPort(r.bind.Host, strconv.Itoa(r.bind.Port))

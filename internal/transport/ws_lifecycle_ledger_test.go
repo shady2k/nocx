@@ -486,9 +486,14 @@ func TestLifecycleSubmitAttempt_StampsTheAuthorThatSubmitted(t *testing.T) {
 			// One env per case: a domain holds ONE open attempt, so two
 			// submits in one env is a test about prompt readiness rather
 			// than about provenance.
-			e, _, _, h, _, db := newLifecycleLedgerEnv(t, true)
-			got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
-				lifecycleSubmitParamsFrom(string(h.Domain), tc.command, tc.source), 41))
+			e, _, _, h, sid, db := newLifecycleLedgerEnv(t, true)
+			params := lifecycleSubmitParamsFrom(string(h.Domain), tc.command, tc.source)
+			if tc.source == "assistant" {
+				const request = "ledger-author-run"
+				seedFixtureRun(t, e.ws, sid, request)
+				params["requestId"] = request
+			}
+			got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt", params, 41))
 			if row := mustEntry(t, db, got.ID); row.Source != tc.want {
 				t.Fatalf("submit stored source=%q, want %q", row.Source, tc.want)
 			}

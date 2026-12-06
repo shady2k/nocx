@@ -28,6 +28,7 @@ func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) 
 	)
 	_, logger := logtest.New(t)
 	ws := &WSServer{broker: broker, lifecyclePub: s.pub, registry: s.ws.registry, log: logger}
+	ws.RegisterLifecycleLane(s.lane, session.ID(s.sid))
 	lease := ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
 	kind := RequestKind{
 		NotifyMethod:  "test.runRequest",
@@ -44,7 +45,7 @@ func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) 
 		t.Fatalf("RequestParkable = %v, want ErrRequestParked", err)
 	}
 	broker.registerRunLease(requestID, lease)
-	if attempt != "" && !broker.bindRunAttempt(requestID, string(attempt), conn, lease.sid) {
+	if attempt != "" && !bindFixtureRunAttempt(broker, requestID, string(attempt), conn, lease.sid) {
 		t.Fatal("the run request refused its own attempt binding")
 	}
 	ws.parkRun(lease.sid, requestID, kind, lease)
@@ -87,9 +88,19 @@ func TestRequestRunWait_StopWithoutBoundTargetNeverReadsForeground(t *testing.T)
 			}
 
 			ws, lease, requestID := newParkedStop(t, s, bound)
-			_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop)
 			leaseErr := leaseErrorOf(t, err)
-			s.recorder.assertNoStopDelivery(t)
+			// THE ONE STATE THAT MAY WRITE, and it must. A stopped attempt that
+			// is open, started and in front is exactly what an addressed Stop
+			// exists for; every other row here is a Stop with nothing it may
+			// address, and a byte there would land in somebody else's line.
+			if state == "started" {
+				if got := s.recorder.interrupts(); got != 1 {
+					t.Fatalf("interrupts=%d, want exactly one byte for a started attempt", got)
+				}
+			} else {
+				s.recorder.assertNoStopDelivery(t)
+			}
 			if leaseErr.EntryID != string(bound) || lease.boundAttempt() != bound {
 				t.Fatalf("lease error names %q and lease names %q, want %q", leaseErr.EntryID, lease.boundAttempt(), bound)
 			}
@@ -136,7 +147,7 @@ func TestRequestRunWait_AfterTheParkExpiredReportsNotStopped(t *testing.T) {
 			// The person's ceiling expires before the model answers.
 			lease.fire(content.TermTimeout)
 
-			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, decision)
 			leaseErr := leaseErrorOf(t, err)
 			s.recorder.assertNoStopDelivery(t)
 			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
@@ -149,7 +160,7 @@ func TestRequestRunWait_AfterTheParkExpiredReportsNotStopped(t *testing.T) {
 			}
 			// READ ONCE. A second answer about the same id has no verdict left
 			// to carry, and says so without inventing an outcome.
-			if _, err := ws.RequestRunWait(t.Context(), requestID, decision); !errors.Is(err, assistant.ErrRunNotWaiting) {
+			if _, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, decision); !errors.Is(err, assistant.ErrRunNotWaiting) {
 				t.Fatalf("the second answer = %v, want the honest no-wait answer", err)
 			}
 			s.recorder.assertNoStopDelivery(t)
@@ -173,7 +184,7 @@ func TestRequestRunWait_AfterTheParkExpiredReportsExactCompletion(t *testing.T) 
 	lease.fire(content.TermTimeout)
 	s.ingest(t, lifecycleCompleteEvt(s.shellIDFor(1), 0, lifecycleFence(0x41)))
 
-	_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+	_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop)
 	leaseErr := leaseErrorOf(t, err)
 	s.recorder.assertNoStopDelivery(t)
 	if !leaseErr.StopAlreadyEnded || leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundNothingRunning) {
@@ -181,6 +192,124 @@ func TestRequestRunWait_AfterTheParkExpiredReportsExactCompletion(t *testing.T) 
 	}
 	if leaseErr.EntryID != string(original) {
 		t.Fatalf("answer names %q, want %q", leaseErr.EntryID, original)
+	}
+}
+
+// A CONTINUATION STOPS ITS OWN ASK'S COMMAND AND NOBODY ELSE'S (review finding
+// of nocx-koa81). The park registry is one table for the whole server, so a
+// runId learned anywhere would otherwise address a command outside the
+// caller's grant — and with an addressed Stop that means writing Ctrl+C into
+// another session.
+func TestRequestRunWait_RefusesAnotherSessionsPark(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), "another-session"), requestID, assistant.RunStop)
+	if !errors.Is(err, assistant.ErrRunNotWaiting) {
+		t.Fatalf("foreign Stop = %v, want ErrRunNotWaiting", err)
+	}
+	s.recorder.assertNoStopDelivery(t)
+	if _, ok := ws.broker.runAttemptForLease(lease); !ok {
+		t.Fatal("the foreign Stop consumed the park; its own Ask can no longer answer for it")
+	}
+
+	// The park is still there for the session it belongs to, and that answer
+	// is the ordinary Stop verdict rather than the no-wait refusal.
+	if _, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop); errors.Is(err, assistant.ErrRunNotWaiting) {
+		t.Fatalf("the owning Ask was refused its own park: %v", err)
+	}
+}
+
+// A BOUND THAT ENDED THE RUN FIRST FORBIDS THE BYTE (review finding of
+// nocx-koa81). The answer has taken the park out of the registry, but the
+// lease's own ending is what decides whether an interrupt may still be
+// written — the Stop owns the ending or it does not, and nothing in between.
+func TestRequestRunWait_StopClaimedByAnEndingWritesNothing(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	p, expired, ok := ws.parkedRuns.takeAnswer(requestID, session.ID(s.sid))
+	if !ok || p == nil || expired != nil {
+		t.Fatal("the answer did not take the live park")
+	}
+	// The ceiling fires between the answer taking the park and the Stop acting.
+	lease.fire(content.TermTimeout)
+
+	leaseErr := ws.endParkedRun(assistant.WithRunWaitSession(t.Context(), s.sid), p, content.TermAgentDeclined)
+	s.recorder.assertNoStopDelivery(t)
+	if !leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("Stop = %+v, want an unconfirmed ending that wrote nothing", *leaseErr)
+	}
+}
+
+// THE SAME STAND MUST WRITE WHEN THE STOP WINS. Without this control the case
+// above would pass on a server that cannot address an attempt at all — which
+// is exactly how the first version of it proved nothing (review finding of
+// nocx-koa81).
+func TestRequestRunWait_StopThatWinsWritesTheByte(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, _, requestID := newParkedStop(t, s, original)
+	p, expired, ok := ws.parkedRuns.takeAnswer(requestID, session.ID(s.sid))
+	if !ok || p == nil || expired != nil {
+		t.Fatal("the answer did not take the live park")
+	}
+	leaseErr := ws.endParkedRun(assistant.WithRunWaitSession(t.Context(), s.sid), p, content.TermAgentDeclined)
+	if got := s.recorder.interrupts(); got != 1 {
+		t.Fatalf("interrupts=%d, want one byte for the winning Stop", got)
+	}
+	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("Stop = %+v, want an unconfirmed ending", *leaseErr)
+	}
+}
+
+// A BOUND THAT FIRED BEFORE THE PARKED PATH WAS INSTALLED TOOK NOTHING, so the
+// answer that takes the park afterwards owes the cleanup. Without it the
+// broker keeps a bridge to a lease nobody owns (review finding of nocx-koa81).
+func TestRequestRunWait_EndingThatPrecededTheParkStillWithdraws(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	// The window this is about: the ending fires while its parked path is not
+	// installed, so nothing is withdrawn; the path is installed afterwards and
+	// the park stays published with an ending already behind it.
+	lease.setParkedEnd(nil)
+	lease.fire(content.TermTimeout)
+	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
+		return ws.finishParkedRun(requestID, lease, reason)
+	})
+
+	p, expired, ok := ws.parkedRuns.takeAnswer(requestID, session.ID(s.sid))
+	if !ok || p == nil || expired != nil {
+		t.Fatal("the answer did not take the park the ending left behind")
+	}
+	leaseErr := ws.endParkedRun(assistant.WithRunWaitSession(t.Context(), s.sid), p, content.TermAgentDeclined)
+	s.recorder.assertNoStopDelivery(t)
+	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("Stop = %+v, want an unconfirmed ending", *leaseErr)
+	}
+	if _, still := ws.broker.runAttemptForLease(lease); still {
+		t.Fatal("the broker bridge outlived a park an ending had already left behind")
 	}
 }
 
@@ -195,7 +324,7 @@ func TestRunLease_EndingsDoNotReadUnboundForeground(t *testing.T) {
 	for _, end := range []string{"timeout", "resumed timeout", "turn cancellation"} {
 		t.Run(end, func(t *testing.T) {
 			lease := s.ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
-			lease.pinAttempt(original)
+			lease.pinnedAttempt = original
 			lease.submissionDelivered = true
 			run := lease.supervise
 			if end == "resumed timeout" {
@@ -282,7 +411,7 @@ func TestRequestRunWait_AnswerRacingTheExpiryStillReportsNotStopped(t *testing.T
 			}()
 			<-inVerdict
 
-			_, err := ws.RequestRunWait(t.Context(), requestID, decision)
+			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, decision)
 			leaseErr := leaseErrorOf(t, err)
 			s.recorder.assertNoStopDelivery(t)
 			if leaseErr.EntryID != string(original) || leaseErr.StopAlreadyEnded ||
@@ -346,7 +475,7 @@ func TestParkedRun_TurnEndReleasesTheAnswerItOwes(t *testing.T) {
 			s.recorder.assertNoStopDelivery(t)
 			// The honest answer is that nocx is not waiting on that id — not a
 			// verdict about the command.
-			if _, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop); !errors.Is(err, assistant.ErrRunNotWaiting) {
+			if _, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop); !errors.Is(err, assistant.ErrRunNotWaiting) {
 				t.Fatalf("an answer after the turn closed = %v, want the honest no-wait answer", err)
 			}
 			s.recorder.assertNoStopDelivery(t)
@@ -376,7 +505,7 @@ func TestRequestRunWait_ConcurrentAnswersConsumeTheEndingOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := ws.RequestRunWait(t.Context(), requestID, assistant.RunStop)
+			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop)
 			results <- err
 		}()
 	}
@@ -510,7 +639,7 @@ func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
 			original := lifecycle.AttemptID(s.appAttemptID)
 			s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
 			ws, lease, id := newParkedStop(t, s, original)
-			p, expired, ok := ws.parkedRuns.takeAnswer(id)
+			p, expired, ok := ws.parkedRuns.takeAnswer(id, session.ID(s.sid))
 			if !ok || p == nil || expired != nil {
 				t.Fatal("first answer did not take the live park")
 			}
@@ -518,7 +647,7 @@ func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
 			lease.fire(content.TermTimeout)
 			var first error
 			if decision == assistant.RunStop {
-				first = ws.endParkedRun(p, content.TermAgentDeclined)
+				first = ws.endParkedRun(t.Context(), p, content.TermAgentDeclined)
 			} else {
 				first = p.lease.superviseResume(t.Context(), func(context.Context) error {
 					t.Fatal("an expired lease resumed its broker request")
@@ -529,7 +658,7 @@ func TestParkedRun_AnswerBeforeExpiryIsConsumedOnce(t *testing.T) {
 			if verdict.StopAlreadyEnded || !verdict.StopUnconfirmed || verdict.StopOutcome != string(foregroundUnreconciled) {
 				t.Fatalf("first answer = %+v, want unconfirmed outcome", *verdict)
 			}
-			_, err := ws.RequestRunWait(t.Context(), id, decision)
+			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), id, decision)
 			if !errors.Is(err, assistant.ErrRunNotWaiting) {
 				t.Fatalf("second answer = %v, want ErrRunNotWaiting", err)
 			}

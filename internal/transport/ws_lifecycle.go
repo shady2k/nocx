@@ -253,25 +253,38 @@ func (s *WSServer) removeInputLane(sid session.ID, lane lifecycle.LaneID) {
 	}
 }
 
-// beginSessionInput opens the uncertainty interval before handing input to
-// a writer. Only a conclusive writer verdict releases the guard.
+// beginSessionInput fences input whose writer has no exact intent receipt.
 func (s *WSServer) beginSessionInput(sid session.ID) func(bool) {
+	settle := s.beginSessionIntent(sid, lifecycle.OtherInput)
+	if settle == nil {
+		return nil
+	}
+	return func(possiblyWritten bool) {
+		if possiblyWritten {
+			settle(lifecycle.InputUncertain)
+		} else {
+			settle(lifecycle.InputNotWritten)
+		}
+	}
+}
+
+func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) {
 	if s.lifecyclePub == nil {
 		return nil
 	}
 	s.lifecycleMu.Lock()
 	lanes := s.inputLanes[sid]
-	settlements := make([]func(bool), 0, len(lanes))
+	settlements := make([]func(lifecycle.InputOutcome), 0, len(lanes))
 	for lane := range lanes {
-		settlements = append(settlements, s.lifecyclePub.BeginInput(lane))
+		settlements = append(settlements, s.lifecyclePub.BeginInput(lane, kind))
 	}
 	s.lifecycleMu.Unlock()
 	if len(settlements) == 0 {
 		return nil
 	}
-	return func(possiblyWritten bool) {
+	return func(outcome lifecycle.InputOutcome) {
 		for _, settle := range settlements {
-			settle(possiblyWritten)
+			settle(outcome)
 		}
 	}
 }
@@ -1102,35 +1115,57 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(lifecycle.ErrUnknownDomain), Message: lifecycle.ErrUnknownDomain.Error()})
 		return
 	}
-	rx := s.getRx(sid)
-	_, generation, active := state.activeAt(sid, rx)
-	var subscriberGeneration uint64
-	if rx != nil {
-		rx.mu.Lock()
-		active = active && rx.subscriber == wconn && rx.subState == state
-		subscriberGeneration = rx.subscriberGeneration
-		rx.mu.Unlock()
-	}
-	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, func(att lifecycle.ExecutionAttempt) func(context.Context) {
-		id := string(att.ID)
-		projection := &attemptProjection{session: sid, done: make(chan struct{})}
-		if params.Source == string(content.SourceAssistant) && params.RequestID != "" {
-			if !s.broker.bindRunAttempt(params.RequestID, id, wconn, sid) {
-				log.From(ctx).Warn("lifecycle submit attempt has no authorized live assistant run to bind",
-					"request_id", params.RequestID, "attempt", att.ID)
-			} else if rx != nil && active {
-				projection.unsent = &unsentAttemptOwner{
-					conn: wconn, rx: rx, generation: generation, subscriberGeneration: subscriberGeneration,
-					session: refOf(sess), lane: att.Lane,
-				}
-			}
-		}
-		s.lifecycleMu.Lock()
+	// The connection state is read before the lane takes its binding locks.
+	// Teardown takes connState.mu before rx.mu.
+	historyGeneration := state.nextGeneration()
+	scope := historyAttemptScope{Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: historyGeneration}
+	projection := &attemptProjection{session: sid, done: make(chan struct{})}
+	register := func(id string) {
 		s.attemptProjections[id] = projection
-		s.historySources[id] = historyAttemptScope{
-			Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: state.nextGeneration(),
+		s.historySources[id] = scope
+	}
+
+	var admit func(func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error)
+	if params.Source == string(content.SourceAssistant) {
+		rx := s.getRx(sid)
+		_, generation, active := state.activeAt(sid, rx)
+		var subscriberGeneration uint64
+		if rx != nil {
+			rx.mu.Lock()
+			active = active && rx.subscriber == wconn && rx.subState == state
+			subscriberGeneration = rx.subscriberGeneration
+			rx.mu.Unlock()
 		}
-		s.lifecycleMu.Unlock()
+		owner := &unsentAttemptOwner{
+			conn: wconn, rx: rx, generation: generation, subscriberGeneration: subscriberGeneration,
+			session: refOf(sess), lane: dom.Lane,
+		}
+		admit = func(open func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
+			if !active || rx == nil || s.broker == nil {
+				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+			}
+			unlock := s.lockUnsentBinding(owner, state, sid)
+			if unlock == nil {
+				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+			}
+			defer unlock()
+			return s.broker.admitRunAttempt(params.RequestID, wconn, sid, func() (lifecycle.ExecutionAttempt, error) {
+				att, err := open()
+				if err == nil {
+					projection.unsent = owner
+					register(string(att.ID))
+				}
+				return att, err
+			})
+		}
+	}
+	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, admit, func(att lifecycle.ExecutionAttempt) func(context.Context) {
+		id := string(att.ID)
+		if admit == nil {
+			s.lifecycleMu.Lock()
+			register(id)
+			s.lifecycleMu.Unlock()
+		}
 		s.blockStream.reserveAttempt(sid, id)
 		client := fmt.Sprint(wconn.id)
 		source := content.Source(params.Source)

@@ -68,21 +68,8 @@ func (s *WSServer) handleLifecycleAbandonAttempt(ctx context.Context, w *wsConn,
 	owner := projection.unsent
 	sid := projection.session
 	abandoned, err := s.lifecyclePub.AbandonUnsentAttempt(ctx, lifecycle.AttemptID(p.AttemptID), func() func() {
-		rx := owner.rx
-		if !rx.lockActive(owner.generation) {
-			return nil
-		}
-		rx.mu.Lock()
-		s.lifecycleMu.Lock()
-		unlock := func() {
-			s.lifecycleMu.Unlock()
-			rx.mu.Unlock()
-			rx.activityMu.RUnlock()
-		}
-		registered, regErr := s.registry.Get(sid)
-		if regErr != nil || refOf(registered) != owner.session ||
-			rx.subscriber != w || rx.subState != state || rx.subscriberGeneration != owner.subscriberGeneration ||
-			s.lifecycleLanes[owner.lane] != sid || s.attemptProjections[p.AttemptID] != projection {
+		unlock := s.lockUnsentBinding(owner, state, sid)
+		if unlock != nil && s.attemptProjections[p.AttemptID] != projection {
 			unlock()
 			return nil
 		}
@@ -100,4 +87,28 @@ func (s *WSServer) handleLifecycleAbandonAttempt(ctx context.Context, w *wsConn,
 		s.blockStream.dropAttemptReservation(sid, p.AttemptID)
 	}
 	_ = r.TryResult(req.ID, mustMarshal(lifecycleAbandonAttemptResult{Abandoned: abandoned}))
+}
+
+// lockUnsentBinding holds the exact active attachment through an admission
+// or withdrawal. Both callers enter from the publisher's lane order.
+func (s *WSServer) lockUnsentBinding(owner *unsentAttemptOwner, state *connState, sid session.ID) func() {
+	rx := owner.rx
+	if !rx.lockActive(owner.generation) {
+		return nil
+	}
+	rx.mu.Lock()
+	s.lifecycleMu.Lock()
+	unlock := func() {
+		s.lifecycleMu.Unlock()
+		rx.mu.Unlock()
+		rx.activityMu.RUnlock()
+	}
+	registered, err := s.registry.Get(sid)
+	if err != nil || refOf(registered) != owner.session ||
+		rx.subscriber != owner.conn || rx.subState != state || rx.subscriberGeneration != owner.subscriberGeneration ||
+		s.lifecycleLanes[owner.lane] != sid {
+		unlock()
+		return nil
+	}
+	return unlock
 }

@@ -1,15 +1,18 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 )
 
-// TestAnUnresolvedIntentReleasesTheInputFence — review ALX-2982 item 1.
+// TestIntentReceiptsReleaseTheInputFence checks the verdict on every route.
 //
 // The fence around an input handoff is released with ONE answer: could this
 // write have reached the shell. A `delivery_unknown`, an `in_progress` and a
@@ -22,12 +25,18 @@ import (
 // The route is the real one: a lifecycle kernel behind the publisher, a real
 // socket, `session.intent` answered by a source that says nothing was proved,
 // and a withdrawal that has to restore admission for the NEXT submission.
-func TestAnUnresolvedIntentReleasesTheInputFence(t *testing.T) {
+func TestIntentReceiptsReleaseTheInputFence(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		source *fakePaneIntentSource
-		fails  bool
+		name        string
+		source      *fakePaneIntentSource
+		fails       bool
+		keepsPrompt bool
 	}{
+		{
+			name:        "executed without writing",
+			source:      &fakePaneIntentSource{result: proto.IntentResult{State: "executed"}},
+			keepsPrompt: true,
+		},
 		{
 			name:   "delivery_unknown",
 			source: &fakePaneIntentSource{result: proto.IntentResult{State: "delivery_unknown"}},
@@ -107,9 +116,11 @@ func TestAnUnresolvedIntentReleasesTheInputFence(t *testing.T) {
 				t.Fatal("the unsent attempt was not withdrawn")
 			}
 
-			// A fresh authenticated prompt is the only thing that can confirm
-			// the lane again. A fence left open here is exactly what stops it.
-			mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecyclePromptEvt()))
+			// Uncertain delivery needs a fresh prompt. The final zero-byte
+			// receipt leaves the one the original attempt reserved ready.
+			if !tc.keepsPrompt {
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecyclePromptEvt()))
+			}
 			second := lifecycleSubmitParams(string(domain.Domain), "printf second")
 			second["source"] = "assistant"
 			second["requestId"] = secondRun
@@ -128,5 +139,106 @@ func TestAnUnresolvedIntentReleasesTheInputFence(t *testing.T) {
 				t.Fatalf("the submission after two withdrawals = %+v", c)
 			}
 		})
+	}
+}
+
+// The helper writes Enter before answering its RPC. Shell facts can complete
+// the command and establish its next prompt while that answer is still held.
+func TestDelayedEnterReceiptPreservesTheCompletedShellPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, result string
+		cycle, ready bool
+	}{
+		{"completed cycle", "executed", true, true},
+		{"priming prompt alone", "executed", false, false},
+		{"uncertain delivery", "delivery_unknown", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &heldEnterSource{
+				entered: make(chan struct{}), release: make(chan struct{}), result: tc.result,
+			}
+			e, pub, lane, domain, sid, _ := newLifecycleLedgerEnvWithStore(t, nil, WithPaneIntentSource(source))
+			mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 2, lifecyclePromptEvt()))
+			submit := func(request, command string, id int) lifecycleSubmitAttemptResult {
+				seedFixtureRun(t, e.ws, sid, request)
+				params := lifecycleSubmitParams(string(domain.Domain), command)
+				params["source"], params["requestId"] = "assistant", request
+				return decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt", params, id))
+			}
+			a := submit("first-run", "printf first", 71)
+			intent := func(kind, payload string) map[string]any {
+				return map[string]any{"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload)}
+			}
+			jsonrpcCallWithID(t, e.conn, "session.intent", intent("paste", "printf first"), 72)
+			if err := e.conn.WriteJSON(map[string]any{
+				"jsonrpc": "2.0", "id": 73, "method": "session.intent", "params": intent("key", "enter"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-source.entered:
+			case <-time.After(wantWithin):
+				t.Fatal("Enter did not reach the source")
+			}
+			mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecyclePromptEvt()))
+			if tc.cycle {
+				aid := lifecycle.AttemptID(a.ID)
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 4, lifecycleStartEvt(&aid, "printf first")))
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 5, lifecycleCompleteEvt(aid, 0, lifecycleFence(1))))
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 6, lifecyclePromptEvt()))
+			}
+			close(source.release)
+			readResponseFor(t, e.conn, 73, wantWithin)
+
+			b := submit("second-run", "printf second", 74)
+			raw := jsonrpcCallWithID(t, e.conn, "lifecycle.abandonAttempt", map[string]string{"attemptId": b.ID}, 75)
+			var response struct {
+				Result lifecycleAbandonAttemptResult `json:"result"`
+			}
+			if err := json.Unmarshal(raw, &response); err != nil || !response.Result.Abandoned {
+				t.Fatalf("withdraw B: %s (%v)", raw, err)
+			}
+			closed, ok := pub.Attempt(lifecycle.AttemptID(b.ID))
+			if !ok || closed.State != lifecycle.AttemptUnknown || closed.ExitCode != nil {
+				t.Fatalf("B settled as %+v", closed)
+			}
+			next := lifecycleSubmitParams(string(domain.Domain), "printf third")
+			raw = jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt", next, 76)
+			if tc.ready {
+				decodeSubmitAttemptResult(t, raw)
+			} else {
+				var refused struct {
+					Error *jsonrpcErrorObj `json:"error"`
+				}
+				if err := json.Unmarshal(raw, &refused); err != nil || refused.Error == nil {
+					t.Fatalf("unproven Enter cycle restored admission: %s (%v)", raw, err)
+				}
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 7, lifecyclePromptEvt()))
+				decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt", next, 77))
+			}
+		})
+	}
+}
+
+type heldEnterSource struct {
+	fakePaneIntentSource
+	entered chan struct{}
+	release chan struct{}
+	result  string
+}
+
+func (s *heldEnterSource) Intent(ctx context.Context, _ string, p proto.IntentParams) (proto.IntentResult, error) {
+	if p.Kind == "paste" {
+		return proto.IntentResult{State: "executed", BytesWritten: len(p.Payload)}, nil
+	}
+	close(s.entered)
+	select {
+	case <-s.release:
+		if s.result == "executed" {
+			return proto.IntentResult{State: s.result, BytesWritten: 1}, nil
+		}
+		return proto.IntentResult{State: s.result}, nil
+	case <-ctx.Done():
+		return proto.IntentResult{}, ctx.Err()
 	}
 }

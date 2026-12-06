@@ -264,6 +264,7 @@ func (k *Kernel) ingestLocked(t TransportID, env Envelope) ([]Outbound, error) {
 	if d.State == DomainDesynchronized {
 		k.checkDesyncBudget(d, ls) // time can elapse while nothing is scanned
 	}
+	input, previousAttempt := ls.commandInput, ls.lifecycleAttempt
 	var out []Outbound
 	var err error
 	switch env.Event.Kind {
@@ -300,6 +301,7 @@ func (k *Kernel) ingestLocked(t TransportID, env Envelope) ([]Outbound, error) {
 		// The counter advances exactly when an event is accepted — never
 		// before authentication, never on a rejected frame (decision 7).
 		d.lastSeq = env.Sequence
+		k.observeCommandInput(ls, d, input, previousAttempt, env.Event.Kind)
 		if ls.lifecycle == LifecyclePromptReady && ls.lifecycleDomain == d.ID &&
 			(env.Event.Kind == KindPromptReady || env.Event.Kind == KindSnapshot) {
 			ls.promptConfirmed = ls.inputPending == 0
@@ -519,6 +521,15 @@ func (k *Kernel) RecoverLane(lane LaneID) error {
 // cause the shell's own start are written to the pty (decision 5). It requires
 // a live, active, non-desynchronized domain at a ready prompt.
 func (k *Kernel) SubmitAttempt(domain DomainID, command, cwd, host, submitID string) (ExecutionAttempt, error) {
+	return k.submitAttempt(domain, command, cwd, host, submitID, false)
+}
+
+// SubmitAssistantAttempt reserves input for an authorized assistant run.
+func (k *Kernel) SubmitAssistantAttempt(domain DomainID, command, cwd, host, submitID string) (ExecutionAttempt, error) {
+	return k.submitAttempt(domain, command, cwd, host, submitID, true)
+}
+
+func (k *Kernel) submitAttempt(domain DomainID, command, cwd, host, submitID string, assistant bool) (ExecutionAttempt, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	d, ok := k.registry.Lookup(domain)
@@ -528,6 +539,9 @@ func (k *Kernel) SubmitAttempt(domain DomainID, command, cwd, host, submitID str
 	ls := k.lanes[d.Lane]
 	if err := k.requireActive(d, ls); err != nil {
 		return ExecutionAttempt{}, err
+	}
+	if assistant && ls.commandInput != nil && ls.commandInput.phase == enterPromptReady {
+		return ExecutionAttempt{}, ErrNotPromptReady
 	}
 	// A PRIMED ATTEMPT OVER A RUNNING LANE IS STILL A SUBMITTABLE PROMPT
 	// (nocx-atpw5.1.41): the lane stays Running over a submitted attempt the
@@ -566,6 +580,9 @@ func (k *Kernel) SubmitAttempt(domain DomainID, command, cwd, host, submitID str
 	confirmed := ls.lifecycle == LifecyclePromptReady && !primed && ls.promptConfirmed
 	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
 	ls.promptConfirmed = confirmed
+	if assistant && confirmed && ls.inputPending == 0 {
+		ls.commandInput = &commandInput{attempt: att.ID, domain: d.ID, epoch: d.Epoch}
+	}
 	return *att, nil
 }
 
@@ -600,37 +617,14 @@ func (k *Kernel) AbandonUnsentAttempt(id AttemptID, allowRestore bool) bool {
 		return false
 	}
 	att.State = AttemptUnknown
+	if ls.commandInput != nil && ls.commandInput.attempt == id {
+		ls.commandInput = nil
+	}
 	if allowRestore && ls.promptConfirmed && ls.inputPending == 0 && !att.racedPromptReady {
 		k.setLifecycle(ls, LifecyclePromptReady, d.ID, "")
 		ls.promptConfirmed = true
 	}
 	return true
-}
-
-// BeginInput fences prompt reuse while an admitted write is unresolved.
-// A write that may have reached the shell invalidates the previous prompt, and
-// the caller MUST settle the fence on every branch: a fence left open never
-// reopens admission, because kernel.go's prompt_ready handler confirms nothing
-// while one is pending. docs/lifecycle-protocol.md §7 names the renderer paths
-// the fence covers and the two app-side writers it does not.
-func (k *Kernel) BeginInput(lane LaneID) func(bool) {
-	k.mu.Lock()
-	ls := k.lanes[lane]
-	if ls != nil {
-		ls.inputPending++
-	}
-	k.mu.Unlock()
-	return func(possiblyWritten bool) {
-		if ls == nil {
-			return
-		}
-		k.mu.Lock()
-		ls.inputPending--
-		if possiblyWritten {
-			ls.promptConfirmed = false
-		}
-		k.mu.Unlock()
-	}
 }
 
 // State returns the read model of one lane.
@@ -1541,6 +1535,7 @@ func (k *Kernel) getLane(lane LaneID) *laneState {
 }
 
 func (k *Kernel) setLifecycle(ls *laneState, st LifecycleState, d DomainID, att AttemptID) {
+	ls.commandInput = nil
 	ls.promptConfirmed = false
 	ls.lifecycle = st
 	ls.lifecycleDomain = d

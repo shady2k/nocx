@@ -162,78 +162,87 @@ interface HeldAgentSubmit {
   attemptId: string
   requestId: string
   cancelled: boolean
+  answered: boolean
   intents: Array<{ kind: string; payload: string }>
   release(): void
 }
 
-async function holdAgentSubmit(page: Page, command: string): Promise<void> {
-  await page.addInitScript((firstCommand) => {
-    const state: HeldAgentSubmit = {
-      attemptId: '',
-      requestId: '',
-      cancelled: false,
-      intents: [],
-      release() {
-        const response = held
-        held = null
-        if (response) {
-          response.socket.dispatchEvent(new MessageEvent('message', { data: response.data }))
-        }
-      },
-    }
-    Object.assign(window, { heldAgentSubmit: state })
-    let held: { socket: WebSocket; data: string } | null = null
-    const Native = window.WebSocket
-    window.WebSocket = class extends Native {
-      private submitId?: number
-
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols)
-        this.addEventListener('message', (event: MessageEvent) => {
-          if (typeof event.data !== 'string') return
-          const frame = JSON.parse(event.data) as {
-            id?: number
-            method?: string
-            params?: { requestId?: string }
-            result?: { id?: string }
-          }
-          if (frame.method === 'agent.runCancel' && frame.params?.requestId === state.requestId) {
-            state.cancelled = true
-          }
-          if (this.submitId === undefined || frame.id !== this.submitId || !frame.result?.id) return
-          if (state.attemptId) return
-          state.attemptId = frame.result.id
-          held = { socket: this, data: event.data }
-          event.stopImmediatePropagation()
-        })
+async function holdAgentSubmit(page: Page, command: string, holdRequest: boolean): Promise<void> {
+  await page.addInitScript(
+    ({ firstCommand, holdRequest }) => {
+      const state: HeldAgentSubmit = {
+        attemptId: '',
+        requestId: '',
+        cancelled: false,
+        answered: false,
+        intents: [],
+        release() {
+          const release = held
+          held = null
+          release?.()
+        },
       }
+      Object.assign(window, { heldAgentSubmit: state })
+      let held: (() => void) | null = null
+      const Native = window.WebSocket
+      window.WebSocket = class extends Native {
+        private submitId?: number
 
-      override send(data: Parameters<WebSocket['send']>[0]): void {
-        if (typeof data === 'string') {
-          const frame = JSON.parse(data) as {
-            id?: number
-            method?: string
-            params?: { command?: string; requestId?: string; kind?: string; payload?: string }
-          }
-          if (
-            frame.method === 'lifecycle.submitAttempt' &&
-            frame.params?.command === firstCommand
-          ) {
-            this.submitId = frame.id
-            state.requestId = frame.params.requestId ?? ''
-          }
-          if (this.submitId !== undefined && frame.method === 'session.intent') {
-            const kind = frame.params?.kind ?? ''
-            const payload = atob(frame.params?.payload ?? '')
-            if (kind === 'paste' || (kind === 'key' && payload === 'enter')) {
-              state.intents.push({ kind, payload })
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols)
+          this.addEventListener('message', (event: MessageEvent) => {
+            if (typeof event.data !== 'string') return
+            const frame = JSON.parse(event.data) as {
+              id?: number
+              method?: string
+              params?: { requestId?: string }
+              result?: { id?: string }
+            }
+            if (frame.method === 'agent.runCancel' && frame.params?.requestId === state.requestId) {
+              state.cancelled = true
+            }
+            if (this.submitId === undefined || frame.id !== this.submitId || state.answered) return
+            state.answered = true
+            state.attemptId = frame.result?.id ?? ''
+            if (!holdRequest && state.attemptId) {
+              held = () => this.dispatchEvent(new MessageEvent('message', { data: event.data }))
+              event.stopImmediatePropagation()
+            }
+          })
+        }
+
+        override send(data: Parameters<WebSocket['send']>[0]): void {
+          if (typeof data === 'string') {
+            const frame = JSON.parse(data) as {
+              id?: number
+              method?: string
+              params?: { command?: string; requestId?: string; kind?: string; payload?: string }
+            }
+            if (
+              frame.method === 'lifecycle.submitAttempt' &&
+              frame.params?.command === firstCommand
+            ) {
+              this.submitId = frame.id
+              state.requestId = frame.params.requestId ?? ''
+              if (holdRequest) {
+                held = () => super.send(data)
+                return
+              }
+            }
+            if (this.submitId !== undefined && frame.method === 'session.intent') {
+              const kind = frame.params?.kind ?? ''
+              const payload = atob(frame.params?.payload ?? '')
+              if (kind === 'paste' || (kind === 'key' && payload === 'enter')) {
+                state.intents.push({ kind, payload })
+              }
             }
           }
+          super.send(data)
         }
-        super.send(data)
       }
-    }
-  }, command)
+    },
+    { firstCommand: command, holdRequest },
+  )
 }
 
 async function approveCommand(page: Page, command: string): Promise<void> {
@@ -242,56 +251,78 @@ async function approveCommand(page: Page, command: string): Promise<void> {
   await prompt.getByRole('button', { name: /^Allow once/ }).click()
 }
 
-test('Stop releases a command accepted before its first paste or Enter (nocx-ga6gu)', async ({
-  page,
-}) => {
-  test.setTimeout(90_000)
-  const first = 'printf "cancelled-%s\\n" command'
-  const next = 'printf "next-%s\\n" command'
-  const firstQuestion = `Run the first command ${nonce}`
-  const nextQuestion = `Run the next command ${nonce}`
-  const held = () =>
-    page.evaluate(() => {
-      const state = (window as unknown as { heldAgentSubmit: HeldAgentSubmit }).heldAgentSubmit
-      return { attemptId: state.attemptId, cancelled: state.cancelled, intents: state.intents }
-    })
-  await holdAgentSubmit(page, first)
-  await openApp(page)
-  await backToTerminal(page)
-  fake.setScript({
-    chunks: [],
-    toolCalls: [{ name: 'session.run', id: 'call_before_send', arguments: { command: first } }],
-  })
-  await askFromPrompt(page, firstQuestion)
-  await approveCommand(page, first)
-  await expect.poll(async () => (await held()).attemptId).not.toBe('')
-  await answerBlock(page, firstQuestion)
-    .locator(':scope > .cmd-header [data-block-actions]')
-    .click()
-  await page.locator('.ui-context-menu__item[data-item-id="stop"]').click()
-  await expect.poll(async () => (await held()).cancelled).toBe(true)
-  await answerState(page, firstQuestion, 'stopped')
-  expect((await held()).intents).toEqual([])
-  await page.evaluate(() => {
-    ;(window as unknown as { heldAgentSubmit: HeldAgentSubmit }).heldAgentSubmit.release()
-  })
+for (const holdRequest of [false, true]) {
+  test(
+    holdRequest
+      ? 'Stop before submit arrives leaves the original prompt ready (nocx-ga6gu)'
+      : 'Stop releases an accepted command whose submit reply is withheld (nocx-ga6gu)',
+    async ({ page }) => {
+      test.setTimeout(90_000)
+      const first = 'printf "cancelled-%s\\n" command'
+      const next = 'printf "next-%s\\n" command'
+      const firstQuestion = `Run the first command ${nonce}`
+      const nextQuestion = `Run the next command ${nonce}`
+      const held = () =>
+        page.evaluate(() => {
+          const state = (window as unknown as { heldAgentSubmit: HeldAgentSubmit }).heldAgentSubmit
+          return {
+            requestId: state.requestId,
+            attemptId: state.attemptId,
+            cancelled: state.cancelled,
+            answered: state.answered,
+            intents: state.intents,
+          }
+        })
+      await holdAgentSubmit(page, first, holdRequest)
+      await openApp(page)
+      await backToTerminal(page)
+      fake.setScript({
+        chunks: [],
+        toolCalls: [{ name: 'session.run', id: 'call_before_send', arguments: { command: first } }],
+      })
+      await askFromPrompt(page, firstQuestion)
+      await approveCommand(page, first)
+      if (holdRequest) {
+        await expect.poll(async () => (await held()).requestId).not.toBe('')
+      } else {
+        await expect.poll(async () => (await held()).attemptId).not.toBe('')
+      }
+      await answerBlock(page, firstQuestion)
+        .locator(':scope > .cmd-header [data-block-actions]')
+        .click()
+      await page.locator('.ui-context-menu__item[data-item-id="stop"]').click()
+      await expect.poll(async () => (await held()).cancelled).toBe(true)
+      await answerState(page, firstQuestion, 'stopped')
+      expect((await held()).intents).toEqual([])
+      if (holdRequest) {
+        await page.evaluate(() => {
+          ;(window as unknown as { heldAgentSubmit: HeldAgentSubmit }).heldAgentSubmit.release()
+        })
+        await expect.poll(async () => (await held()).answered).toBe(true)
+        expect((await held()).attemptId).toBe('')
+      }
 
-  fake.setScript({
-    chunks: [],
-    toolCalls: [{ name: 'session.run', id: 'call_after_cancel', arguments: { command: next } }],
-  })
-  await expect(page.locator(INPUT), 'the same prompt is available after withdrawal').toBeVisible()
-  await askFromPrompt(page, nextQuestion)
-  await approveCommand(page, next)
-  await answerState(page, nextQuestion, 'completed')
-  expect((await held()).intents, 'only the next command should reach the session').toEqual([
-    { kind: 'paste', payload: next },
-    { kind: 'key', payload: 'enter' },
-  ])
-  await expect(
-    page.locator('.pane.active .cmd-output').filter({ hasText: 'next-command' }),
-  ).toBeVisible()
-})
+      fake.setScript({
+        chunks: [],
+        toolCalls: [{ name: 'session.run', id: 'call_after_cancel', arguments: { command: next } }],
+      })
+      await expect(
+        page.locator(INPUT),
+        'the same prompt is available after withdrawal',
+      ).toBeVisible()
+      await askFromPrompt(page, nextQuestion)
+      await approveCommand(page, next)
+      await answerState(page, nextQuestion, 'completed')
+      expect((await held()).intents, 'only the next command should reach the session').toEqual([
+        { kind: 'paste', payload: next },
+        { kind: 'key', payload: 'enter' },
+      ])
+      await expect(
+        page.locator('.pane.active .cmd-output').filter({ hasText: 'next-command' }),
+      ).toBeVisible()
+    },
+  )
+}
 
 interface WireEvent {
   readonly method: string

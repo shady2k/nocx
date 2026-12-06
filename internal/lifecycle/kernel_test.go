@@ -164,10 +164,10 @@ func TestAbandonUnsentAttemptRestoresReservedPrompt(t *testing.T) {
 			}
 			switch scenario {
 			case "partial input":
-				k.BeginInput("L")(true)
+				k.BeginInput("L", OtherInput)(InputUncertain)
 			case "uncertain input":
-				settle := k.BeginInput("L")
-				t.Cleanup(func() { settle(true) })
+				settle := k.BeginInput("L", OtherInput)
+				t.Cleanup(func() { settle(InputUncertain) })
 			case "raced prompt":
 				mustIngest(t, k, "T", env("L", h, 3, promptReadyEvt()))
 			case "primed submit":

@@ -796,6 +796,8 @@ class BindState {
   /** Agent-run waits minted at submit, parked under the submit token until the
    *  authenticated start opens the block (nocx-2v80t.3.2). */
   readonly pendingAgentRuns = new Map<string, AgentRunWait>()
+  /** An admitted attempt can be announced even when its RPC reply is lost. */
+  readonly pendingAgentAdmissions = new Map<string, (attemptId: string) => void>()
   /** The store's entry id for an agent run's record, keyed by the renderer's
    *  own record id (nocx-9sqii). */
   readonly runEntryIds = new Map<
@@ -824,7 +826,7 @@ interface HeldWindow {
 interface AgentSubmitAdmission {
   /** Called exactly once, when the submission is refused and nothing was
    *  written: neither the paste nor the Enter. */
-  readonly refused: (reason: string) => void
+  readonly refused: (reason: string, definitive?: boolean) => void
   /** Returns false when cancellation already owns the submission. */
   readonly accepted: (attemptId: string) => boolean
 }
@@ -6521,6 +6523,7 @@ export class TerminalContent extends BasePaneContent {
     }
     const editor = this.editor
     const scrollback = this.scrollback
+    const lifecycleBind = this._bind
     const lifecycleSubscription = new LifecycleClient(
       this.client.dispatcher,
     ).subscribeLifecycleChanged((fact) => {
@@ -6565,6 +6568,15 @@ export class TerminalContent extends BasePaneContent {
       // yet ready — is now closed on the renderer's own side instead.
       const before = this.lifecycle.state
       this.lifecycle.applyFact(fact)
+      const attempt = fact.attempt
+      if (
+        this._bind === lifecycleBind &&
+        attempt?.origin === 'app' &&
+        attempt.state === 'open' &&
+        attempt.submitId !== undefined
+      ) {
+        lifecycleBind.pendingAgentAdmissions.get(attempt.submitId)?.(attempt.id)
+      }
       // A sighted lifecycle state is the reconnect-safe proof that the
       // backend runtime matched this exact episode's private nonce. Apply
       // conventional presentation synchronously before acknowledging.
@@ -12785,7 +12797,7 @@ export class TerminalContent extends BasePaneContent {
      *  command was named by the tab until this ran. A person's path never
      *  reaches here — its fail-open contract is deliberate and is stated at
      *  each early return. */
-    const refuseSubmission = (reason: string): void => {
+    const refuseSubmission = (reason: string, definitive = true): void => {
       if (ledgerId !== null && this.ledger?.withdraw(ledgerId) !== null) {
         this.pushTitle()
       }
@@ -12795,7 +12807,7 @@ export class TerminalContent extends BasePaneContent {
         reason,
       })
       settle()
-      opts.admission?.refused(reason)
+      opts.admission?.refused(reason, definitive)
     }
     if (st.kind !== 'prompt_ready') {
       // No live domain: nothing to attach the app-owned text to. The
@@ -12846,6 +12858,7 @@ export class TerminalContent extends BasePaneContent {
           refuseSubmission(
             'run: the shell did not accept this command — ' +
               (err instanceof Error ? err.message : String(err)),
+            err instanceof RpcError && err.code === -32602,
           )
           return
         }
@@ -13018,6 +13031,7 @@ export class TerminalContent extends BasePaneContent {
     let writeStarted = false
     let cancellationHandled = false
     let acceptedAttemptId: string | null = null
+    let withdrawalSent = false
     const submissionBind = this._bind
     const submissionLedger = this.ledger
     let refused: string | null = null
@@ -13040,15 +13054,23 @@ export class TerminalContent extends BasePaneContent {
         }
       }
     }
+    const stopObservingAdmission = (): void => {
+      if (openedSubmitId !== null) submissionBind.pendingAgentAdmissions.delete(openedSubmitId)
+    }
     const revokeUnsent = (): void => {
-      if (acceptedAttemptId === null) return
+      if (withdrawalSent || acceptedAttemptId === null || this._bind !== submissionBind) return
+      withdrawalSent = true
+      stopObservingAdmission()
       const id = acceptedAttemptId
-      acceptedAttemptId = null
       void new LifecycleClient(this.client.dispatcher)
         .abandonAttempt(id)
         .catch((error: unknown) => {
           log.warn('nocx: the unsent command reservation could not be withdrawn', { id, error })
         })
+    }
+    const observeAdmission = (id: string): void => {
+      acceptedAttemptId = id
+      if (cancellationHandled) revokeUnsent()
     }
     /** The command will not be seated in its step — and nothing else about
      *  it changes. A withdrawn request loses only the right to ATTACH its
@@ -13082,10 +13104,13 @@ export class TerminalContent extends BasePaneContent {
     // backend's run resolver turns into the model's tool result. Refusal can
     // land synchronously (no ready prompt) or after the attempt's round trip;
     // both end here, and the maps are cleaned only when they were filled.
-    const refuse = (reason: string): void => {
+    const refuse = (reason: string, definitive = true): void => {
       refused = reason
+      cancellationHandled = true
       revokeSeat()
       cleanupCancelled()
+      if (definitive) stopObservingAdmission()
+      else revokeUnsent()
       reject(new Error(reason))
     }
     const { ledgerId, submitId } = this.submitShellCommand({
@@ -13097,10 +13122,8 @@ export class TerminalContent extends BasePaneContent {
       admission: {
         refused: refuse,
         accepted: (id) => {
-          acceptedAttemptId = id
-          if (!cancellationHandled) return true
-          revokeUnsent()
-          return false
+          observeAdmission(id)
+          return !cancellationHandled
         },
       },
       beforeWrite: () => {
@@ -13115,6 +13138,7 @@ export class TerminalContent extends BasePaneContent {
         // first sendIntent can start its writer. Later outcomes cannot
         // turn this submission back into one that was never handed off.
         writeStarted = true
+        stopObservingAdmission()
         this.sendIntent({ kind: 'paste', payload: d })
         this.sendIntent({ kind: 'key', payload: 'enter' })
       },
@@ -13136,6 +13160,7 @@ export class TerminalContent extends BasePaneContent {
     wait.ledgerId = ledgerId
     wait.submitId = submitId
     submissionBind.pendingAgentRuns.set(submitId, wait)
+    submissionBind.pendingAgentAdmissions.set(submitId, observeAdmission)
     // The slot the store's answer lands in. Opened HERE, at the submit,
     // because the ack can arrive before the block finishes freezing and a
     // slot created at the freeze would miss it.

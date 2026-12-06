@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/storage"
 )
@@ -135,13 +136,12 @@ func TestRunLease_AQuietCommandIsAskedAboutAndThenCompletes(t *testing.T) {
 	tapDataFor(t, tap, sid, "still-alive", 15*time.Second)
 }
 
-// The model can ask to stop waiting. The tool reports the unconfirmed Stop
-// and the original command keeps running.
-func TestRunLease_TheModelAnsweringStopGetsUnconfirmedOutcome(t *testing.T) {
+// The model can stop a running command and receives the confirmed outcome.
+func TestRunLease_TheModelAnsweringStopGetsConfirmedOutcome(t *testing.T) {
 	h := newRunLeaseHarness(t, RunLeaseConfig{
 		WallClock:   60 * time.Second,
 		Inactivity:  700 * time.Millisecond,
-		SignalGrace: 200 * time.Millisecond,
+		SignalGrace: 3 * time.Second,
 	})
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
@@ -152,17 +152,27 @@ func TestRunLease_TheModelAnsweringStopGetsUnconfirmedOutcome(t *testing.T) {
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
 	requestID, _, _ := decodeRunRequest(t, raw)
-	h.submitLeaseCommand(t, tap, sid, cmd, requestID)
+	attempt := h.submitLeaseCommand(t, tap, sid, cmd, requestID)
 	pid := readPidFile(t, pidFile)
 	waitChildAlive(t, pid)
+
+	// This harness supplies lifecycle facts in place of renderer OSC decoding.
+	// Emit completion only after the real child exits from the interrupt.
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		waitChildDead(t, pid)
+		mustLifecycleIngest(t, h.pub, "T", lifecycleEnv("lane-run-lease", h.domain, 3,
+			lifecycleCompleteEvt(lifecycle.AttemptID(attempt), 130, lifecycleFence(0x41))))
+	}()
+	defer func() { <-finished }()
 
 	if _, sentence := waitForRunState(t, tap, "completed"); sentence != "" {
 		t.Fatalf("the run carries a run-level error %q; a stop the model chose is a tool outcome, not a failed run", sentence)
 	}
-	if result := h.agent.toolResult(); !strings.Contains(result, "NOT STOPPED:") {
-		t.Fatalf("model was not told the stop was unconfirmed: %s", result)
+	if result := h.agent.toolResult(); !strings.Contains(result, "TERMINATED") {
+		t.Fatalf("model was not told the stop was confirmed: %s", result)
 	}
-	waitChildAlive(t, pid)
 
 	// THE LEDGER REPORTS THE STOP, AND BLAMES NO BOUND. That is the owner's
 	// criterion for this path, and it is stated here as what it is rather

@@ -253,9 +253,10 @@ type Kernel interface {
 	RecoverLane(lane lifecycle.LaneID) error
 	SightRecovery(lane lifecycle.LaneID, episodeID string) error
 	SubmitAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error)
+	SubmitAssistantAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error)
 	AbandonAttempt(id lifecycle.AttemptID) error
 	AbandonUnsentAttempt(id lifecycle.AttemptID, allowRestore bool) bool
-	BeginInput(lane lifecycle.LaneID) func(bool)
+	BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome)
 	State(lane lifecycle.LaneID) (lifecycle.LaneSnapshot, error)
 	Domain(id lifecycle.DomainID) (lifecycle.Domain, bool)
 	TerminalDomainOfLane(lane lifecycle.LaneID) (lifecycle.Domain, bool)
@@ -1242,7 +1243,7 @@ func (p *Publisher) mutateLane(lane lifecycle.LaneID, mutate func() error) error
 // SubmitAttempt submits and publishes synchronously for non-RPC callers.
 func (p *Publisher) SubmitAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error) {
 	done := make(chan struct{})
-	att, err := p.AcceptAttempt(domain, command, cwd, host, submitID, func(lifecycle.ExecutionAttempt) func(context.Context) {
+	att, err := p.AcceptAttempt(domain, command, cwd, host, submitID, nil, func(lifecycle.ExecutionAttempt) func(context.Context) {
 		return func(context.Context) { close(done) }
 	})
 	if err == nil {
@@ -1254,7 +1255,7 @@ func (p *Publisher) SubmitAttempt(domain lifecycle.DomainID, command, cwd, host,
 // AcceptAttempt registers the accepted attempt and hands its immutable
 // consequences to the lane before another mutation can name its ID. register
 // must only touch memory; its returned work runs after the running fact.
-func (p *Publisher) AcceptAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string, register func(lifecycle.ExecutionAttempt) func(context.Context)) (lifecycle.ExecutionAttempt, error) {
+func (p *Publisher) AcceptAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string, admit func(func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error), register func(lifecycle.ExecutionAttempt) func(context.Context)) (lifecycle.ExecutionAttempt, error) {
 	d, ok := p.kernel.Domain(domain)
 	if !ok {
 		return lifecycle.ExecutionAttempt{}, lifecycle.ErrUnknownDomain
@@ -1266,7 +1267,15 @@ func (p *Publisher) AcceptAttempt(domain lifecycle.DomainID, command, cwd, host,
 		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
 	before := p.openAttemptsOf(d.Lane)
-	att, err := p.kernel.SubmitAttempt(domain, command, cwd, host, submitID)
+	var att lifecycle.ExecutionAttempt
+	var err error
+	if admit == nil {
+		att, err = p.kernel.SubmitAttempt(domain, command, cwd, host, submitID)
+	} else {
+		att, err = admit(func() (lifecycle.ExecutionAttempt, error) {
+			return p.kernel.SubmitAssistantAttempt(domain, command, cwd, host, submitID)
+		})
+	}
 	if err != nil {
 		order.mu.Unlock()
 		return att, err
@@ -1305,8 +1314,8 @@ func (p *Publisher) AbandonAttempt(id lifecycle.AttemptID) error {
 
 // BeginInput fences prompt reuse at input admission, before the writer can
 // consume the prompt. Its returned callback settles the admitted input.
-func (p *Publisher) BeginInput(lane lifecycle.LaneID) func(bool) {
-	return p.kernel.BeginInput(lane)
+func (p *Publisher) BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) {
+	return p.kernel.BeginInput(lane, kind)
 }
 
 // AbandonUnsentAttempt withdraws a reservation within its lane's durable turn.

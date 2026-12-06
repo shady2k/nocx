@@ -16,10 +16,13 @@ const CauseReadoptBind = "readopt-bind"
 // a usable observation. A name alone cannot complete a re-adoption.
 var ErrUnconfirmedTransport = errors.New("the helper did not confirm the restored SSH transport")
 
-const (
-	readoptRetryCount   = 4
-	readoptRetryTimeout = 5 * time.Second
-)
+const readoptRetryCount = 4
+
+// WithReadoptAttemptTimeout gives startup and retry attempts the same budget
+// for binding a surviving SSH shell.
+func WithReadoptAttemptTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, 5*time.Second)
+}
 
 type readoptRecovery struct {
 	ctx      context.Context
@@ -39,11 +42,15 @@ func (d *Driver) RecoverReadoptTransport(paneID, sessionID, instanceID string, c
 }
 
 func (r *readoptRecovery) finished() bool {
+	return r.ctx.Err() != nil || r.shellEnded()
+}
+
+func (r *readoptRecovery) shellEnded() bool {
 	select {
 	case <-r.done:
 		return true
 	default:
-		return r.ctx.Err() != nil
+		return false
 	}
 }
 
@@ -67,18 +74,24 @@ func (d *Driver) startReadoptRecoveryLocked(b *binding, c *connection, automatic
 }
 
 func (d *Driver) runReadoptRecovery(paneID string, r *readoptRecovery, automatic bool) {
+	failed := Transport{State: proto.ConnectionFailed, Cause: CauseReadoptBind}
+	defer func() {
+		if r.shellEnded() {
+			d.publishReadoptRecovery(paneID, r, failed)
+		}
+	}()
 	count := 1
 	if automatic {
 		count = readoptRetryCount
 	}
-	for attempt, delay := 1, time.Second; attempt <= count; attempt, delay = attempt+1, delay*2 {
-		if automatic && !r.wait(delay) {
+	for attempt := 1; attempt <= count; attempt++ {
+		if automatic && !r.wait(d.retryBackoff(attempt-1)) {
 			return
 		}
 		if r.finished() {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, readoptRetryTimeout)
+		ctx, cancel := WithReadoptAttemptTimeout(r.ctx)
 		err := r.bind(ctx, r.lifetime)
 		cancel()
 		if err == nil || r.finished() {
@@ -86,10 +99,19 @@ func (d *Driver) runReadoptRecovery(paneID string, r *readoptRecovery, automatic
 		}
 		next := Transport{State: proto.ConnectionReconnecting, Attempt: attempt + 1}
 		if attempt == count {
-			next = Transport{State: proto.ConnectionFailed, Cause: CauseReadoptBind}
+			next = failed
 		}
 		if !d.publishReadoptRecovery(paneID, r, next) {
 			return
+		}
+	}
+
+	// Keep the automatic recovery alive while Reconnect can still be offered.
+	// Manual attempts reuse this watcher, including after another failed bind.
+	if automatic {
+		select {
+		case <-r.done:
+		case <-r.ctx.Done():
 		}
 	}
 }
@@ -110,14 +132,22 @@ func (r *readoptRecovery) wait(delay time.Duration) bool {
 func (d *Driver) publishReadoptRecovery(paneID string, r *readoptRecovery, state Transport) bool {
 	d.mu.Lock()
 	b := d.panes[paneID]
-	if b == nil || b.readopt != r || r.finished() {
+	if b == nil || b.readopt != r || r.ctx.Err() != nil {
 		d.mu.Unlock()
 		return false
+	}
+	ended := r.shellEnded()
+	if ended {
+		// Retire the recovery and its lifetime before reporting the failure.
+		// There is no surviving shell for Reconnect to bind.
+		d.nextLifetimeLocked(paneID)
+		b.stopReadoptRecovery()
+		state = Transport{State: proto.ConnectionFailed, Cause: CauseReadoptBind}
 	}
 	c := d.conns[b.connectionID]
 	c.transport = state
 	snap := d.snapshotLocked(paneID, b, c)
 	d.mu.Unlock()
 	d.emit(snap)
-	return true
+	return !ended
 }

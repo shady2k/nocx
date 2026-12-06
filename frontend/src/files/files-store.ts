@@ -2288,11 +2288,21 @@ export function createFilesTreeStore(services: FilesPanelServices): FilesTreeSto
     visit(r)
   }
 
+  /** Re-issue the enumeration a state row is standing in for (§5.1, D14).
+   *
+   *  FROM THE DIRECTORY'S START, and that is the whole rule. The failure that
+   *  put the row there cleared the window it was replacing — children,
+   *  hasMore — so `nextOffset` is whatever the last SUCCESSFUL page left
+   *  behind, and asking from there would paint rows 400-450 as the whole of a
+   *  directory whose first 400 rows are on disk (nocx-veajv). A person pressing
+   *  Retry is asking the same question that failed — "what is in this
+   *  directory" — and a first page with the tail behind "Show next" is the
+   *  honest answer; there is no other page whose retry this is. */
   function retry(dir: FilesRoot | FilesNode): void {
     if (dir.busy || (dir.state !== 'timedOut' && dir.state !== 'error')) return
     const ctx = captureCtx()
     if (ctx === null) return
-    void issueList(dir, dir.nextOffset, FILES_PAGE_SIZE, ctx)
+    void issueList(dir, 0, FILES_PAGE_SIZE, ctx)
   }
 
   function refresh(): void {

@@ -957,6 +957,66 @@ describe('files tree store', () => {
     ).toEqual(['slow', 'x.md'])
   })
 
+  it('a timed-out retry re-reads from the directory start, not the stale page offset', async () => {
+    // The failure that paints the state row cleared the window it replaced
+    // (children, hasMore), so nextOffset still names the last page a
+    // SUCCESSFUL listing left behind. Retrying from there would paint rows
+    // 400-450 as the whole of a directory whose first 400 rows are on disk —
+    // a listing that looks right and is not (nocx-veajv).
+    const big = Array.from({ length: 120 }, (_, i) =>
+      entry({
+        name: `f${String(i).padStart(3, '0')}`,
+        path: `/big/f${String(i).padStart(3, '0')}`,
+      }),
+    )
+    const rootEntry = entry({ name: 'big', path: '/big', kind: 'dir' })
+    let timedOut = false
+    const list = vi
+      .fn()
+      .mockImplementation((bindingId: string, path: string, offset: number, limit: number) =>
+        path === '/'
+          ? Promise.resolve(pageOf('C:/', '/', [rootEntry], offset, limit))
+          : Promise.resolve(
+              timedOut
+                ? { state: 'timedOut', timeout: 5_000 }
+                : pageOf('C:/big', '/big', big, offset, limit),
+            ),
+      )
+    const store = shownStore(makeServices({ list }))
+    store.rescope(LOCAL_A)
+    await settle()
+
+    // The person pages into the directory, so nextOffset is well past zero.
+    const dir = nodeRows(store, 'big')
+    store.toggle(dir)
+    await settle()
+    store.showMore(dir)
+    await settle()
+    expect(dir.children).toHaveLength(2 * FILES_PAGE_SIZE)
+    expect(dir.nextOffset).toBe(2 * FILES_PAGE_SIZE)
+
+    // The background refresh cycle re-reads the whole tree at offset 0, and
+    // this directory times out. The row is the retry the person is offered.
+    timedOut = true
+    store.refresh()
+    await settle()
+    expect(dir.state).toBe('timedOut')
+    expect(dir.children).toHaveLength(0)
+
+    // The retry is the same question the failed refresh asked — "what is in
+    // this directory" — so it starts the directory again; the removed paging
+    // position is not a start.
+    timedOut = false
+    list.mockClear()
+    store.retry(dir)
+    await settle()
+
+    expect(list).toHaveBeenCalledWith('b1', '/big', 0, FILES_PAGE_SIZE, 'person')
+    expect(dir.state).toBe('ok')
+    expect(dir.children[0]?.name).toBe('f000')
+    expect(dir.hasMore).toBe(true)
+  })
+
   it('a rejected list is a rendered error state, never a silent empty directory', async () => {
     const list = vi
       .fn()

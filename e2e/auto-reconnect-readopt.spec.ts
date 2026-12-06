@@ -4,10 +4,9 @@
  */
 import { expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { gzipSync } from 'node:zlib'
 import {
   hostKeyFingerprint,
   recordHostMethod,
@@ -257,40 +256,36 @@ test('reconnects and reattaches a live pane after backend restart without a clic
 })
 
 function buildPreviousCoordinator(root: string): string {
-  const helper = join(root, 'previous-helper')
-  const archive = helper + '.gz'
   const overlay = join(root, 'embed-overlay.json')
   const server = join(root, 'previous-server')
   const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const embedded = resolve(
-    `internal/helper/deploy/artifacts/bin/local/nocx-helper-${platform}-${arch}.gz`,
+  const artifact = `nocx-helper-${platform}-${arch}.gz`
+  const embedded = resolve('internal/helper/deploy/artifacts/bin/local', artifact)
+  // Build a distinct artifact for the same helper protocol with the stand's
+  // own recipe. The additional tag stamps the variant into Go's build info.
+  execFileSync('make', [
+    'helper-local',
+    `HELPER_LOCAL_DIR=${root}`,
+    `HELPER_LOCAL_TARGETS=${platform}/${arch}`,
+    'HELPER_LOCAL_TAGS=nocx_local_ssh,nocx_dev_bind',
+  ])
+  writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: join(root, artifact) } }))
+  execFileSync(
+    'go',
+    [
+      'build',
+      '-buildvcs=false',
+      '-overlay',
+      overlay,
+      '-tags',
+      'nocx_dev_bind',
+      '-o',
+      server,
+      './cmd/nocx-server',
+    ],
+    { env: { ...process.env, CGO_ENABLED: '1' } },
   )
-  // The protocol is identical. Different executable bytes give the previous
-  // helper its own real endpoint and leave the stand's embed untouched.
-  execFileSync('go', [
-    'build',
-    '-buildvcs=false',
-    '-tags',
-    'nocx_local_ssh',
-    '-ldflags=-buildid=readopt-previous-generation',
-    '-o',
-    helper,
-    './cmd/nocx-helper',
-  ])
-  writeFileSync(archive, gzipSync(readFileSync(helper)))
-  writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: archive } }))
-  execFileSync('go', [
-    'build',
-    '-buildvcs=false',
-    '-overlay',
-    overlay,
-    '-tags',
-    'nocx_dev_bind',
-    '-o',
-    server,
-    './cmd/nocx-server',
-  ])
   return server
 }
 

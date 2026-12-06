@@ -47,7 +47,7 @@ another process of the same uid asking for, or racing, a card — is **accepted*
 the owner, and is not to be re-raised in review as a defect of this design. Every
 other property below stays hard.
 
-**2. One owner on the host: `internal/sudoask`.** A *ticket* per agent command that
+**2. One owner on the host: `internal/sudoask`.** A _ticket_ per agent command that
 contains a sudo: one unix socket and one entry point named by a 128-bit random id, in
 a directory that is a real directory, owned by the user and mode 0700. Both ends
 re-check that directory; the broker accepts only a peer the kernel reports as the

@@ -674,7 +674,8 @@ func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured 
 	// (b.sessionID is empty): it is being opened right now, and a re-adoption
 	// of a durable row would take the pane away from the shell that open is
 	// about to show.
-	if b := d.panes[paneID]; b != nil && b.sessionID != sessionID {
+	if b := d.panes[paneID]; b != nil &&
+		(b.sessionID != sessionID || (b.readopt != nil && b.readopt.shellEnded())) {
 		d.mu.Unlock()
 		return 0, ErrStaleEpoch
 	}
@@ -1527,21 +1528,7 @@ func (d *Driver) armRetryLocked(b *binding, c *connection) {
 // connection that moved on, a refusal that stopped being a wait. That is what
 // makes the loop safe to leave running across a rebind.
 func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint64, attempt int, done chan struct{}) {
-	delay := time.Second
-	if d.retryDelay != nil {
-		delay = d.retryDelay(attempt)
-	} else {
-		// The supervisor's own cap (design §5.3: 15 s of waiting between
-		// attempts), doubled from one second, so a helper that is restarting
-		// is asked nine times in two minutes rather than every second.
-		for i := 0; i < attempt && delay < 15*time.Second; i++ {
-			delay *= 2
-		}
-		if delay > 15*time.Second {
-			delay = 15 * time.Second
-		}
-	}
-	timer := time.NewTimer(delay)
+	timer := time.NewTimer(d.retryBackoff(attempt))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1661,6 +1648,10 @@ func (d *Driver) emit(s Snapshot) {
 // nothing left to give. The offer is right — the person's work is that pane —
 // so the press is the pane's open again rather than a claim on the transport.
 func offerFor(t Transport) *Reconnect {
+	if t.Cause == CauseReadoptBind {
+		// Only a recovery that still owns a live shell supplies this offer.
+		return nil
+	}
 	switch t.State {
 	case proto.ConnectionStalled:
 		if t.HasPlainShells && t.PlainShells > 0 {
@@ -1832,4 +1823,20 @@ func (d *Driver) SetRetryBackoff(fn func(attempt int) time.Duration) {
 	d.mu.Lock()
 	d.retryDelay = fn
 	d.mu.Unlock()
+}
+
+func (d *Driver) retryBackoff(attempt int) time.Duration {
+	d.mu.Lock()
+	override := d.retryDelay
+	d.mu.Unlock()
+	if override != nil {
+		return override(attempt)
+	}
+	// Double from one second up to the supervisor's cap (design §5.3).
+	const capDelay = 15 * time.Second
+	delay := time.Second
+	for i := 0; i < attempt && delay < capDelay; i++ {
+		delay *= 2
+	}
+	return min(delay, capDelay)
 }

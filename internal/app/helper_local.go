@@ -36,7 +36,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"io/fs"
 	"log/slog"
 	"sync"
@@ -330,7 +329,8 @@ type localHelperOpener struct {
 	registry        *session.Reg
 	// A helper scopes its hold to the pane id. Serialize a recovery's bind and
 	// cleanup with the next open or close of that pane.
-	paneHolds [32]sync.Mutex
+	paneHoldsMu sync.Mutex
+	paneHolds   map[string]*paneHold
 	// spawnTokens holds the bearer of each pane this opener launched, until the
 	// interval that admits it takes it. Nil is a legitimate wiring for a test
 	// that builds an opener without one, and then the approval mints its own.
@@ -2807,10 +2807,41 @@ type sshPaneBinding struct {
 
 type sshPaneBindingKey struct{}
 
-var paneHoldSeed = maphash.MakeSeed()
+type paneHold struct {
+	locked chan struct{}
+	refs   int
+}
 
-func (o *localHelperOpener) paneHold(paneID string) *sync.Mutex {
-	return &o.paneHolds[maphash.String(paneHoldSeed, paneID)%uint64(len(o.paneHolds))]
+func (o *localHelperOpener) lockPaneHold(ctx context.Context, paneID string) (func(), error) {
+	o.paneHoldsMu.Lock()
+	if o.paneHolds == nil {
+		o.paneHolds = make(map[string]*paneHold)
+	}
+	hold := o.paneHolds[paneID]
+	if hold == nil {
+		hold = &paneHold{locked: make(chan struct{}, 1)}
+		o.paneHolds[paneID] = hold
+	}
+	hold.refs++
+	o.paneHoldsMu.Unlock()
+	unref := func() {
+		o.paneHoldsMu.Lock()
+		defer o.paneHoldsMu.Unlock()
+		hold.refs--
+		if hold.refs == 0 {
+			delete(o.paneHolds, paneID)
+		}
+	}
+	select {
+	case hold.locked <- struct{}{}:
+		return func() {
+			<-hold.locked
+			unref()
+		}, nil
+	case <-ctx.Done():
+		unref()
+		return nil, ctx.Err()
+	}
 }
 
 // bindSSHConnection binds both delivery routes before selection can dial,
@@ -2825,9 +2856,11 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 	if cfg.PaneID == "" {
 		return sshPaneBinding{}, nil
 	}
-	hold := o.paneHold(cfg.PaneID)
-	hold.Lock()
-	defer hold.Unlock()
+	unlock, lockErr := o.lockPaneHold(ctx, cfg.PaneID)
+	if lockErr != nil {
+		return sshPaneBinding{}, lockErr
+	}
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return sshPaneBinding{}, err
 	}

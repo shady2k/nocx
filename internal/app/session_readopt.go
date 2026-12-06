@@ -42,6 +42,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
@@ -1355,7 +1356,7 @@ func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session
 		}
 		return err
 	}
-	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+	attempt, cancel := panedriver.WithReadoptAttemptTimeout(ctx)
 	defer cancel()
 	if err := rebind(attempt, captured); err != nil && !errors.Is(err, errPaneMovedOn) {
 		driver.RecoverReadoptTransport(cfg.PaneID, string(sess.ID()), string(sess.Identity().InstanceID), captured, sess.Done(), rebind)

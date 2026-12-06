@@ -293,3 +293,20 @@ func TestKillGroupImmediatelyStopsIgnoringDescendant(t *testing.T) {
 	waitGone(t, "leader", child)
 	waitGone(t, "descendant", grandchild)
 }
+
+func TestInGroupUsesTheLiveProcessGroup(t *testing.T) {
+	pid := os.Getpid()
+	pgid, err := syscall.Getpgid(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proc.InGroup(pid, pgid) {
+		t.Error("the live process was not recognized in its own group")
+	}
+	if proc.InGroup(pid, pgid+1) {
+		t.Error("the live process was accepted in a different group")
+	}
+	if proc.InGroup(0, pgid) {
+		t.Error("the current-process shortcut bypassed the required peer PID")
+	}
+}

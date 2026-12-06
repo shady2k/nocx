@@ -10,6 +10,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/proc"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/sudoask"
@@ -77,7 +78,7 @@ func (s *WSServer) prepareSudoLaunch(conn *wsConn, sess session.Session, attempt
 				return exists && att.State == lifecycle.AttemptOpen && lease.acceptsSudoLaunch(attempt), att.Started
 			}, func() bool {
 				foreground, foregroundErr := group.ForegroundJob()
-				return foregroundErr == nil && foreground > 0 && processInGroup(pid, foreground)
+				return foregroundErr == nil && proc.InGroup(pid, foreground)
 			})
 		},
 	})

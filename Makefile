@@ -614,7 +614,7 @@ OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper cmd/nocx-
                internal/helper/session internal/lifecyclechannel \
                internal/loginshell internal/nativeports internal/procwatch \
                internal/pty internal/reveal internal/ssh internal/ssh/mux \
-               internal/storage internal/sudoask internal/transport internal/update internal/vault/system \
+               internal/storage internal/sudoask internal/update internal/vault/system \
                internal/peerpin internal/monoclock internal/emulator/ghostty/ghosttytest \
                internal/harness internal/harness/harnesstest internal/wakesource internal/helper/notices
 # One list owns both partitions; a second hand-kept regex can silently leave a

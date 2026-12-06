@@ -182,9 +182,46 @@ func runCommandForRenderer(inv content.Invocation, command string) string {
 // A Deny with no Cause is an ANSWER: the pipeline hands the sentence back as
 // the call's result and the turn continues, which is what a model that
 // reached for `sudo` needs — a fact to work around, not a dead run.
-type unsupportedInteraction struct{}
+type sudoCommandPolicy interface {
+	SupportsLocalSudo(sessionID, command string) bool
+}
 
-func (unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
+type unsupportedInteraction struct {
+	requester RendererRequester
+	sessionID string
+}
+
+// RequiresSudoPassword reports the same recognized interactive sudo form
+// the policy floor refuses when protected local execution is unavailable.
+func RequiresSudoPassword(command string) bool {
+	_, required := interactiveCommandRefusal(parseCanonicalInvocation(command))
+	return required
+}
+
+// LocalSudoArguments is intentionally limited to one literal executable.
+// The canonical parser owns the quoting. Forms whose sudo result would
+// differ from the shell's result continue to be refused.
+func LocalSudoArguments(command string) (arguments []string, quietStderr bool) {
+	trimmed := strings.TrimSpace(command)
+	if base, ok := strings.CutSuffix(trimmed, " 2>/dev/null"); ok {
+		trimmed, quietStderr = base, true
+	}
+	if strings.ContainsAny(trimmed, "\\\"$`\u0000\r\n;|&<>*?[]{}()~#!") {
+		return nil, false
+	}
+	inv := parseCanonicalInvocation(trimmed)
+	if !inv.Parsed || len(inv.Commands) != 1 || len(inv.Commands[0]) < 2 {
+		return nil, false
+	}
+	words := inv.Commands[0]
+	if (words[0] != "sudo" && words[0] != "/usr/bin/sudo") || words[1] == "" ||
+		strings.HasPrefix(words[1], "-") || strings.Contains(words[1], "=") {
+		return nil, false
+	}
+	return words[1:], quietStderr
+}
+
+func (u unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
 	decl := call.Declaration()
 	if decl.CommandArg == "" {
 		return Allow{}
@@ -192,6 +229,13 @@ func (unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
 	reason, refused := interactiveCommandRefusal(call.Invocation())
 	if !refused {
 		return Allow{}
+	}
+	if decl.Name == "session.run" {
+		policy, wired := u.requester.(sudoCommandPolicy)
+		command, _ := call.Arguments()[decl.CommandArg].(string)
+		if wired && policy.SupportsLocalSudo(u.sessionID, command) {
+			return Allow{}
+		}
 	}
 	return Deny{Reason: refusalResult(decl.Name, RefusedByFloor, "", reason) + unsupportedInteractionAdvice}
 }

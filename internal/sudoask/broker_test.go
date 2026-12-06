@@ -52,14 +52,15 @@ func newRecorder() *recorder {
 	return &recorder{prompts: make(chan sudoask.Prompt, 16), closed: make(chan closeEvent, 16)}
 }
 
-func (r *recorder) Present(p sudoask.Prompt) {
+func (r *recorder) Present(p sudoask.Prompt) error {
 	r.mu.Lock()
 	r.events = append(r.events, "present:"+p.RequestID)
 	r.mu.Unlock()
 	r.prompts <- p
+	return nil
 }
 
-func (r *recorder) Close(id string, why sudoask.Reason) {
+func (r *recorder) Close(id, _ string, why sudoask.Reason) {
 	r.mu.Lock()
 	r.events = append(r.events, "close:"+id+":"+string(why))
 	r.mu.Unlock()
@@ -114,6 +115,15 @@ type fixture struct {
 // to ~104 bytes and t.TempDir spells the test name into it.
 func newFixture(t *testing.T, peers sudoask.PeerCredentials) *fixture {
 	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newFixtureWithExecutable(t, peers, exe)
+}
+
+func newFixtureWithExecutable(t *testing.T, peers sudoask.PeerCredentials, exe string) *fixture {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "sa")
 	if err != nil {
 		t.Fatal(err)
@@ -124,12 +134,6 @@ func newFixture(t *testing.T, peers sudoask.PeerCredentials) *fixture {
 	}
 	if peers == nil {
 		peers = coordinator.SystemPeerCredentials{}
-	}
-	// The entry point is this very binary (TestMain answers as askpass), so a
-	// real sudo can run it through the ticket's symlink.
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
 	}
 	rec := newRecorder()
 	b, err := sudoask.New(sudoask.Config{

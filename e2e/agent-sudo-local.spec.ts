@@ -19,17 +19,26 @@ import { readStand } from './stand'
 const command = 'sudo id -u'
 const question = 'Run the local sudo identity check.'
 const requestMethod = 'session.sudoPasswordRequested'
+const closedMethod = 'session.sudoPasswordClosed'
 
 interface WireMessage {
   method?: string
   id?: string | number
-  params?: { command?: string; source?: string; attemptId?: string; host?: string }
+  params?: {
+    command?: string
+    source?: string
+    attemptId?: string
+    host?: string
+    requestId?: string
+    reason?: string
+  }
   result?: { id?: string }
 }
 
 function observeSudoPrompt(page: Page): {
   attemptID?: string
-  prompt?: { attemptId?: string; host?: string }
+  prompt?: { attemptId?: string; host?: string; requestId?: string }
+  closed?: { requestId?: string; reason?: string }
 } {
   const observed: ReturnType<typeof observeSudoPrompt> = {}
   page.on('websocket', (socket) => {
@@ -53,7 +62,14 @@ function observeSudoPrompt(page: Page): {
         submitID = undefined
       }
       if (method === requestMethod) {
-        observed.prompt = { attemptId: params?.attemptId, host: params?.host }
+        observed.prompt = {
+          attemptId: params?.attemptId,
+          host: params?.host,
+          requestId: params?.requestId,
+        }
+      }
+      if (method === closedMethod) {
+        observed.closed = { requestId: params?.requestId, reason: params?.reason }
       }
     })
   })
@@ -64,7 +80,7 @@ function observeSudoPrompt(page: Page): {
 // snapshots. Leave trace, video and screenshots off even when the test fails.
 test.use({ viewport: { width: 1280, height: 900 }, trace: 'off', video: 'off', screenshot: 'off' })
 
-test('an approved local sudo asks on the socket for the accepted attempt', async ({ page }) => {
+test('an approved local sudo shows a masked card and Cancel closes it', async ({ page }) => {
   const account = process.env.NOCX_E2E_SUDO_ACCOUNT
   test.skip(!account, 'requires the disposable Linux sudo acceptance account')
   test.setTimeout(180_000)
@@ -139,6 +155,17 @@ test('an approved local sudo asks on the socket for the accepted attempt', async
         },
       )
       .toBe(true)
+    const card = page.getByRole('form', { name: 'Sudo password' })
+    await expect(card).toContainText(`${account}@${hostname()}`)
+    await expect(card.getByLabel('Sudo password')).toHaveAttribute('type', 'password')
+    await card.getByRole('button', { name: 'Cancel' }).click()
+    await expect(card).toHaveCount(0)
+    await expect
+      .poll(() => observed.closed)
+      .toEqual({
+        requestId: observed.prompt?.requestId,
+        reason: 'cancelled',
+      })
   } finally {
     await page.close()
     backend.stop({ preserveLogs: false })

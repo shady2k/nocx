@@ -43,7 +43,10 @@ const BANNER = `/**
  * (`browser`/`native`) that decides who reports the save, and restating that
  * union in TypeScript would be a second copy of a wire value.
  */
-const REQUEST_SCHEMAS = ['files.download.params.schema.json']
+const REQUEST_SCHEMAS = [
+  'files.download.params.schema.json',
+  'session.sudoPasswordResolved.params.schema.json',
+]
 
 function outputName(schemaFile) {
   return schemaFile.replace(/\.schema\.json$/, '.ts')

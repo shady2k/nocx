@@ -62,6 +62,9 @@ func newID() (string, error) {
 	return strings.ToLower(idEncoding.EncodeToString(raw[:])), nil
 }
 
+// ValidRequestID reports whether id has the broker's request ID format.
+func ValidRequestID(id string) bool { return validID(id) }
+
 // validID is the shape newID produces. Both ends check it before using it in
 // a path, so a hostile argv[0] cannot walk out of the directory.
 func validID(id string) bool {
@@ -79,11 +82,11 @@ func validID(id string) bool {
 // ErrInvalidSecret is a password this channel will not carry.
 var ErrInvalidSecret = errors.New("sudoask: the password is empty, too long, or holds NUL, CR or LF")
 
-// checkSecret is the one validation of what the card may submit. NUL ends the
+// ValidateSecret is the one validation of what the card may submit. NUL ends the
 // string inside sudo, CR and LF end the line the askpass protocol is made of,
 // and an empty reply is sudo's "no password was provided" — none of them are a
 // password the person meant.
-func checkSecret(secret []byte) error {
+func ValidateSecret(secret []byte) error {
 	if len(secret) == 0 || len(secret) > MaxSecretBytes {
 		return ErrInvalidSecret
 	}

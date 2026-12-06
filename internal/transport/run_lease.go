@@ -22,6 +22,7 @@ import (
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // RunLeaseConfig bounds one run execution. Zero disables the corresponding
@@ -160,6 +161,10 @@ type runLeaseSession interface {
 // (disarm before the read), so a callback can never be mid-flight when the
 // caller decides. State read by observers is guarded by mu.
 type runLease struct {
+	sudoWaiters      int
+	sudoTicket       *sudoask.Ticket
+	sudo             localSudoRun
+	revokeSudo       func(lifecycle.AttemptID)
 	sid              session.ID
 	ring             *outputRing // nil when there is no output observation
 	lane             *laneState  // nil when there is no takeover observation
@@ -491,6 +496,7 @@ func (l *runLease) fire(reason content.TerminationReason) {
 		return
 	}
 	l.firedReason = reason
+	revokeSudo, attempt := l.revokeSudo, l.pinnedAttempt
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
 	// A stop that claimed this park's ending withdraws it itself, in the same
@@ -502,6 +508,9 @@ func (l *runLease) fire(reason content.TerminationReason) {
 	}
 	l.parkedEnd = nil
 	l.mu.Unlock()
+	if revokeSudo != nil {
+		revokeSudo(attempt)
+	}
 	// The parked callback withdraws the request when no caller is waiting.
 	if parkedEnd != nil {
 		parkedEnd(reason)
@@ -562,13 +571,11 @@ func (l *runLease) onOutput(n int) {
 // re-arms itself while output flows, so the deadline is exact (silence
 // since the LAST byte, never the last check). On genuine silence it PARKS
 // the run: the model is asked whether the silence is expected, and the
-// command is left running while it answers. Reset from inside the AfterFunc callback is the
-// standard self-rescheduling timer pattern: the timer is expired while its
-// function runs, which is exactly the state Reset is documented for, and
-// no other goroutine resets it.
+// command is left running while it answers. A pending sudo card suspends
+// this deadline until the person answers it.
 func (l *runLease) checkInactivity() {
 	l.mu.Lock()
-	if !l.accountingStarted || l.done || l.suspended || l.parked || l.firedReason != "" {
+	if !l.accountingStarted || l.done || l.suspended || l.parked || l.sudoWaiters > 0 || l.firedReason != "" {
 		l.mu.Unlock()
 		return
 	}
@@ -696,6 +703,8 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 	}
 	l.cancelStarted = true
 	l.cancelReason = reason
+	revokeSudo := l.revokeSudo
+	attempt := l.pinnedAttempt
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
 	if l.stopClaimed {
@@ -705,6 +714,9 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 	}
 	l.parkedEnd = nil
 	l.mu.Unlock()
+	if revokeSudo != nil {
+		revokeSudo(attempt)
+	}
 	if parkedEnd != nil {
 		return parkedEnd(reason)
 	}

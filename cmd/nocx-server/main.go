@@ -116,7 +116,7 @@ func run(logger *slog.Logger) error {
 	// port, and a coordinator that could be told to bind elsewhere is a
 	// coordinator that can be told to bind off loopback (design §6). The
 	// keystore stance is D10's, not a flag's.
-	a, err := app.New()
+	a, err := app.New(app.WithSudoAcceptance(sudoAcceptanceEnabled()))
 	if err != nil {
 		return err
 	}

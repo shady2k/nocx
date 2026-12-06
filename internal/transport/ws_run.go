@@ -32,7 +32,9 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/sudoask"
 	"github.com/shady2k/nocx/internal/transport/control"
 )
 
@@ -298,6 +300,14 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 	}
 
 	lease := s.newRunLease(sid, cfg)
+	if assistant.RequiresSudoPassword(command) {
+		if !s.SupportsLocalSudo(sessionID, command) {
+			return nil, errors.New("sudo_interactive_unavailable")
+		}
+		argv, quiet := assistant.LocalSudoArguments(command)
+		lease.sudo = localSudoRun{command: command, arguments: argv, quietStderr: quiet}
+		lease.revokeSudo = func(id lifecycle.AttemptID) { s.revokeSudo(id, sudoask.ReasonStopped) }
+	}
 	kind.BeforeDeliver = func(requestID string) {
 		s.broker.registerRunLease(requestID, lease)
 	}
@@ -315,6 +325,7 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 	parked := false
 	defer func() {
 		if !parked {
+			s.revokeSudo(lease.boundAttempt(), sudoask.ReasonDone)
 			s.broker.unregisterRunLease(lease)
 		}
 	}()
@@ -382,6 +393,9 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 			return nil, fmt.Errorf("run: %w", errRunSubmissionExpired)
 		}
 		return nil, fmt.Errorf("run: %w", err)
+	}
+	if lease.sudoCancelled() {
+		return nil, errors.New("sudo_password_cancelled")
 	}
 	return withLeaseBounds(body, cfg, asked, clamped), nil
 }

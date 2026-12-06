@@ -58,35 +58,42 @@ func (s *WSServer) handleLifecycleAbandonAttempt(ctx context.Context, w *wsConn,
 		_ = r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
 		return
 	}
+	abandoned, err := s.abandonUnsentAttempt(ctx, w, state, p.AttemptID)
+	if err != nil {
+		_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
+		return
+	}
+	_ = r.TryResult(req.ID, mustMarshal(lifecycleAbandonAttemptResult{Abandoned: abandoned}))
+}
+
+func (s *WSServer) abandonUnsentAttempt(ctx context.Context, w *wsConn, state *connState, attempt string) (bool, error) {
 	s.lifecycleMu.Lock()
-	projection := s.attemptProjections[p.AttemptID]
+	projection := s.attemptProjections[attempt]
 	s.lifecycleMu.Unlock()
 	if projection == nil || projection.unsent == nil || projection.unsent.conn != w {
-		_ = r.TryResult(req.ID, mustMarshal(lifecycleAbandonAttemptResult{}))
-		return
+		return false, nil
 	}
 	owner := projection.unsent
 	sid := projection.session
-	abandoned, err := s.lifecyclePub.AbandonUnsentAttempt(ctx, lifecycle.AttemptID(p.AttemptID), func() func() {
+	abandoned, err := s.lifecyclePub.AbandonUnsentAttempt(ctx, lifecycle.AttemptID(attempt), func() func() {
 		unlock := s.lockUnsentBinding(owner, state, sid)
-		if unlock != nil && s.attemptProjections[p.AttemptID] != projection {
+		if unlock != nil && s.attemptProjections[attempt] != projection {
 			unlock()
 			return nil
 		}
 		return unlock
 	})
 	if err != nil {
-		_ = r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
-		return
+		return false, err
 	}
 	if abandoned {
 		s.lifecycleMu.Lock()
-		delete(s.attemptProjections, p.AttemptID)
-		delete(s.historySources, p.AttemptID)
+		delete(s.attemptProjections, attempt)
+		delete(s.historySources, attempt)
 		s.lifecycleMu.Unlock()
-		s.blockStream.dropAttemptReservation(sid, p.AttemptID)
+		s.blockStream.dropAttemptReservation(sid, attempt)
 	}
-	_ = r.TryResult(req.ID, mustMarshal(lifecycleAbandonAttemptResult{Abandoned: abandoned}))
+	return abandoned, nil
 }
 
 // lockUnsentBinding holds the exact active attachment through an admission

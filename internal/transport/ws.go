@@ -55,6 +55,7 @@ import (
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/snippet"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/sudoask"
 	"github.com/shady2k/nocx/internal/transport/control"
 	"github.com/shady2k/nocx/internal/transport/outbound"
 	"github.com/shady2k/nocx/internal/tunnel"
@@ -563,7 +564,8 @@ type WSServer struct {
 	// per-connection enqueue as its delivery seams; its resolution RPCs
 	// register on the read-loop ingress and ConnectionLost fires in
 	// unregisterConn.
-	broker *Broker
+	broker             *Broker
+	sudoPasswordBroker *sudoask.Broker
 	// runLeaseCfg bounds one run execution (ADR-0020 decision 2 — the
 	// wall-clock deadline, the inactivity deadline, the output budget and
 	// the escalation grace RequestRun supervises every run under). Zero
@@ -2256,7 +2258,7 @@ func (s *WSServer) buildControlPlane() {
 	specs = append(specs, s.signalSpecs()...)
 	specs = append(specs, s.askResolverSpecs(immediate)...)
 	specs = append(specs, s.laneInteractivitySpec(immediate))
-	specs = append(specs, s.runResolutionSpec(immediate))
+	specs = append(specs, s.runResolutionSpec(immediate), s.sudoPasswordAnswerSpec(immediate))
 	specs = append(specs, s.clientHostSpecs(immediate, s.work)...)
 	specs = append(specs, s.configSpecs(gates.config, gates.configVault, configOp, rolesWired, noteOp, snippetOp)...)
 	specs = append(specs, s.backupSpecs(gates.config, s.storeGuard)...)
@@ -2548,6 +2550,9 @@ func (s *WSServer) Stop(ctx context.Context) error {
 	// stopped server is the last of the three events that end that
 	// interval — the other two being the claim and the TTL.
 	s.sources.Close()
+	if s.sudoPasswordBroker != nil {
+		s.sudoPasswordBroker.Close()
+	}
 
 	// Cancel and drain in-flight off-loop control work (probes, dialogs).
 	// Cancellation makes cooperative tasks return promptly; waitDrained
@@ -3732,6 +3737,9 @@ func paramsBudgetForMethod(method string) int {
 	switch method {
 	case "vault.unlockResolved", "connections.passwordResolved":
 		return budgetTiny
+	case "session.sudoPasswordResolved":
+		// Escaped JSON can take six bytes per password byte.
+		return 2 * budgetTiny
 	case "agent.runResolved":
 		// A run resolution carries a command's output window — text
 		// bounded by the renderer's maxRunOutputWindowChars clamp and this
@@ -4144,6 +4152,12 @@ func (s *WSServer) handleControlFrame(ctx context.Context, wconn *wsConn, state 
 	// BEFORE any full decode, so the read loop never spends time on it —
 	// the connection survives and reads the next frame immediately.
 	budgetedMethod := req.Method
+	if budgetedMethod == "session.sudoPasswordResolved" {
+		defer func() {
+			clear(data)
+			clear(req.Params)
+		}()
+	}
 	if budget := paramsBudgetForMethod(budgetedMethod); len(data) > budget {
 		s.log.Warn("jsonrpc params over budget", "method", req.Method, "len", len(data))
 		resp := newJSONRPCError(req.ID, -32602, fmt.Sprintf(
@@ -5662,6 +5676,9 @@ func (s *WSServer) unregisterConn(wc *wsConn) {
 	s.connsMu.Lock()
 	delete(s.conns, wc)
 	s.connsMu.Unlock()
+	if s.sudoPasswordBroker != nil {
+		s.sudoPasswordBroker.RevokeResponder(connectionID(wc), sudoask.ReasonDisconnected)
+	}
 	if s.captures != nil {
 		s.captures.DestroyConnection(connectionID(wc))
 	}

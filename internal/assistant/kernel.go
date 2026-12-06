@@ -699,7 +699,7 @@ func (k *effectKernel) authorityChain(state *kernelCall) AuthorityChain {
 		// can an agent command carry this at all (ALX-2867). It runs before
 		// the policy so the person is never asked about a command that could
 		// only wait for a password nobody will type.
-		PreCalls: []PreCall{unsupportedInteraction{}, kernelPolicy{state: state}},
+		PreCalls: []PreCall{unsupportedInteraction{requester: k.requester, sessionID: k.runCtx.Session}, kernelPolicy{state: state}},
 		Approver: approver,
 		Order:    k.order,
 		MintGrant: func(context.Context, Call) (content.Grant, bool) {

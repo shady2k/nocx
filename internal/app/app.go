@@ -103,6 +103,8 @@ func (a *noteBackupAdapter) ReplaceNotes(notes []note.Note) error {
 }
 
 type App struct {
+	sudoAcceptance bool
+	sudoTicketDir  string
 	// lifecycleStopping is raised when Shutdown begins (ADR-0077's
 	// teardown rule).
 	lifecycleStopping   *atomic.Bool
@@ -436,6 +438,7 @@ func (a *App) FocusSession(sessionID string) {
 type Option func(*optionSet)
 
 type optionSet struct {
+	sudoAcceptance bool
 	// logFilePath overrides where the backend log file lives. Test-only:
 	// without it New() resolves the profile's data directory, and a test
 	// must not write into the developer's real profile (nocx-ti8w).
@@ -2846,6 +2849,7 @@ func New(opts ...Option) (*App, error) {
 	paneReattach.pass.routes = sessionRoutes
 
 	app := &App{
+		sudoAcceptance:          o.sudoAcceptance,
 		lifecycleStopping:       lifecycleStopping,
 		Logger:                  logger,
 		Session:                 sess,
@@ -3155,6 +3159,11 @@ func (a *App) Start(ctx context.Context) error {
 			a.Logger.Warn("shellintegration: install failed", "error", ierr)
 		}
 		a.installLocalHelper(ctx, home)
+		if a.sudoAcceptance {
+			if err := a.startSudoAcceptance(); err != nil {
+				return err
+			}
+		}
 		cleanup := &helperUpdateCleanup{home: home, rec: a.sessionReconciler, store: a.helperUpdateJournal}
 		cleanup.update(ctx, "", "")
 		a.Transport.SetHelperUpdateRecovery(cleanup.update)
@@ -3466,6 +3475,9 @@ func (a *App) Shutdown(ctx context.Context) {
 	}
 	if a.helperRegistry != nil {
 		a.helperRegistry.discardAllReadoptHelpers()
+	}
+	if a.sudoTicketDir != "" {
+		defer func() { _ = os.Remove(a.sudoTicketDir) }()
 	}
 	if err := a.Transport.Stop(ctx); err != nil {
 		a.Logger.Error("transport shutdown error", "error", err)

@@ -17,6 +17,9 @@ import (
 //
 //	NOCX_SUDOASK_REAL_SUDO=1 NOCX_SUDOASK_PW_FILE=/path/to/0600-file go test -run RealSudo
 //
+// Set NOCX_SUDOASK_REAL_HELPER to the absolute path of a built nocx-helper
+// to test its production askpass entry point in place of the test executable.
+//
 // The password is read from a file and never put in an environment variable,
 // because sudo's child inherits the environment and a leak check against a
 // secret the harness itself handed over would prove nothing.
@@ -30,6 +33,14 @@ func realSudoPassword(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+func newRealSudoFixture(t *testing.T) *fixture {
+	t.Helper()
+	if exe := os.Getenv("NOCX_SUDOASK_REAL_HELPER"); exe != "" {
+		return newFixtureWithExecutable(t, nil, exe)
+	}
+	return newFixture(t, nil)
 }
 
 type sudoRun struct {
@@ -88,7 +99,7 @@ func answer(t *testing.T, f *fixture, replies ...reply) (ids <-chan string) {
 
 func TestRealSudoRightPassword(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	ids := answer(t, f, reply{true, pw})
 	r := runSudo(t, tk)
@@ -106,7 +117,7 @@ func TestRealSudoRightPassword(t *testing.T) {
 
 func TestRealSudoWrongPasswordIsANewCardEachTryThenFails(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	ids := answer(t, f, reply{true, "wrong-1"}, reply{true, "wrong-2"}, reply{true, "wrong-3"})
 	r := runSudo(t, tk)
@@ -128,7 +139,7 @@ func TestRealSudoWrongPasswordIsANewCardEachTryThenFails(t *testing.T) {
 
 func TestRealSudoWrongThenRight(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	answer(t, f, reply{true, "wrong-1"}, reply{true, pw})
 	r := runSudo(t, tk)
@@ -143,7 +154,7 @@ func TestRealSudoWrongThenRight(t *testing.T) {
 
 func TestRealSudoCancelEndsSudoWithoutAPassword(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	answer(t, f, reply{false, ""})
 	start := time.Now()
@@ -163,7 +174,7 @@ func TestRealSudoCancelEndsSudoWithoutAPassword(t *testing.T) {
 
 func TestRealSudoStopWhileTheCardIsUp(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	go func() {
 		p := <-f.rec.prompts
@@ -186,7 +197,7 @@ func TestRealSudoStopWhileTheCardIsUp(t *testing.T) {
 
 func TestRealSudoSuppressedStderrStillAsks(t *testing.T) {
 	pw := realSudoPassword(t)
-	f := newFixture(t, nil)
+	f := newRealSudoFixture(t)
 	tk := f.open(t)
 	answer(t, f, reply{true, pw})
 	cmd := exec.Command("sh", "-c", "sudo -A -k id -u 2>/dev/null | sort | head -1")

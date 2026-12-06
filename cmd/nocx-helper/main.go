@@ -36,8 +36,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"syscall"
 
+	"github.com/shady2k/nocx/internal/coordinator"
 	fshostsvc "github.com/shady2k/nocx/internal/filesystem/hostsvc"
 	filesystemlocal "github.com/shady2k/nocx/internal/filesystem/local"
 	"github.com/shady2k/nocx/internal/git/hostsvc"
@@ -53,9 +57,44 @@ import (
 	"github.com/shady2k/nocx/internal/mcpstdio"
 	"github.com/shady2k/nocx/internal/portsprobe"
 	portshostsvc "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 func main() {
+	// A ticket entry point has one output: the password on sudo's private
+	// pipe. Dispatch it before ordinary helper logging and initialization.
+	if _, askpass := sudoask.TicketFromArgv0(os.Args[0]); askpass {
+		if runtime.GOOS != "linux" {
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := sudoask.RunAskpass(ctx, os.Args[0], os.Stdout, coordinator.SystemPeerCredentials{}, coordinator.SelfUID(), nil)
+		stop()
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if ticket, launch := sudoask.LauncherFromArgv0(os.Args[0]); launch {
+		if runtime.GOOS != "linux" || len(os.Args) != 1 {
+			os.Exit(1)
+		}
+		args, err := sudoask.LaunchArguments(context.Background(), os.Args[0], coordinator.SystemPeerCredentials{}, coordinator.SelfUID())
+		if err != nil {
+			os.Exit(1)
+		}
+		entry := filepath.Join(filepath.Dir(os.Args[0]), "askpass-"+ticket)
+		env := slices.DeleteFunc(os.Environ(), func(value string) bool {
+			return strings.HasPrefix(value, "SUDO_ASKPASS=")
+		})
+		env = append(env, "SUDO_ASKPASS="+entry)
+		// Replace the launcher so the original foreground job and sudo's
+		// exit status remain the shell's own observations.
+		const systemSudo = "/usr/bin/sudo"
+		//nolint:gosec // The authenticated ticket supplies the approved argv. The sudo executable and flags are fixed.
+		_ = syscall.Exec(systemSudo, append([]string{systemSudo, "-A", "--"}, args...), env)
+		os.Exit(1)
+	}
 	// stdout is the wire — for the bridge it is literally the ssh channel —
 	// so every diagnostic goes to stderr (D22).
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))

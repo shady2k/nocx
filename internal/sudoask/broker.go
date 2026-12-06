@@ -60,6 +60,7 @@ type Plan struct {
 	// Revoke addresses a ticket by it, so Stop and the ticket cannot disagree
 	// about which command is meant.
 	Attempt string
+	Session string
 	// Responder names the ONE renderer connection that may answer. Not a
 	// broadcast: a second tab, or an answer replayed from elsewhere, is
 	// refused (ErrWrongResponder).
@@ -68,6 +69,12 @@ type Plan struct {
 	Host    string
 	Account string
 	Command string
+	// Arguments are the literal argv authorized by the current run. An
+	// empty slice creates an askpass-only ticket for a caller that already
+	// owns the launch. A protected terminal submission sets both fields.
+	Arguments       []string
+	AuthorizeLaunch func(pid int) bool
+	ObservePrompt   func(waiting bool)
 }
 
 // Prompt is one request for the password. A repeat prompt from the same sudo
@@ -83,11 +90,11 @@ type Prompt struct {
 // production implementation addresses ONE connection (Plan.Responder), does
 // not broadcast, and must not block on a slow client — the broker calls it
 // from the prompt's own goroutine, never under its lock, but a stuck
-// Presenter still holds that prompt's turn. Present is always called before
-// Close for the same RequestID, and Close exactly once.
+// Presenter still holds that prompt's turn. Close follows a successful Present for the
+// same RequestID, exactly once.
 type Presenter interface {
-	Present(Prompt)
-	Close(requestID string, reason Reason)
+	Present(Prompt) error
+	Close(requestID, responder string, reason Reason)
 }
 
 // PeerCredentials answers which uid is on the other end of a connection. It is
@@ -194,18 +201,22 @@ type Outcome struct {
 type Ticket struct {
 	ID          string
 	AskpassPath string
+	LaunchPath  string
 
-	b        *Broker
-	plan     Plan
-	ln       *net.UnixListener
-	sock     string
-	link     string
-	revoked  bool
-	reason   Reason
-	prompts  int
-	released int
-	pending  *request
-	done     chan struct{}
+	b             *Broker
+	plan          Plan
+	ln            *net.UnixListener
+	sock          string
+	link          string
+	observePrompt func(bool)
+	launch        *launchPlan
+	launched      bool
+	revoked       bool
+	reason        Reason
+	prompts       int
+	released      int
+	pending       *request
+	done          chan struct{}
 }
 
 // Done is closed when the ticket is revoked or closed.
@@ -249,6 +260,14 @@ func (b *Broker) Open(plan Plan) (*Ticket, error) {
 	if plan.Attempt == "" || plan.Responder == "" {
 		return nil, errors.New("sudoask: a plan names its attempt and the connection that may answer")
 	}
+	launch, err := prepareLaunch(plan, b.cfg.Peers)
+	if err != nil {
+		return nil, err
+	}
+	plan.Arguments = nil
+	plan.AuthorizeLaunch = nil
+	observePrompt := plan.ObservePrompt
+	plan.ObservePrompt = nil
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -275,13 +294,21 @@ func (b *Broker) Open(plan Plan) (*Ticket, error) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("sudoask: entry point: %w", err)
 	}
-	t := &Ticket{ID: id, AskpassPath: link, b: b, plan: plan, ln: ln, sock: sock, link: link, done: make(chan struct{})}
+	t := &Ticket{ID: id, AskpassPath: link, b: b, plan: plan, ln: ln, sock: sock, link: link, launch: launch, observePrompt: observePrompt, done: make(chan struct{})}
+	if launch != nil {
+		t.LaunchPath = filepath.Join(b.cfg.Dir, launcherPrefix+id)
+		if err := os.Symlink(b.cfg.Exe, t.LaunchPath); err != nil {
+			// The launcher link was never ours if Symlink failed.
+			t.LaunchPath = ""
+			t.removeEndpoints()
+			return nil, fmt.Errorf("sudoask: launcher entry point: %w", err)
+		}
+	}
 
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		_ = ln.Close()
-		_ = os.Remove(link)
+		t.removeEndpoints()
 		return nil, ErrBrokerClosed
 	}
 	b.tickets[id] = t
@@ -320,10 +347,15 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		return
 	}
 	var hello struct {
-		V    int    `json:"v"`
-		Plan string `json:"plan"`
+		V      int    `json:"v"`
+		Plan   string `json:"plan"`
+		Launch bool   `json:"launch,omitempty"`
 	}
 	if json.Unmarshal(line, &hello) != nil || hello.V != WireVersion || hello.Plan != t.ID {
+		return
+	}
+	if hello.Launch {
+		b.sendLaunch(t, conn)
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
@@ -339,7 +371,7 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		secret: make(chan []byte, 1), ended: make(chan Reason, 1), gone: make(chan struct{}),
 	}
 	b.mu.Lock()
-	if t.revoked || t.pending != nil || t.prompts >= MaxPromptsPerTicket {
+	if t.revoked || (t.launch != nil && !t.launched) || t.pending != nil || t.prompts >= MaxPromptsPerTicket {
 		b.mu.Unlock()
 		return
 	}
@@ -362,20 +394,27 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		close(req.gone)
 	}()
 
-	b.cfg.Presenter.Present(Prompt{RequestID: reqID, Plan: t.plan, Number: number})
+	if t.observePrompt != nil {
+		t.observePrompt(true)
+		defer t.observePrompt(false)
+	}
+	if err := b.cfg.Presenter.Present(Prompt{RequestID: reqID, Plan: t.plan, Number: number}); err != nil {
+		b.revokeTicket(t, ReasonDisconnected)
+		return
+	}
 
 	select {
 	case secret := <-req.secret:
 		b.deliver(req, secret)
 	case why := <-req.ended:
-		b.cfg.Presenter.Close(reqID, why)
+		b.cfg.Presenter.Close(reqID, t.plan.Responder, why)
 	case <-req.gone:
 		b.mu.Lock()
 		if req.state == reqPending {
 			req.state = reqEnded
 			t.pending = nil
 			b.mu.Unlock()
-			b.cfg.Presenter.Close(reqID, ReasonAskpassGone)
+			b.cfg.Presenter.Close(reqID, t.plan.Responder, ReasonAskpassGone)
 			return
 		}
 		b.mu.Unlock()
@@ -386,7 +425,7 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		case secret := <-req.secret:
 			b.deliver(req, secret)
 		case why := <-req.ended:
-			b.cfg.Presenter.Close(reqID, why)
+			b.cfg.Presenter.Close(reqID, t.plan.Responder, why)
 		}
 	}
 }
@@ -410,7 +449,11 @@ func (b *Broker) deliver(req *request, secret []byte) {
 		req.t.released++
 	}
 	b.mu.Unlock()
-	b.cfg.Presenter.Close(req.id, ReasonDelivered)
+	why := ReasonDelivered
+	if werr != nil {
+		why = ReasonAskpassGone
+	}
+	b.cfg.Presenter.Close(req.id, req.t.plan.Responder, why)
 }
 
 // Resolve is the renderer's answer to a card. submit=false is Cancel and
@@ -440,7 +483,7 @@ func (b *Broker) Resolve(requestID, responder string, submit bool, secret []byte
 		req.t.removeEndpoints()
 		return nil
 	}
-	if err := checkSecret(secret); err != nil {
+	if err := ValidateSecret(secret); err != nil {
 		b.mu.Unlock()
 		return err
 	}
@@ -551,4 +594,7 @@ func (b *Broker) revokeTicketLocked(t *Ticket, reason Reason) Revoked {
 func (t *Ticket) removeEndpoints() {
 	_ = t.ln.Close() // unlinks the socket
 	_ = os.Remove(t.link)
+	if t.LaunchPath != "" {
+		_ = os.Remove(t.LaunchPath)
+	}
 }

@@ -49,4 +49,8 @@ export interface LifecycleSubmitAttempt {
    * The submit's correlation token, echoed from the lifecycle.submitAttempt params that created this attempt. The renderer binds the ledger record it opened at submit to this attempt by equality on this value, rather than searching for a record by position. Absent on a shell-originated attempt, which has no submit behind it, and absent when the submit carried no token. It is a correlation token and never an identity: the attempt id is the backend's (ADR-0024 decision 5).
    */
   submitId?: string
+  /**
+   * Host-issued launch line for an admitted local sudo attempt. Carries a ticket path, with no password or command arguments.
+   */
+  sudoLaunchLine?: string
 }

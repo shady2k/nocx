@@ -57,27 +57,11 @@ func RunAskpass(ctx context.Context, argv0 string, out io.Writer, peers PeerCred
 	if owner == nil {
 		owner = ownerUID
 	}
-	dir := filepath.Dir(argv0)
-	if err := checkPrivateDir(dir, self, owner); err != nil {
+	uc, err := dialTicket(ctx, filepath.Dir(argv0), id, peers, self, owner)
+	if err != nil {
 		return err
 	}
-	sock := filepath.Join(dir, id+socketSuffix)
-	if got, err := owner(sock); err != nil || got != self {
-		return ErrRefused
-	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
-	if err != nil {
-		return ErrRefused
-	}
-	uc, isUnix := conn.(*net.UnixConn)
-	if !isUnix {
-		_ = conn.Close()
-		return ErrRefused
-	}
 	defer func() { _ = uc.Close() }()
-	if uid, err := peers.PeerUID(uc); err != nil || uid != self {
-		return ErrRefused
-	}
 
 	// Closing the connection on cancel is what lets the blocking read below
 	// return when sudo is interrupted.
@@ -105,4 +89,29 @@ func RunAskpass(ctx context.Context, argv0 string, out io.Writer, peers PeerCred
 		return fmt.Errorf("sudoask: write password to sudo: %w", err)
 	}
 	return nil
+}
+
+// dialTicket verifies the same UID boundary for both local entry points.
+func dialTicket(ctx context.Context, dir, id string, peers PeerCredentials, self uint32, owner func(string) (uint32, error)) (*net.UnixConn, error) {
+	if err := checkPrivateDir(dir, self, owner); err != nil {
+		return nil, err
+	}
+	sock := filepath.Join(dir, id+socketSuffix)
+	if got, err := owner(sock); err != nil || got != self {
+		return nil, ErrRefused
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	if err != nil {
+		return nil, ErrRefused
+	}
+	uc, isUnix := conn.(*net.UnixConn)
+	if !isUnix {
+		_ = conn.Close()
+		return nil, ErrRefused
+	}
+	if uid, err := peers.PeerUID(uc); err != nil || uid != self {
+		_ = uc.Close()
+		return nil, ErrRefused
+	}
+	return uc, nil
 }

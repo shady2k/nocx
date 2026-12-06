@@ -37,6 +37,7 @@ import (
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/sudoask"
 	"github.com/shady2k/nocx/internal/transport/control"
 )
 
@@ -272,13 +273,15 @@ func (p sessionProtectedForeground) Attempt() (lifecycle.AttemptID, bool) {
 // them delivers it.
 func (p sessionProtectedForeground) StopTarget() (foregroundTarget, bool) {
 	p.s.heldMu.Lock()
-	defer p.s.heldMu.Unlock()
 	target, ok := p.resolve()
-	if !ok || target.Started {
-		return target, ok
+	if ok && !target.Started {
+		p.s.armHeldStopAndStateLocked(p.ctx, target.Attempt, p.sid)
 	}
-	p.s.armHeldStopAndStateLocked(p.ctx, target.Attempt, p.sid)
-	return target, true
+	p.s.heldMu.Unlock()
+	if ok {
+		p.s.revokeSudo(target.Attempt, sudoask.ReasonStopped)
+	}
+	return target, ok
 }
 
 // Interrupt puts the terminal's own interrupt byte on the USER's input path —

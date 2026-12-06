@@ -495,7 +495,8 @@ func TestACompletedScopeWaitsForTheExpiryWriterItLostTo(t *testing.T) {
 // bound they were declared with.
 var rescueTurnMethods = map[ID]bool{
 	"ack": true, "vault.unlockResolved": true, "connections.passwordResolved": true,
-	"agent.runResolved": true, "host.resolved": true, "agent.laneInteractivity": true,
+	"session.sudoPasswordResolved": true,
+	"agent.runResolved":            true, "host.resolved": true, "agent.laneInteractivity": true,
 	"transport.credit": true, "transport.ping": true, "rpc.cancel": true,
 	"app.diagnostics": true,
 }

@@ -68,6 +68,7 @@ import { secretChipExtension } from './secret-chip'
 import { secretCandidateExtension } from './secret-candidate'
 import { unresolvedRedactionField } from './unresolved-redactions'
 import { PromptVaultController } from './prompt-vault'
+import { mountSudoPasswordCard, type SudoPasswordTarget } from './sudo-password-card'
 import { VaultClient } from './vault-client'
 import { showToast, type ToastLevel } from './ui/toast'
 import { subscribeSignalUndelivered, undeliveredNotice } from './session-signal-undelivered'
@@ -1836,6 +1837,8 @@ export class TerminalContent extends BasePaneContent {
    *  session that is current. See BindState for the fields and why they are
    *  one object. */
   private _bind: BindState = new BindState(0)
+  private sudoCard?: { attemptId: string; mount: (host: HTMLElement) => void; close: () => void }
+
   /** Monotonic identity for the pane's current session bind. Async
    *  acknowledgements from an old shell may settle after reconnect, but they
    *  must never mutate the new shell's episode. */
@@ -11916,6 +11919,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   dispose(reason?: 'end-session'): void {
+    this.sudoCard?.close()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
     this._typedSSHOpening?.abort()
@@ -12602,6 +12606,7 @@ export class TerminalContent extends BasePaneContent {
     // shell still gets its newline — a conventional terminal stays
     // conventional.
     /** The command's own bytes, and the held window's keys after them. */
+    let executionLine = doc
     const deliverCommand = (taken: HeldWindow | null): void => {
       try {
         // A Ctrl-C that arrived while this submission was in flight
@@ -12623,7 +12628,7 @@ export class TerminalContent extends BasePaneContent {
           // agent lane's withdrawal leaves.
           return
         }
-        submitCommand(doc, {
+        submitCommand(executionLine, {
           // The deferred half of the handoff to the grid: the synchronous call
           // above already took the keyboard at commit, and this one only
           // repairs it if the round trip left it on nobody
@@ -12851,6 +12856,7 @@ export class TerminalContent extends BasePaneContent {
         if (ledgerId !== null && this._bind === bind && this._bindIsCurrent(origin)) {
           this.bindHistoryAttempt(attempt.id, ledgerId)
         }
+        executionLine = attempt.sudoLaunchLine ?? doc
         write()
       },
       (err: unknown) => {
@@ -12888,6 +12894,25 @@ export class TerminalContent extends BasePaneContent {
    *  renderer estimate made before the runtime had spoken. An agent lane's parked run
    *  wait transfers to the block here, keyed by the submit token the
    *  attempt echoes. */
+  showSudoPassword: SudoPasswordTarget['showSudoPassword'] = (prompt, send) => {
+    this.sudoCard?.close()
+    let unmount: (() => void) | undefined
+    const card = {
+      attemptId: prompt.attemptId,
+      mount: (host: HTMLElement) => {
+        unmount ??= mountSudoPasswordCard(host, prompt, send)
+      },
+      close: () => {
+        unmount?.()
+        if (this.sudoCard === card) this.sudoCard = undefined
+      },
+    }
+    this.sudoCard = card
+    const block = this.scrollback?.blockManager.blockForAttempt(prompt.attemptId)
+    if (block?.status === 'running') card.mount(block.el)
+    return card.close
+  }
+
   private _openAuthenticatedBlock(attempt: ExecutionAttempt): void {
     if (!this.scrollback) return
     const author =
@@ -12902,7 +12927,10 @@ export class TerminalContent extends BasePaneContent {
     )
     this.scrollback.blockManager.bindAttempt(attempt.id)
     const bound = this.scrollback.blockManager.blockForAttempt(attempt.id)
-    if (bound !== null) this._registerBlock(attempt.id, bound.el, bound)
+    if (bound !== null) {
+      this._registerBlock(attempt.id, bound.el, bound)
+      if (this.sudoCard?.attemptId === attempt.id) this.sudoCard.mount(bound.el)
+    }
     // THE HOLD THE PARKED ROWS CAME WITHOUT (nocx-4y82c.1.1). A stored-rows
     // response that arrived before this binding was parked without an `upTo`,
     // and the binding drains it with the whole artifact; sizing the body to the

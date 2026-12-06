@@ -1635,6 +1635,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 120000,
     answerMs: null,
   },
+  'session.sudoPasswordResolved': {
+    waiting: 'Answering the sudo request',
+    row: 'never',
+    expired: 'not-started',
+    merge: 'none',
+    domain: 'loopback',
+    turnMs: 1,
+    maxMs: 10000,
+    answerMs: null,
+  },
   'sessions.inventory': {
     waiting: 'Reading the helper sessions',
     row: 'past-wait',

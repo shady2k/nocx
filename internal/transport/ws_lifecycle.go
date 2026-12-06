@@ -39,6 +39,7 @@ import (
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/sudoask"
 	"github.com/shady2k/nocx/internal/transport/control"
 )
 
@@ -362,6 +363,9 @@ func (s *WSServer) PublishLifecycleProjection(ctx context.Context, f lifecyclepu
 }
 
 func (s *WSServer) projectLifecycle(ctx context.Context, f lifecyclepub.Fact) *historyRecordedData {
+	if f.Attempt != nil && f.Attempt.State != lifecyclepub.AttemptOpen {
+		s.revokeSudo(lifecycle.AttemptID(f.Attempt.ID), sudoask.ReasonDone)
+	}
 	// The in-memory running fact is visible before the Submit row exists.
 	// Only an authenticated Start can project an execution and open output.
 	if f.Attempt == nil || (f.Attempt.Origin == lifecyclepub.OriginApp && f.Attempt.State == lifecyclepub.AttemptOpen && !f.Attempt.Started) {
@@ -1073,15 +1077,16 @@ type submitAttemptParams struct {
 // renderer keys its state machine on that fact alone (AD-8: one owner per
 // behaviour).
 type lifecycleSubmitAttemptResult struct {
-	ID        string    `json:"id"`
-	Domain    string    `json:"domain"`
-	State     string    `json:"state"`
-	Command   string    `json:"command"`
-	Cwd       string    `json:"cwd"`
-	Host      string    `json:"host"`
-	Origin    string    `json:"origin"`
-	SubmitID  string    `json:"submitId,omitempty"`
-	StartedAt time.Time `json:"startedAt"`
+	SudoLaunchLine string    `json:"sudoLaunchLine,omitempty"`
+	ID             string    `json:"id"`
+	Domain         string    `json:"domain"`
+	State          string    `json:"state"`
+	Command        string    `json:"command"`
+	Cwd            string    `json:"cwd"`
+	Host           string    `json:"host"`
+	Origin         string    `json:"origin"`
+	SubmitID       string    `json:"submitId,omitempty"`
+	StartedAt      time.Time `json:"startedAt"`
 }
 
 func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsConn, r Responder, state *connState, req jsonrpcRequest) {
@@ -1125,6 +1130,7 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		s.historySources[id] = scope
 	}
 
+	var admittedLease *runLease
 	var admit func(func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error)
 	if params.Source == string(content.SourceAssistant) {
 		rx := s.getRx(sid)
@@ -1149,9 +1155,10 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 			}
 			defer unlock()
-			return s.broker.admitRunAttempt(params.RequestID, wconn, sid, func() (lifecycle.ExecutionAttempt, error) {
+			return s.broker.admitRunAttempt(params.RequestID, wconn, sid, params.Command, func(lease *runLease) (lifecycle.ExecutionAttempt, error) {
 				att, err := open()
 				if err == nil {
+					admittedLease = lease
 					projection.unsent = owner
 					register(string(att.ID))
 				}
@@ -1190,16 +1197,26 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(err), Message: err.Error()})
 		return
 	}
+	launchLine := ""
+	if admit != nil {
+		var launchErr error
+		launchLine, launchErr = s.openSudoLaunch(ctx, wconn, state, sess, att.ID, admittedLease)
+		if launchErr != nil {
+			_ = r.TryError(req.ID, RPCError{Code: -32602, Message: "The local sudo launch is unavailable"})
+			return
+		}
+	}
 	_ = r.TryResult(req.ID, mustMarshal(lifecycleSubmitAttemptResult{
-		ID:        string(att.ID),
-		Domain:    string(att.Domain),
-		State:     lifecyclepub.AttemptOpen,
-		Command:   att.Command,
-		Cwd:       att.Cwd,
-		Host:      att.Host,
-		Origin:    lifecyclepub.OriginApp,
-		SubmitID:  att.SubmitID,
-		StartedAt: att.StartedAt,
+		SudoLaunchLine: launchLine,
+		ID:             string(att.ID),
+		Domain:         string(att.Domain),
+		State:          lifecyclepub.AttemptOpen,
+		Command:        att.Command,
+		Cwd:            att.Cwd,
+		Host:           att.Host,
+		Origin:         lifecyclepub.OriginApp,
+		SubmitID:       att.SubmitID,
+		StartedAt:      att.StartedAt,
 	}))
 }
 

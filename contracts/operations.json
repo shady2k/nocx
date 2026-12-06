@@ -12570,6 +12570,57 @@
       "preempts": []
     },
     {
+      "id": "session.sudoPasswordResolved",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "loopback"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 1,
+        "basis": "read",
+        "note": "a sudo card answer runs on the WebSocket read loop"
+      },
+      "max": {
+        "millis": 10000,
+        "basis": "read",
+        "note": "accepts or refuses the answer without waiting for sudo"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Answering the sudo request",
+      "row": "never",
+      "expired": "not-started",
+      "resources": [],
+      "dependencies": [
+        "loopback"
+      ],
+      "preempts": []
+    },
+    {
       "id": "sessions.inventory",
       "kind": "method",
       "owner": "request",

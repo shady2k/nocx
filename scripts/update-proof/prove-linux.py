@@ -129,6 +129,15 @@ class Desktop:
         pids = profile_pids(self.home)
         result = []
         for application in desktop:
+            # The registry answers None for an application that has already left
+            # it, the same way it answers None for a dropped row — and it does
+            # so in exactly the reading this makes after a restart. Measured
+            # 2026-12-06 in Nightly run 47651023676: prove-linux died on the
+            # first observation following the old window's update-restart quit
+            # with `'NoneType' object has no attribute 'get_process_id'`, after
+            # the exchange itself had completed.
+            if application is None:
+                continue
             if application.get_process_id() in pids:
                 result.extend(descendants(application))
         return result

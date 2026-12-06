@@ -198,6 +198,54 @@ class VanishingAccessibleTests(unittest.TestCase):
         self.assertEqual(reading.options, ())
 
 
+class DesktopListingTests(unittest.TestCase):
+    """The accessibility registry answers `None` for an application that has
+    already left it, exactly as it does for a dropped row. Measured 2026-12-06
+    in Nightly run 47651023676: prove-linux died on the first observation after
+    the old window quit for the update restart, with
+    `'NoneType' object has no attribute 'get_process_id'` — after the exchange
+    itself had completed. A gone application is skipped, never handed on."""
+
+    class Node:
+        def __init__(self, name="", pid=1, children=()):
+            self.name, self.pid = name, pid
+            self._children = list(children)
+
+        @property
+        def childCount(self):
+            return len(self._children)
+
+        def getChildAtIndex(self, index):
+            if index >= len(self._children):
+                return None
+            return self._children[index]
+
+        def get_process_id(self):
+            return self.pid
+
+        def getRoleName(self):
+            return "push button"
+
+        def getState(self):
+            class Showing:
+                def contains(self, flag):
+                    return True
+
+            return Showing()
+
+    def test_an_application_that_left_the_registry_is_skipped(self):
+        kept = self.Node("NOCX", pid=os.getpid(), children=[self.Node("Settings sections")])
+        desktop = proof.Desktop.__new__(proof.Desktop)
+        desktop.home = "/nonexistent"
+        desktop.atspi = mock.Mock(
+            STATE_SHOWING="showing",
+            Registry=mock.Mock(getDesktop=lambda index: [None, kept]),
+        )
+        with mock.patch.object(proof, "profile_pids", return_value={os.getpid()}):
+            names = [node.name for node in desktop.nodes()]
+        self.assertEqual(names, ["NOCX", "Settings sections"])
+
+
 class ChannelSelectionTests(unittest.TestCase):
     """`--channel stable` meets a release build that already reads Stable.
 

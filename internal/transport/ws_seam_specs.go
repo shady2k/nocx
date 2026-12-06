@@ -333,10 +333,12 @@ func validateTunnelOpenRaw(raw json.RawMessage) string {
 }
 
 // validateTunnelListRaw is the registered validator for tunnel.list: the
-// profileId names the connection whose forwards are being read, and it is
-// required. A read without it would answer with the whole window's snapshot —
-// the shape that let one SSH tab's forwards appear on another's (nocx-oalo1.21)
-// — so the method refuses it rather than keeping a second, unscoped path.
+// connectionId names the LIVE SSH connection whose forwards are being read, and
+// it is required. A read without it would answer with the whole window's
+// snapshot — the shape that let one SSH tab's forwards appear on another's
+// (nocx-oalo1.21) — so the method refuses it rather than keeping a second,
+// unscoped path. The value is AD-4's key id, the same 32-hex shape session ids
+// have and the one `pane.connection` publishes.
 func validateTunnelListRaw(raw json.RawMessage) string {
 	var p tunnelListParams
 	if len(raw) == 0 {
@@ -345,7 +347,13 @@ func validateTunnelListRaw(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return "params must be a JSON object"
 	}
-	return validateProfileID(p.ProfileID)
+	if p.ConnectionID == "" {
+		return "connectionId is required"
+	}
+	if msg := validateSessionIDShape(p.ConnectionID); msg != "" {
+		return "connectionId " + msg
+	}
+	return ""
 }
 
 // validateTunnelStopRaw is the registered validator for tunnel.stop: the id

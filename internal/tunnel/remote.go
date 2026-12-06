@@ -48,24 +48,24 @@ func newRemote(bind Bind, dest string, conn Connector) *remote {
 // PermitListen — surfaces the server's refusal with the policy context, not
 // a generic failure: the two refusals are indistinguishable on the wire, so
 // the reason names both and says another bind may work.
-func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, error) {
+func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
 	lease, err := r.conn.TunnelConn(ctx, host, opts...)
 	if err != nil {
-		return Bind{}, fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
 	}
 
 	addr := net.JoinHostPort(r.bind.Host, strconv.Itoa(r.bind.Port))
 	ln, err := lease.Listen(addr)
 	if err != nil {
 		_ = lease.Close()
-		return Bind{}, fmt.Errorf("tunnel: remote listen %s refused by server: %w: "+
+		return Bind{}, "", fmt.Errorf("tunnel: remote listen %s refused by server: %w: "+
 			"the server's AllowTcpForwarding may be off, or the bind is not permitted "+
 			"by PermitListen — another address or port may work", addr, err)
 	}
 	if !r.fl.publish(lease, ln) {
 		_ = lease.Close()
 		_ = ln.Close()
-		return Bind{}, errors.New("tunnel: connection lost before bind completed")
+		return Bind{}, "", errors.New("tunnel: connection lost before bind completed")
 	}
 
 	// The loss watcher starts AFTER the lease and listener are published, so
@@ -78,12 +78,12 @@ func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOptio
 	hostStr, portStr, err := net.SplitHostPort(ln.Addr().String())
 	if err != nil {
 		r.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
 		r.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
 	}
 
 	// Arriving remote connections are dialed from THIS machine (OpenSSH -R:
@@ -91,7 +91,7 @@ func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOptio
 	go r.fl.serve(ln, func(c net.Conn) {
 		r.fl.proxy(c, r.dest, func(addr string) (net.Conn, error) { return net.Dial("tcp", addr) })
 	})
-	return Bind{Host: hostStr, Port: port}, nil
+	return Bind{Host: hostStr, Port: port}, lease.ConnectionID(), nil
 }
 
 // caveat implements strategy.caveat: a success-time caution for a requested

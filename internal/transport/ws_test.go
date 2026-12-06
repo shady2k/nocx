@@ -2687,6 +2687,16 @@ type replayHarness struct {
 
 func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarness {
 	t.Helper()
+	return newReplayHarnessNaming(t, forwards)
+}
+
+// newReplayHarnessNaming is the same stand, with the connector reporting the
+// connection ids it is given, in acquisition order. It is the one hook a test
+// needs to model two LIVE connections whose forwards must not be confused: the
+// connection identity a forward carries is its lease's, so a stand that hands
+// out two ids is what tells them apart (ALX-3042).
+func newReplayHarnessNaming(t *testing.T, forwards []profile.ForwardSpec, ids ...string) *replayHarness {
+	t.Helper()
 	srv := startTunnelTestSSHServer(t)
 	reg := newRegWithStub(log.NewSlogAdapter(nil))
 
@@ -2699,13 +2709,17 @@ func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarne
 		t.Fatalf("CreateProfile: %v", err)
 	}
 
+	var connector tunnel.Connector = tunnelTestConnector(t, srv)
+	if len(ids) > 0 {
+		connector = tunnelTestConnectorNaming(t, srv, ids...)
+	}
 	ws := newSSHTestServer(
 		log.NewSlogAdapter(nil), reg,
 		// The ssh pane this harness opens is this machine's helper's
 		// (nocx-50w7p.5). The three replay cases measure what a stored-forward
 		// REPLAY does, which is downstream of the pane existing.
 		sshHelperOpt(reg),
-		WithTunnelConnector(tunnelTestConnector(t, srv)),
+		WithTunnelConnector(connector),
 		WithProfileResolver(&fixedProfileResolver{host: srv.addr, cfg: tunnelResolveConfig(srv)}),
 		WithProfileRepository(ps),
 	)
@@ -2719,18 +2733,27 @@ func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarne
 	return &replayHarness{ws: ws, conn: conn, ps: ps}
 }
 
-// addProfile stores a second connection with its own stored forwards, so a
-// test can model the two SSH tabs one window holds. Each tab's forwards are
-// replayed on the connection its own profile resolves to.
-func (h *replayHarness) addProfile(t *testing.T, id string, forwards []profile.ForwardSpec) {
+// setStoredForwards replaces the harness profile's stored forwards — the
+// profile's address being edited between two tabs is modelled by opening the
+// same profile twice, with the forwards it holds at each open.
+func (h *replayHarness) setStoredForwards(t *testing.T, forwards []profile.ForwardSpec) {
 	t.Helper()
-	fwds := forwards
-	if err := h.ps.CreateProfile(profile.SSHProfile{
-		Base:    profile.Base{ID: id, Type: "ssh", Name: id},
-		Options: profile.StoredSSHProfileOptions{Forwards: &fwds},
-	}); err != nil {
-		t.Fatalf("CreateProfile(%s): %v", id, err)
+	profs, err := h.ps.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
 	}
+	for i := range profs {
+		if profs[i].ID != "ssh:replay:1" {
+			continue
+		}
+		fwds := forwards
+		profs[i].Options.Forwards = &fwds
+		if err := h.ps.UpdateProfile(profs[i]); err != nil {
+			t.Fatalf("UpdateProfile: %v", err)
+		}
+		return
+	}
+	t.Fatal("harness profile ssh:replay:1 not found")
 }
 
 // openProfile opens the harness profile over the wire and fails the test on

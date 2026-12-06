@@ -80,6 +80,11 @@ const listenerFixture = (
     evidence === 'known' ? { evidence, name: 'node', pid: 123 } : { evidence, name: '', pid: 0 },
 })
 
+/** The connection a test's tab rides, as `pane.connection` publishes it: a
+ *  connection key id, which is what the ledger is asked about (ALX-3042). */
+const CONNECTION = '11111111111111111111111111111111'
+const OTHER_CONNECTION = '22222222222222222222222222222222'
+
 const runningRecord = (over: Partial<TunnelOpenResult> = {}): TunnelOpenResult => ({
   id: 'fwd-1',
   direction: 'local',
@@ -88,7 +93,7 @@ const runningRecord = (over: Partial<TunnelOpenResult> = {}): TunnelOpenResult =
   destination: 'host.example:6768',
   caveat: '',
   scope: 'ports:ssh:p1:1',
-  profileId: 'ssh:p1:1',
+  connectionId: CONNECTION,
   state: 'running',
   stopReason: null,
   error: null,
@@ -137,9 +142,10 @@ function renderPanel(services: PortsPanelServices, over: Partial<PortsPanelProps
     paneId: () => 'ssh:p1:1',
     savedProfileId: () => (over.paneId?.() === LOCAL_PANE ? null : 'ssh:p1:1'),
     isLocal: () => over.paneId?.() === LOCAL_PANE,
-    // No origin by default: this suite's axis cases hand one in, and the
-    // rest model a surface with nothing to gate on.
-    activeOrigin: () => null,
+    // A serving SSH connection by default: a panel that shows forwards is
+    // looking at one, and the ledger read is addressed by its connection id.
+    // The axis cases hand their own origin in to close the gate.
+    activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
     services,
     visible: () => true,
     pause,
@@ -646,19 +652,21 @@ describe('PortsPanel — forwards', () => {
     expect(screen.queryByTestId('stopped-row')).toBeNull()
   })
 
-  it("shows only its own connection's forwards — another tab's tunnel is not here to stop (nocx-oalo1.21)", async () => {
-    // Two SSH tabs of ONE window, each with its own stored forward. The
-    // ledger answers per connection — tunnel.list takes the profileId — so
-    // the fake service answers the way the backend does: with the rows of the
-    // connection asked about and nothing else.
-    const [pane, setPane] = createSignal('ssh:p1:1')
-    const [profile, setProfile] = createSignal('ssh:p1:1')
+  it("shows only its own connection's forwards — one profile, two live connections (ALX-3042)", async () => {
+    // The reviewer's scenario: a profile is opened on host A and a forward is
+    // raised; without closing that tab the SAME profile's address is changed
+    // to B and a second tab opens. Saving does not change the profile id and
+    // does not close A's tunnel, so a filter by profile id would still hand
+    // tab B the live forward of host A. The ledger is asked by the connection
+    // instead, and the fake answers the way the backend does — with the rows
+    // of the connection asked about and nothing else.
+    const [conn, setConn] = createSignal(CONNECTION)
     const rows: Record<string, TunnelOpenResult[]> = {
-      'ssh:p1:1': [runningRecord({ id: 'fwd-a', destination: 'host-a.example:5432' })],
-      'ssh:p2:1': [runningRecord({ id: 'fwd-b', destination: 'host-b.example:5432' })],
+      [CONNECTION]: [runningRecord({ id: 'fwd-a', destination: 'host-a.example:5432' })],
+      [OTHER_CONNECTION]: [runningRecord({ id: 'fwd-b', destination: 'host-b.example:5432' })],
     }
-    const listForwards = vi.fn((profileId: string) =>
-      Promise.resolve({ forwards: rows[profileId] ?? [] }),
+    const listForwards = vi.fn((connectionId: string) =>
+      Promise.resolve({ forwards: rows[connectionId] ?? [] }),
     )
     const stopForward = vi.fn().mockResolvedValue({
       ...runningRecord({ id: 'fwd-b' }),
@@ -666,27 +674,28 @@ describe('PortsPanel — forwards', () => {
       stopReason: 'user',
       error: null,
     })
-    renderPanel(fakeServices({ listForwards, stopForward }), {
-      paneId: pane,
-      savedProfileId: profile,
-    })
+    const origin = () => sshOrigin({ state: 'serving', action: 'none' }, conn())
+    renderPanel(fakeServices({ listForwards, stopForward }), { activeOrigin: origin })
 
-    // Tab A asks for A's forwards and shows exactly that row.
+    // Tab A asks for A's connection and shows exactly its row.
     await waitFor(() => expect(screen.getByText('host-a.example:5432')).toBeTruthy())
-    expect(listForwards).toHaveBeenCalledWith('ssh:p1:1')
+    expect(listForwards).toHaveBeenCalledWith(CONNECTION)
     expect(screen.queryByText('host-b.example:5432')).toBeNull()
 
-    // Switch to tab B: its own row replaces A's, and the only Stop on this
-    // panel addresses B's forward — A's tunnel is not reachable from here.
-    batch(() => {
-      setPane('ssh:p2:1')
-      setProfile('ssh:p2:1')
-    })
+    // The address changes; tab B is a NEW connection under the same profile.
+    setConn(OTHER_CONNECTION)
     await waitFor(() => expect(screen.getByText('host-b.example:5432')).toBeTruthy())
+    expect(listForwards).toHaveBeenCalledWith(OTHER_CONNECTION)
+    // A's forward is not here: not shown, and not stoppable from this panel.
     expect(screen.queryByText('host-a.example:5432')).toBeNull()
     fireEvent.click(screen.getByTestId('ports-stop'))
     await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-b'))
     expect(stopForward).not.toHaveBeenCalledWith('fwd-a')
+
+    // Back on A, the panel asks for A again and can stop A's forward.
+    setConn(CONNECTION)
+    await waitFor(() => expect(screen.getByText('host-a.example:5432')).toBeTruthy())
+    expect(screen.queryByText('host-b.example:5432')).toBeNull()
   })
 
   it('a running forward supersedes an earlier failure for the SAME destination — one orphan row, not two (W7 revision)', async () => {
@@ -1348,7 +1357,12 @@ describe('PortsPanel — the filter (nocx-cdub)', () => {
 // serves again.
 const SSH_PANE = 'ssh:p1:1'
 
-function sshOrigin(helper: PaneConnection['helper']): ActiveOrigin {
+// connectionId is the LIVE connection's identity, which the ledger is asked
+// about: two tabs of one profile differ here, not in the profile id it shares.
+function sshOrigin(
+  helper: PaneConnection['helper'],
+  connectionId: string = CONNECTION,
+): ActiveOrigin {
   return {
     paneId: 1,
     sessionId: 'session-1',
@@ -1358,7 +1372,7 @@ function sshOrigin(helper: PaneConnection['helper']): ActiveOrigin {
     cwdFollow: true,
     host: 'host.example',
     machine: 'dev@host.example',
-    connection: { paneId: SSH_PANE, connectionId: 'conn-1', helper },
+    connection: { paneId: SSH_PANE, connectionId, helper },
   }
 }
 
@@ -1502,14 +1516,21 @@ describe('PortsPanel — the helper axis (nocx-oalo1.13.4)', () => {
     expect(screen.getByTestId('ports-copy')).toBeTruthy()
   })
 
-  it("an ad-hoc tab shows no forwards at all — it owns none, and the window's are not its own (nocx-oalo1.21)", async () => {
-    // A hand-typed ssh has no saved connection, so it can never open a
-    // forward (`tunnel.open` is addressed by a profile) and it cannot own
-    // one that a replay or another tab established. Reading the window's
-    // ledger here is how another connection's tunnel used to appear on this
-    // panel with a working Stop (nocx-oalo1.21), so the read does not happen.
-    const record = runningRecord({ id: 'fwd-other', destination: 'host.example:6768' })
-    const listForwards = vi.fn().mockResolvedValue({ forwards: [record] })
+  it("an ad-hoc tab owns no forwards — the window's others are not its own (nocx-oalo1.21)", async () => {
+    // A hand-typed ssh has no saved connection, so it can neither open a
+    // forward (`tunnel.open` is addressed by a profile) nor own one a replay
+    // established. It still has a LIVE connection of its own, so the panel
+    // asks the ledger by that connection — and the backend answers with what
+    // that connection owns, which is nothing. Another connection's row is
+    // never in the answer, which is why no Stop for it exists here.
+    const otherRows: TunnelOpenResult[] = [
+      runningRecord({ id: 'fwd-other', destination: 'host.example:6768' }),
+    ]
+    // The backend answers for the connection it is asked about: the row below
+    // belongs to ANOTHER connection, and this tab's own connection has none.
+    const listForwards = vi.fn((connectionId: string) =>
+      Promise.resolve({ forwards: connectionId === OTHER_CONNECTION ? [] : otherRows }),
+    )
     const stopForward = vi.fn()
     const services = fakeServices({
       status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
@@ -1518,15 +1539,18 @@ describe('PortsPanel — the helper axis (nocx-oalo1.13.4)', () => {
     })
     renderPanel(services, {
       savedProfileId: () => null,
-      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
+      // An ad-hoc tab's own connection: a different id from the one the
+      // fake's row was recorded under.
+      activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }, OTHER_CONNECTION),
     })
 
     // The detected row is still this host's — only forwarding is absent.
     await waitFor(() => expect(screen.getByText('0.0.0.0:6768')).toBeTruthy())
-    expect(listForwards).not.toHaveBeenCalled()
+    // The read names the pane's own connection, never the profile it has no
+    // record for.
+    await waitFor(() => expect(listForwards).toHaveBeenCalledWith(OTHER_CONNECTION))
     expect(screen.queryByTestId('ports-stop')).toBeNull()
     expect(screen.queryByTestId('ports-retry-forward')).toBeNull()
-    expect(screen.queryByText('Orphaned forwards')).toBeNull()
     expect(screen.queryByTestId('ports-forward')).toBeNull()
     expect(stopForward).not.toHaveBeenCalled()
   })

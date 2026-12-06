@@ -61,22 +61,22 @@ func newDynamic(bind Bind, conn Connector) *dynamic {
 // start implements strategy.start for -D: acquire the lease, bind the LOCAL
 // SOCKS listener, publish, and serve. Same trap order as -L (bind before
 // reporting, no pre-check, port 0 reported from the listener).
-func (d *dynamic) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, error) {
+func (d *dynamic) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
 	lease, err := d.conn.TunnelConn(ctx, host, opts...)
 	if err != nil {
-		return Bind{}, fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
 	}
 
 	addr := net.JoinHostPort(d.bind.Host, strconv.Itoa(d.bind.Port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		_ = lease.Close()
-		return Bind{}, &localBindError{err: err}
+		return Bind{}, "", &localBindError{err: err}
 	}
 	if !d.fl.publish(lease, ln) {
 		_ = lease.Close()
 		_ = ln.Close()
-		return Bind{}, errors.New("tunnel: connection lost before bind completed")
+		return Bind{}, "", errors.New("tunnel: connection lost before bind completed")
 	}
 
 	go d.fl.watchLoss(lease)
@@ -84,16 +84,16 @@ func (d *dynamic) start(ctx context.Context, host string, opts []ssh.ConnectOpti
 	hostStr, portStr, err := net.SplitHostPort(ln.Addr().String())
 	if err != nil {
 		d.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
 		d.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
 	}
 
 	go d.fl.serve(ln, d.handleSocks)
-	return Bind{Host: hostStr, Port: port}, nil
+	return Bind{Host: hostStr, Port: port}, lease.ConnectionID(), nil
 }
 
 // handleSocks serves one accepted SOCKS5 connection. The negotiation happens

@@ -19,6 +19,7 @@ import {
 } from './ports'
 import type { PortsStatusResult } from './generated/ports.status'
 import type { TunnelListResult } from './generated/tunnel.list'
+import type { ActiveOrigin } from './pane-content'
 
 afterEach(() => cleanup())
 
@@ -73,6 +74,26 @@ const statusFixture = (port: number): PortsStatusResult => ({
   },
 })
 
+/** The origin of a live SSH connection: the axis serves, and the connection
+ *  identity is the one the ledger is read by. */
+function servingOrigin(): ActiveOrigin {
+  return {
+    paneId: 1,
+    sessionId: 'session-1',
+    kind: 'ssh',
+    cwd: '/home/dev',
+    cwdVerified: true,
+    cwdFollow: true,
+    host: 'host.example',
+    machine: 'dev@host.example',
+    connection: {
+      paneId: 'ssh:p1:1',
+      connectionId: '11111111111111111111111111111111',
+      helper: { state: 'serving', action: 'none' },
+    },
+  }
+}
+
 function fakeServices(
   port: number,
   statusResult?: PortsStatusResult,
@@ -126,7 +147,7 @@ const forwardedRows: TunnelListResult['forwards'] = [
     destination: '192.0.2.93:9993',
     caveat: '',
     scope: 'ports:ssh:p1:1',
-    profileId: 'ssh:p1:1',
+    connectionId: '11111111111111111111111111111111',
     state: 'running',
     stopReason: null,
     error: null,
@@ -146,11 +167,11 @@ describe('the detected row keeps the address first and primary (nocx-wzc4.9)', (
       () => (
         <PortsPanel
           paneId={() => 'ssh:p1:1'}
-          // This suite measures layout, not the axis: no origin means the
-          // gate has nothing to hold, and the rows under measurement are the
-          // ones a serving connection draws (the axis itself is
-          // ports.test.tsx's and e2e/ssh-panels.spec.ts's subject).
-          activeOrigin={() => null}
+          // This suite measures layout, not the axis: a serving connection
+          // gives the gate nothing to hold and gives the ledger the identity
+          // it is asked about. The axis itself is ports.test.tsx's and
+          // e2e/ssh-panels.spec.ts's subject.
+          activeOrigin={() => servingOrigin()}
           savedProfileId={() => 'ssh:p1:1'}
           services={services}
           visible={() => true}
@@ -234,11 +255,11 @@ describe('the forwarded destination renders in full on its own line (nocx-na05)'
       () => (
         <PortsPanel
           paneId={() => 'ssh:p1:1'}
-          // This suite measures layout, not the axis: no origin means the
-          // gate has nothing to hold, and the rows under measurement are the
-          // ones a serving connection draws (the axis itself is
-          // ports.test.tsx's and e2e/ssh-panels.spec.ts's subject).
-          activeOrigin={() => null}
+          // This suite measures layout, not the axis: a serving connection
+          // gives the gate nothing to hold and gives the ledger the identity
+          // it is asked about. The axis itself is ports.test.tsx's and
+          // e2e/ssh-panels.spec.ts's subject.
+          activeOrigin={() => servingOrigin()}
           savedProfileId={() => 'ssh:p1:1'}
           services={services}
           visible={() => true}
@@ -306,11 +327,11 @@ describe('the hidden actions reserve no width (nocx-4wbx)', () => {
       () => (
         <PortsPanel
           paneId={() => 'ssh:p1:1'}
-          // This suite measures layout, not the axis: no origin means the
-          // gate has nothing to hold, and the rows under measurement are the
-          // ones a serving connection draws (the axis itself is
-          // ports.test.tsx's and e2e/ssh-panels.spec.ts's subject).
-          activeOrigin={() => null}
+          // This suite measures layout, not the axis: a serving connection
+          // gives the gate nothing to hold and gives the ledger the identity
+          // it is asked about. The axis itself is ports.test.tsx's and
+          // e2e/ssh-panels.spec.ts's subject.
+          activeOrigin={() => servingOrigin()}
           savedProfileId={() => 'ssh:p1:1'}
           services={services}
           visible={() => true}

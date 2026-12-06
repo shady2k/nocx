@@ -65,14 +65,7 @@ type Spec struct {
 	Bind        Bind   // requested bind; Port 0 allocates (resolved at start)
 	Destination string // "host:port"; empty for dynamic
 	Scope       string // owning tab id or profile id (spec §7 scope/owner)
-	// ProfileID is the saved connection this forward RUNS ON: the profile
-	// whose config acquired its lease, or whose stored forwards were
-	// replayed. It is the forward's connection identity, written where the
-	// forward opens and read where a connection asks for its own forwards
-	// (nocx-oalo1.21) — never re-derived from Scope, which is a display
-	// label that differs between an opened and a replayed forward.
-	ProfileID  string
-	Provenance Provenance
+	Provenance  Provenance
 }
 
 // State is the lifecycle state of a tunnel.
@@ -126,9 +119,12 @@ type strategy interface {
 	// an invalid address and a permission error are synchronous,
 	// user-visible failures, never discoveries by a later goroutine. On
 	// success it returns the ACTUAL bind — a requested port 0 is resolved
-	// by the OS and reported, never left as 0. The port is never pre-checked
-	// (TOCTOU); the listen itself is the check.
-	start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, error)
+	// by the OS and reported, never left as 0 — and the identity of the
+	// connection its lease rides (ssh.TunnelConn.ConnectionID), which is the
+	// only moment it is known: the lease is acquired inside start, before the
+	// bind. The port is never pre-checked (TOCTOU); the listen itself is the
+	// check.
+	start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error)
 	// caveat reports a success-time caution about the bind, empty when none
 	// applies. Only the remote strategy sets one: for a requested
 	// non-loopback bind the tcpip-forward protocol cannot verify what the
@@ -155,8 +151,16 @@ type Tunnel struct {
 	Bind        Bind // requested bind
 	Destination string
 	Scope       string
-	ProfileID   string
 	Provenance  Provenance
+	// ConnectionID names the SSH connection this forward RUNS ON — AD-4's key
+	// as `connkey.Key.ID()`, the identity a pane is bound to and the one the
+	// far helper's supervisor keys a connection by. It is answered by the lease
+	// the forward acquired (ssh.TunnelConn.ConnectionID), not by the profile:
+	// a profile id is the key of an EDITABLE record, so two tabs of one
+	// profile whose address changed are two connections under one profile id
+	// (nocx-oalo1.21, review). Stable for the life of the forward, and set
+	// before the tunnel reports running.
+	ConnectionID string
 
 	conn Connector
 
@@ -208,7 +212,6 @@ func New(spec Spec, conn Connector) (*Tunnel, error) {
 		Bind:        spec.Bind,
 		Destination: spec.Destination,
 		Scope:       spec.Scope,
-		ProfileID:   spec.ProfileID,
 		Provenance:  spec.Provenance,
 		conn:        conn,
 		state:       StateStarting,
@@ -268,7 +271,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 	t.impl = impl
 	t.mu.Unlock()
 
-	actual, err := impl.start(ctx, host, opts)
+	actual, connectionID, err := impl.start(ctx, host, opts)
 	if err != nil {
 		t.mu.Lock()
 		t.state = StateStopped
@@ -281,6 +284,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 
 	t.mu.Lock()
 	t.ActualBind = actual
+	t.ConnectionID = connectionID
 	t.caveat = impl.caveat()
 	t.state = StateRunning
 	t.mu.Unlock()

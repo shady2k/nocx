@@ -299,6 +299,14 @@ export function PortsPanel(props: PortsPanelProps) {
   const isLocal = () => props.isLocal?.() === true
   const savedProfileId = () => props.savedProfileId?.() ?? null
 
+  /** The LIVE SSH connection this tab rides — AD-4's connection key id, as
+   *  the backend published it on `pane.connection`. It, and not the profile,
+   *  is what the ledger is asked about: a profile is an editable record whose
+   *  id survives an address change, so two tabs of one profile can be two
+   *  connections (review on ALX-3042). Null until the first observation and on
+   *  a local tab; both own no forwards, and the panel then asks for none. */
+  const connectionId = (): string | null => props.activeOrigin()?.connection?.connectionId ?? null
+
   /** The gate, folded once: the panel asks its host nothing while it is
    *  closed (ALX-1852). It decides what may LEAVE, and the observation is the
    *  authority on that — a typed `helper-unavailable` is one answer to one
@@ -358,13 +366,18 @@ export function PortsPanel(props: PortsPanelProps) {
     // The ledger is asked for THIS connection's forwards, never the window's:
     // a forward belongs to the connection that acquired its lease, and one
     // tab's port list must not offer a Stop for another tab's tunnel
-    // (nocx-oalo1.21). A hand-typed SSH tab has no saved connection, so it
-    // owns no forwards and asks for none.
-    const profile = savedProfileId()
-    if (profile === null) return
+    // (nocx-oalo1.21). The identity is the live connection's, so two tabs of
+    // one profile after an address change are answered separately (ALX-3042).
+    // No connection identity — a local tab, or an observation not yet arrived
+    // — owns no forwards, and the panel asks for none.
+    const connection = connectionId()
+    if (connection === null) return
     try {
-      const { forwards: records } = await props.services.listForwards(profile)
-      if (disposed || paneId() !== pid || isLocal()) return
+      const { forwards: records } = await props.services.listForwards(connection)
+      // The identity that asked is part of the answer's validity, exactly as
+      // the tab is: a read that left while this panel showed one connection
+      // must not paint its rows over another's (a reconnect under one tab).
+      if (disposed || paneId() !== pid || connectionId() !== connection || isLocal()) return
       setForwards((prev) => {
         const next = new Map(prev)
         for (const record of records) next.set(record.id, record)
@@ -413,8 +426,9 @@ export function PortsPanel(props: PortsPanelProps) {
     if (pid === null) return
     await Promise.all([
       // The host is asked only while the axis serves (ALX-1852). The ledger
-      // is the backend's own record and is read either way, so a forward
-      // stays visible and stoppable on a host whose helper is not running.
+      // is the backend's own record — of this CONNECTION's forwards — and is
+      // read either way, so a forward stays visible and stoppable on a host
+      // whose helper is not running.
       //
       // `gate()`, not `gateClosed()`: once a typed refusal has put the panel
       // in its card state, the tick is what carries it back out — asking
@@ -429,6 +443,16 @@ export function PortsPanel(props: PortsPanelProps) {
   // Re-scope: the panel follows the ACTIVE tab. A profile switch discards
   // the previous connection's entire state — a local tab must not keep
   // showing a stale host's ports.
+  // A live connection that changed under one tab — a reconnect to a different
+  // destination — discards the rows it was showing: they were the previous
+  // connection's, and this panel may neither show nor stop them. The pane's own
+  // discovery state is untouched; only ownership moved.
+  createEffect(
+    on(connectionId, () => {
+      setForwards(new Map())
+    }),
+  )
+
   createEffect(
     on(paneId, () => {
       setStatus(null)
@@ -556,7 +580,7 @@ export function PortsPanel(props: PortsPanelProps) {
   // panel that re-asked on every identical refusal would be one request per
   // tick per tab, which is the cost this gate exists to remove.
   createEffect(
-    on([paneId, gateClosed], ([pid]) => {
+    on([paneId, gateClosed, connectionId], ([pid]) => {
       if (pid !== null) void refresh()
     }),
   )

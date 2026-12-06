@@ -53,9 +53,9 @@ export interface TunnelOpenResult {
    */
   scope: string
   /**
-   * The saved connection (profile id) whose configuration acquired this forward's lease — the forward's connection identity, written where the forward opens. tunnel.list answers only for the connection it is asked about, so a Ports panel never shows, and cannot stop, another connection's forward.
+   * The SSH connection this forward runs on, as AD-4's connection key id: host, port, account, credential principal and route. It is the identity a pane is bound to and the value `pane.connection` publishes as `connectionId`, so `tunnel.list` answers for one live connection. Never a profile id: a profile is an editable record whose id survives an address change, so two live tabs of one profile would share it.
    */
-  profileId: string
+  connectionId: string
   /**
    * Success-time bind caution, empty when none applies. Only remote (-R) forwards set it: the requested bind address is not verified — the server may have bound a different address (GatewayPorts) — so a URL built from this forward may only work on the server. Never an error: the forward is running.
    */

@@ -38,10 +38,10 @@ func newLocal(bind Bind, dest string, conn Connector) *local {
 //  3. Port 0 allocates; the actual bind comes from the listener's address.
 //  5. The connection lease is taken HERE, before the bind, so a bind failure
 //     releases it instead of leaking a pooled reference.
-func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, error) {
+func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error) {
 	lease, err := l.conn.TunnelConn(ctx, host, opts...)
 	if err != nil {
-		return Bind{}, fmt.Errorf("tunnel: acquire connection: %w", err)
+		return Bind{}, "", fmt.Errorf("tunnel: acquire connection: %w", err)
 	}
 
 	addr := net.JoinHostPort(l.bind.Host, strconv.Itoa(l.bind.Port))
@@ -51,12 +51,12 @@ func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption
 		// Marked, not merely wrapped: only this failure means the LOCAL
 		// port is held, and the wire's typed cause is drawn from the mark
 		// (IsLocalBind) — the acquire above can carry the same syscall.
-		return Bind{}, &localBindError{err: err}
+		return Bind{}, "", &localBindError{err: err}
 	}
 	if !l.fl.publish(lease, ln) {
 		_ = lease.Close()
 		_ = ln.Close()
-		return Bind{}, errors.New("tunnel: connection lost before bind completed")
+		return Bind{}, "", errors.New("tunnel: connection lost before bind completed")
 	}
 
 	// The loss watcher starts AFTER the lease and listener are published, so
@@ -68,12 +68,12 @@ func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption
 		// Cannot happen for a TCP listener we just created, but be honest:
 		// tear the forward down rather than leaking the bind.
 		l.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual bind %q: %w", ln.Addr().String(), err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
 		l.fl.shutdown(StopReasonError, err)
-		return Bind{}, fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
+		return Bind{}, "", fmt.Errorf("tunnel: parse actual port %q: %w", portStr, err)
 	}
 
 	// One direct-tcpip channel per accepted connection, over the pooled
@@ -81,7 +81,7 @@ func (l *local) start(ctx context.Context, host string, opts []ssh.ConnectOption
 	go l.fl.serve(ln, func(c net.Conn) {
 		l.fl.proxy(c, l.dest, lease.Dial)
 	})
-	return Bind{Host: hostStr, Port: port}, nil
+	return Bind{Host: hostStr, Port: port}, lease.ConnectionID(), nil
 }
 
 // stop implements strategy.stop: the user stopped the forward.

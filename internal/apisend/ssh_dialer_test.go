@@ -116,8 +116,12 @@ func (l *fakeLease) Dial(addr string) (net.Conn, error) {
 }
 
 func (l *fakeLease) Listen(string) (net.Listener, error) { return nil, errors.New("not used") }
-func (l *fakeLease) Done() <-chan struct{}               { return l.done }
-func (l *fakeLease) LostErr() error                      { return nil }
+
+// ConnectionID names the connection this stand rides: the pool key it was
+// handed at acquisition, which is what a routed request is scoped to.
+func (l *fakeLease) ConnectionID() string  { return l.key }
+func (l *fakeLease) Done() <-chan struct{} { return l.done }
+func (l *fakeLease) LostErr() error        { return nil }
 
 func (l *fakeLease) Close() error {
 	l.mu.Lock()

@@ -215,10 +215,28 @@ func tunnelTestConnector(t *testing.T, srv *tunnelTestSSHServer) tunnel.Connecto
 	return &transportTestConnector{t: t, srv: srv}
 }
 
+// tunnelTestConnectorNaming hands out the connection ids it was given, in
+// acquisition order. A test that models two LIVE connections of one profile —
+// connect to A, change the profile's address, connect to B — needs two ids and
+// one profile, which is exactly what a stand can give it: in production the two
+// leases differ because their destinations do, and the id is derived from that.
+func tunnelTestConnectorNaming(t *testing.T, srv *tunnelTestSSHServer, ids ...string) tunnel.Connector {
+	t.Helper()
+	return &transportTestConnector{t: t, srv: srv, ids: ids}
+}
+
 type transportTestConnector struct {
 	t   *testing.T
 	srv *tunnelTestSSHServer
+	// ids are the connection ids this stand reports, in acquisition order.
+	// Empty means one fixed id for every lease.
+	ids []string
 }
+
+// testConnectionID is the id a lease reports when the test named none: the
+// shape `connectionId` carries (32 hex), so a `tunnel.list` read is accepted
+// by the registered validator and by the contract.
+const testConnectionID = "11111111111111111111111111111111"
 
 func (c *transportTestConnector) TunnelConn(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.TunnelConn, error) {
 	c.t.Helper()
@@ -242,14 +260,23 @@ func (c *transportTestConnector) TunnelConn(ctx context.Context, host string, op
 		_ = raw.Close()
 		return nil, err
 	}
-	return &transportTestLease{client: gossh.NewClient(clientConn, chans, reqs)}, nil
+	id := testConnectionID
+	if len(c.ids) > 0 {
+		id, c.ids = c.ids[0], c.ids[1:]
+	}
+	return &transportTestLease{client: gossh.NewClient(clientConn, chans, reqs), connectionID: id}, nil
 }
 
 // transportTestLease is the lease that connector answers with: the four
 // methods a forward drives, over the connection this call opened.
 type transportTestLease struct {
-	client *gossh.Client
+	client       *gossh.Client
+	connectionID string
 }
+
+// ConnectionID is the connection this stand models: the id the connector was
+// told to hand out, which a forward record carries.
+func (l *transportTestLease) ConnectionID() string { return l.connectionID }
 
 func (l *transportTestLease) Dial(addr string) (net.Conn, error) { return l.client.Dial("tcp", addr) }
 

@@ -66,6 +66,9 @@ func (fc *fakeConn) lose() {
 
 type fakeLease struct {
 	conn *fakeConn
+	// connectionID is what ConnectionID answers: the connection this stand
+	// rides. Empty means the fixed test key.
+	connectionID string
 
 	done       chan struct{} // closed on transport loss
 	closed     chan struct{} // closed on Close
@@ -76,6 +79,15 @@ type fakeLease struct {
 }
 
 var _ ssh.TunnelConn = (*fakeLease)(nil)
+
+// ConnectionID names the connection this stand rides. A test that scopes
+// forwards by connection sets connectionID; the default is one fixed key.
+func (fl *fakeLease) ConnectionID() string {
+	if fl.connectionID != "" {
+		return fl.connectionID
+	}
+	return "11111111111111111111111111111111"
+}
 
 func (fl *fakeLease) Dial(addr string) (net.Conn, error) {
 	select {

@@ -39,9 +39,10 @@ import (
 // The helper's connection op owns the identity. A replacing coordinator must
 // ask it again, not recover an id from a host, fingerprint or session id.
 type readoptConnectionService struct {
-	driver   *panedriver.Driver
-	refuse   func() bool
-	wantHost string
+	tableReads atomic.Int32
+	subscriber atomic.Pointer[helperhost.Host]
+	refuse     func() bool
+	wantHost   string
 }
 
 func (*readoptConnectionService) Name() string { return proto.ServiceSSH }
@@ -56,9 +57,13 @@ func (*readoptConnectionService) ParamsSchema(op string) *helperhost.Schema {
 	return helperhost.SchemaFor(proto.ConnectionsParams{})
 }
 
-func (s *readoptConnectionService) Call(_ context.Context, op string, raw json.RawMessage) (any, error) {
+func (s *readoptConnectionService) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
 	summary := farHelperSummary("surviving-connection", 7, 3, proto.ConnectionConnected, 1, "host.example", "u", "SHA256:test-host")
 	if op == proto.OpConnections {
+		s.tableReads.Add(1)
+		if peer, _ := helperhost.ConnectionFrom(ctx).(*helperhost.Host); peer != nil {
+			s.subscriber.Store(peer)
+		}
 		return proto.ConnectionsResult{Connections: []proto.ConnectionSummary{summary}}, nil
 	}
 	if s.refuse != nil && s.refuse() {
@@ -74,8 +79,6 @@ func (s *readoptConnectionService) Call(_ context.Context, op string, raw json.R
 	if s.wantHost != "" && p.Destination.Host != s.wantHost {
 		return nil, fmt.Errorf("bound host %q, want the session's host %q", p.Destination.Host, s.wantHost)
 	}
-	// Real sshsvc republishes the supervisor's current observation on binding.
-	s.driver.ApplyFrom("instance-1", summary.Connection)
 	return proto.ConnectionResult{ConnectionID: summary.Connection.ConnectionID}, nil
 }
 
@@ -213,7 +216,7 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				driver := panedriver.New(string(second.sess.InstanceID()), farHelperTestLogger(t))
 				snapshots := &helperAxisSnapshots{}
 				driver.SetPublisher(snapshots.add)
-				connectionSvc := &readoptConnectionService{driver: driver, refuse: func() bool { return fail }}
+				connectionSvc := &readoptConnectionService{refuse: func() bool { return fail }}
 				connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
 				source := newFarHelperConnections()
 				seams := &gitFarSeams{t: t, peer: helperPeerWithoutSession(t)}
@@ -398,7 +401,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 	driver.SetRetryBackoff(func(int) time.Duration { return 0 })
 	var attempts atomic.Int32
 	var allowBind atomic.Bool
-	connectionSvc := &readoptConnectionService{driver: driver, refuse: func() bool {
+	connectionSvc := &readoptConnectionService{refuse: func() bool {
 		attempt := attempts.Add(1)
 		return attempt == 1 || (requirePress && !allowBind.Load())
 	}}
@@ -582,7 +585,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 		}
 		// The offer belongs to the pane. A local helper replacement clears its
 		// connection observations and must leave this retry actionable.
-		driver.SetSource("replaced-helper")
+		driver.SetHelperAxisInstance("replaced-helper")
 		press := callAppWS(t, conn, "pane.reconnect", map[string]any{
 			"paneId": "pane-restored", "connectionEpoch": replayed.ConnectionEpoch,
 		}, 7)
@@ -735,7 +738,7 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 	// The generation that holds the shell and its connection: a real local
 	// daemon with a session and the ssh table that pane rides.
 	previous := fakeArtifacts{payload: []byte("helper generation that holds the shell")}.hash()
-	held := &readoptConnectionService{driver: driver}
+	held := &readoptConnectionService{}
 	previousEnd := startFakeLocalEndpointWith(t, endpoint.Dir(home), previous, held)
 	seed, err := helperlocal.Open(ctx, helperlocal.Config{
 		Dir: previousEnd.dir, Generation: proto.GenerationID(previous), Log: discardLogger(t),
@@ -782,9 +785,43 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 		return got.SessionID == binding.SessionID && got.Transport.State == proto.ConnectionConnected &&
 			got.ConnectionID == "surviving-connection"
 	})
+	oldClient, err := opener.readoptTransportClient(ctx, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newClient, _, err := opener.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldClient.InstanceID() == newClient.InstanceID() {
+		t.Fatal("the two generations announced the same instance")
+	}
+	if got := held.tableReads.Load(); got != 1 {
+		t.Fatalf("the old helper's table was read %d times, want one", got)
+	}
+	driver.BindFrom(newClient.InstanceID(), "new-pane", "surviving-connection")
+	driver.ApplyFrom(newClient.InstanceID(), proto.ConnectionStateEvent{
+		ConnectionID: "surviving-connection", Seq: 1, State: proto.ConnectionFailed, Cause: "auth-rejected",
+	})
+	peer := held.subscriber.Load()
+	if peer == nil {
+		t.Fatal("the old helper has no subscriber")
+	}
+	if err := peer.SendNotification(proto.Notification{
+		Service: proto.ServiceSSH, Event: proto.EventConnectionState,
+		Params: farHelperSummary("surviving-connection", 8, 3, proto.ConnectionConnected, 1, "host.example", "u", "SHA256:test-host").Connection,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.WaitFor(t, "new observations from the old daemon reach the original pane", func() bool {
+		got := snapshots.last()
+		return got.SessionID == binding.SessionID && got.ConnectionSequence == 8 &&
+			got.Transport.State == proto.ConnectionConnected
+	})
+
 	for _, snap := range snapshots.any() {
-		if snap.SessionID == binding.SessionID && snap.Transport.Cause == panedriver.CauseReadoptBind {
-			t.Fatalf("a live shell was reported as a failed restore: %+v", snap)
+		if snap.SessionID == binding.SessionID && snap.Transport.State == proto.ConnectionFailed {
+			t.Fatalf("a live shell was reported as failed: %+v", snap)
 		}
 	}
 	if id, known := driver.ConnectionID(binding.PaneID); !known || id != "surviving-connection" {

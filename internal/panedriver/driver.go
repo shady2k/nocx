@@ -219,14 +219,11 @@ type Driver struct {
 	// bound to. Keeping it is what lets a pane binding AFTER the dial learn
 	// the state the connection is already in — the ordinary case for a second
 	// pane on a host that is already connected.
-	conns map[string]*connection
+	conns map[connectionKey]*connection
 
-	// source is the helper instance the cached observations came from. A
-	// connection id is a destination digest and outlives a helper process,
-	// while a sequence belongs to one supervisor's lifetime; without this
-	// fence a replacement helper's observations would look stale until they
-	// exceeded the old helper's last sequence.
-	source string
+	// helperAxisInstance owns the far-helper axis. Transport observations
+	// are scoped independently to the instance named by each pane binding.
+	helperAxisInstance string
 	// action replaces shells after the connection supervisor restores transport.
 	action         func(context.Context, string, uint64) error
 	nextGeneration uint64
@@ -259,11 +256,18 @@ type Driver struct {
 	retryDelay func(attempt int) time.Duration
 }
 
+// connectionKey pairs the destination digest with the helper process that
+// owns its transport and sequences. Pane-local bindings have no instance.
+type connectionKey struct {
+	instance     string
+	connectionID string
+}
+
 // binding is one pane's side: which connection it rides, how many observations
 // it has been given, and the session a shell ended up in when one was adopted.
 type binding struct {
-	paneID       string
-	connectionID string
+	paneID string
+	connectionKey
 	epoch        uint64
 	sessionID    string
 	generation   uint64
@@ -302,7 +306,6 @@ type binding struct {
 // currently bound to it.
 type connection struct {
 	seq       uint64
-	paneLocal bool
 	transport Transport
 	quality   *Quality
 	observed  time.Time
@@ -319,7 +322,7 @@ func New(instanceID string, logger log.Logger) *Driver {
 		log:      logger,
 		instance: instanceID,
 		panes:    make(map[string]*binding),
-		conns:    make(map[string]*connection),
+		conns:    make(map[connectionKey]*connection),
 	}
 	return d
 }
@@ -365,6 +368,16 @@ func (d *Driver) connectionID(paneID, sessionID string) (string, bool) {
 	return b.connectionID, true
 }
 
+// HelperInstance answers which helper owns the pane's current transport.
+func (d *Driver) HelperInstance(paneID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if b := d.panes[paneID]; b != nil {
+		return b.instance
+	}
+	return ""
+}
+
 // Unbind forgets one pane and cancels its shell replacement lifetime.
 func (d *Driver) Unbind(paneID string) {
 	if d == nil || paneID == "" {
@@ -381,7 +394,7 @@ func (d *Driver) Unbind(paneID string) {
 			b.orderCancel = nil
 		}
 		b.cancel()
-		if c := d.conns[b.connectionID]; c != nil {
+		if c := d.conns[b.connectionKey]; c != nil {
 			delete(c.panes, paneID)
 		}
 		delete(d.panes, paneID)
@@ -495,7 +508,7 @@ func (d *Driver) attemptChanged(paneID string, generation uint64, attempt Attemp
 		return
 	}
 	b.attempt = attempt
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil {
 		d.mu.Unlock()
 		return
@@ -537,8 +550,10 @@ func (d *Driver) SetHelperSource(source HelperSource) {
 	d.helpers = source
 	known := make([]string, 0, len(d.conns))
 	if source != nil {
-		for connectionID := range d.conns {
-			known = append(known, connectionID)
+		for key := range d.conns {
+			if key.instance == d.helperAxisInstance {
+				known = append(known, key.connectionID)
+			}
 		}
 	}
 	d.mu.Unlock()
@@ -565,7 +580,7 @@ func (d *Driver) SetHelperSource(source HelperSource) {
 // remember for it.
 func (d *Driver) helperChanged(connectionID string, helper Helper) {
 	d.mu.Lock()
-	c := d.conns[connectionID]
+	c := d.conns[connectionKey{instance: d.helperAxisInstance, connectionID: connectionID}]
 	if c == nil {
 		d.mu.Unlock()
 		return
@@ -604,7 +619,7 @@ func (d *Driver) RefreshHelper(ctx context.Context, paneID string, epoch uint64)
 		d.mu.Unlock()
 		return ErrStaleEpoch
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil || !helperOffersRefresh(c.helper) {
 		d.mu.Unlock()
 		return ErrNoHelperRefresh
@@ -634,11 +649,16 @@ func helperOffersRefresh(h Helper) bool {
 // adoption. It is unique across pane closes, so an older open cannot adopt into
 // a newly created pane with the same id.
 func (d *Driver) Bind(paneID, connectionID string) uint64 {
+	return d.BindFrom("", paneID, connectionID)
+}
+
+// BindFrom binds a pane to the helper instance that owns its transport.
+func (d *Driver) BindFrom(instance, paneID, connectionID string) uint64 {
 	if d == nil || paneID == "" || connectionID == "" {
 		return 0
 	}
 	d.mu.Lock()
-	generation, snap := d.bindLocked(paneID, connectionID, "")
+	generation, snap := d.bindLocked(paneID, connectionKey{instance, connectionID}, "")
 	d.mu.Unlock()
 	d.emit(snap)
 	return generation
@@ -661,7 +681,7 @@ func (d *Driver) Bind(paneID, connectionID string) uint64 {
 // else, and only a pane that already shows THIS session may be republished: the
 // pane is already showing it, and republishing is how a repeated recovery keeps
 // its identity instead of renumbering it.
-func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured uint64, requireFact bool) (uint64, error) {
+func (d *Driver) RebindReadopt(instance, paneID, connectionID, sessionID string, captured uint64, requireFact bool) (uint64, error) {
 	if d == nil || paneID == "" || connectionID == "" || sessionID == "" {
 		return 0, ErrUnknownPane
 	}
@@ -679,14 +699,15 @@ func (d *Driver) RebindReadopt(paneID, connectionID, sessionID string, captured 
 		d.mu.Unlock()
 		return 0, ErrStaleEpoch
 	}
+	key := connectionKey{instance, connectionID}
 	if requireFact {
-		c := d.conns[connectionID]
+		c := d.conns[key]
 		if c == nil || c.seq == 0 || c.transport.State == proto.ConnectionOpening || releasedRest(c.transport) {
 			d.mu.Unlock()
 			return 0, ErrUnconfirmedTransport
 		}
 	}
-	generation, snap := d.bindLocked(paneID, connectionID, sessionID)
+	generation, snap := d.bindLocked(paneID, key, sessionID)
 	d.mu.Unlock()
 	d.emit(snap)
 	return generation, nil
@@ -725,18 +746,18 @@ func (d *Driver) nextLifetimeLocked(paneID string) uint64 {
 // bindLocked is Bind's body, under the caller's lock: it answers the generation
 // and the observation the caller must publish once it has let the lock go. A
 // publisher takes this same mutex, so emitting from here would deadlock.
-func (d *Driver) bindLocked(paneID, connectionID, sessionID string) (uint64, Snapshot) {
+func (d *Driver) bindLocked(paneID string, key connectionKey, sessionID string) (uint64, Snapshot) {
 	d.nextLifetimeLocked(paneID)
 	b := d.panes[paneID]
-	if b != nil && b.connectionID != connectionID {
-		if old := d.conns[b.connectionID]; old != nil {
+	if b != nil && b.connectionKey != key {
+		if old := d.conns[b.connectionKey]; old != nil {
 			delete(old.panes, paneID)
 			// A PROVISIONAL BINDING LEAVES NO EMPTY CONNECTION BEHIND. The
 			// coordinator paints the pane's first frame before the helper has
 			// named the connection, then binds the real one; an empty entry
 			// kept by that first id would be a map that grows with every open.
-			if len(old.panes) == 0 {
-				delete(d.conns, b.connectionID)
+			if len(old.panes) == 0 && b.instance == "" {
+				delete(d.conns, b.connectionKey)
 			}
 		}
 	}
@@ -746,7 +767,7 @@ func (d *Driver) bindLocked(paneID, connectionID, sessionID string) (uint64, Sna
 		d.panes[paneID] = b
 	}
 	b.stopReadoptRecovery()
-	b.connectionID = connectionID
+	b.connectionKey = key
 	// A NEW OPEN ENDS THE PREVIOUS ONE'S ORDER: two orders racing for one pane
 	// would each try to show a shell, and the loser's is closed on every exit
 	// from its own race.
@@ -766,18 +787,18 @@ func (d *Driver) bindLocked(paneID, connectionID, sessionID string) (uint64, Sna
 	// launch a second open when this attempt connects.
 	b.lost = false
 	generation := b.generation
-	c := d.conns[connectionID]
+	c := d.conns[key]
 	if c == nil {
 		c = &connection{panes: make(map[string]struct{})}
-		d.conns[connectionID] = c
+		d.conns[key] = c
 	}
 	c.panes[paneID] = struct{}{}
 	// THE AXIS IS READ AT THE BIND, because the source replays nothing and a
 	// pane binding after the decision must learn what it already decided. An
 	// unknown connection keeps the zero reading, which snapshotLocked renders
 	// as starting.
-	if d.helpers != nil {
-		if helper, ok := d.helpers.Axis(connectionID); ok {
+	if d.helpers != nil && key.instance == d.helperAxisInstance {
+		if helper, ok := d.helpers.Axis(key.connectionID); ok {
 			c.helper = normalizeHelper(helper)
 		}
 	}
@@ -806,7 +827,7 @@ func (d *Driver) SelectPlain(paneID string, generation uint64, reason hostconn.P
 		return false
 	}
 	if reason == hostconn.PlainReasonUserRequested && !b.openingFailure {
-		if current := d.conns[b.connectionID]; current == nil || current.transport.State != proto.ConnectionFailed {
+		if current := d.conns[b.connectionKey]; current == nil || current.transport.State != proto.ConnectionFailed {
 			d.mu.Unlock()
 			return false
 		}
@@ -918,7 +939,7 @@ func (d *Driver) markTransportUnverified(paneID, sessionID, instanceID string, c
 			d.mu.Unlock()
 			return false
 		}
-		if c := d.conns[b.connectionID]; c != nil && c.transport.State != "" && c.transport.State != "unknown" {
+		if c := d.conns[b.connectionKey]; c != nil && c.transport.State != "" && c.transport.State != "unknown" {
 			d.mu.Unlock()
 			return false
 		}
@@ -958,10 +979,10 @@ func (d *Driver) markTransportUnverified(paneID, sessionID, instanceID string, c
 func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport Transport, helper Helper) *connection {
 	d.nextLifetimeLocked(b.paneID)
 	b.stopReadoptRecovery()
-	if old := d.conns[b.connectionID]; old != nil {
+	if old := d.conns[b.connectionKey]; old != nil {
 		delete(old.panes, b.paneID)
-		if len(old.panes) == 0 {
-			delete(d.conns, b.connectionID)
+		if len(old.panes) == 0 && b.instance == "" {
+			delete(d.conns, b.connectionKey)
 		}
 	}
 	if b.orderCancel != nil {
@@ -969,7 +990,7 @@ func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport 
 		b.orderCancel = nil
 	}
 	d.stopRetryLocked(b)
-	b.connectionID = connectionID
+	b.connectionKey = connectionKey{connectionID: connectionID}
 	d.nextGeneration++
 	b.generation = d.nextGeneration
 	b.sessionID = ""
@@ -980,12 +1001,11 @@ func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport 
 	b.attempt = Attempt{Shown: ShownNone, Candidate: CandidateNone}
 	b.profileMatchAmbiguous = false
 	c := &connection{
-		paneLocal: true,
 		transport: transport,
 		helper:    helper,
 		panes:     map[string]struct{}{b.paneID: {}},
 	}
-	d.conns[connectionID] = c
+	d.conns[b.connectionKey] = c
 	return c
 }
 
@@ -1027,7 +1047,7 @@ func (d *Driver) NoteAmbiguousProfileMatch(paneID string, generation uint64) {
 		return
 	}
 	b.profileMatchAmbiguous = true
-	snap := d.snapshotLocked(paneID, b, d.conns[b.connectionID])
+	snap := d.snapshotLocked(paneID, b, d.conns[b.connectionKey])
 	d.mu.Unlock()
 	d.emit(snap)
 }
@@ -1079,7 +1099,7 @@ func (d *Driver) FailOpening(paneID string, generation uint64, cause error) {
 		d.mu.Unlock()
 		return
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil || (b.connectionID != "pending:"+paneID && c.transport.State != "plain" && !refused) {
 		// A real connection already owns its own failure.
 		d.mu.Unlock()
@@ -1154,7 +1174,7 @@ func (d *Driver) CommitSwap(paneID, connectionID string, generation uint64,
 	b.lost = false
 	b.replacing = false
 	d.stopRetryLocked(b)
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil || c.transport.State == "" {
 		d.mu.Unlock()
 		return func() {}, true, nil
@@ -1205,10 +1225,10 @@ func (d *Driver) AdoptSession(paneID, connectionID, sessionID, instanceID string
 	b.lost = false
 	b.replacing = false
 	d.stopRetryLocked(b)
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil {
 		c = &connection{panes: map[string]struct{}{paneID: {}}}
-		d.conns[b.connectionID] = c
+		d.conns[b.connectionKey] = c
 	}
 	if instanceID != "" && d.instance == "" {
 		d.instance = instanceID
@@ -1238,11 +1258,11 @@ func (d *Driver) renameLocked(b *binding, connectionID string) {
 	if b.connectionID == connectionID {
 		return
 	}
-	c := d.conns[b.connectionID]
-	delete(d.conns, b.connectionID)
+	c := d.conns[b.connectionKey]
+	delete(d.conns, b.connectionKey)
 	b.connectionID = connectionID
 	if c != nil {
-		d.conns[connectionID] = c
+		d.conns[b.connectionKey] = c
 	}
 }
 
@@ -1261,7 +1281,7 @@ func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint
 		d.mu.Unlock()
 		return
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil {
 		d.mu.Unlock()
 		return
@@ -1287,37 +1307,12 @@ func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint
 	d.emit(snap)
 }
 
-// SetSource adopts the helper instance the driver is reading from. A CHANGED
-// source is a replaced helper: its supervisors start their sequences at 1 under
-// the same connection ids, so every cached observation is dropped and every
-// automatic retry is cancelled. A pane binding while the new helper has said
-// nothing yet publishes nothing — the driver no longer has a state to replay,
-// which is the honest answer rather than the previous helper's.
-func (d *Driver) SetSource(instance string) {
-	if d == nil || instance == "" {
-		return
-	}
+// SetHelperAxisInstance names the installed helper that supplies the far
+// helper axis. Restored panes on older daemons retain their transport facts.
+func (d *Driver) SetHelperAxisInstance(instance string) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if instance == d.source {
-		return
-	}
-	first := d.source == ""
-	d.source = instance
-	if first {
-		return
-	}
-	for _, c := range d.conns {
-		// The pane owns these observations even while the helper that reports
-		// shared connections is being replaced.
-		if c.paneLocal {
-			continue
-		}
-		c.seq = 0
-		c.transport = Transport{}
-		c.quality = nil
-		c.observed = time.Time{}
-	}
+	d.helperAxisInstance = instance
+	d.mu.Unlock()
 }
 
 // ApplyFrom folds one connection observation into every pane bound to it.
@@ -1328,10 +1323,6 @@ func (d *Driver) SetSource(instance string) {
 // design §5.6 states as "a late one is refused", at the connection's boundary
 // rather than the pane's, because the sequence belongs to the connection.
 // The observation belongs to the helper instance that reported it.
-//
-// An observation from a helper the driver has already replaced is REFUSED: its
-// sequence was taken against a supervisor that no longer exists, and applying
-// it would move a pane's state backwards under the new helper's name.
 func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 	if d == nil || ev.ConnectionID == "" {
 		return
@@ -1342,18 +1333,11 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 		return
 	}
 	d.mu.Lock()
-	if source != "" {
-		if d.source == "" {
-			d.source = source
-		} else if d.source != source {
-			d.mu.Unlock()
-			return
-		}
-	}
-	c := d.conns[ev.ConnectionID]
+	key := connectionKey{source, ev.ConnectionID}
+	c := d.conns[key]
 	if c == nil {
 		c = &connection{panes: make(map[string]struct{})}
-		d.conns[ev.ConnectionID] = c
+		d.conns[key] = c
 	}
 	if c.transport.State == "plain" || ev.Seq <= c.seq {
 		d.mu.Unlock()
@@ -1411,7 +1395,7 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 		d.mu.Unlock()
 		return ErrStaleEpoch
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil {
 		d.mu.Unlock()
 		return ErrNoOffer
@@ -1543,7 +1527,7 @@ func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint6
 		d.mu.Unlock()
 		return
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	if c == nil || c.transport.State != proto.ConnectionConnected || !b.lost {
 		d.mu.Unlock()
 		return

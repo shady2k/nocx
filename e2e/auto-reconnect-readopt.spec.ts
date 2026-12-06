@@ -4,9 +4,18 @@
  */
 import { expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import {
+  hostKeyFingerprint,
+  recordHostMethod,
+  rpc,
+  startSshd,
+  stopSshd,
+  type SshdFixture,
+} from './sshd-fixture'
 import {
   standalone as test,
   VaultBackend,
@@ -244,5 +253,166 @@ test('reconnects and reattaches a live pane after backend restart without a clic
       // The backend did not start, so it started no helper daemon.
     }
     await endDaemonsUnder(isolatedHome)
+  }
+})
+
+function buildPreviousCoordinator(root: string): string {
+  const helper = join(root, 'previous-helper')
+  const archive = helper + '.gz'
+  const overlay = join(root, 'embed-overlay.json')
+  const server = join(root, 'previous-server')
+  const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const embedded = resolve(
+    `internal/helper/deploy/artifacts/bin/local/nocx-helper-${platform}-${arch}.gz`,
+  )
+  // The protocol is identical. Different executable bytes give the previous
+  // helper its own real endpoint and leave the stand's embed untouched.
+  execFileSync('go', [
+    'build',
+    '-buildvcs=false',
+    '-tags',
+    'nocx_local_ssh',
+    '-ldflags=-buildid=readopt-previous-generation',
+    '-o',
+    helper,
+    './cmd/nocx-helper',
+  ])
+  writeFileSync(archive, gzipSync(readFileSync(helper)))
+  writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: archive } }))
+  execFileSync('go', [
+    'build',
+    '-buildvcs=false',
+    '-overlay',
+    overlay,
+    '-tags',
+    'nocx_dev_bind',
+    '-o',
+    server,
+    './cmd/nocx-server',
+  ])
+  return server
+}
+
+test('keeps the live SSH process and its command through a helper update', async ({ page }) => {
+  test.setTimeout(240_000)
+  const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'nocx-update-'))
+  const home: DisposableRoot = { root }
+  let previous: VaultBackend | undefined
+  let replacement: VaultBackend | undefined
+  let fixture: SshdFixture | undefined
+  let isolatedHome = ''
+  try {
+    previous = new VaultBackend(buildPreviousCoordinator(root), home)
+    replacement = new VaultBackend(serverBin(), home)
+    let endpoint = await previous.start()
+    isolatedHome = previous.isolatedHome
+    const remoteHome = join(root, 'ssh')
+    mkdirSync(remoteHome)
+    fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+    const sshDir = join(isolatedHome, '.ssh')
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
+
+    await bindResolvableEndpoint(page, async () => ({
+      ok: true,
+      host: '127.0.0.1',
+      ...endpoint,
+      kind: '',
+      message: '',
+      remedy: '',
+    }))
+    await page.goto('/')
+    await promptReady(page)
+    await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), 'script')
+    const profile = 'Helper update SSH'
+    await rpc(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: profile,
+      options: {
+        host: fixture.host,
+        port: fixture.port,
+        user: fixture.user,
+        keyPath: fixture.userKey,
+      },
+    })
+    const openProfile = async (): Promise<void> => {
+      await page.keyboard.press('Control+Shift+P')
+      const search = page.locator('.quick-connect__search input')
+      await expect(search).toBeVisible()
+      await search.fill(profile)
+      await expect(page.locator('.quick-connect__item', { hasText: profile })).toBeVisible()
+      await page.keyboard.press('Enter')
+      await expect(page.locator('.pane.active').getByTestId('connection-head')).toHaveAttribute(
+        'data-state',
+        'connected',
+        { timeout: 30_000 },
+      )
+      await promptReady(page)
+    }
+    await openProfile()
+    const pane = page.locator('.pane.active')
+    const paneId = await pane.getAttribute('id')
+    expect(paneId).toMatch(/^pane-/)
+    const sid = await pane.getAttribute('data-session-id')
+    expect(sid).toBeTruthy()
+    const restored = page.locator(`.pane[data-session-id="${sid!}"]`)
+    const head = restored.getByTestId('connection-head')
+    const ticks = async () =>
+      progress((await restored.locator('.terminal-live-grid').textContent()) ?? '')
+    const inventory = async () => {
+      const result = await rpc<{
+        sessions: { hostSessionId: { session: string; generation: string } }[]
+      }>(page, endpoint, 'sessions.inventory', {})
+      return result.sessions
+    }
+    const commandRecord = async () => {
+      const result = await rpc<{
+        entries: { intent: string; status: string; unreconciled: string | null }[]
+      }>(page, endpoint, 'ledger.query', { scope: 'everywhere', paneId: paneId!.slice(5) })
+      return result.entries.find((entry) => entry.intent.includes('NOCXTICK='))
+    }
+    const generation = (await inventory()).find((entry) => entry.hostSessionId.session === sid)
+      ?.hostSessionId.generation
+    expect(generation).toBeTruthy()
+
+    await page.keyboard.type(ticker)
+    await page.keyboard.press('Enter')
+    await expect(restored.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(0)
+    const before = await ticks()
+    await expect.poll(commandRecord).toMatchObject({ status: 'running' })
+
+    await previous.crash()
+    endpoint = await replacement.start()
+    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
+    expect((await ticks()).pid).toBe(before.pid)
+    await expect.poll(commandRecord).toMatchObject({ status: 'running', unreconciled: null })
+    await expect(restored).not.toContainText(/could not restore the SSH connection/)
+    await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
+    await expect(head.getByRole('button', { name: 'Reconnect', exact: true })).toHaveCount(0)
+
+    // Opening the same destination on the newly installed helper must not
+    // replace the source the restored pane reads or stop its process.
+    await openProfile()
+    const freshSID = await page.locator('.pane.active').getAttribute('data-session-id')
+    expect(freshSID).toBeTruthy()
+    expect(freshSID).not.toBe(sid)
+    const fresh = (await inventory()).find((entry) => entry.hostSessionId.session === freshSID)
+    expect(fresh?.hostSessionId.generation).toBeTruthy()
+    expect(fresh?.hostSessionId.generation).not.toBe(generation)
+    await page.locator(`.nocx-tab[data-pane-id="${paneId!.slice(5)}"]`).click()
+    await expect(head).toHaveAttribute('data-state', 'connected')
+    const afterSwitch = await ticks()
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(afterSwitch.tick)
+    expect((await ticks()).pid).toBe(before.pid)
+    await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
+  } finally {
+    replacement?.stop()
+    previous?.stop()
+    await endDaemonsUnder(isolatedHome)
+    if (fixture) await stopSshd(fixture)
+    rmSync(root, { recursive: true, force: true })
   }
 })

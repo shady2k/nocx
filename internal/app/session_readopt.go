@@ -1291,22 +1291,7 @@ func (rp *readoptPass) readopt(
 		}
 	}
 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
-		// Inventory alone says only that the helper still holds the session.
-		// The stale notice is cleared after the retained lifecycle window has
-		// been applied, which settles completed commands and leaves live ones
-		// open. A replay the leg ITSELF ended keeps the honest unknown state
-		// (appliedThrough says which of the two happened).
-		//
-		// THE WAIT HAS A BUDGET OF ITS OWN (nocx-j5e11). It used to spend
-		// whatever the ATTEMPT had left, and that budget is shared with the
-		// connection bind above — a bind that cannot succeed burns five
-		// seconds of it, and a replay of a busy tab can then be cut off with
-		// nothing to retry it: the pane keeps `nocx has not been able to
-		// check this host since it restarted` over a session the daemon
-		// answered for and this coordinator is holding. The bound exists so
-		// the pre-listen pass finishes; it was never meant to be a verdict
-		// about the replay, so it starts when the wait does.
-		rp.settleReplayedSession(ctx, sid, replayCursor, reconciledThrough)
+		rp.settleReplayedSession(ctx, sid, cfg.PaneID, replayCursor, reconciledThrough)
 	}
 	if err != nil && adopted {
 		// The transport refused a session the registry already holds. Closing
@@ -1318,52 +1303,37 @@ func (rp *readoptPass) readopt(
 	return taken, err
 }
 
-// replaySettleTimeout bounds how long one adopted session's restart notice
-// waits for its own replay before the pass goes on. It is a bound on the
-// PASS, not a verdict: a leg that ends before delivering what it owes is what
-// keeps the honest unknown state, and that is decided by appliedThrough, never
-// by this clock (nocx-j5e11).
-//
-// Ten seconds is the startup cost one busy tab may add, and it is spent only
-// when a replay is genuinely slower than that. Everything else — the window a
-// shell produced while nobody was listening — is small enough to be applied in
-// milliseconds, which is why the ordinary case never reaches it.
-var replaySettleTimeout = 10 * time.Second
-
-// settleReplayedSession clears the restart-unknown marker once the lifecycle
-// replay has actually settled the session's recorded commands.
-//
-// IT IS DETACHED FROM THE ATTEMPT'S REMAINING BUDGET, deliberately, and the
-// reason is the one `readoptAttemptTimeout` itself states: that budget bounds a
-// host that is switched off, while this waits for a replay already arriving on
-// a connection this coordinator holds. The two were one clock, and a slow
-// connection bind spent it first — the defect a live tab showed as commands
-// "neither running nor finished" under a shell that had been taken back
-// (nocx-j5e11). Its values (the logger, the trace) are kept; its deadline is
-// the one thing this wait may not inherit.
-func (rp *readoptPass) settleReplayedSession(ctx context.Context, sid session.ID, cursor *lifecycleCursor, through proto.StreamOffset) {
-	if rp == nil || rp.registry == nil || cursor == nil {
+// settleReplayedSession clears the marker when the lifecycle leg has applied
+// the retained window. A slow replay can finish after startup; a terminated
+// leg that did not reach the head leaves the commands unknown.
+func (rp *readoptPass) settleReplayedSession(ctx context.Context, sid session.ID, paneID string, cursor *lifecycleCursor, through proto.StreamOffset) {
+	store := rp.registry.lifecycleCursors
+	if store == nil {
 		return
 	}
-	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replaySettleTimeout)
-	defer cancel()
-	select {
-	case <-cursor.reached(through):
-		if !cursor.appliedThrough(through) {
-			// The leg ended before it applied every frame it was owed. That is
-			// the interrupted replay the notice is for; clearing it here would
-			// claim a settle that never happened.
+	settle := func() {
+		if !cursor.appliedThrough(through) || cursor.isStopping() {
 			return
 		}
-		store := rp.registry.lifecycleCursors
-		if store == nil {
-			return
-		}
-		if clearErr := store.LifecycleReconciled(context.WithoutCancel(settleCtx), string(sid)); clearErr != nil {
+		settledCtx := context.WithoutCancel(ctx)
+		if err := store.LifecycleReconciled(settledCtx, string(sid)); err != nil {
 			nocxlog.From(ctx).Warn("re-adopted lifecycle replay could not settle the restart notice",
-				"session", string(sid), "error", clearErr)
+				"session", string(sid), "error", err)
+			return
 		}
-	case <-settleCtx.Done():
+		if publisher, ok := rp.adopter.(interface{ PublishLedgerReconciled(context.Context, string) }); ok {
+			publisher.PublishLedgerReconciled(settledCtx, paneID)
+		}
+	}
+	reached := cursor.reached(through)
+	select {
+	case <-reached:
+		settle()
+	default:
+		go func() {
+			<-reached
+			settle()
+		}()
 	}
 }
 
@@ -1439,7 +1409,7 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if err != nil {
 		return err
 	}
-	client, err := o.readoptTransportClient(ctx, sess, localGeneration)
+	client, err := o.readoptTransportClient(ctx, localGeneration)
 	if err != nil {
 		return err
 	}
@@ -1447,73 +1417,37 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if err != nil {
 		return err
 	}
+	// The adopted shell already carries the verified host key. The far
+	// helper's consent is keyed by it, and readopt does not run the fresh
+	// open's platform probe that normally supplies it.
+	if o.isInstalledTransport(client) {
+		binding.confirmHostKey(sess.HostKeyFingerprint())
+	}
 	if onBound != nil {
 		onBound(target, binding.generation)
 	}
 	return nil
 }
 
-// readoptTransportClient answers the helper connection that holds a restored
-// pane's SSH transport, and publishes the connection facts THAT daemon already
-// has (nocx-j5e11).
-//
-// IT IS THE DAEMON THAT HOLDS THE SHELL, NOT THE INSTALLED ONE. A local
-// binding's shell rides a connection kept by the generation the binding names,
-// and after an update that generation is the previous one while `connect`
-// answers the installed one. The installed daemon has never dialled this
-// destination, so it can name a connection and nothing else — which is exactly
-// what `RebindReadopt`'s requireFact refuses, five attempts in a row, under a
-// band reading `Failed · could not restore the SSH connection` over a terminal
-// that is still drawing. Asking the daemon that holds the shell is the one way
-// to get the authoritative fact, and `Connections` is its own documented seam
-// for a coordinator that replaces another: "before it re-binds any pane".
-//
-// A FAR HELPER'S SHELL IS UNCHANGED: its ssh connection was dialled by this
-// machine's daemon, so the installed generation is the holder there and the
-// empty generation means exactly that.
-func (o *localHelperOpener) readoptTransportClient(ctx context.Context, sess session.Session, localGeneration string) (*client.Client, error) {
-	if localGeneration == "" {
-		client, _, err := o.connect(ctx)
-		return client, err
+// readoptTransportClient reaches the daemon that owns the shell's SSH
+// transport. A far helper's shell rides a link dialled by the installed daemon.
+func (o *localHelperOpener) readoptTransportClient(ctx context.Context, localGeneration string) (*client.Client, error) {
+	generation := proto.GenerationID(localGeneration)
+	o.mu.Lock()
+	installed := o.installed.Generation
+	o.mu.Unlock()
+	if generation == "" || generation == installed {
+		c, _, err := o.connect(ctx)
+		return c, err
 	}
-	client, err := o.sessionConn(ctx, proto.GenerationID(localGeneration), string(sess.ID()))
+	c, err := o.olderTransportClient(ctx, generation)
 	if err != nil {
 		return nil, err
 	}
-	o.publishHeldConnectionFacts(ctx, client)
-	return client, nil
-}
-
-// publishHeldConnectionFacts folds the holding daemon's own connection table
-// into the driver, so a re-adopted pane can be bound against a fact that exists
-// rather than against silence.
-//
-// A FAILURE IS SAID AND NOT FATAL: the bind that follows is refused the same
-// way it was before this existed, and the driver's own recovery is what a
-// person ends up with. Nothing is invented from a table nobody answered — the
-// driver applies only the observations the daemon reported, under the source
-// fence every other observation passes.
-func (o *localHelperOpener) publishHeldConnectionFacts(ctx context.Context, c *client.Client) {
-	driver := o.paneConnections()
-	if driver == nil || c == nil {
-		return
+	if tableErr := o.adoptConnectionTable(ctx, c, false); tableErr != nil {
+		return nil, tableErr
 	}
-	summaries, err := c.Connections(ctx)
-	if err != nil {
-		nocxlog.From(ctx).Warn("the daemon holding a restored shell could not name its connections; the pane keeps recovering its transport from later observations",
-			"error", err)
-		return
-	}
-	source := c.InstanceID()
-	for _, summary := range summaries {
-		if summary.Connection.ConnectionID == "" {
-			continue
-		}
-		driver.ApplyFrom(source, summary.Connection)
-		if o.farConnections != nil {
-			o.farConnections.Apply(source, summary.Connection)
-		}
-	}
+	return c, nil
 }
 
 // readoptPlainSession republishes the process fact of a pane whose shell is the

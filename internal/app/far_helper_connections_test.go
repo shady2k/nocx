@@ -107,7 +107,7 @@ func TestTheFarHelperRebuildsFromTheHelpersWholeConnectionTable(t *testing.T) {
 		farHelperSummary("ended", 7, 4, proto.ConnectionEnded, 0, "gone.example", "dev", "SHA256:gone"),
 		farHelperSummary("never-dialled", 1, 0, proto.ConnectionOpening, 0, "unused.example", "dev", ""),
 	}}
-	if err := source.Sync(context.Background(), table); err != nil {
+	if err := source.Sync(context.Background(), table, nil); err != nil {
 		t.Fatalf("reading the helper's connection table: %v", err)
 	}
 
@@ -218,13 +218,13 @@ func TestARestartedHelperStartsTheObservationsOver(t *testing.T) {
 	first := &farHelperTableStub{instance: "helper-1", summaries: []proto.ConnectionSummary{
 		farHelperSummary("c1", 9, 3, proto.ConnectionConnected, 1, "far.example", "dev", "SHA256:far"),
 	}}
-	if err := source.Sync(context.Background(), first); err != nil {
+	if err := source.Sync(context.Background(), first, nil); err != nil {
 		t.Fatalf("the first helper's table: %v", err)
 	}
 	second := &farHelperTableStub{instance: "helper-2", summaries: []proto.ConnectionSummary{
 		farHelperSummary("c1", 1, 1, proto.ConnectionConnected, 1, "far.example", "dev", "SHA256:far"),
 	}}
-	if err := source.Sync(context.Background(), second); err != nil {
+	if err := source.Sync(context.Background(), second, nil); err != nil {
 		t.Fatalf("the replacement helper's table: %v", err)
 	}
 	if len(ended) != 1 || ended[0] != "c1" {

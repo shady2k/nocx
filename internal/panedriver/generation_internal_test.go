@@ -29,18 +29,18 @@ func TestALinkGenerationOnTheObservationChangesNothingForThePane(t *testing.T) {
 	with := New("coordinator", logger)
 	for _, d := range []*Driver{without, with} {
 		d.Bind("pane", "connection")
-		d.ApplyFrom("helper", proto.ConnectionStateEvent{
+		d.ApplyFrom("", proto.ConnectionStateEvent{
 			ConnectionID: "connection", Seq: 1, State: proto.ConnectionConnected, Generation: 1,
 		})
 	}
-	with.ApplyFrom("helper", proto.ConnectionStateEvent{
+	with.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "connection", Seq: 2, State: proto.ConnectionConnected, Generation: 2,
 	})
 
 	// Same state, same quality, same offer: the pane is told the same thing,
 	// and only the fact that is not the pane's to draw is different.
-	a := without.conns["connection"]
-	b := with.conns["connection"]
+	a := without.conns[connectionKey{connectionID: "connection"}]
+	b := with.conns[connectionKey{connectionID: "connection"}]
 	if a.transport != b.transport {
 		t.Fatalf("a link generation changed the pane's transport: %+v against %+v", a.transport, b.transport)
 	}

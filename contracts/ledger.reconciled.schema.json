@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/ledger.reconciled.schema.json",
+  "title": "LedgerReconciled",
+  "description": "Notification that lifecycle replay settled carried-over commands in a pane. The renderer can refresh the pane's reconciliation notice from ledger.query.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["paneId"],
+  "properties": {
+    "paneId": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

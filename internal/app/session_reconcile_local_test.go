@@ -165,7 +165,7 @@ func startLocalEndpointWith(t *testing.T, dir, generation string,
 				ep.live--
 				ep.mu.Unlock()
 			}()
-			h := host.New(conn, conn, generation, "instance-1", discardLogger(t))
+			h := host.New(conn, conn, generation, generation, discardLogger(t))
 			h.Register(hostsvc.New(localgit.NewFactory()))
 			h.Register(svc)
 			for _, service := range extra {

@@ -26592,6 +26592,9 @@
       "$ref": "https://nocx.local/contracts/ledger.query.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/ledger.reconciled.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/lifecycle.abandonAttempt.schema.json"
     },
     {

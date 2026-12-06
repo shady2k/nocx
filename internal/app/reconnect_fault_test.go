@@ -224,7 +224,7 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 
 	// Seed an initial connected transport observation so AdoptSession binds
 	// cleanly on the driver before the pane opens.
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{
+	driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: connID,
 		Seq:          1,
 		Generation:   1,
@@ -385,7 +385,7 @@ func TestABlackholedHelperLinkWaitsAsRetryableThroughReconnectPaneThenReattaches
 
 	// Drive the shipped Reconnecting -> Connected transition on panedriver so
 	// panedriver invokes WSServer.ReconnectPane automatically.
-	stand.driver.ApplyFrom("helper", proto.ConnectionStateEvent{
+	stand.driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: stand.connID,
 		Seq:          2,
 		Generation:   2,
@@ -393,7 +393,7 @@ func TestABlackholedHelperLinkWaitsAsRetryableThroughReconnectPaneThenReattaches
 		Cause:        "lost-link",
 		Attempt:      1,
 	})
-	stand.driver.ApplyFrom("helper", proto.ConnectionStateEvent{
+	stand.driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: stand.connID,
 		Seq:          3,
 		Generation:   3,
@@ -612,7 +612,7 @@ func TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock(t *test
 		if facts.State.Kind == hostconn.Reconnecting && lostOnce.CompareAndSwap(false, true) {
 			_ = stand.coord.sess.Close(session.ID(stand.binding))
 		}
-		stand.driver.ApplyFrom("helper", factsToProtoEvent(facts))
+		stand.driver.ApplyFrom("", factsToProtoEvent(facts))
 	})
 	defer unwatch()
 
@@ -689,7 +689,7 @@ func TestAShellTheHelperReallyEndedIsConfirmedAbsenceAndOpensReplacementWithDivi
 	closeHelperSession(t, stand.svc, stand.pending)
 
 	// Drive Reconnecting -> Connected so panedriver invokes WSServer.ReconnectPane.
-	stand.driver.ApplyFrom("helper", proto.ConnectionStateEvent{
+	stand.driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: stand.connID,
 		Seq:          2,
 		Generation:   2,
@@ -697,7 +697,7 @@ func TestAShellTheHelperReallyEndedIsConfirmedAbsenceAndOpensReplacementWithDivi
 		Cause:        "lost-link",
 		Attempt:      1,
 	})
-	stand.driver.ApplyFrom("helper", proto.ConnectionStateEvent{
+	stand.driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: stand.connID,
 		Seq:          3,
 		Generation:   3,

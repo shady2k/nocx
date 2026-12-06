@@ -144,7 +144,7 @@ func (d *Driver) publishReadoptRecovery(paneID string, r *readoptRecovery, state
 		b.stopReadoptRecovery()
 		state = Transport{State: proto.ConnectionFailed, Cause: CauseReadoptBind}
 	}
-	c := d.conns[b.connectionID]
+	c := d.conns[b.connectionKey]
 	c.transport = state
 	snap := d.snapshotLocked(paneID, b, c)
 	d.mu.Unlock()

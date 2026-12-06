@@ -453,14 +453,22 @@ type farHelperTable interface {
 // `failed`, and one that never had a link (generation zero), is not a
 // connection the far helper can act on, and the helper keeps its supervisors
 // for the life of the daemon. See farHelperDecidable.
-func (f *farHelperConnections) Sync(ctx context.Context, table farHelperTable) error {
-	if f == nil || table == nil {
+func (f *farHelperConnections) Sync(ctx context.Context, table farHelperTable, observe func(string, proto.ConnectionStateEvent)) error {
+	if table == nil {
 		return nil
 	}
 	f.adoptInstance(table.InstanceID())
 	summaries, err := table.Connections(ctx)
 	if err != nil {
 		return err
+	}
+	if observe != nil {
+		for _, summary := range summaries {
+			observe(table.InstanceID(), summary.Connection)
+		}
+	}
+	if f == nil {
+		return nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -730,49 +738,56 @@ func farHelperKind(state string) hostconn.Kind {
 	}
 }
 
-// adoptFarTable reads the local helper's connection table into the far
-// helper's source, once per client.
-//
-// ONE READ PER HELPER CONNECTION, and the client is the identity that matters:
-// the answer is the daemon's table and the subscription it installs is per
-// coordinator connection, so a second ask would answer the same list and add a
-// second subscription. A new client — a restarted daemon, a generation that
-// replaced it — is a new table and is read again.
-//
-// A REFUSAL IS NOT A STARTUP FAILURE, and it is not retried when the helper
-// simply does not have the op: an older generation answers unknown_op, and a
-// helper built without the ssh service answers unknown_service, and neither
-// will grow the op on the next open. The entries a pane binds still arrive
-// through Observe, which is the behaviour every helper had before this op
-// existed. Any other failure — a write that lost the transport, an answer that
-// did not arrive — is left for the next opener that reaches for the helper.
-func (o *localHelperOpener) adoptFarTable(ctx context.Context, c *helperclient.Client) {
-	if o == nil || c == nil {
-		return
-	}
+type connectionTableRead struct {
+	done chan struct{}
+	err  error
+}
+
+// adoptConnectionTable reads and subscribes once for each retained client.
+// Waiters share the in-flight snapshot, and a transient refusal allows a later
+// caller to retry. The far-helper decisions read the installed daemon's table.
+func (o *localHelperOpener) adoptConnectionTable(ctx context.Context, c *helperclient.Client, installed bool) error {
 	o.mu.Lock()
-	if o.farConnections == nil || o.farTableAsked == c {
-		o.mu.Unlock()
-		return
+	panes, far := o.paneConns, o.farConnections
+	if !installed {
+		far = nil
 	}
-	o.farTableAsked = c
-	conns := o.farConnections
+	if panes == nil && far == nil {
+		o.mu.Unlock()
+		return nil
+	}
+	if read := o.tableReads[c]; read != nil {
+		o.mu.Unlock()
+		select {
+		case <-read.done:
+			return read.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	read := &connectionTableRead{done: make(chan struct{})}
+	if o.tableReads == nil {
+		o.tableReads = make(map[*helperclient.Client]*connectionTableRead)
+	}
+	o.tableReads[c] = read
 	o.mu.Unlock()
-	// BEFORE THE READ, so a bind another opener performs while this request is
-	// in flight already addresses this helper's epoch: the cache ends the
-	// replaced helper's entries here, and Sync folds the table into the same
-	// one.
-	conns.adoptInstance(c.InstanceID())
-	if err := conns.Sync(ctx, c); err != nil {
-		o.mu.Lock()
-		if o.farTableAsked == c && !helperAnswersNoSuchOp(err) {
-			o.farTableAsked = nil
-		}
-		o.mu.Unlock()
-		if o.log != nil {
-			o.log.Debug("ssh: the helper's connection table was not read", "error", err)
-		}
+
+	if installed && panes != nil {
+		panes.SetHelperAxisInstance(c.InstanceID())
 	}
+	err := far.Sync(ctx, c, helperConnectionEvents(panes, nil))
+
+	o.mu.Lock()
+	read.err = err
+	if err != nil && !helperAnswersNoSuchOp(err) {
+		delete(o.tableReads, c)
+	}
+	close(read.done)
+	o.mu.Unlock()
+	if err != nil {
+		nocxlog.From(ctx).Debug("ssh: the helper's connection table was not read", "error", err)
+	}
+	return err
 }
 
 // helperAnswersNoSuchOp reports whether a refusal is the helper saying it does

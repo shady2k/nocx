@@ -14,10 +14,10 @@ package app
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestARestartNoticeSettlesAfterTheAttemptBudgetIsSpent(t *testing.T) {
@@ -38,7 +38,7 @@ func TestARestartNoticeSettlesAfterTheAttemptBudgetIsSpent(t *testing.T) {
 	cancel()
 
 	pass := &readoptPass{registry: &helperRegistry{lifecycleCursors: store}}
-	pass.settleReplayedSession(spent, sid, cursor, 10)
+	pass.settleReplayedSession(spent, sid, "pane-a", cursor, 10)
 
 	if !store.wasCleared(string(sid)) {
 		t.Fatal("a replay that settled every carried-over command left the restart notice standing because the attempt's budget was spent")
@@ -54,7 +54,7 @@ func TestARestartNoticeSurvivesAReplayThatEndedBeforeItSettled(t *testing.T) {
 	cursor.end()
 
 	pass := &readoptPass{registry: &helperRegistry{lifecycleCursors: store}}
-	pass.settleReplayedSession(t.Context(), sid, cursor, 10)
+	pass.settleReplayedSession(t.Context(), sid, "pane-a", cursor, 10)
 
 	if store.wasCleared(string(sid)) {
 		t.Fatal("an interrupted replay cleared the restart notice, claiming commands were settled that nobody applied")
@@ -67,14 +67,17 @@ func TestASlowReplayIsNotAVerdictThatTheSessionIsUnreachable(t *testing.T) {
 	const sid = session.ID("session-a")
 	cursor.bind(string(sid), 0)
 
-	previous := replaySettleTimeout
-	replaySettleTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { replaySettleTimeout = previous })
-
 	pass := &readoptPass{registry: &helperRegistry{lifecycleCursors: store}}
-	pass.settleReplayedSession(t.Context(), sid, cursor, 10)
+	pass.settleReplayedSession(t.Context(), sid, "pane-a", cursor, 10)
 
 	if store.wasCleared(string(sid)) {
 		t.Fatal("a replay that had not reached its window head cleared the notice anyway")
 	}
+	cursor.relayed(10, 10)
+	if err := cursor.applyFrame(t.Context(), 10, lifecycle.KindComplete, func(context.Context) {}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.WaitFor(t, "the late replay to clear the restart notice", func() bool {
+		return store.wasCleared(string(sid))
+	})
 }

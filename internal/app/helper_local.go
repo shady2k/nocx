@@ -429,12 +429,10 @@ type localHelperOpener struct {
 	// destination, and the helper's per-connection events are where the state
 	// arrives. Nil is a legitimate wiring for a test and then nothing is fed.
 	farConnections *farHelperConnections
-	// farTableAsked is the local helper client whose connection table has
-	// already been adopted into farConnections. It is what makes the read ONE
-	// per helper process rather than one per opener that reaches for the
-	// helper: the table is the daemon's, and its subscription is per
-	// coordinator connection.
-	farTableAsked *helperclient.Client
+	// Each retained client owns a single table subscription. Older daemons
+	// need one even when their individual session attachments come and go.
+	tableReads     map[*helperclient.Client]*connectionTableRead
+	olderTransport map[proto.GenerationID]*helperclient.Client
 
 	mu sync.Mutex
 	// installed is what App.Start put on this machine, and dir is the
@@ -605,17 +603,6 @@ func (o *localHelperOpener) setSSHTargets(resolver sshTargetResolver) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.sshTargets = resolver
-}
-
-// notePaneSource tells the driver which helper instance the observations it is
-// about to receive come from. It is the fence that lets a replacement helper's
-// first observation be accepted (its sequence starts at 1 under the same
-// connection id) and the previous helper's late one be refused.
-func notePaneSource(driver *panedriver.Driver, c *helperclient.Client) {
-	if driver == nil || c == nil {
-		return
-	}
-	driver.SetSource(c.InstanceID())
 }
 
 // paneConnections answers the driver this opener reports connection state
@@ -2366,14 +2353,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 			// start the installed generation below.
 			o.dropIfLost(existing)
 		default:
-			// THE HELPER INSTANCE THE DRIVER IS READING FROM IS THIS ONE
-			// (design §5.6, review finding 3): a connection id is a destination
-			// digest that outlives a helper process, while a sequence belongs
-			// to one supervisor's lifetime. Naming the instance here resets
-			// what a replaced helper's numbers would otherwise look stale
-			// against.
-			notePaneSource(paneConns, existing)
-			o.adoptFarTable(ctx, existing)
+			_ = o.adoptConnectionTable(ctx, existing, true)
 			return existing, string(installed.Generation), nil
 		}
 	}
@@ -2402,8 +2382,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 		o.client = c
 		o.connectedAt = time.Now()
 		o.mu.Unlock()
-		notePaneSource(paneConns, c)
-		o.adoptFarTable(ctx, c)
+		_ = o.adoptConnectionTable(ctx, c, true)
 		return c, string(installed.Generation), nil
 	}
 	// A second open raced this one and stored its connection first. The loser
@@ -2414,8 +2393,53 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 	winner := o.client
 	o.mu.Unlock()
 	_ = c.Close()
-	o.adoptFarTable(ctx, winner)
+	_ = o.adoptConnectionTable(ctx, winner, true)
 	return winner, string(installed.Generation), nil
+}
+
+func (o *localHelperOpener) isInstalledTransport(c *helperclient.Client) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.client == c
+}
+
+// olderTransportClient keeps one subscription carrier per previous generation
+// reached by readopt. Attachment clients keep their own session lifetimes.
+func (o *localHelperOpener) olderTransportClient(ctx context.Context, generation proto.GenerationID) (*helperclient.Client, error) {
+	o.mu.Lock()
+	existing, dir, panes, reverse := o.olderTransport[generation], o.dir, o.paneConns, o.reverse
+	if existing != nil {
+		select {
+		case <-existing.Done():
+			delete(o.olderTransport, generation)
+			delete(o.tableReads, existing)
+		default:
+			o.mu.Unlock()
+			return existing, nil
+		}
+	}
+	o.mu.Unlock()
+	c, err := helperlocal.Open(ctx, helperlocal.Config{
+		Dir: dir, Generation: generation, Log: o.log, Reverse: reverse,
+		OnConnectionEvent: helperConnectionEvents(panes, nil),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLocalEndpointUnreachable, err)
+	}
+	o.mu.Lock()
+	winner := o.olderTransport[generation]
+	if winner == nil {
+		if o.olderTransport == nil {
+			o.olderTransport = make(map[proto.GenerationID]*helperclient.Client)
+		}
+		o.olderTransport[generation] = c
+	}
+	o.mu.Unlock()
+	if winner != nil {
+		_ = c.Close()
+		return winner, nil
+	}
+	return c, nil
 }
 
 // LocalSessions reaches this machine's daemon for the generation a carried-over
@@ -2731,6 +2755,7 @@ func (o *localHelperOpener) dropIfLost(c *helperclient.Client) {
 	defer o.mu.Unlock()
 	if o.client == c {
 		o.client = nil
+		delete(o.tableReads, c)
 		o.connectedAt = time.Time{}
 		o.connectFailure = "connection lost"
 	}
@@ -2775,11 +2800,16 @@ func (o *localHelperOpener) close() {
 	o.mu.Lock()
 	c := o.client
 	o.client = nil
-	kept := make([]*helperclient.Client, 0, len(o.reattached))
+	kept := make([]*helperclient.Client, 0, len(o.reattached)+len(o.olderTransport))
 	for _, conn := range o.reattached {
 		kept = append(kept, conn.client)
 	}
 	o.reattached = nil
+	for _, peer := range o.olderTransport {
+		kept = append(kept, peer)
+	}
+	o.olderTransport = nil
+	o.tableReads = nil
 	o.mu.Unlock()
 	if c != nil {
 		_ = c.Close()
@@ -2885,7 +2915,7 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 	// helper's decision is keyed by. The fingerprint is the pin the open was
 	// built with when it has one; the authenticated value arrives a few lines
 	// later in openSSH and updates this same entry.
-	if o.farConnections != nil {
+	if o.farConnections != nil && o.isInstalledTransport(client) {
 		fingerprint := ""
 		if cfg.Remote != nil {
 			fingerprint = hostKeyPinFromOptions(session.SSHOptionsFromConfig(cfg.Remote))
@@ -2909,7 +2939,7 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 				releaseProvisionalSSHBinding(ctx, binding, cfg.PaneID)
 				return sshPaneBinding{}, errPaneMovedOn
 			}
-			generation, err := driver.RebindReadopt(cfg.PaneID, id, fence.sessionID, fence.lifetime, fence.requireFact)
+			generation, err := driver.RebindReadopt(client.InstanceID(), cfg.PaneID, id, fence.sessionID, fence.lifetime, fence.requireFact)
 			if err != nil {
 				// THE CONNECTION THIS ATTEMPT NAMED HAS NO PANE (nocx-btsii).
 				// The helper was already asked to name it, so a refusal that
@@ -2923,7 +2953,7 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 			}
 			binding.generation = generation
 		} else {
-			binding.generation = driver.Bind(cfg.PaneID, id)
+			binding.generation = driver.BindFrom(client.InstanceID(), cfg.PaneID, id)
 		}
 		if cfg.ProfileMatchAmbiguous {
 			driver.NoteAmbiguousProfileMatch(cfg.PaneID, binding.generation)
@@ -2936,8 +2966,8 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 // recordConfirmedConnection is the one writer of a connection's confirmed host
 // key to the far-helper source. Both open branches reach it: the local opener
 // from its own authenticated lease, the remote branch from the platform probe
-// that selected the far host's helper. Keeping it in one place is what makes
-// the two routes tell farConnections the same thing about the same connection.
+// that selected the far host's helper, and readopt from the adopted shell's
+// verified host key.
 func (o *localHelperOpener) recordConfirmedConnection(connectionID string, target ssh.DialTarget, fingerprint string) {
 	if o.farConnections == nil || connectionID == "" || fingerprint == "" {
 		return

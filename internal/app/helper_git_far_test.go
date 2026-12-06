@@ -88,7 +88,7 @@ func gitFarStandWithSeams(t *testing.T, mode hostmode.Mode, seams *gitFarSeams, 
 	far := farhelper.New(farhelper.Config{Clock: hostconntest.New(), Connections: source, Modes: modes, Consents: consent, Probe: seams, Install: seams, Dial: seams, Log: farHelperTestLogger(t)})
 	t.Cleanup(far.Close)
 	panes := panedriver.New("instance", farHelperTestLogger(t))
-	panes.ApplyFrom("local", proto.ConnectionStateEvent{ConnectionID: "conn", Seq: 1, State: proto.ConnectionConnected, PlainShells: 1})
+	panes.ApplyFrom("", proto.ConnectionStateEvent{ConnectionID: "conn", Seq: 1, State: proto.ConnectionConnected, PlainShells: 1})
 	panes.Bind("pane", "conn")
 	if settled {
 		waittest.WaitFor(t, "far helper decision", func() bool { status, ok := far.Axis("conn"); return ok && status.State != farhelper.StateStarting })

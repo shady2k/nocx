@@ -222,6 +222,19 @@ type RunWaiter interface {
 // a context value does not.
 type runQuietBoundContextKey struct{}
 
+type runWaitSessionContextKey struct{}
+
+// WithRunWaitSession binds a continuation to the calling Ask's session.
+func WithRunWaitSession(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(ctx, runWaitSessionContextKey{}, sessionID)
+}
+
+// RunWaitSessionFromContext returns the session authorized for this call.
+func RunWaitSessionFromContext(ctx context.Context) string {
+	sid, _ := ctx.Value(runWaitSessionContextKey{}).(string)
+	return sid
+}
+
 // WithRunQuietBound states the quiet bound this ONE call asked for. Zero (or
 // absent) means the call asked for nothing and the person's setting applies
 // unchanged. It is an ASK: the transport clamps it to the person's ceiling

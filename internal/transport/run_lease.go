@@ -206,6 +206,10 @@ type runLease struct {
 	renewals int
 	// parkedEnd withdraws a parked request when no caller is waiting on it.
 	parkedEnd func(reason content.TerminationReason) foregroundOutcome
+	// stopClaimed says an explicit Stop owns this park's ending: the bound
+	// paths must not withdraw the request or disarm the lease under it, and
+	// the Stop must write nothing when one of them got there first.
+	stopClaimed bool
 	// pinnedAttempt is set by the authorized broker bind and survives
 	// withdrawal of the request and removal of the broker bridge.
 	pinnedAttempt lifecycle.AttemptID
@@ -222,6 +226,15 @@ func (l *runLease) setParkedEnd(end func(reason content.TerminationReason) foreg
 	l.mu.Lock()
 	l.parkedEnd = end
 	l.mu.Unlock()
+}
+
+// parkedEndPending reports whether the parked ending is still installed: an
+// ending that has taken it owns the withdrawal, and one that fired before the
+// path was installed owns nothing.
+func (l *runLease) parkedEndPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.parkedEnd != nil
 }
 
 // pinAttempt retains the ID from the broker's authorized binding.
@@ -302,6 +315,26 @@ func (l *runLease) isParked() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.parked && l.firedReason == ""
+}
+
+// claimParkedStop takes the ONE decision this lease allows about an explicit
+// Stop's ending: whoever claims it acts, and everyone else only reports.
+//
+// The park has already been taken out of the registry by the answer that
+// named it, so this is the second half of one ownership question: a bound that
+// fires in this instant (fire, cancelExecution) must not withdraw the request
+// and disarm the lease under a Stop that is about to write an interrupt, and a
+// Stop must not write when a bound has already ended the run. endedHere says
+// another party already finished this ending, so the caller owes the model a
+// verdict and not a second withdrawal.
+func (l *runLease) claimParkedStop() (claimed, endedElsewhere bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done || l.firedReason != "" || l.cancelStarted || l.parkedEnd == nil {
+		return false, true
+	}
+	l.stopClaimed = true
+	return true, false
 }
 
 // supervise runs the broker request inline and returns its result or the
@@ -467,6 +500,14 @@ func (l *runLease) fire(reason content.TerminationReason) {
 	l.firedReason = reason
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
+	// A stop that claimed this park's ending withdraws it itself, in the same
+	// breath as the interrupt it is about to write (see claimParkedStop).
+	// Ending it here as well would disarm the lease under a byte that has not
+	// gone out yet.
+	if l.stopClaimed {
+		parkedEnd = nil
+	}
+	l.parkedEnd = nil
 	l.mu.Unlock()
 	// The parked callback withdraws the request when no caller is waiting.
 	if parkedEnd != nil {
@@ -664,6 +705,12 @@ func (l *runLease) cancelExecution(reason content.TerminationReason) foregroundO
 	l.cancelReason = reason
 	cancel := l.cancel
 	parkedEnd := l.parkedEnd
+	if l.stopClaimed {
+		// The explicit stop owns this ending; it withdraws the request after
+		// writing the interrupt. Nothing is written by a cancellation.
+		parkedEnd = nil
+	}
+	l.parkedEnd = nil
 	l.mu.Unlock()
 	if parkedEnd != nil {
 		return parkedEnd(reason)
